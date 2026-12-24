@@ -331,6 +331,11 @@ pub const ElementName = struct {
     /// static: a custom element may be a control (HTML 4.13.3), and a prefix
     /// gives a control's name a record of its own.
     of_forms: bool,
+    /// Whether some custom element definition of the Browser has, or had, this local name (HTML 4.13.4): of an interned name of the HTML namespace,
+    /// written by `noteDefined`, whatever registry it is in. While it is false, "look up a custom element definition" finds none for an element
+    /// of the name, in any registry: there is nothing to make it, to copy it or to upgrade it by. Never asked of a static name, whose
+    /// elements have a definition by their `is` value.
+    defined: bool = false,
     /// The name's own number, for a table that finds what it knows of names: not the record's address, so that what a walk
     /// costs does not depend on where the heap put a record (GitHub #865). Its low bits are the name's place in a walk's table
     /// (`place`), which no two of `common_names` share. A Browser's own names are numbered down from the top in the order they
@@ -526,6 +531,9 @@ pub const Table = struct {
     tombstones: infra.tombstones.TombstoneGuard = .{},
     /// How many of the records are names with a prefix in the HTML namespace (`mayNameHtml`).
     prefixed_html: u32 = 0,
+    /// The local names of the Browser's custom element definitions so far (`ElementName.defined`), for the names that come after them. OWNED.
+    // tombstones: none - nothing is removed: a definition is for good.
+    defined: std.StringHashMapUnmanaged(void) = .empty,
 
     const Map = std.HashMapUnmanaged(*const ElementName, void, RecordContext, 80);
 
@@ -550,6 +558,9 @@ pub const Table = struct {
         var keys = self.records.keyIterator();
         while (keys.next()) |record| destroy(self.allocator, record.*);
         self.records.deinit(self.allocator);
+        var names = self.defined.keyIterator();
+        while (names.next()) |name| self.allocator.free(name.*);
+        self.defined.deinit(self.allocator);
     }
 
     /// How many names the table holds.
@@ -574,8 +585,31 @@ pub const Table = struct {
         const record = try create(self.allocator, namespace_uri, prefix, local_name, ~self.made);
         self.made +%= 1;
         self.records.putAssumeCapacityNoClobber(record, {});
-        if (record.isHtml() and prefix != null) self.prefixed_html += 1;
+        if (record.isHtml()) {
+            if (prefix != null) self.prefixed_html += 1;
+            if (self.defined.count() != 0) @constCast(record).defined = self.defined.contains(local_name);
+        }
         return record;
+    }
+
+    /// `element_name.noteDefined`.
+    fn define(self: *Table, local_name: []const u8) error{OutOfMemory}!void {
+        const kept = try self.defined.getOrPut(self.allocator, local_name);
+        if (kept.found_existing) return;
+        kept.key_ptr.* = self.allocator.dupe(u8, local_name) catch |err| {
+            self.defined.removeByPtr(kept.key_ptr);
+            return err;
+        };
+        if (self.prefixed_html == 0) {
+            const key: Key = .{ .namespace_uri = infra.namespaces.HTML_NAMESPACE, .prefix = null, .local_name = local_name };
+            if (self.records.getKeyAdapted(key, KeyAdapter{})) |record| @constCast(record).defined = true;
+            return;
+        }
+        // One with a prefix is another record of the same local name.
+        var records = self.records.keyIterator();
+        while (records.next()) |record| if (record.*.isHtml() and std.mem.eql(u8, record.*.local_name, local_name)) {
+            @constCast(record.*).defined = true;
+        };
     }
 
     /// Whether an element may have the local name `local_name` in the HTML namespace, by the records: one with a prefix may be
@@ -755,6 +789,13 @@ pub fn intern(scope: *runtime.BrowserScope, namespace_uri: ?[]const u8, prefix: 
     return table.intern(namespace_uri, prefix, local_name);
 }
 
+/// A registry of `scope`'s Browser is about to have a custom element definition whose local name is `local_name` (HTML 4.13.4 define() step 16):
+/// from here on every name of it says so (`ElementName.defined`). For good: a registry that goes takes no definition's name back.
+pub fn noteDefined(scope: *runtime.BrowserScope, local_name: []const u8) error{OutOfMemory}!void {
+    checkOwnerThread(scope);
+    return (try scope.table(.element_names, Table)).define(local_name);
+}
+
 /// Whether an element of `scope`'s Browser may be one of a custom element's name, `local_name`, in the HTML namespace: every
 /// element keeps the record of its name, so where there is none there is no such element. A name with no hyphen may be a static
 /// one, which no table has: a customized built-in element's.
@@ -796,6 +837,29 @@ pub fn checkOwnerThread(scope: *runtime.BrowserScope) void {
 // ============================================================================
 // Tests
 // ============================================================================
+
+test "a name says that a definition has it, whichever of the two came first" {
+    var scope = runtime.BrowserScope.init(std.testing.allocator);
+    defer scope.deinit();
+    const html = infra.namespaces.HTML_NAMESPACE;
+    const before = try intern(&scope, html, null, "x-one");
+    defer release(&scope, before);
+    const elsewhere = try intern(&scope, infra.namespaces.SVG_NAMESPACE, null, "x-one");
+    defer release(&scope, elsewhere);
+    try noteDefined(&scope, "x-one");
+    try noteDefined(&scope, "x-two");
+    const after = try intern(&scope, html, null, "x-two");
+    defer release(&scope, after);
+    const other = try intern(&scope, html, null, "x-three");
+    defer release(&scope, other);
+    try std.testing.expect(before.defined and after.defined and !other.defined and !elsewhere.defined);
+    // One with a prefix is a record of its own.
+    const prefixed = try intern(&scope, html, "p", "x-three");
+    defer release(&scope, prefixed);
+    try noteDefined(&scope, "x-three");
+    try noteDefined(&scope, "x-three");
+    try std.testing.expect(other.defined and prefixed.defined and !elsewhere.defined);
+}
 
 test "a name is interned once per table, exact in every part, its strings in one block" {
     var scope = runtime.BrowserScope.init(std.testing.allocator);

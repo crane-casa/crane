@@ -77,6 +77,23 @@ pub const InternalState = struct {
     /// (dom.event_listener_changes: the flag is the block's, so only a
     /// target whose owner asked pays for it).
     listeners: ListenerList = .{},
+    /// Where the first listener goes: nothing until there was one, and
+    /// nobody's once the list grew out of it.
+    ///
+    /// A target that is no node is there to be listened to, and mostly by
+    /// one: a signal, a request, a port, an emitter of a page's own. The
+    /// block that its list had, asked of the heap with its first listener and
+    /// given back at its end, was 900 of the 4,600 instructions of a target
+    /// that is made, listened to and dropped, and as many of a signal's that
+    /// is heard (GitHub #927). 40 bytes in each such target, for the 48 of a
+    /// block beside it. Of a page's targets those that nobody listens to are
+    /// nodes, which have none of this (`may_be_absent`).
+    ///
+    /// Blink kept its listener data in every such target
+    /// (EventTargetWithInlineData) and makes it with the first listener now;
+    /// WebKit's (WeakPtrImplWithEventTargetData) and Gecko's
+    /// (DOMEventTargetHelper::mListenerManager) come with the first one too.
+    first: listener_list.FirstBlock align(8) = undefined,
 
     // No current event here (lane perf2 batch 7): DOM 2.3's "current event"
     // is a Window's ("Each Window object has an associated current event"), and
@@ -92,7 +109,8 @@ pub const InternalState = struct {
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(InternalState, &.{"listeners"});
+            // What is in `first` is the list's.
+            runtime.endKnowsFields(InternalState, &.{ "listeners", "first" });
         }
         return true;
     }
@@ -101,7 +119,7 @@ pub const InternalState = struct {
     /// what says so, which is nobody's: AbortSignal.timeout()'s.)
     pub fn letGo(state: anytype, _: ?*runtime.gc.DeferredTeardown, instance: *runtime.Instance) void {
         const list = &state._embedded.listeners;
-        if (list.allocatedBytes() != 0) releaseOwnListeners(instance, list);
+        if (list.wasHeard()) releaseOwnListeners(instance, list);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what a
@@ -133,8 +151,10 @@ pub const InternalState = struct {
 // lane lis1 made the list, the handler map and the watched flag one block
 // made with the first listener (16). Since lane nm3 a node carries none: the
 // pointer is a field of its rare block, there only once it has a listener.
+// Every other target has the pointer and that block's 40 bytes since lane
+// evt657's round 50 (`InternalState.first`).
 comptime {
-    if (@sizeOf(InternalState) != 8) @compileError(std.fmt.comptimePrint("EventTarget's InternalState is one pointer, not {d} bytes", .{@sizeOf(InternalState)}));
+    if (@sizeOf(InternalState) != 8 + listener_list.first_block_bytes) @compileError(std.fmt.comptimePrint("EventTarget's InternalState is one pointer and room for one listener, not {d} bytes", .{@sizeOf(InternalState)}));
 }
 
 /// Release what a listener taken out of a list owns: its type's copy, its
@@ -343,6 +363,7 @@ const Listeners = struct {
 
     const Place = union(enum) {
         node: *dom_module.NodeBase,
+        /// A field of its `InternalState`, which is where it is for the target's life.
         own: *ListenerList,
     };
 
@@ -446,7 +467,10 @@ const Listeners = struct {
 
     fn ensureUnusedCapacity(self: Listeners, allocator: std.mem.Allocator, count: usize, numbers: CallbackNumbers) error{OutOfMemory}!void {
         switch (self.place) {
-            .own => |list| try list.ensureUnusedCapacity(allocator, count, numbers),
+            .own => |list| {
+                if (count == 1 and !list.wasHeard()) return list.beginIn(&@as(*InternalState, @fieldParentPtr("listeners", list)).first);
+                try list.ensureUnusedCapacity(allocator, count, numbers);
+            },
             .node => |node| {
                 // A node torn down under this handle keeps nothing.
                 if (!node.stands()) return error.OutOfMemory;
@@ -614,6 +638,7 @@ pub fn installHooks() void {
     // No event can be fired before a target exists.
     @import("dom").fire_event.install(.{
         .dispatch_trusted = dispatchTrusted,
+        .dispatch_forgotten = dispatchForgotten,
         .dispatch_trusted_legacy_target_override = dispatchTrustedLegacyTargetOverride,
         .dispatch_trusted_with_throws = dispatchTrustedWithThrows,
         .dispatch_trusted_in_world = dispatchTrustedInWorld,
@@ -667,9 +692,13 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     // event listener list is a field of its rare block, made with its first
     // listener. Its Browser's table is still made known here, as for every
     // chained target.
-    if (comptime leavesOutOwnState(StateType)) return noteScope(instance, allocator);
-    // Its internal state, in its own State.
-    _ = try initInternal(instance, allocator);
+    try noteScope(instance, allocator);
+    if (comptime leavesOutOwnState(StateType)) return;
+    // Its internal state, in its own State, which is made of zeros: a list
+    // that never had a listener.
+    if (comptime !runtime.newIsZeroed(InternalState, &.{"first"})) @compileError("a new EventTarget's state is not zeros any more: write what differs");
+    const internal = Own.createFor(StateType, instance);
+    if (comptime builtin.mode == .debug) invariant.assert(std.mem.allEqual(u8, std.mem.asBytes(internal), 0), @src());
 }
 
 /// Whether `StateType` - the State of the interface being made - is of a
@@ -718,15 +747,6 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// Spec: https://dom.spec.whatwg.org/#dom-eventtarget-eventtarget
 pub fn call_constructor(instance: *runtime.Instance) !void {
     _ = instance;
-}
-
-/// Initialize an EventTarget's internal state, in its own State: a block of
-/// its Browser's arena (runtime.OwnState), returned by `deinitOwn`.
-fn initInternal(instance: *runtime.Instance, allocator: std.mem.Allocator) !*InternalState {
-    try noteScope(instance, allocator);
-    const internal = try Own.create(instance);
-    internal.* = .{};
-    return internal;
 }
 
 /// What every chained target's construction does first, a node's included:
@@ -782,7 +802,7 @@ pub const Registry = struct {
     /// slots (webidl.utils.tombstones).
     guard: webidl.utils.tombstones.TombstoneGuard = .{},
     /// The scope this table is a side table of, recorded by the first state
-    /// made in it (`initInternal`): its end walks the scope's slab for the
+    /// made in it (`noteFirst`): its end walks the scope's slab for the
     /// chained states left, as it releases the lazy entries left.
     scope: std.atomic.Value(?*runtime.BrowserScope) = .init(null),
     /// The Browser's listeners that a signal holds abort steps for
@@ -948,10 +968,14 @@ fn releaseNodesListeners(scope: *runtime.BrowserScope, registry: ?*Registry, eng
     dom_module.instance_bridge.visitNodes(scope, std.math.maxInt(usize), &walk, Walk.visit);
 }
 
-fn getInternalFromRegistry(instance: *runtime.Instance) ?*InternalState {
+inline fn getInternalFromRegistry(instance: *runtime.Instance) ?*InternalState {
     // A chained EventTarget's state: a field of the object.
     if (Own.get(instance)) |internal| return internal;
     // Otherwise an entry made lazily, if any.
+    return lazyEntryOf(instance);
+}
+
+noinline fn lazyEntryOf(instance: *runtime.Instance) ?*InternalState {
     const registry = registryOf(instance) orelse return null;
     registry.lock();
     const map = registry.ensure();
@@ -1938,6 +1962,12 @@ fn dispatchTrusted(target: *runtime.Instance, event: *runtime.Instance) anyerror
     return dispatchEventWithTrust(target, event, true, null, null, dom_module.event_dispatch.DispatchPath.any_world, .no);
 }
 
+/// dom.fire_event.dispatchForgotten: an event that its caller made and never
+/// looks at again, whose frame, `by`, keeps it (ActiveDispatch.event_kept).
+fn dispatchForgotten(target: *runtime.Instance, event: *runtime.Instance, trusted: bool, by: *ActiveDispatch.Forgotten) anyerror!bool {
+    return dispatchEventWithTrust(target, event, trusted, null, null, dom_module.event_dispatch.DispatchPath.any_world, .{ .forgotten = by });
+}
+
 /// dom.fire_event.dispatchTrustedInWorld: a trusted dispatch whose listeners
 /// are isolated world `world`'s only - an error report's (Blink's
 /// ErrorEvent::CanBeDispatchedInWorld).
@@ -2466,9 +2496,13 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
     // ran, and nothing made the event a wrapper, since script asked for it.
     if (active.event_kept == .unasked) active.event_kept = if (callerKeepsEvent(current_target, event)) .yes else .no;
     // An event that the browser made: the engine keeps it for the algorithm
-    // that did, from its first listener on. Said once, every listener's call is
-    // the short one, as for an event script passed.
-    if (active.event_kept == .no and engine.keepInNativeFrame(event)) active.event_kept = .in_frame;
+    // that did, or for this dispatch alone, from its first listener on. Said
+    // once, every listener's call is the short one, as for an event script
+    // passed.
+    switch (active.event_kept) {
+        .no, .forgotten => active.keepEvent(event),
+        .unasked, .yes, .in_frame, .in_frame_with_target => {},
+    }
     // Step 8 of "invoke": "Let listeners be a clone of event's currentTarget
     // attribute value's event listener list." The clone copies nothing: it
     // is the listeners in the list now, walked by id, and every step below
@@ -2711,7 +2745,7 @@ noinline fn callListener(comptime kind: listener_list.Kind, active: *const Activ
     // an event the browser made, are kept as that event is.
     const arguments_rooted = active.event_kept != .no;
     const this_rooted = node != null or windowOfRealm(realm) == current_target or
-        (active.event_kept == .yes and item == &active.path.constItems()[0]) or
+        ((active.event_kept == .yes or active.event_kept == .in_frame_with_target) and item == &active.path.constItems()[0]) or
         (arguments_rooted and engine.keepInNativeFrame(current_target));
     if (comptime kind == .handler) return processEventHandler(current_target, event, &.{
         .function = .{ .value = object },
@@ -3179,9 +3213,9 @@ fn hasListeners(instance: *runtime.Instance) bool {
 /// dom.event_listener_types: whether `instance`'s event listener list holds
 /// a listener of `event_type` whose removed is false - an activated event
 /// handler's included.
-fn hasListenersOfType(instance: *runtime.Instance, event_type: []const u8) bool {
+fn hasListenersOfType(instance: *runtime.Instance, event_type: *const EventTypeKey) bool {
     const listeners = listenersOf(instance) orelse return false;
-    return listeners.current().holdsType(.of(event_type));
+    return listeners.current().holdsType(event_type.*);
 }
 
 /// dom.event_listener_types: snapshot every active listener on `instance` for

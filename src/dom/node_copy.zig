@@ -16,8 +16,9 @@
 //! element that is "uncustomized" - so no definition matched when it was made, and none can: DOM
 //! "create an element" step 6 gives an HTML element with a valid custom element name or an is value
 //! the state "undefined" - whose registry is its document's or none, and whose kind has no cloning
-//! steps. Every other copy (a scoped registry, a custom element name, a template, an input) goes
-//! through "create an element" as before.
+//! steps. One that is "undefined" is copied so too where its name is one that no registry of the Browser
+//! has a definition of (`staysUndefined`; GitHub #1104). Every other copy (a scoped registry, a custom element
+//! that is defined, one with an is value, a template, an input) goes through "create an element" as before.
 //!
 //! The copies may be for another document than the sources' (`Destination.forClone`): the contents of
 //! a template are in an inert document of their own, and importNode is how a page puts a copy of them
@@ -40,6 +41,7 @@ const builtin = @import("builtin");
 const runtime = @import("runtime");
 const invariant = @import("invariant");
 const attribute_change_steps = @import("attribute_change_steps.zig");
+const character_data = @import("character_data.zig");
 const custom_elements = @import("custom_elements.zig");
 const document_internals = @import("document_internals.zig");
 const element_data = @import("element_data.zig");
@@ -50,6 +52,7 @@ const instance_bridge = @import("instance_bridge.zig");
 const interfaces = @import("interfaces");
 const mutation = @import("mutation.zig");
 const node_base = @import("node_base.zig");
+const node_rare_data = @import("node_rare_data.zig");
 const node_steps = @import("node_steps.zig");
 const prepared_elements = @import("prepared_elements.zig");
 const refcount = @import("refcount.zig");
@@ -195,14 +198,22 @@ pub fn newUnplaced(comptime Interface: type, document: *NodeBase, ctx: runtime.C
     return node_base.ofState(made.state);
 }
 
-/// A new Text node with `string` in `document`, `parent`'s, whose counts are `counts`, for a place within `parent`.
-pub fn newTextUnder(parent: *const NodeBase, document: *const NodeBase, counts: *refcount.DocumentCounts, string: []const u8) !*NodeBase {
+/// A new Text node with `string` in `document`, `parent`'s, whose counts are `counts`, for a place within `parent`. `string`: its bytes,
+/// or the text of the String that they are (`*CallText`), whose block it then has (dom.character_data setLeafData).
+pub fn newTextUnder(parent: *const NodeBase, document: *const NodeBase, counts: *refcount.DocumentCounts, string: anytype) !*NodeBase {
+    if (prepared_elements.makeLeafUnder(interfaces.Text, document)) |text| {
+        errdefer interfaces.Text.deinit(text.instance());
+        try character_data.setLeafData(text, string);
+        if (builtin.mode == .debug) invariant.assert(text.documentWordEquals(parent) and refcount.countsOfDocumentNode(@constCast(document)) == counts, @src());
+        return text;
+    }
     const ctx = parent.instance().ctx;
     if (NewNode.in(document, counts, &interfaces.Text.vtable)) |found| {
         var in = found;
-        const text = try interfaces.Text.initWith(ctx.allocator, ctx, .{ .scanned = in.birth(), .data = string });
-        if (builtin.mode == .debug) invariant.assert(node_base.ofState(text.state).documentWordEquals(parent), @src());
-        return node_base.ofState(text.state);
+        const text = node_base.ofState((try interfaces.Text.initWith(ctx.allocator, ctx, .{ .scanned = in.birth(), .data = string })).state);
+        if (builtin.mode == .debug) invariant.assert(text.documentWordEquals(parent), @src());
+        prepared_elements.learnLeafUnder(interfaces.Text, document, text);
+        return text;
     }
     const text = node_base.ofState((try interfaces.Text.initWith(ctx.allocator, ctx, .{ .data = string })).state);
     text.nameDocumentOf(parent);
@@ -390,13 +401,43 @@ pub const Destination = struct {
         if (source.document_word != self.source_word or source.document_generation != self.source_generation) return null;
         switch (source.node_type) {
             NodeBase.ELEMENT_NODE => {
-                if (source.element.customElementState() != .uncustomized) return null;
+                switch (source.element.customElementState()) {
+                    .uncustomized => {},
+                    .undefined => if (!self.staysUndefined(source)) return null,
+                    .failed, .precustomized, .custom => return null,
+                }
                 self.registry_place = self.placeOf(source, in_shadow_tree) orelse return null;
             },
             NodeBase.TEXT_NODE, NodeBase.COMMENT_NODE, NodeBase.DOCUMENT_FRAGMENT_NODE => {},
             else => return null,
         }
         return self.interfaces.find(source.instance().vtable.interface_key);
+    }
+
+    /// Whether the copy of `source`, an element whose custom element state is "undefined", is one too: no registry has a definition for its name,
+    /// so "create an element" would find none in the copy's. An is value is for "create an element" to give, and an element of a static name
+    /// is in that state for one alone.
+    inline fn staysUndefined(self: *const Destination, source: *const NodeBase) bool {
+        const name = self.dataOf(source).name;
+        return !name.is_static and !name.defined and !node_rare_data.has(source.rare, .is_value);
+    }
+
+    /// `kindOf` of `source` where nobody is told of its copy, and it is all there is to make of `source` beside its children: no step
+    /// of a clone is for it (`mayHaveSteps`), its kind has none for an insertion, and no shadow tree is its ("clone a node" step 6).
+    /// Null for any other, and for a node that is being released, which is no node to copy.
+    pub inline fn plainKindOf(self: *Destination, source: *const NodeBase) ?*const InterfaceKind {
+        if (source.is_shadow_host or source.registeredInstance() == null) return null;
+        const kind = self.kindOf(source, false) orelse return null;
+        return if (@as(u8, @bitCast(kind.traits)) != 0 or self.mayHaveSteps(kind, source)) null else kind;
+    }
+
+    /// Whether the copy of `source`, made from it, may have steps of "clone a node" step 2 or 3 to run: attributes whose change can
+    /// act on it, or cloning steps. Its kind declares none of those (`Interfaces`); what every element shares is the step of a nonce,
+    /// which its rare data has a field for (node_steps.runCloning): what else script made it keep there - its classList, its
+    /// childNodes, its listeners - is no copy's.
+    pub inline fn mayHaveSteps(self: *Destination, kind: *const InterfaceKind, source: *const NodeBase) bool {
+        if (node_rare_data.has(source.rare, .nonce) or self.plain_cloning_steps) return true;
+        return source.node_type == NodeBase.ELEMENT_NODE and (kind.traits.attribute_changed or self.attributesAct(source));
     }
 
     /// Where the copy of the element `source` keeps its registry, steps 2.1 to 2.3: its own registry, or the fallback for

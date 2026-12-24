@@ -4,18 +4,30 @@
 //! Most elements of a page repeat an earlier element's match inputs: the
 //! same name, class and attributes under the same ancestors. Their PATH is
 //! interned here: an element's parent's path, its name record (namespace
-//! included), and its attribute list - the same attributes in the same
-//! order, their values the same but where no selector of the active sheets
-//! names the attribute (or, for `id`, the value). Two elements of one path
-//! answer every type, class, ID, attribute, :root, :link, :is(), :where()
-//! and :not() the same way, on themselves and on their ancestors.
+//! included), and what the selectors of the active sheets can tell of its
+//! attributes (`Mentions`), in the attributes' order: which of those that a
+//! selector names it has, which of its classes a selector names, its ID where
+//! one names that, and the value of an attribute whose value many ask for,
+//! `lang`'s where one asks for a language. Two elements of one path answer
+//! every type, class, ID, attribute, :root, :link, :lang(), :is(), :where()
+//! and :not() the same way, on themselves and on their ancestors - but for a
+//! value that few selectors ask for.
 //!
-//! The first element of a path leaves its entry; the second records, for
-//! each candidate rule, whether it matched and whether its match read
-//! anything but the path (`StateReads.beyond_path`: an allowlist - a sibling
-//! combinator, a position, :has(), an element state, any pseudo-class not
-//! named above). Later ones take the answers of the rules that read only
-//! the path, and match the others again.
+//! The first element of a path records, for each candidate rule, whether it
+//! matched and whether its match read anything but the path
+//! (`StateReads.beyond_path`: an allowlist - a sibling combinator, a
+//! position, :has(), an element state, any pseudo-class not named above, a
+//! value that is not the path's). Later ones take the answers of the rules
+//! that read only the path, and match the others again. To record costs a
+//! twentieth of the match; the second recorded, before, and of a news site's
+//! 1,343 elements 733 were matched in full where 443 are.
+//!
+//! What is left out of a path is what keeps the elements of real pages apart
+//! (GitHub #1086): the links of one list have an address each, a table's rows
+//! an ID, its cells a width, an icon's shapes a fill, and a word of a class
+//! attribute is a script's. With their attributes whole, 3,272 of the 5,404
+//! elements of a web reference were matched in full, and 2,405 of an
+//! encyclopedia's 3,971; so 446 and 818 are.
 //!
 //! What a match leaves behind - the state reads of the cached style, the
 //! structure and :has() marks the invalidation reads - is written only by
@@ -45,13 +57,13 @@ const builtin = @import("builtin");
 const css = @import("css");
 const element_data = @import("../element_data.zig");
 const attribute_names = @import("../attribute_names.zig");
+const attribute_values = @import("../attribute_values.zig");
 const invariant = @import("invariant");
 const sheet_mod = @import("sheet.zig");
 const Allocator = std.mem.Allocator;
 const Matched = css.cascade.Matched;
-const Entry = element_data.Entry;
 const NameId = attribute_names.NameId;
-const ValueId = element_data.ValueId;
+const ValueId = attribute_values.ValueId;
 
 /// An interned path; `untracked` for an element no path stands for.
 pub const Path = u32;
@@ -95,27 +107,44 @@ pub const GeneratedStep = struct {
 };
 
 const State = enum(u8) {
-    /// Made for a descendant's path; no element of it was matched yet.
+    /// No element of it was matched yet: it was made for a descendant's.
     unseen,
-    /// One element was matched.
-    seen,
     /// Its answers are recorded.
     recorded,
-    /// Its elements have presentational hints, which stand between the rules
-    /// of two origins: always matched in full. A style attribute stands after
-    /// all of them, and an element adds its own (engine.replayMatched).
+    /// The answer of one of its rules is its scoping roots': always matched in full.
     refused,
 };
 
 /// What to do with an element of a path.
 pub const Mode = enum { record, replay };
 
+/// The kinds of declarations that an element's attributes give between the
+/// rules of the user agent's sheets and the author's - presentational hints
+/// that are algorithms and not rules - as far as its name says: each element
+/// adds its own to the answers it takes (engine.replayMatched), as it does those
+/// of its style attribute, which stand after every rule.
+pub const HintKinds = packed struct(u8) {
+    background: bool = false,
+    font: bool = false,
+    dimension: bool = false,
+    svg: bool = false,
+    _: u4 = 0,
+
+    pub fn any(self: HintKinds) bool {
+        return self != HintKinds{};
+    }
+};
+
 const PathEntry = struct {
     parent: Path,
     hash: u32,
     name: *const element_data.ElementName,
-    entries: []const Entry,
+    /// What the selectors can tell of the attributes, in `Memo.keys`.
+    keys: Span,
     state: State = .unseen,
+    hints: HintKinds = .{},
+    /// How many of `matched` stand before the elements' own hints.
+    hints_at: u32 = 0,
     /// The declarations the path's rules match with, in cascade input
     /// order, the retested rules' among them (`retests`).
     matched: Span = .{},
@@ -132,71 +161,121 @@ const Span = struct {
     }
 };
 
-/// The attribute names and IDs the active sheets' selectors name, anywhere
-/// in them, for one build of the sheets (`epoch`). The keys are the
-/// selectors' own strings: read only while the epoch holds.
+/// What the selectors of the active sheets can tell of an element's
+/// attributes, for one build of the sheets (`epoch`): the names in each sheet
+/// (sheet.Names), asked together. Read only while the epoch holds.
 pub const Mentions = struct {
     allocator: Allocator,
     epoch: ?u64 = null,
-    // tombstones: cleared whole at each new epoch, no single removal.
-    attributes: std.StringHashMapUnmanaged(void) = .empty,
-    // tombstones: cleared whole at each new epoch, no single removal.
-    ids: std.StringHashMapUnmanaged(void) = .empty,
-    /// The answers `namesAttribute` gave for the static names, by their ids.
-    asked: StaticNames = .empty,
-    named: StaticNames = .empty,
+    /// The user agent's sheets and the active ones, their names read
+    /// (sheet.Contents.readNames).
+    sheets: std.ArrayList(*const sheet_mod.Contents) = .empty,
+    /// The answers for the static names, by their ids.
+    static: [attribute_names.static_records.len]Told = @splat(.unasked),
+    /// The name `keepsValue` was asked for last, a selector's own string.
+    last_name: []const u8 = "",
+    last_kept: bool = false,
 
-    const StaticNames = std.StaticBitSet(attribute_names.static_records.len);
+    /// What of an attribute is an element's path's.
+    pub const Told = enum(u8) {
+        unasked,
+        /// Nothing: no selector names it.
+        nothing,
+        /// Whether the element has it.
+        presence,
+        /// Its value too.
+        value,
+    };
+
+    /// The most selectors that may ask for the value of an attribute which is
+    /// not the path's own. An element that has the attribute, or is below one
+    /// that has, is asked those again, if they are its candidates; the others'
+    /// answers it takes. An element's match is some thousand instructions, and
+    /// one rule's two hundred.
+    ///
+    /// Counted on the eight saved pages of GitHub #1086: the address of a link
+    /// is asked for by 6, 8 and 12 selectors where any does, a theme on the
+    /// root element, whose value is one for the whole page, by 371.
+    pub const few = 16;
 
     pub fn deinit(self: *Mentions) void {
-        self.attributes.deinit(self.allocator);
-        self.ids.deinit(self.allocator);
+        self.sheets.deinit(self.allocator);
     }
 
     /// Emptied, for a new build of the sheets: `epoch` is set once every
     /// sheet was added.
     pub fn begin(self: *Mentions) void {
         self.epoch = null;
-        self.attributes.clearRetainingCapacity();
-        self.ids.clearRetainingCapacity();
-        self.asked = .empty;
-        self.named = .empty;
+        self.sheets.clearRetainingCapacity();
+        self.static = @splat(.unasked);
+        self.last_name = "";
+        self.last_kept = false;
     }
 
+    /// `contents`, whose names were read.
     pub fn addContents(self: *Mentions, contents: *const sheet_mod.Contents) Allocator.Error!void {
-        for (contents.naming.items) |index| _ = try sheet_mod.eachNamed(contents.rules.items[index].complex, self, take);
+        invariant.assert(contents.names_read, @src());
+        try self.sheets.append(self.allocator, contents);
     }
 
-    fn take(self: *Mentions, named: sheet_mod.Named) Allocator.Error!bool {
-        switch (named) {
-            .attribute => |lower_name| try self.attributes.put(self.allocator, lower_name, {}),
-            .id => |id| try self.ids.put(self.allocator, id, {}),
-        }
-        return true;
-    }
-
-    fn namesAttribute(self: *const Mentions, local_name: []const u8) bool {
+    /// What the paths say of an attribute with this local name.
+    fn read(self: *const Mentions, local_name: []const u8) Told {
         var buffer: [64]u8 = undefined;
-        if (local_name.len > buffer.len) return true;
-        return self.attributes.contains(std.ascii.lowerString(&buffer, local_name));
+        if (local_name.len > buffer.len) return .value;
+        const lower = std.ascii.lowerString(&buffer, local_name);
+        var named = false;
+        var values: usize = 0;
+        for (self.sheets.items) |contents| if (contents.names.attributes.get(lower)) |count| {
+            named = true;
+            values += count;
+        };
+        if (values > few) return .value;
+        // (`xml:lang` has the same local name.)
+        if (std.mem.eql(u8, lower, "lang")) for (self.sheets.items) |contents| if (contents.names.language) return .value;
+        // An address makes an element a link, which :link asks and the rules
+        // for links are filed by.
+        return if (named or std.mem.eql(u8, lower, "href")) .presence else .nothing;
     }
 
-    fn namesStatic(self: *Mentions, id: NameId) bool {
-        const index = @backingInt(id);
-        if (!self.asked.isSet(index)) {
-            self.asked.set(index);
-            self.named.setValue(index, self.namesAttribute(attribute_names.staticRecord(id).local_name));
+    fn ofStatic(self: *Mentions, id: NameId) Told {
+        const kept = &self.static[@backingInt(id)];
+        if (kept.* == .unasked) kept.* = self.read(attribute_names.staticRecord(id).local_name);
+        return kept.*;
+    }
+
+    /// Whether the value of an attribute that a selector asks for is the path's
+    /// (`Told.value`): of any other the answer is the element's own.
+    pub fn keepsValue(self: *Mentions, lower_name: []const u8) bool {
+        if (!std.mem.eql(u8, self.last_name, lower_name)) {
+            self.last_kept = self.read(lower_name) == .value;
+            self.last_name = lower_name;
         }
-        return self.named.isSet(index);
+        return self.last_kept;
+    }
+
+    /// Whether a selector names the class, in any case of its letters (or it is
+    /// one of the few that share both bits of one that does).
+    fn namesClass(self: *const Mentions, class: []const u8) bool {
+        const hash = sheet_mod.foldedHash(class);
+        for (self.sheets.items) |contents| if (contents.names.classes.mayHold(hash)) return true;
+        return false;
+    }
+
+    fn namesId(self: *const Mentions, id: []const u8) bool {
+        const hash = sheet_mod.foldedHash(id);
+        for (self.sheets.items) |contents| if (contents.names.ids.mayHold(hash)) return true;
+        return false;
     }
 };
 
 /// One walk's paths and recorded answers: a TreeStyleReader's, emptied
-/// whenever its prepared inputs move. It borrows - name records, attribute
-/// lists, their names' ids, rules - what cannot change while those inputs
-/// hold.
+/// whenever its prepared inputs move. It borrows - name records, the ids of
+/// attributes' names and values and of classes, rules - what cannot change
+/// while those inputs hold.
 pub const Memo = struct {
     entries: std.ArrayList(PathEntry) = .empty,
+    /// What the selectors can tell of each path's attributes (`addKeys`).
+    keys: std.ArrayList(Key) = .empty,
     matched: std.ArrayList(Matched) = .empty,
     retests: std.ArrayList(Retest) = .empty,
     generated: std.ArrayList(GeneratedStep) = .empty,
@@ -210,9 +289,8 @@ pub const Memo = struct {
     /// The elements the next trial that does not pay is followed by.
     pause: u32 = first_pause,
     trial: Trial = .{},
-    /// Whether the sheets name a dynamic attribute name: the last answers,
-    /// by the name's id (`dynamic_kept` of them, once there is a table).
-    dynamic_names: []DynamicName = &.{},
+    /// The last answers of `Mentions`, once there is a table.
+    asked: ?*Asked = null,
     /// The path being recorded is one no element may take.
     refuse: bool = false,
 
@@ -220,21 +298,42 @@ pub const Memo = struct {
     /// declarations.
     const max_entries = 4096;
     const max_matched = 32768;
-    /// The largest table `clear` keeps for the reader's next walk: a layout
-    /// pass's reader lives as long as its document.
+    /// The largest table `clear` keeps for the reader's next walk, and the
+    /// most declarations (115 KB): a layout pass's reader lives as long as its
+    /// document.
     const kept_table = 2048;
-    const dynamic_kept = 16;
+    const kept_matched = 2048;
 
     const Trial = struct { paths: u32 = 0, elements: u32 = 0, repeats: u32 = 0 };
-    const DynamicName = struct { id: ?NameId = null, named: bool = false };
+
+    /// One thing that a selector can tell of an attribute: its name's id, and
+    /// its value's, that of one of its classes, or `present`.
+    const Key = packed struct(u64) {
+        of: u32,
+        name: u32,
+
+        const present = std.math.maxInt(u32);
+
+        fn init(name: NameId, of: u32) Key {
+            return .{ .name = @backingInt(name), .of = of };
+        }
+    };
+
+    /// What `Mentions` said of the attributes whose names are the page's own and
+    /// of the classes that the walk met last, by their ids.
+    const Asked = struct {
+        names: [16]struct { id: ?NameId = null, told: Mentions.Told = .unasked } = @splat(.{}),
+        classes: [128]struct { id: ValueId = .empty, named: bool = false } = @splat(.{}),
+    };
 
     pub fn deinit(self: *Memo, allocator: Allocator) void {
         self.entries.deinit(allocator);
+        self.keys.deinit(allocator);
         self.matched.deinit(allocator);
         self.retests.deinit(allocator);
         self.generated.deinit(allocator);
         if (self.table.len != 0) allocator.free(self.table);
-        if (self.dynamic_names.len != 0) allocator.free(self.dynamic_names);
+        if (self.asked) |asked| allocator.destroy(asked);
         self.* = .{};
     }
 
@@ -247,9 +346,10 @@ pub const Memo = struct {
         self.trial = .{};
         if (self.table.len == 0) return;
         if (self.table.len > kept_table) return self.deinit(allocator);
-        @memset(self.dynamic_names, .{});
+        if (self.asked) |asked| asked.* = .{};
         self.entries.items.len = 0;
-        self.matched.items.len = 0;
+        self.keys.items.len = 0;
+        if (self.matched.capacity > kept_matched) self.matched.clearAndFree(allocator) else self.matched.items.len = 0;
         self.retests.items.len = 0;
         self.generated.items.len = 0;
         @memset(self.table, 0);
@@ -273,15 +373,13 @@ pub const Memo = struct {
         defer if (self.trial.paths >= trial_paths) self.judge();
         const entry = self.entryOf(path) orelse return null;
         switch (entry.state) {
-            .unseen => {
-                entry.state = .seen;
-                return null;
-            },
+            .unseen => return if (self.matched.items.len < max_matched) .record else null,
             .refused => return null,
-            .seen, .recorded => self.trial.repeats += 1,
+            .recorded => {
+                self.trial.repeats += 1;
+                return .replay;
+            },
         }
-        if (entry.state == .recorded) return .replay;
-        return if (self.matched.items.len < max_matched) .record else null;
     }
 
     /// The trial's end: with too few repeats the walk stops looking for a
@@ -299,28 +397,18 @@ pub const Memo = struct {
     /// animation's: its attributes do not say what matches it.
     pub fn pathOf(self: *Memo, allocator: Allocator, parent: Path, view: element_data.View, mentions: *Mentions, quirks: bool) Allocator.Error!Path {
         if (view.hasAnimatedClass()) return untracked;
-        var entries = view.data.stored();
-        const tables = view.tables();
-        if (self.dynamic_names.len == 0) {
-            self.dynamic_names = try allocator.alloc(DynamicName, dynamic_kept);
-            @memset(self.dynamic_names, .{});
-        }
         if (self.table.len == 0) try self.grow(allocator, 128);
+        const first = self.keys.items.len;
+        var made = false;
+        defer if (!made) {
+            self.keys.items.len = first;
+        };
+        try self.addKeys(allocator, view, mentions, quirks);
+        const keys = self.keys.items[first..];
         var h: u64 = (@as(u64, parent) << 32 | view.name.number) *% 0x9e3779b97f4a7c15;
-        for (entries, 0..) |entry, index| {
-            var kept: u32 = std.math.maxInt(u32);
-            if (self.keptValue(mentions, tables, entry, quirks)) |value| {
-                // A style attribute nobody has read has its value made for the
-                // selector that names it, in the entries the paths keep: a list
-                // of the element's own from here, if it was everybody's
-                // (element_data.AttributeList.styled), which has no other entry.
-                if (value == .unwritten) {
-                    kept = @backingInt((try view.writtenAt(index)).value);
-                    entries = view.data.stored();
-                } else kept = @backingInt(value);
-            }
+        for (keys) |key| {
             h ^= h >> 32;
-            h = (h ^ (@as(u64, @backingInt(entry.name)) << 32 | kept)) *% 0xff51afd7ed558ccd;
+            h = (h ^ @as(u64, @bitCast(key))) *% 0xff51afd7ed558ccd;
         }
         const hash: u32 = @truncate(h >> 32);
         const mask = self.table.len - 1;
@@ -330,10 +418,11 @@ pub const Memo = struct {
             const known = &self.entries.items[index];
             // The hash finds a candidate; the whole key decides.
             if (known.hash == hash and known.parent == parent and known.name == view.name and
-                self.sameAttributes(mentions, tables, known.entries, entries, quirks)) return first_entry + index;
+                std.mem.eql(u64, @ptrCast(known.keys.of(self.keys.items)), @ptrCast(keys))) return first_entry + index;
         }
         if (self.entries.items.len >= max_entries) return untracked;
-        try self.entries.append(allocator, .{ .parent = parent, .hash = hash, .name = view.name, .entries = entries });
+        try self.entries.append(allocator, .{ .parent = parent, .hash = hash, .name = view.name, .keys = .{ .start = @intCast(first), .len = @intCast(keys.len) } });
+        made = true;
         self.trial.paths += 1;
         self.table[slot] = @intCast(self.entries.items.len);
         const path: Path = first_entry + @as(u32, @intCast(self.entries.items.len - 1));
@@ -341,35 +430,60 @@ pub const Memo = struct {
         return path;
     }
 
-    /// Whether two elements' attribute lists are one path's: the same names
-    /// in the same order, and the same values where a selector can tell
-    /// them apart.
-    fn sameAttributes(self: *Memo, mentions: *Mentions, tables: element_data.Tables, a: []const Entry, b: []const Entry, quirks: bool) bool {
-        if (a.len != b.len) return false;
-        if (a.ptr == b.ptr) return true;
-        for (a, b) |x, y| {
-            if (x.name != y.name) return false;
-            if (x.value == y.value) continue;
-            if (self.keptValue(mentions, tables, x, quirks) != null or self.keptValue(mentions, tables, y, quirks) != null) return false;
+    /// Adds to `keys` what the selectors can tell of the attributes of `view`,
+    /// one after another.
+    fn addKeys(self: *Memo, allocator: Allocator, view: element_data.View, mentions: *Mentions, quirks: bool) Allocator.Error!void {
+        const asked = self.asked orelse new: {
+            const asked = try allocator.create(Asked);
+            asked.* = .{};
+            self.asked = asked;
+            break :new asked;
+        };
+        var entries = view.data.stored();
+        var index: usize = 0;
+        while (index < entries.len) : (index += 1) {
+            const entry = entries[index];
+            const told = if (entry.name.isStatic()) mentions.ofStatic(entry.name) else ofDynamic(asked, mentions, view, entry.name);
+            switch (told) {
+                .value => {
+                    // A style attribute nobody has read has its value made for the
+                    // selector that names it, in the entries of the element's
+                    // own.
+                    var value = entry.value;
+                    if (value == .unwritten) {
+                        value = (try view.writtenAt(index)).value;
+                        entries = view.data.stored();
+                    }
+                    try self.keys.append(allocator, .init(entry.name, @backingInt(value)));
+                    continue;
+                },
+                .presence => try self.keys.append(allocator, .init(entry.name, Key.present)),
+                .nothing, .unasked => {},
+            }
+            if (entry.value == .empty) continue;
+            if (entry.name == class_name) {
+                const table = attribute_values.classTable(view.scope) orelse {
+                    try self.keys.append(allocator, .init(class_name, @backingInt(entry.value)));
+                    continue;
+                };
+                // In quirks mode a class is compared in any case of its letters.
+                const value = if (quirks) try table.foldedOf(entry.value) else entry.value;
+                const one = [_]ValueId{value};
+                for (if (value.isOneToken()) &one else (try table.classNames(value)).tokens()) |class| {
+                    const kept = &asked.classes[@backingInt(class) % asked.classes.len];
+                    if (kept.id != class) kept.* = .{ .id = class, .named = mentions.namesClass(table.bytesOf(class)) };
+                    if (kept.named) try self.keys.append(allocator, .init(class_name, @backingInt(class)));
+                }
+            } else if (entry.name == id_name) {
+                if (mentions.namesId(view.tables().value(entry.value))) try self.keys.append(allocator, .init(id_name, @backingInt(entry.value)));
+            }
         }
-        return true;
     }
 
-    /// The value of `entry` where a selector can tell it from another - a
-    /// class always, an ID one names, any other attribute one names - else
-    /// null: only the attribute's presence is the path's.
-    fn keptValue(self: *Memo, mentions: *Mentions, tables: element_data.Tables, entry: Entry, quirks: bool) ?ValueId {
-        if (entry.name == class_name) return entry.value;
-        if (if (entry.name.isStatic()) mentions.namesStatic(entry.name) else self.namesDynamic(mentions, tables, entry.name)) return entry.value;
-        // In quirks mode an ID selector compares ASCII case-insensitively.
-        if (entry.name == id_name and (quirks or mentions.ids.contains(tables.value(entry.value)))) return entry.value;
-        return null;
-    }
-
-    fn namesDynamic(self: *Memo, mentions: *const Mentions, tables: element_data.Tables, id: NameId) bool {
-        const last = &self.dynamic_names[@backingInt(id) % dynamic_kept];
-        if (last.id == null or last.id.? != id) last.* = .{ .id = id, .named = mentions.namesAttribute(tables.name(id).local_name) };
-        return last.named;
+    fn ofDynamic(asked: *Asked, mentions: *const Mentions, view: element_data.View, id: NameId) Mentions.Told {
+        const last = &asked.names[@backingInt(id) % asked.names.len];
+        if (last.id == null or last.id.? != id) last.* = .{ .id = id, .told = mentions.read(view.tables().name(id).local_name) };
+        return last.told;
     }
 
     fn grow(self: *Memo, allocator: Allocator, len: usize) Allocator.Error!void {
@@ -393,6 +507,9 @@ pub const Memo = struct {
         matched: []const Matched,
         retests: []const Retest,
         generated: []const GeneratedStep,
+        hints: HintKinds,
+        /// How many of `matched` stand before the element's own hints.
+        hints_at: u32,
     };
 
     /// The answers recorded for `path` (`modeOf`: replay).
@@ -403,6 +520,8 @@ pub const Memo = struct {
             .matched = entry.matched.of(self.matched.items),
             .retests = entry.retests.of(self.retests.items),
             .generated = entry.generated.of(self.generated.items),
+            .hints = entry.hints,
+            .hints_at = entry.hints_at,
         };
     }
 
@@ -412,6 +531,14 @@ pub const Memo = struct {
         entry.matched = .{ .start = @intCast(self.matched.items.len) };
         entry.retests = .{ .start = @intCast(self.retests.items.len) };
         entry.generated = .{ .start = @intCast(self.generated.items.len) };
+    }
+
+    /// The own hints of an element of `path`, which is being recorded, stand
+    /// here among its rules' declarations, where its name has it give any.
+    pub fn noteHints(self: *Memo, path: Path, hints: HintKinds) void {
+        const entry = self.entryOf(path).?;
+        entry.hints = hints;
+        entry.hints_at = @intCast(self.matched.items.len - entry.matched.start);
     }
 
     /// Note a candidate rule of the element of `path` being recorded: its
@@ -426,8 +553,8 @@ pub const Memo = struct {
         try self.matched.append(allocator, declared);
     }
 
-    /// The recorded element's answers stand for its path, unless something
-    /// but its rules and its style attribute declared for it (`refuse`).
+    /// The recorded element's answers stand for its path, unless one of its
+    /// rules cannot be asked again by itself (`refuse`).
     pub fn endRecording(self: *Memo, path: Path, whole: bool) void {
         const entry = self.entryOf(path).?;
         if (!whole or self.refuse) {
@@ -439,7 +566,7 @@ pub const Memo = struct {
         }
         entry.matched.len = @intCast(self.matched.items.len - entry.matched.start);
         // A block of the element's own passes to no other: its owner rewrites it
-        // in place, and its address is another's once it goes.
+        // in place, and its address is another's once it goes. It adds its own.
         if (builtin.mode == .debug) for (entry.matched.of(self.matched.items)) |*declared| invariant.assert(!declared.source.per_element, @src());
         entry.retests.len = @intCast(self.retests.items.len - entry.retests.start);
         entry.generated.len = @intCast(self.generated.items.len - entry.generated.start);

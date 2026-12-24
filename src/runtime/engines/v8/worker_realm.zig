@@ -419,8 +419,7 @@ pub fn bindGlobalFields(context: *ffi.Context, instance: ?*runtime.Instance) voi
 /// it to a placeholder: for a global made from a template, it builds the
 /// global object's constructor function itself, and that function's prototype
 /// is a fresh object on Object.prototype, holding only `constructor`. The
-/// placeholder is an ordinary object, so it is what gets linked, exactly as
-/// window_properties.zig does for a Window:
+/// placeholder is an ordinary object, so it is what gets linked:
 ///   global -> placeholder -> DedicatedWorkerGlobalScope.prototype -> ...
 /// (or SharedWorkerGlobalScope.prototype, for a shared worker's realm).
 /// Its `constructor` goes, so `self.constructor` is the interface object.

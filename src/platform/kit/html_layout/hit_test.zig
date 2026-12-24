@@ -5,7 +5,7 @@
 //! descendants with z-index auto or 0 in tree order, then its positive
 //! layers; a positioned box paints its whole subtree at its layer. A box
 //! with visibility other than visible or pointer-events: none is not hit
-//! (its descendants still may be); a point outside an ancestor scroll
+//! (its descendants still may be), but for an svg element; a point outside an ancestor scroll
 //! container's padding box does not hit what that container clips. A hit
 //! on text or a pseudo-element's box answers its element; the root element
 //! answers any point in the viewport no box covers (Blink's hit test ends
@@ -30,13 +30,54 @@ const bottom = style_mod.bottom;
 const left = style_mod.left;
 
 /// The boxes of `tree` in painting order (back to front), in `allocator`
-/// (the caller owns it).
-pub fn paintOrder(tree: *const Tree, allocator: Allocator) Allocator.Error![]Index {
+/// (the caller owns it). Those of the top layer come after the page's, in the
+/// order that `top_layer` has their elements in.
+pub fn paintOrder(tree: *const Tree, top_layer: []const platform.LayoutNode, allocator: Allocator) Allocator.Error![]Index {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
+    const arena = arena_state.allocator();
     var out: std.ArrayList(Index) = .empty;
-    if (tree.root != box_tree.none) try stackingContext(tree, arena_state.allocator(), tree.root, &out);
+    if (tree.root != box_tree.none) {
+        try stackingContext(tree, arena, tree.root, &out);
+        for (try inTopLayer(tree, top_layer, arena)) |box| try stackingContext(tree, arena, box, &out);
+    }
     return allocator.dupe(Index, out.items);
+}
+
+/// The boxes in the top layer, the lowest first: by the place of their element
+/// in `top_layer` - those of one that is not there below the others, as the tree
+/// has them - and a ::backdrop right below its element (CSS Position 4 3.2).
+fn inTopLayer(tree: *const Tree, top_layer: []const platform.LayoutNode, arena: Allocator) Allocator.Error![]const Index {
+    if (!tree.has_top_layer) return &.{};
+    var tops: std.ArrayList(Top) = .empty;
+    try findTops(tree, tree.root, top_layer, arena, &tops);
+    sorting.stable(Top, tops.items, {}, struct {
+        fn lessThan(_: void, a: Top, b: Top) bool {
+            if (a.place != b.place) return a.place < b.place;
+            // The unnamed ones have no element in common.
+            return a.place != 0 and !a.element and b.element;
+        }
+    }.lessThan);
+    const out = try arena.alloc(Index, tops.items.len);
+    for (out, tops.items) |*box, item| box.* = item.box;
+    return out;
+}
+
+const Top = struct { place: usize, box: Index, element: bool };
+
+fn findTops(tree: *const Tree, index: Index, top_layer: []const platform.LayoutNode, arena: Allocator, tops: *std.ArrayList(Top)) Allocator.Error!void {
+    const box = tree.get(index);
+    if (box.style.top_layer) {
+        const element = tree.elementOf(index);
+        const place = for (top_layer, 1..) |node, at| (if (node.id == element.id) break at) else 0;
+        // (A backdrop is in its element's box, and so after it.)
+        const at = if (place == 0 and box.node_kind == .backdrop) for (tops.items, 0..) |found, i| (if (found.box == box.parent) break i) else tops.items.len else tops.items.len;
+        try tops.insert(arena, at, .{ .place = place, .box = index, .element = box.node_kind == .element });
+    }
+    // What a box skips is not painted, nor hit (CSS Contain 2 4).
+    if (box.style.content_visibility_hidden) return;
+    var it = tree.children(index);
+    while (it.next()) |child| try findTops(tree, child, top_layer, arena, tops);
 }
 
 const Layer = struct { z: i32, order: usize, box: Index };
@@ -58,6 +99,8 @@ fn stackingContext(tree: *const Tree, arena: Allocator, root: Index, out: *std.A
 
 fn collect(tree: *const Tree, arena: Allocator, index: Index, is_root: bool, flow: *std.ArrayList(Index), layers: *std.ArrayList(Layer)) Allocator.Error!void {
     const box = tree.get(index);
+    // One in the top layer is no part of what is around it.
+    if (!is_root and box.style.top_layer) return;
     // A box that holds its contents is a stacking context, `z-index` or not
     // (CSS Contain 2 3.3, 3.4).
     if (!is_root and box.holdsPositioned()) {
@@ -167,8 +210,9 @@ pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targe
     while (i > 0) {
         i -= 1;
         const box = tree.get(order[i]);
-        if (box.style.visibility != .visible) continue;
-        if (box.style.pointer_events_none and targets == .pointer) continue;
+        // An svg element is there whatever it says of itself: who asks knows
+        // what of its drawing is (protocol 6.9 hitTest).
+        if (box.replaced != .svg and (box.style.visibility != .visible or box.style.pointer_events_none and targets == .pointer)) continue;
         const at = if (fragments.inFixedSubtree(tree, order[i])) point else page;
         if (!contains(tree, box, at_origins[order[i]], seenFrom(moved, order[i], at))) continue;
         const element = tree.elementOf(order[i]);

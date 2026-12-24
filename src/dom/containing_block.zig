@@ -15,7 +15,9 @@
 //! - an absolute box's is the nearest ancestor box that contains absolutely
 //!   positioned descendants (`containsAbsolute`);
 //! - a fixed box's is the nearest that contains fixed-position descendants
-//!   (`containsFixed`), else the viewport, which no element is.
+//!   (`containsFixed`), else the viewport, which no element is;
+//! - that of a box in the top layer is the viewport or the initial containing
+//!   block, whatever is around it (CSS Position 4 3.1).
 //!
 //! "Generates a box" is the style engine's: display none on the element or
 //! a flat-tree ancestor, display: contents on the element, skipped contents
@@ -50,8 +52,9 @@ pub fn isContainingBlockAncestor(descendant: *Instance, ancestor: *Instance) boo
 }
 
 /// Blink LayoutObject::Container for `element`'s box: null for the
-/// viewport (the document element's container, and a fixed box's when no
-/// ancestor contains it) and when the box's style cannot be read.
+/// viewport (the document element's container, a fixed box's when no
+/// ancestor contains it, and the top layer's) and when the box's style cannot
+/// be read.
 fn container(element: *Instance) ?*Instance {
     const position = positionOf(element) orelse return null;
     var candidate = style_engine.flatTreeParentElement(element);
@@ -74,13 +77,14 @@ fn container(element: *Instance) ?*Instance {
 
 const Position = enum { in_flow, absolute, fixed };
 
-/// The box's positioning scheme. An SVG element inside an SVG fragment is
+/// The box's positioning scheme; null in the top layer. An SVG element inside an SVG fragment is
 /// not laid out by CSS boxes, and 'position' does not apply to it (SVG 2
 /// 6.1, "applies to"): its container is its parent.
 fn positionOf(element: *Instance) ?Position {
     if (svgContent(element)) return .in_flow;
     const held = (style_engine.computedStyle(element, null) catch return null) orelse return null;
     defer held.release();
+    if (held.style.keyword(.overlay) == .auto) return null;
     return switch (held.style.keyword(.position)) {
         .absolute => .absolute,
         .fixed => .fixed,

@@ -63,32 +63,43 @@ const Steps = struct {
         for (values) |value| say(" {d}", .{sizeOf(value)});
         say(",", .{});
     }
-    const hooks: protocol.ObservableArrayHooks = .{ .set_indexed_value = &set, .delete_indexed_value = &delete, .changed = &changed };
+    /// The owners told that their array is gone: how often, and the last.
+    // process-wide: as `text`
+    var gone: struct { times: usize = 0, owner: ?*runtime.Instance = null } = .{};
+    fn collected(owner: *runtime.Instance) void {
+        gone = .{ .times = gone.times + 1, .owner = owner };
+    }
+    const hooks: protocol.ObservableArrayHooks = .{ .set_indexed_value = &set, .delete_indexed_value = &delete, .changed = &changed, .collected = &collected };
 };
 
-/// The two arrays and their realm, for the natives below: `blobs[0]` of Blobs, `blobs[1]` of any value.
+/// The two arrays, for the natives below, and the owner of the first: `arrays[0]` of Blobs, `arrays[1]` of any value.
 // process-wide: a test's, set and read by one test at a time
-var made: struct { realm: runtime.Context, arrays: [2]runtime.JSValue } = undefined;
+var made: struct { owner: *runtime.Instance, arrays: [2]*protocol.ObservableArray } = undefined;
 
 /// `assign(which, value)`: the setter of an attribute whose array is that one. What the operation answers is thrown as a binding throws it.
 fn assign(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     const isolate = layout.isolateOf(info);
     const value = info.get(1);
     defer ffi.v8_Value_Dispose(value);
-    protocol.assignObservableArray(made.arrays[@intCast(layout.smiArgument(info, 0).?)], made.realm, .{ .handle = .{ .ptr = @ptrCast(value) } }) catch |err| switch (err) {
+    protocol.assignObservableArray(made.arrays[@intCast(layout.smiArgument(info, 0).?)], .{ .handle = .{ .ptr = @ptrCast(value) } }) catch |err| switch (err) {
         error.ExceptionPending => {},
         error.TypeError => v8.conversions.throwTypeError(isolate, "not a sequence"),
         else => v8.conversions.throwDOMException(isolate, @errorName(err), ""),
     };
 }
 
-/// `assignTo(value)`: the operation on a value that is no observable array: the name of its error.
-fn assignTo(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
-    const value = info.get(0);
-    defer ffi.v8_Value_Dispose(value);
-    const array: runtime.JSValue = .{ .handle = .{ .ptr = @ptrCast(value) } };
-    const refused = if (protocol.assignObservableArray(array, made.realm, array)) false else |err| err == error.OperationFailed;
-    layout.returnBool(layout.isolateOf(info), info, refused);
+/// `refused(which)`: whether every operation refuses that array, whose name it has still.
+fn refused(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const array = made.arrays[@intCast(layout.smiArgument(info, 0).?)];
+    var items: std.ArrayList(*runtime.Instance) = .empty;
+    defer items.deinit(testing.allocator);
+    const value: ?protocol.Owned = protocol.observableArrayValue(array) catch null;
+    if (value) |given| given.release();
+    const all = value == null and
+        std.meta.eql(protocol.assignObservableArray(array, .undefined), error.OperationFailed) and
+        std.meta.eql(protocol.replaceObservableArrayItems(array, &.{}), error.OperationFailed) and
+        std.meta.eql(protocol.observableArrayItems(array, testing.allocator, &items), error.OperationFailed);
+    layout.returnBool(layout.isolateOf(info), info, all);
 }
 
 /// `handlerOf(proxy)`: what a DevTools client is shown of any Proxy.
@@ -187,21 +198,28 @@ const Begin = struct {
     fn steps(self: *Begin) !void {
         Steps.len = 0;
         Steps.refuses = std.math.maxInt(usize);
-        made = .{ .realm = self.realm, .arrays = .{
+        Steps.gone = .{};
+        made = .{ .owner = self.owner, .arrays = .{
             try protocol.createObservableArray(self.realm, .{ .element = .{ .platform_object = &Steps.isBlob }, .hooks = &Steps.hooks, .owner = self.owner }),
             try protocol.createObservableArray(self.realm, .{}),
         } };
         const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
         const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return error.NoContext;
         defer ffi.v8_Context_Dispose(context);
-        for ([_][]const u8{ "list", "any" }, made.arrays) |name, array| try expose(isolate, context, name, @ptrCast(@alignCast(array.handle.ptr)));
-        inline for (.{ .{ "assign", assign }, .{ "assignTo", assignTo }, .{ "handlerOf", handlerOf }, .{ "told", told } } ++ if (layout.compared) .{.{ "moved", moved }} else .{}) |native| {
+        for ([_][]const u8{ "list", "any" }, made.arrays) |name, array| try exposeArray(isolate, context, name, array);
+        inline for (.{ .{ "assign", assign }, .{ "refused", refused }, .{ "handlerOf", handlerOf }, .{ "told", told } } ++ if (layout.compared) .{.{ "moved", moved }} else .{}) |native| {
             const template = ffi.v8_FunctionTemplate_New(isolate, native[1], null) orelse return error.TemplateFailed;
             defer ffi.v8_FunctionTemplate_Dispose(template);
             const function = ffi.v8_FunctionTemplate_GetFunction(template, context) orelse return error.FunctionFailed;
             defer ffi.v8_Function_Dispose(function);
             try expose(isolate, context, native[0], @ptrCast(function));
         }
+    }
+
+    fn exposeArray(isolate: *ffi.Isolate, context: *ffi.Context, name: []const u8, array: *protocol.ObservableArray) !void {
+        const value = try protocol.observableArrayValue(array);
+        defer value.release();
+        return expose(isolate, context, name, @ptrCast(@alignCast(value.value.handle.ptr)));
     }
 
     fn expose(isolate: *ffi.Isolate, context: *ffi.Context, name: []const u8, value: *ffi.Value) !void {
@@ -273,12 +291,11 @@ test "bst598 assign: an array of any value takes each as it is" {
     try page.expectOk("assign(1, any); [...any].join() === ',x' ? 'ok' : 'no'");
     try page.expectOk("assign(1, new Map([[1, 2]])); any.length === 1 && String(any[0]) === '1,2' ? 'ok' : 'no'");
     try page.expectOk("assign(1, []); any.length === 0 && any[0] === undefined ? 'ok' : 'no'");
-    // The host's own replacement, and a value that is not an observable array.
+    // The host's own replacement.
     const held = try protocol.evaluateClassicScript(page.realm, .{ .utf8 = "b[2]" }, "", null, .{ .report = ignoreReport });
     defer held.release();
     try protocol.replaceObservableArrayItems(made.arrays[1], &.{ held.value, held.value });
     try page.expectOk("any.length === 2 && any[0] === b[2] && any[1] === b[2] ? 'ok' : 'no'");
-    try page.expectOk("const element = new Document().implementation.createHTMLDocument('').body; [[], {}, new Proxy({}, {}), new Proxy([], element.style), new Proxy([], [].values()), element].every(assignTo) ? 'ok' : 'no'");
 }
 
 test "bst598 assign: what the list keeps lives as long as the array, whatever became of the Array it was read from" {
@@ -311,16 +328,113 @@ test "bst598 assign: a trap is called on its array's handler and on nothing else
         \\at('length') === 2 && at('\u0661length'.slice(1)) === 2 && at('1') === b[2] && at(String(1)) === b[2] &&
         \\['01', '-0', '1.0', '+1', ' 1', '1e0', '2', '4294967294', '4294967295', '42949672951', '\u0661', '', 'len', 'Length', Symbol()].every((key) => at(key) === undefined) ? 'ok' : 'no'
     );
-    // The Proxy goes and its handler does not: the array's state is there for as long as the handler.
+    // Whoever has the handler has the array: it is there still when the page has let go of the Proxy. (The two went apart when each
+    // had a handle, and the array was gone for its owner though its handler answered.)
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(page.agent));
     const before = v8.observable_array.liveCount(isolate);
+    try page.expectOk("!refused(0) ? 'ok' : 'no'");
+    try testing.expectEqual(@as(usize, 0), Steps.gone.times);
     try page.expectOk("delete globalThis.list; 'ok'");
     for (0..4) |_| protocol.requestGarbageCollection(page.agent);
     try testing.expectEqual(before, v8.observable_array.liveCount(isolate));
-    try page.expectOk("handler.get([], 'length', []) === 2 && handler.get([], '0', []) === b[1] ? 'ok' : 'no'");
+    try testing.expectEqual(@as(usize, 0), Steps.gone.times);
+    try page.expectOk("!refused(0) && handler.get([], 'length', []) === 2 && handler.get([], '0', []) === b[1] ? 'ok' : 'no'");
+    try page.expectOk("assign(0, [b[3]]); handler.get([], 'length', []) === 1 && handler.get([], '0', []) === b[3] ? 'ok' : 'no'");
     try page.expectOk("delete globalThis.handler; 'ok'");
     for (0..4) |_| protocol.requestGarbageCollection(page.agent);
     try testing.expectEqual(before - 1, v8.observable_array.liveCount(isolate));
+    try testing.expectEqual(@as(usize, 1), Steps.gone.times);
+    try testing.expect(Steps.gone.owner == made.owner);
+    // The state is gone now too. A Debug build finds the name in no agent's arrays; another trusts who keeps it to have forgotten it.
+    if (builtin.mode == .debug) try page.expectOk("refused(0) ? 'ok' : 'no'");
+}
+
+test "bst598 assign: an owner is told once that its array is gone, and one that went before is not" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expectOk("assign(0, [b[1]]); told(); 'ok'");
+    for (0..3) |_| protocol.requestGarbageCollection(page.agent);
+    try testing.expectEqual(@as(usize, 0), Steps.gone.times);
+    // The array in a cycle with what it has.
+    try page.expectOk("{ const some = new Blob(['a']); some.its = list; assign(0, [some]); } told(); delete globalThis.list; 'ok'");
+    for (0..4) |_| protocol.requestGarbageCollection(page.agent);
+    try testing.expectEqual(@as(usize, 1), Steps.gone.times);
+    try testing.expect(Steps.gone.owner == made.owner);
+    // Nobody is told anything of the array's end but that: no set step, no delete step.
+    try page.expectOk("told() === '' ? 'ok' : 'no'");
+    // The owner first, then its array.
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(page.agent));
+    const before = v8.observable_array.liveCount(isolate);
+    const held = try protocol.evaluateClassicScript(page.realm, .{ .utf8 = "new Blob()" }, "", null, .{ .report = ignoreReport });
+    var second: Second = .{ .realm = page.realm, .owner = protocol.convertToPlatformObject(page.realm, held.value) orelse return error.NoOwner };
+    try protocol.runInRealm(page.realm, Second.run, &second);
+    held.release();
+    try testing.expectEqual(before + 1, v8.observable_array.liveCount(isolate));
+    for (0..4) |_| protocol.requestGarbageCollection(page.agent);
+    try page.expectOk("second.length === 0 ? 'ok' : 'no'");
+    try page.expectOk("delete globalThis.second; 'ok'");
+    for (0..4) |_| protocol.requestGarbageCollection(page.agent);
+    try testing.expectEqual(before, v8.observable_array.liveCount(isolate));
+    try testing.expectEqual(@as(usize, 1), Steps.gone.times);
+}
+
+/// An array of an owner that no script has, `second` in script.
+const Second = struct {
+    realm: runtime.Context,
+    owner: *runtime.Instance,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *Second = @ptrCast(@alignCast(data.?));
+        const array = protocol.createObservableArray(self.realm, .{ .element = .{ .platform_object = &Steps.isBlob }, .hooks = &Steps.hooks, .owner = self.owner }) catch return;
+        const isolate = ffi.v8_Isolate_GetCurrent() orelse return;
+        const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
+        defer ffi.v8_Context_Dispose(context);
+        Begin.exposeArray(isolate, context, "second", array) catch return;
+    }
+};
+
+/// 1,000 arrays of one owner, `array0` and on in script, and how many handles V8 had more when they were made.
+const Many = struct {
+    const count = 1000;
+    realm: runtime.Context,
+    owner: *runtime.Instance,
+    handles: ?c_int = null,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *Many = @ptrCast(@alignCast(data.?));
+        const isolate = ffi.v8_Isolate_GetCurrent() orelse return;
+        const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
+        defer ffi.v8_Context_Dispose(context);
+        const before = ffi.v8_Debug_GlobalHandleCounter(isolate);
+        var name: [16]u8 = undefined;
+        for (0..count) |i| {
+            const array = protocol.createObservableArray(self.realm, .{ .element = .{ .platform_object = &Steps.isBlob }, .hooks = &Steps.hooks, .owner = self.owner }) catch return;
+            Begin.exposeArray(isolate, context, std.fmt.bufPrint(&name, "array{d}", .{i}) catch return, array) catch return;
+        }
+        self.handles = ffi.v8_Debug_GlobalHandleCounter(isolate) - before;
+    }
+};
+
+test "bst598 assign: 1,000 arrays take 1,000 handles of V8's, and what is not kept gives its handle back" {
+    const page = try Page.open();
+    defer page.close();
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(page.agent));
+    const arrays = v8.observable_array.liveCount(isolate);
+    var many: Many = .{ .realm = page.realm, .owner = made.owner };
+    try protocol.runInRealm(page.realm, Many.run, &many);
+    try testing.expectEqual(arrays + Many.count, v8.observable_array.liveCount(isolate));
+    // V8 has room for handles in blocks, and keeps a block until the isolate ends: an array of two took twice the room (GitHub #1138).
+    try testing.expectEqual(@as(?c_int, Many.count), many.handles);
+    try page.expectOk("array0.push(b[1]); array999.push(b[2]); array999.its = array0; 'ok'");
+    for (0..3) |_| protocol.requestGarbageCollection(page.agent);
+    try page.expectOk("text(array0) === '1' && text(array999) === '2' && array999.its === array0 && array1.length === 0 ? 'ok' : 'no'");
+    const with_all = ffi.v8_Debug_GlobalHandleCounter(isolate);
+    try page.expectOk("for (let i = 1; i < 999; i++) delete globalThis['array' + i]; 'ok'");
+    for (0..4) |_| protocol.requestGarbageCollection(page.agent);
+    try testing.expectEqual(arrays + 2, v8.observable_array.liveCount(isolate));
+    // The engine has handles of its own that a collection ends or a script begins.
+    try testing.expect(with_all - ffi.v8_Debug_GlobalHandleCounter(isolate) >= Many.count - 50);
+    try page.expectOk("text(array0) === '1' && text(array999) === '2' && array999.its === array0 ? 'ok' : 'no'");
 }
 
 test "bst598 assign: an Array's items read a word out of place are noticed" {

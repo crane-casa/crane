@@ -590,7 +590,7 @@ fn fontRuleDiscovery() !void {
     const imported = try dom.style.SheetRecord.create(std.testing.allocator, "@font-face {font-family: imported-face; src: local(cr1)}", .{});
     var context = record.urlContext(document);
     try record.attachImport(record.parseOptions(&context), 0, imported);
-    dom.style.sheetsChanged(document);
+    dom.style.sheetFlagsChanged(document, record);
 
     const Capture = struct {
         families: [8][]const u8 = undefined,

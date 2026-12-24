@@ -49,6 +49,9 @@
 //! binding map" below): strictly for interfaces, namespaces and helpers, and as
 //! a ratchet over tools/impls_naming_baseline.txt for mixin impls.
 //!
+//! And that an impl's setter of a reflected attribute says why it is there (see
+//! "Setters of reflected attributes" below), with no baseline.
+//!
 //! And it ratchets unchecked state reads (see "Unchecked state reads" below):
 //! `X.getState(State).own._internal` read outside an impl's own init/deinit,
 //! per file and function, over tools/impls_unchecked_state_baseline.txt.
@@ -741,6 +744,75 @@ pub fn unroutedFunctions(gpa: std.mem.Allocator, mixin: []const u8, text: []cons
 }
 
 // ---------------------------------------------------------------------------
+// Setters of reflected attributes
+// ---------------------------------------------------------------------------
+//
+// A [Reflect] attribute's setter steps are "set the content attribute" (HTML
+// 2.6.1), which its generated interface does by itself where the impl has no
+// setter. One that an impl has does the same another way, and keeps the
+// attribute off the direct path (dom.reflection.directSetter): thirty did,
+// and `a.rel = 'noopener'` took three times what `a.target = '_blank'` does
+// (GitHub #963). So a setter that an impl has for such an attribute says why,
+// in a line of the comment right above it:
+//
+//     // own setter: a size is limited to positive numbers
+//     pub fn set_size(instance: *runtime.Instance, value: u32) anyerror!void {
+
+const own_setter_marker = "// own setter: ";
+
+/// The setters that `generated`, an interface's or a mixin's file, writes
+/// itself where the impl has none: the line that asks for the impl's stands in
+/// front of a `reflection.set`.
+pub fn reflectingSetters(gpa: std.mem.Allocator, generated: []const u8) !std.ArrayList([]const u8) {
+    var out: std.ArrayList([]const u8) = .empty;
+    errdefer out.deinit(gpa);
+    const asks = "Impl, \"set_";
+    var asked: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, generated, '\n');
+    while (lines.next()) |raw| {
+        const code = codeOf(raw);
+        if (asked.len != 0 and std.mem.indexOf(u8, code, "reflection.set(") != null) try appendName(gpa, &out, asked);
+        asked = "";
+        const at = std.mem.indexOf(u8, code, asks) orelse continue;
+        if (std.mem.indexOf(u8, code, "return try ") != null) asked = identAt(code, at + asks.len - "set_".len);
+    }
+    return out;
+}
+
+/// The setters that `text`, an impl's file, has of `reflecting` with no word
+/// why.
+pub fn unexplainedSetters(gpa: std.mem.Allocator, text: []const u8, reflecting: []const []const u8) !std.ArrayList(ApiFn) {
+    var out: std.ArrayList(ApiFn) = .empty;
+    errdefer out.deinit(gpa);
+    if (reflecting.len == 0) return out;
+    var fns = try apiFunctions(gpa, text);
+    defer fns.deinit(gpa);
+    for (fns.items) |f| {
+        if (contains(reflecting, f.name) and !saysWhy(text, f.line)) try out.append(gpa, f);
+    }
+    return out;
+}
+
+/// Whether a line of the comment that ends right above `line`, counted from
+/// 1, is an own setter's.
+fn saysWhy(text: []const u8, line: u32) bool {
+    var said = false;
+    var number: u32 = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        number += 1;
+        if (number == line) return said;
+        const trimmed = std.mem.trim(u8, raw, " \t");
+        if (!std.mem.startsWith(u8, trimmed, "//")) {
+            said = false;
+        } else if (std.mem.startsWith(u8, trimmed, own_setter_marker)) {
+            said = trimmed.len > own_setter_marker.len;
+        }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 // Unchecked state reads
 // ---------------------------------------------------------------------------
 //
@@ -1073,6 +1145,8 @@ pub fn main(init: std.process.Init) !void {
     // for helpers; a ratchet for mixin impls.
     var name_misuse: std.ArrayList(struct { path: []const u8, violation: NameViolation }) = .empty;
     var unrouted: Counts = .empty;
+    // The setters of reflected attributes that say nothing of why they are there.
+    var own_setters: std.ArrayList(struct { path: []const u8, setter: ApiFn }) = .empty;
     {
         var dir = try std.Io.Dir.cwd().openDir(io, "src/webidl/impls", .{ .iterate = true });
         defer dir.close(io);
@@ -1096,6 +1170,9 @@ pub fn main(init: std.process.Init) !void {
             if (kind == .bound_type) {
                 const generated = try std.Io.Dir.cwd().readFileAlloc(io, generated_path.?, arena, .limited(16 << 20));
                 bound = try boundNames(arena, name, generated);
+                const reflecting = try reflectingSetters(arena, generated);
+                const own = try unexplainedSetters(arena, text, reflecting.items);
+                for (own.items) |setter| try own_setters.append(arena, .{ .path = path, .setter = setter });
             }
             const found = try nameViolations(arena, kind, text, bound.items);
             for (found.items) |v| try name_misuse.append(arena, .{ .path = path, .violation = v });
@@ -1165,6 +1242,21 @@ pub fn main(init: std.process.Init) !void {
             \\is done - whether an edge was drawn to the child - and read that at the
             \\end; let go of an edge without asking (engine.forgetTracedChild); ask
             \\`everHadEngine()` where it is the context that decides.
+            \\
+        , .{});
+        try out.flush();
+        std.process.exit(1);
+    }
+
+    if (own_setters.items.len > 0) {
+        try out.print("reflected attributes: {d} hand-written setter(s) with no word why.\n\n", .{own_setters.items.len});
+        for (own_setters.items) |own| try out.print("  {s}:{d}: {s}\n", .{ own.path, own.setter.line, own.setter.name });
+        try out.print(
+            \\
+            \\The generated interface sets the content attribute of a [Reflect] attribute
+            \\by itself, and on the direct path; a setter in the impl keeps it off that
+            \\path. Delete it, or say in the comment right above it what the attribute's
+            \\setter steps have beside that: `// own setter: <why>`.
             \\
         , .{});
         try out.flush();
@@ -1806,6 +1898,60 @@ test "nothing binds a helper; a mixin's public names are left to the ratchet" {
     try testing.expectEqual(@as(usize, 1), mixin.items.len);
     try testing.expectEqualStrings("call_y", mixin.items[0].name);
     try testing.expectEqual(NameViolation.Reason.private, mixin.items[0].reason);
+}
+
+test "a setter that the generated file reflects by itself is found, and one of an event handler or with steps of its own is not" {
+    const generated =
+        \\const AImpl = @import("impls").A;
+        \\pub fn set_rel(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
+        \\    if (comptime @hasDecl(AImpl, "set_rel")) return try AImpl.set_rel(instance, value);
+        \\    try reflection.set(runtime.DOMString, instance, .{ .name = "rel" }, value);
+        \\}
+        \\pub fn set_onclick(instance: *runtime.Instance, value: Handler) anyerror!void {
+        \\    if (comptime @hasDecl(AImpl, "set_onclick")) return try AImpl.set_onclick(instance, value);
+        \\    try event_handlers.set(instance, "click", value);
+        \\}
+        \\pub fn set_text(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
+        \\    try AImpl.set_text(instance, value);
+        \\}
+        \\// if (comptime @hasDecl(AImpl, "set_rev")) return try AImpl.set_rev(instance, value);
+        \\//     try reflection.set(runtime.DOMString, instance, .{ .name = "rev" }, value);
+        \\
+    ;
+    var found = try reflectingSetters(testing.allocator, generated);
+    defer found.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), found.items.len);
+    try testing.expectEqualStrings("set_rel", found.items[0]);
+}
+
+test "an impl's setter of a reflected attribute says why right above it" {
+    const text =
+        \\/// Setter for rel.
+        \\pub fn set_rel(i: *I, v: S) !void {}
+        \\/// Setter for size
+        \\// own setter: limited to positive numbers
+        \\pub fn set_size(i: *I, v: u32) !void {}
+        \\// own setter: said of the one below, and not of the next
+        \\/// (With more behind it.)
+        \\pub fn set_min(i: *I, v: S) !void {}
+        \\
+        \\pub fn set_max(i: *I, v: S) !void {}
+        \\// own setter:
+        \\pub fn set_step(i: *I, v: S) !void {}
+        \\pub fn set_text(i: *I, v: S) !void {}
+        \\
+    ;
+    var found = try unexplainedSetters(testing.allocator, text, &.{ "set_rel", "set_size", "set_min", "set_max", "set_step" });
+    defer found.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 3), found.items.len);
+    for ([_][]const u8{ "set_rel", "set_max", "set_step" }, [_]u32{ 2, 10, 12 }, found.items) |name, line, one| {
+        try testing.expectEqualStrings(name, one.name);
+        try testing.expectEqual(line, one.line);
+    }
+    // Of an impl whose generated file reflects nothing by itself nothing is asked.
+    var none = try unexplainedSetters(testing.allocator, text, &.{});
+    defer none.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), none.items.len);
 }
 
 test "a mixin function is routed only when some code calls it" {

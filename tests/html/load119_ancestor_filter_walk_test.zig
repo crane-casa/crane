@@ -164,6 +164,30 @@ test "a positional rule the walk's ancestor filter rejects reads no position: a 
     try helpers.onFreshThread(rejectedPositionalRuleReadsNoPosition);
 }
 
+fn itemsOneAtATime() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // The same rule and a list whose items come one at a time, each with an
+    // update of its own (GitHub #1086): an update of two elements makes the
+    // filter for it, though a filter costs more than the two matches would. An
+    // item that was matched without one had the list marked, and each later
+    // insertion resolved every item.
+    try page.run(
+        \\document.head.innerHTML = '<style>.list > li:nth-child(2n) { color: rgb(0, 128, 0) } li { transition: opacity 0.2s }</style>';
+        \\const list = document.createElement('ul');
+        \\list.id = 'list';
+        \\document.body.append(list);
+        \\for (let i = 0; i < 100; i++) { const li = document.createElement('li'); li.innerHTML = '<a>x</a>'; list.append(li); document.body.clientHeight; }
+    );
+    const count = try resolutionsDuring(page, "const li = document.createElement('li'); li.innerHTML = '<a>n</a>'; document.getElementById('list').prepend(li);");
+    if (count > 20) std.debug.print("a prepend to a list whose 100 items came one at a time resolved {d} styles\n", .{count});
+    try testing.expect(count <= 20);
+}
+
+test "items that come one at a time leave no position read by a rule for another list" {
+    try helpers.onFreshThread(itemsOneAtATime);
+}
+
 // [ruling load119-40]: two false negatives. (1) The filter's 8-bit counters
 // saturated at 255 on add and were decremented on remove, so a slot that
 // had seen more than 255 adds went back to 0 while a matching ancestor was
@@ -374,8 +398,9 @@ fn markedSubtreesShareTheFilter() !void {
     const page = try helpers.Page.open();
     defer page.close();
     // 20 cards in one section (perf_bench's ancestorToggle shape): the
-    // toggle marks the 20 titles, each a marked root with 40 links inside -
-    // a subtree large enough for the filter (engine filtered_subtree_nodes).
+    // toggle marks the 20 titles, each a marked root with 40 links inside:
+    // more candidates than are matched before a filter pays
+    // (ancestor_filter.Walk.pays).
     try page.run(
         \\window.mql = matchMedia('all');
         \\document.head.innerHTML = '<style>.card { transition: opacity 0.2s } .section.zone .title { color: rgb(0, 120, 0) } .card a { margin-left: 1px }</style>';
@@ -417,8 +442,9 @@ fn sharedFilterAcrossSubtrees() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(
-        \\document.head.innerHTML = '<style>.w { transition: opacity 0.2s } .k { color: rgb(1, 1, 1) } .a .leaf { margin-left: 1px } .b .leaf { margin-left: 2px } .c .leaf { margin-left: 3px }</style>';
-        \\// 40 fillers in each root: a subtree large enough for the filter.
+        \\// 40 rules more for the leaves, of which the filter pays at the first (ancestor_filter.Walk.pays).
+        \\const more = Array.from({ length: 40 }, (_, i) => `.no${i} .leaf { margin-left: 9px }`).join(' ');
+        \\document.head.innerHTML = `<style>.w { transition: opacity 0.2s } .k { color: rgb(1, 1, 1) } .a .leaf { margin-left: 1px } .b .leaf { margin-left: 2px } .c .leaf { margin-left: 3px } ${more}</style>`;
         \\const fill = '<i>f</i>'.repeat(40);
         \\document.body.innerHTML =
         \\  '<div class="a"><div><div><div class="w" id="w1"><b class="leaf" id="l1">1</b>' + fill + '</div></div></div></div>' +
@@ -456,12 +482,11 @@ test "one update's shared ancestor filter holds each marked root's ancestors - d
     try helpers.onFreshThread(sharedFilterAcrossSubtrees);
 }
 
-/// Two marked roots in one update, one just under the filter's threshold
-/// (engine filtered_subtree_nodes: 64 nodes) and one just over: 31 and 32
-/// children of an element and a text node each, with the root, 63 and 65
-/// nodes. The one under is matched unfiltered, the one over through the
-/// filter; their elements' styles are the same (Debug builds match every
-/// rejected candidate too).
+/// Two marked roots in one update, with 31 and 32 children of three
+/// candidates each: the first of them are matched unfiltered, before a filter
+/// pays (ancestor_filter.Walk.pays), and the others through it; their
+/// elements' styles are the same (Debug builds match every rejected candidate
+/// too).
 fn thresholdSidesAgree() !void {
     const page = try helpers.Page.open();
     defer page.close();
@@ -483,11 +508,10 @@ fn thresholdSidesAgree() !void {
         \\if (under[1] !== 'rgb(1, 1, 1) 1px 2px') throw new Error('child 1: ' + under[1]);
         \\if (over[31] !== 'rgb(1, 1, 1) 1px 2px') throw new Error('over child 31: ' + over[31]);
     );
-    // The subtree over the threshold went through the filter: `.zz i` was
-    // rejected for its 32 children.
+    // `.zz i` was rejected for all children but the first ones.
     if (builtin.mode == .debug) try testing.expect((try rejections(page)) - before >= 32);
 }
 
-test "a marked subtree just under the filter's threshold and one just over it give their elements the same styles" {
+test "the elements that an update matches before its filter pays and those after have the same styles" {
     try helpers.onFreshThread(thresholdSidesAgree);
 }

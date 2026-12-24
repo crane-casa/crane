@@ -30,29 +30,8 @@ pub const ImplError = error{
     SyntaxError,
 };
 
-/// Internal state for DocumentFragment implementation
-pub const InternalState = struct {
-    /// Kept by value in this interface's own State (runtime.OwnState, the
-    /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
-    pub const embedded_in_state = true;
-
-    /// Nothing to end: a template's contents name their template and hold nothing of it (dom.plain_teardown).
-    pub const plain_teardown: dom.plain_teardown.Level = .fragment;
-
-    // No allocator copy (lane perf2 batch 7): nothing read it - 16 bytes on
-    // every fragment. What a node allocates is its Browser's
-    // (runtime.allocatorOf), the allocator it was made with (asserted in
-    // Node's initOwn).
-
-    /// The template that owns this fragment, null for ordinary fragments.
-    /// ShadowRoot exposes its own host through the ShadowRoot interface.
-    host: ?*runtime.Instance = null,
-    host_generation: u64 = 0,
-
-    pub fn deinit(self: *InternalState) void {
-        _ = self;
-    }
-};
+/// Its own state: whose contents it is, which src/dom reads (dom.template_contents).
+pub const InternalState = dom.template_contents.FragmentState;
 
 // Its internal state, in its own generated State (`own._internal`): runtime.OwnState.
 const utils = @import("webidl").utils;
@@ -61,32 +40,6 @@ const Registry = runtime.OwnState(State, InternalState);
 pub fn installHooks() void {
     // Its states left at its Browser's end (Browser.deinit).
     @import("dom").teardown_sweeps.install(.node_types, &sweepRemaining);
-    dom.template_contents.install(.{ .set_host = &setTemplateHost, .host = &templateHost, .clear_host = &clearTemplateHost });
-}
-
-/// The template whose contents this fragment is: a native pointer, checked by
-/// generation on every read (`templateHost`). No edge is traced to the
-/// template's wrapper: that made a wrapper for a template script had not seen
-/// yet - from then on the collector's to free with it - and a constructor
-/// binding the template to NewTarget's object would replace that wrapper
-/// (PR-M1). The template owns the fragment natively instead
-/// (`dom.template_contents.ownedByLiveTemplate`).
-fn setTemplateHost(fragment: *runtime.Instance, host: *runtime.Instance) !void {
-    const internal = Registry.get(fragment) orelse return error.InvalidStateError;
-    internal.host = host;
-    internal.host_generation = runtime.SlabAllocator.generationOf(host);
-}
-
-fn clearTemplateHost(fragment: *runtime.Instance) void {
-    const internal = Registry.get(fragment) orelse return;
-    internal.host = null;
-    internal.host_generation = 0;
-}
-
-fn templateHost(fragment: *runtime.Instance) ?*runtime.Instance {
-    const internal = Registry.get(fragment) orelse return null;
-    const host = internal.host orelse return null;
-    return if (runtime.SlabAllocator.generationOf(host) == internal.host_generation) host else null;
 }
 
 /// Public function to get internal state (for other impls that need it)
@@ -109,12 +62,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 
 /// DocumentFragment's own teardown: the generated chain runs Node's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    // Get internal state from registry (where it was stored in init)
-    if (Registry.get(instance)) |internal| {
-        internal.deinit();
-        // Remove from registry to prevent double-free
-        Registry.remove(instance);
-    }
+    Registry.remove(instance);
 }
 
 /// Constructor implementation

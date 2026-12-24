@@ -741,7 +741,7 @@ pub extern fn v8_ObjectTemplate_SetValueIteratorToArrayMethods(self: *ObjectTemp
 
 pub extern fn v8_ObjectTemplate_SetWithAttributes(
     self: *ObjectTemplate,
-    name: *String,
+    name: *Name,
     value: *Value,
     attributes: c_int,
 ) void;
@@ -3449,7 +3449,6 @@ pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
 pub extern fn v8_Debug_ArraysOnHeap(isolate: ?*Isolate) u64;
 
 pub extern fn v8_FunctionTemplate_Inherit(tpl: *FunctionTemplate, parent: *FunctionTemplate) void;
-pub extern fn v8_FunctionTemplate_SetPrototypeProviderTemplate(self: *FunctionTemplate, provider: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetLength(tpl: *FunctionTemplate, length: c_int) void;
 
 /// Check if an object is an instance of this FunctionTemplate.
@@ -5235,6 +5234,26 @@ pub extern fn v8_FunctionCallbackInfo_KeepArgument(info: *const FunctionCallback
 /// `v8_Object_SetTracedField` both ways between two wrappers, in one call. `same_object_owner`: `a`'s Instance, when `b` is the object of a
 /// [SameObject] attribute of its: the pair is noted as tied then, as `v8_Object_LinkSameObject` notes one.
 pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int, same_object_owner: ?*const anyopaque) bool;
+/// A value of a state (v8_wrapper.cpp ContinuationValue): a handle, or a number that needs none.
+pub const ContinuationValue = extern struct {
+    handle: ?*Value = null,
+    number: f64 = 0,
+    kind: Kind = .undefined,
+
+    pub const Kind = enum(u32) { undefined = 0, handle = 1, number = 2 };
+};
+/// What V8 hands on to the jobs that come of what runs now (v8_wrapper.cpp, "The continuation state"): a new state of `context`'s realm
+/// with `values`, `continuation_values_most` of them at most, their handles BORROWED. False, and nothing changed, when V8 could not make
+/// it.
+pub extern fn v8_Isolate_SetContinuation(isolate: *Isolate, context: *Context, values: [*]const ContinuationValue, count: usize) bool;
+pub const continuation_values_most = 2;
+/// None. It cannot fail, and runs no script.
+pub extern fn v8_Isolate_ClearContinuation(isolate: *Isolate) void;
+/// Whether what runs now has a state.
+pub extern fn v8_Isolate_HasContinuation(isolate: *Isolate) bool;
+/// The value at `place` of the state that what runs now has, into `out`, its handle a Global the caller owns: undefined for none, and for
+/// another realm's state.
+pub extern fn v8_Isolate_ContinuationValue(isolate: *Isolate, context: *Context, place: usize, out: *ContinuationValue) void;
 /// A wrapper kept on the caller's frame while the caller makes another, which
 /// may collect it (v8_wrapper.cpp WrapperKeep: a handle scope and its one
 /// local). Entered and left like a scope: what is entered inside is left first.
@@ -6199,16 +6218,16 @@ pub extern fn v8_ReplSession_Dispatch(session: *ReplSession, group: c_int, json:
 /// Array target, a null-prototype handler with the eight `traps` (in order:
 /// defineProperty, deleteProperty, get, getOwnPropertyDescriptor, has,
 /// ownKeys, preventExtensions, set) - the isolate's handler template's,
-/// shared by its realm's arrays - and with an empty list and `state` in its
-/// fields. `made_traps`: this call made the template. The Proxy, and in
-/// `handler` its handler, each OWNED (a new Global); null on failure.
-pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool, handler: *?*Object) ?*Object;
+/// shared by its realm's arrays - and with an empty list, `state` and the
+/// Proxy in its fields. `made_traps`: this call made the template. The
+/// handler, OWNED (a new Global); null on failure.
+pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool) ?*Object;
+/// The Proxy of the array whose handler is `handler`, a handle that is not
+/// empty. OWNED (a new Global).
+pub extern fn v8_ObservableArray_Value(handler: *Object) *Value;
 /// The state of the array whose trap this is (its handler's, the this
 /// value); null once forgotten. No handle.
 pub extern fn v8_ObservableArray_State(info: *const FunctionCallbackInfo) ?*anyopaque;
-/// The state of the array whose Proxy `proxy` is (its handler's); null for
-/// anything else. No handle.
-pub extern fn v8_ObservableArray_StateOfProxy(proxy: *Value) ?*anyopaque;
 /// The array of `handler`, a handle that may be empty, has no state from here
 /// on. V8 API: never from a first-pass weak callback.
 pub extern fn v8_ObservableArray_Forget(handler: *Object) void;

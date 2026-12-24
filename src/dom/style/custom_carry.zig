@@ -19,9 +19,9 @@
 //! holds (Element::PropagateInheritedProperties, core/dom/element.cc;
 //! StyleRecalcChange::kIndependentInherit), and WebKit does so for a few properties
 //! that are not custom ones (ResolutionType::FastPathInherit,
-//! style/StyleTreeResolver.cpp). Both make each element another style. Here a style is
-//! its element's own (matched_properties_cache.zig hands out clones), and it takes the
-//! record in place, unless a caller reads it now.
+//! style/StyleTreeResolver.cpp). Both make each element another style. Here an element
+//! that has a style by itself takes the record in place, and those that share one
+//! (matched_properties_cache.zig) share what is made of it.
 //!
 //! Debug builds compute each style that took a value again and compare the two
 //! (`Job.check`).
@@ -59,6 +59,9 @@ pub const Job = struct {
     check: if (checked) Check else void,
     /// The styles, pseudo-elements' too, that took a value.
     carried: usize = 0,
+    /// What the styles became that elements share, or an entry of the cache holds, with
+    /// the custom properties `new` in place of `old`. Both are held.
+    given: std.AutoArrayHashMapUnmanaged(*ComputedStyle, struct { old: ?*CustomProperties, new: ?*CustomProperties, has: *ComputedStyle }) = .empty,
 
     pub const Check = struct {
         context: *anyopaque,
@@ -89,18 +92,45 @@ pub const Job = struct {
     /// `cached`, which does not read a name that changed, has its custom properties
     /// from a style with `new` in place of `old`.
     fn give(self: *Job, cached: *Cached, old: ?*CustomProperties, new: ?*CustomProperties) Allocator.Error!void {
-        const has = cached.style.custom;
-        const record = if (has == old or CustomProperties.eql(has, old)) retained(new) else try self.over(new, has.?, old);
-        errdefer if (record) |r| r.release();
-        // What a caller holds stays as it is for it.
-        if (cached.style.refs != 1) {
-            const own = try cached.style.clone(cached.style.allocator);
-            cached.style.release();
-            cached.style = own;
+        const had = cached.style;
+        if (had.refs == 1) {
+            const record = try self.recordOf(had, old, new);
+            if (had.custom) |r| r.release();
+            had.custom = record;
+        } else {
+            // What the matched-properties cache holds, and a caller, stays as it is for
+            // them; and what an element makes of a style, the next one with it takes.
+            const known = try self.given.getOrPut(self.allocator, had);
+            if (!known.found_existing or known.value_ptr.old != old or known.value_ptr.new != new) {
+                errdefer if (!known.found_existing) self.given.swapRemoveAt(known.index);
+                const record = try self.recordOf(had, old, new);
+                errdefer if (record) |r| r.release();
+                const has = try had.clone(had.allocator);
+                if (has.custom) |r| r.release();
+                has.custom = record;
+                if (known.found_existing) known.value_ptr.has.release() else had.retain();
+                known.value_ptr.* = .{ .old = old, .new = new, .has = has };
+            }
+            known.value_ptr.has.retain();
+            cached.style = known.value_ptr.has;
+            had.release();
         }
-        cached.style.custom = record;
-        if (has) |r| r.release();
         self.carried += 1;
+    }
+
+    /// What `style`'s custom properties over `old` are over `new`: retained.
+    fn recordOf(self: *const Job, style: *const ComputedStyle, old: ?*CustomProperties, new: ?*CustomProperties) Allocator.Error!?*CustomProperties {
+        const has = style.custom;
+        return if (has == old or CustomProperties.eql(has, old)) retained(new) else try self.over(new, has.?, old);
+    }
+
+    /// The walk is over: lets go of `given`.
+    fn end(self: *Job) void {
+        for (self.given.keys(), self.given.values()) |had, given| {
+            had.release();
+            given.has.release();
+        }
+        self.given.deinit(self.allocator);
     }
 
     /// What `own`, an element's record over `old`, is over `new`: retained.
@@ -187,6 +217,7 @@ pub fn carry(job: *Job, from: *NodeBase, serial: u32, old: ?*CustomProperties, s
     defer {
         for (levels.items) |*level| if (level.held) |record| record.release();
         levels.deinit(lists);
+        job.end();
     }
     var top = Level.below(from, 0) orelse return true;
     top.serial = serial;

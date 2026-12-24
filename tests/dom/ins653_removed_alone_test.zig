@@ -78,6 +78,14 @@ test "the removal of an element no designation ever named calls no step for one,
     dom.focused_area.set(page.document, null);
     try testing.expectEqual(@as(usize, 2), removingSteps(hovered));
     try testing.expectEqual(@as(usize, 2), removingSteps(focused));
+
+    // Where script scrolled an element, the step that ends its place is the third, for one that was named alone (GitHub #1125).
+    dom.layout_source.markScrolled(page.document, child);
+    try testing.expectEqual(@as(usize, 3), removingSteps(child));
+    try testing.expectEqual(@as(usize, 3), removingSteps(other));
+    try testing.expectEqual(@as(usize, 3), removingSteps(hovered));
+    const last = try page.add(page.html, "i");
+    try testing.expectEqual(@as(usize, 0), removingSteps(last));
 }
 
 test "the removal of an element whose style nothing asked for calls no CSS transitions' step, alone or in a subtree" {

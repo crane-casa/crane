@@ -70,10 +70,12 @@ test "ShadowRoot's embedded state keeps no allocator copy" {
     try expectNoField(Embedded(interfaces.ShadowRoot.State), .{"allocator"});
 }
 
-test "EventTarget's embedded state keeps no current event: 8 bytes" {
+test "EventTarget's embedded state keeps no current event: the list and its first listener's place" {
     const E = Embedded(interfaces.EventTarget.State);
     try expectNoField(E, .{ "allocator", "current_event" });
     // One pointer to the listener block (lane lis1): 24 with the listener
-    // list 8, the handler map 8 and listeners_watched 1 (padded to 8).
-    try expectSize(E, 8);
+    // list 8, the handler map 8 and listeners_watched 1 (padded to 8). And
+    // that block's 40 bytes, for a target that is no node (lane evt657's
+    // round 50; a node keeps no state of this level).
+    try expectSize(E, 48);
 }

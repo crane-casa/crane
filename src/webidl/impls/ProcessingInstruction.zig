@@ -51,7 +51,7 @@ pub const InternalState = struct {
     sheet: ?*dom.style.SheetRecord = null,
     sheet_document: ?*runtime.Instance = null,
     sheet_document_generation: u64 = 0,
-    load: u64 = 0,
+    load: style_sheet_loading.Name = .none,
     in_prolog: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) InternalState {
@@ -62,9 +62,9 @@ pub const InternalState = struct {
     }
 
     pub fn deinit(self: *InternalState, instance: *runtime.Instance) void {
-        style_sheet_loading.elementGone(instance);
-        self.load = 0;
-        removeSheet(instance, self);
+        style_sheet_loading.elementGone(instance, self.load);
+        self.load = .none;
+        removeSheet(self);
         if (self.target.len > 0) self.allocator.free(self.target);
         self.target = "";
         if (self.attributes) |attributes| {
@@ -120,7 +120,7 @@ fn sweepLive(scope: *runtime.BrowserScope) void {
         if (getInternal(instance.*)) |internal| {
             if (internal.sheet) |record| {
                 internal.sheet = null;
-                style_block.releaseSweptSheet(instance.*, record, internal.sheet_document, internal.sheet_document_generation);
+                style_block.releaseSweptSheet(record, internal.sheet_document, internal.sheet_document_generation);
                 internal.sheet_document = null;
             }
             internal.deinit(instance.*);
@@ -252,9 +252,9 @@ fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
 fn updateStyleSheet(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     const previous_load = internal.load;
-    internal.load = 0;
-    defer if (previous_load != 0) style_sheet_loading.cancel(instance, previous_load);
-    removeSheet(instance, internal);
+    internal.load = .none;
+    defer if (!previous_load.isNone()) style_sheet_loading.cancel(instance, previous_load);
+    removeSheet(internal);
     if (!internal.in_prolog or !std.mem.eql(u8, internal.target, "xml-stylesheet")) return;
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
     if ((interfaces.Document.get_defaultView(document) catch null) == null) return;
@@ -284,7 +284,7 @@ fn updateStyleSheet(instance: *runtime.Instance) void {
     // XML's stack-local parser cannot suspend yet. The load is asynchronous
     // and delays load, but enters no parser-blocking set until the XML
     // parser gains its document-load continuation (streamnav).
-    internal.load = style_sheet_loading.startLink(instance, .{ .href = href }, false) orelse 0;
+    internal.load = style_sheet_loading.startLink(instance, .{ .href = href }, false);
 }
 
 fn sheetOf(instance: *runtime.Instance) ?*dom.style.SheetRecord {
@@ -298,7 +298,7 @@ fn sheetArrived(instance: *runtime.Instance, text: []const u8, url: []const u8, 
     defer attributes.deinit();
     attributes.parse(dom.character_data.dataOf(instance) orelse "") catch return;
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
-    removeSheet(instance, internal);
+    removeSheet(internal);
     const record = dom.style.SheetRecord.create(instance.ctx.allocator, text, .{
         .owner_node = instance,
         .title = attributes.get("title") orelse "",
@@ -312,20 +312,19 @@ fn sheetArrived(instance: *runtime.Instance, text: []const u8, url: []const u8, 
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
-    if (dom.style.engine.engineOf(document)) |style_engine| style_engine.addOwner(document, instance) catch {};
+    if (dom.style.engine.engineOf(document)) |style_engine| style_engine.addOwner(document, record) catch {};
 }
 
-fn removeSheet(instance: *runtime.Instance, internal: *InternalState) void {
+fn removeSheet(internal: *InternalState) void {
     const record = internal.sheet orelse return;
     internal.sheet = null;
     if (internal.sheet_document) |document| {
         if (runtime.SlabAllocator.generationOf(document) == internal.sheet_document_generation) {
-            if (dom.style.engine.engineOf(document)) |style_engine| style_engine.removeOwner(document, instance);
+            if (dom.style.engine.engineOf(document)) |style_engine| style_engine.removeOwner(document, record);
         }
     }
     internal.sheet_document = null;
     record.detach();
-    dom.style.objects.ownerReleased(instance);
     record.unref();
 }
 

@@ -40,6 +40,8 @@ const start =
 ;
 
 const direct = [_]Case{
+    // One of a name that nobody has defined goes as any element (GitHub #1104).
+    .{ "const c = nobodys[i]; el.append(c); const there = is(); c.remove(); if (there && is()) k++;", 2 },
     // `el` is in the document and has three children of its own.
     .{ "const c = a[i]; const same = el.appendChild(c) === c, there = is('a+true4'); c.remove(); if (same && there && is('a-falsenone')) k++;", 2 },
     .{ "const c = a[i]; el.insertBefore(c, el.firstChild); const there = is('a+true4') && el.firstChild === c; el.removeChild(c); if (there && is('a-falsenone')) k++;", 2 },
@@ -83,7 +85,7 @@ const direct = [_]Case{
 
 const direct_start =
     \\globalThis.comes = some(() => make('x-comes')); globalThis.silent = some(() => make('x-silent')); globalThis.leaves = some(() => make('x-leaves'));
-    \\globalThis.throws = some(() => make('x-throws')); globalThis.fills = some(() => make('x-fills'));
+    \\globalThis.throws = some(() => make('x-throws')); globalThis.fills = some(() => make('x-fills')); globalThis.nobodys = some(() => make('x-nobodys'));
     \\globalThis.kept = some(() => doc.body.appendChild(make('section')));
     \\globalThis.shown = doc.body.appendChild(make('div')).attachShadow({ mode: 'open' }); shown.append(make('slot'));
     \\'ok'
@@ -92,7 +94,8 @@ const direct_start =
 const generic = [_]Case{
     // A registry of its own remembers the document it comes to.
     .{ "const c = scoped[i]; el.append(c); const there = is('scoped in'); c.remove(); if (there && is('scoped out')) k++;", 0 },
-    // One without a definition is looked up where it comes: this one has none. It goes as any element.
+    // One without a definition, whose name a registry of the page defines, is looked up in its own where it comes: this one has none. It goes as
+    // any element.
     .{ "const c = later[i]; el.append(c); const there = is(); c.remove(); if (there && is()) k++;", 1 },
 };
 
@@ -109,6 +112,7 @@ const controls_start =
 
 const generic_start =
     \\const own = new CustomElementRegistry(); own.define('x-scoped', class extends HTMLElement { connectedCallback() { told.push('scoped in'); } disconnectedCallback() { told.push('scoped out'); } });
+    \\own.define('x-later', class extends HTMLElement {});
     \\globalThis.scoped = some(() => doc.createElement('x-scoped', { customElementRegistry: own })); globalThis.later = some(() => make('x-later'));
     \\'ok'
 ;
@@ -140,7 +144,7 @@ test "a custom element comes and goes by the direct path, once a call, and each 
     try testing.expect(try expectWrites(&fixture, &direct));
 }
 
-test "one with a form owner, a registry of its own or no definition yet is the generic callback's" {
+test "one with a form owner, a registry of its own or a name that another registry defines is the generic callback's" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();

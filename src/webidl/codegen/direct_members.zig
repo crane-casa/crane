@@ -83,6 +83,8 @@
 //!     fn (node: *NodeBase, options: *const Options) error{AskGeneric}!*NodeBase   an options object, whose members are all
 //!                                                                                 data, of `made_with_options`: the answer is
 //!                                                                                 a node made for the object, which has it
+//!     fn (node: *NodeBase, offset: u32) error{AskGeneric}!*NodeBase               an `unsigned long`: the answer is a node that
+//!                                                                                 the change made (`splitText()`, GitHub #1063)
 //!
 //! and, for an interface whose objects are no nodes, `state: *State` first, its generated State:
 //!
@@ -189,6 +191,8 @@ pub const Entry = struct {
     setter: bool = false,
     /// The member is an indexed getter whose impl answers for its whole list as well: `direct_<member>_run` and `direct_<member>_place`.
     whole: bool = false,
+    /// Of a namespace's operation: its second overload, with another count of arguments, is a direct member too, `direct_<member>__1`.
+    second_overload: bool = false,
 };
 
 /// Several members of `definer`.
@@ -202,12 +206,13 @@ fn of(comptime definer: []const u8, comptime members: []const []const u8) [membe
 /// direct_members.zig `answerWithNoObject`; GitHub #971). The namespace's impl declares `direct_<operation>`:
 ///
 ///     fn (text: *dom.CallText, other: *dom.CallText) error{AskGeneric}!bool
+///     fn (text: *dom.CallText) error{AskGeneric}!bool
 ///     fn (data: dom.CallCharacters) error{AskGeneric}!T       T writes itself where the binding has room, as an object's member's does
 ///
-/// `error.AskGeneric` is the generic callback's to answer, and so is a call with another number of arguments, which is of another overload.
+/// `error.AskGeneric` is the generic callback's to answer, and so is a call with a number of arguments that no direct member has.
 pub const of_namespaces = [_]Entry{
     .{ .definer = "CSS", .member = "escape" },
-    .{ .definer = "CSS", .member = "supports" },
+    .{ .definer = "CSS", .member = "supports", .second_overload = true },
 };
 
 /// The static operations that the binding answers of the realm the call runs in and its argument, a list of objects (engines/v8
@@ -250,6 +255,7 @@ pub const entries = [_]Entry{
     .{ .definer = "CharacterData", .member = "data" },
     .{ .definer = "CharacterData", .member = "data", .setter = true },
     .{ .definer = "CharacterData", .member = "length" },
+    .{ .definer = "Text", .member = "splitText" },
     .{ .definer = "ChildNode", .member = "remove" },
     .{ .definer = "ChildNode", .member = "before" },
     .{ .definer = "ChildNode", .member = "after" },
@@ -292,6 +298,7 @@ pub const entries = [_]Entry{
     .{ .definer = "HTMLElement", .member = "title", .setter = true },
     .{ .definer = "HTMLElement", .member = "hidden", .setter = true },
     .{ .definer = "HTMLInputElement", .member = "checked", .setter = true },
+    .{ .definer = "HTMLInputElement", .member = "type", .setter = true },
     .{ .definer = "Document", .member = "title", .setter = true },
     .{ .definer = "HTMLElement", .member = "dir" },
     .{ .definer = "HTMLElement", .member = "hidden" },
@@ -316,6 +323,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "createRange", .makes = true },
     .{ .definer = "Document", .member = "createNodeIterator", .makes = true },
     .{ .definer = "Document", .member = "createTreeWalker", .makes = true },
+    .{ .definer = "Range", .member = "cloneContents", .makes = true },
     .{ .definer = "Document", .member = "createEvent", .makes = true },
     .{ .definer = "Window", .member = "matchMedia", .makes = true },
     .{ .definer = "XPathEvaluatorBase", .member = "evaluate", .makes = true },
@@ -385,11 +393,12 @@ pub const entries = [_]Entry{
     // What a page asks of its window, its document, its history and its clock.
     of("Window", &.{ "name", "innerWidth", "innerHeight", "outerWidth", "outerHeight", "screenX", "screenY", "screenLeft", "screenTop", "scrollX", "scrollY", "pageXOffset", "pageYOffset", "devicePixelRatio", "location", "parent", "top", "length", "history", "navigation", "customElements", "event", "getSelection" }) ++
     of("Document", &.{ "URL", "documentURI", "compatMode", "characterSet", "charset", "inputEncoding", "contentType", "referrer", "readyState", "title", "hidden", "visibilityState", "hasFocus", "defaultView", "getSelection" }) ++
-    of("DocumentOrShadowRoot", &.{"activeElement"}) ++
+    of("DocumentOrShadowRoot", &.{ "activeElement", "adoptedStyleSheets" }) ++
     of("History", &.{ "length", "state" }) ++
     of("Performance", &.{ "now", "timeOrigin" }) ++
     of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{ "encode", "encodeInto" }) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++
     of("MediaQueryList", &.{ "media", "matches" }) ++
+    of("CSSStyleSheet", &.{ "cssRules", "rules" }) ++ of("CSSRuleList", &.{ "length", "item" }) ++ of("CSSRule", &.{ "type", "parentRule", "parentStyleSheet" }) ++ of("CSSStyleRule", &.{ "selectorText", "style" }) ++
     of("Location", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
     of("Navigator", &.{"maxTouchPoints"}) ++
     of("NavigatorCookies", &.{"cookieEnabled"}) ++
@@ -413,7 +422,7 @@ pub const entries = [_]Entry{
     of("Attr", &.{ "namespaceURI", "prefix", "localName", "name", "value", "ownerElement" }) ++
     of("ShadowRoot", &.{ "host", "mode" }) ++
     of("AbstractRange", &.{ "startContainer", "startOffset", "endContainer", "endOffset", "collapsed" }) ++
-    of("Range", &.{ "setStart", "setEnd", "setStartBefore", "setStartAfter", "setEndBefore", "setEndAfter", "selectNode", "selectNodeContents", "collapse" }) ++
+    of("Range", &.{ "setStart", "setEnd", "setStartBefore", "setStartAfter", "setEndBefore", "setEndAfter", "selectNode", "selectNodeContents", "collapse", "commonAncestorContainer", "serialize" }) ++
     of("HTMLImageElement", &.{ "complete", "currentSrc" }) ++
     // What it asks a request, an answer and a file for.
     of("Request", &.{ "method", "url", "destination", "referrer", "referrerPolicy", "mode", "credentials", "cache", "redirect", "integrity", "keepalive" }) ++
@@ -623,9 +632,11 @@ pub const CheckError = error{DirectMember};
 
 /// The name the delegate of `operations[at]` has after `call_`: its identifier, or an anonymous operation's keyword, with its
 /// number for one that is not the first of its keyword (special_operations.anonymousFunctions). `buffer` holds a numbered one.
+/// A stringifier with no identifier, `toString()`, has the name of its delegate: `serialize`.
 pub fn memberName(operations: []const types.Operation, at: usize, buffer: *[32]u8) ?[]const u8 {
     const op = operations[at];
     if (op.name) |name| return name;
+    if (op.special == .stringifier) return "serialize";
     if (!special_operations.isAnonymous(op)) return null;
     const keyword = @tagName(op.special.?);
     const number = special_operations.anonymousNumber(operations, at) orelse return null;
@@ -673,7 +684,7 @@ const result_types = [_][]const u8{
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
 /// The direct member of an operation that returns a union returns an object of it.
-const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
+const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "CSSRule", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -732,6 +743,7 @@ pub fn setterStepsRefusal(attr: types.Attribute) ?[]const u8 {
 pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
+    if (splits(op)) return null;
     // [NewObject] says of an array of bytes what the engine does for a `dom.Utf8`.
     if (refusedAttribute(op.extAttrs)) |name| if (!std.mem.eql(u8, name, "NewObject") or !std.mem.eql(u8, op.idlType.type, "Uint8Array")) return "its extended attribute asks for a step the direct path does not run";
     if (madeWithOptions(op) or takesNodeAndOptions(op)) return null;
@@ -762,7 +774,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (listOf(op.idlType)) |item| for (listed_types) |name| if (std.mem.eql(u8, name, item))
         return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
-    return "its result is not a boolean, an `unsigned short`, a string, a list of strings, of targets or of records, a node, a NodeList, an HTMLCollection or nothing";
+    return "its result is not a boolean, an `unsigned short`, a string, a list of strings, of targets or of records, a node, a style rule, a NodeList, an HTMLCollection or nothing";
 }
 
 /// Whether `op` is EventTarget's `boolean dispatchEvent(Event event)` (DOM 2.7). The one direct member that runs script: it is
@@ -781,6 +793,14 @@ fn madeWithOptions(op: types.Operation) bool {
     if (op.arguments.len != 1 or op.arguments[0].optional or op.arguments[0].variadic or op.idlType.nullable) return false;
     for (made_with_options) |pair| if (takesPlain(op.arguments[0], pair[0]) and std.mem.eql(u8, op.idlType.type, pair[1])) return true;
     return false;
+}
+
+/// Whether `op` is Text's `[NewObject] Text splitText(unsigned long offset)` (DOM 4.12): a writer that is given a number, and answers with
+/// the node that its change made.
+fn splits(op: types.Operation) bool {
+    if (op.arguments.len != 1 or op.idlType.nullable or !std.mem.eql(u8, op.idlType.type, "Text")) return false;
+    const offset = op.arguments[0];
+    return !offset.optional and !offset.variadic and takesPlain(offset, "unsigned long");
 }
 
 /// The dictionaries a writer of an object that is no node is given after a node, its first argument.
@@ -971,8 +991,8 @@ fn refusalOf(entry: Entry, own_attributes: []const types.Attribute, every_operat
     for (own_attributes) |attr| {
         if (attr.mixin != null or !std.mem.eql(u8, attr.name, member)) continue;
         if (entry.setter) return setterRefusal(attr);
-        // [SameObject] asks for a step where codegen caches the child. A node the object holds is cached nowhere.
-        if (same_object_children.isHeldNode(entry.definer, member)) return typeRefusal(types_of.returnType(attr));
+        // [SameObject] asks for a step where codegen caches the child. A node the object holds is cached nowhere, nor an object its model names.
+        if (same_object_children.needsNoCache(entry.definer, member)) return typeRefusal(types_of.returnType(attr));
         return if (entry.makes) "an attribute makes no node" else refusal(attr, types_of.returnType(attr));
     }
     var found: ?types.Operation = null;
@@ -1036,6 +1056,28 @@ test "an attribute that is a boolean, an integer, a node or a string can be a di
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "DOMString" }, .extAttrs = &reflect }, "runtime.DOMString"));
     // A getter enqueues no reaction.
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &reactions }, "*runtime.Instance"));
+}
+
+test "a stringifier with no name is a member by its delegate's" {
+    const ops = [_]types.Operation{
+        .{ .name = "detach", .idlType = .{ .type = "undefined" } },
+        .{ .idlType = .{ .type = "DOMString" }, .special = .stringifier },
+    };
+    var buffer: [32]u8 = undefined;
+    try testing.expectEqualStrings("detach", memberName(&ops, 0, &buffer).?);
+    try testing.expectEqualStrings("serialize", memberName(&ops, 1, &buffer).?);
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(ops[1], 1));
+}
+
+test "an operation that is given a number and answers with the Text it made is a writer" {
+    var made = [_]types.ExtendedAttribute{.{ .name = "NewObject" }};
+    var offset = [_]types.Argument{.{ .name = "offset", .idlType = .{ .type = "unsigned long" } }};
+    var optional = [_]types.Argument{.{ .name = "offset", .idlType = .{ .type = "unsigned long" }, .optional = true }};
+    const split: types.Operation = .{ .name = "splitText", .idlType = .{ .type = "Text" }, .extAttrs = &made, .arguments = &offset };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(split, 1));
+    try testing.expect(operationRefusal(split, 2) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Text" }, .extAttrs = &made, .arguments = &optional }, 1) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made, .arguments = &offset }, 1) != null);
 }
 
 test "an indexed getter's impl may answer for the whole of its list, and no other operation's" {

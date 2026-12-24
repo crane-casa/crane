@@ -1386,6 +1386,21 @@ fn frameCallback(
     return .{ .object = value, .owner = .frame };
 }
 
+/// The `any` value of the call's argument `index` when it is an object, lent
+/// from the call's frame as a callback is (`frameCallback`): WebIDL 3.2.1 step
+/// 9, "return a reference to that object". Null for any other value, whose
+/// conversion makes a value of its own.
+///
+/// For a setter, which keeps what it keeps by a hold of its own
+/// (`setterValueIsBorrowed`). It had a Global of the value, and one of the
+/// current context to convert it in, 600 instructions of
+/// `document.adoptedStyleSheets = [...]` (GitHub #678).
+fn frameObject(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, index: c_int, word: *usize) ?runtime.JSValue {
+    if (info.length() <= index or !v8.v8_FunctionCallbackInfo_ArgumentIsObject(info, index)) return null;
+    protocol_agents.countReadPath(isolate, "callback_frame_reads");
+    return .{ .handle = .{ .ptr = @ptrCast(v8.v8_layout.argumentHandle(info, index, word)) } };
+}
+
 /// The checks codegen's tables add to an argument's conversion
 /// (`convertArgChecked`): a restricted float's finiteness, a ByteString's
 /// code units, an `object`'s type. What the conversion made is freed when one
@@ -2648,6 +2663,43 @@ fn isGlobalInterface(comptime Meta: type) bool {
         if (@hasField(@TypeOf(attr), "name") and std.mem.eql(u8, attr.name, "Global")) return true;
     }
     return false;
+}
+
+/// The names of the interfaces whose prototype objects are on the prototype chain
+/// of a global object: each that is declared [Global], and those that it inherits from.
+const global_chain: []const []const u8 = blk: {
+    @setEvalBranchQuota(100_000_000);
+    const interfaces = @import("interfaces");
+    var names: []const []const u8 = &.{};
+    for (@typeInfo(interfaces).@"struct".decl_names) |decl| {
+        const T = @field(interfaces, decl);
+        // hasdecl: every interface in `interfaces` declares `pub const Meta` (src/webidl/codegen/writer.zig); `process_hooks` beside
+        // them is a struct with none.
+        if (@TypeOf(T) != type or @typeInfo(T) != .@"struct" or !@hasDecl(T, "Meta") or !isGlobalInterface(T.Meta)) continue;
+        var of_chain: ?type = T;
+        while (of_chain) |I| : (of_chain = V8Interface(I).InheritedInterface) {
+            for (names) |name| {
+                if (std.mem.eql(u8, name, I.Meta.name)) break;
+            } else names = names ++ .{I.Meta.name};
+        }
+    }
+    break :blk names;
+};
+
+/// Whether the prototype object of the interface `name` is an immutable prototype
+/// exotic object (WebIDL 3.7.3, step 9): one of an interface that "is declared with
+/// the [Global] extended attribute", or that "is in the set of inherited interfaces
+/// of" such an interface. Any other is an ordinary object (step 10), so that a page
+/// can put an object between two of them - as in Chrome, Firefox and Safari, but
+/// that Chrome has Location's refuse too (GitHub #1099). V8 makes the objects of an
+/// isolate's one template, so those of a ShadowRealm refuse as well, where step 8
+/// has them take one (no browser has a ShadowRealm yet).
+pub fn isOnGlobalChain(comptime name: []const u8) bool {
+    comptime {
+        @setEvalBranchQuota(10_000);
+        for (global_chain) |each| if (std.mem.eql(u8, each, name)) return true;
+        return false;
+    }
 }
 
 pub fn V8Interface(comptime Interface: type) type {
@@ -3946,13 +3998,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 null,
             ).?;
 
-            // NOTE: Window's prototype chain is set up manually in interface_bindings.zig
-            // via window_properties.insertIntoPrototypeChain() AFTER the context is created.
-            // This is necessary because we need to insert a WindowProperties INSTANCE
-            // (not WindowProperties.prototype) into the chain.
-            // SetPrototypeProviderTemplate is NOT used because it uses the provider's
-            // .prototype property, not an instance.
-
             // Set class name. The template keeps the name itself
             // (FunctionTemplate::SetClassName takes a Local), so this handle
             // is released once it is set: it is made for every interface in
@@ -4081,9 +4126,8 @@ pub fn V8Interface(comptime Interface: type) type {
             // Use ParentInterface (the actual interface type) for prototype chain setup
             // ParentInterface is set when BaseType is an embedded state struct
             //
-            // Window goes through normal inheritance (→ EventTarget).
-            // WindowProperties is inserted into the chain manually in interface_bindings.zig
-            // AFTER the context is created.
+            // Between Window's template and EventTarget's is that of the named
+            // properties object (WebIDL 3.7.4, window_properties.zig).
             if (@hasDecl(Meta, "ParentInterface")) {
                 const ParentType = Meta.ParentInterface;
                 if (@hasDecl(ParentType, "Meta")) {
@@ -4100,7 +4144,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     };
 
                     // Set up prototype chain - BEFORE registering methods
-                    v8.v8_FunctionTemplate_Inherit(template, parent_template);
+                    v8.v8_FunctionTemplate_Inherit(template, if (comptime std.mem.eql(u8, interface_name, "Window")) @import("window_properties.zig").templateFor(isolate, parent_template) else parent_template);
                 }
             } else if (comptime @typeInfo(@TypeOf(Meta.BaseType)) == .optional) {
                 // BaseType is ?type - check if it's non-null
@@ -4126,19 +4170,8 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
             }
 
-            // Per WebIDL spec §3.8, all objects in the global prototype chain must have
-            // immutable [[Prototype]]. Object.setPrototypeOf(globalThis, {}) must throw TypeError.
-            // Most interfaces get immutable prototypes.
-            // Exception: DOMException (special case per WebIDL spec)
-            // Exception: Window - we need to modify Window.prototype's [[Prototype]] after creation
-            //   to insert WindowProperties into the chain. Immutability is set in window_properties.zig
-            //   AFTER the chain is set up.
-            const has_immutable_proto = comptime !(std.mem.eql(u8, interface_name, "DOMException") or
-                std.mem.eql(u8, interface_name, "Window"));
-
-            if (has_immutable_proto) {
-                v8.v8_ObjectTemplate_SetImmutableProto(proto_tmpl);
-            }
+            // WebIDL 3.7.3, steps 9 and 10.
+            if (comptime isOnGlobalChain(interface_name)) v8.v8_ObjectTemplate_SetImmutableProto(proto_tmpl);
 
             // HTML "Location object setup" adds valueOf and @@toPrimitive.
             // Member placement itself follows WebIDL metadata below.
@@ -6018,6 +6051,8 @@ pub fn V8Interface(comptime Interface: type) type {
             null
         else if (direct_item_of) |Definer| if (direct_members.givesText(@field(Definer, direct_members.declarationOf(indexed_getter_name.?))))
             list_arrays.Texts(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)))
+        else if (direct_members.givesObject(@field(Definer, direct_members.declarationOf(indexed_getter_name.?))))
+            list_arrays.Items(Interface, is_held_view)
         else
             list_arrays.Nodes(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?)) else list_arrays.Items(Interface, is_held_view);
 
@@ -9314,6 +9349,8 @@ pub fn V8Interface(comptime Interface: type) type {
                     const converted_value = converted: {
                         if (comptime isCallbackValueShape(ValueType)) if (info.length() > 0)
                             break :converted frameCallback(ValueType, if (legacy_callback) .legacy_null else .strict, isolate_inner, info, 0, &callback_word);
+                        // An `any` value that is an object likewise (`frameObject`).
+                        if (comptime ValueType == runtime.JSValue or ValueType == ?runtime.JSValue) if (frameObject(isolate_inner, info, 0, &callback_word)) |lent| break :converted @as(conv.ConversionError!ValueType, lent);
                         if (comptime legacy_callback) break :converted conv.fromV8LegacyCallbackAttribute(ValueType, value.get());
                         // A value whose type copies out of it and converts
                         // without script for this value - a String, a Number,
@@ -9368,7 +9405,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // handle is released by binding_plumbing).
                     defer if (comptime value_is_borrowed and anyHandleIsKeptOnlyAsHandle(ValueType)) {
                         if (anyArgumentHandle(ValueType, zig_value)) |kept| {
-                            if (kept != @as(*anyopaque, @ptrCast(value.get()))) {
+                            if (kept != @as(*anyopaque, @ptrCast(&callback_word)) and kept != @as(*anyopaque, @ptrCast(value.get()))) {
                                 v8.v8_Value_Dispose(@ptrCast(@alignCast(kept)));
                             }
                         }

@@ -214,6 +214,10 @@ pub fn installHooks() void {
         .has_internal = &shadowHasInternal,
     });
     @import("dom").adopting_steps.install(&adoptingSteps);
+    // One that adopted style sheets brings them into the document, and takes them with it.
+    const with_sheets: @import("dom").node_steps.Filter = .{ .connected = true, .adopting_roots_seen = true };
+    @import("dom").node_steps.registerInsertion(.{ .run = &@import("dom").style.adopted.insertionSteps, .filter = with_sheets, .tells_nobody = true });
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("dom").style.adopted.removingSteps, .filter = with_sheets, .tells_nobody = true });
     // domindex1: its tree scope's ID map.
     @import("dom").tree_ordered_map.installShadowRoot(&treeIndexOf);
     @import("dom").slot_helpers.install(.{ .slot_tree = &slotTreeOf });

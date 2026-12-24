@@ -22,8 +22,8 @@
 //! -> TreeScope::AdjustedElement); WebKit's TreeScope does the same
 //! (ancestorElementInThisScope). The fullscreen element is the document's
 //! topmost fullscreen-flagged top-layer element (Fullscreen 2; dom.top_layer,
-//! which html.fullscreen fills); the other two are never set yet: no pointer
-//! lock or Picture-in-Picture request runs.
+//! which html.fullscreen fills), and html.pointer_lock sets the pointer lock's;
+//! the last is never set yet: no Picture-in-Picture request runs.
 
 const invariant = @import("invariant");
 const runtime = @import("runtime");

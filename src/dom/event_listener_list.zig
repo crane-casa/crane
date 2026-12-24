@@ -5,7 +5,9 @@
 //! What a target keeps is `List`, one pointer (8 bytes): null for a target
 //! that never had a listener, which is nearly every node. The block is a
 //! small header and the listeners themselves, 32 bytes each, in the order
-//! the spec gives them, every event type in the same array:
+//! the spec gives them, every event type in the same array. (A target that
+//! is no node, which is there to be listened to, has room for the first one
+//! in itself: `List.beginIn`.)
 //!
 //! - Gecko keeps listeners as values in arrays, an event handler being a
 //!   listener of its own kind in the same array (EventListenerManager.h:
@@ -616,7 +618,9 @@ pub const Header = packed struct(u64) {
     /// The places taken: a listener's each, or in a long list also that of one
     /// that is gone - never the last, so that it is 0 for a list that holds none.
     len: u32,
-    capacity: u31,
+    capacity: Capacity,
+    /// The block is no allocation of the list's: it is a part of its target (`List.beginIn`).
+    in_target: bool,
     /// The target's owner hears every change of the list
     /// (dom.event_listener_changes.watch). In the block, not in every
     /// target (lesson
@@ -624,10 +628,15 @@ pub const Header = packed struct(u64) {
     watched: bool,
 };
 
+const Capacity = u30;
+
 const block_align: std.mem.Alignment = .of(Listener);
 
 /// The bytes of a list's first block, which has room for one listener (dom.listener_blocks).
 pub const first_block_bytes = @sizeOf(Header) + @sizeOf(Listener);
+
+/// Room in a target for its list's first block (`List.beginIn`).
+pub const FirstBlock = [first_block_bytes]u8;
 
 comptime {
     if (@sizeOf(Header) % @alignOf(Listener) != 0) @compileError("listeners after the header would be misaligned");
@@ -636,7 +645,7 @@ comptime {
 /// The capacity from which on a list is long, and has an index (`Index`). Below it, up to 32 listeners, what is asked of a list
 /// goes over them, which costs less than the hash the index would begin with; and a target with a few listeners, as nearly
 /// every one that has any, has the block it always had.
-const long_from: u31 = 64;
+const long_from: Capacity = 64;
 
 /// What a long list is asked by, behind the listeners in its block: a hash table whose entries are the listeners at their places,
 /// so that their order stays the list's (Tyler Close's "deterministic hash tables", which V8's OrderedHashTable - objects/
@@ -864,7 +873,17 @@ pub const List = struct {
     /// The bytes the list has allocated (its block), for measurements.
     pub fn allocatedBytes(self: List) usize {
         const header = self.header orelse return 0;
-        return if (header == &unheard) 0 else blockBytes(header.capacity);
+        return if (isAllocated(header)) blockBytes(header.capacity) else 0;
+    }
+
+    /// Whether the block is the list's to free.
+    inline fn isAllocated(header: *const Header) bool {
+        return header != &unheard and !header.in_target;
+    }
+
+    /// Whether it has a block: it had a listener.
+    pub inline fn wasHeard(self: List) bool {
+        return self.header != null and self.header != @as(?*const Header, &unheard);
     }
 
     pub fn watched(self: List) bool {
@@ -875,7 +894,7 @@ pub const List = struct {
     /// The header of every watched list that never had a listener, so that
     /// watching one takes no block: most signals that follow another
     /// (`AbortSignal.any`) are never listened to. Never written.
-    const unheard: Header = .{ .len = 0, .capacity = 0, .watched = true };
+    const unheard: Header = .{ .len = 0, .capacity = 0, .in_target = false, .watched = true };
 
     /// Mark the list watched.
     pub fn watch(self: *List) void {
@@ -931,33 +950,48 @@ pub const List = struct {
     /// The list with no listener yet in `memory`, a block of its own for one (`first_block_bytes`).
     pub inline fn inBlock(memory: []align(16) u8) List {
         const header: *Header = @ptrCast(memory.ptr);
-        header.* = .{ .len = 0, .capacity = 1, .watched = false };
+        header.* = .{ .len = 0, .capacity = 1, .in_target = false, .watched = false };
         return .{ .header = header };
+    }
+
+    /// Room for the first listener in `place`, a part of the target whose list this is, which stands where it is for as long as the
+    /// target does. Only while the list has no block (`wasHeard`). What the list grows to is its allocator's, as every other's.
+    pub inline fn beginIn(self: *List, place: *align(@alignOf(Header)) FirstBlock) void {
+        const header: *Header = @ptrCast(place);
+        header.* = .{ .len = 0, .capacity = 1, .in_target = true, .watched = self.header != null };
+        self.header = header;
     }
 
     /// The list's block, when it is one for one listener, to be kept for another list (dom.listener_blocks): then the list is
     /// empty. Null, and nothing done, for any other.
     pub inline fn leaveFirstBlock(self: *List) ?[]align(@alignOf(Listener)) u8 {
         const header = self.header orelse return null;
-        if (header.capacity != 1) return null;
+        if (header.capacity != 1 or header.in_target) return null;
         self.header = null;
         return block(header);
     }
 
     fn make(allocator: std.mem.Allocator, capacity: usize) error{OutOfMemory}!*Header {
-        const kept_capacity = std.math.cast(u31, capacity) orelse return error.OutOfMemory;
+        const kept_capacity = std.math.cast(Capacity, capacity) orelse return error.OutOfMemory;
         const made = try allocator.alignedAlloc(u8, block_align, blockBytes(capacity));
         const header: *Header = @ptrCast(made.ptr);
-        header.* = .{ .len = 0, .capacity = kept_capacity, .watched = false };
+        header.* = .{ .len = 0, .capacity = kept_capacity, .in_target = false, .watched = false };
         if (kept_capacity >= long_from) clearHeads(.of(header), kept_capacity);
         return header;
     }
 
     fn grow(self: *List, allocator: std.mem.Allocator, capacity: usize, numbers: anytype) error{OutOfMemory}!void {
-        const new_capacity = std.math.cast(u31, capacity) orelse return error.OutOfMemory;
-        const old_capacity = self.header.?.capacity;
-        const moved = try allocator.realloc(block(self.header.?), blockBytes(capacity));
+        const new_capacity = std.math.cast(Capacity, capacity) orelse return error.OutOfMemory;
+        const old = self.header.?;
+        const old_capacity = old.capacity;
+        const moved = if (old.in_target) outside: {
+            // The place is the target's still, with nothing in it that is anyone's.
+            const made = try allocator.alignedAlloc(u8, block_align, blockBytes(capacity));
+            @memcpy(made[0..first_block_bytes], block(old));
+            break :outside made;
+        } else try allocator.realloc(block(old), blockBytes(capacity));
         const header: *Header = @ptrCast(moved.ptr);
+        header.in_target = false;
         self.header = header;
         if (new_capacity < long_from) {
             header.capacity = new_capacity;
@@ -1074,7 +1108,7 @@ pub const List = struct {
     /// Free the block. What its listeners own must have been released.
     pub fn deinit(self: *List, allocator: std.mem.Allocator) void {
         const header = self.header orelse return;
-        if (header != &unheard) allocator.free(block(header));
+        if (isAllocated(header)) allocator.free(block(header));
         self.header = null;
     }
 
@@ -1617,6 +1651,40 @@ test "a list is watched with no block before it has a listener, and the first on
     waiting.watch();
     waiting.deinit(testing.allocator);
     try testing.expect(!waiting.watched());
+}
+
+test "the first listener's block is a part of the target, and what the list grows to is the allocator's" {
+    var place: FirstBlock align(8) = undefined;
+    var list: List = .{};
+    try testing.expect(!list.wasHeard());
+    list.beginIn(&place);
+    try testing.expect(list.wasHeard() and list.hasUnusedCapacity(1) and !list.watched());
+    // One listener after another, with no allocation; nor does the list's end have any.
+    for (1..5) |id| {
+        try list.append(testing.failing_allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")), TestNumbers{});
+        try testing.expectEqual(@as(usize, 0), list.allocatedBytes());
+        try testing.expectEqual(@as(Id, @intCast(id)), list.at(0).bits.id);
+        _ = list.removeAt(0);
+    }
+    try testing.expectEqual(null, list.leaveFirstBlock());
+    list.deinit(testing.failing_allocator);
+    try testing.expect(!list.wasHeard());
+
+    // The second one: without memory for it the list is as it was, and with it nothing of it is in the target.
+    list.watch();
+    try testing.expect(!list.wasHeard());
+    list.beginIn(&place);
+    try testing.expect(list.watched());
+    try list.append(testing.failing_allocator, testListener(10, try EventType.init(testing.allocator, "click")), TestNumbers{});
+    try testing.expectError(error.OutOfMemory, list.append(testing.failing_allocator, testListener(11, try EventType.init(testing.allocator, "click")), TestNumbers{}));
+    try testing.expectEqual(@as(usize, 1), list.len());
+    try testing.expectEqual(@as(Id, 10), list.at(0).bits.id);
+    for (11..13) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")), TestNumbers{});
+    @memset(&place, 0xAA);
+    try testing.expect(list.watched());
+    try testing.expectEqual(@as(usize, 8 + 4 * 32), list.allocatedBytes());
+    for (list.view(), 10..) |listener, id| try testing.expectEqual(@as(Id, @intCast(id)), listener.bits.id);
+    list.deinit(testing.allocator);
 }
 
 test "removeAt keeps the order of the rest; indexOfId finds by id" {

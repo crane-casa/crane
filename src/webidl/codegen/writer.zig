@@ -1961,8 +1961,9 @@ pub const SameObjectPlace = union(enum) {
     /// generated cache, the getter calls the impl.
     impl,
     /// The value is a node the owner holds and names to the collector
-    /// (same_object_children.held_nodes): no generated cache and no edge, and
-    /// the binding does not tie the two wrappers. The getter calls the impl.
+    /// (same_object_children.held_nodes), or an object that its model names and
+    /// keeps (`of_models`): no generated cache and no edge, and the binding does
+    /// not tie the two wrappers. The getter calls the impl.
     held_node,
 };
 
@@ -2031,7 +2032,7 @@ const impl_kept_same_object = [_]struct { interface: []const u8, attribute: []co
 
 /// Where `owner`'s [SameObject] attribute `attr` is cached.
 pub fn sameObjectPlace(owner: SameObjectOwner, attr: types.Attribute) SameObjectPlace {
-    if (same_object_children.isHeldNode(owner.interface_name, attr.name)) return .held_node;
+    if (same_object_children.needsNoCache(owner.interface_name, attr.name)) return .held_node;
     for (impl_kept_same_object) |kept| {
         if (std.mem.eql(u8, kept.interface, owner.interface_name) and std.mem.eql(u8, kept.attribute, attr.name)) return .impl;
     }
@@ -5642,7 +5643,7 @@ pub fn sameObjectCacheable(attr: types.Attribute, type_registry: ?*const @import
 pub fn writeSameObjectAttributes(writer: anytype, interface_name: []const u8, own_attributes: []const types.Attribute, type_registry: ?*const @import("ir.zig").TypeRegistry) !void {
     var any = false;
     for (own_attributes) |attr| {
-        if (sameObjectCacheable(attr, type_registry) and !same_object_children.isHeldNode(interface_name, attr.name)) {
+        if (sameObjectCacheable(attr, type_registry) and !same_object_children.needsNoCache(interface_name, attr.name)) {
             any = true;
             break;
         }
@@ -5653,7 +5654,7 @@ pub fn writeSameObjectAttributes(writer: anytype, interface_name: []const u8, ow
     try writer.writeAll("        /// data or its impl): the binding ties the child's wrapper to the owner's.\n");
     try writer.writeAll("        pub const same_object_attributes = .{\n");
     for (own_attributes) |attr| {
-        if (!sameObjectCacheable(attr, type_registry) or same_object_children.isHeldNode(interface_name, attr.name)) continue;
+        if (!sameObjectCacheable(attr, type_registry) or same_object_children.needsNoCache(interface_name, attr.name)) continue;
         // The getter's name less `get_`, as the binding derives it.
         try writer.writeAll("            \"");
         try writeSanitizedName(writer, attr.name);
@@ -5731,6 +5732,7 @@ const GetterReturnTypes = struct {
 pub fn checkSameObjectChildren(definer: []const u8, own_attributes: []const types.Attribute, type_registry: ?*const @import("ir.zig").TypeRegistry) !void {
     try same_object_children.check(definer, own_attributes, &same_object_children.entries, GetterReturnTypes{ .registry = type_registry });
     try same_object_children.checkHeldNodes(definer, own_attributes, &same_object_children.held_nodes, GetterReturnTypes{ .registry = type_registry });
+    try same_object_children.checkHeldNodes(definer, own_attributes, &same_object_children.of_models, GetterReturnTypes{ .registry = type_registry });
 }
 
 /// What a [SameObject] getter's child is to its owner when its keep fails

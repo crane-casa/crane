@@ -43,6 +43,15 @@
 //! (TypingCommand::InsertText, DeleteKeyPressed, ... -
 //! LastTypingCommandIfStillOpenForTyping): open until any other command, an
 //! undo or redo, or a selection change since the step ended.
+//!
+//! The user's edits of a field, an input or a text area, are steps of the same
+//! list (`recordField`; GitHub #1034), as in Blink and WebKit, whose fields have
+//! their text in nodes and undo by the same primitives; Gecko has a list for each
+//! field. So an undo takes back the last edit of the page, wherever the focus is.
+//! Where Chrome and Firefox differ it is Firefox's for one thing: a script that
+//! writes another value ends the history of the field. In Chrome the steps stay,
+//! change nodes that the field no longer has - the page hears of a historyUndo that
+//! alters nothing - and a redo puts what was typed into the script's text.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -51,6 +60,8 @@ const dom = @import("dom");
 const html_core = @import("html_core");
 const common = @import("common.zig");
 
+const user_input = @import("../user_input.zig");
+const form_associated = @import("../form_associated.zig");
 const history = html_core.editing.history;
 const EditorState = html_core.editing.state.EditorState;
 const Instance = runtime.Instance;
@@ -284,6 +295,145 @@ pub fn end(edit: *Edit, recording: Recording, host: ?*Instance) void {
 }
 
 // ============================================================================
+// The text of a field
+// ============================================================================
+
+/// What an edit of a field is to the step before it.
+pub const FieldEdit = enum {
+    /// Characters typed: one run with the typing and the deletions before them.
+    types,
+    /// Characters deleted: one run with the deletions before them, and the beginning
+    /// of another after what was typed (Blink's TypingCommand::DeleteKeyPressed, which
+    /// goes on with an open command of its own kind).
+    deletes,
+    /// A paste, a cut, a drop, a number that was stepped: a step of its own.
+    apart,
+};
+
+/// `change` was made to the text of its field by the user: `document`'s history has it. What it
+/// says of the strings is the caller's.
+pub fn recordField(document: *Instance, by: FieldEdit, change: history.FieldChange) void {
+    const allocator = document.ctx.allocator;
+    const stack = stackOf(document, allocator) catch return;
+    if (stack.recording != null) return;
+    if (by != .apart) if (stack.openTypingStep()) |open| if (open.fieldChange()) |run| {
+        if (goOn(allocator, run, by, &change) catch false) return;
+    };
+    stack.closeTyping();
+    const step = stack.createStep() catch return;
+    step.typing = by != .apart;
+    takeField(allocator, step, by, change) catch return stack.destroyStep(step);
+    stack.registerUndoStep(step) catch stack.destroyStep(step);
+}
+
+fn takeField(allocator: std.mem.Allocator, step: *history.Step, by: FieldEdit, change: history.FieldChange) !void {
+    var own = change;
+    own.deletes = by == .deletes;
+    own.removed = try allocator.dupe(u8, change.removed);
+    errdefer allocator.free(own.removed);
+    own.inserted = try allocator.dupe(u8, change.inserted);
+    errdefer allocator.free(own.inserted);
+    try step.records.append(allocator, .{ .field = own });
+}
+
+/// `next`, which follows on the run of typing `run`, is made part of it; false when it does not.
+fn goOn(allocator: std.mem.Allocator, run: *history.FieldChange, by: FieldEdit, next: *const history.FieldChange) !bool {
+    if (run.field.instance != next.field.instance or run.field.generation != next.field.generation) return false;
+    if (run.after.text != next.before.text or !std.meta.eql(run.after.selection, next.before.selection)) return false;
+    if (by == .types) {
+        if (next.removed.len != 0 or next.start != run.start + form_associated.utf16Length(run.inserted)) return false;
+        const inserted = try std.mem.concat(allocator, u8, &.{ run.inserted, next.inserted });
+        allocator.free(run.inserted);
+        run.inserted = inserted;
+        run.deletes = false;
+    } else {
+        if (!run.deletes or next.inserted.len != 0) return false;
+        const backward = next.start + form_associated.utf16Length(next.removed) == run.start;
+        if (!backward and next.start != run.start) return false;
+        const removed = try std.mem.concat(allocator, u8, if (backward) &.{ next.removed, run.removed } else &.{ run.removed, next.removed });
+        allocator.free(run.removed);
+        run.removed = removed;
+        run.start = next.start;
+    }
+    run.after = next.after;
+    return true;
+}
+
+/// The focus has left `element`: what is typed into it when it is back is another run.
+pub fn focusLeft(document: *Instance, element: *Instance) void {
+    const stack = existingStackOf(document) orelse return;
+    const open = stack.openTypingStep() orelse return;
+    const change = open.fieldChange() orelse return;
+    if (change.field.instance == element) stack.closeTyping();
+}
+
+const Direction = enum { back, again };
+
+/// What becomes of a field's step whose turn it is.
+const Turn = enum {
+    holds,
+    /// Nobody may write to the field now.
+    waits,
+    /// The field has left the page, or has a text that the user did not leave.
+    over,
+};
+
+fn turnOf(document: *Instance, change: *const history.FieldChange, direction: Direction) Turn {
+    if (!change.field.isLive()) return .over;
+    const field = change.field.instance;
+    if (!isConnected(field) or documentOf(field) != document) return .over;
+    var text = user_input.fieldText(field) orelse return .over;
+    defer text.deinit(field.ctx.allocator);
+    if (!(if (direction == .back) &change.after else &change.before).is(text.asSlice())) return .over;
+    return if (user_input.isMutableTextControl(field)) .holds else .waits;
+}
+
+/// The step that is next in `direction`; those of fields that are over are let go of. Null
+/// when there is none, or when it has to wait.
+fn nextStep(document: *Instance, stack: *history.UndoStack, direction: Direction) ?*history.Step {
+    if (stack.recording != null) return null;
+    while (if (direction == .back) stack.nextUndo() else stack.nextRedo()) |step| {
+        const change = step.fieldChange() orelse return step;
+        switch (turnOf(document, change, direction)) {
+            .holds => return step,
+            .waits => return null,
+            .over => stack.destroyStep((if (direction == .back) stack.popUndo() else stack.popRedo()).?),
+        }
+    }
+    return null;
+}
+
+/// Where the next undo of `document`, or the next redo, says what it does: the field of its
+/// step, or the editing host. Null when there is nothing to do, and when the host has left the
+/// document.
+pub fn nextTarget(document: *Instance, is_redo: bool) ?*Instance {
+    const stack = existingStackOf(document) orelse return null;
+    const step = nextStep(document, stack, if (is_redo) .again else .back) orelse return null;
+    if (step.fieldChange()) |change| return change.field.instance;
+    const root = (if (is_redo) &step.ending_root else &step.starting_root).hold.get() orelse return null;
+    return if (isConnected(root)) root else null;
+}
+
+/// The text of the field of `change` as it was before the step, or as it left it, with the
+/// selection of then.
+fn applyField(change: *const history.FieldChange, direction: Direction) void {
+    const field = change.field.instance;
+    const allocator = field.ctx.allocator;
+    var value = user_input.fieldText(field) orelse return;
+    defer value.deinit(allocator);
+    const text = value.asSlice();
+    const from, const to, const side = switch (direction) {
+        .back => .{ change.inserted, change.removed, &change.before },
+        .again => .{ change.removed, change.inserted, &change.after },
+    };
+    const start = form_associated.byteOffsetOfUtf16(text, change.start);
+    if (!std.mem.startsWith(u8, text[start..], from)) return;
+    const joined = std.mem.concat(allocator, u8, &.{ text[0..start], to, text[start + from.len ..] }) catch return;
+    defer allocator.free(joined);
+    user_input.writeField(field, joined, side.selection);
+}
+
+// ============================================================================
 // Replaying
 // ============================================================================
 
@@ -295,6 +445,10 @@ fn isEditable(node: *Instance) bool {
 
 fn isConnected(node: *Instance) bool {
     return interfaces.Node.get_isConnected(node) catch false;
+}
+
+fn documentOf(node: *Instance) ?*Instance {
+    return interfaces.Node.get_ownerDocument(node) catch null;
 }
 
 /// The node a hold held, null when it held none; error when the node it
@@ -356,6 +510,7 @@ fn unapplyRecord(record: *const history.Record) void {
             const element = (heldOrNull(&change.element) catch return) orelse return;
             setAttributeTo(element, change.name, change.old);
         },
+        .field => |*change| applyField(change, .back),
     }
 }
 
@@ -401,6 +556,7 @@ fn reapplyRecord(record: *const history.Record) void {
             const element = (heldOrNull(&change.element) catch return) orelse return;
             setAttributeTo(element, change.name, change.new);
         },
+        .field => |*change| applyField(change, .again),
     }
 }
 
@@ -442,14 +598,12 @@ const Roots = struct {
 
 /// Whether `document` has a step to undo (the undo command's enabled).
 pub fn canUndo(document: *Instance) bool {
-    const stack = existingStackOf(document) orelse return false;
-    return stack.canUndo() and stack.recording == null;
+    return nextStep(document, existingStackOf(document) orelse return false, .back) != null;
 }
 
 /// Whether `document` has a step to redo (the redo command's enabled).
 pub fn canRedo(document: *Instance) bool {
-    const stack = existingStackOf(document) orelse return false;
-    return stack.canRedo() and stack.recording == null;
+    return nextStep(document, existingStackOf(document) orelse return false, .again) != null;
 }
 
 pub const Fire = *const fn (target: *Instance, input_type: []const u8) void;
@@ -458,10 +612,20 @@ pub const Fire = *const fn (target: *Instance, input_type: []const u8) void;
 /// the last step's primitives undone in reverse, the starting selection
 /// restored, the step moved to the redo list, then input (inputType
 /// historyUndo) at the editing hosts it edited. Whether there was a step.
-pub fn undo(document: *Instance, fire: Fire) bool {
+/// `by_key`: the focus goes along to a field, as it does in Chrome for the
+/// user's keys and not for a script's command.
+pub fn undo(document: *Instance, by_key: bool, fire: Fire) bool {
     const stack = existingStackOf(document) orelse return false;
-    if (stack.recording != null) return false;
-    const step = stack.popUndo() orelse return false;
+    const step = nextStep(document, stack, .back) orelse return false;
+    _ = stack.popUndo();
+    if (step.fieldChange()) |change| {
+        const field = change.field;
+        applyField(change, .back);
+        stack.registerRedoStep(step) catch stack.destroyStep(step);
+        fire(field.instance, "historyUndo");
+        if (by_key) focusField(field);
+        return true;
+    }
     var index = step.records.items.len;
     while (index > 0) {
         index -= 1;
@@ -479,10 +643,20 @@ pub fn undo(document: *Instance, fire: Fire) bool {
 /// the last undone step's primitives redone in order, the ending selection
 /// restored, the step back on the undo list (the redo list kept), then input
 /// (inputType historyRedo). Whether there was a step.
-pub fn redo(document: *Instance, fire: Fire) bool {
+pub fn redo(document: *Instance, by_key: bool, fire: Fire) bool {
     const stack = existingStackOf(document) orelse return false;
-    if (stack.recording != null) return false;
-    const step = stack.popRedo() orelse return false;
+    const step = nextStep(document, stack, .again) orelse return false;
+    _ = stack.popRedo();
+    if (step.fieldChange()) |change| {
+        const field = change.field;
+        applyField(change, .again);
+        stack.in_redo = true;
+        stack.registerUndoStep(step) catch stack.destroyStep(step);
+        stack.in_redo = false;
+        fire(field.instance, "historyRedo");
+        if (by_key) focusField(field);
+        return true;
+    }
     for (step.records.items) |*record| reapplyRecord(record);
     restoreSelection(document, &step.ending_selection);
     var roots = Roots.of(step);
@@ -492,6 +666,13 @@ pub fn redo(document: *Instance, fire: Fire) bool {
     stack.in_redo = false;
     announce(&roots, "historyRedo", fire);
     return true;
+}
+
+fn focusField(link: history.FieldChange.Link) void {
+    if (!link.isLive() or !isConnected(link.instance)) return;
+    const document = documentOf(link.instance) orelse return;
+    const focusing = @import("../focus.zig");
+    if (focusing.designatedAreaOf(document) != link.instance) focusing.focusForUserGesture(link.instance);
 }
 
 /// Blink DispatchInputEventEditableContentChanged(starting root, ending

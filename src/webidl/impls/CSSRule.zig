@@ -7,6 +7,10 @@
 //! subclasses read it through dom.style's `css_rule_of`, which this
 //! installs.
 //!
+//! The collector is told of a sheet's objects together, whichever of them it
+//! reaches (dom.style.objects.traceSheet): no wrapper of one has an edge to
+//! another's.
+//!
 //! Spec: https://drafts.csswg.org/cssom-1/#the-cssrule-interface
 
 const std = @import("std");
@@ -26,18 +30,24 @@ pub const ImplError = error{
 pub const construction_args = .{"css_rule"};
 
 pub const InternalState = struct {
-    /// Held.
-    rule: *dom.style.Rule,
+    /// Kept by value in this interface's own State (runtime.OwnState), where it stays: the sheet's list of its rules' objects goes through it.
+    pub const embedded_in_state = true;
+
+    /// The rule, held.
+    view: dom.style.objects.View,
+
+    /// The objects of its sheet, or of the removed rule that it is or is in (runtime.VTable.trace_held_nodes).
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *@import("engine").Tracer) void {
+        const internal = Own.get(instance) orelse return;
+        dom.style.objects.traceRule(internal.view.rule.?, tracer);
+    }
 };
 
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
-}
+const Own = runtime.OwnState(State, InternalState);
 
 fn ruleOf(instance: *runtime.Instance) ?*dom.style.Rule {
-    const internal = getInternal(instance) orelse return null;
-    return internal.rule;
+    const internal = Own.get(instance) orelse return null;
+    return internal.view.rule;
 }
 
 /// The hooks this type owns, installed once, at process start.
@@ -46,23 +56,37 @@ pub fn installHooks() void {
 }
 
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
     _ = allocator;
-    const rule: *dom.style.Rule = args.css_rule;
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = .{ .rule = rule };
-    rule.ref();
-    instance.getState(State).own._internal = internal;
+    // (On an error the instance is freed with nothing else run.)
+    errdefer Own.remove(instance);
+    try Own.createFor(StateType, instance).view.begin(instance, args.css_rule, .rule);
 }
 
 /// The object goes: it lets its rule go.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return;
-    state.own._internal = null;
-    internal.rule.object.clearIf(instance);
-    internal.rule.unref();
-    runtime.arenaOf(instance).destroy(InternalState, internal);
+    const internal = Own.get(instance) orelse return;
+    internal.view.end();
+    Own.remove(instance);
+}
+
+// Direct members (codegen direct_members.zig): what the rule says, and the object that is there of it, or made for the read.
+
+/// `type`.
+pub fn direct_type(state: *const State) u16 {
+    const internal = Own.ofState(state) orelse return 0;
+    return internal.view.rule.?.kind().typeConstant();
+}
+
+/// `parentRule`.
+pub fn direct_parentRule(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    const view = &(Own.ofState(state) orelse return error.AskGeneric).view;
+    return dom.style.objects.ruleObject(view.rule.?.parent_rule orelse return null, view.instance.ctx) catch error.AskGeneric;
+}
+
+/// `parentStyleSheet`.
+pub fn direct_parentStyleSheet(state: *const State) error{AskGeneric}!?*const runtime.Instance {
+    const view = &(Own.ofState(state) orelse return error.AskGeneric).view;
+    return dom.style.objects.sheetObject(view.rule.?.sheet() orelse return null, view.instance.ctx) catch error.AskGeneric;
 }
 
 /// Getter for cssText: "return a serialization of the CSS rule".

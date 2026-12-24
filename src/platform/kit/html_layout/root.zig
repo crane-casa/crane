@@ -60,6 +60,9 @@ pub const Report = struct {
     /// `.inserted` and `.removed`: the node inserted into or removed from
     /// `node`; `.none` for one that makes no box, and for every other reason.
     child: LayoutNode = .none,
+    /// It is an insertion or a removal that is read one child at a time
+    /// (incremental.zig `planChildChanges`).
+    alone: bool = false,
 };
 
 /// What the incremental layout's checks of reported styles came to, over a
@@ -106,6 +109,18 @@ pub const DocumentLayout = struct {
     reports_overflowed: bool = false,
     /// `reportLimit`, where a test sets its own.
     report_limit: ?usize = null,
+    /// Those of what is in more size containers than what the round of a pass
+    /// reads (incremental.zig `relayout`), until it ends.
+    postponed: std.ArrayList(Report) = .empty,
+    /// The reports' `alone` are known, for all the rounds of the pass.
+    children_planned: bool = false,
+    /// The pass makes the boxes of what is in a size container, from the source
+    /// as it is: what that reports of the styles that it computes for it is known.
+    reading_contents: bool = false,
+    /// How large the content box of each size container's box is, by its node,
+    /// as the source was told last (protocol 6.9 containerSized). A layout of the
+    /// whole document keeps them.
+    containers: std.AutoArrayHashMapUnmanaged(u64, platform.Size) = .empty,
     /// A layout pass of this document is running (`ensure`): one never
     /// starts inside another of the same document.
     in_pass: bool = false,
@@ -160,6 +175,8 @@ pub const DocumentLayout = struct {
         self.tree.deinit(allocator);
         self.positions.deinit(allocator);
         self.reports.deinit(allocator);
+        self.postponed.deinit(allocator);
+        self.containers.deinit(allocator);
         self.scratch.deinit();
         self.contexts.deinit();
     }
@@ -167,6 +184,75 @@ pub const DocumentLayout = struct {
     /// The reports past which the next layout is the whole document's.
     pub fn reportLimit(self: *const DocumentLayout) usize {
         return self.report_limit orelse @max(1024, self.tree.liveCount());
+    }
+
+    /// After an incremental layout, for a check: a node of which the source
+    /// would tell nobody that its children or its text change
+    /// (LayoutSource.heldBack), though boxes made from them are kept here. Null
+    /// for none, as it has to be: the next change of such a node would be lost
+    /// (GitHub #1125).
+    pub fn heldBack(self: *const DocumentLayout, src: platform.LayoutSource, document: LayoutNode) ?LayoutNode {
+        const ask = src.heldBack orelse return null;
+        for (self.tree.boxes.items, 0..) |*box, index| {
+            if (box.flags.free or box.node.id == 0) continue;
+            const is_select = box.replaced == .select;
+            const reads = switch (box.node_kind) {
+                .text => true,
+                .element => if (is_select)
+                    // Its labels, once they were measured.
+                    if (self.tree.naturals.get(@intCast(index))) |own| own.has_width else false
+                else
+                    !box.isChildless() and !box.more.waits and (!box.style.content_visibility_hidden or self.tree.lays_out_skipped),
+                else => continue,
+            };
+            if (reads and ask(src.context, box.node, is_select)) return box.node;
+            // It is in the lists of the display: contents elements around it, too.
+            var at = src.parent(src.context, box.node);
+            while (at.id != 0 and at.id != document.id and self.tree.of(at) == null) : (at = src.parent(src.context, at)) {
+                if (ask(src.context, at, false)) return at;
+            }
+        }
+        return null;
+    }
+
+    /// The element that box `index` stands in the box of, past an anonymous one.
+    fn levelNode(self: *const DocumentLayout, index: box_tree.Index) u64 {
+        var at = self.tree.boxes.items[index].parent;
+        while (at != box_tree.none and self.tree.boxes.items[at].node.id == 0) at = self.tree.boxes.items[at].parent;
+        return if (at == box_tree.none) 0 else self.tree.boxes.items[at].node.id;
+    }
+
+    /// How many of the last reports are looked through for one that says a
+    /// change already.
+    const looked_back = 4;
+
+    /// Whether one of the last few reports says that `node` changed so, or
+    /// says it from now on: a child list that one child was put into or taken
+    /// out of, and that changes again, is read whole (`.tree`), as the pass
+    /// would read each of its reports (`Pass.planChildChanges`). Not while a
+    /// pass runs, which may have read the report by now.
+    fn isSaid(self: *DocumentLayout, node: LayoutNode, reason: platform.InvalidationReason) bool {
+        if (self.in_pass) return false;
+        const of_list = switch (reason) {
+            .tree, .inserted, .removed => true,
+            .text, .style, .attribute, .inherited, .adopted => false,
+        };
+        var i = self.reports.items.len;
+        const end = i -| looked_back;
+        while (i > end) {
+            i -= 1;
+            const report = &self.reports.items[i];
+            if (report.node.id != node.id) continue;
+            switch (report.reason) {
+                .tree => if (of_list) return true,
+                .inserted, .removed => if (of_list and report.child.id != 0) {
+                    report.* = .{ .node = node, .reason = .tree };
+                    return true;
+                },
+                else => if (report.reason == reason) return true,
+            }
+        }
+        return false;
     }
 };
 
@@ -251,16 +337,56 @@ pub const Layout = struct {
     /// Crane reported a change (protocol 6.9 invalidateLayout): the next
     /// read lays out what it reaches. Nothing is kept for a document not
     /// laid out yet: its first read lays it all out.
-    pub fn invalidate(self: *Layout, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) void {
-        const doc = self.documents.get(document.id) orelse return;
+    ///
+    /// The answer: whether the pass that read makes reads the node's
+    /// children, or the Text's data, from the source, or drops the boxes
+    /// that were made from them, however often they change until then. That
+    /// is so of a list from its second change on, which the pass reads whole
+    /// (`Pass.childrenChanged`); its first may be laid out by itself, and only
+    /// if it is the only one (GitHub #584).
+    pub fn invalidate(self: *Layout, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) bool {
+        const doc = self.documents.get(document.id) orelse return true;
         // Every document's: a child navigable's viewport is its container's
         // box in this document's layout, which this change may move before
         // any pass of it (GitHub #585).
         self.inputsMoved();
         if (reason == .removed and doc.positions.count() != 0) self.forgetIn(doc, child);
-        if (doc.reports_overflowed) return;
-        if (doc.reports.items.len >= doc.reportLimit()) return self.overflow(doc);
+        const read_again = switch (reason) {
+            .tree, .inserted, .removed, .text => true,
+            .style, .attribute, .inherited, .adopted => false,
+        };
+        if (doc.reports_overflowed) return read_again;
+        if (reason == .adopted) {
+            const index = doc.tree.of(node) orelse {
+                // The boxes of what is in a `display: contents` one stand among
+                // others, and none says whose they are.
+                if (doc.tree.contents.get(node.id)) |entry| if (!self.standsIn(doc, node, entry.level)) self.overflow(doc);
+                return false;
+            };
+            // What stands in the box of one that went too goes with that.
+            if (self.standsIn(doc, node, doc.levelNode(index))) return false;
+        }
+        if (doc.reading_contents and (reason == .style or reason == .inherited)) return false;
+        const single = reason == .inserted or reason == .removed;
+        // A child that makes no box changes nothing, and any other report says
+        // that the tree's version moved.
+        if (single and child.id == 0 and doc.reports.items.len != 0) return false;
+        if (doc.isSaid(node, reason)) return read_again;
+        if (doc.reports.items.len >= doc.reportLimit()) {
+            self.overflow(doc);
+            return read_again;
+        }
         doc.reports.append(self.allocator, .{ .node = node, .reason = reason, .child = child }) catch self.overflow(doc);
+        return read_again and (!single or doc.reports_overflowed);
+    }
+
+    /// Whether the box of element `level` is the one that `node` has its own in
+    /// now: that of the nearest element around it that has any.
+    fn standsIn(self: *Layout, doc: *const DocumentLayout, node: LayoutNode, level: u64) bool {
+        const src = self.source orelse return false;
+        var up = src.parent(src.context, node);
+        while (up.id != 0) : (up = src.parent(src.context, up)) if (doc.tree.of(up) != null) return up.id == level;
+        return false;
     }
 
     /// `removed` has left the document: the elements in it begin again where
@@ -362,6 +488,10 @@ pub const Layout = struct {
         if (!clean) {
             const now = source.revision(src, document);
             if (now.tree != was.tree or now.document != was.document) return 0;
+            // What the question itself brought up to date was reported then: a
+            // sheet that came to one tree of the document (dom.layout_source
+            // `revision`).
+            if (doc.reports.items.len != 0 or doc.reports_overflowed) return 0;
         }
         return if (self.would_pass) 0 else @intCast(1 + doc.epoch % std.math.maxInt(u32));
     }
@@ -438,45 +568,138 @@ pub const Layout = struct {
         if (src.beginPass) |begin| begin(src.context, document);
         defer if (src.endPass) |end| end(src.context, document);
         defer {
-            doc.reports.clearRetainingCapacity();
-            doc.reports_overflowed = false;
+            forgetReports(doc);
             _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             doc.contexts.trim(8 * 1024);
         }
+        doc.tree.defers = src.containerSized != null;
         // The whole document: its first layout, a document-wide change, more
         // reports than are worth reading, or the tree's version moved with no
         // report (a change went unreported: the net).
-        const whole = doc.revision == null or doc.revision.?.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0 or doc.tree.root == box_tree.none;
-        if (!whole) {
-            if (incremental.relayout(doc, self.allocator, src, document, &self.rechecks, self.verify_incremental)) {
-                // A read ran out of memory and answered "nothing" (protocol
-                // 6.9 passRanOutOfMemory): not the document's layout.
-                if (ranOutOfMemory(src, document)) return self.failed(doc);
-                if (self.verify_incremental) self.check(doc, src, document);
-                // An incremental pass reads styles that are built already:
-                // the revision it started from is the one it read (a
-                // generation it moved anyway lays the next read out whole).
-                doc.revision = now;
-                // Kept clean only if its reads moved nothing: otherwise the
-                // next read compares the revision and lays out whole, as
-                // before.
-                const after = source.revision(src, document);
-                self.passed(doc, src, document, after.tree == now.tree and after.document == now.document);
-                return doc;
-            } else |err| switch (err) {
+        var whole = doc.revision == null or doc.revision.?.document != now.document or doc.reports_overflowed or doc.reports.items.len == 0 or doc.tree.root == box_tree.none;
+        var made_whole = false;
+        // One round, but where there are size containers: what is in one is
+        // read, or read again, once the source knows how large it is.
+        var rounds: usize = 0;
+        while (true) : (rounds += 1) {
+            if (whole) {
+                self.full_passes += 1;
+                made_whole = true;
+                layOut(doc, self.allocator, src, document, self.verify_incremental) catch return self.failed(doc);
+                forgetReports(doc);
+            } else incremental.relayout(doc, self.allocator, src, document, &self.rechecks, self.verify_incremental) catch |err| switch (err) {
                 // What the pass met is the whole document's to lay out.
-                error.Whole => if (doc.reports_overflowed) {
-                    self.outgrown_passes += 1;
+                error.Whole => {
+                    if (doc.reports_overflowed) self.outgrown_passes += 1;
+                    if (tooMany(doc, rounds)) doc.tree.defers = false;
+                    whole = true;
+                    continue;
                 },
                 error.OutOfMemory => return self.failed(doc),
+            };
+            // A read ran out of memory and answered "nothing" (protocol 6.9
+            // passRanOutOfMemory): not the document's layout.
+            if (ranOutOfMemory(src, document)) return self.failed(doc);
+            whole = false;
+            const told_more = (doc.tree.containers != 0 or doc.containers.count() != 0) and
+                self.tellContainers(doc, src, document, made_whole) catch return self.failed(doc);
+            if (!doc.tree.defers) break;
+            if (!told_more) switch (if (src.passEnds) |ends| ends(src.context, document) else .nothing) {
+                .nothing => break,
+                .reported => {},
+                .whole => whole = true,
+            };
+            // What is left is read as it is now, at once.
+            if (tooMany(doc, rounds)) {
+                doc.tree.defers = false;
+                whole = true;
             }
         }
-        self.full_passes += 1;
-        layOut(doc, self.allocator, src, document, self.verify_incremental) catch return self.failed(doc);
-        if (ranOutOfMemory(src, document)) return self.failed(doc);
-        doc.revision = laidOutAt(src, document);
-        self.passed(doc, src, document, true);
+        if (self.verify_incremental and (!made_whole or rounds > 0)) {
+            // (Before the other layout, which reads everything.)
+            if (doc.heldBack(src, document)) |node| std.debug.panic("html_layout: a layout of document {d} keeps boxes of what node {d} has, and its next change would not be told", .{ document.id, node.id });
+            self.check(doc, src, document);
+        }
+        if (made_whole) {
+            doc.revision = laidOutAt(src, document);
+            self.passed(doc, src, document, true);
+            return doc;
+        }
+        // An incremental pass reads styles that are built already: the
+        // revision it started from is the one it read (a generation it moved
+        // anyway lays the next read out whole).
+        doc.revision = now;
+        // Kept clean only if its reads moved nothing: otherwise the next read
+        // compares the revision and lays out whole, as before.
+        const after = source.revision(src, document);
+        self.passed(doc, src, document, after.tree == now.tree and after.document == now.document);
         return doc;
+    }
+
+    fn forgetReports(doc: *DocumentLayout) void {
+        doc.reports.clearRetainingCapacity();
+        doc.postponed.clearRetainingCapacity();
+        doc.reports_overflowed = false;
+        doc.children_planned = false;
+    }
+
+    /// Whether the pass of `doc` has had more `rounds` than it can need, each
+    /// of which settles one more container: the next lays the document out with
+    /// what is in the containers, whose sizes stay as they are, and is the last.
+    /// Nothing that a container holds changes the size that is asked for
+    /// (`size_containment`): no page is known that comes here.
+    fn tooMany(doc: *const DocumentLayout, rounds: usize) bool {
+        return rounds > 16 + 2 * doc.containers.count();
+    }
+
+    /// Tell the source how large the content boxes of the size containers are
+    /// that were laid out since it was told last (protocol 6.9 containerSized),
+    /// and which are no more. Whether there is something to read for it: a
+    /// report, or what is in a container that has its size now. `whole`: the
+    /// pass began with every box made again, so one that is not there now went
+    /// without a word.
+    noinline fn tellContainers(self: *Layout, doc: *DocumentLayout, src: platform.LayoutSource, document: LayoutNode, whole: bool) Allocator.Error!bool {
+        const tell = src.containerSized orelse return false;
+        const tree = &doc.tree;
+        for (tree.sized.items) |node| {
+            const index = tree.of(node) orelse {
+                if (doc.containers.swapRemove(node.id)) tell(src.context, document, node, false, 0, 0);
+                continue;
+            };
+            const box = tree.get(index);
+            box.more.sized = false;
+            if (!box.isSizeContainer()) {
+                if (doc.containers.swapRemove(node.id)) tell(src.context, document, node, false, 0, 0);
+                continue;
+            }
+            const size = contentSize(box);
+            const known = try doc.containers.getOrPut(self.allocator, node.id);
+            if (known.found_existing and known.value_ptr.width == size.width and known.value_ptr.height == size.height) continue;
+            known.value_ptr.* = size;
+            tell(src.context, document, node, true, size.width, size.height);
+        }
+        tree.sized.clearRetainingCapacity();
+        const more = doc.reports.items.len != 0 or doc.reports_overflowed or (tree.defers and tree.waiting.items.len != 0);
+        if (more or !whole) return more;
+        var i = doc.containers.count();
+        while (i > 0) {
+            i -= 1;
+            const node: LayoutNode = .{ .id = doc.containers.keys()[i] };
+            if (tree.of(node)) |index| if (tree.get(index).isSizeContainer()) continue;
+            doc.containers.swapRemoveAt(i);
+            tell(src.context, document, node, false, 0, 0);
+        }
+        return doc.reports.items.len != 0 or doc.reports_overflowed;
+    }
+
+    /// A width or a height that is of what is in the box is nobody's to ask, and
+    /// 0 here.
+    fn contentSize(box: *const box_tree.Box) platform.Size {
+        const border = box.border();
+        return .{
+            .width = if (!style.holdsWidth(box.style)) 0 else @max(0, box.width - border[style.left] - border[style.right] - box.padding[style.left] - box.padding[style.right]),
+            .height = if (!style.holdsHeight(box.style)) 0 else @max(0, box.height - border[style.top] - border[style.bottom] - box.padding[style.top] - box.padding[style.bottom]),
+        };
     }
 
     /// A pass of `doc` succeeded: it is current, and every other document's
@@ -560,6 +783,7 @@ pub const Layout = struct {
                         .before => "::before",
                         .after => "::after",
                         .marker => "::marker",
+                        .backdrop => "::backdrop",
                         else => names.src.name(names.src.context, node, &namespace).slice(),
                     };
                 }
@@ -732,12 +956,33 @@ pub const Layout = struct {
         return null;
     }
 
+    /// `tree`'s painting order as it is now. Nobody reports that the top layer
+    /// has another order, which moves no box: the source is asked where a box is
+    /// in it.
+    fn bringOrder(self: *Layout, document: LayoutNode, tree: *box_tree.Tree) Allocator.Error!void {
+        var few: [16]LayoutNode = undefined;
+        var top_layer: []LayoutNode = few[0..0];
+        defer if (top_layer.len > few.len) self.allocator.free(top_layer);
+        if (tree.has_top_layer) if (self.source) |src| if (src.topLayer) |ask| {
+            const count = ask(src.context, document, &few, few.len);
+            top_layer = if (count <= few.len) few[0..count] else many: {
+                const all = try self.allocator.alloc(LayoutNode, count);
+                break :many all[0..@min(count, ask(src.context, document, all.ptr, count))];
+            };
+            if (tree.paint_order != null and !std.mem.eql(u64, std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(top_layer)), std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(tree.top_order.items)))) tree.invalidatePaintOrder(self.allocator);
+        };
+        if (tree.paint_order != null) return;
+        tree.top_order.clearRetainingCapacity();
+        try tree.top_order.appendSlice(self.allocator, top_layer);
+        tree.paint_order = try hit_test.paintOrder(tree, top_layer, self.allocator);
+    }
+
     pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
         const doc = self.ensure(document) orelse return allocator.alloc(LayoutNode, 0);
         // CSSOM View 5 step 1: a point outside the viewport hits nothing.
         if (point.x < 0 or point.y < 0 or point.x >= doc.frame.viewport.width or point.y >= doc.frame.viewport.height or doc.tree.root == box_tree.none)
             return allocator.alloc(LayoutNode, 0);
-        if (doc.tree.paint_order == null) doc.tree.paint_order = hit_test.paintOrder(&doc.tree, self.allocator) catch return error.OutOfMemory;
+        self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
         hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
@@ -896,8 +1141,8 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
         }
 
         /// Kept for the next read, which lays out what it reaches.
-        pub fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) void {
-            layoutOf(browser).invalidate(document, node, reason, child);
+        pub fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) bool {
+            return layoutOf(browser).invalidate(document, node, reason, child);
         }
 
         pub fn forceLayout(browser: *BrowserPlatform, document: LayoutNode) void {
@@ -918,6 +1163,7 @@ test {
     _ = text_metrics;
     _ = style;
     _ = replaced;
+    _ = @import("inline.zig");
     _ = @import("layout_test.zig");
     _ = @import("incremental_test.zig");
     _ = @import("depth_test.zig");

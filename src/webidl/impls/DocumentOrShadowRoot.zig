@@ -7,6 +7,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const engine = @import("engine");
 const dom = @import("dom");
 const html = @import("html");
 const DocumentOrShadowRoot = interfaces.DocumentOrShadowRoot;
@@ -60,6 +61,11 @@ pub fn get_styleSheets(instance: *runtime.Instance) anyerror!*runtime.Instance {
 pub fn get_adoptedStyleSheets(instance: *runtime.Instance) anyerror!runtime.JSValue {
     try ensureInitialized(instance);
     return dom.style.adopted.get(instance);
+}
+
+/// `adoptedStyleSheets` of a root whose array is made, by its name.
+pub fn direct_adoptedStyleSheets(root: *const dom.NodeBase) error{AskGeneric}!*engine.ObservableArray {
+    return dom.style.adopted.made(root.instance()) orelse error.AskGeneric;
 }
 
 /// Setter for adoptedStyleSheets (CSSOM §6.4.3).

@@ -22,6 +22,7 @@ const engine = @import("engine");
 const invariant = @import("invariant");
 
 const ffi = @import("ffi.zig");
+const isolate_templates = @import("isolate_templates.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const v8_engine = @import("engine.zig");
 const realm_entry = @import("realm_entry.zig");
@@ -836,6 +837,7 @@ pub const tracedHoldIsEmpty = protocol_tracing.tracedHoldIsEmpty;
 pub const releaseTracedHold = protocol_tracing.releaseTracedHold;
 pub const traceHeld = protocol_tracing.traceHeld;
 pub const traceWrapperOf = protocol_tracing.traceWrapperOf;
+pub const wrapForWalk = protocol_tracing.wrapForWalk;
 
 const protocol_weak_holds = @import("protocol_weak_holds.zig");
 pub const keepValueWeak = protocol_weak_holds.keepValueWeak;
@@ -1043,6 +1045,45 @@ pub fn createSequenceOfValues(realm: Context, values: []const JSValue) Error!Own
     return owned(webidl_conversions.createSequenceOfValues(entered.isolate, entered.context(), relevant.slice()) catch |err| return protocolError(err));
 }
 
+/// engine.setContinuationState: V8 keeps one value with each promise reaction and microtask, the one that was current when it was made
+/// (v8_wrapper.cpp, "The continuation state").
+pub fn setContinuationState(realm: Context, values: []const JSValue) Error!void {
+    const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
+    if (values.len == 0) return ffi.v8_Isolate_ClearContinuation(isolate);
+    const entered = try enter(realm);
+    defer entered.leave();
+    var relevant: support.RelevantList = undefined;
+    try relevant.init(isolate, values);
+    defer relevant.release();
+    var given: [ffi.continuation_values_most]ffi.ContinuationValue = @splat(.{});
+    for (relevant.slice(), given[0..values.len]) |value, *slot| slot.* = switch (value) {
+        .undefined => .{},
+        .handle => .{ .handle = handleOf(value), .kind = .handle },
+        .number => |number| .{ .number = number, .kind = .number },
+        // Nobody hands on anything else (dom.scheduling_state).
+        else => return error.NotSupported,
+    };
+    if (!ffi.v8_Isolate_SetContinuation(isolate, entered.context(), &given, values.len)) return error.OperationFailed;
+}
+
+pub fn hasContinuationState(agent: *Agent) bool {
+    return ffi.v8_Isolate_HasContinuation(@ptrCast(@alignCast(agent)));
+}
+
+pub fn continuationStateValue(realm: Context, place: u32) ?Owned {
+    const isolate = realm_entry.agentOf(realm) orelse return null;
+    if (!ffi.v8_Isolate_HasContinuation(isolate)) return null;
+    const entered = enter(realm) catch return null;
+    defer entered.leave();
+    var value: ffi.ContinuationValue = .{};
+    ffi.v8_Isolate_ContinuationValue(isolate, entered.context(), place, &value);
+    return switch (value.kind) {
+        .undefined => null,
+        .handle => owned(JSValue.fromHandle(value.handle.?)),
+        .number => owned(.{ .number = value.number }),
+    };
+}
+
 pub fn createSequenceOfPlatformObjects(realm: Context, instances: []const *Instance) Error!Owned {
     var stack: [16]JSValue = undefined;
     const heap_buf: ?[]JSValue = if (instances.len <= stack.len) null else blk: {
@@ -1088,11 +1129,12 @@ pub fn createDictionaryObject(realm: Context, members: []const engine.Dictionary
     return owned(value_construction.createDictionaryObject(realm, relevant_members) catch |err| return protocolError(err));
 }
 
-pub fn createObservableArray(realm: Context, options: engine.ObservableArrayOptions) Error!JSValue {
+pub fn createObservableArray(realm: Context, options: engine.ObservableArrayOptions) Error!*engine.ObservableArray {
     return observable_array.createObservableArray(realm, options) catch |err| protocolError(err);
 }
 
 pub const observableArrayItems = observable_array.observableArrayItems;
+pub const observableArrayValue = observable_array.observableArrayValue;
 /// Each is entered in a realm of the array's agent by its caller's binding (a
 /// setter runs in script).
 pub const assignObservableArray = observable_array.assignObservableArray;
@@ -1720,6 +1762,65 @@ pub fn keepInNativeFrame(instance: *Instance) bool {
     return dom_algorithm.keepWrapper(isolate, instance);
 }
 
+/// engine.FrameHold: a handle scope of the algorithm's own, with one local, of the wrapper that the object has in the main world or
+/// that is made in one entry into V8 where its realm knows what of (conversions.plainWrapper). Not where a world may be handed the
+/// object too, as `keepInNativeFrame`.
+///
+/// `keepInNativeFrame`'s Global, with its place among the call roots, was 390 of the 11,200 instructions of a controller that is made,
+/// listened to and aborted, and as many of every event that the browser fires.
+pub const FrameHold = struct {
+    keep: ffi.WrapperKeep = .{},
+    /// Debug builds: what `leave` is asked by (`refused`).
+    entered: if (checked) Entered else void = if (checked) .{} else {},
+
+    const checked = builtin.mode == .debug;
+    const Entered = struct {
+        at: ?*const FrameHold = null,
+        /// The agent's newest before it.
+        outer: ?*const FrameHold = null,
+        of: ?*isolate_templates.IsolateTemplates = null,
+    };
+
+    pub fn enter(self: *FrameHold, instance: *Instance) bool {
+        const isolate = realm_entry.agentOf(instance.ctx) orelse return false;
+        if (ffi.v8_Isolate_GetCurrent() != isolate or protocol_worlds.realmMayHaveWorlds(instance.ctx)) return false;
+        const wrapper = @import("conversions.zig").plainWrapper(isolate, instance) orelse return false;
+        self.keep.enter(isolate, @ptrCast(wrapper));
+        if (comptime checked) {
+            const of = isolate_templates.getTemplateStorage(isolate).?;
+            self.entered = .{ .at = self, .outer = of.frame_hold, .of = of };
+            of.frame_hold = self;
+        }
+        return true;
+    }
+
+    pub fn leave(self: *FrameHold) void {
+        if (comptime checked) {
+            if (self.refused()) |why| std.debug.panic("a frame's hold is left ({s}): V8 would end another's scope for it, and what that one keeps is nobody's from there", .{why});
+            self.entered.of.?.frame_hold = self.entered.outer;
+            self.entered = .{};
+        }
+        self.keep.leave();
+    }
+
+    /// Debug builds: why this one may not be left now, or null.
+    pub fn refused(self: *const FrameHold) ?[]const u8 {
+        if (self.entered.at != self) return if (self.entered.at == null) "it was not entered" else "it moved since it was entered";
+        if (self.entered.of.?.frame_hold != self) return "one entered after it still stands";
+        return null;
+    }
+
+    /// Debug builds: how many stand in the current agent, for tests: none between tasks.
+    pub fn standing() usize {
+        if (comptime !checked) return 0;
+        const of = isolate_templates.getTemplateStorage(ffi.v8_Isolate_GetCurrent() orelse return 0) orelse return 0;
+        var count: usize = 0;
+        var at = of.frame_hold;
+        while (at) |hold| : (at = hold.entered.outer) count += 1;
+        return count;
+    }
+};
+
 /// engine.keepForCall: one of the agent's call roots (dom_algorithm.keepForCall). What is no handle has nothing to keep.
 pub fn keepForCall(realm: Context, value: Owned) Error!bool {
     const handle = support.handleOf(value.value) orelse return true;
@@ -1926,12 +2027,14 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // The current agent's call roots (isolate_templates.CallRoots): the
         // Globals its frames keep now and its open frames - both 0 between
         // tasks (lane wedge1, GitHub #604).
-        .{ .name = "call_roots_kept", .value = @intCast(@import("isolate_templates.zig").callRootsOfCurrent().kept) },
-        .{ .name = "call_roots_frames", .value = @intCast(@import("isolate_templates.zig").callRootsOfCurrent().frames) },
+        .{ .name = "call_roots_kept", .value = @intCast(isolate_templates.callRootsOfCurrent().kept) },
+        .{ .name = "call_roots_frames", .value = @intCast(isolate_templates.callRootsOfCurrent().frames) },
+        // The frames' own holds (engine.FrameHold) that stand: counted in Debug builds, 0 between tasks.
+        .{ .name = "frame_holds", .value = @intCast(FrameHold.standing()) },
         // Debug builds: new wraps of a node whose last wrapper was finalized
         // while its counts kept it (isolate_templates.checkNotWrappedAgain);
         // 0 in release builds, which do not count.
-        .{ .name = "node_rewraps_after_collection", .value = @intCast(@import("isolate_templates.zig").nodeRewrapsAfterCollectionOfCurrent()) },
+        .{ .name = "node_rewraps_after_collection", .value = @intCast(isolate_templates.nodeRewrapsAfterCollectionOfCurrent()) },
         .{ .name = "wrapper_cache_pool_bytes", .value = @intCast(@import("wrapper_cache.zig").livePoolBytes()) },
         .{ .name = "node_anchors_made", .value = @intCast(anchors.made) },
         .{ .name = "node_anchors_reused", .value = @intCast(anchors.reused) },

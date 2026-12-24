@@ -213,19 +213,19 @@ pub fn installHooks() void {
         .value = &environmentValue,
         .revision = &environmentRevision,
     });
-    dom.style.hooks.install(.{ .layout_changed = &layoutChanged });
+    dom.style.hooks.install(.{ .layout_changed = &layoutChanged, .layout_of = &@import("layout_reads.zig").forStyles });
 }
 
 /// Protocol 6.9 invalidateLayout for a laid-out document's change
 /// (dom.layout_source.changed, through dom.style.hooks): its Browser's layout lays out what the
-/// change reaches at its next read (GitHub #547).
-fn layoutChanged(document: *runtime.Instance, node: *runtime.Instance, reason: platform.InvalidationReason, child: ?*runtime.Instance) void {
+/// change reaches at its next read (GitHub #547). Its answer is the layout's.
+fn layoutChanged(document: *runtime.Instance, node: *runtime.Instance, reason: platform.InvalidationReason, child: ?*runtime.Instance) bool {
     if (platform.capabilities.layout == .unsupported) {
-        return;
+        return false;
     } else {
-        const browser = of(document.ctx) orelse return;
+        const browser = of(document.ctx) orelse return false;
         const child_id: platform.LayoutNode = if (child) |c| dom.layout_source.nodeId(c) else .none;
-        platform.invalidateLayout(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(node), reason, child_id);
+        return platform.invalidateLayout(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(node), reason, child_id);
     }
 }
 

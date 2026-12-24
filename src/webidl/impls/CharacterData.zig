@@ -81,13 +81,16 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     const internal = Data.claim(head);
     if (comptime @hasField(@TypeOf(args), "copied")) {
         // "Clone a single node" step 4: the source's data (dom.node_copy).
-        errdefer deinitOwn(instance);
-        try internal.copyFrom(args.copied.destination.scope.allocator, Data.ofLeaf(args.copied.source));
-        recount(instance, 0, internal);
+        internal.copyFrom(Data.ofLeaf(args.copied.source));
     } else if (@hasField(@TypeOf(args), "data")) {
         errdefer deinitOwn(instance);
-        try internal.setData(runtime.allocatorOf(instance), args.data);
-        recount(instance, 0, internal);
+        // The bytes, or the text of the String that they are (dom.CallText).
+        if (comptime @TypeOf(args.data) == *dom.CallText) {
+            try dom.character_data.setLeafData(dom.node_base.ofState(instance.state), args.data);
+        } else {
+            try internal.setData(runtime.allocatorOf(instance), args.data);
+            recount(instance, 0, internal);
+        }
     }
 }
 
@@ -175,7 +178,7 @@ pub fn set_data(instance: *runtime.Instance, value: runtime.DOMString) anyerror!
 
 /// `set_data` where nobody is told (dom.mutation setDataDirectly, which asks): a direct writer.
 pub fn direct_set_data(node: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
-    return dom.mutation.setDataDirectly(node, value.bytes());
+    return dom.mutation.setDataDirectly(node, value);
 }
 
 // =============================================================================

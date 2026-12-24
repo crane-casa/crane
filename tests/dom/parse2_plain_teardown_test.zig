@@ -221,7 +221,8 @@ test "the types that are plain, and the ones that are not" {
         "HTMLTextAreaElement",     "HTMLOptionElement",    "HTMLOptGroupElement",     "HTMLFormElement",      "HTMLFieldSetElement",
         "HTMLOutputElement",       "HTMLMeterElement",     "HTMLProgressElement",     "HTMLImageElement",     "HTMLSourceElement",
         "HTMLCanvasElement",       "HTMLTemplateElement",  "HTMLStyleElement",        "HTMLMetaElement",      "HTMLBaseElement",
-        "HTMLDetailsElement",      "HTMLDialogElement",    "HTMLAreaElement",
+        "HTMLDetailsElement",      "HTMLDialogElement",    "HTMLAreaElement",         "HTMLScriptElement",    "HTMLLinkElement",
+        "HTMLFrameSetElement",
     };
     inline for (plain) |name| {
         if (@field(interfaces, name).vtable.plain_teardown == null) {
@@ -232,9 +233,8 @@ test "the types that are plain, and the ones that are not" {
     // Each owns something of its own, or nobody has said that it does not. The last is no node at all, though its level is
     // one of a node's.
     const chained = .{
-        "Document",          "DocumentType",      "CDATASection",      "ProcessingInstruction",
-        "HTMLScriptElement", "HTMLLinkElement",   "HTMLIFrameElement", "HTMLVideoElement",
-        "HTMLAudioElement",  "HTMLObjectElement", "HTMLEmbedElement",  "HTMLTrackElement",
+        "Document",          "DocumentType",     "CDATASection",     "ProcessingInstruction", "HTMLTitleElement", "HTMLFrameElement",
+        "HTMLIFrameElement", "HTMLVideoElement", "HTMLAudioElement", "HTMLObjectElement",     "HTMLEmbedElement", "HTMLTrackElement",
         "EventTarget",
     };
     inline for (chained) |name| {
@@ -252,9 +252,9 @@ test "one word that is not blank sends its node through its chain, and no other"
     const before = page.books();
     const root = try page.element(null, "div");
 
-    // TYPE: a link's own level owns what it loads.
-    const link = try page.element(root, "link");
-    try expectWords(only(.type), baseOf(link));
+    // TYPE: a track's own level owns what it loads.
+    const track = try page.element(root, "track");
+    try expectWords(only(.type), baseOf(track));
     // SLOT: an engine object is bound to it. Once that is gone nothing of it is left.
     const wrapped = try page.element(root, "p");
     runtime.instance_lifecycle.markWrapped(wrapped);
@@ -274,10 +274,12 @@ test "one word that is not blank sends its node through its chain, and no other"
     dom.refcount.holderDeref(baseOf(below));
     try expectWords(.empty, baseOf(below));
     try expectWords(.empty, baseOf(held));
-    // FLAGS: a custom element state other than "uncustomized"; a reaction ever enqueued; a shadow
+    // FLAGS: a custom element state other than "uncustomized" and "undefined" (GitHub #1104); a reaction ever enqueued; a shadow
     // host; a state its level makes on first use.
     const custom = try page.element(root, "p");
     baseOf(custom).element.custom_element_state = @backingInt(dom.custom_elements.State.undefined);
+    try expectWords(.empty, baseOf(custom));
+    baseOf(custom).element.custom_element_state = @backingInt(dom.custom_elements.State.failed);
     try expectWords(only(.flags), baseOf(custom));
     const reacted = try page.element(root, "p");
     baseOf(reacted).element.custom_element_ever_enqueued = true;

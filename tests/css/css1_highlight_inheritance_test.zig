@@ -120,15 +120,16 @@ test "a highlight copies font and line-height from its originating element, igno
     try expectValue(child_selection, .text_decoration_thickness, "18px");
 }
 
-test "the highlight's currentColor bit costs a style no bytes: the sub-word fields share one word" {
-    // ComputedStyle's fields narrower than 8 bytes (the held-group bits, the
-    // color scheme, the box context, the flags) fit one 8-byte word beside
-    // the pointers; a ninth byte would pad every style by a whole word
-    // (264 -> 272 B on 64-bit targets).
+test "the highlight's currentColor bit costs a style no bytes: the sub-word fields share two words" {
+    // ComputedStyle's fields narrower than 8 bytes - the held-group bits, the
+    // flags with the color scheme and the box context, the number of its custom
+    // properties' reads; and how many hold it, and how many of these are the
+    // cache's entries - fit two 8-byte words beside the pointers; another byte
+    // would pad every style by a whole word.
     var narrow: usize = 0;
     inline for (@typeInfo(Style).@"struct".field_types) |T| {
         if (@sizeOf(T) < 8) narrow += @sizeOf(T);
     }
     std.debug.print("CSS1_STYLE_NARROW_FIELDS {d} B, ComputedStyle {d} B\n", .{ narrow, @sizeOf(Style) });
-    try testing.expect(narrow <= 8);
+    try testing.expect(narrow <= 16);
 }
