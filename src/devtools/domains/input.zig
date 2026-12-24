@@ -9,9 +9,8 @@
 //! - dispatchKeyEvent: keyDown / rawKeyDown / keyUp go to user_input's
 //!   keyDown / keyUp on the tab's document (the key target is the focused
 //!   area); `char` inserts its text as a committed composition does. The
-//!   macOS editing `commands` Playwright adds on darwin are ignored:
-//!   user_input performs a key's editing action itself on every platform,
-//!   as Chrome on Linux and Windows does, where Playwright sends none.
+//!   editor's `commands` that a client names - Playwright does on macOS - run in
+//!   place of what the key does by itself (html/editor_command.zig).
 //! - insertText: the text goes into the focused text control or editing
 //!   host with beforeinput/input "insertText", no key events (Chrome:
 //!   InputHandler::InsertText -> WidgetInputHandler::ImeCommitText).
@@ -25,6 +24,12 @@
 //!   press with no click), and mouseWheel turns the wheel: one trusted
 //!   `wheel` at the hit (user_input.wheel), deltaMode DOM_DELTA_PIXEL - Chrome
 //!   makes a precise-pixel WebMouseWheelEvent of it.
+//! - dispatchTouchEvent: the contacts of a touch screen (user_input.touchFrame),
+//!   by the client's numbers for them.
+//! - setInterceptDrags and dispatchDragEvent (GitHub #720): a drag that the mouse
+//!   begins is told to the client and is its own to direct from then on; with none
+//!   in progress its commands bring one in from outside, with data and files
+//!   (html/drag_and_drop.zig `direct`).
 
 const std = @import("std");
 const html = @import("html");
@@ -39,31 +44,53 @@ const dispatch_mod = @import("../dispatch.zig");
 const dom_domain = @import("dom.zig");
 
 const user_input = html.user_input;
+const drag_and_drop = html.drag_and_drop;
+const Weak = user_input.Weak;
 const I = protocol.Input;
 
 /// Per-session state of the domain: the session's keyboard and mouse.
 pub const State = struct {
     keyboard: user_input.Keyboard = .{},
     pointer: user_input.Pointer = .{},
+    /// The contacts of the session's touch screen, each with the client's number
+    /// for it (`Pointer.touch_identifier`), lowest first. OWNED.
+    touches: std.ArrayListUnmanaged(*user_input.Pointer) = .empty,
+    /// Where the last tap left the legacy mouse (`Pointer.legacy_mouse`): the next
+    /// one is another contact's.
+    tapped: ?Weak = null,
+    /// What drags in from outside the page. A device of its own, for the mouse is
+    /// free meanwhile. OWNED, while its drag lasts.
+    outside: ?*user_input.Pointer = null,
     /// The input events this session queued that have not run yet
     /// (`InputEvent`): the session's end detaches them.
     queued: std.ArrayListUnmanaged(*InputEvent) = .empty,
 };
 
 pub fn sessionEnded(session: *PageSession) void {
-    user_input.pointerGone(&session.states.Input.pointer);
     const state = &session.states.Input;
+    user_input.pointerGone(&state.pointer);
+    while (state.touches.pop()) |touch| letGo(session, touch);
+    state.touches.deinit(session.allocator);
+    if (state.outside) |pointer| letGo(session, pointer);
+    state.outside = null;
     for (state.queued.items) |event| event.session = null;
     state.queued.deinit(session.allocator);
 }
 
-/// One Input.dispatchKeyEvent or Input.dispatchMouseEvent, queued as an input
-/// event's task on the page's window event loop (TaskSource.user_input) and
-/// answered once it ran, as Chrome answers it: its InputHandler sends the
-/// event through the widget to the renderer's input queue and replies when
-/// the renderer acknowledged it (content/browser/devtools/protocol/
-/// input_handler.cc DispatchKeyEvent/DispatchMouseEvent with their callbacks;
-/// the renderer's queue: third_party/blink/renderer/platform/widget/input/
+/// A device that the session made is gone.
+fn letGo(session: *PageSession, pointer: *user_input.Pointer) void {
+    user_input.pointerGone(pointer);
+    session.allocator.destroy(pointer);
+}
+
+/// One Input.dispatchKeyEvent, dispatchMouseEvent, dispatchTouchEvent,
+/// dispatchDragEvent or cancelDragging, queued as an input event's task on the
+/// page's window event loop (TaskSource.user_input) and answered once it ran, as
+/// Chrome answers it: its InputHandler sends the event through the widget to the
+/// renderer's input queue and replies when the renderer acknowledged it
+/// (content/browser/devtools/protocol/input_handler.cc DispatchKeyEvent/
+/// DispatchMouseEvent with their callbacks; the renderer's queue:
+/// third_party/blink/renderer/platform/widget/input/
 /// widget_input_handler_manager.cc, the widget scheduler's InputTaskRunner).
 /// The loop orders it by its input rule (src/browser/event_loop.zig
 /// `inputFirst`; lane loop1). OWNED by the loop's task until it runs or is
@@ -71,12 +98,53 @@ pub fn sessionEnded(session: *PageSession) void {
 const InputEvent = struct {
     allocator: std.mem.Allocator,
     session: ?*PageSession,
-    what: union(enum) {
-        key: struct { params: I.dispatchKeyEvent.Params, reply: dispatch_mod.Reply(I.dispatchKeyEvent) },
-        mouse: struct { params: I.dispatchMouseEvent.Params, reply: dispatch_mod.Reply(I.dispatchMouseEvent) },
-    },
-    /// The strings `what` borrows, owned here.
-    strings: [4]?[]u8 = @splat(null),
+    what: What,
+    /// What `what` borrows, and what running it needs.
+    arena: std.heap.ArenaAllocator,
+    /// A key's `commands` (user_input.Key.commands), as many as a key has.
+    commands: [4]user_input.EditorCommand = undefined,
+    command_count: usize = 0,
+
+    const What = union(enum) {
+        key: Command(I.dispatchKeyEvent),
+        mouse: Command(I.dispatchMouseEvent),
+        touch: Command(I.dispatchTouchEvent),
+        drag: Command(I.dispatchDragEvent),
+        cancel_drag: Command(I.cancelDragging),
+    };
+
+    fn Command(comptime C: type) type {
+        return struct { params: C.Params, reply: dispatch_mod.Reply(C) };
+    }
+
+    /// `params` live in the command's arena: the event keeps a copy.
+    fn create(session: *PageSession, comptime kind: std.meta.Tag(What), params: anytype, reply: anytype) !*InputEvent {
+        const allocator = eventAllocator(session) orelse return session.fail("Target closed");
+        const event = try allocator.create(InputEvent);
+        event.* = .{ .allocator = allocator, .session = session, .arena = .init(allocator), .what = undefined };
+        errdefer event.destroy();
+        event.what = @unionInit(What, @tagName(kind), .{ .params = try copy(event.arena.allocator(), params), .reply = reply });
+        return event;
+    }
+
+    /// `value` with the slices that it names, of `arena`'s own.
+    fn copy(arena: std.mem.Allocator, value: anytype) std.mem.Allocator.Error!@TypeOf(value) {
+        const T = @TypeOf(value);
+        switch (@typeInfo(T)) {
+            .optional => return if (value) |some| try copy(arena, some) else null,
+            .pointer => |pointer| {
+                const out = try arena.alloc(pointer.child, value.len);
+                for (out, value) |*to, from| to.* = if (pointer.child == u8) from else try copy(arena, from);
+                return out;
+            },
+            .@"struct" => |info| {
+                var out = value;
+                inline for (info.field_names) |name| @field(out, name) = try copy(arena, @field(value, name));
+                return out;
+            },
+            else => return value,
+        }
+    }
 
     fn queue(session: *PageSession, event: *InputEvent) !void {
         const document = tabDocument(session) orelse return session.fail("Target closed");
@@ -100,16 +168,18 @@ const InputEvent = struct {
         defer self.destroy();
         self.forget();
         const session = self.session orelse return self.dropReply();
+        const arena = self.arena.allocator();
         switch (self.what) {
-            .key => |k| {
-                const result = dispatchKeyNow(session, k.params) catch return answerFailure(session, k.reply);
-                k.reply.ok(result);
-            },
-            .mouse => |m| {
-                const result = dispatchMouseNow(session, m.params) catch return answerFailure(session, m.reply);
-                m.reply.ok(result);
-            },
+            .key => |k| answer(session, k.reply, dispatchKeyNow(session, k.params, self.commands[0..self.command_count])),
+            .mouse => |m| answer(session, m.reply, dispatchMouseNow(session, m.params, arena)),
+            .touch => |t| answer(session, t.reply, dispatchTouchNow(session, t.params)),
+            .drag => |d| answer(session, d.reply, dispatchDragNow(session, d.params, arena)),
+            .cancel_drag => |c| answer(session, c.reply, cancelDraggingNow(session)),
         }
+    }
+
+    fn answer(session: *PageSession, reply: anytype, result: anytype) void {
+        if (result) |value| reply.ok(value) else |_| answerFailure(session, reply);
     }
 
     fn drop(context: ?*anyopaque) void {
@@ -126,7 +196,7 @@ const InputEvent = struct {
     }
 
     fn destroy(self: *InputEvent) void {
-        for (self.strings) |string| if (string) |bytes| self.allocator.free(bytes);
+        self.arena.deinit();
         self.allocator.destroy(self);
     }
 };
@@ -164,27 +234,18 @@ fn tabDocument(session: *PageSession) ?*runtime.Instance {
 }
 
 pub fn dispatchKeyEvent(session: *PageSession, params: I.dispatchKeyEvent.Params, reply: dispatch_mod.Reply(I.dispatchKeyEvent)) !void {
-    const allocator = eventAllocator(session) orelse return session.fail("Target closed");
-    const event = try allocator.create(InputEvent);
-    event.* = .{ .allocator = allocator, .session = session, .what = .{ .key = .{ .params = params, .reply = reply } } };
+    const event = try InputEvent.create(session, .key, params, reply);
     errdefer event.destroy();
-    // The params' strings live in the command's arena: the event keeps its
-    // own copies.
-    var copy = params;
-    inline for (.{ "key", "code", "text", "unmodifiedText" }, 0..) |field, i| {
-        if (comptime @hasField(@TypeOf(params), field)) {
-            if (@field(params, field)) |text| {
-                const owned = try allocator.dupe(u8, text);
-                event.strings[i] = owned;
-                @field(copy, field) = owned;
-            }
-        }
+    // One that is not carried out ends them, as in Blink.
+    for (params.commands orelse &.{}) |name| {
+        if (event.command_count == event.commands.len) break;
+        event.commands[event.command_count] = user_input.EditorCommand.named(name) orelse break;
+        event.command_count += 1;
     }
-    event.what.key.params = copy;
     try InputEvent.queue(session, event);
 }
 
-fn dispatchKeyNow(session: *PageSession, params: I.dispatchKeyEvent.Params) !I.dispatchKeyEvent.Result {
+fn dispatchKeyNow(session: *PageSession, params: I.dispatchKeyEvent.Params, commands: []const user_input.EditorCommand) !I.dispatchKeyEvent.Result {
     const document = tabDocument(session) orelse return session.fail("Target closed");
     const modifiers = modifiersOf(params.modifiers);
     // Chrome's InputHandler: a key named nowhere is "Unidentified".
@@ -200,6 +261,7 @@ fn dispatchKeyNow(session: *PageSession, params: I.dispatchKeyEvent.Params) !I.d
             else => null,
         },
         .repeat = params.autoRepeat orelse false,
+        .commands = commands,
     };
     const keyboard = &session.states.Input.keyboard;
     switch (params.type) {
@@ -238,24 +300,28 @@ fn checkMouseParams(session: *PageSession, params: I.dispatchMouseEvent.Params) 
         if (!(@abs(dx) <= max) or !(@abs(dy) <= max)) return session.failWithCode(.invalid_params, "Wheel deltas exceed the supported range");
         return;
     }
-    if (params.force) |f| if (!(f >= 0 and f <= 1)) return session.failWithCode(.invalid_params, "'force' should be in the range of [0,1]");
-    if (params.tangentialPressure) |t| if (!(t >= -1 and t <= 1)) return session.failWithCode(.invalid_params, "'tangential_pressure' should be in the range of [-1,1]");
-    if (params.tiltX) |t| if (!(t >= -90 and t <= 90)) return session.failWithCode(.invalid_params, "'tilt_x' should be in the range of [-90,90]");
-    if (params.tiltY) |t| if (!(t >= -90 and t <= 90)) return session.failWithCode(.invalid_params, "'tilt_y' should be in the range of [-90,90]");
-    if (params.twist) |t| if (!(t >= 0 and t <= 359)) return session.failWithCode(.invalid_params, "'twist' should be in the range of [0,359]");
+    try checkContact(session, params);
+}
+
+/// ValidatePointerEventProperties of the same file, for a mouse event or a touch
+/// point.
+fn checkContact(session: *PageSession, contact: anytype) !void {
+    if (contact.force) |f| if (!(f >= 0 and f <= 1)) return session.failWithCode(.invalid_params, "'force' should be in the range of [0,1]");
+    if (contact.tangentialPressure) |t| if (!(t >= -1 and t <= 1)) return session.failWithCode(.invalid_params, "'tangential_pressure' should be in the range of [-1,1]");
+    if (contact.tiltX) |t| if (!(t >= -90 and t <= 90)) return session.failWithCode(.invalid_params, "'tilt_x' should be in the range of [-90,90]");
+    if (contact.tiltY) |t| if (!(t >= -90 and t <= 90)) return session.failWithCode(.invalid_params, "'tilt_y' should be in the range of [-90,90]");
+    if (contact.twist) |t| if (!(t >= 0 and t <= 359)) return session.failWithCode(.invalid_params, "'twist' should be in the range of [0,359]");
 }
 
 pub fn dispatchMouseEvent(session: *PageSession, params: I.dispatchMouseEvent.Params, reply: dispatch_mod.Reply(I.dispatchMouseEvent)) !void {
     // Chrome checks the params before it sends the event.
     try checkMouseParams(session, params);
-    const allocator = eventAllocator(session) orelse return session.fail("Target closed");
-    const event = try allocator.create(InputEvent);
-    event.* = .{ .allocator = allocator, .session = session, .what = .{ .mouse = .{ .params = params, .reply = reply } } };
+    const event = try InputEvent.create(session, .mouse, params, reply);
     errdefer event.destroy();
     try InputEvent.queue(session, event);
 }
 
-fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params) !I.dispatchMouseEvent.Result {
+fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params, arena: std.mem.Allocator) !I.dispatchMouseEvent.Result {
     const document = tabDocument(session) orelse return session.fail("Target closed");
     const hit = hitAt(document, params.x, params.y) orelse return .{};
     const root = dom.document_internals.getDocumentElement(document) orelse return .{};
@@ -274,23 +340,46 @@ fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params) 
     pointer.tilt_x = if (params.tiltX) |t| @intFromFloat(@round(t)) else null;
     pointer.tilt_y = if (params.tiltY) |t| @intFromFloat(@round(t)) else null;
     pointer.twist = if (params.twist) |t| @intCast(t) else 0;
-    pointer.place(.{ .origin = user_input.Weak.of(root), .x = params.x, .y = params.y, .from_viewport = true });
+    const button = buttonIndex(params.button orelse .none);
+    const bit: u16 = if (button) |b| user_input.buttonBit(b) else 0;
+    if (params.type == .mousePressed) {
+        // A client that directs a drag and presses again has given it up (Chrome
+        // cancels it for a press of the user's, InputHandler::DragController::
+        // OnInputEvent; for a client's the page would hear no mouse any more).
+        if (drag_and_drop.isDirected(pointer)) drag_and_drop.cancel(pointer, modifiers, .both);
+        // What is pressed has come up before: a client need not say so. Playwright
+        // does not, of the button whose drag it has dropped.
+        user_input.releaseButtons(pointer, pointer.buttons & bit);
+    } else if (params.type == .mouseMoved and pointer.drag == null) {
+        // Its `buttons`, where it gives any, says it too.
+        if (params.buttons) |down| user_input.releaseButtons(pointer, pointer.buttons & ~@as(u16, @truncate(@as(u64, @bitCast(down)))));
+    }
+    pointer.place(.{ .origin = Weak.of(root), .x = params.x, .y = params.y, .from_viewport = true });
     switch (params.type) {
-        .mouseMoved => user_input.pointerMove(pointer, hit, modifiers),
+        .mouseMoved => {
+            user_input.pointerMove(pointer, hit, modifiers);
+            if (drag_and_drop.takeHandedOver(pointer)) |drag| try tellOfDrag(session, drag, arena);
+        },
         .mousePressed, .mouseReleased => {
             // A press or release where the pointer is not yet: Chrome finds
             // the element there, and tells the page of no move.
             const over = pointer.currentTarget();
-            if (over == null or over.? != hit) user_input.pointerFound(pointer, hit, modifiers);
-            const button = buttonIndex(params.button orelse .none) orelse return .{};
+            if (over == null or over.? != hit or pointer.stream_ended) {
+                // The events that bring it there for a release say that the button is up.
+                const held = if (params.type == .mouseReleased) pointer.buttons & bit else 0;
+                pointer.buttons &= ~held;
+                user_input.pointerFound(pointer, hit, modifiers);
+                pointer.buttons |= held;
+            }
+            if (button == null) return .{};
             if (params.type == .mousePressed) {
                 // The click count the press reports: its mousedown's,
                 // mouseup's and click's detail (input_handler.cc
                 // "click_count = click_count.value_or(0)"; Blink's
                 // SetClickCount at the press).
                 pointer.click_count = @intCast(std.math.clamp(params.clickCount orelse 0, 0, std.math.maxInt(i32)));
-                user_input.pointerDown(pointer, button, modifiers);
-            } else user_input.pointerUp(pointer, button, modifiers);
+                user_input.pointerDown(pointer, button.?, modifiers);
+            } else user_input.pointerUp(pointer, button.?, modifiers);
         },
         // One wheel event at the hit: Chrome's precise-pixel
         // WebMouseWheelEvent (delta_units kScrollByPrecisePixel ->
@@ -301,6 +390,261 @@ fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params) 
         // default action, scrolling, is geometry: the renderer's.
         .mouseWheel => _ = user_input.wheel(pointer, hit, .{ .x = params.deltaX.?, .y = params.deltaY.?, .mode = 0 }, modifiers),
     }
+    return .{};
+}
+
+// ============================================================================
+// Touches
+// ============================================================================
+
+/// The contacts that one touch event has (blink::WebTouchEvent::kTouchesLengthCap).
+const most_contacts = 16;
+
+/// The largest number that a client may give a contact (ui::MotionEvent::
+/// MAX_POINTER_ID).
+const largest_contact = 31;
+
+/// Chrome's checks (input_handler.cc CreateWebTouchEvents, BSD-3; its messages),
+/// but those that depend on what is down (`dispatchTouchNow`). Its touchEnd may
+/// name the contacts that end, though the protocol says that it must not:
+/// Puppeteer's does.
+fn checkTouchParams(session: *PageSession, params: I.dispatchTouchEvent.Params) !void {
+    const points = params.touchPoints;
+    switch (params.type) {
+        .touchStart, .touchMove => if (points.len == 0) return session.failWithCode(.invalid_params, "TouchStart and TouchMove must have at least one touch point."),
+        .touchCancel => if (points.len != 0) return session.failWithCode(.invalid_params, "TouchCancel must not have any touch points."),
+        .touchEnd => {},
+    }
+    var numbered: usize = 0;
+    for (points, 0..) |point, i| {
+        const id = point.id orelse @as(f64, @floatFromInt(i));
+        numbered += @intFromBool(point.id != null);
+        if (!(id >= 0 and id <= largest_contact)) return session.failWithCode(.invalid_params, "TouchPoint id is out of valid range.");
+        if (!isFloat(point.x) or !isFloat(point.y)) return session.failWithCode(.invalid_params, "Invalid coordinates");
+        if (!isFloat(point.radiusX orelse 1) or !isFloat(point.radiusY orelse 1) or !isFloat(point.rotationAngle orelse 0)) return session.failWithCode(.invalid_params, "Invalid touch point dimensions");
+        try checkContact(session, point);
+    }
+    if (numbered != 0 and numbered != points.len) return session.failWithCode(.invalid_params, "All or none of the provided TouchPoints must supply ids.");
+}
+
+fn isFloat(value: f64) bool {
+    return @abs(value) <= std.math.floatMax(f32);
+}
+
+pub fn dispatchTouchEvent(session: *PageSession, params: I.dispatchTouchEvent.Params, reply: dispatch_mod.Reply(I.dispatchTouchEvent)) !void {
+    try checkTouchParams(session, params);
+    const event = try InputEvent.create(session, .touch, params, reply);
+    errdefer event.destroy();
+    try InputEvent.queue(session, event);
+}
+
+/// What a touch screen reports: each contact that the command presses or lifts is
+/// a touch event of its own, in the order of their numbers, as in Chrome ("One event
+/// per any changed point ... is generated"); those that it moves are one, for a
+/// browser gives a frame's moves to the page together.
+fn dispatchTouchNow(session: *PageSession, params: I.dispatchTouchEvent.Params) !I.dispatchTouchEvent.Result {
+    const document = tabDocument(session) orelse return session.fail("Target closed");
+    const modifiers = modifiersOf(params.modifiers);
+    const touches = &session.states.Input.touches;
+    if (params.type != .touchStart and touches.items.len == 0) return session.failWithCode(.invalid_params, "Must send a TouchStart first to start a new touch.");
+    if (params.type == .touchCancel) {
+        for (touches.items) |touch| touch.touch_change = .cancelled;
+        deliver(session, modifiers);
+        return .{};
+    }
+    if (params.touchPoints.len == 0) {
+        while (touches.items.len != 0) {
+            touches.items[0].touch_change = .released;
+            deliver(session, modifiers);
+        }
+        return .{};
+    }
+    var moved = false;
+    for (0..largest_contact + 1) |number| {
+        // The last that has the number, as in Chrome.
+        const point = for (0..params.touchPoints.len) |i| {
+            const at = params.touchPoints.len - 1 - i;
+            const id: usize = if (params.touchPoints[at].id) |given| @intFromFloat(given) else at;
+            if (id == number) break params.touchPoints[at];
+        } else continue;
+        const down = contactOf(session, @intCast(number));
+        const change: user_input.TouchChange = if (params.type == .touchEnd) .released else if (down != null) .moved else .pressed;
+        if (change != .moved and moved) {
+            deliver(session, modifiers);
+            moved = false;
+        }
+        const touch = down orelse made: {
+            if (change == .released) return session.failWithCode(.invalid_params, "There is no touch with that id to end.");
+            if (touches.items.len == most_contacts) return session.fail("Exceeded maximum touch points limit of 16");
+            break :made try newContact(session, document, @intCast(number));
+        };
+        if (!put(touch, document, point) and change == .moved) continue;
+        touch.touch_change = change;
+        if (change == .moved) moved = true else deliver(session, modifiers);
+    }
+    if (moved) deliver(session, modifiers);
+    return .{};
+}
+
+fn contactOf(session: *PageSession, number: i32) ?*user_input.Pointer {
+    for (session.states.Input.touches.items) |touch| if (touch.touch_identifier == number) return touch;
+    return null;
+}
+
+fn newContact(session: *PageSession, document: *runtime.Instance, number: i32) !*user_input.Pointer {
+    const touches = &session.states.Input.touches;
+    const touch = try session.allocator.create(user_input.Pointer);
+    errdefer session.allocator.destroy(touch);
+    touch.* = .{ .pointer_id = user_input.unusedPointerId(document), .pointer_type = .touch, .touch_identifier = number };
+    const at = for (touches.items, 0..) |other, i| {
+        if (other.touch_identifier.? > number) break i;
+    } else touches.items.len;
+    try touches.insert(session.allocator, at, touch);
+    return touch;
+}
+
+/// `touch` is where the client says, with what it says of it. Whether it is
+/// elsewhere than it was.
+fn put(touch: *user_input.Pointer, document: *runtime.Instance, point: I.TouchPoint) bool {
+    if (touch.position) |before| if (before.x == point.x and before.y == point.y) return false;
+    const root = dom.document_internals.getDocumentElement(document) orelse return false;
+    touch.touch_hit = if (hitAt(document, point.x, point.y)) |hit| Weak.of(hit) else null;
+    touch.place(.{ .origin = Weak.of(root), .x = point.x, .y = point.y, .from_viewport = true });
+    // The protocol's defaults: a radius of 1 and the whole force.
+    touch.width = 2 * (point.radiusX orelse 1);
+    touch.height = 2 * (point.radiusY orelse 1);
+    touch.pressure = @floatCast(point.force orelse 1);
+    touch.rotation_angle = @floatCast(point.rotationAngle orelse 0);
+    touch.tangential_pressure = @floatCast(point.tangentialPressure orelse 0);
+    touch.tilt_x = if (point.tiltX) |t| @intFromFloat(@round(t)) else null;
+    touch.tilt_y = if (point.tiltY) |t| @intFromFloat(@round(t)) else null;
+    touch.twist = if (point.twist) |t| @intCast(t) else 0;
+    return true;
+}
+
+/// One touch event of every contact, each with the change that it has; those that
+/// have lifted are gone after it.
+fn deliver(session: *PageSession, modifiers: user_input.Modifiers) void {
+    const state = &session.states.Input;
+    // Those of now: script runs, and may wait.
+    var buffer: [most_contacts]*user_input.Pointer = undefined;
+    const contacts = buffer[0..state.touches.items.len];
+    @memcpy(contacts, state.touches.items);
+    for (contacts) |touch| touch.legacy_mouse = state.tapped;
+    user_input.touchFrame(contacts, modifiers);
+    var i: usize = 0;
+    while (i < state.touches.items.len) {
+        const touch = state.touches.items[i];
+        if (touch.legacy_mouse) |over| state.tapped = over;
+        if (touch.in_contact) {
+            i += 1;
+            continue;
+        }
+        _ = state.touches.orderedRemove(i);
+        letGo(session, touch);
+    }
+}
+
+// ============================================================================
+// Drags that the client directs
+// ============================================================================
+
+/// The operations of a drag, as CDP counts them (blink::DragOperationsMask), and
+/// as effectAllowed names them.
+const Effects = struct { mask: i64, name: []const u8 };
+const effects = [_]Effects{
+    .{ .mask = 0, .name = "none" },     .{ .mask = 1, .name = "copy" },      .{ .mask = 2, .name = "link" },      .{ .mask = 16, .name = "move" },
+    .{ .mask = 3, .name = "copyLink" }, .{ .mask = 17, .name = "copyMove" }, .{ .mask = 18, .name = "linkMove" }, .{ .mask = 19, .name = "all" },
+};
+
+/// Every operation: what a drag allows whose source has not said.
+const every_operation = -1;
+
+fn maskOf(name: []const u8) i64 {
+    for (effects[0 .. effects.len - 1]) |effect| if (std.mem.eql(u8, effect.name, name)) return effect.mask;
+    return every_operation;
+}
+
+fn effectsOf(mask: i64) []const u8 {
+    for (effects) |effect| if (effect.mask == mask & 19) return effect.name;
+    return "none";
+}
+
+pub fn setInterceptDrags(session: *PageSession, params: I.setInterceptDrags.Params) !I.setInterceptDrags.Result {
+    session.states.Input.pointer.hands_drags_over = params.enabled;
+    return .{};
+}
+
+/// Input.dragIntercepted: the strings that the page drags. A File that a page put
+/// among them is not told of, as in Chrome (InputHandler::StartDragging).
+fn tellOfDrag(session: *PageSession, drag: drag_and_drop.HandedOver, arena: std.mem.Allocator) !void {
+    var items: std.ArrayList(I.DragDataItem) = .empty;
+    for (drag.store.items.items) |item| if (item.kind == .text) try items.append(arena, .{ .mimeType = item.type_string, .data = item.data.text });
+    session.emit(I.dragIntercepted, .{ .data = .{ .items = items.items, .dragOperationsMask = maskOf(drag.allowed_effects) } });
+}
+
+pub fn dispatchDragEvent(session: *PageSession, params: I.dispatchDragEvent.Params, reply: dispatch_mod.Reply(I.dispatchDragEvent)) !void {
+    // The browser reads the files that the client names, as for
+    // DOM.setFileInputFiles.
+    if (comptime platform.capabilities.file_picker == .unsupported) {
+        if (params.data.files) |files| if (files.len != 0) return session.failWithCode(.invalid_params, "Not allowed");
+    }
+    const event = try InputEvent.create(session, .drag, params, reply);
+    errdefer event.destroy();
+    try InputEvent.queue(session, event);
+}
+
+fn dispatchDragNow(session: *PageSession, params: I.dispatchDragEvent.Params, arena: std.mem.Allocator) !I.dispatchDragEvent.Result {
+    const document = tabDocument(session) orelse return session.fail("Target closed");
+    const root = dom.document_internals.getDocumentElement(document) orelse return .{};
+    const state = &session.states.Input;
+    const modifiers = modifiersOf(params.modifiers);
+    const at: user_input.Position = .{ .origin = Weak.of(root), .x = params.x, .y = params.y, .from_viewport = true };
+    if (params.type == .dragCancel) {
+        const pointer = if (state.pointer.drag != null) &state.pointer else state.outside orelse return .{};
+        pointer.place(at);
+        drag_and_drop.cancel(pointer, modifiers, .source_only);
+        endOutside(session);
+        return .{};
+    }
+    const hit = hitAt(document, params.x, params.y) orelse return .{};
+    const texts = try arena.alloc(drag_and_drop.Given.Text, params.data.items.len);
+    for (texts, params.data.items) |*text, item| text.* = .{ .type = item.mimeType, .data = item.data };
+    const pointer = if (state.pointer.drag != null) &state.pointer else state.outside orelse made: {
+        const made = try session.allocator.create(user_input.Pointer);
+        made.* = .{};
+        state.outside = made;
+        break :made made;
+    };
+    defer endOutside(session);
+    pointer.place(at);
+    try drag_and_drop.direct(pointer, hit, .{ .texts = texts, .files = params.data.files orelse &.{}, .effects = effectsOf(params.data.dragOperationsMask) }, modifiers, switch (params.type) {
+        .drop => .drop,
+        else => .over,
+    });
+    return .{};
+}
+
+/// What dragged from outside is gone with its drag.
+fn endOutside(session: *PageSession) void {
+    const pointer = session.states.Input.outside orelse return;
+    if (pointer.drag != null) return;
+    session.states.Input.outside = null;
+    letGo(session, pointer);
+}
+
+pub fn cancelDragging(session: *PageSession, params: I.cancelDragging.Params, reply: dispatch_mod.Reply(I.cancelDragging)) !void {
+    const event = try InputEvent.create(session, .cancel_drag, params, reply);
+    errdefer event.destroy();
+    try InputEvent.queue(session, event);
+}
+
+/// Chrome: DragTargetDragLeave, then DragSourceEndedAt with no operation.
+fn cancelDraggingNow(session: *PageSession) !I.cancelDragging.Result {
+    const state = &session.states.Input;
+    drag_and_drop.cancel(&state.pointer, .{}, .both);
+    if (state.outside) |pointer| drag_and_drop.cancel(pointer, .{}, .both);
+    endOutside(session);
     return .{};
 }
 

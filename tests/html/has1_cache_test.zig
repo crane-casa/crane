@@ -169,7 +169,10 @@ test "the titles follow every change inside the anchor between updates: no :has(
 // Positions: subject, ancestor, inside :is() / :not() / :where(), :nth-child(of)
 // ---------------------------------------------------------------------------
 
-const positions_sheet =
+/// Matches every element once the document element has the class.
+const whole_document_rule = ".walk * { order: 1; } ";
+
+const positions_sheet = whole_document_rule ++
     \\.card { margin: 4px; transition: opacity 0.2s; }
     \\.title, .meta, .btn { color: rgb(10, 20, 30); }
     \\.section:has(.flag) { outline-color: rgb(0, 0, 120); }
@@ -221,10 +224,11 @@ fn positionsWalkEachAnchorOnce() !void {
         \\cards[2].querySelector('span').classList.add('badge'); cards[20].querySelector('li').classList.add('badge');
         \\cards[1].clientHeight;
     );
-    // A custom property on the document element: every element inherits
-    // it, so the update restyles the whole document.
+    // Every element matches a rule that it did not: the update restyles the
+    // whole document. (A custom property on the document element restyles only
+    // the elements that read it, GitHub #1043.)
     const during = try countsDuring(page,
-        \\document.documentElement.style.setProperty('--walk', '1');
+        \\document.documentElement.className = 'walk';
         \\cards[1].clientHeight;
     );
     // Per update: the section for its three arguments in ancestor
@@ -247,7 +251,7 @@ test "a whole-document update walks each :has() argument once per anchor, :nth-c
 // Sibling arguments
 // ---------------------------------------------------------------------------
 
-const siblings_sheet =
+const siblings_sheet = whole_document_rule ++
     \\.card { margin: 4px; transition: opacity 0.2s; }
     \\.title, .meta { color: rgb(10, 20, 30); }
     \\.card:has(+ .card .flag) .title { color: rgb(0, 124, 0); }
@@ -290,7 +294,7 @@ fn siblingsWalkEachAnchorOnce() !void {
     defer page.close();
     try page.run("cards[12].classList.add('hot'); cards[1].clientHeight;");
     const during = try countsDuring(page,
-        \\document.documentElement.style.setProperty('--walk', '1');
+        \\document.documentElement.className = 'walk';
         \\cards[1].clientHeight;
     );
     // Each card once per argument: `.card:has(+ .hot) li` styles three

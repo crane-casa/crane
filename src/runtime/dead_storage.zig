@@ -62,6 +62,9 @@
 //! engine's word and the State (SlabAllocator), kept side by side here, and each in the order of its own addresses when they
 //! are put in order: a block that waits has no partner yet.
 //!
+//! A BLOCK THAT DEAD NODES HAD beside their own does too (`DeadBlocks`; dom.listener_blocks): one kind of them to a storage, whose
+//! owner knows by the block's own words that it is none any more, for it has no stamp that says so.
+//!
 //! On the thread its objects are made on.
 
 const std = @import("std");
@@ -75,6 +78,8 @@ const heap = @import("heap/root.zig");
 pub const DeadStorage = StorageOf(NodeBlock);
 /// Of objects that are no nodes.
 pub const DeadObjectStorage = StorageOf(ObjectBlocks);
+/// Of blocks of the satellite partition, whose slots have `DeadBlocks.bytes`: `take` is given nothing to make in them.
+pub const DeadBlocks = StorageOf(SatelliteBlock);
 
 /// The least a cache line is on the processors Crane is built for.
 const line = 64;
@@ -88,6 +93,10 @@ inline fn askFor(block: [*]const u8, comptime bytes: usize) void {
 /// A node that waits: the place of its one block, its Instance's, which says where its State lies too (heap.NodeParts).
 const NodeBlock = struct {
     const Stored = *align(16) Instance;
+    /// What is left here, and issued.
+    const Object = *Instance;
+    /// What a storage's are all of.
+    const Of = *const VTable;
     const nodes = true;
     /// What of it is put in the order of its addresses.
     const columns = 1;
@@ -113,6 +122,18 @@ const NodeBlock = struct {
         return one;
     }
 
+    fn free(_: *SlabAllocator, some: []const *Instance) void {
+        SlabAllocator.freeTornDown(some);
+    }
+
+    fn is(inst: *const Instance, vtable: *const VTable) bool {
+        return inst.vtable == vtable and vtable.counted != null;
+    }
+
+    fn bytesOf(vtable: *const VTable) usize {
+        return SlabAllocator.slot_bytes + SlabAllocator.stateBlockBytes(vtable);
+    }
+
     inline fn address(one: Stored, comptime _: usize) usize {
         return @intFromPtr(one);
     }
@@ -125,6 +146,8 @@ const NodeBlock = struct {
 /// An object that waits and is no node: its slot, and its State's block from its first byte, the engine's word.
 const ObjectBlocks = struct {
     const Stored = struct { instance: *Instance, block: [*]align(16) u8 };
+    const Object = *Instance;
+    const Of = *const VTable;
     const nodes = false;
     const columns = 2;
 
@@ -147,6 +170,16 @@ const ObjectBlocks = struct {
         return one.instance;
     }
 
+    fn free(_: *SlabAllocator, some: []const *Instance) void {
+        SlabAllocator.freeTornDownObjects(some);
+    }
+
+    fn is(inst: *const Instance, vtable: *const VTable) bool {
+        return inst.vtable == vtable and vtable.counted == null;
+    }
+
+    const bytesOf = NodeBlock.bytesOf;
+
     inline fn address(one: Stored, comptime column: usize) usize {
         return if (column == 0) @intFromPtr(one.instance) else @intFromPtr(one.block);
     }
@@ -156,15 +189,66 @@ const ObjectBlocks = struct {
     }
 };
 
+/// A block of the satellite partition that waits, whole: what it was says its storage's owner, for all of them.
+const SatelliteBlock = struct {
+    const bytes = 48;
+    const Stored = *align(16) [bytes]u8;
+    const Object = Stored;
+    const Of = void;
+    const nodes = false;
+    const columns = 1;
+
+    inline fn rest(block: Stored, engine: *heap.Engine, _: void) Stored {
+        engine.restSatellite(bytes, block);
+        return block;
+    }
+
+    inline fn ask(one: Stored, comptime _: type) void {
+        askFor(one, bytes);
+    }
+
+    inline fn issue(one: Stored, _: void, comptime _: type, _: u64, reads_zero: bool) Stored {
+        heap.Engine.wakeSatellite(bytes, one, reads_zero);
+        return one;
+    }
+
+    fn endRest(one: Stored, _: void) Stored {
+        return one;
+    }
+
+    fn free(slab: *SlabAllocator, some: []const Stored) void {
+        const engine = slab.standingHeap();
+        for (some) |block| engine.freeSatellite(block, bytes, 16);
+    }
+
+    fn is(_: Stored, _: void) bool {
+        return true;
+    }
+
+    fn bytesOf(_: void) usize {
+        return bytes;
+    }
+
+    inline fn address(one: Stored, comptime _: usize) usize {
+        return @intFromPtr(one);
+    }
+
+    inline fn put(one: *Stored, comptime _: usize, at: usize) void {
+        one.* = @ptrFromInt(at);
+    }
+};
+
 fn StorageOf(comptime Kind: type) type {
     return struct {
         const Self = @This();
         const Stored = Kind.Stored;
+        /// The bytes of each, of blocks.
+        pub const bytes = Kind.bytes;
 
         allocator: std.mem.Allocator,
         slab: *SlabAllocator,
-        /// The one type of the objects whose storage this is.
-        vtable: *const VTable,
+        /// The one type of the objects whose storage this is; of blocks, nothing.
+        vtable: Kind.Of,
         /// OWNED. Whole runs up to `newest`; those from there on may not be issued yet. It does not grow while any of them is
         /// to be issued: `open` makes its room.
         dead: std.ArrayListUnmanaged(Stored) = .empty,
@@ -334,16 +418,17 @@ fn StorageOf(comptime Kind: type) type {
         /// How many neighbours are looked at to say whether it would help.
         const looked_at = 64;
 
-        pub fn init(allocator: std.mem.Allocator, slab: *SlabAllocator, vtable: *const VTable) Self {
-            invariant.assert((vtable.counted != null) == Kind.nodes, @src());
+        pub fn init(allocator: std.mem.Allocator, slab: *SlabAllocator, vtable: Kind.Of) Self {
+            if (Kind.Of == *const VTable) invariant.assert((vtable.counted != null) == Kind.nodes, @src());
             // The slab's generations start at the heap's random seed and are never shown to script.
-            const seed = (slab.generationNow() ^ @intFromPtr(vtable)) *% 0x9E3779B97F4A7C15;
+            const of_type: u64 = if (Kind.Of == *const VTable) @intFromPtr(vtable) else 0;
+            const seed = (slab.generationNow() ^ of_type) *% 0x9E3779B97F4A7C15;
             return .{ .allocator = allocator, .slab = slab, .vtable = vtable, .draw = seed | 1 };
         }
 
         /// How many are never issued: the newest ones.
         pub fn leastAge(self: *const Self) u32 {
-            return @intCast(@max(least_age_count, least_age_bytes / (SlabAllocator.slot_bytes + SlabAllocator.stateBlockBytes(self.vtable))));
+            return @intCast(@max(least_age_count, least_age_bytes / Kind.bytesOf(self.vtable)));
         }
 
         /// How many collections in a row what waits stays through with nobody using it. The engine may follow one that found
@@ -370,7 +455,7 @@ fn StorageOf(comptime Kind: type) type {
 
         /// Storage an object of the type is made in: `allocWithState`'s answer, its State zero, under a new generation. Null
         /// when there is none: the heap's is the caller's to ask for.
-        pub inline fn take(self: *Self, comptime StateType: type) ?*Instance {
+        pub inline fn take(self: *Self, comptime StateType: type) ?Kind.Object {
             if (self.left == 0) {
                 // Nothing waits, as for most of what a page makes and keeps: one more is counted.
                 if (self.is_busy and !self.has_next) {
@@ -399,7 +484,7 @@ fn StorageOf(comptime Kind: type) type {
             self.made +|= run_length;
             self.now = self.next;
             self.left = run_length;
-            self.generations = self.slab.takeGenerations(run_length);
+            if (Kind.Of == *const VTable) self.generations = self.slab.takeGenerations(run_length);
             self.setNext();
             // The last run: more are asked for while it is issued.
             if (!self.has_next) if (self.busy) |busy| busy.wake();
@@ -537,10 +622,10 @@ fn StorageOf(comptime Kind: type) type {
         }
 
         /// `inst`, of this type and torn down, stays here; false when its storage has to go back to the heap.
-        pub inline fn keep(self: *Self, inst: *Instance) bool {
+        pub inline fn keep(self: *Self, inst: Kind.Object) bool {
             if (self.room == 0) return false;
             self.room -= 1;
-            if (@import("builtin").mode == .debug) invariant.assert(inst.vtable == self.vtable, @src());
+            if (@import("builtin").mode == .debug) invariant.assert(Kind.is(inst, self.vtable), @src());
             self.dead.appendAssumeCapacity(Kind.rest(inst, self.slab.standingHeap(), self.vtable));
             return true;
         }
@@ -701,15 +786,56 @@ fn StorageOf(comptime Kind: type) type {
             // Before the list below, which a checked build fills.
             if (waited.len == 0) return;
             var at: usize = 0;
-            var some: [64]*Instance = undefined;
+            var some: [64]Kind.Object = undefined;
             while (at < waited.len) {
                 const n = @min(some.len, waited.len - at);
                 for (waited[at..][0..n], some[0..n]) |one, *inst| inst.* = Kind.endRest(one, self.vtable);
-                if (Kind.nodes) SlabAllocator.freeTornDown(some[0..n]) else SlabAllocator.freeTornDownObjects(some[0..n]);
+                Kind.free(self.slab, some[0..n]);
                 at += n;
             }
         }
     };
 }
+
+/// What a Browser's dead nodes leave for its next ones: their storage, which their documents keep, and the blocks that they had
+/// beside their own. A safe point opens and closes the two together.
+pub const DeadOfNodes = struct {
+    nodes: DeadStorage.Busy = .{},
+    blocks: DeadBlocks.Busy = .{},
+    /// Room was made for what the newest collection found dead.
+    opened: bool = false,
+
+    pub fn openFor(self: *DeadOfNodes, dead: usize, most: usize) void {
+        self.opened = true;
+        self.nodes.openFor(dead, most);
+        self.blocks.openFor(dead, most);
+    }
+
+    pub fn openMore(self: *DeadOfNodes) void {
+        self.nodes.openMore();
+        self.blocks.openMore();
+    }
+
+    pub fn close(self: *DeadOfNodes) void {
+        self.nodes.close();
+        self.blocks.close();
+    }
+
+    pub fn closeForNow(self: *DeadOfNodes) void {
+        self.nodes.closeForNow();
+        self.blocks.closeForNow();
+    }
+
+    pub fn letGo(self: *DeadOfNodes) void {
+        self.nodes.letGo();
+        self.blocks.letGo();
+    }
+
+    pub fn collectionOver(self: *DeadOfNodes) void {
+        self.opened = false;
+        self.nodes.collectionOver();
+        self.blocks.collectionOver();
+    }
+};
 
 // Tests: tests/runtime/node650_dead_storage_test.zig; a document's, tests/html/node650_reused_elements_test.zig.

@@ -145,7 +145,7 @@ pub const Constructors = struct {
     }
 
     /// `one` is known from here, and what was known of its interface in its realm is not: its map was elsewhere.
-    fn add(self: *Constructors, one: Constructor) void {
+    pub fn add(self: *Constructors, one: Constructor) void {
         self.forget(one.cache, one.vtable);
         self.put(one);
     }
@@ -163,7 +163,7 @@ pub const Constructors = struct {
 
     /// `cache`'s realm's constructor of `vtable`'s interface goes, or with null all of them. The others are put again: a
     /// reader stops at an empty place.
-    fn forget(self: *Constructors, cache: *const WrapperCache, vtable: ?*const runtime.VTable) void {
+    pub fn forget(self: *Constructors, cache: *const WrapperCache, vtable: ?*const runtime.VTable) void {
         const before = self.*;
         self.taken = 0;
         for (&before.known, 0..) |*one, at| {

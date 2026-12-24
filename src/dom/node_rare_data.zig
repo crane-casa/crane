@@ -216,8 +216,8 @@ pub const Field = enum(u6) {
     /// `class_list` is a list with one.
     dataset,
     dataset_generation,
-    /// ParentNode's children HTMLCollection of an element (Blink's
-    /// NodeListsNodeData).
+    /// ParentNode's children HTMLCollection, of an element, a Document or a
+    /// DocumentFragment (Blink's NodeListsNodeData).
     children,
     /// Element's part DOMTokenList (Blink's kPart).
     part,

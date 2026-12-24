@@ -163,7 +163,7 @@ pub const PreparedElements = struct {
         if (self.storageOf(vtable)) |dead| return dead;
         const storage = self.allocator.create(Storage) catch return null;
         storage.* = .{ .dead = .init(self.allocator, &self.scope.slab, vtable), .next = self.storage };
-        storage.dead.busy = &self.bridge.busy_storages;
+        storage.dead.busy = &self.bridge.dead.nodes;
         self.storage = storage;
         return &storage.dead;
     }
@@ -750,6 +750,7 @@ pub fn forget(document: *runtime.Instance) void {
 pub fn forgetAll(scope: *runtime.BrowserScope) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
     while (bridge.prepared) |elements| elements.destroy();
+    bridge.dead.letGo();
 }
 
 /// A safe point is about to free nodes of `scope`'s Browser that script held, those of `step`, and what hangs from them, up to
@@ -759,26 +760,25 @@ pub fn forgetAll(scope: *runtime.BrowserScope) void {
 pub fn openStorage(scope: *runtime.BrowserScope, step: *const runtime.lifetime.ReleaseStep, most: usize) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
     // Whose storage it is that the end of each collection is told of from here.
-    if (step.queue) |queue| queue.dead_nodes = &bridge.busy_storages;
-    if (step.goes_on) return bridge.busy_storages.openMore();
-    if (step.queue) |queue| queue.nodes_opened = true;
+    if (step.queue) |queue| queue.dead_nodes = &bridge.dead;
+    if (step.goes_on) return bridge.dead.openMore();
     if (comptime builtin.mode == .debug) {
-        var at = bridge.busy_storages.first;
+        var at = bridge.dead.nodes.first;
         while (at) |one| : (at = one.next_busy) bridge.storages_opened += 1;
     }
-    bridge.busy_storages.openFor(step.of +| step.still_to_end, most);
+    bridge.dead.openFor(step.of +| step.still_to_end, most);
 }
 
 /// `goes_on`: some of the dead that `openStorage` was told of go in a later step.
 pub fn closeStorage(scope: *runtime.BrowserScope, goes_on: bool) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
-    if (goes_on) bridge.busy_storages.closeForNow() else bridge.busy_storages.close();
+    if (goes_on) bridge.dead.closeForNow() else bridge.dead.close();
 }
 
 /// The first document that begins on the last of what this step left it asks for the next one (runtime.lifetime.LetGo.waits).
 pub fn askForTheNextStep(scope: *runtime.BrowserScope) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
-    bridge.busy_storages.wakes = &scope.dom_memory;
+    bridge.dead.nodes.wakes = &scope.dom_memory;
 }
 
 /// The document in whose storage the copies made in `document`, a live Document's node, are written: itself, but for the inert
@@ -822,11 +822,12 @@ noinline fn makeStorageIn(document: *const NodeBase, vtable: *const runtime.VTab
     return elements.makeStorage(vtable);
 }
 
-/// Every document of `scope`'s Browser gives the heap the dead elements' storage it has: the event loop has nothing to do.
+/// Every document of `scope`'s Browser gives the heap the dead elements' storage it has, and the blocks that their listeners were in
+/// go with it: the event loop has nothing to do.
 /// What the elements are made from stays: it is a few hundred bytes a name, and goes with a release of memory (`forgetAll`).
 pub fn letGoOfStorage(scope: *runtime.BrowserScope) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
-    bridge.busy_storages.letGo();
+    bridge.dead.letGo();
 }
 
 /// How many dead elements' storage the documents of `scope`'s Browser keep, for tests and reports.

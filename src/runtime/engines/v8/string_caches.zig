@@ -371,7 +371,7 @@ inline fn copyPieces(object: usize, to: []u8) ?usize {
 ///
 /// Names and ids are 4 to 32 characters: a pair of loads from the two ends, which overlap, has no loop and no tail. The
 /// bytes behind the last one are never touched: in V8's heap they are the next object's.
-inline fn copyAscii(noalias to: [*]u8, noalias from: []const u8) bool {
+pub inline fn copyAscii(noalias to: [*]u8, noalias from: []const u8) bool {
     const length = from.len;
     if (length <= Short.most) return Short.copy(to, from.ptr, length).isAscii();
     const Block = @Vector(16, u8);
@@ -406,6 +406,19 @@ pub inline fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo,
         if (arguments.newText(info, index, object, slot)) |text| return text;
     }
     return readText(isolate, info, index);
+}
+
+/// `textArgument` of a String whose text is in the table already. Null says nothing about any other value.
+pub inline fn textInTable(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?*CallText {
+    const object = layout.heapObjectArgument(info, index) orelse return null;
+    const caches = existing(isolate) orelse return null;
+    const key: u32 = @truncate(object);
+    const slot = Arguments.slotOf(key);
+    if (caches.arguments.keys.keys[slot] != key) return null;
+    const text = caches.arguments.texts[slot];
+    if (comptime layout.compared) compareArgument(info, index, text.bytes());
+    protocol_agents.countReadPath(isolate, "argument_string_hits");
+    return text;
 }
 
 /// Argument `index` when it is a Number, for a member that can do without its text. Null for any other value; a String, which
