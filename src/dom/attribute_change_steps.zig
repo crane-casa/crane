@@ -269,6 +269,8 @@ const own_tells_in: [attribute_names.names.len]u64 = blk: {
     break :blk table;
 };
 
+const name_attribute = attribute_names.comptimeLocalId("name");
+
 /// Whether a change of the attribute `name`, in no namespace, of `element` can have a step of the name's - Element's
 /// own, or one installed for it (`installForAttribute`) - with anything to do beside the ID map, the parent's slots and the
 /// quiet steps, in a document with the facts `seen`. One of the questions of a direct writer (Element's `tellsNobody`): a name whose steps are
@@ -279,7 +281,7 @@ pub inline fn mayTell(name: NameId, element: *const element_name.ElementName, se
     const index: u32 = @backingInt(name);
     if (index >= attribute_names.names.len) return true;
     // The name of an embed, a form, an iframe, an img or an object, by which their tree scope finds them (dom.tree_ordered_map).
-    if (name == comptime attribute_names.comptimeLocalId("name") and element.named_type != .other) return true;
+    if (name == name_attribute and element.named_type != .other) return true;
     const tables = entries.read();
     const facts = factsOf(seen) | any_document;
     if (tables.tells_in[index] & facts == 0) return false;
