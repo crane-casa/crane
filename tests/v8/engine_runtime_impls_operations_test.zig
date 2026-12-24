@@ -193,8 +193,9 @@ test "a queued microtask runs at the next checkpoint, once, after those queued b
 test "an observable array is an Array to script, and the engine's to keep" {
     defer test_agent.close();
     const ctx = try realm();
-    const array = v8.observable_array.observableArrayValue(try v8.observable_array.createObservableArray(ctx, .{}));
-    // ENGINE-OWNED: never released here.
+    const held = try v8.observable_array.observableArrayValue(try v8.observable_array.createObservableArray(ctx, .{}));
+    defer held.release();
+    const array = held.value;
     try expose("observed", array);
     try std.testing.expectEqual(@as(i32, 1), try eval("Array.isArray(observed) && observed.length === 0 ? 1 : 0"));
     try std.testing.expectEqual(@as(i32, 1), try eval("Object.getPrototypeOf(observed) === Array.prototype ? 1 : 0"));

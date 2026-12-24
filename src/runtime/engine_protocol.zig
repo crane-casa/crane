@@ -4279,10 +4279,11 @@ pub inline fn createObservableArray(realm: Context, options: ObservableArrayOpti
     return impl.createObservableArray(realm, options);
 }
 
-/// `array` as script has it, its Proxy. BORROWED: the engine's own handle, one
-/// for as long as the array lives. Undefined for one that is gone, which nobody
-/// should ask for (`ObservableArray`).
-pub inline fn observableArrayValue(array: *ObservableArray) JSValue {
+/// `array` as script has it, its Proxy. OWNED: a hold of the caller's own, for
+/// the engine need keep none of the Proxy itself. An error for one that is gone,
+/// which nobody should ask for (`ObservableArray`). A getter's direct member
+/// answers with the array, and the binding gives script its Proxy.
+pub inline fn observableArrayValue(array: *ObservableArray) Error!Owned {
     return impl.observableArrayValue(array);
 }
 
