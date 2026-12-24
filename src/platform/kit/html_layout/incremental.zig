@@ -890,6 +890,16 @@ const Pass = struct {
         return false;
     }
 
+    /// Whether a report still to be read may make another box of one that
+    /// `index` is in.
+    fn isUndecided(self: *Pass, index: Index) Error!bool {
+        try self.noteChanges();
+        const tree = self.tree;
+        var at = tree.get(index).parent;
+        while (at != none) : (at = tree.get(at).parent) if (self.unread(at)) return true;
+        return false;
+    }
+
     /// Debug builds: box `index`, whose node the source answered unchanged
     /// (LayoutSource.styleChanged false), read in full - its style, which
     /// pseudo-element boxes it has, theirs and their generated text - must
@@ -907,6 +917,10 @@ const Pass = struct {
         var value: LayoutStyle = undefined;
         if (!self.reader.style(node, &value)) {
             if (self.ranOutOfMemory()) return;
+            // A size that nobody has said yet decides it: that of a box around it
+            // which its own report, still to be read, makes a size container. What is in
+            // that is made again then.
+            if (try self.isUndecided(index)) return;
             std.debug.panic("html_layout: styleChanged answered unchanged for a node with no style now ({t})", .{node_kind});
         }
         if (index == tree.root) value = box_tree.Builder.rootStyle(&value);
