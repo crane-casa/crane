@@ -960,6 +960,9 @@ pub const StyleEngine = struct {
         /// The ancestor filter of the reads of one element each (`readWalk`),
         /// once one was made.
         read_filter: ?ReadFilter = null,
+        /// What such reads by a script share while nothing changes
+        /// (`LoneRun`), once one of them resolved a style.
+        lone_run: ?*LoneRun = null,
 
         /// `walk` holds what is above elements of the document as it was at
         /// the tree version `dom_version`.
@@ -969,6 +972,10 @@ pub const StyleEngine = struct {
             self.has_cache.deinit();
             if (self.read_filter) |*kept| kept.walk.deinit();
             if (self.read_proof) |proof| allocator.destroy(proof);
+            if (self.lone_run) |run| {
+                run.reader.deinit();
+                allocator.destroy(run);
+            }
             if (self.custom_names) |kept| {
                 kept.clear(allocator);
                 allocator.destroy(kept);
@@ -3719,6 +3726,14 @@ pub const ProofStamp = struct {
             a.focus_matches == b.focus_matches and a.state_changes == b.state_changes and a.rules_epoch == b.rules_epoch and
             a.style_serial == b.style_serial and a.values_revision == b.values_revision and a.animations == b.animations;
     }
+
+    /// Whether the inputs are the same, whatever styles were resolved from
+    /// them in between.
+    fn sameInputs(a: ProofStamp, b: ProofStamp) bool {
+        var same = b;
+        same.style_serial = a.style_serial;
+        return a.eql(same);
+    }
 };
 
 test "a stamp that differs in one field, or in one field of its key, is another stamp" {
@@ -3758,6 +3773,62 @@ test "a stamp that differs in one field, or in one field of its key, is another 
         try std.testing.expect(!was.eql(moved));
     }
 }
+
+/// What the lone style reads of a script share while it goes from element to
+/// element and changes nothing: the colour of each after the page's theme
+/// changed, or what is visible of a list that an agent looks at (GitHub #1089).
+/// They are a walk that comes read by read, and have a walk's reader: each
+/// starts at the nearest ancestor that one before it read, and an element takes
+/// the matches of an earlier one of its path (match_sharing). Every rule was
+/// matched for each of them again: a third of such a loop's instructions on a
+/// page made as public sites are.
+///
+/// In the browsers the first of these reads brings every style of the document
+/// up to date, in one walk (Blink Document::UpdateStyleAndLayoutTreeForElement,
+/// WebKit Document::updateStyleIfNeeded, Gecko's flush). Crane resolves what is
+/// read, and most scripts read a few.
+///
+/// The reads' inputs are compared at each (`ProofStamp`, less the serial that
+/// their own resolutions move): another one ends what is shared. No node that
+/// the reader holds is freed or moved before: that moves the tree version,
+/// which is compared first.
+const LoneRun = struct {
+    reader: TreeStyleReader,
+    inputs: ProofStamp,
+    /// The reads that resolved a style from these inputs.
+    resolved: u32 = 0,
+
+    /// The reads that go by themselves first: most changes are followed by one
+    /// read, or by a few of the same element.
+    const least = 4;
+
+    /// A read from the inputs `now`: the reader for it, or none yet.
+    fn readerAt(self: *LoneRun, now: *const ProofStamp) ?*TreeStyleReader {
+        if (!self.inputs.sameInputs(now.*)) {
+            self.begin(now);
+            return null;
+        }
+        return if (self.resolved < least) null else &self.reader;
+    }
+
+    fn begin(self: *LoneRun, now: *const ProofStamp) void {
+        if (self.resolved >= least) self.reader.reset();
+        self.inputs = now.*;
+        self.resolved = 0;
+    }
+
+    /// A read from the inputs `now` resolved a style.
+    fn note(engine: *StyleEngine, now: *const ProofStamp) void {
+        const rare = engine.rare orelse return;
+        const run = rare.lone_run orelse {
+            const made = engine.allocator.create(LoneRun) catch return;
+            made.* = .{ .reader = .init(engine.allocator), .inputs = now.*, .resolved = 1 };
+            rare.lone_run = made;
+            return;
+        };
+        run.resolved +|= 1;
+    }
+};
 
 /// GitHub #667 ([rulings sel667-9, sel667-10] R3-7; bst598's (D)): a lone
 /// style read's proof - getComputedStyle with no walk and no reader. The
@@ -4644,6 +4715,10 @@ const LineageState = struct {
     parent_base_serial: u32,
     parent_rendered: bool,
     parent_state: ?*ElementStyle,
+    /// It is a size container, or in one, where a style of the document asks how
+    /// large those are: for a script's reads (`LoneRun`), a walk's have them laid
+    /// out before it.
+    in_container: bool = false,
     /// The entry's path in the reader's memo, once an element below it asked
     /// (`memoPath`).
     path: match_sharing.Path = match_sharing.unknown,
@@ -4954,13 +5029,17 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     if (builtin.mode == .debug) if (engine.rare) |rare| {
         rare.style_reads += 1;
     };
-    const reader = given_reader orelse scoped;
+    var reader = given_reader orelse scoped;
     const walk = if (scoped) |r| &r.filter else given_walk;
+    const by_itself = reader == null and walk == null;
+    const lone = pseudo == null and by_itself;
     // Whether a size container may be larger or smaller than anybody knows
     // (container_sizes.zig): what is in one waits for the layout then, below. A
     // walk's reads were preceded by one.
-    const lone = pseudo == null and reader == null and walk == null;
-    const unsettled = reader == null and walk == null and if (engine.rare) |rare| containersMove(rare, document) else false;
+    const unsettled = by_itself and if (engine.rare) |rare| containersMove(rare, document) else false;
+    // Whether the read finds out if its element is in a size container, where any
+    // style asks how large those are (`ReadProof.in_containers`).
+    const contained_asks = by_itself and engine.rare != null and engine.rare.?.containers != null;
     // GitHub #598: what this read reads outside its document, taken before
     // it prepares - so a proof says no less than what was prepared - unless
     // the kept one still holds. Not before the document has a proof: a page
@@ -5009,10 +5088,15 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             proven_style = cached.style;
         };
     };
+    // A script that reads element after element has a walk's reader.
+    if (read_stamp) |*now| if (engine.rare) |rare| if (rare.lone_run) |run| {
+        reader = run.readerAt(now);
+    };
     var reader_hit: ?ReaderHit = null;
-    if (pseudo == null and !pointer_tried) if (reader) |r| if (readerCachedRead(r, prepared, element, node)) |hit| {
+    if (pseudo == null and !pointer_tried and !contained_asks) if (reader) |r| if (readerCachedRead(r, prepared, element, node)) |hit| {
         if (builtin.mode != .debug) {
             try hit.commit(r);
+            if (read_stamp) |now| proveLone(engine, now, hit.entry.parent_state.?, false);
             return hit.entry.style;
         }
         if (engine.rare) |rare| rare.reader_fast_reads += 1;
@@ -5036,7 +5120,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         .page_color_scheme = prepared.page_color_scheme,
         .registered = prepared.registered,
         .has_cache = if (engine.rare) |rare| rare.has_cache.forRead(prepared.dom_version, prepared.key.generation) else null,
-        .alone_at = if (reader == null and walk == null) prepared.dom_version else null,
+        .alone_at = if (by_itself) prepared.dom_version else null,
         // R3-5: the prepared top-layer state, not a lookup per read.
         .top_layer = prepared.top_layer,
         .top_layer_read = true,
@@ -5106,9 +5190,6 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     // A style of the lineage was resolved by this read (R3-7: only a read
     // that resolved nothing proves its element).
     var resolved_any = false;
-    // Whether the read's element is in a size container, where any style asks how
-    // large those are (`ReadProof.in_containers`).
-    const contained_asks = reader == null and walk == null and engine.rare != null and engine.rare.?.containers != null;
     var in_container = false;
     if (reader) |r| {
         // The length set directly: shrinkRetainingCapacity fills the dropped
@@ -5126,6 +5207,8 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             parent_base_serial = above.parent_base_serial;
             parent_rendered = above.parent_rendered;
             parent_state = above.parent_state;
+            in_container = above.in_container;
+            if (unsettled and in_container) return error.Unsized;
             res.root_font_size = r.root.font_size;
             res.root_line_height = r.root.line_height;
             res.root_vertical = r.root.vertical;
@@ -5303,7 +5386,8 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             if (reaches_layout) @import("../layout_source.zig").inheritedChanged(e, entry.node, res.generated);
         }
         const cached = &state.cached.?;
-        if (contained_asks and (i > 0 or pseudo != null) and css.container_values.sizeType(cached.style.get(.container_type)) != null) {
+        const is_container = contained_asks and css.container_values.sizeType(cached.style.get(.container_type)) != null;
+        if (is_container and (i > 0 or pseudo != null)) {
             if (unsettled) return error.Unsized;
             in_container = true;
         }
@@ -5349,6 +5433,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 .parent_base_serial = parent_base_serial,
                 .parent_rendered = parent_rendered,
                 .parent_state = parent_state,
+                .in_container = in_container or is_container,
                 .path = path,
             });
         }
@@ -5358,15 +5443,44 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     if (reader_hit) |hit| checkReaderHit(hit, reader.?, own);
     if (proven_style) |proven| if (proven != own.style or resolved_any)
         invariant.fail(@src(), "a proven lone read answered a style the full read did not: the read proof misses an input");
-    // R3-7: a lone read that checked its whole lineage from the root under
-    // the stamp it took, and resolved nothing, proves its element.
-    if (read_stamp) |now| if (!resolved_any) if (engine.ensureReadProof() catch null) |proof| {
-        if (proof.stamp == null) _ = proof.check(now);
-        if (proof.stamp.?.eql(now)) _ = proof.prove(state, in_container);
-    };
+    if (read_stamp) |*now| {
+        if (builtin.mode == .debug) if (reader != null) checkLoneRead(prepared, node);
+        if (resolved_any) LoneRun.note(engine, now) else proveLone(engine, now.*, state, in_container);
+    }
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;
     return (try pseudoStyle(&res, element, node, state, p, &animation_reader, &generation)).style;
+}
+
+/// R3-7: a lone read that checked its whole lineage from the root under the
+/// stamp it took, and resolved nothing, proves its element, whose style state is
+/// `state`. One that began at an ancestor a read before it left (`LoneRun`) did:
+/// that read checked what is above, from the same inputs. `in_container`: it is
+/// in a size container (`ReadProof.in_containers`).
+fn proveLone(engine: *StyleEngine, now: ProofStamp, state: *ElementStyle, in_container: bool) void {
+    const proof = engine.ensureReadProof() catch return;
+    if (proof.stamp == null) _ = proof.check(now);
+    if (proof.stamp.?.eql(now)) _ = proof.prove(state, in_container);
+}
+
+/// Debug builds: every style from the root to `node`, whose own a lone read just
+/// answered from where another one left off, is the one of now.
+fn checkLoneRead(prepared: *const Prepared, node: *NodeBase) void {
+    if (prepared.counts == null) return;
+    var at = node;
+    var slotted = false;
+    while (true) {
+        const element = instanceOf(at) orelse return;
+        if (explainInvalid(prepared, element, at)) |check| switch (check) {
+            // Such a style, and what is below it, is resolved at every read.
+            .cache_volatile, .parent_volatile => {},
+            inline else => |c| invariant.fail(@src(), "a style read that began where the last one was left takes a style that fails its check " ++ @tagName(c)),
+        };
+        switch (flatParent(at, &slotted)) {
+            .element => |parent| at = parent,
+            .root, .none => return,
+        }
+    }
 }
 
 fn hasInlineDeclarations(state: *const ElementStyle) bool {
