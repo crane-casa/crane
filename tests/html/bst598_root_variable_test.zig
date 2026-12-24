@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const browser_mod = @import("browser");
 const dom = @import("dom");
+const give_up = @import("give_up");
 const Browser = browser_mod.Browser;
 
 const base_url = "https://bst598-root-variable.test/page.html";
@@ -275,8 +276,8 @@ test "bst598 root variable: a transition that the value starts begins at the nex
         \\</script>
     );
     defer page.close();
-    // Turned until the page says that it is done: at most this many turns.
-    for (0..400) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the page to say that it is done")) {
         const got = try page.text("said.join()");
         defer testing.allocator.free(got);
         if (std.mem.endsWith(u8, got, "done")) break;
