@@ -161,6 +161,32 @@ pub const LinkedCode = struct {
     /// by then, is thrown away under the code that calls it ("relocation refers
     /// to a symbol in a discarded section").
     archives: []const std.Build.LazyPath,
+    /// What the optimizer is told of how often its blocks run.
+    counts: Counts = .none,
+};
+
+/// How often the blocks of a program run, for the optimizer that makes it one
+/// (GitHub #790). tools/release/counted_profile.zig, which runs the optimizer
+/// then, says what a counted profile is and how one is made.
+pub const Counts = union(enum) {
+    /// Nobody says, and the optimizer guesses.
+    none,
+    /// This profile does.
+    profile: struct { file: std.Build.LazyPath, tool: *std.Build.Step.Compile },
+    /// The program is the one that a profile is recorded in: its blocks count
+    /// themselves.
+    record: struct { tool: *std.Build.Step.Compile },
+};
+
+/// What `optimizeAtLink` makes.
+pub const Optimized = struct {
+    /// The machine code, in `link_time_parts` objects.
+    objects: []const std.Build.LazyPath,
+    /// With a profile: how much of it the program has, in a line of text.
+    report: ?std.Build.LazyPath = null,
+    /// Of the program that a profile is recorded in: its functions' names, one
+    /// a line.
+    functions: ?std.Build.LazyPath = null,
 };
 
 /// The machine code of a program optimized as a whole (`linkTimeOptimization`),
@@ -175,8 +201,30 @@ pub const LinkedCode = struct {
 /// The step is a link of the executable that lacks its libraries: only the
 /// objects it makes on the way are kept, and the program's own link takes them
 /// with everything else.
-pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) []const std.Build.LazyPath {
-    const run = std.Build.Step.Run.create(b, b.fmt("optimize {s} as one program", .{linked.name}));
+pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
+    var made: Optimized = .{ .objects = &.{} };
+    const run = switch (linked.counts) {
+        .none => std.Build.Step.Run.create(b, "optimize"),
+        .profile => |given| given: {
+            const run = b.addRunArtifact(given.tool);
+            run.addArg("optimize");
+            run.addPrefixedFileArg("--profile=", given.file);
+            _ = run.addPrefixedOutputFileArg("--indexed=", b.fmt("{s}.profdata", .{linked.name}));
+            made.report = run.addPrefixedOutputFileArg("--report=", b.fmt("{s}.counted", .{linked.name}));
+            break :given run;
+        },
+        .record => |given| given: {
+            const run = b.addRunArtifact(given.tool);
+            run.addArg("optimize");
+            made.functions = run.addPrefixedOutputFileArg("--record=", b.fmt("{s}.functions", .{linked.name}));
+            break :given run;
+        },
+    };
+    run.setName(b.fmt("optimize {s} as one program", .{linked.name}));
+    if (linked.counts != .none) {
+        for (linked.code) |file| run.addPrefixedFileArg("--code=", file);
+        run.addArg("--");
+    }
     run.addFileArg(.zig_exe);
     run.addArgs(&.{ "ld.lld", "--lto-O3", "-O3", "--disable-verify" });
     run.addArg(b.fmt("--lto-partitions={d}", .{link_time_parts}));
@@ -195,7 +243,8 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) []const std.Build.LazyP
         const written = if (part == 0) first else first.dirname().path(b, b.fmt("{s}.o{d}", .{ linked.name, part }));
         object.* = named.addCopyFile(written, b.fmt("{s}-{d}.o", .{ linked.name, part }));
     }
-    return objects;
+    made.objects = objects;
+    return made;
 }
 
 /// Whether an unoptimized program for `target` is compiled with a section for

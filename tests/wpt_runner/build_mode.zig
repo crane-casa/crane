@@ -78,6 +78,14 @@ pub const RunnerModes = struct {
     /// are instructions of every wrapper that nothing in Crane as it ships
     /// reads. No check goes with them.
     engine_for_tests: bool = true,
+    /// The optimizer is told how often each block of Crane's own code runs
+    /// while pages do what pages do: the counted profile (GitHub #790,
+    /// tools/release/counted_profile.zig). What ships has it, so the release
+    /// crane does, and the production WPT runner, which is the release crane's
+    /// build. A comparison of two builds has none on either side
+    /// (`-Dcounted-profile=none`): a function that a change touches has lost
+    /// its counts, and the change would be charged for them.
+    counted_profile: bool = false,
 
     /// Whether the runner needs C libraries of its own. The shared graph's
     /// are built in `optimize` (-Doptimize's mode) at Zig's default sanitizer
@@ -445,6 +453,7 @@ pub const release_runner: RunnerModes = releaseRunner(.safe);
 pub fn releaseLibrary(shipped: RunnerModes) RunnerModes {
     var modes = shipped;
     modes.link_time_optimized = false;
+    modes.counted_profile = false;
     return modes;
 }
 
@@ -463,6 +472,7 @@ pub const counting_console_name = "counting console";
 pub fn countingConsole(shipped: RunnerModes) RunnerModes {
     var modes = shipped;
     modes.link_time_optimized = false;
+    modes.counted_profile = false;
     modes.counting_console = true;
     return modes;
 }
@@ -495,7 +505,10 @@ pub const Build = struct {
 /// crane-release`, tools/crane.zig) - every part in the release mode, libc's
 /// malloc, and the shipped platform graph.
 pub fn releaseCrane(release: Release) Build {
-    return .{ .modes = releaseRunner(release), .platform = .console };
+    var modes = releaseRunner(release);
+    // It is counted in what ships, and says nothing of another mode's code.
+    modes.counted_profile = release == .safe;
+    return .{ .modes = modes, .platform = .console };
 }
 
 /// The WPT runner's two builds, as the browsers have them (the user,

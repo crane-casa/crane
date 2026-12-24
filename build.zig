@@ -3385,6 +3385,20 @@ pub fn build(b: *std.Build) void {
         if (system_library) made.modes.crane_modules = made.modes.root;
         break :build made;
     };
+    // The counted profile of the release programs (GitHub #790): the tool
+    // that hands one to the optimizer and makes one, and which it is.
+    const counted_profile_module = b.createModule(.{
+        .root_source_file = b.path("tools/release/counted_profile.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+    });
+    const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
+    const release_counts = releaseCounts(b, counted_profile_tool, target.result, production_build.modes, b.option(
+        []const u8,
+        "counted-profile",
+        "How often each block of Crane runs, for the optimizer of the release crane and the production WPT runner: 'pinned' (the default), 'none' - what a comparison of two builds takes, for both - or a file (docs/releasing.md, \"The counted profile\")",
+    ) orelse "pinned");
     // gc_bench keeps the runner rule it was built with: the bug-finding
     // root's mode, or the release build under -Dwpt-runner-release.
     const gc_bench_modes = if (runner_release) |release| runner_build_mode.releaseRunner(release) else bug_finding_build.modes;
@@ -5764,6 +5778,8 @@ pub fn build(b: *std.Build) void {
         .name = if (counting_console) "crane-counting" else channel.binaryName(),
         .modes = crane_release_modes,
         .link = engineRequest(crane_release_modes),
+        .counts = if (crane_release_modes.counted_profile) release_counts else .none,
+        .recording = counted_profile_tool,
         .program = b.createModule(.{
             .root_source_file = b.path("tools/crane.zig"),
             .target = target,
@@ -5787,6 +5803,19 @@ pub fn build(b: *std.Build) void {
     const crane_release_exe = crane_release.exe;
     if (production_c.compilesFull()) crane_release_exe.bundle_ubsan_rt = true;
     platform_build.linkArtifact(crane_release_exe.root_module, target);
+
+    // The program that a counted profile is recorded in, from the release
+    // crane's own compile: zig-out/recording/crane, and the names of its
+    // functions beside it.
+    const recording_step = b.step("recording-crane", "Build the release crane whose blocks count themselves, in which a counted profile is recorded (zig-out/recording/; docs/releasing.md, \"The counted profile\")");
+    if (crane_release.recording) |recording| {
+        const recording_dir: std.Build.InstallDir = .{ .custom = "recording" };
+        if (production_c.compilesFull()) recording.exe.bundle_ubsan_rt = true;
+        platform_build.linkArtifact(recording.exe.root_module, target);
+        recording_step.dependOn(&b.addInstallArtifact(recording.exe, .{ .dest_dir = .{ .override = recording_dir }, .dest_sub_path = "crane" }).step);
+        recording_step.dependOn(&b.addInstallFileWithDir(recording.functions, recording_dir, "crane.functions").step);
+        recording_step.dependOn(&b.addInstallArtifact(counted_profile_tool, .{ .dest_dir = .{ .override = recording_dir } }).step);
+    } else recording_step.dependOn(&b.addFail("recording-crane: the release crane is not optimized as one program for this target, or is a counting console; there is no counted profile of it").step);
 
     const counting_dir: std.Build.InstallDir = .{ .custom = "counting" };
     const install_crane_release = b.addInstallArtifact(crane_release_exe, .{
@@ -6328,6 +6357,7 @@ pub fn build(b: *std.Build) void {
         .wpt_debug = wpt_debug,
         .check_target = check_target_step,
         .engine = &engine,
+        .release_counts = release_counts,
     });
     const wpt_runner_check = wpt_runner_exe.check;
     // Build ONLY wpt_runner. A bare `zig build` compiles all 19 installed
@@ -6348,6 +6378,7 @@ pub fn build(b: *std.Build) void {
         .wpt_debug = wpt_debug,
         .check_target = check_target_step,
         .engine = &engine,
+        .release_counts = release_counts,
     });
     // The two runs compared (tests/wpt_runner/build_compare.zig): the
     // bug-finding run's gate - no crash, poison read, leak, double free,
@@ -9000,6 +9031,8 @@ const WptRunnerContext = struct {
     check_target: *std.Build.Step,
     /// The build's engine, which the runner links.
     engine: *const engine_build.Engine,
+    /// What the optimizer of the release programs is told (`releaseCounts`).
+    release_counts: kit_build.Counts,
 };
 
 /// One built WPT runner (`addWptRunner`).
@@ -9111,6 +9144,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .name = which.binaryName(),
         .modes = config.modes,
         .link = link,
+        .counts = if (config.modes.counted_profile) ctx.release_counts else .none,
         .program = main_module,
     });
     const exe = runner.exe;
@@ -9130,6 +9164,16 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     return .{ .exe = exe, .program = runner.program, .lto = runner.lto, .install = install, .check = check };
 }
 
+/// What the optimizer of the release programs is told, as -Dcounted-profile
+/// says (`said`).
+fn releaseCounts(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Target, modes: runner_build_mode.RunnerModes, said: []const u8) kit_build.Counts {
+    if (!modes.counted_profile or std.mem.eql(u8, said, "none")) return .none;
+    // Only a program that is optimized as one can be told.
+    if (modes.linkTimeOptimization(kit_build.linkTimeOptimization(target)) == null) return .none;
+    if (std.mem.eql(u8, said, "pinned")) return .none;
+    return .{ .profile = .{ .file = .{ .cwd_relative = said }, .tool = tool } };
+}
+
 /// A program that links the engine, as `addProgram` made it.
 const Program = struct {
     exe: *std.Build.Step.Compile,
@@ -9138,6 +9182,18 @@ const Program = struct {
     program: *std.Build.Module,
     /// How it is optimized as a whole at its link; null: not at all.
     lto: ?std.zig.LtoMode,
+    /// How much of the counted profile it has, in a line of text; null: it was
+    /// made without one.
+    counted: ?std.Build.LazyPath = null,
+    /// The program that a counted profile of it is recorded in, where it was
+    /// asked for (`ProgramRequest.recording`).
+    recording: ?Recording = null,
+
+    const Recording = struct {
+        exe: *std.Build.Step.Compile,
+        /// The names of its functions, which the recorder needs.
+        functions: std.Build.LazyPath,
+    };
 };
 
 /// What `addProgram` makes a program from.
@@ -9150,6 +9206,11 @@ const ProgramRequest = struct {
     modes: runner_build_mode.RunnerModes,
     /// What it asks of the engine.
     link: engine_build.LinkRequest,
+    /// What its optimizer is told of how often its blocks run.
+    counts: kit_build.Counts = .none,
+    /// The tool that records a counted profile, when the program that one is
+    /// recorded in is to be made beside it, from the same compile.
+    recording: ?*std.Build.Step.Compile = null,
 };
 
 /// A program that links the engine: the release crane, a WPT runner,
@@ -9174,10 +9235,9 @@ const ProgramRequest = struct {
 /// the build would never make what a later import needs (`lateModule`).
 fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: ProgramRequest) Program {
     const program = request.program;
-    var link = request.link;
     const lto = request.modes.linkTimeOptimization(kit_build.linkTimeOptimization(program.resolved_target.?.result)) orelse {
         const exe = b.addExecutable(.{ .name = request.name, .root_module = program });
-        engine.link(b, program, link);
+        engine.link(b, program, request.link);
         platform_build.layOut(exe);
         return .{ .exe = exe, .program = program, .lto = null };
     };
@@ -9185,10 +9245,34 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     const compiled = b.addExecutable(.{ .name = request.name, .root_module = program });
     compiled.lto = lto;
 
+    const exe, const optimized = linkWhole(b, engine, request, compiled, request.name, request.counts);
+    var made: Program = .{ .exe = exe, .program = program, .lto = lto, .counted = optimized.report };
+    if (request.recording) |tool| {
+        const recording, const of_it = linkWhole(b, engine, request, compiled, b.fmt("{s}-recording", .{request.name}), .{ .record = .{ .tool = tool } });
+        // What keeps its counters.
+        recording.root_module.addObject(b.addObject(.{
+            .name = "counted_runtime",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tools/release/counted_runtime.zig"),
+                .target = program.resolved_target,
+                .optimize = .ReleaseSmall,
+                .link_libc = true,
+            }),
+        }));
+        made.recording = .{ .exe = recording, .functions = of_it.functions.? };
+    }
+    return made;
+}
+
+/// The second and the third step of `addProgram` for `compiled`, the LLVM code
+/// of a program: a program called `name`, whose optimizer is told `counts`.
+fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: ProgramRequest, compiled: *std.Build.Step.Compile, name: []const u8, counts: kit_build.Counts) struct { *std.Build.Step.Compile, kit_build.Optimized } {
+    const program = request.program;
+    var link = request.link;
     const exe = b.addExecutable(.{
         // Not the program's name, which the compile has: a build host learns by
         // it what the compile takes, and what the link takes by this one.
-        .name = b.fmt("{s}-linked", .{request.name}),
+        .name = b.fmt("{s}-linked", .{name}),
         .root_module = b.createModule(.{
             .target = program.resolved_target,
             .optimize = program.optimize,
@@ -9209,14 +9293,16 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
         .system_lib, .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => {},
     };
     code.append(b.allocator, compiled.getEmittedLlvmBc()) catch @panic("OOM");
-    for (kit_build.optimizeAtLink(b, .{
-        .name = request.name,
+    const optimized = kit_build.optimizeAtLink(b, .{
+        .name = name,
         .target = program.resolved_target.?.result,
         .code = code.items,
         .archives = archives.items,
-    })) |object| exe.root_module.addObjectFile(object);
+        .counts = counts,
+    });
+    for (optimized.objects) |object| exe.root_module.addObjectFile(object);
     platform_build.layOut(exe);
-    return .{ .exe = exe, .program = program, .lto = lto };
+    return .{ exe, optimized };
 }
 
 /// Everything `compiled` would link, on `into`, in the order in which Zig puts it
