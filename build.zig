@@ -5852,6 +5852,20 @@ pub fn build(b: *std.Build) void {
 
     const crane_release_step = b.step("crane-release", "Build Crane release CLI (ReleaseSafe, debug symbols preserved, static libs, CDP+MCP enabled; zig-out/bin/crane and crane.modes)");
     crane_release_step.dependOn(&install_crane_release.step);
+    // How much of the counted profile the program still has: each release build
+    // says it, and the named step fails when it is too little.
+    const check_counted_step = b.step("check-counted-profile", "Fail when too much of Crane has changed since the counted profile was recorded (docs/releasing.md, \"The counted profile\")");
+    if (crane_release.counted) |report| {
+        for ([_]struct { *std.Build.Step, []const u8 }{ .{ crane_release_step, "--least=0" }, .{ check_counted_step, b.fmt("--least={d}", .{least_counted_percent}) } }) |asked| {
+            const step, const least = asked;
+            const check = b.addRunArtifact(counted_profile_tool);
+            check.addArg("check");
+            check.addFileArg(report);
+            check.addArg(least);
+            check.has_side_effects = true;
+            step.dependOn(&check.step);
+        }
+    } else check_counted_step.dependOn(&b.addFail("check-counted-profile: this build's release crane has no counted profile (-Dcounted-profile=none, or a target that has none yet)").step);
 
     // What the release binary loads at run time, read from the file itself
     // (tools/release/linkage.zig): the system's C library and frameworks
@@ -9195,6 +9209,10 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     ctx.check_target.dependOn(&check.step);
     return .{ .exe = exe, .program = runner.program, .lto = runner.lto, .install = install, .check = check };
 }
+
+/// A counted profile is recorded again once a program has less of its counts
+/// than this, in percent (`check-counted-profile`).
+const least_counted_percent = 90;
 
 /// What the optimizer of the release programs is told, as -Dcounted-profile
 /// says (`said`).
