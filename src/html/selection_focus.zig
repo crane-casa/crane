@@ -134,6 +134,20 @@ pub fn caretOnSequentialFocus(element: *Instance) void {
     interfaces.Selection.call_collapse(selection, first.node, .passed(first.offset)) catch {};
 }
 
+/// Sequential focus navigation's side for a text field of one line, whatever the user may do in
+/// it: its text is selected, so that what is typed takes its place. HTML leaves what the focus does
+/// to a selection to the user agent, and all three browsers do this for the Tab key alone: Blink
+/// (HTMLInputElement::UpdateSelectionOnFocus with SelectionBehaviorOnFocus::kReset, by select()),
+/// Gecko (HTMLInputElement::PostHandleEvent, for a focus that a key brings) and WebKit
+/// (HTMLInputElement::setDefaultSelectionAfterFocus). A text area keeps its caret, as does a field
+/// that a script, a label or a dialog focuses (GitHub #1033; Chrome 160 and Firefox 162,
+/// wpt-results/lanes/str652/fields-evidence/tabselect.txt, tabselect2.txt). `select` follows the
+/// focus' events, where the selection became another one.
+pub fn selectOnSequentialFocus(element: *Instance) void {
+    if (!@import("form_associated.zig").isInput(element)) return;
+    interfaces.HTMLInputElement.call_select(element) catch {};
+}
+
 /// A text control taking the focus takes the selection into its own
 /// editor, which the document's Selection shows as the point just before
 /// the control in its parent: Blink's TextControlElement::

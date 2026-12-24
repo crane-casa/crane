@@ -384,7 +384,7 @@ pub fn focusedAreaOf(document: *Instance) ?*Instance {
     if (designatedAreaOf(document)) |element| {
         if (isFocusableArea(element)) return element;
         const generation = runtime.SlabAllocator.generationOf(document);
-        focusUpdateSteps(focusChain(element), focusChain(document), document, hasSystemFocus(document));
+        focusUpdateSteps(focusChain(element), focusChain(document), document, .other, hasSystemFocus(document));
         // A blur listener can navigate or choose a new focus target. The
         // existing update steps preserve that target; do not clear it here.
         if (runtime.SlabAllocator.generationOf(document) != generation) return null;
@@ -723,7 +723,7 @@ fn firstDocument(chain: Chain) ?*Instance {
 /// system focus - without it the steps designate, and fire nothing (no blur,
 /// no focus, no change, no client focus time): the browsers'
 /// (`designatedFocusedArea`).
-fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: ?*Instance, fire_events: bool) void {
+fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: ?*Instance, trigger: Trigger, fire_events: bool) void {
     if (fire_events) reportFocusedDocuments(old_chain_in, new_chain_in);
     var old_chain = old_chain_in;
     var new_chain = new_chain_in;
@@ -790,6 +790,9 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
                 if (designatedAreaOf(document) != entry) {
                     if (windowOf(document)) |window| dom.navigation_api.setFocusChanged(window, true);
                     dom.focused_area.set(document, entry);
+                    // The Tab key selects the text of a field, which the listeners of `focus`
+                    // find selected; those of `blur` have run, and one may have written it.
+                    if (trigger == .keyboard and entry == new_focus_target) @import("selection_focus.zig").selectOnSequentialFocus(entry);
                 }
             }
         } else if (isDocument(entry)) {
@@ -1013,7 +1016,7 @@ pub fn focusingSteps(new_focus_target_in: *Instance, fallback_target: ?*Instance
     // Step 7: "Let new chain be the focus chain of new focus target."
     const new_chain = focusChain(resolved);
     // Step 8.
-    focusUpdateSteps(old_chain, new_chain, resolved, hasSystemFocus(document));
+    focusUpdateSteps(old_chain, new_chain, resolved, trigger, hasSystemFocus(document));
 }
 
 /// HTML "unfocusing steps" for `old_focus_target`.
@@ -1055,7 +1058,7 @@ pub fn unfocusingSteps(old_focus_target_in: *Instance) void {
     // update steps given old chain, an empty list, and null" - which fire
     // nothing in a traversable without system focus.
     if (hasSystemFocus(top_document)) return focusingSteps(top_document, null, .other);
-    focusUpdateSteps(old_chain, .{}, null, false);
+    focusUpdateSteps(old_chain, .{}, null, .other, false);
 }
 
 /// Selection's editing-host focus side effect uses the supplied boundary
