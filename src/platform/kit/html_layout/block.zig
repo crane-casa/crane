@@ -166,10 +166,13 @@ pub const Available = struct {
     /// Where the containing block's content box's left edge is, in the
     /// float context's coordinates.
     bfc_x: f64 = 0,
-    /// Given to layoutBlockLevel: where the box's border box's top is
-    /// (estimated before its margins collapse); given to a box's contents:
-    /// its content box's top - in the float context's coordinates.
+    /// Given to layoutBlockLevel: where the box's border box's top is, as far as
+    /// it is known (`Top`); given to a box's contents: its content box's top - in
+    /// the float context's coordinates.
     bfc_y: f64 = 0,
+    /// The margins that decide that, for a box with nothing between its own and
+    /// its first block's.
+    top: Top = .{},
     /// Quirks Mode 3.5's containing block height for a percentage height:
     /// the content height of the nearest ancestor block container whose
     /// height is not auto, or the initial containing block's; null where
@@ -200,6 +203,28 @@ pub fn goingDown(y: f64, next: f64) ?f64 {
     return null;
 }
 
+/// The top edge that a block has in common with the first block in it, and that
+/// one with its own, while nothing stands between their margins (CSS 2 8.3.1): a
+/// margin further in may still move it, and with it all that is there so far,
+/// which is floats alone.
+pub const Top = struct {
+    /// Where the margins begin, in the float context's coordinates: the bottom
+    /// of what is above.
+    from: f64 = 0,
+    /// Those met so far.
+    margins: Strut = .{},
+    /// Clearance is above it, and no margin moves it (9.5.2).
+    fixed: bool = false,
+
+    fn at(self: Top) f64 {
+        return self.from + self.margins.sum();
+    }
+
+    fn with(self: Top, margins: Strut) Top {
+        return if (self.fixed) self else .{ .from = self.from, .margins = self.margins.join(margins) };
+    }
+};
+
 /// A block formatting context's floats (CSS 2 9.5), as the line each side's
 /// draw, in the coordinates of the context root's content box: its stretches
 /// from the top down, and how far in the floats reach there. A float is never
@@ -223,12 +248,31 @@ pub const FloatContext = struct {
     count: usize = 0,
     /// The top of the last one, the lowest top.
     last_top: f64 = -std.math.inf(f64),
+    /// The last ones, those met at a `Top` that a margin may still move: they
+    /// are where it is now, and are placed again when it moves (Blink keeps
+    /// them unpositioned until its "BFC block offset" is resolved).
+    waiting: std.ArrayList(Waiting) = .empty,
+    /// The top that they are placed for.
+    waiting_at: f64 = 0,
+    /// What there was before the first of them.
+    before_waiting: struct { left: Edge = .{}, right: Edge = .{}, count: usize = 0, last_top: f64 = 0 } = .{},
     /// Debug: how many stretches the answers so far looked at, for the tests.
     looked: Looked = if (counts_floats) 0 else {},
 
     const Looked = if (counts_floats) usize else void;
 
     pub const Side = enum { left, right };
+
+    /// A float's margin box, and the edges of its containing block.
+    const Waiting = struct {
+        box: Index,
+        side: Side,
+        clear: LayoutStyle.Clear,
+        width: f64,
+        height: f64,
+        left_edge: f64,
+        right_edge: f64,
+    };
 
     /// One side's floats.
     const Edge = struct {
@@ -298,11 +342,60 @@ pub const FloatContext = struct {
             }
             try self.stretches.replaceRange(allocator, from, to - from, made[0..count]);
         }
+
+        fn copyFrom(self: *Edge, allocator: Allocator, other: *const Edge) Allocator.Error!void {
+            self.stretches.clearRetainingCapacity();
+            try self.stretches.appendSlice(allocator, other.stretches.items);
+            self.bottom = other.bottom;
+        }
     };
 
     pub fn deinit(self: *FloatContext, allocator: Allocator) void {
         self.left.stretches.deinit(allocator);
         self.right.stretches.deinit(allocator);
+        self.before_waiting.left.stretches.deinit(allocator);
+        self.before_waiting.right.stretches.deinit(allocator);
+        self.waiting.deinit(allocator);
+    }
+
+    /// Place `float` at `top`, which a margin may still move.
+    fn wait(self: *FloatContext, allocator: Allocator, float: Waiting, top_edge: f64) Allocator.Error!struct { f64, f64 } {
+        if (self.waiting.items.len == 0) {
+            try self.before_waiting.left.copyFrom(allocator, &self.left);
+            try self.before_waiting.right.copyFrom(allocator, &self.right);
+            self.before_waiting.count = self.count;
+            self.before_waiting.last_top = self.last_top;
+        }
+        self.waiting_at = top_edge;
+        try self.waiting.append(allocator, float);
+        return self.placeAtTop(allocator, float);
+    }
+
+    fn placeAtTop(self: *FloatContext, allocator: Allocator, float: Waiting) Allocator.Error!struct { f64, f64 } {
+        const y_min = @max(self.waiting_at, self.clearance(float.clear) orelse self.waiting_at);
+        return self.place(allocator, float.side, float.width, float.height, y_min, float.left_edge, float.right_edge);
+    }
+
+    /// The top that the waiting floats are at is `top_edge` now: those with none
+    /// of the flow above them go there, in their order.
+    fn moveTop(self: *FloatContext, tree: *Tree, allocator: Allocator, top_edge: f64) Allocator.Error!void {
+        if (self.waiting.items.len == 0 or @abs(top_edge - self.waiting_at) <= rounding(top_edge)) return;
+        try self.left.copyFrom(allocator, &self.before_waiting.left);
+        try self.right.copyFrom(allocator, &self.before_waiting.right);
+        self.count = self.before_waiting.count;
+        self.last_top = self.before_waiting.last_top;
+        self.waiting_at = top_edge;
+        for (self.waiting.items) |float| {
+            const x, const y = try self.placeAtTop(allocator, float);
+            const box = tree.get(float.box);
+            box.x = x - float.left_edge + box.margin[left];
+            box.y = y - top_edge + box.margin[top];
+        }
+    }
+
+    /// No margin moves the top any more: what comes next in the flow is there.
+    fn settle(self: *FloatContext) void {
+        self.waiting.clearRetainingCapacity();
     }
 
     /// The room between the floats beside [y0, y1), within [left, right), but for
@@ -623,12 +716,13 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     // An anonymous box is ignored by a percentage in it (CSS 2 9.2.1.1): it
     // is of what the box is in.
     const ignored = box.kind == .anonymous_block;
-    const child_available: Available = .{
+    var child_available: Available = .{
         .width = content_width,
         .height = if (ignored) available.height else definite_height,
         .floats = if (shares) available.floats else &own_floats,
         .bfc_x = if (shares) available.bfc_x + box.margin[left] + border[left] + box.padding[left] else 0,
         .bfc_y = if (shares) available.bfc_y + border[top] + box.padding[top] else 0,
+        .top = available.top,
         // Quirks Mode 3.5 steps 3-5: a height that is not auto ends the
         // walk here; an auto-height block container passes its own
         // ancestor's on; anything else (absolutely positioned, not a block
@@ -680,7 +774,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
             result.collapses_through = true;
         }
     } else {
-        const flow = try layoutBlockChildren(ctx, index, child_available, top_separated, &result.top);
+        const flow = try layoutBlockChildren(ctx, index, &child_available, top_separated, &result.top);
         content_height = endFlow(flow, bottom_separated, may_collapse_through, &result);
         box.baseline = if (flow.baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
     }
@@ -892,8 +986,8 @@ pub const Stack = struct {
 /// from the content box's top, their adjoining margins collapsed. When the
 /// box's top is not separated from its first child's, the first child's
 /// top strut joins `parent_top` and the child sits at the content box's
-/// top.
-fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_separated: bool, parent_top: *Strut) Allocator.Error!FlowResult {
+/// top. (`available` learns where that is: `follow`.)
+fn layoutBlockChildren(ctx: *Context, index: Index, available: *Available, top_separated: bool, parent_top: *Strut) Allocator.Error!FlowResult {
     const tree = ctx.tree;
     const trim = tree.get(index).style;
     var stack: Stack = .{ .at_top = !top_separated, .trimming_start = trim.margin_trim_block_start };
@@ -905,7 +999,7 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
     while (it.next()) |child| {
         const c = tree.get(child);
         if (c.out_of_flow != .no) {
-            try layoutOutOfFlow(ctx, child, index, available, stack.next());
+            try layoutOutOfFlow(ctx, child, index, available.*, stack.next(), stack.at_top);
             continue;
         }
         // A child that did not change, offered what it was offered, with no
@@ -913,7 +1007,7 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
         // common case of a parent laid out again around one changed child -
         // a thousand siblings' worth per read in layout.thrash-1000).
         const no_floats = if (available.floats) |floats| floats.count == 0 else true;
-        const hit = no_floats and quickHit(ctx, c, available);
+        const hit = no_floats and quickHit(ctx, c, available.*);
         // Its place alone when nothing collapses or trims around it: below
         // the content so far and the margins pending, as the general steps
         // of `settle` would put it.
@@ -932,12 +1026,13 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
         // are few.
         const before = stack;
         if (hit) {
-            stack = settle(tree, child, c.result(), 0, null, available, parent_top, before);
+            stack = settle(tree, child, c.result(), 0, null, available.*, parent_top, before);
         } else {
-            const offer = offerOf(tree, child, available, before);
+            const offer = try offerOf(ctx, child, available.*, parent_top.*, before);
             const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
-            stack = settle(tree, child, result, offer.shift, offer.clears, available, parent_top, before);
+            stack = settle(tree, child, result, offer.shift, offer.clears, available.*, parent_top, before);
         }
+        try follow(ctx, child, available, parent_top.*, before.at_top, stack.at_top);
         if (!stack.last_collapsed) trailing_through.clearRetainingCapacity() else if (trim.margin_trim_block_end) try trailing_through.append(ctx.allocator, child);
     }
     // margin-trim block-end: the last block-level child's block-end margin
@@ -957,10 +1052,22 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
 /// that lays it out: one in an inline box (inline.zig). (`layoutBlockChildren`
 /// takes the steps itself: a page nests blocks a thousand deep, and each
 /// function between two of them has a frame there.)
-pub fn placeChild(ctx: *Context, child: Index, available: Available, parent_top: *Strut, before: Stack) Allocator.Error!Stack {
-    const offer = offerOf(ctx.tree, child, available, before);
+pub fn placeChild(ctx: *Context, child: Index, available: *Available, parent_top: *Strut, before: Stack) Allocator.Error!Stack {
+    const offer = try offerOf(ctx, child, available.*, parent_top.*, before);
     const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
-    return settle(ctx.tree, child, result, offer.shift, offer.clears, available, parent_top, before);
+    const after = settle(ctx.tree, child, result, offer.shift, offer.clears, available.*, parent_top, before);
+    try follow(ctx, child, available, parent_top.*, before.at_top, after.at_top);
+    return after;
+}
+
+/// Block-level `child` has its place: where the top of the box that it is in is,
+/// if the child's margins were a part of that, and the floats that waited for it.
+inline fn follow(ctx: *Context, child: Index, available: *Available, parent_top: Strut, was_at_top: bool, at_top: bool) Allocator.Error!void {
+    if (was_at_top) available.bfc_y = available.top.with(parent_top).at();
+    const floats = available.floats orelse return;
+    if (floats.waiting.items.len == 0) return;
+    try floats.moveTop(ctx.tree, ctx.allocator, if (was_at_top) available.bfc_y else available.bfc_y + ctx.tree.get(child).y);
+    if (!at_top) floats.settle();
 }
 
 /// What a block-level child is laid out in.
@@ -973,18 +1080,31 @@ const Offer = struct {
     clears: ?f64,
 };
 
-/// What block-level `child` is laid out in below what `before` has.
-fn offerOf(tree: *const Tree, child: Index, available: Available, before: Stack) Offer {
+/// What block-level `child` is laid out in below what `before` has, in a box
+/// whose own top margins are `parent_top` so far. Its top is where its margins
+/// put it; what may still move it is a larger one of the first block in it, which
+/// asks for itself (GitHub #1134).
+fn offerOf(ctx: *Context, child: Index, available: Available, parent_top: Strut, before: Stack) Allocator.Error!Offer {
+    const tree = ctx.tree;
     const c = tree.get(child);
-    // The child's border-box top as its margins would put it, for the floats
-    // beside it (its own collapse may move it later).
-    const estimated = before.cursor + before.pending.join(Strut.of(style_mod.resolveOr(c.style, c.style.margin[top], available.width, 0))).sum();
+    // (`margin-trim` discards it: `settle`.)
+    const own: Strut = if (before.trimming_start) .{} else .of(style_mod.resolveOr(c.style, c.style.margin[top], available.width, 0));
     var offered = available;
-    offered.bfc_y = available.bfc_y + estimated;
-    // CSS 2 9.5.2: below the floats that it clears, where `settle` puts it, so
-    // that what is in it is beside none of them (GitHub #1128).
-    const clears = if (available.floats) |floats| floats.clearance(c.style.clear) else null;
-    if (clears) |bottom_edge| offered.bfc_y = @max(offered.bfc_y, bottom_edge);
+    offered.top = if (before.at_top) available.top.with(parent_top.join(own)) else .{ .from = available.bfc_y + before.cursor, .margins = before.pending.join(own) };
+    offered.bfc_y = offered.top.at();
+    var clears: ?f64 = null;
+    if (available.floats) |floats| if (floats.count > 0) {
+        if (c.style.clear != .none) {
+            clears = try clearanceOf(ctx, child, floats, offered.top, available);
+            // CSS 2 9.5.2: below the floats that it clears, where `settle` puts
+            // it, so that what is in it is beside none of them (GitHub #1128).
+            if (clears) |bottom_edge| {
+                offered.top = .{ .from = bottom_edge, .fixed = true };
+                offered.bfc_y = bottom_edge;
+            }
+        }
+        if (clears == null) try floats.moveTop(tree, ctx.allocator, offered.bfc_y);
+    };
     // CSS 2 9.5: a box that establishes a formatting context does not overlap
     // the floats beside it: its room shrinks to the band.
     if (available.floats) |floats| if (floats.count > 0 and establishesBfc(tree, c)) {
@@ -994,6 +1114,66 @@ fn offerOf(tree: *const Tree, child: Index, available: Available, before: Stack)
         return .{ .available = offered, .shift = l - available.bfc_x, .clears = clears };
     };
     return .{ .available = offered, .shift = 0, .clears = clears };
+}
+
+/// The bottom of the floats that `child`, a block with `clear`, is put below, or
+/// null: where it is anyway by its margins, `top_edge` and those in it, it needs
+/// no clearance (CSS 2 9.5.2: "its hypothetical position"). The floats that wait
+/// at that top are there then, and where the box that they are in has its top
+/// without those margins, if there is clearance: they join none above it.
+fn clearanceOf(ctx: *Context, child: Index, floats: *FloatContext, top_edge: Top, available: Available) Allocator.Error!?f64 {
+    const tree = ctx.tree;
+    const clear = tree.get(child).style.clear;
+    const hypothetical = top_edge.with(marginsInside(tree, child, available.width)).at();
+    try floats.moveTop(tree, ctx.allocator, hypothetical);
+    const bottom_edge = floats.clearance(clear) orelse return null;
+    if (bottom_edge <= hypothetical + rounding(hypothetical)) return null;
+    try floats.moveTop(tree, ctx.allocator, available.bfc_y);
+    floats.settle();
+    return floats.clearance(clear);
+}
+
+/// The margins in block `index` that are one with its own top margin (CSS 2
+/// 8.3.1), for whoever asks before it is laid out: as its styles say them,
+/// percentages of `width`.
+fn marginsInside(tree: *const Tree, index: Index, width: f64) Strut {
+    var margins: Strut = .{};
+    var at = index;
+    // counted walk: a box this deep has its margins without what is in it.
+    within: for (0..64) |_| {
+        const box = tree.get(at);
+        const padding = style_mod.paddings(box.style, width);
+        if (box.border()[top] > 0 or padding[top] > 0 or box.replaced != .no or establishesBfc(tree, box)) return margins;
+        if (hasOnlyInlineChildren(tree, at)) return margins;
+        var it = tree.children(at);
+        while (it.next()) |child| {
+            const c = tree.get(child);
+            if (c.out_of_flow != .no) continue;
+            if (c.style.clear != .none) return margins;
+            margins = margins.join(Strut.of(style_mod.resolveOr(c.style, c.style.margin[top], width, 0)));
+            // One with nothing in it has its bottom margin there too.
+            if (!isHollow(tree, child)) {
+                at = child;
+                continue :within;
+            }
+            margins = margins.join(Strut.of(style_mod.resolveOr(c.style, c.style.margin[bottom], width, 0)));
+        }
+        return margins;
+    }
+    return margins;
+}
+
+/// Whether a block has nothing in the flow, and no height, border or padding.
+fn isHollow(tree: *const Tree, index: Index) bool {
+    const box = tree.get(index);
+    const border = box.border();
+    const padding = style_mod.paddings(box.style, 0);
+    if (box.replaced != .no or establishesBfc(tree, box) or border[top] + border[bottom] + padding[top] + padding[bottom] > 0) return false;
+    if (style_mod.resolveOr(box.style, box.style.height, null, 0) > 0) return false;
+    if (style_mod.resolveOr(box.style, box.style.min_height, null, 0) > 0) return false;
+    var it = tree.children(index);
+    while (it.next()) |child| if (tree.get(child).out_of_flow == .no) return false;
+    return true;
 }
 
 /// Put block-level `child`, which its layout answered `result` for, below what
@@ -1019,16 +1199,13 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
     // CSS 2 9.5.2: clearance puts the border box below the floats it
     // clears; the margins above it then do not collapse with it.
     if (clears) |bottom_edge| {
-        const clear_y = bottom_edge - available.bfc_y;
-        if (stack.cursor + stack.pending.join(r.top).sum() < clear_y) {
-            cb.y = clear_y;
-            stack.takeBaseline(cb, available.baseline);
-            stack.at_top = false;
-            stack.collapses_through = false;
-            stack.cursor = cb.y + cb.height;
-            stack.pending = r.bottom;
-            return stack;
-        }
+        cb.y = bottom_edge - available.bfc_y;
+        stack.takeBaseline(cb, available.baseline);
+        stack.at_top = false;
+        stack.collapses_through = false;
+        stack.cursor = cb.y + cb.height;
+        stack.pending = r.bottom;
+        return stack;
     }
     if (r.collapses_through) {
         const through = r.top.join(r.bottom);
@@ -1058,13 +1235,14 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, a
 }
 
 /// A float or an absolutely positioned child of block container `parent`,
-/// met at `static_y` of its content box.
-pub fn layoutOutOfFlow(ctx: *Context, child: Index, parent: Index, available: Available, static_y: f64) Allocator.Error!void {
+/// met at `static_y` of its content box, whose top a margin may still move if
+/// `at_top`.
+pub fn layoutOutOfFlow(ctx: *Context, child: Index, parent: Index, available: Available, static_y: f64, at_top: bool) Allocator.Error!void {
     const tree = ctx.tree;
     const c = tree.get(child);
     switch (c.out_of_flow) {
         .no => {},
-        .float_left, .float_right => try placeFloat(ctx, child, available, static_y),
+        .float_left, .float_right => try placeFloat(ctx, child, available, static_y, at_top),
         .absolute, .fixed, .fixed_held, .page => {
             // An inline box's place is the one of a line with nothing else on
             // it, but that a flex or grid container has none (APPROXIMATION:
@@ -1086,8 +1264,9 @@ pub fn startSide(style: *const LayoutStyle, width: f64) f64 {
 /// A float met at `static_y` of its containing block's content box (whose
 /// content-box top, in the float context, is `available.bfc_y`): its
 /// shrink-to-fit size, then its place beside the floats before it (CSS 2
-/// 9.5.1); x and y relative to the containing block's content box.
-pub fn placeFloat(ctx: *Context, child: Index, available: Available, static_y: f64) Allocator.Error!void {
+/// 9.5.1); x and y relative to the containing block's content box. At the top of
+/// a box that a margin may still move (`at_top`) it goes along with that.
+pub fn placeFloat(ctx: *Context, child: Index, available: Available, static_y: f64, at_top: bool) Allocator.Error!void {
     const tree = ctx.tree;
     var float_available = available;
     float_available.floats = null;
@@ -1097,11 +1276,16 @@ pub fn placeFloat(ctx: *Context, child: Index, available: Available, static_y: f
     const h = f.height + f.margin[top] + f.margin[bottom];
     const side: FloatContext.Side = if (f.out_of_flow == .float_left) .left else .right;
     if (available.floats) |floats| {
-        // A float's own clear keeps it below the floats it clears (CSS 2
-        // 9.5.1 rule 10).
-        var y_min = available.bfc_y + static_y;
-        if (floats.clearance(f.style.clear)) |bottom_edge| y_min = @max(y_min, bottom_edge);
-        const x, const y = try floats.place(ctx.allocator, side, w, h, y_min, available.bfc_x, available.bfc_x + available.width);
+        const x, const y = placed: {
+            if (at_top and static_y == 0) break :placed try floats.wait(ctx.allocator, .{ .box = child, .side = side, .clear = f.style.clear, .width = w, .height = h, .left_edge = available.bfc_x, .right_edge = available.bfc_x + available.width }, available.bfc_y);
+            // Those that waited are above what this one is beside.
+            floats.settle();
+            // A float's own clear keeps it below the floats it clears (CSS 2
+            // 9.5.1 rule 10).
+            var y_min = available.bfc_y + static_y;
+            if (floats.clearance(f.style.clear)) |bottom_edge| y_min = @max(y_min, bottom_edge);
+            break :placed try floats.place(ctx.allocator, side, w, h, y_min, available.bfc_x, available.bfc_x + available.width);
+        };
         f.x = x - available.bfc_x + f.margin[left];
         f.y = y - available.bfc_y + f.margin[top];
     } else {

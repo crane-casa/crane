@@ -569,7 +569,7 @@ const Breaker = struct {
         p.placed = true;
         var available = self.available;
         available.width = self.width;
-        try block.placeFloat(self.ctx, p.box, available, y);
+        try block.placeFloat(self.ctx, p.box, available, y, self.stack.at_top);
     }
 
     fn breakLines(self: *Breaker, pieces: []Piece, lines: *std.ArrayList(Line), indent: f64) Allocator.Error!void {
@@ -739,7 +739,8 @@ const Breaker = struct {
     fn placeBlock(self: *Breaker, child: Index, at: usize, lines: *std.ArrayList(Line)) Allocator.Error!void {
         var available = self.available;
         available.width = self.width;
-        self.stack = try block.placeChild(self.ctx, child, available, self.parent_top, self.stack);
+        self.stack = try block.placeChild(self.ctx, child, &available, self.parent_top, self.stack);
+        self.available.bfc_y = available.bfc_y;
         const c = self.ctx.tree.get(child);
         // A line before it with nothing on it is where the block is, whose
         // margin it does not hold.
