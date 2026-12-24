@@ -20,15 +20,7 @@ pub const ImplError = error{
 pub const InternalState = struct {};
 
 fn backingTransform(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    if (dom.streams_transform.genericTransformOf(instance)) |transform| {
-        return transform;
-    }
-    if (instance.stateAs(interfaces.SFrameDecryptorStream.State) != null or
-        instance.stateAs(interfaces.SFrameEncryptorStream.State) != null)
-    {
-        return error.NotImplemented;
-    }
-    return error.InvalidState;
+    return dom.streams_transform.genericTransformOf(instance) orelse error.InvalidState;
 }
 
 /// Getter for readable (Streams §7): return this's transform's readable side.

@@ -5300,19 +5300,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // As binding_plumbing.attributeGetter's `read`: the allocator is
             // captured before the getter, which may end the context.
             const cleanup_allocator = instance.ctx.allocator;
-            const value: PayloadType = if (comptime @typeInfo(ReturnType) == .error_union)
-                getter(instance) catch |err| {
-                    // A getter not implemented reads undefined
-                    // (binding_plumbing.getterFailed), and so does its
-                    // member here; any other error is toJSON's exception.
-                    if (err != error.NotImplemented) return err;
-                    const undefined_value = v8.v8_Undefined(isolate) orelse return;
-                    conv.defineMember(context, result, key, undefined_value);
-                    v8.v8_Global_Dispose(undefined_value);
-                    return;
-                }
-            else
-                getter(instance);
+            const value: PayloadType = if (comptime @typeInfo(ReturnType) == .error_union) try getter(instance) else getter(instance);
             defer binding_plumbing.freeGetterResult(PayloadType, value, cleanup_allocator);
             const v8_value = binding_plumbing.getterResultValue(
                 PayloadType,

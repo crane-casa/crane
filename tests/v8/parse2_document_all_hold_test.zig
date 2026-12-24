@@ -120,9 +120,12 @@ test "parse2 document.all: script that keeps only the collection keeps the docum
         inline for (kinds) |kind| {
             errdefer std.debug.print("of {s}\n", .{kind});
             const make = "globalThis.all = ((d) => { d.documentElement.lastChild.append(Object.assign(d.createElementNS('http://www.w3.org/1999/xhtml', 'p'), { id: 'x' })); return d.all; })(" ++ kind ++ "); 'made'";
-            // What the fixture itself needs is made first.
-            try page.expect(make, "made");
-            try page.expect("void all.length; void all.x; globalThis.all = null; 'dropped'", "dropped");
+            // What the realm keeps for itself is made first. Its second DOMParser is where the one instance comes from that stands for each
+            // from there on (engines/v8 stateless_objects.zig, GitHub #1013).
+            for (0..2) |_| {
+                try page.expect(make, "made");
+                try page.expect("void all.length; void all.x; globalThis.all = null; 'dropped'", "dropped");
+            }
             try page.collect();
             const before = page.live();
             try page.expect(make, "made");
