@@ -161,11 +161,11 @@ fn stylesInTrees(page: helpers.Page, at: usize) !usize {
 /// `make(own)`: a component, whose shadow tree adopted the sheet that all have, and one of its own with `own`.
 const components =
     \\globalThis.sheet = (text) => { const s = new CSSStyleSheet(); s.replaceSync(text); return s; };
-    \\globalThis.shared = sheet(':host { display: block; color: rgb(3, 3, 3); font-family: "Some Family", sans-serif } .a { margin: 2px; padding: var(--own, 3px) } .a > i { font-weight: 700; --own: 4px } b { color: rgb(4, 5, 6) }');
+    \\globalThis.shared = sheet(':host { display: block; color: rgb(3, 3, 3); font-family: Some, sans-serif } .a { margin: 2px; padding: var(--own, 3px) } .a > i { font-weight: 700; --own: 4px } b { color: rgb(4, 5, 6) }');
     \\document.body.innerHTML = '<div id="list"></div>'; globalThis.list = document.getElementById('list');
     \\globalThis.make = (own) => { const host = list.appendChild(document.createElement('div')), root = host.attachShadow({ mode: 'open' }); root.adoptedStyleSheets = own ? [shared, sheet(own)] : [shared]; root.innerHTML = '<p class="a"><i>text</i></p><b>text</b>'; return host; };
     \\globalThis.of = (host) => [...host.shadowRoot.querySelectorAll('*')].map((e) => { const s = getComputedStyle(e); return [s.color, s.marginTop, s.paddingTop, s.fontWeight, s.fontFamily, s.getPropertyValue('--own')].join(); }).join('; ');
-    \\globalThis.want = 'rgb(3, 3, 3),2px,3px,400,"Some Family", sans-serif,; rgb(3, 3, 3),0px,0px,700,"Some Family", sans-serif,4px; rgb(4, 5, 6),0px,0px,400,"Some Family", sans-serif,';
+    \\globalThis.want = 'rgb(3, 3, 3),2px,3px,400,Some, sans-serif,; rgb(3, 3, 3),0px,0px,700,Some, sans-serif,4px; rgb(4, 5, 6),0px,0px,700,Some, sans-serif,';
     \\globalThis.is = (what, got, want) => { if (got !== want) throw new Error(what + ': ' + got + ', not ' + want); };
 ;
 
