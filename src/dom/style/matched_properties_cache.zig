@@ -88,6 +88,14 @@
 //! are all new at every frame - a custom property of its root's that they read -
 //! asks for none again, and stays at `limit`.
 //!
+//! What was let go of is known by its `traceOf`, not by its key, in which the
+//! parent's record and groups are by address: such a page's records end one
+//! after another, and the next has the address of one before it. Two elements
+//! and a custom property that moved had room for 8,000 styles so, ten megabytes.
+//! And the room is for `states` states of what the page asks for at once, not
+//! more (`widest`): a page of two elements that goes through 2,000 values again
+//! and again has them computed again.
+//!
 //! Admission (lane style1 b5; design 3.6 item 9). A rule's block is one
 //! object for every element it matches; an own block's content may be held
 //! by one element only (a style attribute that positions one row). Kept, such
@@ -202,6 +210,9 @@ pub const Lookup = struct {
     /// as one with an own block for admission (`admits`).
     shape: ?u64 = null,
     generation: u64,
+    /// The document's tree version, which every change of it moves: the lookups at
+    /// one are what the page asks for at once.
+    version: u64 = 0,
     matched: []const Matched = &.{},
     pseudo: Pseudo = .none,
     /// The flat-tree parent's style; null for the root, which is never
@@ -246,11 +257,20 @@ pub const MatchedPropertiesCache = struct {
     seen: ?*[seen_slots]u32 = null,
     /// How many entries are kept before a prune.
     room: u32 = limit,
-    /// The keys whose entries prunes released, one tag per slot; made by the
-    /// first prune.
+    /// The traces of the entries that prunes released (`traceOf`), one tag per
+    /// slot; made by the first prune.
     gone: ?*[gone_slots]u32 = null,
-    /// The misses since the last prune whose key is in `gone`.
+    /// The misses since the last prune whose trace is in `gone`.
     asked_again: u32 = 0,
+    /// How many numbers `traceOf` gave out.
+    numbers: u32 = 0,
+    /// The lookups made while the document stood at `version` (Lookup.version):
+    /// what the page asks for at once.
+    asked: u32 = 0,
+    version: u64 = 0,
+    /// The most of them that there were since the last prune, and between the two
+    /// before it.
+    widest: [2]u32 = .{ 0, 0 },
     /// GH #426: the custom-property records cascades resolved, by what they
     /// read (css/custom_store_cache.zig), handed to every cascade of this
     /// cache's miss path with the generation its lookups carry.
@@ -277,6 +297,9 @@ pub const MatchedPropertiesCache = struct {
     /// The share of the misses between two prunes that must have been for
     /// released entries (one in this many) for the room to be doubled.
     pub const again_share = 4;
+    /// The states of a page that there is room for at most: as many times what it
+    /// asks for at once.
+    pub const states = 4;
     /// Sightings remembered: about the cache's own size, so a content that
     /// comes again while an entry of it would still be held is recognised.
     pub const seen_slots = 256;
@@ -504,6 +527,12 @@ pub const MatchedPropertiesCache = struct {
 
     fn findEntry(self: *MatchedPropertiesCache, lookup: Lookup) ?*const Entry {
         self.enter(lookup.generation);
+        if (lookup.version != self.version) {
+            self.widest[0] = @max(self.widest[0], self.asked);
+            self.asked = 0;
+            self.version = lookup.version;
+        }
+        self.asked +|= 1;
         // No parent (the root): no entry stands for it.
         if (lookup.parent) |parent| {
             if (self.entryUnder(lookup.key, lookup, parent)) |entry| return entry;
@@ -566,8 +595,9 @@ pub const MatchedPropertiesCache = struct {
         self.enter(lookup.generation);
         const cacheable = if (dependencies) |d| d.cacheable() and lookup.parent != null else false;
         const found = self.buckets.getPtr(lookup.key);
-        if (self.gone) |gone| if (gone[@as(usize, @truncate(lookup.key % gone_slots))] == tagOf(lookup.key)) {
-            self.asked_again += 1;
+        if (cacheable) if (self.gone) |gone| {
+            const trace = self.traceOf(lookup.key, lookup.parent.?);
+            if (gone[@as(usize, @truncate(trace % gone_slots))] == tagOf(trace)) self.asked_again += 1;
         };
         // Admission: an own block's content that has no entry (so nothing to
         // adopt from under this key either) gets one - on its second
@@ -699,17 +729,46 @@ pub const MatchedPropertiesCache = struct {
         return room / (limit / 100) * (prune_target / 100);
     }
 
+    /// What a miss is known by when its entry is gone: `key`, and a number of the
+    /// parent's record and of each inherited group of its, which the key has by
+    /// address.
+    fn traceOf(self: *MatchedPropertiesCache, key: u64, parent: *const ComputedStyle) u64 {
+        var h = key;
+        if (parent.custom) |record| {
+            if (record.number == 0) record.number = self.nextNumber(u32);
+            h = mix(h, record.number);
+        }
+        inline for (0..css.computed_style.groups.count) |g| if (comptime css.computed_style.groups.inherited[g]) if (parent.held.isSet(g)) {
+            const group = css.computed_style.Group.of(parent.slots[g]);
+            if (group.about.number == 0) group.about.number = self.nextNumber(u24);
+            h = mix(h, group.about.number);
+        };
+        return h;
+    }
+
+    /// (Sixteen million groups on, one has the number of another: a trace of the one
+    /// is then taken for the other's, and no more than that.)
+    fn nextNumber(self: *MatchedPropertiesCache, comptime T: type) T {
+        while (true) {
+            self.numbers +%= 1;
+            const number: T = @truncate(self.numbers);
+            if (number != 0) return number;
+        }
+    }
+
     /// Keep the most recently used entries, three fifths of the room (as Blink's
     /// CleanMatchedPropertiesCache does once over its limit), or make more room.
     fn prune(self: *MatchedPropertiesCache) void {
         const again = self.asked_again;
         self.asked_again = 0;
-        if (again * again_share >= self.room - targetOf(self.room)) {
-            if (self.room < most) {
-                self.room *= 2;
-                return;
-            }
-        } else if (again == 0 and self.room > limit) self.room /= 2;
+        const wide = @max(self.widest[0], self.asked);
+        const useful = @min(most, @max(limit, @max(wide, self.widest[1]) *| states));
+        self.widest = .{ 0, wide };
+        if (self.room < useful and again * again_share >= self.room - targetOf(self.room)) {
+            self.room = @min(self.room * 2, useful);
+            return;
+        }
+        if (self.room > limit and (again == 0 or self.room > useful)) self.room = @max(limit, self.room / 2);
         const target = targetOf(self.room);
         var stamps: std.ArrayList(u32) = .empty;
         defer stamps.deinit(self.allocator);
@@ -740,9 +799,12 @@ pub const MatchedPropertiesCache = struct {
             var kept: u8 = 0;
             for (bucket.items[0..bucket.len]) |entry| {
                 if (entry.last_used <= cutoff) {
+                    if (entry.hit) |hit| if (self.gone) |gone| {
+                        const trace = self.traceOf(key, hit.parent);
+                        gone[@as(usize, @truncate(trace % gone_slots))] = tagOf(trace);
+                    };
                     self.release(entry);
                     self.entries -= 1;
-                    if (self.gone) |gone| gone[@as(usize, @truncate(key % gone_slots))] = tagOf(key);
                 } else {
                     bucket.items[kept] = entry;
                     kept += 1;
@@ -1009,6 +1071,48 @@ test "a cache that is asked for what it let go of makes room for it; one that is
     for (0..5000) |kind| cache.add(.{ .key = mix(2 << 32, kind), .generation = 1, .parent = root }, .{}, style);
     try testing.expectEqual(@as(u32, MatchedPropertiesCache.limit), cache.room);
     try testing.expect(cache.entries <= MatchedPropertiesCache.limit);
+}
+
+test "a key that comes again below other values was not asked for before" {
+    const allocator = testing.allocator;
+    const cache = try MatchedPropertiesCache.create(allocator);
+    defer cache.destroy();
+    const root = try styleOf(allocator, null, "");
+    defer root.release();
+    const style = try styleOf(allocator, root, "margin-left: 3px");
+    defer style.release();
+    var buffer: [64]u8 = undefined;
+    // 600 elements below one whose custom property, and then whose font, is another at every turn. Their keys are the ones of the turn before,
+    // as where the page's allocator gives each turn's record the address that the last one's had.
+    inline for (.{ "--i: {d}px", "font-size: {d}px" }, 0..) |text, kind| for (1..13) |turn| {
+        const parent = try styleOf(allocator, root, try std.fmt.bufPrint(&buffer, text, .{turn}));
+        defer parent.release();
+        for (0..600) |i| {
+            const lookup: Lookup = .{ .key = mix(kind, i), .generation = 1, .version = 100 * kind + turn, .parent = parent };
+            if (cache.find(lookup) == null) cache.add(lookup, .{}, style);
+        }
+    };
+    try testing.expectEqual(@as(u32, 0), cache.hits);
+    try testing.expectEqual(@as(u32, MatchedPropertiesCache.limit), cache.room);
+}
+
+test "there is room for a few times what the page asks for at once, and no more" {
+    const allocator = testing.allocator;
+    const cache = try MatchedPropertiesCache.create(allocator);
+    defer cache.destroy();
+    const root = try styleOf(allocator, null, "");
+    defer root.release();
+    const style = try styleOf(allocator, root, "margin-left: 3px");
+    defer style.release();
+    // 2,000 kinds of style, round after round: `wide` of them at once. Four times 100 are fewer than the room that every page has.
+    for ([_]struct { usize, u32 }{ .{ 400, 1600 }, .{ 100, MatchedPropertiesCache.limit } }, 1..) |case, generation| {
+        for (0..12) |round| for (0..2000) |kind| {
+            const lookup: Lookup = .{ .key = mix(1, kind), .generation = generation, .version = round * 2000 + kind / case[0], .parent = root };
+            if (cache.find(lookup) == null) cache.add(lookup, .{}, style);
+        };
+        try testing.expectEqual(case[1], cache.room);
+        try testing.expect(cache.entries <= case[1]);
+    }
 }
 
 test "a full key takes no style kept only for adoption (WebKit's maxEntriesPerHash)" {

@@ -3282,6 +3282,8 @@ const Resolution = struct {
     /// A read of one element by itself, of the document at this tree version:
     /// it may have the engine's filter (`StyleEngine.readWalk`).
     alone_at: ?u64 = null,
+    /// The document's tree version, whoever reads.
+    dom_version: u64 = 0,
     /// How many candidates with ancestor hashes such a read matched before it
     /// asked for that filter (`Above.least`).
     unfiltered: u8 = 0,
@@ -5014,6 +5016,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         .registered = prepared.registered,
         .has_cache = if (engine.rare) |rare| rare.has_cache.forRead(prepared.dom_version, prepared.key.generation) else null,
         .alone_at = if (reader == null and walk == null) prepared.dom_version else null,
+        .dom_version = prepared.dom_version,
         // R3-5: the prepared top-layer state, not a lookup per read.
         .top_layer = prepared.top_layer,
         .top_layer_read = true,
@@ -6375,6 +6378,7 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8,
         // Its blocks compared by address: the rules epoch, which every build
         // of the active sheets moves (rulesEpoch), with the read's.
         .generation = res.key.generation +% (res.engine.rulesEpoch() -% res.engine.generation),
+        .version = res.dom_version,
         .matched = res.matched.items,
         .parent = ctx.parent,
         .inputs = .of(ctx),
