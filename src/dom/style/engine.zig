@@ -1889,8 +1889,11 @@ pub const StyleEngine = struct {
         if (self.rare != null) if (record.outermost().owner_node) |owner| {
             const node = instance_bridge.getNodeBase(owner);
             if (node != null and node.?.is_connected) {
+                // A connected node's tree is the document's or a shadow root's. (Asked by
+                // its type: `isShadowRoot` compares with the interface, which has the
+                // tests of the sheets' own code link all of them.)
                 const root = treeRoot(node.?);
-                if (isShadowRoot(root)) self.markTree(root) else self.rare.?.changed.document_tree = true;
+                if (root.node_type == NodeBase.DOCUMENT_NODE) self.rare.?.changed.document_tree = true else self.markTree(root);
             } else self.rare.?.changed.contents = true;
         } else {
             self.rare.?.changed.contents = true;

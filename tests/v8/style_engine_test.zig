@@ -235,7 +235,7 @@ test "a cached style is reused until an input moves" {
         if (counted) try testing.expect(engine.rare.?.resolutions > before);
     }
     try page.eval("div.style.color = 'rgb(1, 2, 3)'");
-    try page.expect("getComputedStyle(div).color", "rgb(1, 2, 3)");
+    try expectComputed(page, "div", "color", "rgb(1, 2, 3)");
 }
 
 test "a style read marks its document's engine resolving only while it runs (Codex row 61 Q16)" {
