@@ -224,6 +224,14 @@ test "the UA rules hold SVG 2's user agent rules, in the SVG namespace" {
 }
 
 // RED first: before nesting, the declaration run after the child is lost.
+test "the UA sheets set no scroll margin and no scroll padding, as engine.maySetScrollSides has it" {
+    const s = try buildWith(std.testing.allocator);
+    defer destroySheets(s);
+    for ([_]*Contents{ s.rules, s.hints, s.quirks, s.fullscreen }) |contents| {
+        for (contents.rules.items) |*rule| try std.testing.expect(!@import("engine.zig").setsScrollSides(rule.block));
+    }
+}
+
 test "nested UA declaration blocks immortalize and free their shared text once" {
     const a = std.testing.allocator;
     const contents = try Contents.parse(a, "article { color-scheme: light; & .child { color-scheme: dark; } color-scheme: light dark; }", .{});
