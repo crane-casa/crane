@@ -315,7 +315,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
     if (frees) prepared_elements.openStorage(slice.scope, step, step.of +| step.still_to_end +| @min(plain_teardown.Slice.most_below, step.of *| plain_teardown.Slice.most_of_a_tree));
     var left = dead.len;
     while (left != 0) : (left -= 1) {
-        if (frees and slice.alike) {
+        if (frees and slice.alike != .no) {
             left -= slice.freeAlike(dead[0..left]);
             if (left == 0) break;
         }

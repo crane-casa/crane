@@ -617,8 +617,8 @@ pub const Slice = struct {
     /// The name of the last lone element that held nothing, a static record: no element of it lets go of one.
     static_name: ?*const element_name.ElementName = null,
     /// The last lone node was an element like the one before it, and left its storage where that one did: the next may be like
-    /// them (`freeAlike`).
-    alike: bool = false,
+    /// them (`freeAlike`). What it had beside its storage: nothing, or what its rare word names (`Beside`).
+    alike: enum { no, bare, with_a_word } = .no,
     /// How many `freeAlike` freed.
     in_a_loop: usize = 0,
     /// How many whole trees `freeLone`, `freeTree` and `freeAlike` freed.
@@ -678,16 +678,16 @@ pub const Slice = struct {
         self.owe(node, plain.storage_bytes);
         self.trees += 1;
         self.lone += @intFromBool(node.rc_flags.foreign);
-        self.alike = false;
-        const nothing = self.holdsNothing(node, plain);
+        self.alike = .no;
+        const beside = self.besideStorage(node, plain);
         // The Debug audit wants every level's teardown run.
-        if (audits or !nothing) {
+        if (audits or beside != .nothing) {
             const held = releaseContent(node, plain, self.scope);
             // The node's storage was predicted dead, or was not (ExternalMemory.freeDead): its text's block is taken off by itself.
             if (held != 0) self.scope.dom_memory.sub(held);
         }
         if (self.leaveStorage(instance)) return true;
-        self.alike = false;
+        self.alike = .no;
         self.freeNode(instance);
         return true;
     }
@@ -812,7 +812,7 @@ pub const Slice = struct {
         self.owe(root, plain.storage_bytes + releaseContent(root, plain, self.scope));
         self.trees += 1;
         self.lone += @intFromBool(root.rc_flags.foreign);
-        self.alike = false;
+        self.alike = .no;
         if (!self.leaveStorage(instance)) self.freeNode(instance);
         return true;
     }
@@ -835,20 +835,28 @@ pub const Slice = struct {
         const plain: *const Plain = @ptrCast(@alignCast(vtable.plain_teardown.?));
         const places = Places.of(plain, vtable.state_size) orelse return 0;
         var keeper = storage.keeper();
-        // A type that keeps several objects has a loop of its own, so that no other's asks for more than the one.
-        const freed = if (places.second != 0)
-            self.freeWhileAlike(plain, dead, &keeper, places, .several)
+        // A type that keeps several objects has a loop of its own, so that no other's asks for more than the one. So have the
+        // elements that something listens to, or observes, for the same reason.
+        const freed = if (self.alike == .with_a_word)
+            if (places.second != 0)
+                0
+            else if (places.areMost() and keeper.engine.freesToZero())
+                self.freeWhileAlike(plain, dead, &keeper, most_places, .known, true)
+            else
+                self.freeWhileAlike(plain, dead, &keeper, places, .one, true)
+        else if (places.second != 0)
+            self.freeWhileAlike(plain, dead, &keeper, places, .several, false)
         else if (places.areMost() and keeper.engine.freesToZero())
-            self.freeWhileAlike(plain, dead, &keeper, most_places, .known)
+            self.freeWhileAlike(plain, dead, &keeper, most_places, .known, false)
         else
-            self.freeWhileAlike(plain, dead, &keeper, places, .one);
+            self.freeWhileAlike(plain, dead, &keeper, places, .one, false);
         storage.kept(keeper);
         self.plain += freed;
         self.trees += freed;
         self.bytes += freed * plain.storage_bytes;
         self.lone += @intCast(freed);
         self.in_a_loop += freed;
-        self.alike = false;
+        self.alike = .no;
         return freed;
     }
 
@@ -896,8 +904,10 @@ pub const Slice = struct {
     const most_places = Places.of(@ptrCast(@alignCast(Most.vtable.plain_teardown.?)), @sizeOf(Most.State)).?;
 
     /// The loop of `freeAlike`. `.known`: `places` is, when Crane is compiled, and the heap's freed blocks read zero. `.several`: the type keeps
-    /// more objects than one (`Places.more`).
-    inline fn freeWhileAlike(self: *Slice, plain: *const Plain, dead: []const runtime.lifetime.DeadWrapper, keeper: *runtime.DeadStorage.Keeper, places: Places, comptime which: enum { known, one, several }) usize {
+    /// more objects than one (`Places.more`). `with_a_word`: each has something that its rare word names, and nothing else beside its
+    /// storage, and that goes first (`releaseWord`): a page that makes an element, listens to it and drops it does so a thousand times
+    /// between two collections, and each was asked, found and entered in the books by itself (GitHub #947).
+    inline fn freeWhileAlike(self: *Slice, plain: *const Plain, dead: []const runtime.lifetime.DeadWrapper, keeper: *runtime.DeadStorage.Keeper, places: Places, comptime which: enum { known, one, several }, comptime with_a_word: bool) usize {
         const vtable = self.kept_type.?;
         const name = @intFromPtr(self.static_name.?);
         const document = self.document;
@@ -918,23 +928,32 @@ pub const Slice = struct {
                 @prefetch(state + 64, .{ .rw = .write });
                 @prefetch(state + places.state_bytes - 1, .{ .rw = .write });
             }
+            // And of one nearer, whose State is here by now, what its rare word names.
+            if (comptime with_a_word) if (at >= ahead / 2) {
+                const next = &dead.ptr[at -% ahead / 2];
+                if (SlabAllocator.generationOf(next.instance) == next.generation) {
+                    if (@as(*const NodeBase, @ptrCast(@alignCast(next.target))).rare.placeOf()) |place| @prefetch(place, .{ .rw = .write });
+                }
+            };
             if (!SlabAllocator.standsWith(wrapper.instance, wrapper.generation, wrapper_gone)) break;
             const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
             if (wrapper.instance.vtable != vtable or countsOf(node) != lone_counts or flagsOf(node) & (root_mask | foreign_root) != flags) break;
             // Its flags say it is no leaf.
-            var held = node.rare.address() | node.firstChildAddress() | wordAt(node, places.style) | wordAt(node, places.attributes);
+            var held = node.firstChildAddress() | wordAt(node, places.style) | wordAt(node, places.attributes);
+            if (comptime !with_a_word) held |= node.rare.address();
             if (places.object != 0) held |= wordAt(node, places.object);
             if (comptime which == .several) {
                 held |= wordAt(node, places.second);
                 for (places.more) |other| held |= wordAt(node, other);
             }
             if (held != 0 or node.document_generation != document or wordAt(node, places.name) != name) break;
+            if (comptime with_a_word) if (node.rare.isEmpty() or !rare_data.endsPlainly(node.rare)) break;
             if (builtin.mode == .debug) {
                 invariant.assert(node.wrapper.isEmpty() and node.parent_node == null, @src());
                 setCounts(node, 0);
-                invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.holdsNothing(node, plain), @src());
+                invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.besideStorage(node, plain) == (if (with_a_word) Beside.rare_word else .nothing), @src());
                 invariant.assert(releaseContent(node, plain, self.scope) == 0, @src());
-            }
+            } else if (comptime with_a_word) releaseWord(node, plain);
             if (comptime which == .known) keeper.keepOf(@sizeOf(Most.State), @alignCast(wrapper.instance), stateOfMost(node)) else keeper.keep(@alignCast(wrapper.instance));
             left = at;
         }
@@ -955,25 +974,35 @@ pub const Slice = struct {
     /// How many nodes before its turn a node's lines are asked for (`freeAlike`): eight take longer than a read of main memory.
     const ahead = 8;
 
-    /// Whether `node` is an element that holds nothing beside its storage, as most a script makes to look at and drop: no
-    /// style, no attribute, and a name whose record is every element's (`static_name`). It is `alike` when that is the last
-    /// one's name.
-    inline fn holdsNothing(self: *Slice, node: *const NodeBase, plain: *const Plain) bool {
+    /// What a node that is freed by itself has beside its storage.
+    const Beside = enum {
+        /// Nothing, as most elements that a script makes to look at and drop: no style, no attribute, nothing rare, and a name whose
+        /// record is every element's.
+        nothing,
+        /// What its rare word names, and nothing else: who listens to it or observes it, or the hold of an object that the collector took.
+        rare_word,
+        more,
+    };
+
+    /// What `node`, whose teardown is a plain one, has beside its storage. It is `alike` when it is an element with little, and its
+    /// name the last one's (`static_name`).
+    inline fn besideStorage(self: *Slice, node: *const NodeBase, plain: *const Plain) Beside {
         const fields = switch (plain.content) {
             .element => |fields| fields,
-            .text, .fragment, .shadow_root => return false,
+            .text, .fragment, .shadow_root => return .more,
         };
         const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
-        if (style.* != null or data.attrs != null or !node.rare.isEmpty()) return false;
+        if (style.* != null or data.attrs != null) return .more;
+        const beside: Beside = if (node.rare.isEmpty()) .nothing else .rare_word;
         if (data.name == self.static_name) {
-            self.alike = true;
-            return true;
+            self.alike = if (beside == .nothing) .bare else .with_a_word;
+            return beside;
         }
         // Its element stands, at its agent's safe point: so does the record.
-        if (!data.name.is_static) return false;
+        if (!data.name.is_static) return .more;
         self.static_name = data.name;
-        return true;
+        return beside;
     }
 
     /// What the free of `node` owes the books: `bytes` of the Browser's DOM memory.
@@ -1080,14 +1109,17 @@ fn releaseList(node: *NodeBase) void {
     @import("observer_registrations.zig").releaseList(node.instance(), node);
 }
 
+/// Release what the rare word of a plain node names: a list, its listeners' or its observers', or the hold of an object that the
+/// collector took.
+inline fn releaseWord(node: *NodeBase, plain: *const Plain) void {
+    if (rare_data.hasListAlone(node.rare)) releaseList(node) else plain.release_kept(&node.rare);
+}
+
 /// Release what a plain node holds beside its storage, as its levels' teardowns do. Answers what its Browser's DOM memory
 /// counts of it still: a text's block. The words that name what went go with the node's storage, so they are written for the
 /// audit alone.
 inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.BrowserScope) usize {
-    // The word of a node that is freed so has a list, its listeners' or its observers', or the hold of an object that the collector took.
-    if (!node.rare.isEmpty()) {
-        if (rare_data.hasListAlone(node.rare)) releaseList(node) else plain.release_kept(&node.rare);
-    }
+    if (!node.rare.isEmpty()) releaseWord(node, plain);
     var held: usize = 0;
     switch (plain.content) {
         .text => {
