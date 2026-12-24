@@ -5,8 +5,10 @@
 //! ::after and ::marker are asked of it too.
 //!
 //! A Debug build counts the rules that are rejected so, and matches each of them all the same: one that does match ends the test. The first
-//! test holds the count of single reads, with a change between them and without. The second reads random trees one element after another,
-//! in any order, as classes, IDs and elements move, and compares what the rules set with what matches() says.
+//! test holds the count of single reads, with a change between them and without. The second holds it for an update of many elements here and
+//! there, each with few below it, which had a filter only where a subtree was of 64 nodes; and an update of few candidates makes none. The
+//! third reads random trees one element after another, in any order, as classes, IDs and elements move, and compares what the rules set with
+//! what matches() says.
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
@@ -69,6 +71,44 @@ fn singleReads() !void {
 
 test "reads of one element each reject the rules that name what is not above it" {
     try helpers.onFreshThread(singleReads);
+}
+
+fn smallSubtrees() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try check(page,
+        \\let sheet = '.on { flex-grow: 3 } .box { transition: opacity 0.2s }';
+        \\for (let i = 0; i < 40; i++) sheet += `.part${i} .title${i} a { order: ${i + 1} }`;
+        \\document.head.append(Object.assign(document.createElement('style'), { textContent: sheet }));
+        \\document.body.innerHTML = '<div class=part0><div class=title0><p class=box><a>first</a></p></div></div>' + '<div class=x><p class=box><a>x</a></p></div>'.repeat(30);
+        \\globalThis.boxes = [...document.querySelectorAll('.box')];
+        \\document.body.clientHeight;
+    );
+    // Each paragraph is marked, and its link inherits from it: 31 subtrees of three nodes in one update.
+    const before = try rejections(page);
+    try check(page,
+        \\for (const box of boxes) { box.style.color = 'rgb(1, 2, 3)'; } document.body.clientHeight;
+        \\const got = boxes.map((box) => getComputedStyle(box.firstChild).order + getComputedStyle(box.firstChild).color);
+        \\if (got[0] !== '1rgb(1, 2, 3)' || got.slice(1).some((s) => s !== '0rgb(1, 2, 3)')) return got.join(' ');
+    );
+    const many = try rejections(page) - before;
+    const least = 30 * 40 - 100;
+    if (many < least) std.debug.print("31 links under 31 marked paragraphs: {d} rules rejected\n", .{many});
+    try testing.expect(many >= least);
+
+    // One link that few rules are for: the names above it are not worth collecting.
+    try check(page,
+        \\document.head.innerHTML = '<style>.box { transition: opacity 0.2s } .part1 a { order: 2 } .part2 a { order: 3 }</style>'; document.body.clientHeight;
+    );
+    const pushed = dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?).?.rare.?.ancestor_filter_pushes;
+    try check(page,
+        \\for (let i = 0; i < 20; i++) { boxes[i].style.color = `rgb(${i}, 0, 0)`; document.body.clientHeight; if (getComputedStyle(boxes[i].firstChild).color !== `rgb(${i}, 0, 0)`) return 'link ' + i; }
+    );
+    try testing.expectEqual(pushed, dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?).?.rare.?.ancestor_filter_pushes);
+}
+
+test "an update of many small subtrees rejects them too, and one of few rules makes no filter" {
+    try helpers.onFreshThread(smallSubtrees);
 }
 
 const random_page =
