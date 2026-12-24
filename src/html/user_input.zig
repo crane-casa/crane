@@ -1433,9 +1433,13 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // Then the press's selection (Blink EventHandler::HandleMousePressEvent:
     // HandleMouseFocus, then the SelectionController): a primary press on
     // an editable element outside a text control puts the caret at the hit
-    // position (selection_focus.caretAtHit: only where it is no geometry).
+    // position (selection_focus.caretAtHit: only where it is no geometry);
+    // one in a text control that has the focus takes the selection into it,
+    // where a script has put it elsewhere since.
     if (button == 0) if (mouseTargetNow(pointer, target)) |hit| {
-        if (textControlAncestor(hit) == null) @import("selection_focus.zig").caretAtHit(hit);
+        if (textControlAncestor(hit)) |control| {
+            if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) dom.selection.enterControl(control);
+        } else @import("selection_focus.zig").caretAtHit(hit);
     };
     // Keep ordinary focus before the picker focusing steps: the shipping
     // browsers split (select-events.optional.html, df642c4142: Chrome155

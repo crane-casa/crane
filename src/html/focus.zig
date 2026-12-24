@@ -791,9 +791,10 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
                 if (designatedAreaOf(document) != entry) {
                     if (windowOf(document)) |window| dom.navigation_api.setFocusChanged(window, true);
                     dom.focused_area.set(document, entry);
-                    // The Tab key selects the text of a field, which the listeners of `focus`
-                    // find selected; those of `blur` have run, and one may have written it.
-                    if (trigger == .keyboard and entry == new_focus_target) @import("selection_focus.zig").selectOnSequentialFocus(entry);
+                    // The selection goes with the focus into a text field. The listeners of
+                    // `focus` find it there; those of `blur` have run, and one may have written
+                    // the field.
+                    if (entry == new_focus_target) @import("selection_focus.zig").intoTextControl(entry, trigger == .keyboard);
                 }
             }
         } else if (isDocument(entry)) {
