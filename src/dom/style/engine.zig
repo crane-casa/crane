@@ -2313,18 +2313,27 @@ pub const StyleEngine = struct {
     /// (`document_tree`), whose layer order changed, or an added or removed
     /// sheet with a global rule. A removed sheet's contents are read only
     /// while its record still has them (a sheet edited since was rebuilt).
-    fn sheetDiff(self: *StyleEngine, old: []const ActiveSheet, new: []const ActiveSheet, changed: *std.ArrayList(*const Contents), faces: ?*FaceDelta, edited: *EditedRules) bool {
+    fn sheetDiff(self: *StyleEngine, was: []const ActiveSheet, now: []const ActiveSheet, changed: *std.ArrayList(*const Contents), faces: ?*FaceDelta, edited: *EditedRules) bool {
         const document_tree = faces == null;
+        // Nearly always one sheet came, went or was edited among many that are as
+        // they were: those before it and behind it are not looked for in each other.
+        // (One that is among them too, listed twice, is one more in what is left.)
+        var first: usize = 0;
+        while (first < was.len and first < now.len and sameSheet(&was[first], &now[first])) first += 1;
+        var last: usize = 0;
+        while (last < was.len - first and last < now.len - first and sameSheet(&was[was.len - 1 - last], &now[now.len - 1 - last])) last += 1;
+        const old = was[first .. was.len - last];
+        const new = now[first .. now.len - last];
         // In the document tree no sheet is listed twice (adoptedStyleSheets
         // may list one more than once): otherwise the cascade order of rules
         // no added or removed sheet holds changed.
         if (document_tree) {
             if (hasDuplicateSheet(old) or hasDuplicateSheet(new)) return false;
-            var last: ?usize = null;
+            var before_it: ?usize = null;
             const reordered = for (new) |*after| {
                 const index = sheetIndex(old, after.record) orelse continue;
-                if (last) |previous_index| if (index < previous_index) break true;
-                last = index;
+                if (before_it) |previous_index| if (index < previous_index) break true;
+                before_it = index;
             } else false;
             // GitHub #659: sheets in both builds in another order. Only the
             // rules of the sheets between the common prefix and the common
@@ -2453,11 +2462,13 @@ pub const StyleEngine = struct {
     /// layer orders, in the same order.
     fn sameSheets(a: []const ActiveSheet, b: []const ActiveSheet) bool {
         if (a.len != b.len) return false;
-        for (a, b) |x, y| {
-            if (x.record != y.record or x.contents != y.contents or x.contents_version != y.contents_version) return false;
-            if (x.import_layer != y.import_layer or !std.mem.eql(u16, x.layer_order, y.layer_order)) return false;
-        }
+        for (a, b) |*x, *y| if (!sameSheet(x, y)) return false;
         return true;
+    }
+
+    fn sameSheet(a: *const ActiveSheet, b: *const ActiveSheet) bool {
+        return a.record == b.record and a.contents == b.contents and a.contents_version == b.contents_version and
+            a.import_layer == b.import_layer and std.mem.eql(u16, a.layer_order, b.layer_order);
     }
 
     /// CSSOM 6.2's final CSS style sheets of the document and of each shadow tree
