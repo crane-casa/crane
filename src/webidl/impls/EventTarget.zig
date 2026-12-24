@@ -1963,9 +1963,9 @@ fn dispatchTrusted(target: *runtime.Instance, event: *runtime.Instance) anyerror
 }
 
 /// dom.fire_event.dispatchForgotten: an event that its caller made and never
-/// looks at again, which this dispatch keeps (ActiveDispatch.event_kept).
-fn dispatchForgotten(target: *runtime.Instance, event: *runtime.Instance, said: dom_module.fire_event.Said) anyerror!bool {
-    return dispatchEventWithTrust(target, event, said.trusted, null, null, dom_module.event_dispatch.DispatchPath.any_world, if (said.target_stays) .forgotten_at_kept else .forgotten);
+/// looks at again, whose frame, `by`, keeps it (ActiveDispatch.event_kept).
+fn dispatchForgotten(target: *runtime.Instance, event: *runtime.Instance, trusted: bool, by: *ActiveDispatch.Forgotten) anyerror!bool {
+    return dispatchEventWithTrust(target, event, trusted, null, null, dom_module.event_dispatch.DispatchPath.any_world, .{ .forgotten = by });
 }
 
 /// dom.fire_event.dispatchTrustedInWorld: a trusted dispatch whose listeners
@@ -2500,7 +2500,7 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
     // once, every listener's call is the short one, as for an event script
     // passed.
     switch (active.event_kept) {
-        .no, .forgotten, .forgotten_at_kept => active.keepEvent(event),
+        .no, .forgotten => active.keepEvent(event),
         .unasked, .yes, .in_frame, .in_frame_with_target => {},
     }
     // Step 8 of "invoke": "Let listeners be a clone of event's currentTarget

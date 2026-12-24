@@ -3250,10 +3250,8 @@ fn fireTransferEvent(target: *runtime.Instance, event_type: []const u8, data: ru
         runtime.DOMString.initInterned(event_type),
         webidl.Opt(dictionaries.MessageEventInit).passed(init_dict),
     ) catch return;
-    const generation = runtime.SlabAllocator.generationOf(event);
     // Fired by the user agent: trusted (DOM 2.10).
-    _ = @import("dom").fire_event.dispatchTrusted(target, event) catch {};
-    event.releaseIfUnwrapped(generation);
+    _ = @import("dom").fire_event.dispatchForgotten(target, event, .{}) catch {};
 }
 
 /// Steps 8.4 and 8.7: fire a UA MessageEvent with the sender's actual origin.
@@ -3272,20 +3270,7 @@ fn fireMessageEvent(target: *runtime.Instance, event_type: []const u8, data: run
         },
         .message_origin_record = origin_record,
     }) catch return;
-    const generation = runtime.SlabAllocator.generationOf(event);
-
-    _ = @import("dom").fire_event.dispatchTrusted(target, event) catch {};
-
-    // Who owns the event now. A GC during the dispatch may already have
-    // collected it, once the last listener let go of the wrapper - then its
-    // slot has moved on. A listener that kept it left a wrapper in the cache,
-    // and V8 frees it when that dies. Only an event nothing ever wrapped is
-    // still ours. Freeing it regardless is what this code used to do, and
-    // `await new Promise(r => addEventListener("message", r))` then read the
-    // event after it was gone.
-    if (runtime.SlabAllocator.generationOf(event) != generation) return;
-    if (engine.hasWrapper(event)) return;
-    runtime.Instance.deinit(event);
+    _ = @import("dom").fire_event.dispatchForgotten(target, event, .{}) catch {};
 }
 
 /// Operation: showDirectoryPicker

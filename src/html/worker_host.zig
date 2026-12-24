@@ -2328,10 +2328,8 @@ pub fn fireMessageEvent(
         runtime.DOMString.initInterned(event_type),
         webidl.Opt(dictionaries.MessageEventInit).passed(init_dict),
     ) catch return;
-    const generation = runtime.SlabAllocator.generationOf(event);
     // Fired by the user agent: trusted (DOM 2.10).
-    _ = fire_event.dispatchTrusted(target, event) catch {};
-    event.releaseIfUnwrapped(generation);
+    _ = fire_event.dispatchForgotten(target, event, .{}) catch {};
 }
 
 // ============================================================================

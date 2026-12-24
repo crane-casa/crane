@@ -673,9 +673,6 @@ fn fireSyntheticPointerEvent(node: *const dom.NodeBase, target: *runtime.Instanc
     };
     // Steps 1 to 8.
     const event = dom.event_construction.newSyntheticPointerEvent(target.ctx, event_type, view) catch return;
-    // A listener can keep the event; otherwise it is done after dispatch.
-    const generation = runtime.SlabAllocator.generationOf(event);
-    defer event.releaseIfUnwrapped(generation);
     // Step 5: isTrusted stays false (the not trusted flag). Step 9: dispatch.
     _ = dom.fire_event.dispatchForgotten(target, event, .{ .trusted = false }) catch {};
 }

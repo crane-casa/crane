@@ -493,18 +493,10 @@ pub const ActiveDispatch = struct {
     /// component library's own events - asks nothing.
     ///
     /// `.forgotten` for an event that the algorithm that fires it made and never
-    /// looks at again (dom.fire_event): this dispatch keeps it, from the first
-    /// listener on (`event_hold`), and it is `.in_frame` then.
-    /// `.forgotten_at_kept` where that algorithm knows, too, that the target's
-    /// wrapper stays to the end - a controller that a page's script calls
-    /// `abort()` of is in that script's frame, and names its signal's - and then
+    /// looks at again (dom.fire_event `dispatchForgotten`): that one's frame
+    /// keeps it, from the first listener on, and it is `.in_frame` then, or
     /// `.in_frame_with_target`.
     event_kept: EventKept = .no,
-    /// What keeps a `.forgotten` event's wrapper, while `holds_event`: entered
-    /// at the first listener, with no scope of the engine's open that was not
-    /// when the dispatch began, and left at its end.
-    event_hold: engine.FrameHold = .{},
-    holds_event: bool = false,
     /// The callback of the `once` listener being called (DOM inner invoke
     /// steps 2.5 to 2.15); empty for none. Step 2.5 took the listener out of
     /// its target's list, which is what names a callback to the collector,
@@ -526,17 +518,38 @@ pub const ActiveDispatch = struct {
     /// The queue the root is on, while it is: `begin` to `end`.
     queue: ?*runtime.gc.DeferredTeardown = null,
 
-    pub const EventKept = enum { no, unasked, yes, in_frame, in_frame_with_target, forgotten, forgotten_at_kept };
+    pub const EventKept = union(enum) { no, unasked, yes, in_frame, in_frame_with_target, forgotten: *Forgotten };
+
+    /// What the algorithm that fires an event and forgets it has in its frame
+    /// for the dispatch: what keeps the event's wrapper, once a listener is to
+    /// be called.
+    pub const Forgotten = struct {
+        hold: engine.FrameHold = .{},
+        /// `hold` keeps it. Then the event is its wrapper's, whoever has that
+        /// after the dispatch; else it may be one that nothing wrapped.
+        holds: bool = false,
+        /// The target's wrapper stays to the end, too, whatever the listeners
+        /// let go of: a controller that a page's script calls `abort()` of is in
+        /// that script's frame, and names its signal's.
+        target_stays: bool = false,
+    };
 
     /// The first listener of a dispatch whose event nothing keeps yet is about
     /// to be called: `event`'s wrapper stays to the end from here, or
-    /// `event_kept` says that each call has to see to it.
+    /// `event_kept` says that each call has to see to it. No scope of the
+    /// engine's is open that was not when the dispatch began: a hold is entered
+    /// here, and left by the frame below this dispatch's.
     pub fn keepEvent(self: *ActiveDispatch, event: *runtime.Instance) void {
-        const at_kept = self.event_kept == .forgotten_at_kept;
-        const forgotten = at_kept or self.event_kept == .forgotten;
-        self.holds_event = forgotten and self.event_hold.enter(event);
-        const kept = self.holds_event or engine.keepInNativeFrame(event);
-        self.event_kept = if (!kept) .no else if (at_kept) .in_frame_with_target else .in_frame;
+        var target_stays = false;
+        const held = switch (self.event_kept) {
+            .forgotten => |by| held: {
+                target_stays = by.target_stays;
+                by.holds = by.hold.enter(event);
+                break :held by.holds;
+            },
+            else => false,
+        };
+        self.event_kept = if (!held and !engine.keepInNativeFrame(event)) .no else if (target_stays) .in_frame_with_target else .in_frame;
     }
 
     /// The dispatch at `target` begins: on its agent's stack roots. An
@@ -549,7 +562,6 @@ pub const ActiveDispatch = struct {
 
     /// The dispatch ends, however it ends.
     pub fn end(self: *ActiveDispatch) void {
-        if (self.holds_event) self.event_hold.leave();
         const queue = self.queue orelse return;
         queue.removeStackRoot(&self.root);
         self.queue = null;

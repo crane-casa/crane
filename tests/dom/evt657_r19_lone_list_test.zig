@@ -16,7 +16,7 @@ test "evt657 r19: a listener list is the holder's word while it is alone, and th
     @setEvalBranchQuota(10_000);
     var memory: runtime.gc.ExternalMemory = .{};
     const context: rare_data.Context = .{ .allocator = testing.allocator, .memory = &memory };
-    var lists: [2]Header = @splat(.{ .len = 0, .capacity = 0, .watched = false });
+    var lists: [2]Header = @splat(.{ .len = 0, .capacity = 0, .in_target = false, .watched = false });
     const first = &lists[0];
     const second = &lists[1];
     @setEvalBranchQuota(100_000);

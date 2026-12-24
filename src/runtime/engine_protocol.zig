@@ -5127,7 +5127,8 @@ pub inline fn keepInNativeFrame(instance: *Instance) bool {
 /// that. Where the other one makes a handle that the frame below lets go of, a
 /// stack of the engine's own does (V8: a handle scope with one local): holds
 /// nest, so that the last one entered is the first one left, and a hold does not
-/// move while it stands.
+/// move while it stands. A Debug build refuses one that is left in another's
+/// place, and one that is not where it was entered.
 ///
 /// Blink's event is a pointer on the stack there, which Oilpan scans; WebKit's
 /// is on the stack that JavaScriptCore scans; Gecko's DOM event is held by the

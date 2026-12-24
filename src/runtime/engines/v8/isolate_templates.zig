@@ -395,6 +395,9 @@ pub const IsolateTemplates = struct {
     /// they return. Read at every binding entry and exit, beside
     /// `deferred_teardown`.
     call_roots: CallRoots = .{},
+    /// Debug builds: the newest of the holds that stand (engine.FrameHold), on
+    /// the frame that entered it.
+    frame_hold: if (builtin.mode == .debug) ?*const @import("protocol.zig").FrameHold else void = if (builtin.mode == .debug) null else {},
     /// The innermost construct call whose constructor steps are running
     /// (binding_plumbing.Construction), on that call's own stack; null with
     /// none.
@@ -445,6 +448,7 @@ pub const IsolateTemplates = struct {
             self.listed_names.end();
         }
         self.call_roots.deinit(self.allocator, dispose);
+        if (comptime builtin.mode == .debug) if (self.frame_hold != null) std.debug.panic("the agent ended while a frame's hold stood (engine.FrameHold): its frame never left it", .{});
         self.registered.deinit(self.allocator);
         self.templates.deinit();
     }

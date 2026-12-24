@@ -18,10 +18,10 @@ const helpers = @import("edges_node_holders_helpers.zig");
 var sent: usize = 0;
 var installed: dom.fire_event.Implementation = undefined;
 
-fn counted(target: *runtime.Instance, event: *runtime.Instance, said: dom.fire_event.Said) anyerror!bool {
+fn counted(target: *runtime.Instance, event: *runtime.Instance, trusted: bool, by: *dom.event_dispatch.ActiveDispatch.Forgotten) anyerror!bool {
     // The click itself is no event that the browser vouches for.
-    sent += @intFromBool(said.trusted);
-    return installed.dispatch_forgotten(target, event, said);
+    sent += @intFromBool(trusted);
+    return installed.dispatch_forgotten(target, event, trusted, by);
 }
 
 const page_start =
