@@ -7762,15 +7762,18 @@ fn activeDeclaresAnimations(active: *const Active) bool {
     return false;
 }
 
-/// Whether `element` may have a scroll-margin or a scroll-padding: a rule of its
-/// document's sets one, its own style attribute does, or something is animated.
+/// Whether `target` may have a scroll-margin or a scroll-padding: it is an element, and
+/// a rule of its document's sets one, its own style attribute does, or something is
+/// animated.
 /// Where none does they are the initial values (the user agent's sheets set none, a
 /// test in ua_sheet.zig holds), and nobody needs its style to know:
 /// what brings an element into view asks for both, and focus() has just given it
 /// another state, so that its style would be made anew for the question (GitHub
 /// #1020).
-pub fn maySetScrollSides(element: *runtime.Instance) bool {
-    const node = instance_bridge.getNodeBase(element) orelse return true;
+pub fn maySetScrollSides(target: *runtime.Instance) bool {
+    const node = instance_bridge.getNodeBase(target) orelse return true;
+    // A text is brought into view too (CDP's DOM.scrollIntoViewIfNeeded).
+    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return true;
     const engine = hooks.engineOf(document) orelse return true;
     const active = engine.ensureActive(document) catch return true;
@@ -7778,8 +7781,8 @@ pub fn maySetScrollSides(element: *runtime.Instance) bool {
     for (active.scopes.items) |scope| for (scope.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
     const registry = @import("../animations/registry.zig").of(document.ctx) orelse return true;
     if (registry.animations.items.len != 0) return true;
-    const state = element_style.existingOfNode(node) orelse return element_style.hasStyleAttribute(element);
-    if (state.inline_state != .parsed) return element_style.hasStyleAttribute(element);
+    const state = element_style.existingOfNode(node) orelse return element_style.hasStyleAttribute(target);
+    if (state.inline_state != .parsed) return element_style.hasStyleAttribute(target);
     return if (state.inline_block) |*block| setsScrollSides(block) else false;
 }
 
