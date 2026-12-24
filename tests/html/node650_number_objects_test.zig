@@ -61,6 +61,43 @@ test "node650: an object of a few numbers asks the heap for nothing, and is read
     }
 }
 
+test "node650: a rectangle that an element is asked for is numbers too" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // One that has a box, where the platform gives any, and one that has none; the realm's first of the interface is the generic callback's.
+    try fixture.expectOk(
+        \\globalThis.el = document.body.appendChild(document.createElement('div')); el.style.cssText = 'position: absolute; left: 3px; top: 4.5px; width: 50px; height: 6px'; globalThis.off = document.createElement('p');
+        \\new DOMRect(); el.getBoundingClientRect(); globalThis.want = JSON.stringify(el.getBoundingClientRect()); globalThis.right = JSON.parse(want).right; 'ok'
+    );
+    const bound = try fixture.counter("number_objects_bound");
+    inline for (.{
+        "if (off.getBoundingClientRect().width === 0) k++;",
+        "if (el.getBoundingClientRect().right === right) k++;",
+        "{ const r = el.getBoundingClientRect(); r.x = i; r.width = 0.5; if (r.right === i + 0.5) k++; }",
+    }) |body| {
+        const asked = try askedOfTheHeap(&fixture);
+        const entries = try fixture.bindingEntries();
+        try fixture.expectOk(comptime loopOf(body));
+        const blocks = try askedOfTheHeap(&fixture) - asked;
+        errdefer std.debug.print("{s}: {d} blocks for a hundred\n", .{ body, blocks });
+        try testing.expect(blocks <= 10);
+        try testing.expect(try fixture.bindingEntries() - entries <= 5);
+    }
+    try testing.expectEqual(bound, try fixture.counter("number_objects_bound"));
+    // Each call's is its own, of the element's realm, and a platform object to whoever asks for one.
+    try fixture.expectOk(
+        \\(() => {
+        \\  const a = el.getBoundingClientRect(), b = el.getBoundingClientRect(); a.mine = 1; a.y = -1;
+        \\  const frame = document.body.appendChild(document.createElement('iframe')), W = frame.contentWindow, theirs = W.document.createElement('p'); W.document.body.append(theirs); theirs.getBoundingClientRect();
+        \\  const said = [a !== b, 'mine' in b, JSON.stringify(b) === want, JSON.stringify(structuredClone(b)) === want, JSON.stringify(DOMRect.fromRect(b)) === want, Object.getPrototypeOf(b) === DOMRect.prototype,
+        \\    Object.getPrototypeOf(theirs.getBoundingClientRect()) === W.DOMRect.prototype, Object.getPrototypeOf(Element.prototype.getBoundingClientRect.call(theirs)) === W.DOMRect.prototype].join();
+        \\  frame.remove();
+        \\  return said === 'true,false,true,true,true,true,true,true' ? 'ok' : said;
+        \\})()
+    );
+}
+
 const same_script =
     \\const T = { DOMRect, DOMRectReadOnly, DOMPoint, DOMPointReadOnly };
     \\for (const Type of Object.values(T)) { new Type(); new Type(); }
