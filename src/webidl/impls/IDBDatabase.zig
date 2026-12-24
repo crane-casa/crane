@@ -331,7 +331,7 @@ const VersionChange = struct {
 /// versionchange nobody waits for an answer, so the page may stay.
 fn forcedCloseHook(context: *anyopaque) void {
     const instance: *runtime.Instance = @ptrCast(@alignCast(context));
-    const internal = instance.getState(State).own._internal orelse return;
+    const internal = (instance.stateAs(State) orelse return).own._internal orelse return;
     // A page that closed it itself hears no close (ED 2.1.1).
     internal.owes_close_event = !internal.database.closed;
     internal.database.closed = true;
