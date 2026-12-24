@@ -28,6 +28,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const ffi = @import("ffi.zig");
+const young_objects = @import("young_objects.zig");
 
 const FunctionCallbackInfo = ffi.FunctionCallbackInfo;
 const PropertyCallbackInfo = ffi.PropertyCallbackInfo;
@@ -87,6 +88,13 @@ pub const ReturnKind = enum(c_int) { undefined = 0, null = 1, true = 2, false = 
 /// A layout with one constant a word out of place, for bind621_layout_test.zig: what these reads would give on a V8 that
 /// moved it, had the static_assert not stopped the build. The comparison then says so in `noticed` instead of panicking.
 pub const Moved = struct { constant: []const u8, noticed: *bool };
+
+/// The V8 this build links, as `versionNumber` counts them.
+pub const v8_version: u64 = constant("v8_version");
+
+pub fn versionNumber(major: u64, minor: u64, build: u64, patch: u64) u64 {
+    return major << 48 | minor << 32 | build << 16 | patch;
+}
 
 /// The isolate data slot of the innermost binding catch scope (catch_scope.zig).
 pub const catch_scope_slot: u32 = constant("isolate_catch_scope_slot");
@@ -397,6 +405,70 @@ pub fn Reads(comptime moved: ?Moved) type {
             word.* = @bitCast(@as(i32, value) << smi_shift);
         }
 
+        // ============================================================================
+        // An object no collection has seen (young_objects.zig)
+        // ============================================================================
+
+        /// A name is a small integer below zero, which nothing else of the adapter's is that a last field has: a number object's last
+        /// field has the page's number (number_objects.zig), and whoever follows one that looks like a name finds out.
+        const name_mask: u32 = 0x8000_0001;
+        const name_bits: u32 = 0x8000_0000;
+
+        /// How many words `object`, an API object, has: its map says it, as of a held object (`heldOf`).
+        inline fn wordsOf(object: Tagged) usize {
+            return load(u8, taggedField(object, placed("object_map_offset")), placed("map_object_words_offset") - heap_object_tag);
+        }
+
+        /// How far from an API object's address its last field is, when it has `words` words and no property inside.
+        inline fn lastField(words: usize) usize {
+            return words * placed("tagged_field_size") -% (placed("internal_field_size") + heap_object_tag);
+        }
+
+        /// `Object::SetInternalField` of the last field that its template gives `object`, which has at least one, with the name `name`. V8's
+        /// collector has nothing to be told of a small integer.
+        pub inline fn setName(object: Tagged, name: u32) void {
+            @as(*allowzero align(1) u32, @ptrFromInt(object +% lastField(wordsOf(object)))).* = ~(name << smi_shift | 1);
+            if (comptime compared) agree(nameOf(object) == name, @src());
+        }
+
+        /// The name in the last field of `object`, an API object, or null: it has no field, or something else is there.
+        pub inline fn nameOf(object: Tagged) ?u32 {
+            const words = wordsOf(object);
+            if (words < comptime wordsWithFields(1)) return null;
+            const last = load(u32, object, lastField(words));
+            return if (last & name_mask == name_bits) ~last >> smi_shift else null;
+        }
+
+        /// What a young collection knows of an object's page and of the object, which no public header says: read from 15.7.112.43
+        /// (young_objects.zig `read_from`, and a static_assert in v8_wrapper.cpp, "YOUNG OBJECTS").
+        /// - A page of the heap is 256 KB, and starts with the word of its flags; bit 3 says that a young collection is copying from it,
+        ///   bit 4 that it copies there (src/heap/memory-chunk.h MemoryChunk::FROM_PAGE, TO_PAGE).
+        /// - The map word of an object that was copied is a small integer: how far away the copy is, in steps of an object's alignment
+        ///   (src/objects/map-word-inl.h MapWord::ToForwardingAddress). One that still has its map there is dead once the copying is
+        ///   over (src/heap/scavenger.cc IsUnscavengedHeapObject).
+        const page_bytes = 1 << 18;
+        const from_page = 1 << 3;
+        const to_page = 1 << 4;
+        const object_alignment = 4;
+
+        inline fn pageFlags(object: Tagged) usize {
+            return load(usize, object & ~@as(usize, page_bytes - 1), 0);
+        }
+
+        /// Whether the heap object `object` is where a young collection copies from.
+        pub inline fn isYoung(object: Tagged) bool {
+            return pageFlags(object) & (from_page | to_page) != 0;
+        }
+
+        /// Where the heap object that was at `object` is now, or 0: it is dead. Inside a young collection that has copied all that lives
+        /// and given back nothing.
+        pub inline fn afterYoungCollection(object: Tagged) Tagged {
+            if (pageFlags(object) & from_page == 0) return object;
+            const map_word = load(u32, object, @as(usize, placed("object_map_offset")) -% heap_object_tag);
+            if (map_word & heap_object_tag != 0) return 0;
+            return object +% @as(usize, @bitCast(@as(isize, @as(i32, @bitCast(map_word)) >> smi_shift) * object_alignment));
+        }
+
         /// The small integer that `value` is a Number of, or null: -0 is none, and NaN.
         pub inline fn smallInteger(value: f64) ?Smi {
             if (!(value >= std.math.minInt(Smi) and value <= std.math.maxInt(Smi))) return null;
@@ -630,11 +702,17 @@ pub fn Reads(comptime moved: ?Moved) type {
         pub const Wrapped = union(enum) { none, node: ?*NodeSlot, object: PlatformLink };
 
         /// Both kinds of anchor from one look at the pointer table: `instanceOfObject` in v8_wrapper.cpp, of an object that is
-        /// no proxy, which unwraps under the one tag range and then the other.
+        /// no proxy, which unwraps under the one tag range and then the other. One that has no anchor yet has a name.
         inline fn wrappedOf(isolate: *Isolate, object: Tagged) Wrapped {
-            const entry = wrapperEntry(isolate, object);
             const tag = placed("node_anchor_tag");
             const wrapped: Wrapped = wrapped: {
+                if (!isApiObject(object)) break :wrapped .none;
+                const handle = anchorHandle(object);
+                if (comptime young_objects.enabled) if (handle == 0) {
+                    const link = youngLink(isolate, object);
+                    break :wrapped if (link.word != 0) .{ .object = link } else .none;
+                };
+                const entry = entryAt(isolate, handle);
                 if (entryPointer(entry, tag, tag)) |node| break :wrapped .{ .node = load(?*NodeSlot, node, placed("node_anchor_slot_offset")) };
                 const anchor = entryPointer(entry, placed("platform_anchor_first_tag"), placed("platform_anchor_last_tag")) orelse break :wrapped .none;
                 break :wrapped .{ .object = .{ .word = load(usize, anchor, placed("platform_anchor_link_offset")) } };
@@ -680,6 +758,8 @@ pub fn Reads(comptime moved: ?Moved) type {
                 if (!isHeapObject(field)) break :held null;
                 const slot = nodeSlotOf(isolate, field) orelse break :held null;
                 if (!kept) break :held .{ .slot = slot, .kind = 0 };
+                // (Of a list that is young, with an edge in its first field, the second has the name.)
+                if (comptime young_objects.enabled) if (nameOf(object) != null) break :held null;
                 break :held .{ .slot = slot, .kind = keptKind(object) };
             };
             if (comptime compared) {
@@ -705,7 +785,11 @@ pub fn Reads(comptime moved: ?Moved) type {
                 const words = load(u8, taggedField(object, placed("object_map_offset")), placed("map_object_words_offset") - heap_object_tag);
                 const kept = words == comptime wordsWithFields(2);
                 if (!kept and words != comptime wordsWithFields(1)) break :held null;
-                const slot = nodeSlotOfEntry(ownEntry(isolate, taggedField(object, placed("internal_fields_offset")))) orelse break :held null;
+                const field = taggedField(object, placed("internal_fields_offset"));
+                // The one field of an ordinary object of the interface's that is young has its name (held_objects.zig: such an interface
+                // has no edges in fields).
+                if (comptime young_objects.enabled) if (!kept and !isHeapObject(field)) break :held null;
+                const slot = nodeSlotOfEntry(ownEntry(isolate, field)) orelse break :held null;
                 if (!kept) break :held .{ .slot = slot, .kind = 0 };
                 break :held .{ .slot = slot, .kind = keptKind(object) };
             };
@@ -726,19 +810,32 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// The CppHeap pointer table's entry for the API wrapper `object`; 0, which no tag's range has, for any other object.
         inline fn wrapperEntry(isolate: *Isolate, object: Tagged) usize {
+            return if (isApiObject(object)) ownEntry(isolate, object) else 0;
+        }
+
+        /// Whether the heap object `object` is an API object, by its type (`nodeSlotOf` says which).
+        inline fn isApiObject(object: Tagged) bool {
             const first_type: u32 = placed("first_js_api_object_type");
             const object_type: u32 = instanceType(object);
             if (object_type -% first_type > placed("last_js_api_object_type") - first_type) {
                 @branchHint(.unlikely);
-                if (object_type != placed("js_special_api_object_type")) return 0;
+                if (object_type != placed("js_special_api_object_type")) return false;
             }
-            return ownEntry(isolate, object);
+            return true;
         }
 
         /// `wrapperEntry` of an object that is known to have been made from an interface's template, so that its type is one of
         /// those two: a receiver V8 checked, an interceptor's holder, a wrapper the adapter keeps.
         inline fn ownEntry(isolate: *Isolate, object: Tagged) usize {
-            const handle = load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag);
+            return entryAt(isolate, anchorHandle(object));
+        }
+
+        /// The API object `object`'s handle of its anchor; 0 for one that has none.
+        inline fn anchorHandle(object: Tagged) u32 {
+            return load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag);
+        }
+
+        inline fn entryAt(isolate: *Isolate, handle: u32) usize {
             const index: usize = handle >> placed("cpp_heap_pointer_index_shift");
             const table = load([*]const usize, @intFromPtr(isolate), placed("isolate_cpp_heap_pointer_table_offset"));
             return @atomicLoad(usize, &table[index], .monotonic);
@@ -800,7 +897,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// What `this` names when it is a non-node platform object's own wrapper.
         pub inline fn receiverPlatformLink(isolate: *Isolate, info: *const FunctionCallbackInfo) PlatformLink {
             const object = frameOf(info)[receiver_index];
-            return platformLinkOfEntry(isolate, object, wrapperEntry(isolate, object));
+            return if (isApiObject(object)) signedPlatformLink(isolate, object) else platformLinkOfEntry(isolate, object, 0);
         }
 
         /// `receiverPlatformLink` of a call whose receiver V8 checked (`signedReceiverNodeSlot`), for an interface whose objects
@@ -811,7 +908,19 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// `signedReceiverPlatformLink` of the object itself.
         pub inline fn signedPlatformLink(isolate: *Isolate, object: Tagged) PlatformLink {
-            return platformLinkOfEntry(isolate, object, ownEntry(isolate, object));
+            const handle = anchorHandle(object);
+            if (comptime young_objects.enabled) if (handle == 0) return youngLink(isolate, object);
+            return platformLinkOfEntry(isolate, object, entryAt(isolate, handle));
+        }
+
+        /// What `object`, an API object with no anchor, names: a young object its record, by the name in its last field
+        /// (young_objects.zig), and any other nothing.
+        ///
+        /// Out of line: it is in every member of every interface whose objects are no nodes.
+        noinline fn youngLink(isolate: *Isolate, object: Tagged) PlatformLink {
+            const link: PlatformLink = .{ .word = if (young_objects.recordAsked(isolate, object)) |record| @intFromPtr(record) + PlatformLink.main_bit else 0 };
+            if (comptime compared) agree(ffi.v8_Debug_PlatformLink(isolate, object) == link.word, @src());
+            return link;
         }
 
         /// What `object`, whose entry `entry` is, names.
@@ -853,8 +962,7 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// What the holder names, for an interceptor of an interface whose objects are not nodes.
         pub inline fn holderPlatformLink(isolate: *Isolate, info: *const PropertyCallbackInfo) PlatformLink {
-            const holder = holderOf(info);
-            return platformLinkOfEntry(isolate, holder, ownEntry(isolate, holder));
+            return signedPlatformLink(isolate, holderOf(info));
         }
 
         /// The wrapper slot of the node the holder is the own wrapper of, for an interceptor of a node interface (a form's).

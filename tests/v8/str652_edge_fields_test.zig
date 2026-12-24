@@ -58,6 +58,9 @@ fn expectField(realm: runtime.Context, owner: []const u8, field: c_int, child: ?
     try testing.expect(ffi.v8_Value_StrictEquals(held.?, @ptrCast(try wrapperOf(realm, wanted))));
 }
 
+/// What every wrapper that is no node's has behind the fields of its edges: the one for its record's name (engines/v8/young_objects.zig).
+const name_field: c_int = @intFromBool(@import("v8").young_objects.enabled);
+
 const Fields = struct {
     owner: []const u8,
     children: []const ?[]const u8,
@@ -106,18 +109,19 @@ test "a stream's edges are fields of its wrapper, which stays as its template ma
         const wrapper = try wrapperOf(page.realm, object.owner);
         const count = ffi.v8_Object_InternalFieldCount(wrapper);
         // A traced record's handle is its own address (Cell.handle), a weak
-        // one's too: the record says which it is.
+        // one's too: the record says which it is. One that has no anchor yet is
+        // held by a weak handle whatever its wrapper is like.
         const cell: *Cell = @ptrCast(@alignCast(wrapper));
-        if (count == @as(c_int, @intCast(object.children.len)) and cell.bits.weak_handle == object.keeps_value) continue;
+        if (count == @as(c_int, @intCast(object.children.len)) + name_field and (cell.bits.named or cell.bits.weak_handle == object.keeps_value)) continue;
         wrong = true;
-        std.debug.print("{s}: {d} fields (expected {d}), held by {s}\n", .{ object.owner, count, object.children.len, if (cell.bits.weak_handle) "a weak handle" else "a traced reference" });
+        std.debug.print("{s}: {d} fields (expected {d}), held by {s}\n", .{ object.owner, count, object.children.len + @as(usize, @intCast(name_field)), if (cell.bits.weak_handle) "a weak handle" else "a traced reference" });
     }
     if (wrong) return error.NotFields;
     for (expected) |object| for (object.children, 0..) |child, field| try expectField(page.realm, object.owner, @intCast(field), child);
     // A text decoder keeps its transform, which script cannot reach; a
     // writable controller has a place for its abort controller.
     const isolate = page.isolate();
-    try testing.expectEqual(@as(c_int, 3), ffi.v8_Object_InternalFieldCount(try wrapperOf(page.realm, "wc")));
+    try testing.expectEqual(@as(c_int, 3) + name_field, ffi.v8_Object_InternalFieldCount(try wrapperOf(page.realm, "wc")));
     const transform = ffi.v8_test_Object_GetTracedField(isolate, try wrapperOf(page.realm, "decoder"), 0) orelse return error.NoTransform;
     defer ffi.v8_Global_Dispose(transform);
     const its_controller = ffi.v8_test_Object_GetTracedField(isolate, @ptrCast(transform), 0) orelse return error.NoController;
@@ -223,7 +227,7 @@ fn brand(page: *rounds_lib.Page) !void {
     const wrapper = try unheldWrapper(page);
     defer ffi.v8_Object_Dispose(wrapper);
     const child: *ffi.Value = @ptrCast(try wrapperOf(page.realm, "controller"));
-    try testing.expectEqual(@as(c_int, 2), ffi.v8_Object_InternalFieldCount(wrapper));
+    try testing.expectEqual(@as(c_int, 2) + name_field, ffi.v8_Object_InternalFieldCount(wrapper));
 
     // Bound: its fields are its edges' still.
     try testing.expect(ffi.v8_PlatformObject_Bind(isolate, wrapper, @ptrCast(instance), false));

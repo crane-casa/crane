@@ -36,6 +36,7 @@
 #include <cppgc/allocation.h>
 #include <cppgc/garbage-collected.h>
 #include <cppgc/heap.h>
+#include <cppgc/heap-consistency.h>
 #include <cppgc/heap-state.h>
 #include <cppgc/internal/base-page-handle.h>
 #include <cppgc/member.h>
@@ -4214,6 +4215,11 @@ static constexpr uint32_t kWrapperCellWeakHandle = 1u << 29;
 /// where another keeps its stamp: whoever finds its handle empty has no other
 /// way to the anchor (`nameAnchor`). Written here alone.
 static constexpr uint32_t kWrapperCellNamesAnchor = 1u << 17;
+/// `bits`: the wrapper has no anchor, and finds its record by its name ("YOUNG
+/// OBJECTS"). The record is of the weak-handle kind, but before a collection has
+/// seen the wrapper there is no handle either: the word leads to the record's own
+/// `same_object_owner`, which has the object's address.
+static constexpr uint32_t kWrapperCellNamed = 1u << 15;
 /// `generation`: the slab generation of the record's instance is its low 56
 /// bits (runtime.SlabAllocator stamps no more); the top byte is the cache's
 /// own - what the instance holds, for the collector's schedule
@@ -4223,6 +4229,40 @@ static_assert(sizeof(CraneWrapperCell) == 40 && offsetof(CraneWrapperCell, insta
                   offsetof(CraneWrapperCell, generation) == 16 && offsetof(CraneWrapperCell, bits) == 28 &&
                   offsetof(CraneWrapperCell, same_object_owner) == 32,
               "CraneWrapperCell mirrors wrapper_cache.zig's Cell");
+
+/// young_objects.zig's half of "YOUNG OBJECTS" (`Hooks`, field for field), called
+/// with `data`.
+struct CraneYoungHooks {
+    void* data;
+    /// A young collection under way has copied what lives: each young object is
+    /// found where it is now, or dead. No call of V8's.
+    void (*judge)(void* data);
+    /// A full collection begins: each gets its handle, and what holds nodes or
+    /// values for script its anchor. Or, with `anchors`, everything has both.
+    void (*settle_all)(void* data, bool anchors);
+    /// The object of `cell`, a record with no anchor, gets it.
+    void (*settle)(void* data, CraneWrapperCell* cell);
+    /// The object of `cell`, a young one's record, gets its handle: the record's
+    /// words are its own again.
+    void (*ground)(void* data, CraneWrapperCell* cell);
+    /// The record that `name` leads to, or null: any record, whoever has it now.
+    CraneWrapperCell* (*named)(void* data, uint32_t name);
+    /// Whether a young collection would ask about the object at `address`.
+    bool (*is_young)(uintptr_t address);
+};
+
+/// What young_objects.zig reads and writes in the isolate's record for each
+/// object it takes (`Shared`, field for field): BORROWED, for the isolate's life.
+struct CraneYoungShared {
+    /// Whether the next young collection asks `judge` (armYoungObjects).
+    const bool* armed;
+    /// What the instances behind the live wrappers hold, and the part of it
+    /// that no collection has seen (IsolateData::instance_bytes_live).
+    size_t* bytes_live;
+    size_t* bytes_young;
+    /// IsolateData::plain_object_wraps.
+    uint64_t* plain_wraps;
+};
 
 /// ffi.DictionaryMember, field for field: one member of a dictionary type and
 /// how v8_Dictionary_Read reads it.
@@ -4962,10 +5002,15 @@ static PlatformAnchor* platformAnchorAt(Isolate* isolate, uintptr_t address) {
     return Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange);
 }
 
-/// Its link; 0 for any other object. Debug comparisons only.
+static CraneWrapperCell* namedRecordOf(Isolate* isolate, Local<Object> object);
+
+/// Its link, or what it would be of an object that has no anchor; 0 for any
+/// other object. Debug comparisons only.
 uintptr_t v8_Debug_PlatformLink(Isolate* isolate, uintptr_t address) {
-    PlatformAnchor* anchor = platformAnchorAt(isolate, address);
-    return anchor ? anchor->link_ : 0;
+    if (PlatformAnchor* anchor = platformAnchorAt(isolate, address)) return anchor->link_;
+    uintptr_t* slot = &address;
+    CraneWrapperCell* named = namedRecordOf(isolate, *reinterpret_cast<const Local<Object>*>(&slot));
+    return named ? reinterpret_cast<uintptr_t>(named) | PlatformAnchor::kMainCellBit : 0;
 }
 
 // string_caches.zig: the Strings an agent passes and is given back, kept for the next call.
@@ -6097,6 +6142,13 @@ struct IsolateData {
     /// with no teardown to run in it gives its storage back together
     /// (wrapper_cache.zig `TornDown`), and the cache answers how many did.
     uint64_t (*platform_wrappers_drained)(void* data) = nullptr;
+    /// "YOUNG OBJECTS": the caches' half; whether there are any that the next
+    /// collection is to ask about, by finding the sentinel dead; and that
+    /// object's template. Reset by v8_Isolate_EndYoungObjects.
+    CraneYoungHooks young_hooks{};
+    bool young_armed = false;
+    TracedReference<Object> young_sentinel;
+    Global<ObjectTemplate> young_sentinel_template;
     /// Unwrapped owners holding TracedHold values until they receive a wrapper
     /// (wrapper_cache.zig `traceUnwrapped`; lane rc9): called in every full
     /// collection's atomic pause from NodeWrapperRegistry::Trace.
@@ -6617,10 +6669,14 @@ bool v8_Isolate_SetArgumentKeys(Isolate* isolate, CraneArgumentKeys* keys) {
     return true;
 }
 
+static void settleYoungObjects(Isolate* isolate, bool anchors);
+[[noreturn]] static void youngObjectsNotAsked(const char* collection);
+
 /// GCPauses' two callbacks, for mark-compacts only (kGCTypeMarkSweepCompact):
 /// the prologue starts a pause, the matching epilogue records it.
 static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
     GCPauses* pauses = static_cast<GCPauses*>(data);
+    settleYoungObjects(isolate, false);
     noteCollectionBegins(isolate, true);
     if (pauses->depth++ == 0) pauses->started = std::chrono::steady_clock::now();
 }
@@ -6652,6 +6708,7 @@ static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
         }
         if (record->dropped_next) droppedCellsDied(record);
     }
+    if (record->young_armed) [[unlikely]] youngObjectsNotAsked("a young collection");
     // After them: they join the queue behind those.
     if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
     wrappedInstancesSurvived(record);
@@ -8015,6 +8072,26 @@ static bool isCraneProxyHandler(Local<Value> handler) {
     return value->IsInt32() && value.As<Int32>()->Value() == kCraneProxyHandlerTag;
 }
 
+/// The record of `object`, a wrapper with no anchor ("YOUNG OBJECTS"); null for any
+/// other object. Its name is in its last field: a small integer below zero, which
+/// leads to a record. That one may be another object's by now, and the number the
+/// page's own (a DOMRect keeps its height there): the record says whose it is, by
+/// the object that its word leads to.
+static CraneWrapperCell* namedRecordOf(Isolate* isolate, Local<Object> object) {
+    if (!object->IsApiWrapper()) return nullptr;
+    const int fields = object->InternalFieldCount();
+    if (fields < 1) return nullptr;
+    Local<Data> field = object->GetInternalField(fields - 1);
+    if (field.IsEmpty() || !field->IsValue() || !field.As<Value>()->IsInt32()) return nullptr;
+    const int32_t number = field.As<Value>().As<Int32>()->Value();
+    if (number >= 0) return nullptr;
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->young_hooks.named) return nullptr;
+    CraneWrapperCell* cell = record->young_hooks.named(record->young_hooks.data, static_cast<uint32_t>(~number));
+    if (!cell || !(cell->bits & kWrapperCellNamed) || cell->wrapper.IsEmpty()) return nullptr;
+    return cell->wrapper == object ? cell : nullptr;
+}
+
 /// What a held object (held_objects.zig) keeps in its first field: the wrapper
 /// of the platform object it is of. Its only field, or - for a KEPT one, which
 /// that object keeps - the first of two. Empty for any other object: a realm's
@@ -8026,6 +8103,7 @@ static Local<Object> heldNodeWrapper(Isolate* isolate, Local<Object> object) {
     const int fields = object->InternalFieldCount();
     if (fields != 1 && fields != 2) return Local<Object>();
     if (Object::Unwrap<CraneWrappable>(isolate, object, crane_tags::kCraneWrappableRange)) return Local<Object>();
+    if (namedRecordOf(isolate, object)) return Local<Object>();
     Local<Data> field = object->GetInternalField(0);
     if (field.IsEmpty() || !field->IsValue() || !field.As<Value>()->IsObject()) return Local<Object>();
     return field.As<Value>().As<Object>();
@@ -8104,12 +8182,33 @@ static NodeAnchor* nodeAnchorOf(Isolate* isolate, Local<Object> object) {
 
 /// The platform anchor `object` - a wrapper, or the Location proxy around
 /// one - points at, or null: not an API wrapper, never bound, a
-/// node's wrapper (its anchor is a NodeAnchor), or a realm's global.
+/// node's wrapper (its anchor is a NodeAnchor), or a realm's global. An object
+/// that has none yet ("YOUNG OBJECTS") gets it.
 static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) {
     object = platformObjectHolderOf(object);
     if (object.IsEmpty()) return nullptr;
     if (!object->IsApiWrapper()) return nullptr;
+    if (PlatformAnchor* anchor = Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange)) return anchor;
+    CraneWrapperCell* named = namedRecordOf(isolate, object);
+    if (!named) return nullptr;
+    const CraneYoungHooks& hooks = isolateData(isolate)->young_hooks;
+    hooks.settle(hooks.data, named);
     return Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange);
+}
+
+/// The wrapper cache's record of `object`, a platform object's own wrapper, to read
+/// or write its CraneWrapperCell::same_object_owner; null for one no cache holds,
+/// and for any other object.
+static CraneWrapperCell* platformRecordOf(Isolate* isolate, Local<Object> object) {
+    object = platformObjectHolderOf(object);
+    if (object.IsEmpty() || !object->IsApiWrapper()) return nullptr;
+    if (PlatformAnchor* anchor = Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange)) return anchor->cell();
+    CraneWrapperCell* named = namedRecordOf(isolate, object);
+    if (named) {
+        const CraneYoungHooks& hooks = isolateData(isolate)->young_hooks;
+        hooks.ground(hooks.data, named);
+    }
+    return named;
 }
 
 /// THE read of a platform object's instance: what `object` - a wrapper of any
@@ -8119,7 +8218,7 @@ static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) 
 /// three kinds of wrapper, asked in this order - and an object that is numbers
 /// alone becomes one of the first kind when it is asked (`instanceOfNumbers`):
 /// 1. a non-node platform object's: its PlatformAnchor's instance (null once
-///    severed);
+///    severed), or, before it has one, its record's (namedRecordOf);
 /// 2. a node's: its NodeAnchor's slot, the node, its instance (design 4.3);
 /// 3. a realm's global: internal field 0 (realm_global.zig;
 ///    v8_GlobalAnchor_Attach; `isRealmGlobal`).
@@ -8141,6 +8240,7 @@ static void* instanceOfObject(Isolate* isolate, Local<Object> object) {
             if (!record || !record->node_wrapper_instance) return nullptr;
             return record->node_wrapper_instance(anchor->slot_);
         }
+        if (CraneWrapperCell* named = namedRecordOf(isolate, object)) return named->instance;
         if (void* instance = instanceOfNumbers(isolate, object)) return instance;
     }
     if (!isRealmGlobal(object)) return nullptr;
@@ -8177,6 +8277,7 @@ void NodeWrapperRegistry::Trace(cppgc::Visitor* visitor) const {
 
 void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
     IsolateData* record = record_;
+    if (record->young_armed) [[unlikely]] youngObjectsNotAsked("a full collection");
     // The walk's oracle (-Dv8-wrapper-trace-check), while every slot still holds
     // what marking saw.
     if (record->node_wrappers && record->node_wrapper_trace_check) {
@@ -8549,12 +8650,22 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
     /// not read.
     void resetKeptObject(const TracedReference<Object>& traced) {
         IsolateData* record = isolateData(isolate_);
+        if (record && record->young_armed && sameHandle(record->young_sentinel, traced)) return judgeYoungObjects(record);
         HoldCell* cell = record && record->holds ? record->holds->numberedCell(keptCellNumber(traced)) : nullptr;
         if (!cell || !(cell->ref == traced)) {
             fprintf(stderr, "v8_wrapper: ResetRoot for an object with no anchor that no hold cell names\n");
             abort();
         }
         cell->ref.Reset();
+    }
+
+    /// ResetRoot for the sentinel of the agent's young objects ("YOUNG OBJECTS"):
+    /// what lives has been copied, and nothing of the space that it was copied from
+    /// is gone yet. The caches read of each what V8 read of the sentinel.
+    void judgeYoungObjects(IsolateData* record) {
+        record->young_sentinel.Reset();
+        record->young_armed = false;
+        record->young_hooks.judge(record->young_hooks.data);
     }
 
     /// ResetRoot for a non-node platform object's wrapper (lane wrap1 b3):
@@ -8871,6 +8982,7 @@ static constexpr size_t kWrappedInstanceReportStep = 128 * 1024;
 /// The most of instance_bytes_young that waits: runtime.gc.ExternalMemory.
 /// untold_most, the DOM's.
 static constexpr size_t kWrappedInstancesUntoldMost = 32 * 1024 * 1024;
+static_assert(kWrappedInstancesUntoldMost == size_t{32} << 20, "young_objects.zig `untold_most` is this number");
 
 /// What V8 should hold: the figure, less what waits for the next collection,
 /// and what died since the last full one.
@@ -9550,6 +9662,226 @@ extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value
     holdPlatformWrapper(info->GetIsolate(), info->This(), cell, made, bits, holds_nodes, held);
 }
 
+// ---- YOUNG OBJECTS: nothing but a record (node650, GitHub #650) ----
+//
+// Most objects that a page makes, it drops before the next collection. For each of
+// them the anchor, its entry in V8's pointer table and the handle were made, and
+// taken back by the young collection that found the wrapper dead: about 1,000 of
+// the 2,560 instructions of `new EventTarget()` with its end. So a wrapper gets a
+// handle from the first collection that finds it alive, and an anchor when somebody
+// needs one (young_objects.zig, which has the whole account). Until the handle is
+// there its record has the object's address, which every collection of V8's makes
+// known in time:
+//
+// - a YOUNG one moves what lives and calls no one before what is dead is gone.
+//   But it asks a droppable traced reference to a dead object to let go of it,
+//   and it asks after the last object was copied and before anything of the
+//   space they were copied from is used again (15.7.112.43 src/heap/scavenger.cc:
+//   1758-1792: the job's Join, then ProcessWeakYoungObjects). So there is one:
+//   a dead object of the adapter's own, the SENTINEL, made with the first young
+//   object after a collection (armYoungObjects). When V8 comes to it
+//   (NodeWrapperRootsHandler::judgeYoungObjects) the caches read of each young
+//   object what V8 read of that one: a forwarding address, or none.
+// - a FULL one tells its prologue callbacks before it does anything, and by then
+//   none is young: each has its handle, and what holds nodes or values for script
+//   the anchor that traces them (settleYoungObjects). V8 calls no such callback for
+//   a collection that another's callbacks started; the adapter's own start none.
+//
+// Both ask to be told when the reading of V8 no longer holds: a young collection
+// that ends with the sentinel still there, and a full one that comes to its weak
+// processing with it, stop the process (youngObjectsNotAsked), before an address
+// that means nothing is used. And every build whose adapter is Debug has a weak
+// handle of V8's beside each young object, and compares what V8 said of it with
+// what was read (v8_YoungObjects_Shadow).
+// For any V8 but that one all of this is off (young_objects.zig `read_from`): nothing here
+// is asked, and every wrapper has all three from the start.
+
+[[noreturn]] V8_NOINLINE static void youngObjectsNotAsked(const char* collection) {
+    fprintf(stderr, "v8_wrapper: %s did not ask about the agent's young objects: their addresses are lost\n", collection);
+    abort();
+}
+
+static uintptr_t addressOf(Local<Object> object) {
+    return *reinterpret_cast<const uintptr_t*>(*object);
+}
+
+/// `isolate` is the current one for the extent.
+struct EnteredIsolate {
+    explicit EnteredIsolate(Isolate* isolate) : entered(Isolate::TryGetCurrent() != isolate ? isolate : nullptr) {
+        if (entered) entered->Enter();
+    }
+    ~EnteredIsolate() {
+        if (entered) entered->Exit();
+    }
+    EnteredIsolate(const EnteredIsolate&) = delete;
+    EnteredIsolate& operator=(const EnteredIsolate&) = delete;
+    Isolate* const entered;
+};
+
+/// The next young collection asks the caches about the agent's young objects. Both
+/// steps here may collect: the caller has nothing that a collection does not know.
+/// False when nothing can be made for it - no realm is entered, no memory - or it
+/// was not made where a young collection asks.
+V8_NOINLINE static bool armYoungObjects(Isolate* isolate, IsolateData* record) {
+    if (!record->young_hooks.judge) return false;
+    HandleScope scope(isolate);
+    Local<Context> context = isolate->GetCurrentContext();
+    if (context.IsEmpty()) return false;
+    Local<Object> object;
+    if (!record->young_sentinel_template.Get(isolate)->NewInstance(context).ToLocal(&object)) return false;
+    if (!record->young_hooks.is_young(addressOf(object))) return false;
+    record->young_sentinel.Reset(isolate, object, TracedReference<Object>::IsDroppable{});
+    record->young_armed = true;
+    return true;
+}
+extern "C" bool v8_YoungObjects_Arm(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record && (record->young_armed || armYoungObjects(isolate, record));
+}
+
+/// A full collection begins: no object is young from here, and what it asks through
+/// its anchor has one. With `anchors`, every object has.
+static void settleYoungObjects(Isolate* isolate, bool anchors) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->young_hooks.settle_all) return;
+    record->young_hooks.settle_all(record->young_hooks.data, anchors);
+    record->young_sentinel.Reset();
+    record->young_armed = false;
+}
+extern "C" void v8_YoungObjects_SettleAll(Isolate* isolate) { settleYoungObjects(isolate, true); }
+
+/// The young collection under way found the wrappers of `cells`, `n` records, dead,
+/// and they have left their objects: what v8_Isolate_QueueResetWrappers does for
+/// those whose handle a collection emptied, less the anchors, which none has.
+extern "C" void v8_YoungObjects_Died(Isolate* isolate, CraneWrapperCell* const* cells, size_t n, size_t share) {
+    IsolateData* record = isolateData(isolate);
+    if (share != 0) noteWrapperDead(record, share);
+    record->unjudged_finalizers.push_cells(cells, n, record->collection_serial);
+    noteQueued(record);
+}
+
+/// `isolate`'s caches have young objects from here: `hooks` are asked, and `shared`
+/// is what they read and write here. False for an isolate with no record.
+extern "C" bool v8_Isolate_SetYoungObjects(Isolate* isolate, const CraneYoungHooks* hooks, CraneYoungShared* shared) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return false;
+    EnteredIsolate entered(isolate);
+    HandleScope scope(isolate);
+    // (Of an API object that nothing changed: V8 drops no other. A scan of the heap may meet one, and it inherits
+    // Object.prototype alone.)
+    record->young_sentinel_template.Reset(isolate, FunctionTemplate::New(isolate)->InstanceTemplate());
+    record->young_hooks = *hooks;
+    *shared = {&record->young_armed, &record->instance_bytes_live, &record->instance_bytes_young, &record->plain_object_wraps};
+    return true;
+}
+
+/// The caches are gone, and the isolate lives.
+static void endYoungObjects(IsolateData* record) {
+    record->young_hooks = {};
+    record->young_armed = false;
+    record->young_sentinel.Reset();
+    record->young_sentinel_template.Reset();
+}
+extern "C" void v8_Isolate_EndYoungObjects(Isolate* isolate) {
+    if (IsolateData* record = isolateData(isolate)) endYoungObjects(record);
+}
+
+/// Whether nothing but its record stands beside the wrapper of `cell`: the record's
+/// word leads into the record (kWrapperCellNamed).
+static bool isYoungCell(const CraneWrapperCell* cell) {
+    const void* word;
+    memcpy(&word, &cell->wrapper, sizeof word);
+    return word == &cell->same_object_owner;
+}
+
+/// `cell`'s word is from here a weak handle of `object`, its wrapper, and the one
+/// that it led to while the wrapper was young is an owner's again. Whatever it was
+/// before is gone, or was no handle.
+static void holdByWeakHandle(Isolate* isolate, Local<Object> object, CraneWrapperCell* cell) {
+    Global<Object>* handle = new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
+    handle->SetWeak();
+    cell->same_object_owner = nullptr;
+}
+
+/// The same with a droppable traced reference, whose record is of the other kind.
+static void holdByTracedReference(Isolate* isolate, Local<Object> object, CraneWrapperCell* cell) {
+    TracedReference<Object>* traced = new (&cell->wrapper) TracedReference<Object>();
+    traced->Reset(isolate, object, TracedReference<Object>::IsDroppable{});
+    cell->bits &= ~kWrapperCellWeakHandle;
+}
+
+/// The object of `cell`, a young one's record, has its handle from here, a weak one
+/// in the record's word, and the record's other words are its own. It keeps its name,
+/// and has no anchor. A handle's memory is malloc'd: nothing collects. On the
+/// isolate's thread, inside a collection's callbacks or outside them; it is entered
+/// for the call if it is not current.
+extern "C" void v8_WrapperCell_Ground(Isolate* isolate, CraneWrapperCell* cell) {
+    EnteredIsolate entered(isolate);
+    HandleScope scope(isolate);
+    holdByWeakHandle(isolate, weakHandleOf(cell)->Get(isolate), cell);
+}
+
+/// The object of `cell`, a record with no anchor, young or with its handle, gets
+/// what it would have had from the start (`holdPlatformWrapper`): the anchor, its
+/// place in V8's pointer table, and the handle that its interface's are held by,
+/// a `traced` one or a weak one. The C++ heap is told to wait: nothing collects. As
+/// v8_WrapperCell_Ground for the rest.
+extern "C" void v8_WrapperCell_Settle(Isolate* isolate, CraneWrapperCell* cell, bool holds_nodes, bool traced) {
+    EnteredIsolate entered(isolate);
+    HandleScope scope(isolate);
+    const bool young = isYoungCell(cell);
+    Local<Object> object = weakHandleOf(cell)->Get(isolate);
+    cppgc::subtle::NoGarbageCollectionScope no_collection(isolate->GetCppHeap()->GetHeapHandle());
+    PlatformAnchor* anchor = linkPlatformWrapper(isolate, isolateData(isolate), object, cell->instance, holds_nodes);
+    anchor->attach(cell, true);
+    if (traced) {
+        if (!young) weakHandleOf(cell)->Reset();
+        holdByTracedReference(isolate, object, cell);
+        if (young) cell->same_object_owner = nullptr;
+    } else {
+        if (young) holdByWeakHandle(isolate, object, cell);
+        nameAnchor(cell, anchor);
+    }
+    cell->bits &= ~kWrapperCellNamed;
+}
+
+/// `cell`, a record with a weak handle whose anchor it names, holds its wrapper by a
+/// droppable traced reference from here: a walk is to trace it. The stamp goes back to
+/// its place. Nothing collects. False, and nothing done, for an empty handle.
+extern "C" bool v8_WrapperCell_ToTraced(Isolate* isolate, CraneWrapperCell* cell) {
+    Global<Object>* handle = weakHandleOf(cell);
+    if (handle->IsEmpty()) return false;
+    EnteredIsolate entered(isolate);
+    HandleScope scope(isolate);
+    Local<Object> object = handle->Get(isolate);
+    handle->Reset();
+    holdByTracedReference(isolate, object, cell);
+    leaveAnchor(cell);
+    const uintptr_t word = reinterpret_cast<uintptr_t>(cell->same_object_owner);
+    if (word & 1) {
+        cell->fresh = static_cast<uint32_t>(word >> 1);
+        cell->same_object_owner = nullptr;
+    }
+    return true;
+}
+
+/// Builds whose adapter is Debug: the object of `cell`, a young one's record, has a
+/// weak handle of V8's beside it from here, in the caller's word `shadow`. V8 asks
+/// those before it comes to the sentinel (scavenger.cc:1788), so by then it has said
+/// of each what the caches are about to read for themselves.
+extern "C" void v8_YoungObjects_Shadow(Isolate* isolate, CraneWrapperCell* cell, Global<Object>* shadow) {
+    HandleScope scope(isolate);
+    new (static_cast<void*>(shadow)) Global<Object>(isolate, weakHandleOf(cell)->Get(isolate));
+    shadow->SetWeak();
+}
+extern "C" void v8_YoungObjects_Unshadow(Global<Object>* shadow) { shadow->Reset(); }
+/// Whether V8 says of that object that it is at `address`, or - 0 - dead.
+extern "C" bool v8_YoungObjects_ShadowIs(const Global<Object>* shadow, uintptr_t address) {
+    const uintptr_t* handle;
+    memcpy(&handle, shadow, sizeof handle);
+    return address == 0 ? handle == nullptr : handle && *handle == address;
+}
+
 /// `cell` holds its wrapper by a traced reference, and the binding has just
 /// changed the wrapper: the record's word becomes a v8::Global of the same
 /// wrapper, in place (the reference is Reset first - V8 frees its
@@ -9591,9 +9923,12 @@ extern "C" void v8_WrapperCell_Disarm(CraneWrapperCell* cell) {
 extern "C" void v8_Isolate_QueueResetWrappers(Isolate* isolate, CraneWrapperCell* const* cells, size_t n, bool young) {
     IsolateData* record = isolateData(isolate);
     if (!record || n == 0) return;
+    size_t anchors = 0;
     for (size_t i = 0; i < n; i++) {
+        // (None beside an object that died before it had one: "YOUNG OBJECTS".)
         PlatformAnchor* anchor = anchorNamedBy(cells[i]);
         if (!anchor) continue;
+        anchors += 1;
         leaveAnchor(cells[i]);
         // Which severs it.
         if (young) record->spare_anchors.add(anchor);
@@ -9601,7 +9936,7 @@ extern "C" void v8_Isolate_QueueResetWrappers(Isolate* isolate, CraneWrapperCell
     }
     record->unjudged_finalizers.push_cells(cells, n, record->collection_serial);
     // Their pointer-table entries wait for a full collection's sweep.
-    if (young) record->node_wrappers_dropped += n;
+    if (young) record->node_wrappers_dropped += anchors;
     noteQueued(record);
 }
 
@@ -9615,6 +9950,7 @@ static void notePlatformWrapperChanged(Isolate* isolate, Local<Object> object) {
     Local<Object> wrappable = anchorHolderOf(object);
     if (!wrappable->IsApiWrapper()) return;
     PlatformAnchor* anchor = Object::Unwrap<PlatformAnchor>(isolate, wrappable, crane_tags::kPlatformObjectAnchorRange);
+    // (One with no anchor is held by a weak handle, or will be.)
     CraneWrapperCell* cell = anchor ? anchor->cell() : nullptr;
     if (!cell || (cell->bits & kWrapperCellWeakHandle)) return;
     record->platform_wrapper_changed(record->platform_wrappers, cell);
@@ -11173,6 +11509,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             endWrappedInstances(record, isolate);
             // A wrapper cache that outlived its agent's realms left these.
             record->strong_wrappers.clear();
+            endYoungObjects(record);
             // And the [SameObject] keys: their handles are Reset while the
             // isolate lives (the privates are the registry's, as ever).
             record->same_object_keys.clear();
@@ -15127,8 +15464,7 @@ bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, 
     first->SetInternalField(a_field, second);
     second->SetInternalField(b_field, first);
     if (same_object_owner) {
-        const PlatformAnchor* anchor = platformAnchorOf(isolate, second);
-        if (CraneWrapperCell* record = anchor ? anchor->cell() : nullptr) record->same_object_owner = same_object_owner;
+        if (CraneWrapperCell* record = platformRecordOf(isolate, second)) record->same_object_owner = same_object_owner;
     }
     return true;
 }
@@ -15340,8 +15676,7 @@ void v8_Object_LinkSameObject(Isolate* isolate, Global<Object>* owner_handle, vo
     drawOwnerEdge(isolate, context, owner, to_child, child);
     if (!child->IsObject()) return;
     drawSameObjectEdge(isolate, context, child.As<Object>(), to_owner, owner);
-    PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>());
-    if (CraneWrapperCell* child_record = anchor ? anchor->cell() : nullptr) child_record->same_object_owner = owner_instance;
+    if (CraneWrapperCell* child_record = platformRecordOf(isolate, child.As<Object>())) child_record->same_object_owner = owner_instance;
 }
 
 /// Whether `child_handle`'s wrapper - a [SameObject] attribute's value its
@@ -15359,8 +15694,7 @@ bool v8_Value_SameObjectLinkedTo(Isolate* isolate, Global<Value>* child_handle, 
     if (!child_handle || !owner_instance) return false;
     Local<Value> child = child_handle->Get(isolate);
     if (child.IsEmpty() || !child->IsObject()) return false;
-    PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>());
-    CraneWrapperCell* child_record = anchor ? anchor->cell() : nullptr;
+    CraneWrapperCell* child_record = platformRecordOf(isolate, child.As<Object>());
     return child_record && child_record->same_object_owner == owner_instance;
 }
 
@@ -15373,8 +15707,7 @@ void v8_Value_NoteSameObjectOwner(Isolate* isolate, Global<Value>* child_handle,
     HandleScope handle_scope(isolate);
     Local<Value> child = child_handle->Get(isolate);
     if (child.IsEmpty() || !child->IsObject()) return;
-    const PlatformAnchor* anchor = platformAnchorOf(isolate, child.As<Object>());
-    if (CraneWrapperCell* child_record = anchor ? anchor->cell() : nullptr) child_record->same_object_owner = owner_instance;
+    if (CraneWrapperCell* child_record = platformRecordOf(isolate, child.As<Object>())) child_record->same_object_owner = owner_instance;
 }
 
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
@@ -31460,6 +31793,8 @@ public:
         // a window is an EventTarget's instance too.
         NODE_ANCHOR_IN_FRAME(isolate_);
         if (Object::Unwrap<CraneWrappable>(isolate_, object, crane_tags::kCraneWrappableRange)) return true;
+        // Or none yet.
+        if (namedRecordOf(isolate_, object)) return true;
         // Script's own, and nothing beside it.
         if (IsolateData* record = isolateData(isolate_); record && (statelessNumberOf(record, object) != 0 || numberObjectKindOf(record, object) != 0)) return true;
         // A held object (held_objects.zig) has none; the prepared one's field

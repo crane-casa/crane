@@ -83,6 +83,12 @@ pub const Options = struct {
     /// option: it costs a walk of every live tree per collection. Not given:
     /// off.
     wrapper_trace_check: bool,
+    /// `-Dv8-young-objects`: whether a platform object's wrapper goes without
+    /// an anchor, a place in V8's pointer table and a handle until a
+    /// collection finds it alive (young_objects.zig). Not given: yes, with the
+    /// V8 whose collections it was read from. Off is for the tests of what
+    /// every other V8 gets, and for telling a fault of it from another's.
+    young_objects: bool,
     /// `-Dv8-memory-pool-timeout-s`: how many seconds V8's page pool keeps a
     /// page a collection freed before the operating system gets it back; 0
     /// is no pool; null, not given, is the adapter's default - V8's own pool
@@ -205,6 +211,11 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
             "v8-wrapper-trace-check",
             "V8: check the node wrapper walk in every major collection (the wrapper redesign's oracle; logs wrapper-trace-check errors, costs a walk of every live tree per collection)",
         ) orelse false,
+        .young_objects = b.option(
+            bool,
+            "v8-young-objects",
+            "V8: give a platform object's wrapper its anchor and its handle when the first collection finds it alive, not when it is made (default: true, for the V8 this was read from: src/runtime/engines/v8/young_objects.zig)",
+        ) orelse true,
         .memory_pool_timeout_s = b.option(
             u32,
             "v8-memory-pool-timeout-s",
@@ -270,6 +281,7 @@ pub fn apply(options: Options, adapter_options: *std.Build.Step.Options) void {
     adapter_options.addOption(?u32, "young_generation_mb", options.young_generation_mb);
     adapter_options.addOption(?u32, "navigation_collection_mb", options.navigation_collection_mb);
     adapter_options.addOption(bool, "wrapper_trace_check", options.wrapper_trace_check);
+    adapter_options.addOption(bool, "young_objects", options.young_objects);
     adapter_options.addOption(?u32, "memory_pool_timeout_s", options.memory_pool_timeout_s);
     adapter_options.addOption(bool, "jitless", options.jitless);
     adapter_options.addOption(bool, "v8_compilation_cache", options.compilation_cache);

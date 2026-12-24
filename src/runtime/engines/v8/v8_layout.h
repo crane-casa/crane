@@ -13,6 +13,10 @@
 //
 // One entry a line; `value` is a decimal or 0x integer.
 
+// v8-version.h: which V8 the rest of this file is of. Two facts that no header has are read of that one alone
+// (young_objects.zig `read_from`).
+CRANE_V8_LAYOUT(v8_version, 0xf00070070002b, (uint64_t{V8_MAJOR_VERSION} << 48) | (uint64_t{V8_MINOR_VERSION} << 32) | (uint64_t{V8_BUILD_NUMBER} << 16) | V8_PATCH_LEVEL)
+
 // v8-function-callback.h, FunctionCallbackInfo<T>: indexes into values_, eight bytes each.
 CRANE_V8_FRAME(new_target_index, -1, kNewTargetIndex)
 CRANE_V8_FRAME(argc_index, 0, kArgcIndex)

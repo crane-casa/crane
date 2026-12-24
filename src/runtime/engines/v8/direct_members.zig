@@ -165,6 +165,7 @@ const binding_plumbing = @import("binding_plumbing.zig");
 const world_members = @import("world_members.zig");
 const plain_node_wrap = @import("plain_node_wrap.zig");
 const plain_object_wrap = @import("plain_object_wrap.zig");
+const young_objects = @import("young_objects.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
@@ -1736,7 +1737,9 @@ noinline fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *cons
         if (first.object_field) |field| invariant.assert(object.vtable.traced_fields > field, @src());
     }
     ffi.v8_FunctionCallbackInfo_KeepInFields(info, first.owner_field, wrapper, if (first.object_field) |field| field else -1);
-    (wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object was given its wrapper above")).same_object_owner = owner;
+    const record = wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object was given its wrapper above");
+    young_objects.ground(record);
+    record.same_object_owner = owner;
     first.name(owner, object);
     invariant.assert(layout.returnNodeWrapper(info, wrapper), @src());
     protocol_agents.countReadPath(isolate, "direct_member_calls");

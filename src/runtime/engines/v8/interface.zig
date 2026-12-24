@@ -52,6 +52,7 @@ const held_objects = @import("held_objects.zig");
 const named_members = @import("named_members.zig");
 const stateless_objects = @import("stateless_objects.zig");
 const number_objects = @import("number_objects.zig");
+const young_objects = @import("young_objects.zig");
 const list_arrays = @import("list_arrays.zig");
 const string_caches = @import("string_caches.zig");
 const iterator_objects = @import("iterator_objects.zig");
@@ -3992,8 +3993,12 @@ pub fn V8Interface(comptime Interface: type) type {
             defer v8.v8_ObjectTemplate_Dispose(instance_tmpl);
             // An object of an interface with no state has one too, which says
             // so (stateless_objects.zig), and one whose state is numbers has
-            // them there (number_objects.zig).
-            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else if (of_numbers) number_objects.fields else runtime.lifetime.tracedFieldsOf(Interface.State));
+            // them there (number_objects.zig). Any other one that is no node
+            // has one more, behind those of its edges: where its record is
+            // before a collection has seen it (young_objects.zig).
+            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else if (of_numbers) number_objects.fields else runtime.lifetime.tracedFieldsOf(Interface.State) + young_objects.fieldsFor(Interface));
+            // hasdecl: codegen writes `held_views` and `kept_views` into the interfaces its held_results.zig lists
+            if (comptime (@hasDecl(Interface, "held_views") or @hasDecl(Interface, "kept_views")) and runtime.lifetime.tracedFieldsOf(Interface.State) != 0) @compileError(Interface.Meta.name ++ " has held objects, which a member of it knows by the fields: v8_layout_reads.zig signedHeldOf takes the edge in its first field for a node's wrapper");
 
             // Per WebIDL spec, platform objects of [Global] interfaces have immutable [[Prototype]].
             // Also some specific interfaces like Location.
