@@ -1462,11 +1462,8 @@ fn plainKinds(destination: *dom_module.node_copy.Destination, source: *NodeBase,
     var read: usize = 0;
     var at = source;
     while (true) {
-        // Step 6 is a shadow host's. A node that is being released is no node to copy (`Clone.firstRegistered`).
-        if (read == kinds.len or at.is_shadow_host or at.registeredInstance() == null) return null;
-        const kind = destination.kindOf(at, false) orelse return null;
-        if (@as(u8, @bitCast(kind.traits)) != 0 or Clone.mayHaveSteps(destination, kind, at)) return null;
-        kinds[read] = kind;
+        if (read == kinds.len) return null;
+        kinds[read] = destination.plainKindOf(at) orelse return null;
         read += 1;
         if (!subtree) return read;
         at = at.firstChild() orelse after: {
@@ -1805,20 +1802,11 @@ const Clone = struct {
         return dom_module.node_base.ofLiveNode(copy) orelse error.InvalidStateError;
     }
 
-    /// Whether the copy of `source`, made from it, has steps of step 2 or 3 to run
-    /// (`copiedSteps`): attributes whose change can act on it, or cloning steps. Its kind declares
-    /// none of those (node_copy.Interfaces); what every element shares is the step of a nonce, which
-    /// its rare data has a field for (node_steps.runCloning): what else script made it keep there -
-    /// its classList, its childNodes, its listeners - is no copy's.
+    /// Whether the copy of `source`, made from it, has steps of step 2 or 3 to run (`copiedSteps`): those it may have
+    /// (node_copy.Destination.mayHaveSteps), and under the audit, which runs them for every copy, all.
     inline fn hasSteps(self: *Clone, destination: *dom_module.node_copy.Destination, kind: *const dom_module.node_copy.InterfaceKind, source: *const NodeBase) bool {
         _ = self;
-        return dom_module.node_steps.auditingNow() or mayHaveSteps(destination, kind, source);
-    }
-
-    /// `hasSteps`, but for the audit, which runs them for every copy.
-    inline fn mayHaveSteps(destination: *dom_module.node_copy.Destination, kind: *const dom_module.node_copy.InterfaceKind, source: *const NodeBase) bool {
-        if (dom_module.node_rare_data.has(source.rare, .nonce) or destination.plain_cloning_steps) return true;
-        return source.node_type == NodeType.ELEMENT_NODE and (kind.traits.attribute_changed or destination.attributesAct(source));
+        return dom_module.node_steps.auditingNow() or destination.mayHaveSteps(kind, source);
     }
 
     /// The steps `hasSteps` names; the copy goes when one fails.
@@ -2157,89 +2145,104 @@ fn cloneSingleNode(scope: *CloneScope, node: *runtime.Instance, node_base: *Node
 /// exclusive Text node node of this". The walk is live: a merge removes the
 /// Text nodes after node, so the next node in tree order is found after each
 /// one is done with.
+///
+/// A departure from the standard (docs/deviations.md): step 4 is for a text
+/// with data right behind it. For one with none, or with empty texts alone, it
+/// puts nothing in the place of nothing, and a mutation observer hears that
+/// the text changed, for every text of the tree. Blink's
+/// Text::MergeNextSiblingNodes, WebKit's Node::normalize and Gecko's
+/// nsINode::Normalize leave the data of such a text alone.
 pub fn call_normalize(instance: *runtime.Instance) anyerror!void {
-    var current: ?*runtime.Instance = interfaces.Node.get_firstChild(instance) catch null;
+    const root = &(getInternal(instance) orelse return error.InvalidStateError).base;
+    var current = root.firstChild();
     while (current) |node| {
-        if (!isExclusiveText(node)) {
-            current = followingInTree(node, instance, true);
+        if (node.node_type != NodeType.TEXT_NODE) {
+            current = nextInSubtree(node, root);
             continue;
         }
-        const parent = (interfaces.Node.get_parentNode(node) catch null) orelse return error.InvalidStateError;
-
-        // Step 1: "Let length be node's length."
-        var length = try interfaces.CharacterData.get_length(node);
-
-        // Step 2: "If length is zero, then remove node and continue with the
-        // next exclusive Text node, if any."
+        // Steps 1 and 2: "Let length be node's length. If length is zero, then
+        // remove node and continue with the next exclusive Text node, if any."
+        const length = dom_module.character_data.Data.ofLeaf(node).getLength();
         if (length == 0) {
-            const next = followingInTree(node, instance, false);
-            _ = try interfaces.Node.call_removeChild(parent, node);
+            const next = nextInSubtree(node, root);
+            try removeText(node);
             current = next;
             continue;
         }
+        if (node.next_sibling) |sibling| if (sibling.node_type == NodeType.TEXT_NODE) try mergeTexts(node, length);
+        current = nextInSubtree(node, root);
+    }
+}
 
-        // Step 3: "Let data be the concatenation of the data of node's
-        // contiguous exclusive Text nodes (excluding itself), in tree order."
-        // A run's earlier nodes were merged into its first one already, so
-        // only the nodes after node remain in it.
-        const allocator = instance.ctx.allocator;
-        var data: std.ArrayListUnmanaged(u8) = .empty;
+/// Steps 3 to 7 of normalize() for `node`, an exclusive Text node of `node_length` code units, and the ones right behind it. A run's
+/// earlier nodes were merged into its first one already.
+fn mergeTexts(node: *NodeBase, node_length: u32) !void {
+    const instance = node.instance();
+    const allocator = instance.ctx.allocator;
+    // Step 3: "Let data be the concatenation of the data of node's contiguous
+    // exclusive Text nodes (excluding itself), in tree order."
+    // Step 4: "Replace data of node with length, 0, and data." Where nobody is
+    // told, all of it at once.
+    // (Where data is empty the node has it already: `call_normalize`.)
+    const done = !dataFollows(node) or dom_module.node_steps.directWritesNow() and whole: {
+        var data = try dataFrom(node, allocator);
         defer data.deinit(allocator);
-        var sibling = interfaces.Node.get_nextSibling(node) catch null;
-        while (sibling) |s| : (sibling = interfaces.Node.get_nextSibling(s) catch null) {
-            if (!isExclusiveText(s)) break;
-            var piece = try interfaces.CharacterData.get_data(s);
-            defer piece.deinit(s.ctx.allocator);
-            try data.appendSlice(allocator, piece.asSlice());
-        }
+        dom_module.mutation.setDataDirectly(node, data.items) catch break :whole false;
+        break :whole true;
+    };
+    if (!done) {
+        var data = try dataFrom(node.next_sibling.?, allocator);
+        defer data.deinit(allocator);
+        try interfaces.CharacterData.call_replaceData(instance, node_length, 0, runtime.DOMString.initInterned(data.items));
+    }
 
-        // Step 4: "Replace data of node with length, 0, and data."
-        try interfaces.CharacterData.call_replaceData(node, length, 0, runtime.DOMString.initInterned(data.items));
+    // Steps 5 and 6: the live ranges in or at each of them move into node.
+    var length = node_length;
+    var current_node = node.next_sibling;
+    while (current_node) |merged| : (current_node = merged.next_sibling) {
+        if (merged.node_type != NodeType.TEXT_NODE) break;
+        dom_module.mutation.runLiveRangeNormalizeSteps(instance, merged.instance(), length);
+        length += dom_module.character_data.Data.ofLeaf(merged).getLength();
+    }
 
-        // Step 5: "Let currentNode be node's next sibling."
-        var current_node = interfaces.Node.get_nextSibling(node) catch null;
-        // Step 6: "While currentNode is an exclusive Text node:"
-        while (current_node) |merged| {
-            if (!isExclusiveText(merged)) break;
-            // Steps 6.1-6.4: the live ranges in or at currentNode move into
-            // node.
-            dom_module.mutation.runLiveRangeNormalizeSteps(node, merged, length);
-            // Step 6.5: "Add currentNode's length to length."
-            length += try interfaces.CharacterData.get_length(merged);
-            // Step 6.6: "Set currentNode to its next sibling."
-            current_node = interfaces.Node.get_nextSibling(merged) catch null;
-        }
-
-        // Step 7: "Remove node's contiguous exclusive Text nodes (excluding
-        // itself), in tree order."
-        while (interfaces.Node.get_nextSibling(node) catch null) |merged| {
-            if (!isExclusiveText(merged)) break;
-            _ = try interfaces.Node.call_removeChild(parent, merged);
-        }
-
-        current = followingInTree(node, instance, false);
+    // Step 7: "Remove node's contiguous exclusive Text nodes (excluding
+    // itself), in tree order."
+    while (node.next_sibling) |merged| {
+        if (merged.node_type != NodeType.TEXT_NODE) break;
+        try removeText(merged);
     }
 }
 
-/// "An exclusive Text node is a Text node that is not a CDATASection node."
-fn isExclusiveText(node: *runtime.Instance) bool {
-    const node_type = interfaces.Node.get_nodeType(node) catch return false;
-    return node_type == interfaces.Node.get_TEXT_NODE();
+/// Whether one of the exclusive Text nodes right behind `node` has data.
+fn dataFollows(node: *const NodeBase) bool {
+    var at = node.next_sibling;
+    while (at) |text| : (at = text.next_sibling) {
+        if (text.node_type != NodeType.TEXT_NODE) return false;
+        if (dom_module.character_data.Data.ofLeaf(text).getLength() != 0) return true;
+    }
+    return false;
 }
 
-/// The node after `node` in tree order within `root`'s descendants, or null:
-/// its first child when `descend`, else the next sibling of it or of its
-/// nearest ancestor below `root` that has one.
-fn followingInTree(node: *runtime.Instance, root: *runtime.Instance, descend: bool) ?*runtime.Instance {
-    if (descend) {
-        if (interfaces.Node.get_firstChild(node) catch null) |child| return child;
+/// The data of the exclusive Text node `first` and of the ones right behind it, concatenated as code units: a pair of surrogates split
+/// across two of them is one pair (infra.wtf8). OWNED.
+fn dataFrom(first: *NodeBase, allocator: std.mem.Allocator) !std.ArrayListUnmanaged(u8) {
+    var data: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer data.deinit(allocator);
+    var at: ?*NodeBase = first;
+    while (at) |text| : (at = text.next_sibling) {
+        if (text.node_type != NodeType.TEXT_NODE) break;
+        try infra.wtf8.appendJoined(allocator, &data, dom_module.character_data.Data.ofLeaf(text).getData());
     }
-    var current = node;
-    while (current != root) {
-        if (interfaces.Node.get_nextSibling(current) catch null) |next| return next;
-        current = (interfaces.Node.get_parentNode(current) catch null) orelse return null;
+    return data;
+}
+
+/// "Remove" for a Text of normalize()'s: at once where nobody is told of it (dom.mutation removeDirectly), else by the steps.
+fn removeText(node: *NodeBase) !void {
+    const parent = node.parent_node orelse return error.InvalidStateError;
+    if (dom_module.node_steps.directWritesNow()) {
+        if (dom_module.mutation.removeDirectly(node, parent)) |_| return else |_| {}
     }
-    return null;
+    _ = try interfaces.Node.call_removeChild(parent.instance(), node.instance());
 }
 
 // =============================================================================

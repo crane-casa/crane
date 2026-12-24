@@ -300,8 +300,7 @@ pub const Range = struct {
     }
 
     pub fn get_commonAncestorContainer(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_commonAncestorContainer) @compileError("RangeImpl declares no get_commonAncestorContainer: Range.commonAncestorContainer is not implemented");
-        return try RangeImpl.get_commonAncestorContainer(instance);
+        return if (comptime @hasDecl(RangeImpl, "get_commonAncestorContainer")) try RangeImpl.get_commonAncestorContainer(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_commonAncestorContainer);
     }
 
     pub fn call_getClientRects(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -495,6 +494,7 @@ pub const Range = struct {
 
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
+    pub const direct_commonAncestorContainer = RangeImpl.direct_commonAncestorContainer;
     pub const direct_setStart = RangeImpl.direct_setStart;
     pub const direct_setEnd = RangeImpl.direct_setEnd;
     pub const direct_setStartBefore = RangeImpl.direct_setStartBefore;
@@ -504,6 +504,8 @@ pub const Range = struct {
     pub const direct_collapse = RangeImpl.direct_collapse;
     pub const direct_selectNode = RangeImpl.direct_selectNode;
     pub const direct_selectNodeContents = RangeImpl.direct_selectNodeContents;
+    pub const direct_cloneContents = RangeImpl.direct_cloneContents;
+    pub const direct_serialize = RangeImpl.direct_serialize;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
@@ -561,7 +563,7 @@ pub const Range = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_commonAncestorContainer = @hasDecl(RangeImpl, "get_commonAncestorContainer"),
+        .get_commonAncestorContainer = true,
         .call_getClientRects = @hasDecl(RangeImpl, "call_getClientRects"),
         .call_setEnd = @hasDecl(RangeImpl, "call_setEnd"),
         .call_setStartBefore = @hasDecl(RangeImpl, "call_setStartBefore"),

@@ -108,6 +108,7 @@ const selector = @import("selector");
 const NodeBase = @import("../node_base.zig").NodeBase;
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
+const details_contents = @import("../details_contents.zig");
 const attribute_names = @import("../attribute_names.zig");
 const attribute_values = @import("../attribute_values.zig");
 const invariant = @import("invariant");
@@ -770,9 +771,11 @@ pub const Features = struct {
         self.subject_keys.deinit(self.allocator);
     }
 
-    /// Every rule of `contents`, and its @scope boundaries.
+    /// Every rule of `contents` that may apply, and its @scope boundaries. One under an @media that does not match now is no style's
+    /// (`Contents.mayApply`): when it comes into use every style is resolved again, and the features are read again too.
     pub fn addContents(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
         for (contents.rules.items, 0..) |*rule, index| {
+            if (!contents.mayApply(rule)) continue;
             self.subject = try self.subjectOf(&rule.complex.compound);
             self.rule = .{ .contents = contents, .index = @intCast(index) };
             if (self.collect_rule_subjects) try self.addSubject(&self.rule_subjects);
@@ -1569,17 +1572,20 @@ const AttributeChange = struct {
         return @backingInt(self.name);
     }
 
-    /// Whether what `value` names, an ID or classes, has numbers among the sheets' names: not with an upper-case letter, for
-    /// those are in lower case.
-    inline fn hasNumbers(value: ValueId) bool {
-        return value.isLowercase();
+    /// The number that `value`, an ID or one class, has among the sheets' names, which are in lower case: a class or an ID with
+    /// an upper-case letter is asked for as the one in lower case, which is made once. Null without the memory for that.
+    inline fn numberOf(self: *const AttributeChange, value: ValueId) ?u32 {
+        return @backingInt(if (value.isLowercase()) value else self.lowercaseOf(value) orelse return null);
     }
 
-    /// The classes of `value`, by number: null where they have none (`hasNumbers`), and without the memory for the list.
-    /// `alone` is the room for one.
+    noinline fn lowercaseOf(self: *const AttributeChange, value: ValueId) ?ValueId {
+        const table = attribute_values.classTable(self.scope) orelse return null;
+        return table.foldedOf(value) catch null;
+    }
+
+    /// The classes of `value`, as they are written: null without the memory for the list. `alone` is the room for one.
     inline fn classesOf(self: *const AttributeChange, value: ValueId, alone: *[1]ValueId) ?[]const ValueId {
         if (value == ValueId.none or value == .empty) return &.{};
-        if (!hasNumbers(value)) return null;
         if (value.isOneToken()) {
             alone[0] = value;
             return alone;
@@ -1595,11 +1601,11 @@ const AttributeChange = struct {
         switch (which) {
             .class => for ([_]ValueId{ self.old, self.new }) |value| {
                 var alone: [1]ValueId = undefined;
-                for (self.classesOf(value, &alone) orelse return true) |class| if (numbers.find(.class, @backingInt(class)) != null) return true;
+                for (self.classesOf(value, &alone) orelse return true) |class| if (numbers.find(.class, self.numberOf(class) orelse return true) != null) return true;
             },
             .id => for ([_]ValueId{ self.old, self.new }) |value| {
                 if (value == ValueId.none or value == .empty) continue;
-                if (!hasNumbers(value) or numbers.find(.id, @backingInt(value)) != null) return true;
+                if (numbers.find(.id, self.numberOf(value) orelse return true) != null) return true;
             },
             .style, .other => {},
         }
@@ -1816,13 +1822,12 @@ fn changeOf(features: *const Features, numbers: ?*const Numbers, which: Modelled
                 var alone_after: [1]ValueId = undefined;
                 const before = of.classesOf(of.old, &alone_before) orelse break :byNumber null;
                 const after = of.classesOf(of.new, &alone_after) orelse break :byNumber null;
-                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null) change.addFound(known.find(.class, @backingInt(class)));
-                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null) change.addFound(known.find(.class, @backingInt(class)));
+                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null) change.addFound(known.find(.class, of.numberOf(class) orelse break :byNumber null));
+                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null) change.addFound(known.find(.class, of.numberOf(class) orelse break :byNumber null));
             },
             .id => for ([_]ValueId{ of.old, of.new }) |value| {
                 if (value == ValueId.none or value == .empty) continue;
-                if (!AttributeChange.hasNumbers(value)) break :byNumber null;
-                change.addFound(known.find(.id, @backingInt(value)));
+                change.addFound(known.find(.id, of.numberOf(value) orelse break :byNumber null));
             },
             .style, .other => {},
         }
@@ -3461,6 +3466,18 @@ fn markInserted(node: *NodeBase) bool {
     return true;
 }
 
+/// The summary that `parent`, a closed details, shows once `removed`, a
+/// summary, is not among its children.
+fn summaryNowShown(parent: *NodeBase, removed: *NodeBase) ?*NodeBase {
+    if (removed.node_type != NodeBase.ELEMENT_NODE or !element_data.ofElement(removed).name.is(.html, "summary")) return null;
+    if (!details_contents.isDetails(parent) or details_contents.isOpen(parent)) return null;
+    var child = parent.firstChild();
+    while (child) |node| : (child = node.next_sibling) {
+        if (node != removed and node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.is(.html, "summary")) return node;
+    }
+    return null;
+}
+
 /// Whether inserting or removing `node` (and its subtree) can change what
 /// a :has() argument matches: an argument reads positions or matches any
 /// element, or names a class, id, attribute or type an element of the
@@ -3526,10 +3543,9 @@ fn attributesAreArguments(numbers: *const Numbers, node: *NodeBase, data: elemen
         if (numbers.isArgument(.attribute, of.nameNumber() orelse return null)) return true;
         if (entry.name == AttributeChange.class_name) {
             var alone: [1]ValueId = undefined;
-            for (of.classesOf(entry.value, &alone) orelse return null) |class| if (numbers.isArgument(.class, @backingInt(class))) return true;
+            for (of.classesOf(entry.value, &alone) orelse return null) |class| if (numbers.isArgument(.class, of.numberOf(class) orelse return null)) return true;
         } else if (entry.name == AttributeChange.id_name and entry.value != .empty) {
-            if (!AttributeChange.hasNumbers(entry.value)) return null;
-            if (numbers.isArgument(.id, @backingInt(entry.value))) return true;
+            if (numbers.isArgument(.id, of.numberOf(entry.value) orelse return null)) return true;
         }
     }
     // The class that an SVG animation gives is no attribute's: by its text.
@@ -3705,7 +3721,7 @@ pub const ChildList = struct {
 
     pub fn changed(self: *const ChildList, node: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase, inserted: bool) void {
         const parent = self.parent;
-        if (self.detached) |engine| return handled(engine);
+        if (self.detached) |engine| return engine.domChangesUnread(1);
         const styled = self.styled orelse return;
         if (audits) if (parent.getNodeDocument()) |document| if (!std.meta.eql(OfParent.of(styled.features, document, parent, .audit), self.of_parent)) invariant.fail(@src(), "what several children's parent says of its styles changed between two of them");
         styled.features.noteSerial(parent);
@@ -3804,6 +3820,11 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
     if (node.node_type == NodeBase.ELEMENT_NODE and inserted) {
         if (!markInserted(node)) return false;
     }
+    // A summary that goes from a closed details leaves the next one shown,
+    // below which no update resolved a style (engine.updateSubtreeWith).
+    if (!inserted) if (summaryNowShown(parent, node)) |shown| {
+        if (!markInserted(shown)) return false;
+    };
     // :empty: the parent's state flips when the node was its only element
     // or text with data (Blink's Element::CheckForEmptyStyleChange).
     if (flags.empty and isContent(node) and !hasContentChild(parent, if (inserted) node else null)) {
@@ -3887,21 +3908,22 @@ pub fn characterDataChanged(node: *NodeBase, was_empty: bool) void {
 /// a position, a style or a style of others to reach.
 pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, comptime moves: u2) void {
     const engine = readEngine(document) orelse return;
-    const parent = node.parent_node orelse return engine.domChangesHandled(moves);
+    const parent = node.parent_node orelse return engine.domChangesUnread(moves);
     if (engine.resourceState()) |resources| if (parent.is_connected) resources.textsChanged(parent);
     // Out of the document; or a comment's or a processing instruction's
     // data, which no style reads (an xml-stylesheet's moves the sheets by
     // its own path); or a shadow root's text, assigned nowhere and read by
     // no auto direction above the root (a Document has no text child).
     if (!parent.is_connected or (node.node_type != NodeBase.TEXT_NODE and node.node_type != NodeBase.CDATA_SECTION_NODE) or
-        parent.node_type != NodeBase.ELEMENT_NODE) return engine.domChangesHandled(moves);
+        parent.node_type != NodeBase.ELEMENT_NODE) return engine.domChangesUnread(moves);
     if (inUseShadowTreeOf(parent, document)) {
         if (invalidateUseTree(parent)) engine.domChangesHandled(moves);
         return;
     }
     // What a child of an option is to its select, as for any child that comes or goes.
     if (moves == 2 and documentWideParent(parent)) return;
-    switch (textReaders(parent)) {
+    const readers = textReaders(parent);
+    switch (readers) {
         .none => {},
         // A style changed by a text may bring a resource; no other element's does.
         .document_wide => {
@@ -3913,8 +3935,11 @@ pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, compti
             if (!invalidate(reader, false)) return;
         },
     }
-    if (was_empty == isContent(node) and !emptinessChanged(engine, document, parent, node)) return;
+    const emptied = was_empty == isContent(node);
+    if (emptied and !emptinessChanged(engine, document, parent, node)) return;
     engine.domChangesHandled(moves);
+    // Most text is read by no style.
+    if (readers == .none and !emptied) engine.handledUnread(moves);
 }
 
 /// `node`, a text in `parent`, got its first data or lost all it had: with no other child that counts, `parent` is :empty now

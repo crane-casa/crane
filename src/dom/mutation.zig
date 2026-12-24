@@ -2739,6 +2739,41 @@ fn dropNewText(text: *NodeBase) void {
     interfaces.Text.deinit(text.instance());
 }
 
+/// "Split" of the Text `node` at `offset` (DOM 4.12), where nobody is told: the new Text, with the data from there on, right behind
+/// `node` where that has a parent. `error.AskGeneric`, with nothing done, where somebody is, where a range stands in the text or
+/// beside it (steps 7.2 to 7.5), past the end of the data, and between the two halves of a pair of surrogates.
+///
+/// What the insertion (step 7.1) and "replace data" (step 8) ask is asked, and every byte taken, before the first of the two is done;
+/// the text loses its end first, which can fail, and then gets its sibling, which cannot. Nobody reads the tree in between.
+pub fn splitTextDirectly(node: *NodeBase, offset: u32) error{AskGeneric}!*NodeBase {
+    if (node.node_type != TEXT_NODE) return error.AskGeneric;
+    const data: character_data.Data = .ofLeaf(node);
+    const kept = data.between(0, offset) orelse return error.AskGeneric;
+    const split = data.between(offset, data.getLength()) orelse return error.AskGeneric;
+    const around: Around = .of(node);
+    const document = around.document orelse return error.AskGeneric;
+    const parent = node.parent_node orelse {
+        // It is a tree of its own from the start.
+        const counts = around.counts orelse return error.AskGeneric;
+        const text = node_copy.newUnplaced(interfaces.Text, document, node.instance().ctx, .{ .data = split }) orelse return error.AskGeneric;
+        refcount.copyStandsAlone(text, counts);
+        errdefer @import("node_creation.zig").destroyUninserted(text.instance());
+        try setDataDirectly(node, kept);
+        return text;
+    };
+    if (around.seen.live_ranges_seen and RangesOf.of(document, parent, null, false, null) != .elsewhere) return error.AskGeneric;
+    const children = askParent(parent, .insertion, &around) catch return error.AskGeneric;
+    const text = try newTextFor(node, &around, split);
+    errdefer dropNewText(text);
+    var coming: Coming = undefined;
+    try coming.ask(text, parent, node.next_sibling, children, &around, null);
+    try setDataDirectly(node, kept);
+    // The parent's steps for the data, which told nobody, may have given the document a fact that those of the insertion ask for.
+    const now: Around = .of(node);
+    coming.do(&now);
+    return text;
+}
+
 /// What goes from the parent of a call's nodes beside what comes.
 const Old = union(enum) { none, child: *NodeBase, all };
 

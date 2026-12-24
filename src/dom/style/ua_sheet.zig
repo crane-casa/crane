@@ -87,6 +87,8 @@ pub fn buildWith(a: std.mem.Allocator) std.mem.Allocator.Error!Sheets {
     errdefer destroyContents(quirks);
     const fullscreen = try Contents.parse(a, fullscreen_css, .{ .user_agent = true });
     errdefer destroyContents(fullscreen);
+    // Every thread reads them, so nothing of them is made at a first use.
+    for ([_]*Contents{ rules, hints, quirks, fullscreen }) |c| try c.readNames();
     for ([_]*Contents{ rules, hints, quirks, fullscreen }) |c| makeImmortal(c);
     return .{ .rules = rules, .hints = hints, .quirks = quirks, .fullscreen = fullscreen };
 }
@@ -116,6 +118,8 @@ fn parseRules(a: std.mem.Allocator) std.mem.Allocator.Error!*Contents {
         part.clearRetainingCapacity();
     }
     const contents = try Contents.compile(a, tree.items, .{});
+    errdefer contents.destroy();
+    try contents.fileAll();
     contents.owned_tree = tree;
     tree_owned = false;
     return contents;

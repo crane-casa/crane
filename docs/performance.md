@@ -269,6 +269,10 @@ touched: both its sides run the harness of one tree.
 | `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
 | `dom.find-all` | `querySelectorAll('*')` below an element that has 2,000 | |
 | `dom.find-remove-each` | `querySelectorAll()` that finds 1,000 elements, `remove()` of each, and `appendChild()` to put them back | |
+| `dom.live-class-each` | `className =` of each element of a `getElementsByClassName()` of 200, in a page of 2,200, with the list's `length` read before each: another class than the list's comes and goes (this and the three below: `workloads/live-lists.html`, GitHub #1112) | |
+| `dom.live-tag-each` | the same for a `getElementsByTagName('a')`, and `href =` | |
+| `dom.live-name-each` | the same for a `getElementsByName()`, and `title =` | |
+| `dom.live-first` | an element put in that page or taken out, and `document.getElementsByTagName('a')[0]` | |
 | `query.few-none`, `query.few-two`, `query.few-mixed` | `querySelectorAll()` on an element with ten below it that finds none, two and three (this and the two below: `workloads/query-few.html`) | |
 | `query.few-by-id` | `document.querySelectorAll('#last')` in the same page | |
 | `query.few-read` | the same search with three finds, and `list[i].nodeType` of each | |
@@ -400,6 +404,10 @@ touched: both its sides run the harness of one tree.
 | `style.geometry-read-defined-3000` | a custom element appended and then defined (its upgrade makes it `:defined`, which `:not(:defined)` reads), then `clientHeight`, over 3,000 elements: a dynamic state change reaches its readers, not the document (lane stylerecalc1 batch 7, cause C) | |
 | `style.geometry-read-has-ancestor-toggle-3000` | `.flag` toggled on a byline span under `.section:has(.flag) .title`, then `clientHeight`, over 3,000 elements: the restyle of `-ancestor-toggle-3000`, with every title's match asking the section's `:has(.flag)` - one walk of its argument per style update, not one per title (lane has1, 2026-12-18, GitHub #622; last on the page) | |
 | `style.computed-read-toggle` | the same class change, then `getComputedStyle(card).display` of another card over 3,000 elements: one lineage resolved | |
+| `style.site-first` | the first style of each of the 2,328 elements of a page made after eight public pages and their sheets (`workloads/style-site.html`, which has their counts and its own; GitHub #731, #1086): the page is put in anew, then the color of every rendered element is read | |
+| `style.site-theme` | the same page's other theme: a class of the root on which every color hangs is toggled, then the color of every rendered element is read | |
+| `style.site-menu` | a menu of that page opens or closes: a class of one element is toggled, then the style of its link, of what it holds and of the next menu's link is read | |
+| `style.site-insert` | an item of seven elements with eight generated classes each comes into that page's list and goes, and its elements' colors are read: the sheet has a third of those classes again for four widths of the window, two of which do not match (GitHub #327) | |
 | `style.custom-shared-3000` | a custom property on the root changed, then `clientHeight`, over 3,000 elements that each run the cascade (a style attribute of their own) under a `*` rule of 50 custom properties, 20 through `var()`: the custom-property store cache's hit row (lane cprop1, 2026-12-13, GitHub #426) | |
 | `style.custom-unique-3000` | the same change over 1,500 parents that each declare a custom property of their own, each with a child whose custom properties read it: every child's lookup misses and enters, past the cache's 512-entry cap - its all-miss row | |
 | `style.custom-one` | one parent's custom property changed, then its child's `clientHeight`: one miss and one entry per op, the cache's smallest unit | |

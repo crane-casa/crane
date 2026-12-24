@@ -1829,7 +1829,9 @@ pub const QueryStats = struct {
     /// no two of the page's share a place (selector_matching.ListFilter).
     list_filter_names: usize = 0,
     /// The querySelector calls that walked a few elements before they looked
-    /// for a list (selector.cache.QueryPlan.ends_early).
+    /// for a list (selector.cache.QueryPlan.ends_early), and the
+    /// querySelectorAll calls that did, and there were no more
+    /// (`many_below`).
     walked_first: usize = 0,
 };
 
