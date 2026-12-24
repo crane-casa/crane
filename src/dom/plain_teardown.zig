@@ -609,6 +609,8 @@ pub const Slice = struct {
     /// its own node, which may have waited for them.
     lone: u32 = 0,
     document_node: ?*NodeBase = null,
+    /// The document that had its turn before this one: a template and what is in it are of two, and go by turns.
+    before: Turn = .{},
     /// Whether each node freed was a tree no queue ever had (`beginLone`).
     whole_trees: bool = false,
     /// Where the lone nodes of the last document and type leave their storage (dom.prepared_elements), null for the heap.
@@ -617,17 +619,42 @@ pub const Slice = struct {
     /// The name of the last lone element that held nothing, a static record: no element of it lets go of one.
     static_name: ?*const element_name.ElementName = null,
     /// The last lone node was an element like the one before it, and left its storage where that one did: the next may be like
-    /// them (`freeAlike`).
-    alike: bool = false,
+    /// them (`freeAlike`). What it had beside its storage: nothing, or what its rare word names (`Beside`).
+    alike: enum { no, bare, with_a_word } = .no,
     /// How many `freeAlike` freed.
     in_a_loop: usize = 0,
     /// How many whole trees `freeLone`, `freeTree` and `freeAlike` freed.
     trees: usize = 0,
     /// How many nodes `freeTree` may still free beside the roots.
     below: usize = most_below,
+    /// The least generation of a node that `freeTree` may free: in a callback, of what was made inside it
+    /// (DeferredTeardown.firstOfCallback). A frame below it may have an older one in its hand, counted or not.
+    oldest: u64 = 0,
     /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
     storage: [16]*runtime.Instance = undefined,
     waiting: usize = 0,
+
+    /// What the slice knows of a document while another has its turn, and how many of its nodes it has freed that the document was
+    /// not told of.
+    const Turn = struct {
+        document: u64 = 0,
+        counts: ?*refcount.DocumentCounts = null,
+        nodes: usize = 0,
+        lone: u32 = 0,
+        document_node: ?*NodeBase = null,
+        kept_type: ?*const runtime.VTable = null,
+        kept_in: ?*runtime.DeadStorage = null,
+
+        fn tell(self: *Turn) void {
+            // A document freed before its nodes took its counts with it.
+            if (self.counts) |counts| if (self.nodes != 0) {
+                refcount.nodesFreed(counts, @intCast(self.nodes));
+                if (self.lone != 0) refcount.loneTreesFreed(counts, self.document_node, self.lone);
+            };
+            self.nodes = 0;
+            self.lone = 0;
+        }
+    };
 
     /// For a walk below `root`, a node that stands.
     pub fn begin(root: *const NodeBase) Slice {
@@ -678,28 +705,30 @@ pub const Slice = struct {
         self.owe(node, plain.storage_bytes);
         self.trees += 1;
         self.lone += @intFromBool(node.rc_flags.foreign);
-        self.alike = false;
-        const nothing = self.holdsNothing(node, plain);
+        self.alike = .no;
+        const beside = self.besideStorage(node, plain);
         // The Debug audit wants every level's teardown run.
-        if (audits or !nothing) {
+        if (audits or beside != .nothing) {
             const held = releaseContent(node, plain, self.scope);
             // The node's storage was predicted dead, or was not (ExternalMemory.freeDead): its text's block is taken off by itself.
             if (held != 0) self.scope.dom_memory.sub(held);
         }
         if (self.leaveStorage(instance)) return true;
-        self.alike = false;
+        self.alike = .no;
         self.freeNode(instance);
         return true;
     }
 
     /// `plainOf` of `node`, which it refused, once what script had it make has gone that can go by itself: the block that lists of
-    /// its children made and that is there for none any more (node_rare_data.dropListsBlock: script read `childNodes` of a copy
-    /// that it dropped), and its level's own state (`Level.ended_by`: script checked a box).
+    /// its own made and that is there for none any more (node_rare_data.holdsListsAlone: script read `childNodes` of a copy
+    /// that it dropped, or a row's `cells`), and its level's own state (`Level.ended_by`: script checked a box).
     noinline fn withoutWhatItMade(self: *Slice, node: *NodeBase, instance: *runtime.Instance, comptime mask: u64) ?*const Plain {
-        if (rare_data.dropListsBlock(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &node.rare)) {
-            if (plainOf(node, instance, mask)) |plain| return plain;
-        }
         const plain = Plain.of(instance) orelse return null;
+        if (rare_data.holdsListsAlone(node.rare)) {
+            plain.release_kept(&node.rare);
+            rare_data.dropListsBlock(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &node.rare);
+            if (plainOf(node, instance, mask)) |now| return now;
+        }
         const ends = plain.ends orelse return null;
         // Last, and of a node that nothing else sends through its chain, which would find the state gone.
         const its_state: u64 = @bitCast(Flags{ .live = plain.ends_live });
@@ -713,6 +742,7 @@ pub const Slice = struct {
     noinline fn intoContents(self: *Slice, host: *NodeBase, instance: *const runtime.Instance) ?*NodeBase {
         const plain = Plain.of(instance) orelse return null;
         const contents = plain.contents.of(host) orelse return null;
+        if (SlabAllocator.generationOf(contents) < self.oldest) return null;
         const root = node_base.ofLiveNode(contents) orelse return null;
         const of_contents = Plain.of(contents) orelse return null;
         // As they stand: their template's, and otherwise as any fragment that goes.
@@ -763,11 +793,12 @@ pub const Slice = struct {
     ///
     /// So is a component: a host, what is in it, and its shadow tree, which goes before it.
     ///
-    /// False when there is more of it than goes in one go, or a node that takes its chain: the nodes freed by then have left
-    /// the tree, and the rest, `root` among it, is the caller's to queue.
+    /// False when there is more of it than goes in one go, a node that takes its chain, or one that is too old to go here
+    /// (`oldest`): the nodes freed by then have left the tree, and the rest, `root` among it, is the caller's to queue.
     pub noinline fn freeTree(self: *Slice, root: *NodeBase) bool {
         if (!self.allowed) return false;
         const instance = root.registeredInstance() orelse return false;
+        if (SlabAllocator.generationOf(instance) < self.oldest) return false;
         const has_contents = if (Plain.of(instance)) |plain| plain.contents.of(root) != null else false;
         if (if (root.is_shadow_host) !isPlainHost(root, instance) else !has_contents and plainOf(root, instance, root_mask) == null and self.withoutWhatItMade(root, instance, root_mask) == null) return false;
         var left: usize = @min(most_of_a_tree, self.below);
@@ -782,7 +813,7 @@ pub const Slice = struct {
                     at = child;
                     continue;
                 }
-                if (left == 0 or !self.freeShadowRoot(at, .all_of_the_tree)) return false;
+                if (left == 0 or SlabAllocator.generationOf(shadow.instance()) < self.oldest or !self.freeShadowRoot(at, .all_of_the_tree)) return false;
                 left -= 1;
                 self.below -= 1;
                 continue;
@@ -801,7 +832,7 @@ pub const Slice = struct {
                 continue;
             };
             const of_node = at.registeredInstance() orelse return false;
-            if (left == 0) return false;
+            if (left == 0 or SlabAllocator.generationOf(of_node) < self.oldest) return false;
             at = self.free(parent, at, of_node) orelse self.intoContents(at, of_node) orelse return false;
             left -= 1;
             self.below -= 1;
@@ -812,7 +843,7 @@ pub const Slice = struct {
         self.owe(root, plain.storage_bytes + releaseContent(root, plain, self.scope));
         self.trees += 1;
         self.lone += @intFromBool(root.rc_flags.foreign);
-        self.alike = false;
+        self.alike = .no;
         if (!self.leaveStorage(instance)) self.freeNode(instance);
         return true;
     }
@@ -835,20 +866,28 @@ pub const Slice = struct {
         const plain: *const Plain = @ptrCast(@alignCast(vtable.plain_teardown.?));
         const places = Places.of(plain, vtable.state_size) orelse return 0;
         var keeper = storage.keeper();
-        // A type that keeps several objects has a loop of its own, so that no other's asks for more than the one.
-        const freed = if (places.second != 0)
-            self.freeWhileAlike(plain, dead, &keeper, places, .several)
+        // A type that keeps several objects has a loop of its own, so that no other's asks for more than the one. So have the
+        // elements that something listens to, or observes, for the same reason.
+        const freed = if (self.alike == .with_a_word)
+            if (places.second != 0)
+                0
+            else if (places.areMost() and keeper.engine.freesToZero())
+                self.freeWhileAlike(plain, dead, &keeper, most_places, .known, true)
+            else
+                self.freeWhileAlike(plain, dead, &keeper, places, .one, true)
+        else if (places.second != 0)
+            self.freeWhileAlike(plain, dead, &keeper, places, .several, false)
         else if (places.areMost() and keeper.engine.freesToZero())
-            self.freeWhileAlike(plain, dead, &keeper, most_places, .known)
+            self.freeWhileAlike(plain, dead, &keeper, most_places, .known, false)
         else
-            self.freeWhileAlike(plain, dead, &keeper, places, .one);
+            self.freeWhileAlike(plain, dead, &keeper, places, .one, false);
         storage.kept(keeper);
         self.plain += freed;
         self.trees += freed;
         self.bytes += freed * plain.storage_bytes;
         self.lone += @intCast(freed);
         self.in_a_loop += freed;
-        self.alike = false;
+        self.alike = .no;
         return freed;
     }
 
@@ -896,8 +935,10 @@ pub const Slice = struct {
     const most_places = Places.of(@ptrCast(@alignCast(Most.vtable.plain_teardown.?)), @sizeOf(Most.State)).?;
 
     /// The loop of `freeAlike`. `.known`: `places` is, when Crane is compiled, and the heap's freed blocks read zero. `.several`: the type keeps
-    /// more objects than one (`Places.more`).
-    inline fn freeWhileAlike(self: *Slice, plain: *const Plain, dead: []const runtime.lifetime.DeadWrapper, keeper: *runtime.DeadStorage.Keeper, places: Places, comptime which: enum { known, one, several }) usize {
+    /// more objects than one (`Places.more`). `with_a_word`: each has something that its rare word names, and nothing else beside its
+    /// storage, and that goes first (`releaseWord`): a page that makes an element, listens to it and drops it does so a thousand times
+    /// between two collections, and each was asked, found and entered in the books by itself (GitHub #947).
+    inline fn freeWhileAlike(self: *Slice, plain: *const Plain, dead: []const runtime.lifetime.DeadWrapper, keeper: *runtime.DeadStorage.Keeper, places: Places, comptime which: enum { known, one, several }, comptime with_a_word: bool) usize {
         const vtable = self.kept_type.?;
         const name = @intFromPtr(self.static_name.?);
         const document = self.document;
@@ -918,23 +959,32 @@ pub const Slice = struct {
                 @prefetch(state + 64, .{ .rw = .write });
                 @prefetch(state + places.state_bytes - 1, .{ .rw = .write });
             }
+            // And of one nearer, whose State is here by now, what its rare word names.
+            if (comptime with_a_word) if (at >= ahead / 2) {
+                const next = &dead.ptr[at -% ahead / 2];
+                if (SlabAllocator.generationOf(next.instance) == next.generation) {
+                    if (@as(*const NodeBase, @ptrCast(@alignCast(next.target))).rare.placeOf()) |place| @prefetch(place, .{ .rw = .write });
+                }
+            };
             if (!SlabAllocator.standsWith(wrapper.instance, wrapper.generation, wrapper_gone)) break;
             const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
             if (wrapper.instance.vtable != vtable or countsOf(node) != lone_counts or flagsOf(node) & (root_mask | foreign_root) != flags) break;
             // Its flags say it is no leaf.
-            var held = node.rare.address() | node.firstChildAddress() | wordAt(node, places.style) | wordAt(node, places.attributes);
+            var held = node.firstChildAddress() | wordAt(node, places.style) | wordAt(node, places.attributes);
+            if (comptime !with_a_word) held |= node.rare.address();
             if (places.object != 0) held |= wordAt(node, places.object);
             if (comptime which == .several) {
                 held |= wordAt(node, places.second);
                 for (places.more) |other| held |= wordAt(node, other);
             }
             if (held != 0 or node.document_generation != document or wordAt(node, places.name) != name) break;
+            if (comptime with_a_word) if (node.rare.isEmpty() or !rare_data.endsPlainly(node.rare)) break;
             if (builtin.mode == .debug) {
                 invariant.assert(node.wrapper.isEmpty() and node.parent_node == null, @src());
                 setCounts(node, 0);
-                invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.holdsNothing(node, plain), @src());
+                invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.besideStorage(node, plain) == (if (with_a_word) Beside.rare_word else .nothing), @src());
                 invariant.assert(releaseContent(node, plain, self.scope) == 0, @src());
-            }
+            } else if (comptime with_a_word) releaseWord(node, plain);
             if (comptime which == .known) keeper.keepOf(@sizeOf(Most.State), @alignCast(wrapper.instance), stateOfMost(node)) else keeper.keep(@alignCast(wrapper.instance));
             left = at;
         }
@@ -955,25 +1005,35 @@ pub const Slice = struct {
     /// How many nodes before its turn a node's lines are asked for (`freeAlike`): eight take longer than a read of main memory.
     const ahead = 8;
 
-    /// Whether `node` is an element that holds nothing beside its storage, as most a script makes to look at and drop: no
-    /// style, no attribute, and a name whose record is every element's (`static_name`). It is `alike` when that is the last
-    /// one's name.
-    inline fn holdsNothing(self: *Slice, node: *const NodeBase, plain: *const Plain) bool {
+    /// What a node that is freed by itself has beside its storage.
+    const Beside = enum {
+        /// Nothing, as most elements that a script makes to look at and drop: no style, no attribute, nothing rare, and a name whose
+        /// record is every element's.
+        nothing,
+        /// What its rare word names, and nothing else: who listens to it or observes it, or the hold of an object that the collector took.
+        rare_word,
+        more,
+    };
+
+    /// What `node`, whose teardown is a plain one, has beside its storage. It is `alike` when it is an element with little, and its
+    /// name the last one's (`static_name`).
+    inline fn besideStorage(self: *Slice, node: *const NodeBase, plain: *const Plain) Beside {
         const fields = switch (plain.content) {
             .element => |fields| fields,
-            .text, .fragment, .shadow_root => return false,
+            .text, .fragment, .shadow_root => return .more,
         };
         const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
-        if (style.* != null or data.attrs != null or !node.rare.isEmpty()) return false;
+        if (style.* != null or data.attrs != null) return .more;
+        const beside: Beside = if (node.rare.isEmpty()) .nothing else .rare_word;
         if (data.name == self.static_name) {
-            self.alike = true;
-            return true;
+            self.alike = if (beside == .nothing) .bare else .with_a_word;
+            return beside;
         }
         // Its element stands, at its agent's safe point: so does the record.
-        if (!data.name.is_static) return false;
+        if (!data.name.is_static) return .more;
         self.static_name = data.name;
-        return true;
+        return beside;
     }
 
     /// What the free of `node` owes the books: `bytes` of the Browser's DOM memory.
@@ -998,19 +1058,39 @@ pub const Slice = struct {
 
     /// Of a node of another document than the last one's.
     noinline fn changeDocument(self: *Slice, node: *const NodeBase) void {
-        self.leaveDocument();
-        self.document = node.document_generation;
-        self.counts = documentCountsOf(node);
-        self.document_node = node.documentBase();
-        self.kept_type = null;
+        var next = self.before;
+        self.before = self.turn();
+        if (next.document != node.document_generation) {
+            next.tell();
+            next = .{ .document = node.document_generation, .counts = documentCountsOf(node), .document_node = node.documentBase() };
+        }
+        self.document = next.document;
+        self.counts = next.counts;
+        self.left = self.plain - next.nodes;
+        self.lone = next.lone;
+        self.document_node = next.document_node;
+        self.kept_type = next.kept_type;
+        self.kept_in = next.kept_in;
     }
 
-    fn leaveDocument(self: *Slice) void {
-        // A document freed before its nodes took its counts with it.
-        if (self.counts) |counts| {
-            refcount.nodesFreed(counts, @intCast(self.plain - self.left));
-            if (self.lone != 0) refcount.loneTreesFreed(counts, self.document_node, self.lone);
-        }
+    /// The one that has its turn.
+    inline fn turn(self: *const Slice) Turn {
+        return .{
+            .document = self.document,
+            .counts = self.counts,
+            .nodes = self.plain - self.left,
+            .lone = self.lone,
+            .document_node = self.document_node,
+            .kept_type = self.kept_type,
+            .kept_in = self.kept_in,
+        };
+    }
+
+    /// Both are told of all.
+    fn leaveDocuments(self: *Slice) void {
+        self.before.tell();
+        var now = self.turn();
+        now.tell();
         self.left = self.plain;
         self.lone = 0;
     }
@@ -1023,7 +1103,7 @@ pub const Slice = struct {
         self.freeStorage();
         // The figure before the document, whose own tree may be dead with these.
         if (self.whole_trees) instance_bridge.loneNodesFreed(self.scope, nodes, self.bytes) else instance_bridge.nodesFreed(self.scope, nodes, self.bytes);
-        self.leaveDocument();
+        self.leaveDocuments();
         self.settled = self.plain;
         self.bytes = 0;
     }
@@ -1033,6 +1113,7 @@ pub const Slice = struct {
     pub fn chainRan(self: *Slice) void {
         self.document = 0;
         self.counts = null;
+        self.before = .{};
         self.allowed = allowed();
     }
 };
@@ -1080,14 +1161,17 @@ fn releaseList(node: *NodeBase) void {
     @import("observer_registrations.zig").releaseList(node.instance(), node);
 }
 
+/// Release what the rare word of a plain node names: a list, its listeners' or its observers', or the hold of an object that the
+/// collector took.
+inline fn releaseWord(node: *NodeBase, plain: *const Plain) void {
+    if (rare_data.hasListAlone(node.rare)) releaseList(node) else plain.release_kept(&node.rare);
+}
+
 /// Release what a plain node holds beside its storage, as its levels' teardowns do. Answers what its Browser's DOM memory
 /// counts of it still: a text's block. The words that name what went go with the node's storage, so they are written for the
 /// audit alone.
 inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.BrowserScope) usize {
-    // The word of a node that is freed so has a list, its listeners' or its observers', or the hold of an object that the collector took.
-    if (!node.rare.isEmpty()) {
-        if (rare_data.hasListAlone(node.rare)) releaseList(node) else plain.release_kept(&node.rare);
-    }
+    if (!node.rare.isEmpty()) releaseWord(node, plain);
     var held: usize = 0;
     switch (plain.content) {
         .text => {

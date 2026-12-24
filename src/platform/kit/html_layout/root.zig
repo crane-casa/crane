@@ -940,6 +940,7 @@ test {
     _ = text_metrics;
     _ = style;
     _ = replaced;
+    _ = @import("inline.zig");
     _ = @import("layout_test.zig");
     _ = @import("incremental_test.zig");
     _ = @import("depth_test.zig");

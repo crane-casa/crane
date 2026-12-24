@@ -378,7 +378,7 @@ pub const SVGPolylineElement = struct {
         // [SameObject] - Return cached instance
         if (kept_points(state)) |cached| return cached;
         const value = try mixins.SVGAnimatedPoints.get_points(instance);
-        try @import("dom").same_object_cache.made(instance, value, "points", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "points", .per_miss);
         state.own.cached_points = value;
         state.own.cached_points_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -395,7 +395,7 @@ pub const SVGPolylineElement = struct {
         // [SameObject] - Return cached instance
         if (kept_animatedPoints(state)) |cached| return cached;
         const value = try mixins.SVGAnimatedPoints.get_animatedPoints(instance);
-        try @import("dom").same_object_cache.made(instance, value, "animatedPoints", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "animatedPoints", .per_miss);
         state.own.cached_animatedPoints = value;
         state.own.cached_animatedPoints_generation = runtime.SlabAllocator.generationOf(value);
         return value;

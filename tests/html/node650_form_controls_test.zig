@@ -52,7 +52,8 @@ const of_a_button = [_]Marked{
     .{ .change = "node.validity", .word = .object },
     .{ .change = "node.validationMessage", .word = .object },
     .{ .change = "node.setCustomValidity('no')", .word = .object },
-    .{ .change = "node.labels", .word = .object },
+    // A list with no instance, whose hold is spent (GitHub #963).
+    .{ .change = "node.labels", .word = null },
     .{ .change = "globalThis.also = document.createElement('dialog'); node.commandForElement = also", .word = .object },
     .{ .change = "globalThis.also = document.createElement('div'); node.popoverTargetElement = also", .word = .rare },
 };
@@ -62,7 +63,8 @@ const of_a_select = [_]Marked{
     .{ .change = "node.name = 'n'; node.disabled = true; node.form", .word = null },
     .{ .change = "node.validity", .word = .object },
     .{ .change = "node.setCustomValidity('no')", .word = .object },
-    .{ .change = "node.labels", .word = .object },
+    // A list with no instance, whose hold is spent (GitHub #963).
+    .{ .change = "node.labels", .word = null },
     .{ .change = "node.options", .word = .object },
     .{ .change = "node.selectedOptions", .word = .object },
     // The stamp of its insertion.

@@ -2345,6 +2345,11 @@ pub const Moving = struct {
         if (!designationReaches(reached.features, reached.place, node)) self.reached = null;
     }
 
+    /// What moved cannot be told element by element: every style of the document may be another.
+    pub fn everything(self: *Moving) void {
+        self.reached = null;
+    }
+
     /// The marks are counted, as those of any state are: a read that was proven before
     /// them is not after (engine.ReadProof). What is designated does not say so by itself,
     /// for it may be again what it was then.

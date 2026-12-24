@@ -9,7 +9,7 @@
 //! - [[SetPrototypeOf]]: Always returns false for any value except current prototype
 //! - [[PreventExtensions]]: Always returns false
 //! - [[DefineOwnProperty]]: Always returns false
-//! - [[Set]]: Always returns false for own properties
+//! - [[Set]]: ordinary, so false where the receiver is the object itself (it ends in [[DefineOwnProperty]])
 //! - [[Delete]]: Always returns false
 //! - [[GetOwnProperty]]: Returns named elements (elements with id/name attributes)
 //! - [[Get]]: Returns named elements through [[GetOwnProperty]]
@@ -127,19 +127,22 @@ fn makeTemplate(isolate: *v8.Isolate) *v8.FunctionTemplate {
         namedPropertyEnumerator,
         namedPropertyDefiner,
         namedPropertyDescriptor,
-        .kNonMaskingAndOnlyInterceptStrings,
+        // Symbols too: one is refused as a string is, where the object or its
+        // prototype chain has no property of it (`refuse`).
+        .kNonMasking,
     );
 
     // Array-index property names reach the same named steps (the indexed
-    // callbacks below). No setter, enumerator or definer: [[OwnPropertyKeys]]
-    // lists no named property, and a write or a definition with an index
-    // key behaves as it did.
-    v8.v8_ObjectTemplate_SetIndexedPropertyHandlerFull(
+    // callbacks below). No enumerator: [[OwnPropertyKeys]] lists no named
+    // property.
+    v8.v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
         instance_tpl,
         indexedPropertyGetter,
-        null,
+        indexedPropertySetter,
         indexedPropertyQuery,
+        indexedPropertyDeleter,
         null,
+        indexedPropertyDefiner,
         indexedPropertyDescriptor,
     );
 
@@ -395,19 +398,39 @@ fn getNamed(info: *const v8.PropertyCallbackInfo, name: []const u8) v8.Intercept
     return .kNo;
 }
 
+/// [[DefineOwnProperty]] and [[Delete]] "return false" (WebIDL 3.7.4.2 and
+/// 3.7.4.3), for each key; and [[Set]], which is ordinary, does where the
+/// receiver is the object itself, since it ends in [[DefineOwnProperty]] - the
+/// one case V8 asks a setter for. V8 does what a false answer is to the
+/// operation: Reflect's functions return it, sloppy code goes on, and strict
+/// code and Object.defineProperty throw a TypeError. It checks that a refused
+/// operation which throws has thrown (interface.zig refuseDefine), so that one
+/// is thrown here.
+///
+/// The one key that is not refused is the object's own, @@toStringTag, which
+/// is configurable: V8 asks no interceptor about a property that the object
+/// has, unless the interceptor masks, and a masking one would run at each
+/// lookup of a member that every window inherits. (The tag's definition and
+/// deletion fail WPT webidl/ecmascript-binding/
+/// window-named-properties-object.html's [[DefineOwnProperty]] and [[Delete]],
+/// as in Chrome; Firefox and Safari have a proxy there.)
+fn refuse(info: anytype, comptime message: [:0]const u8) v8.Intercepted {
+    if (comptime @TypeOf(info) == *const v8.PropertyCallbackInfoBoolean) info.setFalse() else info.setReturnValueBool(false);
+    if (info.shouldThrowOnError()) conv.throwTypeError(info.getIsolate(), message);
+    return .kYes;
+}
+
+const refused_set = "Cannot set a property of a window's named properties object";
+const refused_delete = "Cannot delete a property of a window's named properties object";
+const refused_define = "Cannot define a property of a window's named properties object";
+
 /// Named property setter - [[Set]] for WindowProperties
-/// Per WebIDL §3.7.4: [[Set]] on WindowProperties ALWAYS throws TypeError
-/// This applies to ALL properties, not just named properties
 fn namedPropertySetter(
     _: *v8.Name,
     _: *v8.Value,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
-    const isolate = info.getIsolate();
-
-    // WindowProperties is immutable - [[Set]] always throws TypeError
-    conv.throwTypeError(isolate, "Cannot set property on WindowProperties object");
-    return .kYes;
+    return refuse(info, refused_set);
 }
 
 /// Named property query - [[HasProperty]] for WindowProperties
@@ -435,31 +458,20 @@ fn queryNamed(info: *const v8.PropertyCallbackInfo, name: []const u8) v8.Interce
 }
 
 /// Named property deleter - [[Delete]] for WindowProperties
-/// Per WebIDL §3.7.4: [[Delete]] on WindowProperties ALWAYS throws TypeError
-/// This applies to ALL properties, not just named properties
 fn namedPropertyDeleter(
     _: *v8.Name,
     info: *const v8.PropertyCallbackInfo,
 ) callconv(.c) v8.Intercepted {
-    const isolate = info.getIsolate();
-
-    // WindowProperties is immutable - [[Delete]] always throws TypeError
-    conv.throwTypeError(isolate, "Cannot delete property on WindowProperties object");
-    return .kYes;
+    return refuse(info, refused_delete);
 }
 
 /// Named property definer - [[DefineOwnProperty]] for WindowProperties
-/// Per WebIDL §3.7.4: [[DefineOwnProperty]] on WindowProperties ALWAYS throws TypeError
 fn namedPropertyDefiner(
     _: *v8.Name,
     _: *const v8.PropertyDescriptor,
     info: *const v8.PropertyCallbackInfoBoolean,
 ) callconv(.c) v8.Intercepted {
-    const isolate = info.getIsolate();
-
-    // WindowProperties doesn't support [[DefineOwnProperty]] - always throws TypeError
-    conv.throwTypeError(isolate, "Cannot define property on WindowProperties object");
-    return .kYes;
+    return refuse(info, refused_define);
 }
 
 /// Named property enumerator - [[OwnPropertyKeys]] for WindowProperties
@@ -608,6 +620,18 @@ fn indexedPropertyDescriptor(index: u32, info: *const v8.PropertyCallbackInfo) c
     return describeNamed(info, name);
 }
 
+fn indexedPropertySetter(_: u32, _: *v8.Value, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+    return refuse(info, refused_set);
+}
+
+fn indexedPropertyDeleter(_: u32, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+    return refuse(info, refused_delete);
+}
+
+fn indexedPropertyDefiner(_: u32, _: *const v8.PropertyDescriptor, info: *const v8.PropertyCallbackInfoBoolean) callconv(.c) v8.Intercepted {
+    return refuse(info, refused_define);
+}
+
 /// `desc[key] = value`, releasing the key handle it makes.
 fn setDescriptorField(isolate: *v8.Isolate, context: *v8.Context, desc: *v8.Object, comptime key: []const u8, value: *v8.Value) void {
     const key_str = v8.v8_String_NewFromUtf8(isolate, key.ptr, key.len) orelse return;
@@ -634,4 +658,7 @@ pub fn registerExternalReferences() void {
     ext_refs.registerPointer(@intFromPtr(&indexedPropertyGetter));
     ext_refs.registerPointer(@intFromPtr(&indexedPropertyQuery));
     ext_refs.registerPointer(@intFromPtr(&indexedPropertyDescriptor));
+    ext_refs.registerPointer(@intFromPtr(&indexedPropertySetter));
+    ext_refs.registerPointer(@intFromPtr(&indexedPropertyDeleter));
+    ext_refs.registerPointer(@intFromPtr(&indexedPropertyDefiner));
 }

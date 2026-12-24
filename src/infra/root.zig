@@ -56,7 +56,6 @@ pub const InfraError = string.InfraError;
 pub const Moment = time.Moment;
 pub const Duration = time.Duration;
 pub const AncestorBloomFilter = ancestor_bloom_filter.AncestorBloomFilter;
-pub const AncestorHashes = ancestor_bloom_filter.AncestorHashes;
 pub const hashString = ancestor_bloom_filter.hashString;
 pub const hashStringLower = ancestor_bloom_filter.hashStringLower;
 

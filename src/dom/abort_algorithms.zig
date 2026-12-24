@@ -143,8 +143,23 @@ pub const Implementation = struct {
     create_dependent: *const fn (ctx: runtime.Context, signals: []const *runtime.Instance) anyerror!*runtime.Instance,
     /// DOM "signal abort" on `signal` with `reason` (borrowed; undefined for
     /// none, which makes a new "AbortError" DOMException).
-    signal_abort: *const fn (signal: *runtime.Instance, reason: runtime.JSValue) anyerror!void,
+    signal_abort: *const fn (signal: *runtime.Instance, reason: runtime.JSValue, kept: Kept) anyerror!void,
 };
+
+/// Whether the caller of "signal abort" says that the signal stays to the end
+/// of the steps, whatever the script that they run lets go of: a page's script
+/// that calls `controller.abort()` has the controller's wrapper in its frame,
+/// and that names the signal's.
+pub const Kept = enum { by_caller, unasked };
+
+/// The message of abort()'s reason, a new "AbortError" DOMException: DOM
+/// leaves it to the implementation. Probed 2026-11-22 (lane react1): Chrome
+/// "signal is aborted without reason", Firefox "The operation was aborted. ",
+/// Safari "The operation was aborted."; golden rule 2 with all three
+/// differing, mechanism by mechanism (the wording Firefox's and Safari's, no
+/// trailing space Chrome's and Safari's): Safari's string.
+/// tests/wpt/crane/react1-abort-reason-messages.html.
+pub const default_message = "The operation was aborted.";
 
 /// Process-wide, written once at start-up (process_start.zig).
 var implementation: Hook(?Implementation) = .init(null);
@@ -170,10 +185,11 @@ pub fn createDependent(ctx: runtime.Context, signals: []const *runtime.Instance)
 }
 
 /// DOM § 3.3 "signal abort" given `signal` and `reason` (borrowed; undefined
-/// when not given): AbortController's abort() runs it on its signal.
-pub fn signalAbort(signal: *runtime.Instance, reason: runtime.JSValue) !void {
+/// when not given): AbortController's abort() runs it on its signal. An error
+/// is one from before the first step was taken.
+pub fn signalAbort(signal: *runtime.Instance, reason: runtime.JSValue, kept: Kept) !void {
     const impl = implementation.get() orelse return error.NotSupported;
-    return impl.signal_abort(signal, reason);
+    return impl.signal_abort(signal, reason, kept);
 }
 
 /// "Remove an algorithm from an AbortSignal": every algorithm whose `ctx`

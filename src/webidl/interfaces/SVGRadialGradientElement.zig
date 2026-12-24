@@ -388,7 +388,7 @@ pub const SVGRadialGradientElement = struct {
         // [SameObject] - Return cached instance
         if (kept_cx(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_cx(instance);
-        try @import("dom").same_object_cache.made(instance, value, "cx", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "cx", .per_miss);
         state.own.cached_cx = value;
         state.own.cached_cx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -406,7 +406,7 @@ pub const SVGRadialGradientElement = struct {
         // [SameObject] - Return cached instance
         if (kept_cy(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_cy(instance);
-        try @import("dom").same_object_cache.made(instance, value, "cy", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "cy", .per_miss);
         state.own.cached_cy = value;
         state.own.cached_cy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -424,7 +424,7 @@ pub const SVGRadialGradientElement = struct {
         // [SameObject] - Return cached instance
         if (kept_r(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_r(instance);
-        try @import("dom").same_object_cache.made(instance, value, "r", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "r", .per_miss);
         state.own.cached_r = value;
         state.own.cached_r_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -442,7 +442,7 @@ pub const SVGRadialGradientElement = struct {
         // [SameObject] - Return cached instance
         if (kept_fx(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_fx(instance);
-        try @import("dom").same_object_cache.made(instance, value, "fx", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "fx", .per_miss);
         state.own.cached_fx = value;
         state.own.cached_fx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -460,7 +460,7 @@ pub const SVGRadialGradientElement = struct {
         // [SameObject] - Return cached instance
         if (kept_fy(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_fy(instance);
-        try @import("dom").same_object_cache.made(instance, value, "fy", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "fy", .per_miss);
         state.own.cached_fy = value;
         state.own.cached_fy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -478,7 +478,7 @@ pub const SVGRadialGradientElement = struct {
         // [SameObject] - Return cached instance
         if (kept_fr(state)) |cached| return cached;
         const value = try SVGRadialGradientElementImpl.get_fr(instance);
-        try @import("dom").same_object_cache.made(instance, value, "fr", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "fr", .per_miss);
         state.own.cached_fr = value;
         state.own.cached_fr_generation = runtime.SlabAllocator.generationOf(value);
         return value;

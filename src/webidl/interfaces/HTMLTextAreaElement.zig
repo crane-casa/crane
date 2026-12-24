@@ -750,6 +750,8 @@ pub const HTMLTextAreaElement = struct {
         return try HTMLTextAreaElementImpl.get_validationMessage(instance);
     }
 
+    pub const kept_labels = HTMLTextAreaElementImpl.kept_labels;
+
     pub fn get_labels(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_labels) @compileError("HTMLTextAreaElementImpl declares no get_labels: HTMLTextAreaElement.labels is not implemented");
         return try HTMLTextAreaElementImpl.get_labels(instance);
@@ -938,5 +940,14 @@ pub const HTMLTextAreaElement = struct {
         .call_setSelectionRange = @hasDecl(HTMLTextAreaElementImpl, "call_setSelectionRange"),
         .call_checkValidity = @hasDecl(HTMLTextAreaElementImpl, "call_checkValidity"),
         .call_constructor = @hasDecl(HTMLTextAreaElementImpl, "call_constructor"),
+    };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_labels", "NodeList", "own_list_object", "", 11 },
     };
 };

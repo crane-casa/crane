@@ -562,8 +562,8 @@ const EveryFloat = struct {
         var l = left_edge;
         var r = right_edge;
         for (self.items.items) |f| {
-            // No position is within both.
-            if (!f.hasArea() or @max(y0, f.y0) >= @min(y1, f.y1)) continue;
+            // No position is within both, but for a rounding.
+            if (!f.hasArea() or @max(y0, f.y0) >= @min(y1, f.y1) - 0.001) continue;
             switch (f.side) {
                 .left => l = @max(l, f.x1),
                 .right => r = @min(r, f.x0),
@@ -611,6 +611,16 @@ const EveryFloat = struct {
     }
 };
 
+/// Positions that are one but for their last digits: of two floats that end at one place by two sums, either is the lowest.
+fn expectSamePlaces(expected: []const ?f64, actual: []const ?f64) !void {
+    for (expected, actual) |e, a| {
+        if (e == null and a == null) continue;
+        if (e != null and a != null and @abs(e.? - a.?) < 0.002) continue;
+        std.debug.print("{any} expected, not {any}\n", .{ expected, actual });
+        return error.TestExpectedEqual;
+    }
+}
+
 test "a formatting context's floats answer what a reading of every one of them does (CSS 2 9.5)" {
     for (0..300) |round| {
         var prng: std.Random.DefaultPrng = .init(round);
@@ -640,14 +650,15 @@ test "a formatting context's floats answer what a reading of every one of them d
             const met = @max(0, cursor - step(random, unit, 0, 3));
             const expected = try every.place(side, w, h, met, l, r);
             const x, const y = try floats.place(testing.allocator, side, w, h, met, l, r);
-            try testing.expectEqual(expected, [2]f64{ x, y });
-            for ([_]platform.LayoutStyle.Clear{ .none, .left, .right, .both }) |clear| try testing.expectEqual(every.clearance(clear), floats.clearance(clear));
-            try testing.expectEqual(every.clearance(.both), floats.lowest());
+            try expectSamePlaces(&.{ expected[0], expected[1] }, &.{ x, y });
+            for ([_]platform.LayoutStyle.Clear{ .none, .left, .right, .both }) |clear| try expectSamePlaces(&.{every.clearance(clear)}, &.{floats.clearance(clear)});
+            try expectSamePlaces(&.{every.clearance(.both)}, &.{floats.lowest()});
             for (0..4) |_| {
                 const from = step(random, unit, -2, 2 + @as(i32, @intFromFloat(@max(0, floats.lowest().?) / unit)));
                 const to = from + ([_]f64{ 0.5, 1, 20, 90 })[random.uintLessThan(usize, 4)];
                 const answer_l, const answer_r = floats.band(from, to, l, r);
-                try testing.expectEqual(every.band(from, to, l, r), [2]f64{ answer_l, answer_r });
+                const read_l, const read_r = every.band(from, to, l, r);
+                try expectSamePlaces(&.{ read_l, read_r }, &.{ answer_l, answer_r });
             }
         }
     }
@@ -2174,7 +2185,7 @@ fn expectParagraphs(cases: []const Paragraph) !void {
         for (case.parts) |part| try case.make(part, &f.tree, box, &made);
         f.start();
         const metrics = f.layout.layoutBox(TestTree.document, .{ .id = box }).?;
-        var same = metrics.offset.height == case.height and metrics.scroll_width == case.scroll_width;
+        var same = @abs(metrics.offset.height - case.height) < 0.01 and metrics.scroll_width == case.scroll_width;
         if (!same) std.debug.print("{s}: {d} high, {d} to scroll; {d} and {d} expected\n", .{ case.what, metrics.offset.height, metrics.scroll_width, case.height, case.scroll_width });
         for (made.items, 0..) |one, i| {
             const rects = try f.layout.clientRects(TestTree.document, .{ .id = one.node }, testing.allocator);
@@ -2250,6 +2261,67 @@ test "a line whose first word has no room beside a float begins below it, in a b
         .{ .what = "a word with a float in it, which stays beside it", .height = 20, .scroll_width = 200, .parts = &.{ .span(twelve, &.{xywh(30, 5, 120, 10)}), floatAt(.left, 30, &.{xywh(0, 0, 30, 15)}), .span("XXXXX", &.{xywh(150, 5, 50, 10)}) } },
         .{ .what = "the same after another word", .height = 40, .scroll_width = 200, .parts = &.{ .span("XXX XXXXXXXXXXXX", &.{ xywh(0, 5, 30, 10), xywh(30, 25, 120, 10) }), floatAt(.left, 30, &.{xywh(0, 20, 30, 15)}), .span("XXXXX", &.{xywh(150, 25, 50, 10)}) } },
         .{ .what = "a block that does not wrap", .wrap = .nowrap, .height = 20, .scroll_width = 220, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span(twelve, &.{xywh(100, 5, 120, 10)}) } },
+    });
+}
+
+test "a line with no room beside a float is beside it no more below it, whatever the heights are (CSS 2 9.5; GitHub #1126)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var context = sized(test_tree.block(), 180, null);
+    context.display = .{ .outer = .block, .inner = .flow_root };
+    const Pair = struct { bottom: f64, top: f64, box: u64, word: u64 };
+    var pairs: std.ArrayList(Pair) = .empty;
+    defer pairs.deinit(testing.allocator);
+    // Tenths of a px, thirds of one and lines of 1.15em, in the two orders.
+    for ([_]f64{ 0.1, 1.0 / 3.0, 18.4 }) |unit| for (1..24) |i| for (1..40) |k| {
+        const top = unit * @as(f64, @floatFromInt(i));
+        const bottom = 0.1 * @as(f64, @floatFromInt(i + 7 * k));
+        const box = try f.tree.element(body, "div", context);
+        _ = try f.tree.element(box, "i", floated(sized(test_tree.block(), 100, bottom), .left));
+        _ = try f.tree.element(box, "div", sized(test_tree.block(), null, top));
+        const p = try f.tree.element(box, "p", lineHeight(test_tree.block(), 20));
+        const word = try f.tree.element(p, "span", lineHeight(test_tree.inlineBox(), 20));
+        _ = try f.tree.text(word, "XXXXXXXXXXXX");
+        try pairs.append(testing.allocator, .{ .bottom = bottom, .top = top, .box = box, .word = word });
+    };
+    f.start();
+    var wrong: usize = 0;
+    for (pairs.items) |pair| {
+        const box = try f.rect(pair.box);
+        const word = try f.rect(pair.word);
+        if (@abs(word.x) < 0.01 and @abs(word.y - box.y - 5 - @max(pair.bottom, pair.top)) < 0.01) continue;
+        if (wrong < 10) std.debug.print("a float {d} high, a block {d} down: the word is at {d}, {d}\n", .{ pair.bottom, pair.top, word.x, word.y - box.y });
+        wrong += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "what is in a block that clears a float is laid out below the float, not beside it (CSS 2 9.5.2; as Chrome 159, Firefox 161 and Safari 27.3; GitHub #1128)" {
+    var left = test_tree.block();
+    left.clear = .left;
+    var both = left;
+    both.clear = .both;
+    var context = both;
+    context.display = .{ .outer = .block, .inner = .flow_root };
+    var right = left;
+    right.clear = .right;
+    const beside = floatAt(.left, 100, &.{xywh(0, 0, 100, 15)});
+    const word: Part = .span("X", &.{xywh(0, 20, 10, 10)});
+    const line = [_]Rect{xywh(0, 15, 180, 20)};
+    const tall: Part = .{ .style = floated(sized(test_tree.block(), 50, 60), .right), .rects = &.{xywh(130, 0, 50, 60)} };
+    const low: Part = .{ .style = floated(sized(test_tree.block(), 100, 2.9), .left) };
+    try expectParagraphs(&.{
+        .{ .what = "a paragraph", .height = 35, .parts = &.{ beside, .{ .style = left, .rects = &line, .parts = &.{word} } } },
+        .{ .what = "words beside a right float", .height = 35, .parts = &.{ floatAt(.right, 100, &.{xywh(80, 0, 100, 15)}), .{ .style = both, .rects = &line, .parts = &.{.span("XXXX XXXX XXXX", &.{xywh(0, 20, 140, 10)})} } } },
+        .{ .what = "a paragraph in a block that clears", .height = 35, .parts = &.{ beside, .{ .style = both, .rects = &line, .parts = &.{.{ .style = test_tree.block(), .rects = &line, .parts = &.{word} }} } } },
+        .{ .what = "a footer below two columns that fill the width", .height = 35, .parts = &.{ beside, floatAt(.left, 80, &.{xywh(100, 0, 80, 15)}), .{ .name = "footer", .style = both, .rects = &line, .parts = &.{word} } } },
+        .{ .what = "a formatting context", .height = 35, .parts = &.{ beside, .{ .style = context, .rects = &line, .parts = &.{word} } } },
+        .{ .what = "with a float in it", .height = 35, .parts = &.{ beside, .{ .style = both, .rects = &line, .parts = &.{ floatAt(.left, 20, &.{xywh(0, 15, 20, 15)}), .span("X", &.{xywh(20, 20, 10, 10)}) } } } },
+        .{ .what = "with a margin above it", .height = 35, .parts = &.{ beside, .{ .style = withMargins(left, .{ 5, 0, 0, 0 }), .rects = &line, .parts = &.{word} } } },
+        .{ .what = "clear: left beside a longer right float", .height = 55, .parts = &.{ beside, tall, .{ .style = left, .rects = &.{xywh(0, 15, 180, 40)}, .parts = &.{.span("XXXXX XXXXX XXXXX", &.{ xywh(0, 20, 110, 10), xywh(0, 40, 50, 10) })} } } },
+        .{ .what = "clear: right beside a left float", .height = 20, .parts = &.{ beside, .{ .style = right, .rects = &.{xywh(0, 0, 180, 20)}, .parts = &.{.span("X", &.{xywh(100, 5, 10, 10)})} } } },
+        .{ .what = "heights with fractions", .height = 22.9, .parts = &.{ low, .{ .style = sized(test_tree.block(), null, 0.8) }, .{ .style = test_tree.block(), .parts = &.{.{ .style = left, .rects = &.{xywh(0, 2.9, 180, 20)}, .parts = &.{.span("X", &.{xywh(0, 7.9, 10, 10)})} }} } } },
     });
 }
 

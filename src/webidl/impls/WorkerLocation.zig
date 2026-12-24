@@ -85,7 +85,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// string by hand and found a scheme only after "://", so a data: worker's protocol was "" and its pathname "/".
 fn textOf(internal: *InternalState) !*const url_serializer.Text {
     if (internal.text == null) {
-        var record = api_parser.parseURL(internal.allocator, internal.internal_location.getHref(), null) catch return error.NotImplemented;
+        var record = api_parser.parseURL(internal.allocator, internal.internal_location.getHref(), null) catch return error.InvalidStateError;
         defer record.deinit();
         internal.text = try .of(internal.allocator, &record);
     }
@@ -95,7 +95,7 @@ fn textOf(internal: *InternalState) !*const url_serializer.Text {
 /// `part`'s getter: "return" the part "of this's WorkerGlobalScope object's url", OWNED by the realm's allocator, which the binding frees
 /// it with.
 fn read(instance: *runtime.Instance, comptime part: Part) !runtime.USVString {
-    const internal = (instance.stateAs(State) orelse return error.NotImplemented).own._internal orelse return error.NotImplemented;
+    const internal = (instance.stateAs(State) orelse return error.InvalidStateError).own._internal orelse return error.InvalidStateError;
     return instance.ctx.allocator.dupe(u8, (try textOf(internal)).get(part).?);
 }
 
@@ -119,11 +119,8 @@ pub fn direct_href(location: *const State) error{AskGeneric}![]const u8 {
 /// "The origin attribute must return the serialization of the WorkerLocation
 /// object's url's origin."
 pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        return instance.ctx.allocator.dupe(u8, internal.internal_location.getOrigin());
-    }
-    return error.NotImplemented;
+    const internal = (instance.stateAs(State) orelse return error.InvalidStateError).own._internal orelse return error.InvalidStateError;
+    return instance.ctx.allocator.dupe(u8, internal.internal_location.getOrigin());
 }
 
 pub fn direct_origin(location: *const State) error{AskGeneric}![]const u8 {

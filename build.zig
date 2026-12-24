@@ -6550,6 +6550,10 @@ pub fn build(b: *std.Build) void {
     // chat.local's apple_m4 lacks: keepdrop1's SIGILL (docs/lessons/
     // workflow-a-native-cpu-default-binds-every-pool-binary-to-the-mac-that-
     // built-it.md).
+    // How this tree links the crane it is frozen beside, for BUILD_INFO
+    // (`perf_bench toolchain`'s link=, GitHub #805).
+    const crane_link_options = b.addOptions();
+    crane_link_options.addOption([]const u8, "link", if (crane_release.lto == null) "plain" else b.fmt("whole-{d}", .{kit_build.link_time_parts}));
     const perf_bench_module = b.createModule(.{
         .root_source_file = b.path("tools/perf_bench/main.zig"),
         .target = target,
@@ -6566,6 +6570,7 @@ pub fn build(b: *std.Build) void {
             // The cost-row map and the memory list (lane costfast1), shared
             // with merge_gate.
             .{ .name = "cost_rows", .module = b.createModule(.{ .root_source_file = b.path("tools/cost_rows.zig"), .target = target, .optimize = .ReleaseSafe }) },
+            .{ .name = "crane_link", .module = crane_link_options.createModule() },
         },
     });
     const perf_bench_exe = b.addExecutable(.{ .name = "perf_bench", .root_module = perf_bench_module });
@@ -8498,18 +8503,18 @@ pub fn build(b: *std.Build) void {
     // bug-finding runner carries `.full` everywhere, every kit C library
     // included, and the runtime it calls.
     const checked_builds = [_]CheckedBuild{
-        .{ .exe = wpt_runner_exe.exe, .program = wpt_runner_exe.program, .root = .root(production_build.modes), .c = production_c, .lto = production_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = production_build.modes.engine_headers_checked, .crane_modules = ownModuleMode(production_build.modes, system_library), .step = wpt_runner_step },
-        .{ .exe = bug_finding_runner.exe, .program = bug_finding_runner.program, .root = .root(bug_finding_build.modes), .c = bug_finding_c, .lto = bug_finding_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = bug_finding_build.modes.engine_headers_checked, .crane_modules = ownModuleMode(bug_finding_build.modes, system_library), .step = bug_finding_step },
+        .{ .exe = wpt_runner_exe.exe, .program = wpt_runner_exe.program, .has_lto = wpt_runner_exe.lto, .root = .root(production_build.modes), .c = production_c, .lto = production_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = production_build.modes.engine_headers_checked, .crane_modules = ownModuleMode(production_build.modes, system_library), .step = wpt_runner_step },
+        .{ .exe = bug_finding_runner.exe, .program = bug_finding_runner.program, .has_lto = bug_finding_runner.lto, .root = .root(bug_finding_build.modes), .c = bug_finding_c, .lto = bug_finding_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = bug_finding_build.modes.engine_headers_checked, .crane_modules = ownModuleMode(bug_finding_build.modes, system_library), .step = bug_finding_step },
         // The release crane, Crane as it ships, on the production graph in
         // its modes (lane norepl1: the binary the merge smoke proves).
-        .{ .exe = crane_release_exe, .program = crane_release.program, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_release_modes.engine_headers_checked, .crane_modules = ownModuleMode(crane_release_modes, system_library), .step = crane_release_step },
+        .{ .exe = crane_release_exe, .program = crane_release.program, .has_lto = crane_release.lto, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_release_modes.engine_headers_checked, .crane_modules = ownModuleMode(crane_release_modes, system_library), .step = crane_release_step },
         // The library as it is developed against, and as it ships
         // (libcrane.a), the second on the release crane's graph.
-        .{ .name = "libcrane.a (crane-lib)", .exe = crane_lib, .program = crane_lib.root_module, .root = shared_c, .c = shared_c, .lto = null, .engine_headers_checked = true, .crane_modules = optimize, .step = null },
-        .{ .name = "libcrane.a (crane-lib-release)", .exe = crane_lib_release, .program = crane_lib_release.root_module, .root = .root(crane_lib_release_modes), .c = production_c, .lto = crane_lib_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_lib_release_modes.engine_headers_checked, .crane_modules = ownModuleMode(crane_lib_release_modes, system_library), .step = null },
+        .{ .name = "libcrane.a (crane-lib)", .exe = crane_lib, .program = crane_lib.root_module, .has_lto = crane_lib.lto, .root = shared_c, .c = shared_c, .lto = null, .engine_headers_checked = true, .crane_modules = optimize, .step = null },
+        .{ .name = "libcrane.a (crane-lib-release)", .exe = crane_lib_release, .program = crane_lib_release.root_module, .has_lto = crane_lib_release.lto, .root = .root(crane_lib_release_modes), .c = production_c, .lto = crane_lib_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_lib_release_modes.engine_headers_checked, .crane_modules = ownModuleMode(crane_lib_release_modes, system_library), .step = null },
         // gc_bench is built on the shared graph, and its modules take its
         // root's mode: it measures, and Crane's Debug checks are not measured.
-        .{ .exe = gc_bench_exe, .program = gc_bench.program, .root = .root(gc_bench_modes), .c = shared_c, .lto = gc_bench_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = gc_bench_modes.engine_headers_checked, .crane_modules = null, .step = null },
+        .{ .exe = gc_bench_exe, .program = gc_bench.program, .has_lto = gc_bench.lto, .root = .root(gc_bench_modes), .c = shared_c, .lto = gc_bench_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = gc_bench_modes.engine_headers_checked, .crane_modules = null, .step = null },
     };
     checkLinkedC(b, &engine, &checked_builds);
     // And once built, each of the three binaries is read back: its symbol
@@ -8664,6 +8669,8 @@ const CheckedBuild = struct {
     program: *std.Build.Module,
     root: CModes,
     c: CModes,
+    /// How it is optimized as a whole at its link, and how its modes say.
+    has_lto: ?std.zig.LtoMode,
     lto: ?std.zig.LtoMode,
     engine_headers_checked: bool,
     /// The mode of its Crane modules; null for a program built on the shared
@@ -8737,7 +8744,7 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
         }) catch @panic("OOM");
         executables.append(gpa, .{
             .build = checked.label(),
-            .has = checked.exe.lto,
+            .has = checked.has_lto,
             .want = checked.lto,
             .link_apart = checked.exe.root_module.root_source_file == null,
         }) catch @panic("OOM");
@@ -8927,8 +8934,9 @@ const WptRunnerContext = struct {
 /// One built WPT runner (`addWptRunner`).
 const WptRunner = struct {
     exe: *std.Build.Step.Compile,
-    /// main.zig's module (`Program.program`).
+    /// main.zig's module, and how the runner is optimized at its link (`Program`).
     program: *std.Build.Module,
+    lto: ?std.zig.LtoMode,
     install: *std.Build.Step.InstallArtifact,
     /// The runner without a binary, for check-target: no snapshot (nothing
     /// runs), no link.
@@ -9048,7 +9056,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     const check = addCompileCheck(b, b.fmt("{s}_check", .{which.binaryName()}), "tests/wpt_runner/main.zig", ctx.target, config.modes.root, imports, ctx.engine);
     check.root_module.addOptions("wpt_options", options);
     ctx.check_target.dependOn(&check.step);
-    return .{ .exe = exe, .program = runner.program, .install = install, .check = check };
+    return .{ .exe = exe, .program = runner.program, .lto = runner.lto, .install = install, .check = check };
 }
 
 /// A program that links the engine, as `addProgram` made it.
@@ -9057,6 +9065,8 @@ const Program = struct {
     /// Its root file's module, which names what it is made of. `exe`'s own,
     /// except where the link is a step apart: that one's has no root file.
     program: *std.Build.Module,
+    /// How it is optimized as a whole at its link; null: not at all.
+    lto: ?std.zig.LtoMode,
 };
 
 /// What `addProgram` makes a program from.
@@ -9073,20 +9083,19 @@ const ProgramRequest = struct {
 
 /// A program that links the engine: the release crane, a WPT runner,
 /// gc_bench. Where its modes ask for it and the toolchain can do it for the
-/// target, it is optimized as a whole at its link (GitHub #746), in two steps
-/// in place of one (GitHub #970):
+/// target, it is optimized as a whole at its link (GitHub #746), in three
+/// steps in place of one:
 ///
 /// 1. The compile, down to LLVM's code and no further.
-/// 2. The link: that code, the engine adapter's C++ as code too, and every
-///    library the program links (`addLinkOf`). The linker optimizes the code as
-///    one program. The step compiles no Zig and has no root file.
+/// 2. The optimizer (kit_build.zig `optimizeAtLink`): that code and the engine
+///    adapter's C++, as code too, optimized as one program and turned into
+///    machine code by as many threads as it has parts (GitHub #805).
+/// 3. The link: those objects and every library the program links
+///    (`addLinkOf`). The step compiles no Zig and has no root file.
 ///
 /// As one step the compiler starts the linker as its child and waits for it
-/// with all the memory of the compile: 14 GB that nothing reads, beside the 13
-/// the linker needs. The program is the same byte for byte: the compiler hands
-/// its linker the very code it writes here (Zig's zig_llvm.cpp writes one
-/// module to both files), and the linker gets the same inputs in one order -
-/// the libraries, the engine adapter's C++, the Zig.
+/// with all the memory of the compile: 14 GB that nothing reads, beside what
+/// the optimizer needs (GitHub #970). And one thread makes the machine code.
 ///
 /// Everywhere else it is one compile step. The caller adds what else the
 /// executable links or bundles, and nothing to the program's modules: they are
@@ -9098,7 +9107,7 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     const lto = request.modes.linkTimeOptimization(kit_build.linkTimeOptimization(program.resolved_target.?.result)) orelse {
         const exe = b.addExecutable(.{ .name = request.name, .root_module = program });
         engine.link(b, program, link);
-        return .{ .exe = exe, .program = program };
+        return .{ .exe = exe, .program = program, .lto = null };
     };
 
     const compiled = b.addExecutable(.{ .name = request.name, .root_module = program });
@@ -9115,15 +9124,26 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
             .sanitize_c = program.sanitize_c,
         }),
     });
-    exe.lto = lto;
     var code: std.ArrayList(std.Build.LazyPath) = .empty;
     link.code = &code;
     engine.link(b, exe.root_module, link);
     addLinkOf(b, compiled, exe.root_module);
-    // An object to the linker, by what the compiler goes by: its name.
-    code.append(b.allocator, b.addWriteFiles().addCopyFile(compiled.getEmittedLlvmBc(), b.fmt("{s}.o", .{request.name}))) catch @panic("OOM");
-    for (code.items) |object| exe.root_module.addObjectFile(object);
-    return .{ .exe = exe, .program = program };
+    // Every archive of the program's link, the libraries this build makes as
+    // well as the engine's own.
+    var archives: std.ArrayList(std.Build.LazyPath) = .empty;
+    for (exe.root_module.link_objects.items) |object| switch (object) {
+        .static_path => |path| archives.append(b.allocator, path) catch @panic("OOM"),
+        .other_step => |made| if (!made.isDynamicLibrary()) archives.append(b.allocator, made.getEmittedBin()) catch @panic("OOM"),
+        .system_lib, .assembly_file, .c_source_file, .c_source_files, .win32_resource_file => {},
+    };
+    code.append(b.allocator, compiled.getEmittedLlvmBc()) catch @panic("OOM");
+    for (kit_build.optimizeAtLink(b, .{
+        .name = request.name,
+        .target = program.resolved_target.?.result,
+        .code = code.items,
+        .archives = archives.items,
+    })) |object| exe.root_module.addObjectFile(object);
+    return .{ .exe = exe, .program = program, .lto = lto };
 }
 
 /// Everything `compiled` would link, on `into`, in the order in which Zig puts it
@@ -9590,6 +9610,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .root_source_file = b.path("src/css/root.zig"),
         .target = target,
     });
+    css_mod.addImport("infra", infra_mod);
     css_mod.addImport("quirks", quirks_mod);
     // The CSSOM's model (src/dom/cssom.zig) holds a sheet's parsed rules.
     dom_mod.addImport("css", css_mod);

@@ -9,6 +9,10 @@
 //! the record's own stamp, whose word the place's number takes, is back when
 //! the hold ends. How much a hold costs is the instruction pair's to say
 //! (observers.resize-construct).
+//!
+//! An observer that has no anchor yet (young_objects.zig) is held by the weak
+//! handle it has or gets then, which is made strong: node650_young_objects_test.zig.
+//! The pages here give each its anchor from the start.
 
 const std = @import("std");
 const testing = std.testing;
@@ -16,6 +20,7 @@ const runtime = @import("runtime");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 const fixture = @import("evt657_page.zig");
+const settled_from_the_start = @import("settled_from_the_start.zig");
 
 const Cell = v8.wrapper_cache_mod.Cell;
 
@@ -42,6 +47,7 @@ fn cellOf(page: *fixture.Page, name: []const u8) !*Cell {
 test "node650: observers are held while they observe, their places are reused, and the last hold gives them back" {
     var page = try fixture.Page.make();
     defer page.end();
+    settled_from_the_start.from(page.realm);
     const before = strong();
     try fixture.ok(page.realm,
         \\globalThis.refs = [];
@@ -80,6 +86,7 @@ test "node650: observers are held while they observe, their places are reused, a
 test "node650: one observer that starts and stops a thousand times takes one place" {
     var page = try fixture.Page.make();
     defer page.end();
+    settled_from_the_start.from(page.realm);
     try fixture.ok(page.realm, "globalThis.o = new ResizeObserver(() => {}); o.observe(document.body); 'ok'");
     const one = strong();
     try fixture.ok(page.realm, "for (let i = 0; i < 1000; i++) { o.disconnect(); o.observe(document.body); } 'ok'");
@@ -91,6 +98,7 @@ test "node650: one observer that starts and stops a thousand times takes one pla
 test "node650: a record's stamp waits in its handle's place and is back when the hold ends" {
     var page = try fixture.Page.make();
     defer page.end();
+    settled_from_the_start.from(page.realm);
     try fixture.ok(page.realm, "globalThis.o = new ResizeObserver(() => {}); globalThis.p = new ResizeObserver(() => {}); 'ok'");
     const first = try cellOf(&page, "o");
     const second = try cellOf(&page, "p");

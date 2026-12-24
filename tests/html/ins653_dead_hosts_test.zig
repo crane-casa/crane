@@ -87,6 +87,11 @@ const dropped = [_]Dropped{
     .{ .what = "one with a listener in its shadow tree", .make = "make().shadowRoot.firstChild.addEventListener('click', () => {});", .nodes = of_a_component },
 };
 
+/// How often a round makes each. The copies of a pattern's element share its list of attributes, as many as 255 of them, and with more a
+/// second list is made that the pattern keeps in place of the first (dom.element_data AttributeList.max_holders): three a time a hundred times
+/// came past it where the collector let them stand, and left the figure a list off.
+const times = 60;
+
 fn whatGoesAtOnce() !void {
     const page = try h.Page.open();
     defer page.close();
@@ -94,7 +99,7 @@ fn whatGoesAtOnce() !void {
     const scope = try scopeOf(page);
     var failed = false;
     for (dropped) |case| {
-        const script = try std.fmt.allocPrint(testing.allocator, "(function () {{ for (let i = 0; i < 100; i++) {{ {s} }} }})();", .{case.make});
+        const script = try std.fmt.allocPrint(testing.allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s} }} }})();", .{ times, case.make });
         defer testing.allocator.free(script);
         // The first round makes what stays: a name's record, the style engine's.
         try page.run(script);
@@ -105,11 +110,11 @@ fn whatGoesAtOnce() !void {
         try page.run(script);
         try settle(page);
         const after = queueOf(page).books;
-        const alone = (after.freed_lone - before.freed_lone) -| 100 * case.fragments;
+        const alone = (after.freed_lone - before.freed_lone) -| times * case.fragments;
         const queued = after.queued - before.queued;
         const right = dom.instance_bridge.entryCount(scope) == live and scope.dom_memory.held() == held and
-            (if (case.at_once) alone == 100 and queued == 0 and after.freed_nodes - before.freed_nodes == 100 * case.nodes else alone == 0 and queued == 100);
-        if (!right) std.debug.print("{s}: {d} freed at once and {d} queued, {d} nodes freed for {d}, {d} live for {d}, {d} bytes for {d}\n", .{ case.what, alone, queued, after.freed_nodes - before.freed_nodes, 100 * case.nodes, dom.instance_bridge.entryCount(scope), live, scope.dom_memory.held(), held });
+            (if (case.at_once) alone == times and queued == 0 and after.freed_nodes - before.freed_nodes == times * case.nodes else alone == 0 and queued == times);
+        if (!right) std.debug.print("{s}: {d} freed at once and {d} queued, {d} nodes freed for {d}, {d} live for {d}, {d} bytes for {d}\n", .{ case.what, alone, queued, after.freed_nodes - before.freed_nodes, times * case.nodes, dom.instance_bridge.entryCount(scope), live, scope.dom_memory.held(), held });
         failed = !right or failed;
     }
     try testing.expect(!failed);

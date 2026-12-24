@@ -71,9 +71,16 @@
 //!
 //! COST: nothing for a kept wrapper; a dead wrapper whose node is alone
 //! 13-16 ns; a node of a dying tree 2-29 ns by how cold its memory is (the
-//! design's 3.5, measured on its prototype). It is the walk the tree's
-//! queueing makes a moment later anyway; a tree is walked twice, here and
-//! there, until a row asks for the sum to ride on the release.
+//! design's 3.5, measured on its prototype). So not every tree is walked
+//! (GitHub #758): once `Weighing.most` nodes were looked at every third tree
+//! is, after as many more every seventh, and the ones between two that were
+//! weighed are taken for as heavy as the first of them. A page that copies one
+//! list again and again drops four hundred of a thousand nodes at each
+//! collection, 80 MB that none of the processor's caches holds, and reading
+//! them here was a sixth of what a copy and its end cost. The engine sets its
+//! limits by the sum within a few hundredths; and what the trees really held
+//! leaves the figure as they are freed, whoever was wrong
+//! (ExternalMemory.freeDead, `settlePredictions`).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -116,9 +123,45 @@ pub const Prediction = struct {
     /// Trees that die with the dead wrappers.
     trees: usize = 0,
     /// Their nodes, each tree's up to the queue's bound (as its queueing
-    /// counts them), and what those nodes hold of the figure.
+    /// counts them), and what those nodes hold of the figure: summed, but for
+    /// a tree that was taken for another (`Weighing`).
     nodes: usize = 0,
     bytes: usize = 0,
+    weighing: Weighing = .{},
+};
+
+/// Which of the trees are walked to be weighed.
+const Weighing = struct {
+    /// How many nodes are looked at before more of the trees are passed over: the trees of nearly every page, whole.
+    const most = 16 * 1024;
+
+    /// One in how many is weighed: primes, so that trees of two or three kinds that a page makes by turns are all met.
+    const one_in = [_]u16{ 1, 3, 7, 13, 29, 59, 127, 251, 509, 1021 };
+
+    /// The place in that list, and how many go by until the next.
+    rare: usize = 0,
+    pass: usize = 0,
+    looked: usize = 0,
+    /// What the last one weighed.
+    last: tree_teardown.Measure = .none,
+
+    /// What `root`'s tree weighs, or is taken to.
+    fn of(self: *Weighing, root: *NodeBase) tree_teardown.Measure {
+        // One node says what it holds: it was read to be judged.
+        if (root.firstChild() == null) return tree_teardown.measureUpTo(root, 1);
+        if (self.pass != 0) {
+            self.pass -= 1;
+            return self.last;
+        }
+        self.last = tree_teardown.measureUpTo(root, DeferredTeardown.high_water);
+        self.looked += self.last.nodes;
+        if (self.looked >= most) {
+            self.looked = 0;
+            self.rare = @min(self.rare + 1, one_in.len - 1);
+        }
+        self.pass = one_in[self.rare] - 1;
+        return self.last;
+    }
 };
 
 /// The rule (this file's header), over the wrappers a collection found dead.
@@ -224,13 +267,14 @@ fn documentMayDie(document: *const NodeBase, own: bool) bool {
 
 /// `root`'s tree is predicted dead: summed as its queueing will sum it
 /// (dom.refcount_teardown.settle), so the pool it leaves the figure into
-/// gives its queueing exactly its bytes. False for a tree that is not
+/// gives its queueing its bytes, but for a tree that was taken for another
+/// (`Weighing`). False for a tree that is not
 /// counted in `memory` (another Browser's), or whose root's teardown began.
 fn take(found: *Prediction, memory: *const ExternalMemory, root: *NodeBase, collection: anytype) bool {
     const instance = instanceOf(root) orelse return false;
     if (runtime.instance_lifecycle.isCleanupStarted(instance)) return false;
     if (&runtime.BrowserScope.ofInstance(instance).dom_memory != memory) return false;
-    const measure = tree_teardown.measureUpTo(root, DeferredTeardown.high_water);
+    const measure = found.weighing.of(root);
     found.trees += 1;
     found.nodes += measure.nodes;
     found.bytes += measure.bytes;

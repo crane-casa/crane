@@ -574,7 +574,7 @@ pub fn nonStrictFreeForm(raw: []const Node) Error![]const Node {
 }
 
 /// The contents after the first top-level comma, or null without one.
-fn afterFirstComma(contents: []const Node) struct { first: []const Node, rest: ?[]const Node } {
+pub fn afterFirstComma(contents: []const Node) struct { first: []const Node, rest: ?[]const Node } {
     for (contents, 0..) |node, index| if (node.kind == .comma) return .{ .first = contents[0..index], .rest = contents[index + 1 ..] };
     return .{ .first = contents, .rest = null };
 }
@@ -1339,6 +1339,9 @@ fn appendNodes(allocator: Allocator, nodes: []const Node, out: *std.ArrayList(u8
 /// only one CSS-wide keyword (and possibly whitespace or comments) is that
 /// keyword. Its name, or null.
 pub fn soleKeyword(text: []const u8) ?[]const u8 {
+    // Most begin as none of the keywords does, with an escape or a comment before it or not.
+    const written = std.mem.trimStart(u8, text, " \t\n\r\x0c");
+    if (written.len == 0 or std.mem.indexOfScalar(u8, "iIuUrR\\/", written[0]) == null) return null;
     var tokenizer = tokens.Tokenizer.init(text);
     tokenizer.skipWhitespace();
     const token = tokenizer.next();

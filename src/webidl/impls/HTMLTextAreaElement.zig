@@ -446,6 +446,12 @@ pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMSt
     return forms.validationMessage(instance.ctx.allocator, try get_willValidate(instance), constraintFlags(instance), (try validationState(instance)).custom_error);
 }
 
+/// The list of `labels` that has an instance, while it lives: a page's has none (codegen held_results.zig, "Kept objects").
+pub inline fn kept_labels(state: *const State) ?*runtime.Instance {
+    const internal = state.own._internal orelse return null;
+    return internal.labels.live();
+}
+
 /// Getter for labels
 pub fn get_labels(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return (try ownState(instance)).labels.get(instance);
@@ -517,12 +523,13 @@ fn setEditorSelection(instance: *runtime.Instance, selection: dom.form_controls.
     if (!std.meta.eql(previous, next)) dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
 }
 
-/// "Set the selection range": changes queue selectionchange and select.
+/// "Set the selection range": changes queue select and selectionchange, in the
+/// order in which Chrome 160 and Firefox 162 fire them (no text orders the two).
 fn setSelectionRange(instance: *runtime.Instance, start: ?u32, end: ?u32, direction: ?[]const u8) !void {
     const internal = try ownState(instance);
     if (internal.selection.setRange(start, end, direction, apiValueLength(instance))) {
-        dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
         form_associated.queueSelectEvent(instance, &pendingSelectTasks);
+        dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
     }
 }
 

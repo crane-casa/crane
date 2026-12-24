@@ -144,6 +144,7 @@ pub extern fn v8_PropertyCallbackInfo_DebugHolder(info: *const PropertyCallbackI
 pub extern fn v8_PropertyCallbackInfo_DebugReturnValue(info: *const PropertyCallbackInfo) usize;
 pub extern fn v8_Debug_NodeSlot(isolate: *Isolate, address: usize) ?*anyopaque;
 pub extern fn v8_Debug_PlatformLink(isolate: *Isolate, address: usize) usize;
+pub extern fn v8_Debug_ArrayItem(isolate: *Isolate, address: usize, index: u32, length: *u32) usize;
 pub extern fn v8_Debug_HeldSlot(isolate: *Isolate, address: usize, kind: *u32) ?*anyopaque;
 /// How many bits of a kept object's second field are the number of its kind (v8_wrapper.cpp kKeptKindBits).
 pub const kept_kind_bits = 4;
@@ -367,10 +368,6 @@ pub const FunctionCallbackInfo = opaque {
     /// This properly converts the Global to a Local before setting.
     /// Use this for values from v8_String_NewFromUtf8, v8_Number_New, etc. which return Global handles.
     pub extern fn v8_FunctionCallbackInfo_SetReturnValueGlobal(self: *const FunctionCallbackInfo, global_ptr: ?*anyopaque) void;
-
-    /// Set the return value to `arr[index]`, read in the current context,
-    /// making no handle; undefined when it cannot be read.
-    pub extern fn v8_FunctionCallbackInfo_SetReturnValueArrayElement(self: *const FunctionCallbackInfo, arr: *Array, index: u32) void;
 
     /// Get data associated with the function template
     pub extern fn v8_FunctionCallbackInfo_Data(self: *const FunctionCallbackInfo) *Value;
@@ -2245,6 +2242,49 @@ pub extern fn v8_WrapperCell_Attach(isolate: *Isolate, box: *Object, cell: *Wrap
 /// (severed). Nothing for an empty reference. On `isolate`'s thread; it is
 /// entered for the call if it is not current.
 pub extern fn v8_WrapperCell_Detach(isolate: *Isolate, cell: *WrapperCell, keep_link: bool) void;
+/// The object of `cell`, a young one's record (young_objects.zig), gets its
+/// handle, a weak one in the record's word. It has no anchor, and keeps its name.
+/// Nothing collects. On `isolate`'s thread; it is entered for the call if it is
+/// not current.
+pub extern fn v8_WrapperCell_Ground(isolate: *Isolate, cell: *WrapperCell) void;
+/// The object of `cell`, a record with no anchor, young or with its handle, gets
+/// one - which traces what it holds when `holds_nodes` - with its entry in V8's
+/// pointer table, and is held by a droppable traced reference (`traced`: the
+/// record is of that kind from here) or by a weak handle. As v8_WrapperCell_Ground
+/// for the rest.
+pub extern fn v8_WrapperCell_Settle(isolate: *Isolate, cell: *WrapperCell, holds_nodes: bool, traced: bool) void;
+/// `cell`, a record with a weak handle that names its wrapper's anchor, holds the
+/// wrapper by a droppable traced reference from here. False for an empty handle.
+/// As v8_WrapperCell_Ground for the rest.
+pub extern fn v8_WrapperCell_ToTraced(isolate: *Isolate, cell: *WrapperCell) bool;
+/// `isolate`'s caches have young objects from here (young_objects.zig, whose
+/// structs these are): its collections ask `hooks`, and `shared` is filled with
+/// what the caches read and write in the isolate's record. False for an isolate
+/// with no record.
+pub extern fn v8_Isolate_SetYoungObjects(isolate: *Isolate, hooks: *const @import("young_objects.zig").Hooks, shared: *@import("young_objects.zig").Shared) bool;
+/// They ask nothing any more, and no object is young.
+pub extern fn v8_Isolate_EndYoungObjects(isolate: *Isolate) void;
+/// The next young collection asks about the agent's young objects. It may
+/// collect. False when nothing can be made for it.
+pub extern fn v8_YoungObjects_Arm(isolate: *Isolate) bool;
+/// Every object of the agent's has its anchor and its handle, and the next one
+/// is young again.
+pub extern fn v8_YoungObjects_SettleAll(isolate: *Isolate) void;
+/// The tagged address of a copy of `prepared`'s object, which the next young
+/// collection asks about, good until the next thing that can collect; 0 when
+/// none would ask. It may collect.
+pub extern fn v8_YoungObjects_Copy(isolate: *Isolate, prepared: *const Object) usize;
+/// The young collection under way found the wrappers of `cells`, `n` records with
+/// no anchor, dead: they have left their objects (wrapper_cache.zig `diedInRow`),
+/// and wait on the agent's queue from here. `share` bytes leave the figure. No
+/// call of V8's.
+pub extern fn v8_YoungObjects_Died(isolate: *Isolate, cells: [*]const *WrapperCell, n: usize, share: usize) void;
+/// Builds whose adapter is Debug: a weak handle of V8's in `shadow`, a word of
+/// the caller's, beside the object of `cell`, a young one's record; its end; and
+/// whether V8 says by it that the object is at `address`, or - 0 - dead.
+pub extern fn v8_YoungObjects_Shadow(isolate: *Isolate, cell: *WrapperCell, shadow: *usize) void;
+pub extern fn v8_YoungObjects_Unshadow(shadow: *usize) void;
+pub extern fn v8_YoungObjects_ShadowIs(shadow: *const usize, address: usize) bool;
 /// The cache holds `cell`'s wrapper strongly from here (`strong`: a strong
 /// handle beside the record's reference, kept by the isolate's record), or
 /// no more. On `isolate`'s thread; it is entered for the call if it is not
@@ -3261,9 +3301,11 @@ pub extern fn v8_Exception_SyntaxErrorInContext(context: *Context, message: *Str
 /// Create Error in a specific context (for cross-realm errors).
 pub extern fn v8_Exception_ErrorInContext(context: *Context, message: *String) ?*Value;
 
-/// A `stack` own property on `object` from the current stack, in `context`'s realm
-/// (v8::Exception::CaptureStackTrace; Blink V8ThrowDOMException::AttachStackProperty). Both borrowed.
-pub extern fn v8_Exception_CaptureStackTrace(context: *Context, object: *Object) bool;
+/// The `stack` of a DOMException: an own property of `wrapper` from the stack as it is now, in `context`'s realm
+/// (v8::Exception::CaptureStackTrace; Blink V8ThrowDOMException::AttachStackProperty). Both BORROWED.
+pub extern fn v8_PlatformWrapper_CaptureStack(isolate: *Isolate, context: *Context, wrapper: *Value) void;
+/// The same for the object that the construct call `info` makes, in the constructor's realm.
+pub extern fn v8_FunctionCallbackInfo_CaptureStack(info: *const FunctionCallbackInfo) void;
 
 /// Get the creation context of an object's prototype.
 /// This walks up the prototype chain to find the context where the method/property
@@ -4248,7 +4290,8 @@ pub extern fn v8_Isolate_NodeWrappers(isolate: *Isolate) ?*anyopaque;
 /// it writes the slot empty and records the release), `dropped` of each a young
 /// collection drops, its slot emptied (whether the release was recorded there
 /// too, and did not go in place), `drain` releases what was recorded (after the
-/// collection), `end` is the registry's end at the
+/// collection; `in_script`, a step of it, and says whether more is left for
+/// another: `v8_Isolate_OweNodeWrappersDrain`), `end` is the registry's end at the
 /// start of v8_Isolate_Dispose, `instance_of` the instance of the node whose
 /// slot it is given (a node wrapper's unwrap). False for an isolate with no
 /// record or no C++ heap.
@@ -4257,10 +4300,13 @@ pub extern fn v8_Isolate_SetNodeWrappers(
     registry: *anyopaque,
     collected: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
     dropped: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
-    drain: *const fn (registry: ?*anyopaque) callconv(.c) void,
+    drain: *const fn (registry: ?*anyopaque, in_script: bool) callconv(.c) bool,
     end: *const fn (registry: ?*anyopaque) callconv(.c) void,
     instance_of: *const fn (slot: ?*anyopaque) callconv(.c) ?*anyopaque,
 ) bool;
+/// The next binding exit runs another step of the releases that the last one
+/// left (`v8_Isolate_SetNodeWrappers`'s `drain`). Only stores.
+pub extern fn v8_Isolate_OweNodeWrappersDrain(isolate: *Isolate) void;
 /// After `v8_Isolate_SetNodeWrappers` took the isolate's registry: where a
 /// young collection leaves the slots of the node wrappers it drops (`dropped`,
 /// the registry's: node_wrappers.DroppedSlots), who makes room there for one
@@ -5145,12 +5191,17 @@ pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 /// wrapper stays the unmodified API object V8 may drop. False, and nothing
 /// written, for an object with no such field.
 pub extern fn v8_Object_SetTracedField(isolate: *Isolate, owner: *Object, field: c_int, child: ?*Value) bool;
-/// What `v8_Object_SetTracedField` keeps there, a Global the caller owns; null
-/// for nothing, or no such field. For tests.
-pub extern fn v8_test_Object_GetTracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
+/// What is kept there, a Global the caller owns; null for nothing, or no such
+/// field.
+pub extern fn v8_Object_TracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
 /// The receiver of the call `info` keeps `object`, the wrapper just made of what one of its [SameObject] attributes is, in its internal field
 /// `owner_field`, and `object` the receiver in `object_field`, or with -1 not. Inside a callback; both have the fields.
 pub extern fn v8_FunctionCallbackInfo_KeepInFields(info: *const FunctionCallbackInfo, owner_field: c_int, object: *Object, object_field: c_int) void;
+/// The items of argument `index` of the call `info`, an Array that iterates by default and has `room` of them at most, each a value of its
+/// own: tagged addresses, valid until the next thing that can collect. How many, or -1 for any other value. Runs nothing.
+pub extern fn v8_FunctionCallbackInfo_ArgumentItems(info: *const FunctionCallbackInfo, index: c_int, items: [*]usize, room: c_int) c_int;
+/// The receiver of the call `info` keeps the call's argument `index`, which it has, in its internal field `field`.
+pub extern fn v8_FunctionCallbackInfo_KeepArgument(info: *const FunctionCallbackInfo, field: c_int, index: c_int) void;
 /// `v8_Object_SetTracedField` both ways between two wrappers, in one call. `same_object_owner`: `a`'s Instance, when `b` is the object of a
 /// [SameObject] attribute of its: the pair is noted as tied then, as `v8_Object_LinkSameObject` notes one.
 pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int, same_object_owner: ?*const anyopaque) bool;
@@ -6118,19 +6169,19 @@ pub extern fn v8_ReplSession_Dispatch(session: *ReplSession, group: c_int, json:
 /// Array target, a null-prototype handler with the eight `traps` (in order:
 /// defineProperty, deleteProperty, get, getOwnPropertyDescriptor, has,
 /// ownKeys, preventExtensions, set) - the isolate's handler template's,
-/// shared by its realm's arrays - and `state` kept on the handler.
-/// `made_traps`: this call made the template. The Proxy, OWNED (a new
-/// Global); null on failure.
-pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool) ?*Object;
+/// shared by its realm's arrays - and with an empty list and `state` in its
+/// fields. `made_traps`: this call made the template. The Proxy, and in
+/// `handler` its handler, each OWNED (a new Global); null on failure.
+pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool, handler: *?*Object) ?*Object;
 /// The state of the array whose trap this is (its handler's, the this
-/// value); no handle.
+/// value); null once forgotten. No handle.
 pub extern fn v8_ObservableArray_State(info: *const FunctionCallbackInfo) ?*anyopaque;
 /// The state of the array whose Proxy `proxy` is (its handler's); null for
 /// anything else. No handle.
 pub extern fn v8_ObservableArray_StateOfProxy(proxy: *Value) ?*anyopaque;
-/// The array whose state is `state` is going: the isolate's last-read cache
-/// forgets it. V8 API: never from a first-pass weak callback.
-pub extern fn v8_ObservableArray_Forget(state: ?*anyopaque) void;
+/// The array of `handler`, a handle that may be empty, has no state from here
+/// on. V8 API: never from a first-pass weak callback.
+pub extern fn v8_ObservableArray_Forget(handler: *Object) void;
 /// Argument `arg` as a key: 2 "length", 1 an array index (WebIDL 3.9.7; in
 /// `index`), 0 anything else. No handle.
 pub extern fn v8_ObservableArray_Key(info: *const FunctionCallbackInfo, arg: c_int, index: *u32) c_int;
@@ -6144,17 +6195,28 @@ pub extern fn v8_ObservableArray_TargetHas(info: *const FunctionCallbackInfo) vo
 pub extern fn v8_ObservableArray_TargetDelete(info: *const FunctionCallbackInfo) void;
 pub extern fn v8_ObservableArray_TargetGetOwnPropertyDescriptor(info: *const FunctionCallbackInfo) void;
 /// The getOwnPropertyDescriptor trap's descriptors for "length" (`length`)
-/// and for the value at `index` of `list` (the backing list's Array).
+/// and for the value at `index` of the handler's list.
 pub extern fn v8_ObservableArray_ReturnLengthDescriptor(info: *const FunctionCallbackInfo, length: u32) void;
-pub extern fn v8_ObservableArray_ReturnElementDescriptor(info: *const FunctionCallbackInfo, list: *Array, index: u32) void;
+pub extern fn v8_ObservableArray_ReturnElementDescriptor(info: *const FunctionCallbackInfo, index: u32) void;
+/// The get trap's answer for the value at `index` of the handler's list.
+pub extern fn v8_ObservableArray_ReturnItem(info: *const FunctionCallbackInfo, index: u32) void;
 /// The ownKeys trap's list for a backing list of `length` values.
 pub extern fn v8_ObservableArray_ReturnOwnKeys(info: *const FunctionCallbackInfo, length: u32) void;
 /// "Set the length" steps 1-3 for `value` (or argument `arg` when `value` is
 /// null): the length in `out`; false with an exception pending.
 pub extern fn v8_ObservableArray_ToLength(info: *const FunctionCallbackInfo, arg: c_int, value: ?*Value, out: *u32) bool;
-/// The attribute setter's store: `list` becomes exactly the `count`
-/// `values` (BORROWED), in one engine call. False if it could not be written.
-pub extern fn v8_ObservableArray_AssignList(list: *Array, values: [*]const *Value, count: u32) bool;
+// The list of the array whose handler is `handler` (a handle that is not empty: the array is alive), read and changed by the
+// host. The values are BORROWED.
+/// Its value at `index`, OWNED (a new Global); null when the engine could not read it.
+pub extern fn v8_ObservableArray_Item(handler: *Object, index: u32) ?*Value;
+/// It becomes the `count` `values`.
+pub extern fn v8_ObservableArray_KeepValues(handler: *Object, values: [*]const *Value, count: u32) void;
+/// It becomes the first `count` items of `array`, which has the list's map and is its realm's (v8_layout.packedItems).
+pub extern fn v8_ObservableArray_KeepCopy(handler: *Object, array: *Value, count: u32) void;
+/// Its value at `index`, or a new last one, is `value`. False when it could not be written.
+pub extern fn v8_ObservableArray_KeepItem(handler: *Object, index: u32, value: *Value) bool;
+/// Its values from `length` on go.
+pub extern fn v8_ObservableArray_Shorten(handler: *Object, length: u32) void;
 /// What the defineProperty trap's step 2 converted, for a "length" or index
 /// key. `value` is a new Global the caller owns (null: no [[Value]]). The
 /// C++ struct of the same name has this layout (a test pins its size).

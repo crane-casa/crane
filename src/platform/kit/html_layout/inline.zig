@@ -525,7 +525,7 @@ const Breaker = struct {
     /// none is.
     fn below(self: *const Breaker, y: f64) ?f64 {
         const floats = self.available.floats orelse return null;
-        return (floats.widerBelow(self.available.bfc_y + y) orelse return null) - self.available.bfc_y;
+        return block.goingDown(y, (floats.widerBelow(self.available.bfc_y + y) orelse return null) - self.available.bfc_y);
     }
 
     /// The width of what follows piece `at` up to the next place where the
@@ -1266,6 +1266,46 @@ fn flattenInto(collector: *Collector, parent: Index) Allocator.Error!void {
                 collector.stands(parent);
                 collector.after_space = false;
             },
+        }
+    }
+}
+
+test "a line that looks for room passes each edge of a float once: its steps are no more than the edges, in 64ths, 60ths and tenths of a px, and with room short by less than what counts (CSS 2 9.5; GitHub #1126)" {
+    const testing = std.testing;
+    for (0..3000) |round| {
+        var prng: std.Random.DefaultPrng = .init(round);
+        const random = prng.random();
+        const length = struct {
+            fn of(r: std.Random, most: u32) f64 {
+                const unit = ([_]f64{ 1.0 / 64.0, 1.0 / 60.0, 0.1 })[r.uintLessThan(usize, 3)];
+                return unit * @as(f64, @floatFromInt(r.uintLessThan(u32, @intFromFloat(@as(f64, @floatFromInt(most)) / unit))));
+            }
+        }.of;
+        var floats: block.FloatContext = .{};
+        defer floats.deinit(testing.allocator);
+        const count = 1 + random.uintLessThan(usize, 12);
+        var met: f64 = 0;
+        for (0..count) |_| {
+            met += length(random, 8);
+            _ = try floats.place(testing.allocator, if (random.boolean()) .left else .right, length(random, 150), length(random, 40), met, 0, 180);
+        }
+        // One that is counted from the top of a block further down, where the floats are.
+        const breaker: Breaker = .{ .ctx = undefined, .allocator = undefined, .available = .{ .width = 180, .height = null, .floats = &floats, .bfc_y = length(random, 60) }, .width = 180, .line_estimate = 20, .strut = undefined, .wraps = true, .stack = undefined, .parent_top = undefined };
+        for (0..8) |_| {
+            // A word as wide as the room somewhere, or within a hair of it, or wider than all.
+            const room_left, const room_right = breaker.band(length(random, 120));
+            const word = room_right - room_left + ([_]f64{ -0.0015, -0.001, -0.0005, 0, 0.0005, 0.001, 0.0015, 60 })[random.uintLessThan(usize, 8)];
+            var y = length(random, 60);
+            var steps: usize = 0;
+            while (true) {
+                const from, const to = breaker.band(y);
+                if (from + word <= to + 0.001) break;
+                const lower = breaker.below(y) orelse break;
+                try testing.expect(lower > y);
+                y = lower;
+                steps += 1;
+                if (steps > 2 * count) return error.TestUnexpectedResult;
+            }
         }
     }
 }

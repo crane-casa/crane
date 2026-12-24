@@ -420,6 +420,8 @@ pub const HTMLProgressElement = struct {
         return try HTMLProgressElementImpl.get_position(instance);
     }
 
+    pub const kept_labels = HTMLProgressElementImpl.kept_labels;
+
     pub fn get_labels(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_labels) @compileError("HTMLProgressElementImpl declares no get_labels: HTMLProgressElement.labels is not implemented");
         return try HTMLProgressElementImpl.get_labels(instance);
@@ -454,5 +456,14 @@ pub const HTMLProgressElement = struct {
         .get_position = @hasDecl(HTMLProgressElementImpl, "get_position"),
         .get_labels = @hasDecl(HTMLProgressElementImpl, "get_labels"),
         .call_constructor = @hasDecl(HTMLProgressElementImpl, "call_constructor"),
+    };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_labels", "NodeList", "own_list_object", "", 11 },
     };
 };

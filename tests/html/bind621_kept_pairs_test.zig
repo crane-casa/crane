@@ -1,6 +1,6 @@
-//! Lane bind621 (GitHub #950, #927): an object that a page's own object keeps for script - a controller's and a request's `signal`, a
-//! request's and a response's `headers`, a URL's `searchParams` - is kept by an internal field of its owner's wrapper, and the owner by one of
-//! the object's where the object reads and writes through it.
+//! Lane bind621 (GitHub #950, #927, #1042): an object that a page's own object keeps for script - a controller's and a request's `signal`, a
+//! request's and a response's `headers`, a URL's `searchParams`, a style sheet's `cssRules` - is kept by an internal field of its owner's wrapper,
+//! and the owner by one of the object's where the object reads and writes through it.
 //!
 //! Each read of such an attribute has to give the same object ([SameObject]), and what script put on that object has to be there, for as long as
 //! anybody can reach the owner; and a Headers object, or a query object, that script holds alone is still its owner's. They were tied by private
@@ -27,6 +27,7 @@ const kinds = [_][3][]const u8{
     .{ "Request", "new Request('http://bind621.test/x')", "signal" },
     .{ "Request", "new Request('http://bind621.test/x', { headers: { a: 'b' } })", "headers" },
     .{ "URL", "new URL('http://bind621.test/x?a=b')", "searchParams" },
+    .{ "CSSStyleSheet", "new CSSStyleSheet()", "cssRules" },
 };
 
 /// Whether the object of this attribute keeps its owner: a signal asks nothing of the one it was made for.
@@ -202,7 +203,7 @@ test "a pair that script dropped is gone, both of it" {
     defer fixture.stop();
     inline for (kinds) |kind| {
         const dropped = comptime loopOf("const o = " ++ kind[1] ++ "; if (o." ++ kind[2] ++ ") k++;");
-        const object = comptime if (std.mem.eql(u8, kind[2], "signal")) "AbortSignal" else if (std.mem.eql(u8, kind[2], "headers")) "Headers" else "URLSearchParams";
+        const object = comptime if (std.mem.eql(u8, kind[2], "signal")) "AbortSignal" else if (std.mem.eql(u8, kind[2], "headers")) "Headers" else if (std.mem.eql(u8, kind[2], "cssRules")) "CSSRuleList" else "URLSearchParams";
         const owners = live(&fixture, kind[0]);
         const objects = live(&fixture, object);
         for (0..3) |_| try fixture.expectOk(dropped);
