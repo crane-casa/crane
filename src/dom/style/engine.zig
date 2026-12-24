@@ -810,6 +810,10 @@ pub const StyleEngine = struct {
         /// exists. A test reads it
         /// (tests/html/load119_ancestor_filter_walk_test.zig).
         ancestor_filter_pushes: usize = 0,
+        /// Debug builds (GitHub #1086): the nodes that the updates' walks to
+        /// the marked elements took up (`collectMarked`) while this Rare
+        /// exists. A test reads it (tests/html/bst598_marks_walk_test.zig).
+        marks_walked: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// GitHub #597: the reader every style read of this document goes
         /// through while a whole-tree walk holds it open
         /// (TreeStyleReader.open), and how many scopes are open: a walk that
@@ -9809,8 +9813,11 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
     const general = first.allocator();
     var stack: std.ArrayList(*NodeBase) = .empty;
     defer stack.deinit(general);
+    var walked: usize = 0;
+    defer if (builtin.mode == .debug) countMarksWalked(from, walked);
     if (inclusive) try stack.append(general, from) else try pushChildren(general, &stack, from);
     while (stack.pop()) |node| {
+        if (builtin.mode == .debug) walked += 1;
         if (node.node_type == NodeBase.ELEMENT_NODE) {
             if (isSkippedContent(node)) continue;
             const element = instanceOf(node) orelse continue;
@@ -9945,11 +9952,21 @@ fn updateSubtreeWith(allocator: Allocator, root: *NodeBase, filter: *ancestor_fi
 /// counted on the document's engine (Rare.ancestor_filter_pushes) when that
 /// has its Rare state.
 fn countFilterPushes(node: *NodeBase, pushes: usize) void {
-    const instance = node.registeredInstance() orelse return;
-    const document = if (node.node_type == NodeBase.DOCUMENT_NODE) instance else (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
-    const engine = hooks.engineOf(document) orelse return;
-    const rare = engine.rare orelse return;
+    const rare = rareOfNode(node) orelse return;
     rare.ancestor_filter_pushes += pushes;
+}
+
+/// Debug builds: `walked` nodes that a walk to the marked elements took up, counted in the same way (Rare.marks_walked).
+fn countMarksWalked(node: *NodeBase, walked: usize) void {
+    const rare = rareOfNode(node) orelse return;
+    rare.marks_walked += walked;
+}
+
+fn rareOfNode(node: *NodeBase) ?*StyleEngine.Rare {
+    const instance = node.registeredInstance() orelse return null;
+    const document = if (node.node_type == NodeBase.DOCUMENT_NODE) instance else (interfaces.Node.get_ownerDocument(instance) catch null) orelse return null;
+    const engine = hooks.engineOf(document) orelse return null;
+    return engine.rare;
 }
 
 /// One update's per-element step (updateSubtree, updateInvalidated).
