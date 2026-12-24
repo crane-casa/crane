@@ -255,39 +255,26 @@ test "an observer and a transition hear of what a hover shows in the frame after
     try helpers.onFreshThread(nobodyElseReads);
 }
 
-/// What comes between a press whose focus hides its field and the next input.
-const between = [_][]const u8{
-    "",
-    // Nothing asks for it.
-    "plain.setAttribute('data-n', 1)",
-    // A page that asks for its boxes has every style there.
-    "document.body.offsetHeight",
-};
-
 fn hiddenByItsFocus() !void {
-    for (between) |script| {
-        errdefer std.debug.print("between: {s}\n", .{script});
-        const page = try Page.open();
-        defer page.close();
-        try page.run("document.body.innerHTML = '<style>#field:focus { display: none }</style><input id=field><button id=plain>plain</button><button id=other>other</button>'");
-        var hand: Hand = .{ .page = page };
-        try hand.over("field");
-        try page.settle();
-        // The end of the press finds that an update is due, and each input after it asks again: what
-        // has moved since is nothing, and the field is hidden and has the focus still.
-        hand.down();
-        if (script.len != 0) try page.run(script);
-        try hand.over("plain");
-        hand.up();
-        try hand.over("other");
-        const until = try page.evaluate("document.activeElement.localName");
-        defer testing.allocator.free(until);
-        try testing.expectEqualStrings("input", until);
-        try page.settle();
-        const got = try page.evaluate("document.activeElement.localName");
-        defer testing.allocator.free(got);
-        try testing.expectEqualStrings("body", got);
-    }
+    const page = try Page.open();
+    defer page.close();
+    try page.run("document.body.innerHTML = '<style>.box:has(> input:focus-visible) > .field { display: none }</style><input id=first><div class=box><input id=field class=field></div><p id=other>other</p>'; first.focus(); document.body.offsetHeight;");
+    var hand: Hand = .{ .page = page };
+    try hand.over("field");
+    // The end of the press finds that an update is due. Each input after it asks again: what has moved
+    // since may be nothing, and the field is hidden and has the focus still.
+    hand.down();
+    const until = try page.evaluate("document.activeElement.id + ' ' + getComputedStyle(field).display");
+    defer testing.allocator.free(until);
+    try testing.expectEqualStrings("field none", until);
+    try hand.over("other");
+    hand.down();
+    hand.up();
+    try hand.over("first");
+    try page.settle();
+    const got = try page.evaluate("document.activeElement.localName + ' ' + getComputedStyle(field).display");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("body inline-block", got);
 }
 
 test "a field that its focus hides loses the focus at the update, whatever the mouse does before it" {
