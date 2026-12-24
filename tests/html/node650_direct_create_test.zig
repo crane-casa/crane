@@ -28,11 +28,11 @@ const loopOf = bind621_page.loopOf;
 
 const names = core.tag_name_intern.html_tag_names;
 
-/// Names whose elements are their State alone, a name of nobody's (GitHub #1104) and one of SVG's among them, and names whose elements are more
-/// from the start: an arena, a load's state.
+/// Names whose elements are their State alone, two that no table has and nobody defined among them (GitHub #1104), and names whose elements
+/// are more from the start: an arena, a load's state. A name that a table has and that is no element of HTML's is made by its steps.
 /// (tests/html/node650_prepared_elements_test.zig says of every name which it is.)
-const plain_names = [_][]const u8{ "div", "span", "p", "a", "b", "i", "em", "strong", "ul", "ol", "li", "h1", "section", "article", "header", "label", "code", "br", "table", "tbody", "tr", "td", "button", "select", "input", "textarea", "form", "img", "template", "canvas", "option", "style", "details", "script", "link", "slot", "blink", "svg" };
-const other_names = [_][]const u8{ "iframe", "video", "title" };
+const plain_names = [_][]const u8{ "div", "span", "p", "a", "b", "i", "em", "strong", "ul", "ol", "li", "h1", "section", "article", "header", "label", "code", "br", "table", "tbody", "tr", "td", "button", "select", "input", "textarea", "form", "img", "template", "canvas", "option", "style", "details", "script", "link", "slot", "foo", "x-foo" };
+const other_names = [_][]const u8{ "iframe", "video", "title", "blink", "svg" };
 
 const Calls = struct {
     direct: i64,
@@ -111,11 +111,11 @@ const setup =
 /// Calls that ask for more than a name HTML defines in the function's own document, or for none. Each element is known by
 /// its class string: `nodeName` is answered directly, and would be counted.
 const generic_calls = [_][]const u8{
-    // A name to lowercase, one that is no element of HTML's, one that is a custom element's.
+    // A name to lowercase, one that is no element of HTML's.
     "if (kind(doc.createElement('DIV')) === 'HTMLDivElement') k++;",
     "if (kind(doc.createElement('blink')) === 'HTMLUnknownElement') k++;",
     "if (kind(doc.createElement('svg')) === 'HTMLUnknownElement') k++;",
-    "if (kind(doc.createElement('no-such')) === 'HTMLElement') k++;",
+    "if (kind(doc.createElement('No-Such')) === 'HTMLElement') k++;",
     // An argument to convert, and options, whatever they are.
     "if (kind(doc.createElement({ toString() { return 'div'; } })) === 'HTMLDivElement') k++;",
     "if (kind(doc.createElement(null)) === 'HTMLUnknownElement') k++;",

@@ -645,8 +645,7 @@ pub noinline fn runQuiet(element: *runtime.Instance, name: *const element_name.E
 /// Debug: account in `audit` for the steps that the search finds for a change that tells nobody and that have nothing
 /// to do there, as `mayTell` and `TypeSteps.takes` answered: those installed for the attribute `key` names on `element`
 /// that need a fact its document has not, those of its type (`type_steps`) when they are for other attributes, the
-/// form steps of `own`, where no owner is kept, and its `name` step of an element that no tree scope finds by it. Any other the search
-/// finds fails the change (`Audit.end`).
+/// form steps of `own`, where no owner is kept. Any other the search finds fails the change (`Audit.end`).
 pub inline fn auditIdle(audit: *Audit, own: OwnSteps, element: *const element_name.ElementName, type_steps: ?TypeSteps, key: Key) void {
     if (!audits) return;
     const tables = entries.read();
@@ -659,7 +658,6 @@ pub inline fn auditIdle(audit: *Audit, own: OwnSteps, element: *const element_na
     if (type_steps) |*steps| if (!steps.takes(key) or steps.quiet != null) audit.ran(.element_type, @ptrCast(steps.run));
     if (own.form_past_names) audit.ran(.form_past_names, null);
     if (own.form_owner) audit.ran(.form_owner, null);
-    if (own.name and element.named_type == .other) audit.ran(.name, null);
 }
 
 /// Read the private value installed beside an attribute's change step.

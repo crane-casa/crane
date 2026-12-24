@@ -1756,6 +1756,9 @@ inline fn attributeChanges(
         } else if (own.style) {
             audit.ran(.style, null);
             declarationsChanged(internal);
+        } else if (dom.attribute_change_steps.audits and own.name and internal.data.name.named_type == .other) {
+            // No tree scope finds the element by its name (`mayTell`).
+            audit.ran(.name, null);
         }
         if (own.installed_quiet) dom.attribute_change_steps.runQuiet(instance, internal.data.name, key, local_name, change.oldValue(), change.newValue(), &audit);
         if (node.is_connected and if (seen) |bits| bits.use_trees_seen else true) dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
