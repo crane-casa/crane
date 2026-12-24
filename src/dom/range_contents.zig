@@ -240,37 +240,60 @@ const Copies = struct {
     }
 };
 
-/// DOM 5.5, the steps of a range's stringifier, for one whose points are `part`'s: the data of the texts in it, one after another, where a
-/// pair of surrogates that two texts share is one again. OWNED. "A Text node includes a CDATASection, which inherits Text", as in all
-/// three browsers.
-///
-/// Null where a point is between the halves of a pair (`Part.dataOf`).
-pub fn textOf(part: Part, allocator: std.mem.Allocator) error{OutOfMemory}!?[]u8 {
-    if (part.isCollapsed()) return &.{};
-    const first = if (isText(part.start)) part.start else part.first();
-    // (A point in a text stops the run before what comes after the text.)
-    const stop = part.stop();
-    var length: usize = 0;
-    var texts: usize = 0;
-    var at = first;
-    while (at) |node| : (at = following(node)) {
-        if (node == stop) break;
-        if (!isText(node)) continue;
-        length += (part.dataOf(node) orelse return null).len;
-        texts += 1;
+/// DOM 5.5, the steps of a range's stringifier: the data of the texts in the range, one after another. "A Text node includes a CDATASection,
+/// which inherits Text", as in all three browsers. The texts are counted first and read again by whoever has room for them: the tree does
+/// not change in between.
+pub const Joined = struct {
+    part: Part,
+    /// The first text, and how many there are and of how many bytes.
+    first: ?*NodeBase = null,
+    texts: usize = 0,
+    bytes: usize = 0,
+
+    /// Null where a point is between the halves of a pair of surrogates (`Part.dataOf`), and where one text ends with half of one and the
+    /// next begins with the other: the two are one character of the result.
+    pub fn of(part: Part) ?Joined {
+        var joined: Joined = .{ .part = part };
+        if (part.isCollapsed()) return joined;
+        // (A point in a text stops the run before what comes after the text.)
+        const stop = part.stop();
+        var half = false;
+        var at = if (isText(part.start)) part.start else part.first();
+        while (at) |node| : (at = following(node)) {
+            if (node == stop) break;
+            if (!isText(node)) continue;
+            const data = part.dataOf(node) orelse return null;
+            if (data.len == 0) continue;
+            if (half and infra.wtf8.startsWithLowSurrogate(data)) return null;
+            half = infra.wtf8.endsWithHighSurrogate(data);
+            if (joined.first == null) joined.first = node;
+            joined.texts += 1;
+            joined.bytes += data.len;
+        }
+        return joined;
     }
-    if (length == 0) return &.{};
-    var joined: std.ArrayListUnmanaged(u8) = try .initCapacity(allocator, length);
-    errdefer joined.deinit(allocator);
-    at = first;
-    while (at) |node| : (at = following(node)) {
-        if (texts == 0) break;
-        if (!isText(node)) continue;
-        texts -= 1;
-        try infra.wtf8.appendJoined(allocator, &joined, part.dataOf(node).?);
+
+    pub inline fn len(self: *const Joined) usize {
+        return self.bytes;
     }
-    return try joined.toOwnedSlice(allocator);
-}
+
+    /// The text in `buffer`, which is as long as it or longer.
+    pub fn copy(self: *const Joined, buffer: []u8) []const u8 {
+        var written: usize = 0;
+        var left = self.texts;
+        var at = self.first;
+        while (left != 0) : (at = following(at.?)) {
+            const node = at.?;
+            if (!isText(node)) continue;
+            const data = self.part.dataOf(node).?;
+            if (data.len == 0) continue;
+            @memcpy(buffer[written..][0..data.len], data);
+            written += data.len;
+            left -= 1;
+        }
+        return buffer[0..written];
+    }
+};
 
 fn isText(node: *const NodeBase) bool {
     return node.node_type == NodeBase.TEXT_NODE or node.node_type == NodeBase.CDATA_SECTION_NODE;

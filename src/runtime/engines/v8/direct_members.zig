@@ -2116,15 +2116,16 @@ inline fn returnGlobal(info: *const ffi.FunctionCallbackInfo, window: *const run
     if (!layout.returnHandle(info, @ptrCast(@alignCast(global)))) return error.AskGeneric;
 }
 
-/// The result `text`, put together for the call. A longer one than `longest_joined` is the generic callback's.
-noinline fn returnJoined(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, text: dom.JoinedText) AskGeneric!Left {
+/// The result `text`, put together for the call: a text in two parts (dom.JoinedText), or all that is in a range
+/// (dom.range_contents.Joined). A longer one than `longest_joined` is the generic callback's.
+noinline fn returnJoined(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, text: anytype) AskGeneric!Left {
     // The buffer, with ReleaseSafe's 0xAA fill off for its declaration only (interface.zig `keyBufferNote`).
     @setRuntimeSafety(false);
     var buffer: [longest_joined]u8 = undefined;
     return returnJoinedIn(&buffer, isolate, info, text);
 }
 
-fn returnJoinedIn(buffer: *[longest_joined]u8, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, text: dom.JoinedText) AskGeneric!Left {
+fn returnJoinedIn(buffer: *[longest_joined]u8, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, text: anytype) AskGeneric!Left {
     if (text.len() > buffer.len) return error.AskGeneric;
     binding_plumbing.returnText(isolate, info, text.copy(buffer));
     return .nothing;
@@ -2163,6 +2164,7 @@ pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallback
             }
             return returnJoined(isolate, info, value);
         },
+        dom.range_contents.Joined => return returnJoined(isolate, info, &value),
         // WebIDL 3.2.18: an enumeration's value is its string.
         else => |T| if (comptime @typeInfo(T) == .@"enum") binding_plumbing.returnText(isolate, info, T.idl_values[@backingInt(value)]) else @compileError("a direct member cannot return " ++ @typeName(T)),
     }

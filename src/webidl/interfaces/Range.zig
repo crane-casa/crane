@@ -505,6 +505,7 @@ pub const Range = struct {
     pub const direct_selectNode = RangeImpl.direct_selectNode;
     pub const direct_selectNodeContents = RangeImpl.direct_selectNodeContents;
     pub const direct_cloneContents = RangeImpl.direct_cloneContents;
+    pub const direct_serialize = RangeImpl.direct_serialize;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

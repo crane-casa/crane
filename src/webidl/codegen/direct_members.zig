@@ -395,7 +395,7 @@ pub const entries = [_]Entry{
     of("Attr", &.{ "namespaceURI", "prefix", "localName", "name", "value", "ownerElement" }) ++
     of("ShadowRoot", &.{ "host", "mode" }) ++
     of("AbstractRange", &.{ "startContainer", "startOffset", "endContainer", "endOffset", "collapsed" }) ++
-    of("Range", &.{ "setStart", "setEnd", "setStartBefore", "setStartAfter", "setEndBefore", "setEndAfter", "selectNode", "selectNodeContents", "collapse", "commonAncestorContainer" }) ++
+    of("Range", &.{ "setStart", "setEnd", "setStartBefore", "setStartAfter", "setEndBefore", "setEndAfter", "selectNode", "selectNodeContents", "collapse", "commonAncestorContainer", "serialize" }) ++
     of("HTMLImageElement", &.{ "complete", "currentSrc" }) ++
     // What it asks a request, an answer and a file for.
     of("Request", &.{ "method", "url", "destination", "referrer", "referrerPolicy", "mode", "credentials", "cache", "redirect", "integrity", "keepalive" }) ++
@@ -526,9 +526,11 @@ pub const CheckError = error{DirectMember};
 
 /// The name the delegate of `operations[at]` has after `call_`: its identifier, or an anonymous operation's keyword, with its
 /// number for one that is not the first of its keyword (special_operations.anonymousFunctions). `buffer` holds a numbered one.
+/// A stringifier with no identifier, `toString()`, has the name of its delegate: `serialize`.
 pub fn memberName(operations: []const types.Operation, at: usize, buffer: *[32]u8) ?[]const u8 {
     const op = operations[at];
     if (op.name) |name| return name;
+    if (op.special == .stringifier) return "serialize";
     if (!special_operations.isAnonymous(op)) return null;
     const keyword = @tagName(op.special.?);
     const number = special_operations.anonymousNumber(operations, at) orelse return null;
@@ -937,6 +939,17 @@ test "an attribute that is a boolean, an integer, a node or a string can be a di
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "DOMString" }, .extAttrs = &reflect }, "runtime.DOMString"));
     // A getter enqueues no reaction.
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &reactions }, "*runtime.Instance"));
+}
+
+test "a stringifier with no name is a member by its delegate's" {
+    const ops = [_]types.Operation{
+        .{ .name = "detach", .idlType = .{ .type = "undefined" } },
+        .{ .idlType = .{ .type = "DOMString" }, .special = .stringifier },
+    };
+    var buffer: [32]u8 = undefined;
+    try testing.expectEqualStrings("detach", memberName(&ops, 0, &buffer).?);
+    try testing.expectEqualStrings("serialize", memberName(&ops, 1, &buffer).?);
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(ops[1], 1));
 }
 
 test "an operation that is given a number and answers with the Text it made is a writer" {

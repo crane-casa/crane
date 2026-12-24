@@ -1929,8 +1929,11 @@ fn unwrapContextualFragment(fragment: *runtime.Instance) !void {
 /// Range::toString (kTextNode or kCdataSectionNode), Gecko's
 /// nsRange::ToString (GetAsText) and WebKit's Range::toString read it.
 pub fn toString(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]const u8 {
-    if (partOf(Own.get(instance) orelse return error.InvalidStateError)) |part| if (try dom.range_contents.textOf(part, allocator)) |text| return text;
-    // A boundary point that cuts a pair of surrogates in two: its halves have bytes of their own.
+    if (partOf(Own.get(instance) orelse return error.InvalidStateError)) |part| if (dom.range_contents.Joined.of(part)) |joined| {
+        const text = try allocator.alloc(u8, joined.len());
+        return joined.copy(text);
+    };
+    // A pair of surrogates is cut in two, or two texts have half of one each: a half has bytes of its own.
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const bounds = Bounds.of(internal) orelse return error.InvalidStateError;
     const start = bounds.start_node;
@@ -2006,6 +2009,12 @@ fn isText(node: *runtime.Instance) bool {
 // =============================================================================
 // Stringifier (serialize -> toString mapping)
 // =============================================================================
+
+/// `toString()`, a direct member (codegen direct_members.zig): the binding has room for a text that is not very long.
+pub fn direct_serialize(state: *const State) error{AskGeneric}!dom.range_contents.Joined {
+    const internal = Own.ofState(state) orelse return error.AskGeneric;
+    return dom.range_contents.Joined.of(partOf(internal) orelse return error.AskGeneric) orelse error.AskGeneric;
+}
 
 /// Stringifier - called by interface as "serialize" (mapped from toString in WebIDL)
 pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {
