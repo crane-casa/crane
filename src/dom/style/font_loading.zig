@@ -114,6 +114,9 @@ pub const Face = struct {
         const hold = engine.holdTeardowns(self.realm);
         defer hold.release();
         self.retired = true;
+        for (self.memberships.items) |link| if (link.isLive()) {
+            if (hooks.fontSetOf(link.instance)) |set| set.facesChanged();
+        };
         if (self.load) |load| load.cancel();
         if (self.ownerLive()) self.loaded.abandon(self.owner);
     }
@@ -209,7 +212,10 @@ pub const Face = struct {
 
     fn descriptorsChanged(self: *Face) void {
         for (self.memberships.items) |link| if (link.isLive()) {
-            if (hooks.fontSetOf(link.instance)) |set| set.environmentChanged();
+            if (hooks.fontSetOf(link.instance)) |set| {
+                set.facesChanged();
+                set.environmentChanged();
+            }
         };
     }
 
@@ -1822,24 +1828,31 @@ pub fn matchFaces(allocator: Allocator, faces: []const MatchFace, request: Match
     errdefer selected.deinit(allocator);
     try selected.ensureTotalCapacity(allocator, faces.len);
     for (faces, 0..) |_, index| selected.appendAssumeCapacity(index);
+    selected.items.len = narrow(faces, selected.items, request).len;
+    return selected.toOwnedSlice(allocator);
+}
+
+/// Those of `among`, which are places in `faces`, that `request` chooses, in their order and at the beginning of `among`.
+fn narrow(faces: []const MatchFace, among: []usize, request: MatchRequest) []usize {
+    var selected = among;
     // CSS Fonts 4 §5.2 step 4: width, style and weight, in that order.
     inline for (.{ "width", "style", "weight" }) |axis| {
         var best = MatchRank{};
-        for (selected.items) |index| {
+        for (selected) |index| {
             const rank = if (comptime std.mem.eql(u8, axis, "width")) widthRank(faces[index].width, request.width) else if (comptime std.mem.eql(u8, axis, "style")) styleRank(faces[index].style, request) else weightRank(faces[index].weight, request.weight);
             if (rank.before(best)) best = rank;
         }
         var retained: usize = 0;
-        for (selected.items) |index| {
+        for (selected) |index| {
             const rank = if (comptime std.mem.eql(u8, axis, "width")) widthRank(faces[index].width, request.width) else if (comptime std.mem.eql(u8, axis, "style")) styleRank(faces[index].style, request) else weightRank(faces[index].weight, request.weight);
             if (best.stage != std.math.maxInt(u8) and rank.eql(best)) {
-                selected.items[retained] = index;
+                selected[retained] = index;
                 retained += 1;
             }
         }
-        selected.items.len = retained;
+        selected = selected[0..retained];
     }
-    return selected.toOwnedSlice(allocator);
+    return selected;
 }
 
 /// Decoded family names and descriptors, borrowed for a single selection.
@@ -2067,100 +2080,185 @@ pub const DescriptorReads = struct {
     }
 };
 
-/// One rendering/ready-flush pass. The owning set traces its members;
-/// these synchronous borrowed links never survive the caller's hold.
-/// Font Loading3 §3.1 step 4: all live set members, INCLUDING failed faces
-/// (row131 Q27, Blink/Gecko). Rendering's UsedFonts has a different policy.
-/// Temporary names/ranges are owned; these instance links are borrowed only
-/// until SetLoad acquires all result roots before starting any face.
-const LoadingFaces = struct {
-    allocator: Allocator,
-    entries: std.ArrayList(Entry) = .empty,
-    faces: std.ArrayList(FamilyFace) = .empty,
+/// Whether this build reads what a set keeps of its faces again whenever it is used, and fails where they say something else.
+const audits = @import("builtin").mode == .debug;
 
-    const Entry = struct {
-        face: InstanceLink,
-        family: []u8,
-        ranges: []UnicodeRange,
+/// What the faces of a set say of themselves, read from their descriptors once: it stands until one of them comes, goes, takes
+/// another place or is described otherwise (`Set.facesChanged`). A font service gives a family one face for each weight and each
+/// part of it, 50 to 70 for two families, and each frame that shows another text or style asks which of them it needs (GitHub
+/// #1024). Blink keeps the same for a family, by its axes and then by its ranges (FontFaceCache's SegmentedFaces,
+/// CSSSegmentedFontFace); read for the design.
+///
+/// Every member that is live is in it, one that failed too: Font Loading3 §3.1 step 4 looks among all of them (row131 Q27, Blink and
+/// Gecko), and rendering leaves out what cannot be had (`choose`).
+const Described = struct {
+    arena: std.heap.ArenaAllocator,
+    /// `Set.faces_version` when they were read.
+    version: u64,
+    /// The faces that have a family and ranges, in the set's order, and beside each whose it is, borrowed as a member's is, and
+    /// whether its source could not be had.
+    faces: []const FamilyFace = &.{},
+    links: []const InstanceLink = &.{},
+    failed: []bool = &.{},
+    families: []const Family = &.{},
+    /// No face is left that nobody asked for: none ever is again, for as long as this stands.
+    all_asked: bool = false,
+    /// Room for one search, a place for each face in either.
+    room: [2][]usize = .{ &.{}, &.{} },
+    marks: []bool = &.{},
+
+    const Family = struct {
+        name: []const u8,
+        /// Its faces by their places in `faces`, in order, and which of `variants` each is.
+        places: std.ArrayList(usize) = .empty,
+        variant_of: std.ArrayList(usize) = .empty,
+        /// The widths, styles and weights that it comes in. The faces of one are a composite face (CSS Fonts 4 §5.2 step 5),
+        /// among which a character chooses by its ranges.
+        variants: std.ArrayList(MatchFace) = .empty,
     };
 
-    fn init(set: *Set) Allocator.Error!LoadingFaces {
-        var self: LoadingFaces = .{ .allocator = set.allocator };
-        errdefer self.deinit();
-        for (set.members.items) |member| {
+    fn of(set: *Set, counted: bool) Allocator.Error!*Described {
+        const self = try set.allocator.create(Described);
+        self.* = .{ .arena = .init(set.allocator), .version = set.faces_version };
+        errdefer self.destroy(set.allocator);
+        const arena = self.arena.allocator();
+        const members = set.members.items;
+        var faces: std.ArrayList(FamilyFace) = try .initCapacity(arena, members.len);
+        var links: std.ArrayList(InstanceLink) = try .initCapacity(arena, members.len);
+        var failed: std.ArrayList(bool) = try .initCapacity(arena, members.len);
+        for (members) |member| {
             if (!member.face.isLive()) continue;
             const face = hooks.fontFaceOf(member.face.instance) orelse continue;
             if (face.retired) continue;
-            DescriptorReads.note(set);
+            if (counted) DescriptorReads.note(set);
             var stream = Stream.init(face.getDescriptor("font-family"));
-            const family = try readFamily(self.allocator, &stream) orelse continue;
-            var owns_family = true;
-            defer if (owns_family) self.allocator.free(family.name);
-            const ranges = try parseUnicodeRanges(self.allocator, face.getDescriptor("unicode-range")) orelse continue;
-            var owns_ranges = true;
-            defer if (owns_ranges) self.allocator.free(ranges);
-            const matching = try matchingDescriptors(self.allocator, &face.descriptors.block);
-            try self.entries.append(self.allocator, .{ .face = member.face, .family = family.name, .ranges = ranges });
-            owns_family = false;
-            owns_ranges = false;
-            try self.faces.append(self.allocator, .{ .family = family.name, .ranges = ranges, .matching = matching });
+            const family = try readFamily(arena, &stream) orelse continue;
+            const ranges = try parseUnicodeRanges(arena, face.getDescriptor("unicode-range")) orelse continue;
+            faces.appendAssumeCapacity(.{ .family = family.name, .ranges = ranges, .matching = try matchingDescriptors(set.allocator, &face.descriptors.block) });
+            links.appendAssumeCapacity(member.face);
+            failed.appendAssumeCapacity(face.status == .failure);
         }
+        self.faces = faces.items;
+        self.links = links.items;
+        self.failed = failed.items;
+        for (&self.room) |*room| room.* = try arena.alloc(usize, faces.items.len);
+        self.marks = try arena.alloc(bool, faces.items.len);
+        try self.group(arena);
         return self;
     }
 
-    fn deinit(self: *LoadingFaces) void {
-        for (self.entries.items) |entry| {
-            self.allocator.free(entry.family);
-            self.allocator.free(entry.ranges);
+    fn destroy(self: *Described, allocator: Allocator) void {
+        self.arena.deinit();
+        allocator.destroy(self);
+    }
+
+    fn group(self: *Described, arena: Allocator) Allocator.Error!void {
+        var families: std.ArrayList(Family) = .empty;
+        for (self.faces, 0..) |face, place| {
+            // Neighbours are mostly of one family.
+            const last = families.items.len;
+            const at = if (last != 0 and std.mem.eql(u8, families.items[last - 1].name, face.family)) last - 1 else indexIn(families.items, face.family) orelse new: {
+                try families.append(arena, .{ .name = face.family });
+                break :new last;
+            };
+            const family = &families.items[at];
+            const variant = for (family.variants.items, 0..) |variant, i| {
+                if (std.meta.eql(variant, face.matching)) break i;
+            } else new: {
+                try family.variants.append(arena, face.matching);
+                break :new family.variants.items.len - 1;
+            };
+            try family.places.append(arena, place);
+            try family.variant_of.append(arena, variant);
         }
-        self.entries.deinit(self.allocator);
-        self.faces.deinit(self.allocator);
+        self.families = families.items;
+    }
+
+    /// The family that is `name` in some case (§5.1). It is mostly written as its rules write it.
+    fn indexIn(families: []const Family, name: []const u8) ?usize {
+        for (families, 0..) |*family, i| if (std.mem.eql(u8, family.name, name)) return i;
+        for (families, 0..) |*family, i| if (@import("infra").unicode_case.eqlFold(family.name, name)) return i;
+        return null;
+    }
+
+    /// The face at `place`, unless it has gone.
+    fn faceAt(self: *const Described, place: usize) ?*Face {
+        const link = self.links[place];
+        const face = (if (link.isLive()) hooks.fontFaceOf(link.instance) else null) orelse return null;
+        return if (face.retired) null else face;
+    }
+
+    /// Whether the face at `place` was never asked for, and can be.
+    fn isUnasked(self: *const Described, place: usize) bool {
+        if (self.failed[place]) return false;
+        const face = self.faceAt(place) orelse return false;
+        return face.status == .unloaded and !face.binary;
+    }
+
+    /// Whether some face is left that nobody asked for. One that was is never again one that was not.
+    fn hasUnasked(self: *Described) bool {
+        if (self.all_asked) return false;
+        for (0..self.faces.len) |place| if (self.isUnasked(place)) return true;
+        self.all_asked = true;
+        return false;
+    }
+
+    /// CSS Fonts 4 §5.2 steps 3 and 4: the faces of `family` that `request` chooses, by their places in the set's order. They
+    /// stand until the next search. Step 3: a source that could not be had is not present in the family; one that is still on
+    /// its way blocks older composites.
+    fn choose(self: *Described, family: *const Family, request: MatchRequest) []const usize {
+        const variants = family.variants.items;
+        const marked = self.marks[0..variants.len];
+        @memset(marked, false);
+        for (family.places.items, family.variant_of.items) |place, variant| if (!self.failed[place]) {
+            marked[variant] = true;
+        };
+        var count: usize = 0;
+        for (marked, 0..) |has_face, variant| if (has_face) {
+            self.room[0][count] = variant;
+            count += 1;
+        };
+        const kept = narrow(variants, self.room[0][0..count], request);
+        @memset(marked, false);
+        for (kept) |variant| marked[variant] = true;
+        count = 0;
+        for (family.places.items, family.variant_of.items) |place, variant| if (marked[variant] and !self.failed[place]) {
+            self.room[1][count] = place;
+            count += 1;
+        };
+        return self.room[1][0..count];
+    }
+
+    /// The source of the face `instance` could not be had.
+    fn noteFailed(self: *Described, instance: *runtime.Instance) void {
+        for (self.links, self.failed) |link, *failed| if (link.instance == instance) {
+            failed.* = true;
+        };
+    }
+
+    /// Debug: it is what a read of all faces finds now.
+    fn audit(self: *const Described, set: *Set) Allocator.Error!void {
+        const fresh = try of(set, false);
+        defer fresh.destroy(set.allocator);
+        const same = same: {
+            if (self.version != fresh.version or self.faces.len != fresh.faces.len) break :same false;
+            for (self.faces, fresh.faces, self.links, fresh.links, self.failed, fresh.failed) |face, now, link, its, failed, fails| {
+                if (!std.mem.eql(u8, face.family, now.family) or !std.meta.eql(face.matching, now.matching) or face.ranges.len != now.ranges.len) break :same false;
+                for (face.ranges, now.ranges) |range, other| if (range.first != other.first or range.last != other.last) break :same false;
+                if (link.instance != its.instance or link.generation != its.generation or failed != fails) break :same false;
+            }
+            break :same true;
+        };
+        if (!same) invariant.fail(@src(), "the faces of a set say something else of themselves than what is kept of them");
     }
 };
 
+/// One selection of the faces that the rendered texts of a set's document need.
 const UsedFonts = struct {
-    allocator: Allocator,
-    entries: std.ArrayList(Entry) = .empty,
+    /// Taken out of its set for as long as the selection runs.
+    described: *Described,
     /// Every face that is needed was started before (`Which.auditing`).
     auditing: bool = false,
-
-    const Entry = struct {
-        face: *Face,
-        family: []u8,
-        ranges: []UnicodeRange,
-        matching: MatchFace,
-    };
-
-    fn init(set: *Set) Allocator.Error!UsedFonts {
-        var self = UsedFonts{ .allocator = set.allocator };
-        errdefer self.deinit();
-        for (set.members.items) |member| {
-            if (!member.face.isLive()) continue;
-            const face = hooks.fontFaceOf(member.face.instance) orelse continue;
-            // Fonts 4 §5.2 step 3: failed resources are not present in the
-            // matching family. Pending ones still block older composites.
-            if (face.retired or face.status == .failure) continue;
-            DescriptorReads.note(set);
-            var stream = Stream.init(face.getDescriptor("font-family"));
-            const family = (try readFamily(self.allocator, &stream)) orelse continue;
-            errdefer self.allocator.free(family.name);
-            const ranges = (try parseUnicodeRanges(self.allocator, face.getDescriptor("unicode-range"))) orelse {
-                self.allocator.free(family.name);
-                continue;
-            };
-            errdefer self.allocator.free(ranges);
-            try self.entries.append(self.allocator, .{ .face = face, .family = family.name, .ranges = ranges, .matching = try matchingDescriptors(self.allocator, &face.descriptors.block) });
-        }
-        return self;
-    }
-
-    fn deinit(self: *UsedFonts) void {
-        for (self.entries.items) |entry| {
-            self.allocator.free(entry.family);
-            self.allocator.free(entry.ranges);
-        }
-        self.entries.deinit(self.allocator);
-    }
 
     /// The faces that what is shown in the element `node` needs: its own texts and generated ones and a control's value, and with
     /// `below` those of everything under it. A host shows its shadow root's texts, and a slot those that are assigned to it.
@@ -2307,20 +2405,14 @@ const UsedFonts = struct {
     }
 
     fn selectFamily(self: *UsedFonts, name: []const u8, request: MatchRequest, text: []const u8) !void {
-        var axes: std.ArrayList(MatchFace) = .empty;
-        defer axes.deinit(self.allocator);
-        var indices: std.ArrayList(usize) = .empty;
-        defer indices.deinit(self.allocator);
-        for (self.entries.items, 0..) |entry, index| {
-            if (!@import("infra").unicode_case.eqlFold(entry.family, name)) continue;
-            try axes.append(self.allocator, entry.matching);
-            try indices.append(self.allocator, index);
-        }
-        if (indices.items.len == 0) return;
-        const selected = try matchFaces(self.allocator, axes.items, request);
-        defer self.allocator.free(selected);
-        const needed = try self.allocator.alloc(bool, selected.len);
-        defer self.allocator.free(needed);
+        const described = self.described;
+        const family = &described.families[Described.indexIn(described.families, name) orelse return];
+        const selected = described.choose(family, request);
+        // Where each of them was asked for, the text has no more to ask.
+        for (selected) |place| {
+            if (described.isUnasked(place)) break;
+        } else return;
+        const needed = described.marks[0..selected.len];
         @memset(needed, false);
         const view = std.unicode.Wtf8View.init(text) catch return;
         var codepoints = view.iterator();
@@ -2330,8 +2422,7 @@ const UsedFonts = struct {
             var i = selected.len;
             while (i > 0) {
                 i -= 1;
-                const entry = self.entries.items[indices.items[selected[i]]];
-                const covers = for (entry.ranges) |range| {
+                const covers = for (described.faces[selected[i]].ranges) |range| {
                     if (range.contains(codepoint)) break true;
                 } else false;
                 if (!covers) continue;
@@ -2343,8 +2434,8 @@ const UsedFonts = struct {
         while (i > 0) {
             i -= 1;
             if (!needed[i]) continue;
-            const face = self.entries.items[indices.items[selected[i]]].face;
-            if (self.auditing and face.status == .unloaded and !face.retired and !face.binary) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
+            const face = described.faceAt(selected[i]) orelse continue;
+            if (self.auditing and face.status == .unloaded and !face.binary) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
             try face.start();
         }
         // §4.8.1 permits requesting a computed fallback family even when
@@ -2376,10 +2467,9 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
     if (which.prior_members) |p| p.* = members;
     const hold = engine.holdTeardowns(set.realm);
     defer hold.release();
-    var selector = try UsedFonts.init(set);
-    defer selector.deinit();
-    if (selector.entries.items.len == 0) return;
-    selector.auditing = which.auditing;
+    var selector: UsedFonts = .{ .described = try set.takeDescribed(), .auditing = which.auditing };
+    defer set.giveDescribed(selector.described);
+    if (!selector.described.hasUnasked()) return;
     if (members <= prior) if (which.touched) |touched| {
         for (touched) |*one| if (one.nodeIn(document)) |node| try selector.selectTouched(selection, node, one.below);
         // What an animation puts on its target is another at each frame.
@@ -2455,6 +2545,10 @@ pub const Set = struct {
     next_id: u64 = 0,
     retired: bool = false,
     environment_pending: bool = true,
+    /// What the members say of themselves, once something asked, for as long as `facesChanged` is not called. Whoever uses it
+    /// takes it out (`takeDescribed`), so that no change can free it under them.
+    described: ?*Described = null,
+    faces_version: u64 = 0,
     /// The set entries as the binding's setlike members read them
     /// (`setlikeView`).
     entries_view: @import("webidl").setlike.PlatformObjects = undefined,
@@ -2472,6 +2566,47 @@ pub const Set = struct {
     pub fn ownerLive(self: *const Set) bool {
         return self.realm.hasEngine() and runtime.SlabAllocator.generationOf(self.owner) == self.generation;
     }
+
+    fn takeDescribed(self: *Set) Allocator.Error!*Described {
+        const kept = self.described orelse return Described.of(self, true);
+        self.described = null;
+        errdefer kept.destroy(self.allocator);
+        if (audits) try kept.audit(self);
+        return kept;
+    }
+
+    /// Its user is done with `described`: it is kept if it still says what is so.
+    fn giveDescribed(self: *Set, described: *Described) void {
+        if (described.version != self.faces_version or self.described != null) return described.destroy(self.allocator);
+        self.described = described;
+    }
+
+    /// A face came, went, took another place, or says something else of itself.
+    fn facesChanged(self: *Set) void {
+        self.faces_version += 1;
+        const kept = self.described orelse return;
+        self.described = null;
+        kept.destroy(self.allocator);
+    }
+
+    /// The members whose family, axes and ranges the shorthand `font` and `text` ask for, in the order of `matchFontForText`;
+    /// null for a `font` that is none. The caller frees them.
+    fn membersFor(self: *Set, font: []const u8, text: []const u8) Allocator.Error!?[]InstanceLink {
+        var options: css.font_request.Options = .{ .allocator = self.allocator };
+        if (self.liveDocument()) |document| {
+            const media = hooks.mediaValues(document);
+            options.viewport_width = media.width;
+            options.viewport_height = media.height;
+        }
+        const described = try self.takeDescribed();
+        defer self.giveDescribed(described);
+        const matched = try matchFontForText(options, described.faces, font, text) orelse return null;
+        defer self.allocator.free(matched.indices);
+        const links = try self.allocator.alloc(InstanceLink, matched.indices.len);
+        for (links, matched.indices) |*link, place| link.* = described.links[place];
+        return links;
+    }
+
     /// Loading3 §3.2 steps 1–4. Q24 follows the three engines' synchronous
     /// initiation and empty result; face completion still uses its own tasks.
     pub fn load(self: *Set, font: []const u8, text: []const u8) !engine.Owned {
@@ -2486,15 +2621,7 @@ pub const Set = struct {
         defer if (capability) |*pending| engine.releasePromiseCapability(pending);
         const result = try engine.retainValue(result_realm, capability.?.promiseValue().?);
         errdefer result.release();
-        var available = try LoadingFaces.init(self);
-        defer available.deinit();
-        var options: css.font_request.Options = .{ .allocator = allocator };
-        if (self.liveDocument()) |document| {
-            const media = hooks.mediaValues(document);
-            options.viewport_width = media.width;
-            options.viewport_height = media.height;
-        }
-        const matched = try matchFontForText(options, available.faces.items, font, text) orelse {
+        const matched = try self.membersFor(font, text) orelse {
             // Step 3: syntax rejects the promise with a DOMException.
             if (!result_realm.hasEngine()) return result;
             const exception = try engine.createDOMException(result_realm, "SyntaxError", "Invalid font shorthand.");
@@ -2502,8 +2629,8 @@ pub const Set = struct {
             if (result_realm.hasEngine()) try engine.rejectPromise(&capability.?, exception.borrow());
             return result;
         };
-        defer allocator.free(matched.indices);
-        if (matched.indices.len == 0) {
+        defer allocator.free(matched);
+        if (matched.len == 0) {
             if (!result_realm.hasEngine()) return result;
             const empty = try engine.createSequenceOfValues(result_realm, &.{});
             defer empty.release();
@@ -2514,7 +2641,7 @@ pub const Set = struct {
         // makes the counted keep below infallible and protects the setup call.
         const owner_root = try engine.retainValue(realm, .{ .instance = self.owner });
         defer owner_root.release();
-        const pending = try SetLoad.create(self, result_realm, capability.?, available.entries.items, matched.indices);
+        const pending = try SetLoad.create(self, result_realm, capability.?, matched);
         capability = null; // The record owns it after successful creation.
         defer pending.release(); // Setup hold, independent of list/reactions.
         errdefer pending.cancel();
@@ -2536,18 +2663,9 @@ pub const Set = struct {
     /// Starts no load.
     pub fn check(self: *Set, font: []const u8, text: []const u8) !bool {
         if (self.retired or !self.ownerLive()) return error.InvalidStateError;
-        var available = try LoadingFaces.init(self);
-        defer available.deinit();
-        var options: css.font_request.Options = .{ .allocator = self.allocator };
-        if (self.liveDocument()) |document| {
-            const media = hooks.mediaValues(document);
-            options.viewport_width = media.width;
-            options.viewport_height = media.height;
-        }
-        const matched = try matchFontForText(options, available.faces.items, font, text) orelse return error.SyntaxError;
-        defer self.allocator.free(matched.indices);
-        for (matched.indices) |index| {
-            const link = available.entries.items[index].face;
+        const matched = try self.membersFor(font, text) orelse return error.SyntaxError;
+        defer self.allocator.free(matched);
+        for (matched) |link| {
             if (!link.isLive()) continue;
             const face = hooks.fontFaceOf(link.instance) orelse continue;
             if (face.status != .loaded) return false;
@@ -2626,6 +2744,7 @@ pub const Set = struct {
         self.cancelPendingLoads();
         self.pending_loads.deinit(self.allocator);
         for (self.members.items) |member| self.endMember(member);
+        self.facesChanged();
         self.members.deinit(self.allocator);
         self.ready.deinit(self.owner, self.ownerLive());
     }
@@ -2662,10 +2781,12 @@ pub const Set = struct {
         self.next_id += 1;
         self.members.appendAssumeCapacity(.{ .face = InstanceLink.to(instance), .id = id, .css_connected = css_connected });
         face.memberships.appendAssumeCapacity(InstanceLink.to(self.owner));
+        self.facesChanged();
         if (face.status == .loading) self.faceStatusChanged(face);
         self.environmentChanged();
     }
     fn endMember(self: *Set, member: Member) void {
+        self.facesChanged();
         if (member.face.isLive()) if (hooks.fontFaceOf(member.face.instance)) |face| {
             for (face.memberships.items, 0..) |link, index| if (link.instance == self.owner and link.generation == self.generation) {
                 _ = face.memberships.orderedRemove(index);
@@ -2781,6 +2902,7 @@ pub const Set = struct {
                 const member = self.members.items[found];
                 std.mem.copyBackwards(Member, self.members.items[position + 1 .. found + 1], self.members.items[position..found]);
                 self.members.items[position] = member;
+                self.facesChanged();
             }
         }
     }
@@ -2791,6 +2913,10 @@ pub const Set = struct {
     }
     fn faceStatusChanged(self: *Set, face: *Face) void {
         const index = self.indexOf(face.owner) orelse return;
+        if (face.status == .failure) {
+            // Whoever has it in hand gives it back to nobody.
+            if (self.described) |kept| kept.noteFailed(face.owner) else self.faces_version += 1;
+        }
         const had_loading = self.anyLoading();
         self.members.items[index].state = switch (face.status) {
             .unloaded => .idle,
@@ -2936,11 +3062,11 @@ const SetLoad = struct {
     kept: bool = false,
     canceled: bool = false,
 
-    fn create(set: *Set, result_realm: runtime.Context, capability: engine.PromiseCapability, available: []const LoadingFaces.Entry, indices: []const usize) Allocator.Error!*SetLoad {
+    fn create(set: *Set, result_realm: runtime.Context, capability: engine.PromiseCapability, faces: []const InstanceLink) Allocator.Error!*SetLoad {
         const allocator = set.allocator;
         const self = try allocator.create(SetLoad);
         errdefer allocator.destroy(self);
-        const entries = try allocator.alloc(LoadReaction, indices.len);
+        const entries = try allocator.alloc(LoadReaction, faces.len);
         self.* = .{
             .allocator = allocator,
             .owner = set.owner,
@@ -2951,8 +3077,8 @@ const SetLoad = struct {
             .entries = entries,
             .remaining = entries.len,
         };
-        for (entries, indices, 0..) |*entry, source, index|
-            entry.* = .{ .load = self, .index = index, .face = available[source].face };
+        for (entries, faces, 0..) |*entry, face, index|
+            entry.* = .{ .load = self, .index = index, .face = face };
         return self;
     }
 
