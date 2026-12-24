@@ -2072,7 +2072,9 @@ pub const LayoutStyle = extern struct {
     /// around it in the tree, and its static position is their top left
     /// corner. Nothing around it clips it, moves it or is above it: it is
     /// painted after the page, as a stacking context, in the order of the top
-    /// layer (LayoutSource.topLayer), a backdrop right below its element.
+    /// layer (LayoutSource.topLayer), a backdrop right below its element. An
+    /// element there has a box of its own: `display: contents` computes to
+    /// `block`, so that none of what is in it has this style.
     top_layer: bool = false,
     /// The steps of its lengths that are calculations (`LayoutLength`), the
     /// source's, until it is asked for the next style: a layout that keeps the
