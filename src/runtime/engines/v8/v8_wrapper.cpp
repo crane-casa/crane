@@ -6198,6 +6198,16 @@ struct IsolateData {
     /// The members it read where the object has them, with no question of V8's
     /// (fieldOf; v8_Debug_DictionaryMembersInPlace, for tests; COUNT_FOR_TESTS).
     uint64_t dictionary_members_in_place = 0;
+    /// The realm's Object.prototype, seen to have no @@iterator since the last
+    /// collection: which object it is and its map then, compressed (iteratesNothing).
+    struct {
+        uint32_t object = 0;
+        uint32_t map = 0;
+        uint32_t collection = 0;
+    } plain_prototype;
+    /// The objects and arrays read as pairs of texts in one go (readPairs;
+    /// v8_Debug_PlainPairsRead, for tests; COUNT_FOR_TESTS).
+    uint64_t plain_pairs_read = 0;
     /// The template of each function the binding has installed on a realm's
     /// objects in this isolate, made once and used by every realm
     /// (memberFunction; node650, GitHub #650). The isolate's thread only.
@@ -9914,8 +9924,8 @@ extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value
 // that means nothing is used. And every build whose adapter is Debug has a weak
 // handle of V8's beside each young object, and compares what V8 said of it with
 // what was read (v8_YoungObjects_Shadow).
-// For any V8 but that one all of this is off (young_objects.zig `read_from`): nothing here
-// is asked, and every wrapper has all three from the start.
+// It compiles for no V8 but that one (young_objects.zig `read_from`). In a build that says
+// -Dv8-young-objects=false nothing here is asked, and every wrapper has all three from the start.
 
 [[noreturn]] V8_NOINLINE static void youngObjectsNotAsked(const char* collection) {
     fprintf(stderr, "v8_wrapper: %s did not ask about the agent's young objects: their addresses are lost\n", collection);
@@ -15178,10 +15188,50 @@ V8_INLINE static uint32_t elementsOf(internal::Address object) {
     return internal::Internals::ReadRawField<uint32_t>(object, internal::Internals::kJSObjectHeaderSize - internal::kApiTaggedSize);
 }
 
-/// Whether MapFacts, placeOf, fieldOf and elementsOf read this V8's maps and
-/// objects, asked once an isolate of objects whose facts are known: one with
-/// nothing, one with three properties, one that V8 makes with a dictionary, one
-/// with more properties than it has room for, and one with a property by index.
+/// How the object at `object` has what is in it by index, and element `i` of an
+/// Array that has a word for each of them side by side (kHoley and the kinds below
+/// it): a value, or the hole, an object of V8's that no value is; no accessor, and
+/// no number without a box. (15.7.112.43 src/objects/map.h Map: the kind is in bits 2
+/// to 7 of the byte before bit_field3; src/objects/elements-kind.h: PACKED_SMI_ELEMENTS,
+/// HOLEY_SMI_ELEMENTS, PACKED_ELEMENTS, HOLEY_ELEMENTS; src/objects/fixed-array.h: the
+/// first element comes after the map and the length.)
+static constexpr int kPackedSmis = 0;
+static constexpr int kPacked = 2;
+static constexpr int kHoley = 3;
+V8_INLINE static int elementsKindOf(internal::Address object) {
+    return internal::Internals::ReadRawField<uint8_t>(mapOf(object), internal::Internals::kMapInstanceTypeOffset + 3) >> 2;
+}
+V8_INLINE static internal::Address elementAt(internal::Address array, uint32_t i) {
+    const internal::Address elements = internal::Internals::ReadTaggedPointerField(array, internal::Internals::kJSObjectHeaderSize - internal::kApiTaggedSize);
+    return internal::Internals::ReadTaggedPointerField(elements, (2 + static_cast<int>(i)) * internal::kApiTaggedSize);
+}
+
+/// What a map says of property `i` of its objects, in the order in which they
+/// were added: its name, and what is no question of where it lies (placeOf).
+/// (src/objects/property-details.h AttributesField: bits 2 to 4, and DONT_ENUM is
+/// the second of the three.)
+struct OwnProperty {
+    internal::Address name;
+    uint32_t details;
+
+    static OwnProperty at(internal::Address map, uint32_t i) {
+        const internal::Address descriptors = internal::Internals::ReadTaggedPointerField(map, kMapDescriptorsOffset);
+        const int from = kFirstDescriptorOffset + static_cast<int>(i) * kDescriptorSize;
+        return {internal::Internals::ReadTaggedPointerField(descriptors, from), internal::Internals::ReadRawField<uint32_t>(descriptors, from + internal::kApiTaggedSize) >> 1};
+    }
+    /// A data property that a `for` over the object meets, and that is a field of it.
+    bool isPlain() const { return (details & (1u << 0 | 1u << 3 | 1u << 5)) == 0; }
+    FieldPlace place() const {
+        const uint16_t word = static_cast<uint16_t>((details >> 19) & 0x7FF);
+        return {static_cast<uint16_t>(details & (1u << 30) ? word | FieldPlace::kInObject : word)};
+    }
+};
+
+/// Whether MapFacts, placeOf, fieldOf, elementsOf, elementsKindOf, elementAt and
+/// OwnProperty read this V8's maps and objects, asked once an isolate of objects
+/// whose facts are known: one with nothing, one with three properties, one of which
+/// is not enumerable then, one that V8 makes with a dictionary, one with more
+/// properties than it has room for, one with a property by index, and three arrays.
 static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData* record) {
     using Answer = IsolateData::MapFacts;
     if (record->map_facts != Answer::kNotAsked) [[likely]] return record->map_facts == Answer::kRead;
@@ -15238,6 +15288,21 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
         }
     }
     right = right && inside > 0 && outside > 0 && inside + outside == 12;
+    // The three again, in their order, and then the second of them one that is not enumerable.
+    const auto second = [&] { return OwnProperty::at(mapOf(taggedAddress(three)), 1); };
+    right = right && second().name == taggedAddress(b) && second().isPlain() && fieldOf(taggedAddress(three), second().place()) == taggedAddress(b);
+    if (!three->DefineOwnProperty(context, b, b, DontEnum).FromMaybe(false)) return false;
+    right = right && factsOf(three).ownNames() == 3 && !factsOf(three).inDictionary() && second().name == taggedAddress(b) && !second().isPlain();
+    Local<Value> two[] = {a, Integer::New(isolate, -7)};
+    Local<Array> packed = Array::New(isolate, two, 2);
+    const auto smiAt = [](Local<Value> array, uint32_t i) { return internal::Internals::SmiValue(elementAt(taggedAddress(array), i)); };
+    Local<Value> smis;
+    if (!JSON::Parse(context, String::NewFromUtf8Literal(isolate, "[5, 6]")).ToLocal(&smis)) return false;
+    Local<Value> hole = Local<Value>::New(isolate, Array::New(isolate, 3));
+    const internal::Address nothing = elementAt(taggedAddress(hole), 1);
+    right = right && elementsKindOf(taggedAddress(packed)) == kPacked && elementAt(taggedAddress(packed), 0) == taggedAddress(a) && smiAt(packed, 1) == -7 &&
+            elementsKindOf(taggedAddress(smis)) == kPackedSmis && smiAt(smis, 0) == 5 && smiAt(smis, 1) == 6 && elementsKindOf(taggedAddress(hole)) == kHoley &&
+            internal::Internals::HasHeapObjectTag(nothing) && !lookAt(&nothing)->IsArray() && internal::Internals::GetInstanceType(nothing) >= internal::Internals::kFirstNonstringType;
     right = right && store_read && prototypeOf(mapOf(taggedAddress(three))) == taggedAddress(three->GetPrototype()) && prototypeOf(mapOf(taggedAddress(slow))) == taggedAddress(slow->GetPrototype());
     record->map_facts = right ? Answer::kRead : Answer::kElsewhere;
     record->no_elements = no_elements;
@@ -15616,6 +15681,212 @@ static bool readNumbers(Isolate* isolate, IsolateData* record, Local<Object> obj
     return true;
 }
 
+// ---- PAIRS OF TEXTS (GitHub #1097) ----
+//
+// `fetch(url, { headers: { 'Content-Type': 'application/json' } })` gives Web IDL a
+// record, `new URLSearchParams([['q', 'x']])` a sequence of pairs. A record is the
+// object's keys as an array, and of each key its property's descriptor, its own text,
+// the value and that one's text (3.2.23); a sequence is an iterator, and another one
+// for each pair (3.2.21). Each answer had a handle of its own: 15,000 of the 19,000
+// instructions of `new Headers({ a: 'b' })`.
+//
+// Where all of it is plain data nobody can tell how it was read. So a plain object and
+// a plain array of pairs are read in one go (readPairs): the properties that the
+// object's map has, in their order, or the elements that the arrays have; and each text
+// is copied where it is met, a small integer as its digits. Nothing of a page's runs,
+// and no handle is left.
+//
+// WHAT SWITCHES IT OFF, for that conversion, whose steps are then taken one by one:
+// - an object that keeps its properties in a dictionary, has one by index, a symbol, an
+//   accessor or one that is not enumerable among them; or whose prototype is not the
+//   realm's Object.prototype as nobody has made it iterable, with its own properties in
+//   its map;
+// - an array that does not iterate as arrays do (iteratesByDefault), has a hole, an
+//   accessor or numbers that are no small integers; or a pair in it that is no such
+//   array of two;
+// - a value that is neither a String nor a small integer, a text with a character past
+//   U+007F (a ByteString's and a USVString's bytes differ from there), and more pairs or
+//   more text than the caller has room for.
+//
+// Blink, Gecko and WebKit take each step through the engine's own calls (Blink's
+// NativeValueTraits<IDLRecord<K, V>>::NativeValue, Gecko's generated record code,
+// WebKit's Converter<IDLRecord<K, V>>, which has a way of its own for an object whose
+// structure can be gone through - canPerformFastPropertyEnumerationForObjectAssign -
+// and no accessor: the same question as here).
+
+/// Where the two texts of a pair are in the caller's room, and how long each is.
+/// ffi.zig's PairRead mirrors it.
+struct PairRead {
+    uint32_t name;
+    uint32_t name_length;
+    uint32_t value;
+    uint32_t value_length;
+};
+
+/// readPairs' answer for any other value than those: the caller takes the steps one by one.
+static constexpr int kNotPlain = -1;
+
+/// The caller's room for the texts of one read, and how much of it is used.
+struct TextRoom {
+    char* const start;
+    const uint32_t size;
+    uint32_t used = 0;
+
+    /// The text that `value` is, of ASCII, behind the last one; false for any other
+    /// value, and where there is no room. Making a String of parts flat may collect:
+    /// neither `value` nor any other address is good after that.
+    bool take(Isolate* isolate, internal::Address value, uint32_t* at, uint32_t* length) {
+        *at = used;
+        if (!internal::Internals::HasHeapObjectTag(value)) return takeNumber(internal::Internals::SmiValue(value), length);
+        const int type = internal::Internals::GetInstanceType(value);
+        if (type >= internal::Internals::kFirstNonstringType) return false;
+        const uint32_t count = internal::Internals::ReadRawField<uint32_t>(value, internal::Internals::kStringResourceOffset - internal::kApiInt32Size);
+        if (count > size - used) return false;
+        char* const to = start + used;
+        if ((type & internal::Internals::kStringRepresentationAndEncodingMask) == internal::Internals::kStringEncodingMask) [[likely]] {
+            // Its characters are in the object, a byte each.
+            memcpy(to, reinterpret_cast<const char*>(value - internal::kHeapObjectTag + internal::Internals::kStringResourceOffset), count);
+        } else {
+            Local<String> text = Local<Value>::New(isolate, lookAt(&value)).As<String>();
+            if (!text->IsOneByte()) return false;
+            text->WriteOneByteV2(isolate, 0, count, reinterpret_cast<uint8_t*>(to));
+        }
+        uint8_t seen = 0;
+        for (uint32_t i = 0; i < count; i++) seen |= static_cast<uint8_t>(to[i]);
+        if (seen >= 0x80) return false;
+        used += count;
+        *length = count;
+        return true;
+    }
+
+    /// ToString of a small integer: its digits, behind a minus if it is less than zero.
+    bool takeNumber(int number, uint32_t* length) {
+        char digits[12];
+        char* first = std::end(digits);
+        uint32_t left = number < 0 ? 0u - static_cast<uint32_t>(number) : static_cast<uint32_t>(number);
+        do {
+            *--first = static_cast<char>('0' + left % 10);
+            left /= 10;
+        } while (left != 0);
+        if (number < 0) *--first = '-';
+        *length = static_cast<uint32_t>(std::end(digits) - first);
+        if (*length > size - used) return false;
+        memcpy(start + used, first, *length);
+        used += *length;
+        return true;
+    }
+};
+
+/// Whether `object` gets no @@iterator from above: its prototype is the current
+/// realm's Object.prototype, above which there is nothing for good, and that has none.
+/// Asked again once it has another map - as it gets when a property is added - or is
+/// somewhere else.
+static bool iteratesNothing(Isolate* isolate, Local<Context> context, IsolateData* record, Local<Object> object) {
+    const auto as_field = [](internal::Address address) { return static_cast<uint32_t>(address); };
+    const internal::Address above = prototypeOf(mapOf(taggedAddress(object)));
+    auto& known = record->plain_prototype;
+    if (known.object == as_field(above) && known.map == as_field(mapOf(above)) && known.collection == record->collection_serial) [[likely]] return true;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    Local<Value> prototype = object->GetPrototype();
+    if (prototype != Object::New(isolate)->GetPrototype() || MapFacts::of(mapOf(taggedAddress(prototype))).inDictionary()) return false;
+    if (prototype.As<Object>()->HasRealNamedProperty(context, Symbol::GetIterator(isolate)).FromMaybe(true)) return false;
+    // Where it is now: that allocated.
+    known.object = as_field(taggedAddress(prototype));
+    known.map = as_field(mapOf(taggedAddress(prototype)));
+    known.collection = record->collection_serial;
+    return true;
+}
+
+/// readPairs for an Object that is no Array: a record's.
+static int readOwnPairs(Isolate* isolate, Local<Context> context, IsolateData* record, Local<Object> object, TextRoom* room, PairRead* pairs, uint32_t most) {
+    // V8's JS_OBJECT_TYPE: a literal's object, or an instance of a class of the page's own.
+    if (internal::Internals::GetInstanceType(taggedAddress(object)) != internal::Internals::kJSObjectType || !readsMapFacts(isolate, context, record)) return kNotPlain;
+    const MapFacts facts = MapFacts::of(mapOf(taggedAddress(object)));
+    const uint32_t count = facts.ownNames();
+    if (facts.inDictionary() || count > most || elementsOf(taggedAddress(object)) != record->no_elements || !iteratesNothing(isolate, context, record, object)) return kNotPlain;
+    for (uint32_t i = 0; i < count; i++) {
+        // (The object is asked where it is for each: a text may have moved it.)
+        const OwnProperty property = OwnProperty::at(mapOf(taggedAddress(object)), i);
+        const FieldPlace place = property.place();
+        if (!property.isPlain() || !room->take(isolate, property.name, &pairs[i].name, &pairs[i].name_length) ||
+            !room->take(isolate, fieldOf(taggedAddress(object), place), &pairs[i].value, &pairs[i].value_length)) return kNotPlain;
+    }
+    return static_cast<int>(count);
+}
+
+/// readPairs for an Array: a sequence's, of sequences of two.
+static int readListedPairs(Isolate* isolate, Local<Context> context, IsolateData* record, Local<Array> list, TextRoom* room, PairRead* pairs, uint32_t most) {
+    if (!iteratesByDefault(isolate, list) || !readsMapFacts(isolate, context, record)) return kNotPlain;
+    const uint32_t count = list->Length();
+    if (count == 0) return 0;
+    if (count > most || elementsKindOf(taggedAddress(list)) > kHoley) return kNotPlain;
+    for (uint32_t i = 0; i < count; i++) {
+        const internal::Address item = elementAt(taggedAddress(list), i);
+        // One that iterates as the list does, of the same realm.
+        if (!internal::Internals::HasHeapObjectTag(item) || !lookAt(&item)->IsArray() || prototypeOf(mapOf(item)) != prototypeOf(mapOf(taggedAddress(list)))) return kNotPlain;
+        if (elementsKindOf(item) > kHoley) return kNotPlain;
+        Local<Array> pair = Local<Value>::New(isolate, lookAt(&item)).As<Array>();
+        if (pair->Length() != 2) return kNotPlain;
+        if (!room->take(isolate, elementAt(taggedAddress(pair), 0), &pairs[i].name, &pairs[i].name_length) ||
+            !room->take(isolate, elementAt(taggedAddress(pair), 1), &pairs[i].value, &pairs[i].value_length)) return kNotPlain;
+    }
+    return static_cast<int>(count);
+}
+
+#if CRANE_FOR_TESTS
+/// The `count` pairs read of `value` are what V8's own calls give of it.
+static void auditPairs(Isolate* isolate, Local<Context> context, Local<Object> value, const char* text, const PairRead* pairs, uint32_t count) {
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    const auto is = [&](Local<Value> want, uint32_t at, uint32_t length) {
+        Local<String> said;
+        if (!want->ToString(context).ToLocal(&said)) return false;
+        // (By its length: a text may have a NUL.)
+        const String::Utf8Value wanted(isolate, said);
+        return wanted.length() == static_cast<size_t>(length) && memcmp(*wanted, text + at, length) == 0;
+    };
+    Local<Array> list;
+    const bool listed = value->IsArray();
+    if (listed) {
+        list = value.As<Array>();
+    } else if (!value->GetOwnPropertyNames(context, ONLY_ENUMERABLE, KeyConversionMode::kConvertToString).ToLocal(&list)) {
+        return;  // The agent is ending.
+    }
+    bool right = list->Length() == count;
+    for (uint32_t i = 0; right && i < count; i++) {
+        Local<Value> item;
+        Local<Value> name;
+        Local<Value> got;
+        if (!list->Get(context, i).ToLocal(&item)) return;
+        name = item;
+        if (listed ? !item.As<Object>()->Get(context, 0u).ToLocal(&name) || !item.As<Object>()->Get(context, 1u).ToLocal(&got) : !value->Get(context, item).ToLocal(&got)) return;
+        right = is(name, pairs[i].name, pairs[i].name_length) && is(got, pairs[i].value, pairs[i].value_length);
+    }
+    if (right) return;
+    fprintf(stderr, "v8_wrapper: the pairs read of an %s in one go are not those that it has\n", listed ? "array" : "object");
+    abort();
+}
+#endif
+
+/// The pairs that `value` is for a record of texts, or for a sequence of sequences of
+/// them, in `pairs`, their texts in `text`: how many, or kNotPlain, with nothing done
+/// that anybody can tell. `*listed`: they are the sequence's, as an Array's are
+/// (3.2.25 step 11.2).
+static int readPairs(Isolate* isolate, Local<Value> value, char* text, uint32_t size, PairRead* pairs, uint32_t most, bool* listed) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !value->IsObject()) return kNotPlain;
+    Local<Context> context = isolate->GetCurrentContext();
+    TextRoom room{text, size};
+    *listed = value->IsArray();
+    const int count = *listed ? readListedPairs(isolate, context, record, value.As<Array>(), &room, pairs, most) : readOwnPairs(isolate, context, record, value.As<Object>(), &room, pairs, most);
+#if CRANE_FOR_TESTS
+    if (count != kNotPlain) {
+        auditPairs(isolate, context, value.As<Object>(), text, pairs, static_cast<uint32_t>(count));
+        record->plain_pairs_read++;
+    }
+#endif
+    return count;
+}
+
 /// WebIDL 3.2.18 step 4 (ffi.v8_Dictionary_Read): `dictionary`'s members from
 /// `first` on, each step 4.1.4.1's "? Get(jsDict, key)" and, in the same step,
 /// the ECMAScript operation a boolean or a number begins its conversion with -
@@ -15732,6 +16003,26 @@ bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Valu
         }
     }
     return true;
+}
+
+/// The pairs of texts that argument `index` of the call `info` is, or `value`
+/// ("PAIRS OF TEXTS"): how many, or kNotPlain. Their texts are in `text`, `size`
+/// bytes, and `pairs`, of which there are `most`, say where; `*listed` tells a
+/// sequence's from a record's.
+int v8_FunctionCallbackInfo_ReadPairs(const FunctionCallbackInfo<Value>* info, int index, char* text, uint32_t size, PairRead* pairs, uint32_t most, bool* listed) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope scope(isolate);
+    return readPairs(isolate, (*info)[index], text, size, pairs, most, listed);
+}
+int v8_Value_ReadPairs(Isolate* isolate, const Global<Value>* value, char* text, uint32_t size, PairRead* pairs, uint32_t most, bool* listed) {
+    HandleScope scope(isolate);
+    return readPairs(isolate, value->Get(isolate), text, size, pairs, most, listed);
+}
+
+/// The objects and arrays this isolate read so (IsolateData.plain_pairs_read).
+uint64_t v8_Debug_PlainPairsRead(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->plain_pairs_read : 0;
 }
 
 /// The reads this isolate made of dictionaries (IsolateData.dictionary_reads).

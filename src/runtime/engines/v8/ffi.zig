@@ -2143,6 +2143,26 @@ pub extern fn v8_FunctionCallbackInfo_ReadDictionary(info: *const FunctionCallba
 /// null or a plain object whose every member converts for certain and with nothing of the page's run - a boolean, a number
 /// from a primitive, an `any`. False otherwise, and nobody can tell that anything was asked. No handle to dispose is made.
 pub extern fn v8_FunctionCallbackInfo_ReadPlainDictionary(info: *const FunctionCallbackInfo, index: c_int, dictionary: *const Dictionary, reads: [*]MemberRead) bool;
+
+/// Where the two texts of a pair are among the texts of one read, and how long
+/// each is: v8_wrapper.cpp's PairRead.
+pub const PairRead = extern struct {
+    name: u32,
+    name_length: u32,
+    value: u32,
+    value_length: u32,
+};
+/// Argument `index` of the call `info`, a plain object's own properties in their
+/// order or a plain array's pairs, as texts of ASCII (v8_wrapper.cpp "PAIRS OF
+/// TEXTS"): how many, their texts in `text`, `size` bytes of the caller's, and
+/// `pairs` says where, `most` at most; `listed`: they are the array's. Below zero,
+/// with nothing done that anybody can tell, for any other value: a step of its
+/// reading may run script, or it has more. No handle is left.
+pub extern fn v8_FunctionCallbackInfo_ReadPairs(info: *const FunctionCallbackInfo, index: c_int, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
+/// The same of `value`, BORROWED.
+pub extern fn v8_Value_ReadPairs(isolate: *Isolate, value: *const Value, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
+/// How many objects and arrays `isolate` read so (tests).
+pub extern fn v8_Debug_PlainPairsRead(isolate: *Isolate) u64;
 /// The reads `isolate` made (v8_Dictionary_Read and
 /// v8_FunctionCallbackInfo_ReadDictionary; tests: one for a whole dictionary).
 pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;

@@ -917,10 +917,14 @@ inline fn plainArguments(comptime Parameters: type, info: *const ffi.FunctionCal
                 @floatFromInt(layout.smiArgument(info, at - 1) orelse return false)
             else if (comptime Value == runtime.DOMString)
                 .initInterned((string_caches.textArgument(isolate, info, at - 1) orelse return false).bytes())
-            else if (comptime takesText(Value)) text: {
+            else if (comptime takesText(Value) or conversions.takesPairs(Value)) member: {
                 // Of a String the union's member is the one of the strings (WebIDL 3.2.25 step 14), and ASCII needs no conversion.
-                const text = string_caches.textArgument(isolate, info, at - 1) orelse return false;
-                break :text if (text.isAscii()) .{ .usvstring = text.bytes() } else return false;
+                if (comptime takesText(Value)) if (string_caches.textArgument(isolate, info, at - 1)) |text| break :member if (text.isAscii()) .{ .usvstring = text.bytes() } else return false;
+                // Of an Object it is the one of the sequences, or the record (step 11), read in one go. The only argument: the pairs are lent
+                // until the next such read, and reading them may collect, as a dictionary's read may.
+                if (comptime !conversions.takesPairs(Value)) return false;
+                comptime std.debug.assert(arguments.len == 2);
+                break :member conversions.pairsArgument(Value, info, at - 1) orelse return false;
             } else return false;
             arguments[at] = if (comptime optional) .passed(value) else value;
         }

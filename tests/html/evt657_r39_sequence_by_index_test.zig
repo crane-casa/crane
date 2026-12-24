@@ -24,8 +24,9 @@ const cases = [_]Case{
     .{ "AbortSignal.any([]).aborted", "false", 1 },
     .{ "new Blob(['ab', 'c', new Blob(['de'])]).size", "5", 2 },
     .{ "new File(['ab', 'c'], 'name').size", "3", 1 },
-    .{ "new URLSearchParams([['a', '1'], ['b', '2']]).toString()", "a=1&b=2", 3 },
-    .{ "const h = new Headers([['a', '1'], ['b', '2']]); [h.get('a'), h.get('b')]", "1,2", 3 },
+    // (Each with a fraction: pairs of texts and of small integers are read in one go, node650_plain_pairs_test.)
+    .{ "new URLSearchParams([['a', 1.5], ['b', '2']]).toString()", "a=1.5&b=2", 3 },
+    .{ "const h = new Headers([['a', 1.5], ['b', '2']]); [h.get('a'), h.get('b')]", "1.5,2", 3 },
     .{ "new IntersectionObserver(() => {}, { threshold: [0, 0.5, 1] }).thresholds.join()", "0,0.5,1", 1 },
     .{ "const o = new MutationObserver(() => {}), e = document.createElement('i'); o.observe(e, { attributeFilter: ['class', 'id'] }); e.id = e.title = e.className = 'x'; o.takeRecords().map((r) => r.attributeName)", "class,id", 1 },
     .{ "const b = new ArrayBuffer(8), c = structuredClone(b, { transfer: [b] }); [b.byteLength, c.byteLength]", "0,8", 1 },

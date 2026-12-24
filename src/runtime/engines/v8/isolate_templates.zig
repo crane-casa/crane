@@ -395,6 +395,9 @@ pub const IsolateTemplates = struct {
     /// they return. Read at every binding entry and exit, beside
     /// `deferred_teardown`.
     call_roots: CallRoots = .{},
+    /// The agent's room for a plain object's or a plain array's pairs of
+    /// texts (conversions.plainPairs), made with the first. OWNED.
+    pairs: ?*@import("conversions.zig").PairsRoom = null,
     /// The innermost construct call whose constructor steps are running
     /// (binding_plumbing.Construction), on that call's own stack; null with
     /// none.
@@ -449,6 +452,7 @@ pub const IsolateTemplates = struct {
         }
         self.call_roots.deinit(self.allocator, dispose);
         self.young.deinit(self.allocator);
+        if (self.pairs) |room| self.allocator.destroy(room);
         self.registered.deinit(self.allocator);
         self.templates.deinit();
     }
