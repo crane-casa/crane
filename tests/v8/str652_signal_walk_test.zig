@@ -75,7 +75,7 @@ test "an algorithm removed before its turn in the abort steps is not run, and no
     const signal = try interfaces.AbortSignal.init(std.heap.c_allocator, page.realm);
     var algorithms: Algorithms = .{ .signal = signal };
     for ("abcde") |name| try algorithms.add(name);
-    try dom.abort_algorithms.signalAbort(signal, .undefined);
+    try dom.abort_algorithms.signalAbort(signal, .undefined, .unasked);
     try testing.expectEqualStrings("a-+d--e", algorithms.told[0..algorithms.length]);
     // The steps are over, and nothing is left to drop.
     runtime.Instance.deinit(signal);

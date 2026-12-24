@@ -449,12 +449,14 @@ pub fn installHooks() void {
         .is_secure_context = &settingsIsSecureContext,
         .associated_document = &settingsAssociatedDocument,
         .cross_origin_isolated = &settingsCrossOriginIsolated,
-        .indexed_db = &settingsIndexedDB,
-        .caches = &settingsCaches,
-        .performance = &settingsPerformance,
+        .objects = .{
+            .indexed_db = &settingsIndexedDB,
+            .caches = &settingsCaches,
+            .performance = &settingsPerformance,
+            .crypto = &settingsCrypto,
+            .trusted_types = &settingsTrustedTypes,
+        },
         .time_origin = &settingsTimeOrigin,
-        .crypto = &settingsCrypto,
-        .trusted_types = &settingsTrustedTypes,
         .cookie_jar = &settingsCookieJar,
         .policy_container = &settingsPolicyContainer,
         .referrer_source = &settingsReferrerSource,
@@ -1500,7 +1502,7 @@ pub fn get_document(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // "perform a security check" refuses the getter a cross-origin `this` -
     // so the getter's steps are only "return this's associated Document".
     if (comptime engine.capabilities.cross_origin_objects != .unsupported) {
-        return internal.document orelse error.NotImplemented;
+        return internal.document orelse error.InvalidStateError;
     }
 
     // The declared fallback, for an engine that runs no cross-origin checks.
@@ -1524,7 +1526,7 @@ pub fn get_document(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // This handles initialization cases where the entered context might not
     // be fully set up, but the access is clearly same-origin (self-access).
     if (accessor_window) |aw| {
-        if (aw == instance) return internal.document orelse error.NotImplemented;
+        if (aw == instance) return internal.document orelse error.InvalidStateError;
         // IsPlatformObjectSameOrigin: the accessor's origin and this window's
         // must be same origin-domain - which document.domain can make two
         // different origins.
@@ -1535,7 +1537,7 @@ pub fn get_document(instance: *runtime.Instance) anyerror!*runtime.Instance {
         return error.SecurityError;
     }
 
-    return internal.document orelse error.NotImplemented;
+    return internal.document orelse error.InvalidStateError;
 }
 
 /// HTML "same origin-domain" for two windows' origins - their documents'.
@@ -3291,7 +3293,7 @@ fn fireMessageEvent(target: *runtime.Instance, event_type: []const u8, data: run
 /// Operation: showDirectoryPicker
 pub fn call_showDirectoryPicker(instance: *runtime.Instance, options: webidl.Opt(dictionaries.DirectoryPickerOptions)) anyerror!runtime.JSValue {
     // File System Access 3.5, steps 1-4: everything before the prompt (a
-    // throw rejects the promise). The prompt has no UI here: NotImplemented.
+    // throw rejects the promise).
     // 1. Let environment be this's relevant settings object.
     const given: dictionaries.DirectoryPickerOptions = if (options.was_passed) options.value else .{};
     // 2. Let starting directory be the result of determining the directory
@@ -3301,8 +3303,49 @@ pub fn call_showDirectoryPicker(instance: *runtime.Instance, options: webidl.Opt
     // 3. Let global be environment's global object.
     // 4. Verify that environment is allowed to show a file picker.
     try verifyAllowedToShowFilePicker(instance);
-    return error.NotImplemented;
+    return DismissedPrompt.show(instance.ctx);
 }
+
+/// A file picker's prompt, which it shows "in parallel" (File System Access 3.3
+/// to 3.5). There is nobody to ask, so it counts as dismissed, as in a headless
+/// Chrome 160: "if the user dismissed the prompt without making a selection,
+/// reject p with an "AbortError" DOMException and abort."
+const DismissedPrompt = struct {
+    allocator: std.mem.Allocator,
+    realm: runtime.Context,
+    p: engine.PromiseCapability,
+
+    /// "Let p be a new promise", the steps in parallel, and "return p".
+    fn show(realm: runtime.Context) anyerror!runtime.JSValue {
+        const self = try realm.allocator.create(DismissedPrompt);
+        errdefer realm.allocator.destroy(self);
+        self.* = .{ .allocator = realm.allocator, .realm = realm, .p = try engine.createPromise(realm) };
+        errdefer engine.releasePromiseCapability(&self.p);
+        const p = try engine.retainValue(realm, self.p.promiseValue().?);
+        engine.promiseAnswerComes(&self.p);
+        runtime.global_tasks.queueAnswer(realm, .user_interaction, dismiss, self, drop) catch dismiss(self);
+        return p.take();
+    }
+
+    fn dismiss(data: ?*anyopaque) void {
+        const self: *DismissedPrompt = @ptrCast(@alignCast(data.?));
+        _ = runtime.global_tasks.answerInRealm(self.realm, reject, self);
+        drop(self);
+    }
+
+    fn reject(data: ?*anyopaque) void {
+        const self: *DismissedPrompt = @ptrCast(@alignCast(data.?));
+        const exception = engine.createDOMException(self.realm, "AbortError", "The user aborted a request.") catch return;
+        defer exception.release();
+        engine.rejectPromise(&self.p, exception.value) catch {};
+    }
+
+    fn drop(data: ?*anyopaque) void {
+        const self: *DismissedPrompt = @ptrCast(@alignCast(data.?));
+        engine.releasePromiseCapability(&self.p);
+        self.allocator.destroy(self);
+    }
+};
 
 /// Operation: matchMedia(query) - CSSOM View 4: "1. Let parsed media query
 /// list be the result of parsing query. 2. Return a new MediaQueryList
@@ -3421,12 +3464,12 @@ pub fn call_resizeTo(instance: *runtime.Instance, width: i32, height: i32) anyer
 
 /// Operation: showSaveFilePicker(options) - File System Access 3.4 (specs/w3c/
 /// file-system-access.md), steps 1-5: everything before the prompt. A throw
-/// rejects the promise (a promise-returning operation). The prompt itself
-/// (step 7) needs a UI the headless engine does not have: NotImplemented.
+/// rejects the promise (a promise-returning operation). The prompt itself is
+/// step 7 (`DismissedPrompt`).
 pub fn call_showSaveFilePicker(instance: *runtime.Instance, options: webidl.Opt(dictionaries.SaveFilePickerOptions)) anyerror!runtime.JSValue {
     const given: dictionaries.SaveFilePickerOptions = if (options.was_passed) options.value else .{ .base = .{} };
     try filePickerArgumentSteps(instance, given.base);
-    return error.NotImplemented;
+    return DismissedPrompt.show(instance.ctx);
 }
 
 /// showOpenFilePicker() and showSaveFilePicker() steps 1-5 (File System
@@ -3577,12 +3620,11 @@ pub fn call_blur(instance: *runtime.Instance) anyerror!void {
 }
 
 /// Operation: showOpenFilePicker(options) - File System Access 3.3, steps
-/// 1-5 (filePickerArgumentSteps); the prompt (step 7) has no UI here:
-/// NotImplemented.
+/// 1-5 (filePickerArgumentSteps); the prompt is step 7 (`DismissedPrompt`).
 pub fn call_showOpenFilePicker(instance: *runtime.Instance, options: webidl.Opt(dictionaries.OpenFilePickerOptions)) anyerror!runtime.JSValue {
     const given: dictionaries.OpenFilePickerOptions = if (options.was_passed) options.value else .{ .base = .{} };
     try filePickerArgumentSteps(instance, given.base);
-    return error.NotImplemented;
+    return DismissedPrompt.show(instance.ctx);
 }
 
 /// Operation: scrollBy(options)
@@ -5172,7 +5214,7 @@ fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u
     if (complex.combinators.len != 0) return null;
     var pseudo: ?*const selector.PseudoElementSelector = null;
     for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
-        .PseudoElement => |*p| pseudo = p,
+        .PseudoElement => |p| pseudo = p,
         // Only the implicit universal selector may stand beside it.
         .Universal => {},
         else => return null,

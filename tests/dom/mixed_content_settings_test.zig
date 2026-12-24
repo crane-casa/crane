@@ -55,12 +55,13 @@ test "mixed content settings: null default, captured answers, and callback OOM c
     // its end: never left installed for the process's later tests.
     const override = settings.overrideForTest();
     defer override.restore();
-    settings.install(.{ .owns = &ownsNull, .origin = &originOf, .is_secure_context = &falseSetting, .cross_origin_isolated = &falseSetting });
+    settings.install(.{ .owns = &ownsNull, .origin = &originOf, .is_secure_context = &falseSetting, .cross_origin_isolated = &falseSetting, .objects = .none });
     settings.install(.{
         .owns = &ownsCallback,
         .origin = &originOf,
         .is_secure_context = &falseSetting,
         .cross_origin_isolated = &falseSetting,
+        .objects = .none,
         .prohibits_mixed_security_contexts = &restriction,
     });
     var no_callback = try settings.requestClient(&null_global);

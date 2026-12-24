@@ -61,7 +61,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 }
 
 fn workerOf(instance: *runtime.Instance) !*service_worker.ServiceWorkerObject {
-    const internal = instance.getState(State).own._internal orelse return error.NotImplemented;
+    const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
     return internal.worker;
 }
 

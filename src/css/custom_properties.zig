@@ -29,6 +29,7 @@ const values = @import("style_values.zig");
 const substitution = @import("substitution.zig");
 const tokenizer_mod = @import("tokenizer.zig");
 const value_text = @import("value_text.zig");
+const owned_room = @import("owned_room.zig");
 const Pending = @import("pending_values.zig").Pending;
 
 /// Reference-counted token text: a custom property's name or value. The
@@ -49,18 +50,27 @@ pub const Text = struct {
     taint: []substitution.TaintRange = &.{},
 
     const Refs = packed struct(u32) {
-        count: u31 = 1,
+        count: u29 = 1,
         /// `bytes` follow this record in its own allocation (`create`): one
         /// for a value, where a script's write made and freed two.
         with_bytes: bool = false,
+        /// `standsAsWritten`, once it was asked.
+        stands: enum(u2) { unasked, as_written, otherwise } = .unasked,
     };
 
     pub fn create(allocator: Allocator, bytes: []const u8) Allocator.Error!*Text {
+        const self = try ofValue(allocator, bytes);
+        self.hash = nameHash(bytes);
+        return self;
+    }
+
+    /// A value's text, which nobody looks up by name: without its hash.
+    pub fn ofValue(allocator: Allocator, bytes: []const u8) Allocator.Error!*Text {
         const memory = try allocator.alignedAlloc(u8, .of(Text), @sizeOf(Text) + bytes.len);
         const self: *Text = @ptrCast(memory.ptr);
         const own = memory[@sizeOf(Text)..];
         @memcpy(own, bytes);
-        self.* = .{ .refs = .{ .with_bytes = true }, .allocator = allocator, .bytes = own, .hash = nameHash(bytes) };
+        self.* = .{ .refs = .{ .with_bytes = true }, .allocator = allocator, .bytes = own };
         return self;
     }
 
@@ -97,6 +107,34 @@ pub const Text = struct {
 
     pub fn computed(self: *const Text) substitution.Computed {
         return .{ .text = self.bytes, .taint = self.taint };
+    }
+
+    /// Whether a var() that names the custom property with this text gives way
+    /// to these very bytes: they are a value, nothing in it stands open at its
+    /// end, and no part of it is tainted (substitution.zig, `replaceVar` and
+    /// `render`). An empty one is spliced in another way.
+    ///
+    /// Asked of the text once, for all that name it. A user agent sheet's
+    /// texts, which every thread reads, must not be asked.
+    pub fn standsAsWritten(self: *Text) Allocator.Error!bool {
+        if (self.refs.stands == .unasked) self.refs.stands = if (try self.readsBackAsWritten()) .as_written else .otherwise;
+        return self.refs.stands == .as_written;
+    }
+
+    fn readsBackAsWritten(self: *const Text) Allocator.Error!bool {
+        if (self.bytes.len == 0 or self.taint.len != 0) return false;
+        // A word, a number; or plain bytes with every block closed.
+        if (builtin.mode != .debug and (tokenizer_mod.onlyToken(self.bytes) != null or value_text.Plain.of(self.bytes) != null)) return true;
+        var scratch: owned_room.Scratch(4096) = .init();
+        var room = std.heap.ArenaAllocator.init(scratch.over(self.allocator));
+        defer room.deinit();
+        const nodes = substitution.parseWith(room.allocator(), self.bytes, substitution.max_substituted_nodes, substitution.default_table) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Invalid, error.Unavailable => return false,
+        };
+        const read = std.mem.eql(u8, (try substitution.render(room.allocator(), nodes)).text, self.bytes);
+        if (builtin.mode == .debug) invariant.assert(read or (tokenizer_mod.onlyToken(self.bytes) == null and value_text.Plain.of(self.bytes) == null), @src());
+        return read;
     }
 };
 

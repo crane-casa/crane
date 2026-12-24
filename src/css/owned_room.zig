@@ -38,6 +38,13 @@ pub fn WithItems(comptime T: type, comptime Item: type) type {
             return .{ @ptrCast(@alignCast(memory)), items[0..count] };
         }
 
+        /// The items behind `owner`, which has `count` of them.
+        pub fn itemsOf(owner: *T, count: usize) []Item {
+            const memory: [*]u8 = @ptrCast(owner);
+            const items: [*]Item = @ptrCast(@alignCast(memory + start));
+            return items[0..count];
+        }
+
         /// The memory of `owner` and its `count` items, whose own were let go.
         pub fn destroy(allocator: Allocator, owner: *T, count: usize) void {
             const memory: [*]u8 = @ptrCast(owner);

@@ -59,7 +59,7 @@ test "childNodes and children have no instance, on whatever kind of node" {
         try page.expectText(try std.fmt.bufPrint(&buffer, "((n) => [n.children === n.children, n.children instanceof HTMLCollection, n.children !== n.childNodes, n.children.length === n.childElementCount].join())({s})", .{node}), "true,true,true,true");
     }
     // Every other list of the two interfaces has one.
-    for ([_][]const u8{ "p.querySelectorAll('b')", "p.getElementsByTagName('b')", "document.forms", "document.createElement('input').labels" }) |list| try testing.expect(try page.hasInstance(list));
+    for ([_][]const u8{ "p.querySelectorAll('b')", "p.getElementsByTagName('b')", "document.forms", "document.createElement('select').options" }) |list| try testing.expect(try page.hasInstance(list));
 }
 
 test "what script reads of either is what it reads of a list with an instance" {
@@ -83,8 +83,8 @@ test "what script reads of either is what it reads of a list with an instance" {
     }
 }
 
-/// Of a list of either interface.
-const questions = [_][]const u8{
+/// Of a list of either interface. Asked by tests/html/ins653_kept_element_lists_test.zig too.
+pub const questions = [_][]const u8{
     "(l) => [l.length, l[0], l[3], l[4], l['1'], l['01'], l[-1], l[4294967295], l[1.5]]",
     "(l) => [l.item(0), l.item(3), l.item(4), l.item(-1), l.item(4294967296), l.item('2'), l.item(NaN), l.item({ valueOf: () => 1 })]",
     "(l) => l.item()",
@@ -132,7 +132,7 @@ const questions = [_][]const u8{
 };
 
 /// Of an HTMLCollection.
-const named_questions = [_][]const u8{
+pub const named_questions = [_][]const u8{
     "(l) => [l.a, l.b, l.n, l.m, l['7'], l.zz, l['']]",
     "(l) => [l.namedItem('a'), l.namedItem('n'), l.namedItem('m'), l.namedItem('7'), l.namedItem(''), l.namedItem('zz'), l.namedItem({ toString: () => 'b' }), l.namedItem(null)]",
     "(l) => l.namedItem()",
@@ -150,7 +150,7 @@ const named_questions = [_][]const u8{
 };
 
 /// Of a NodeList, which is iterable<Node>.
-const iterable_questions = [_][]const u8{
+pub const iterable_questions = [_][]const u8{
     "(l) => [[...l.values()], [...l.keys()], [...l.entries()].map(([k, v]) => [k, v])]",
     "(l) => { const r = []; l.forEach(function (n, i, all) { r.push(n, i, all === l, this === r); }, r); return r; }",
     "(l) => l.forEach()",

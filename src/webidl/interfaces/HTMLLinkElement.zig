@@ -932,6 +932,6 @@ pub const HTMLLinkElement = struct {
     /// where the getter itself keeps the object it makes, and the number of
     /// the object's kind.
     pub const kept_objects = .{
-        .{ "get_relList", "DOMTokenList", "rel_list_object", "", 5 },
+        .{ "get_relList", "DOMTokenList", "own_list_object", "", 5 },
     };
 };

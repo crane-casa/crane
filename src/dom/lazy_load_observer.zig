@@ -16,8 +16,9 @@
 //!
 //! Whether a target intersects is a geometry read, and geometry is a read on
 //! the renderer (the platform layout protocol, 6.9). With one, a target
-//! intersects once one of its client rects (viewport coordinates, the
-//! viewport's scroll applied) intersects or touches its document's viewport
+//! intersects once what the boxes and the frames around it show of it
+//! (html.visible_area) intersects or touches the page's viewport, each scroll
+//! container, each frame's viewport and the page's
 //! grown by the lazy load scroll margin of its kind - Chrome's, as the user
 //! ruled ("match chrome", [rulings lazy635-2, lazy635-3]; HTML leaves the
 //! margin implementation-defined): 2500 px on every side for an iframe, and
@@ -38,17 +39,14 @@
 //! three looks at the window's load event.
 //!
 //! A target whose node document is not same origin-domain with its
-//! top-level origin is held to its document's viewport with no margin
-//! (`marginApplies`; IntersectionObserver 2.2 ignores [[rootMargin]] for a
-//! cross-origin-domain target, and "compute the intersection" step 3.1 clips
-//! a nested document to its viewport) [ruling lazy635-29].
-//!
-//! One stated approximation of the implicit root (docs/deviations.md): the
-//! root is the target's own document's viewport, not the top-level viewport
-//! clipped through each frame as Blink, Gecko and WebKit compute it. A box
-//! around the target that clips what is in it clips the target too, a scroll
-//! container's scrollport grown by the margin (IntersectionObserver 3.2.7 step 3;
-//! GitHub #640): what a scroller shows only much later loads later.
+//! top-level origin has no margin (IntersectionObserver 2.2: "for
+//! cross-origin-domain targets they are ignored") [ruling lazy635-29]: Chrome
+//! holds a cross-site frame's lazy targets to the frame's visible part (its
+//! remote viewport intersection), as do Firefox and Safari, and all three pass
+//! html/semantics/embedded-content/the-iframe-element/cross-site/
+//! iframe-loading-lazy-nested-cross-site.sub.html's "Below-viewport iframe
+//! nested in a cross-site frame loads lazily", whose target is 2000 px below a
+//! 100 px viewport.
 //!
 //! Without a renderer (a platform built without the layout capability),
 //! a target that is being rendered intersects, and one that is not
@@ -82,7 +80,7 @@ const document_internals = @import("document_internals.zig");
 const node_holds = @import("node_holds.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 const style_engine = @import("style/engine.zig");
-const global_settings = @import("global_settings.zig");
+const client_rects = @import("client_rects.zig");
 
 const log = std.log.scoped(.lazy_load_observer);
 
@@ -265,53 +263,27 @@ pub fn updateObservations(document: *runtime.Instance) void {
 }
 
 /// Whether `element`, a target of `document`'s observer held to `kind`'s
-/// margin, intersects (the module comment): its client rects against the
-/// document's viewport grown by the margin, or - with no renderer - whether
+/// margin, intersects (the module comment), or - with no renderer - whether
 /// it is being rendered. A read that cannot be made (out of memory) answers
 /// yes: the element loads rather than never.
 fn intersects(document: *runtime.Instance, element: *runtime.Instance, kind: Kind) bool {
     if (@import("platform").capabilities.layout == .unsupported) {
         return style_engine.isBeingRendered(element) catch false;
     } else {
-        if (!@import("html").layout_reads.isShown(element)) return false;
+        const html = @import("html");
+        const visible_area = html.visible_area;
+        if (!html.layout_reads.isShown(element)) return false;
         const allocator = document.ctx.allocator;
-        const rects = @import("html").layout_reads.clientRects(element, allocator) catch return true;
+        const rects = html.layout_reads.clientRects(element, allocator) catch return true;
         defer allocator.free(rects);
-        const margin = if (marginApplies(document)) kind else null;
-        const by = if (margin) |k| k.margins() else .{ 0, 0 };
-        const shown = allocator.dupe(Rect, rects) catch return true;
-        defer allocator.free(shown);
-        var at = element;
-        while (@import("html").layout_reads.clipAround(at, null)) |clip| : (at = clip.element) {
-            const vertical: f64, const horizontal: f64 = if (clip.scroll_container) by else .{ 0, 0 };
-            for (shown) |*rect| rect.* = clippedTo(rect.*, .{ .x = clip.left - horizontal, .y = clip.top - vertical, .width = clip.right - clip.left + 2 * horizontal, .height = clip.bottom - clip.top + 2 * vertical }) orelse nowhere;
-        }
-        // The viewport the renderer lays the document out in: innerWidth
-        // and innerHeight (dom.layout_source's viewportSize).
-        const media = @import("style/hooks.zig").mediaValues(document);
-        return withinDistance(shown, .{ .width = media.width, .height = media.height }, margin);
+        if (rects.len == 0) return false;
+        const box = client_rects.boundingRect(rects);
+        const margin = if (visible_area.isOfTopOrigin(document)) kind else null;
+        const vertical, const horizontal = if (margin) |k| k.margins() else .{ 0, 0 };
+        const shown = visible_area.shownOf(element, .of(.{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }), .top, .{ .values = .{ vertical, horizontal, vertical, horizontal } }) orelse return false;
+        const width, const height = visible_area.viewportOf(html.focus.topLevelDocumentOf(document)) orelse return true;
+        return withinDistance(&.{shown.area.rect()}, .{ .width = width, .height = height }, margin);
     }
-}
-
-/// Whether the lazy load margin applies to `document`'s targets: unless
-/// `document` is not same origin-domain with its top-level origin
-/// ([ruling lazy635-29]). IntersectionObserver 2.2, [[rootMargin]]: "These
-/// offsets are only applied when handling same-origin-domain targets; for
-/// cross-origin-domain targets they are ignored"; and "compute the
-/// intersection" step 3.1 clips a nested browsing context's document to its
-/// viewport with no margin. Chrome holds a cross-site frame's lazy targets
-/// to the frame's visible part (its remote viewport intersection), as do
-/// Firefox and Safari: all three pass html/semantics/embedded-content/
-/// the-iframe-element/cross-site/iframe-loading-lazy-nested-cross-site.sub.
-/// html's "Below-viewport iframe nested in a cross-site frame loads lazily",
-/// whose target is 2000 px below a 100 px viewport. A document whose origin
-/// or top-level document cannot be read keeps the margin.
-fn marginApplies(document: *runtime.Instance) bool {
-    const top = @import("html").focus.topLevelDocumentOf(document);
-    if (top == document) return true;
-    const own = global_settings.liveGlobalOf(document.ctx) orelse return true;
-    const top_global = global_settings.liveGlobalOf(top.ctx) orelse return true;
-    return global_settings.sameOriginDomain(own, top_global);
 }
 
 /// Which lazy load scroll margin a target is held to: an iframe's (Chrome's
@@ -331,18 +303,6 @@ pub const Kind = enum {
     }
 };
 
-/// A rectangle that no viewport is near.
-const nowhere: Rect = .{ .x = -std.math.inf(f64), .y = 0, .width = 0, .height = 0 };
-
-/// What `area` has of `rect`, or null where they do not touch.
-fn clippedTo(rect: Rect, area: Rect) ?Rect {
-    const x = @max(rect.x, area.x);
-    const y = @max(rect.y, area.y);
-    const right = @min(rect.x + rect.width, area.x + area.width);
-    const bottom = @min(rect.y + rect.height, area.y + area.height);
-    return if (right >= x and bottom >= y) .{ .x = x, .y = y, .width = right - x, .height = bottom - y } else null;
-}
-
 /// A client rect and a viewport size, in CSS px (the platform's).
 pub const Rect = @import("platform").Rect;
 pub const Size = @import("platform").Size;
@@ -357,7 +317,7 @@ const media_margin: f64 = 1250;
 /// IntersectionObserver entry's isIntersecting with Chrome's scroll margin
 /// and threshold (the smallest positive float: any intersection, an
 /// edge-adjacent one included) - or, with no kind, by none (a cross-origin
-/// document's target, `marginApplies`). No rect, no box: never.
+/// document's target). No rect, no box: never.
 pub fn withinDistance(rects: []const Rect, viewport: Size, kind: ?Kind) bool {
     const vertical: f64, const horizontal: f64 = if (kind) |k| k.margins() else .{ 0, 0 };
     const left = -horizontal;

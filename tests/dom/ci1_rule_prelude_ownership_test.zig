@@ -10,7 +10,7 @@ fn buildAndRelease(a: std.mem.Allocator, parsed: *const css.rules.Rule, kind: ru
     defer rule.unref();
     try std.testing.expectEqual(kind, std.meta.activeTag(rule.data));
     try std.testing.expectEqualStrings(parsed.prelude, rule.prelude);
-    try std.testing.expect(rule.block().?.get(.margin_top) != null);
+    try std.testing.expect(rule.blockPlace().?.get(.margin_top) != null);
 }
 
 fn checkBuild(text: []const u8, kind: rules.Kind) !void {

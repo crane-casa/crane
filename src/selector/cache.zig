@@ -638,7 +638,7 @@ pub const Narrowing = struct {
     pub fn listed(compound: *const parser.CompoundSelector, quirks: bool) bool {
         for (compound.simple_selectors) |*simple| switch (simple.*) {
             .Class => if (!quirks) return true,
-            .Attribute => |*attribute| if (attribute.namespace == .none) return true,
+            .Attribute => |attribute| if (attribute.namespace == .none) return true,
             .PseudoClass => |*pseudo| if (nthOf(pseudo)) |s| if (listed(s, quirks)) return true,
             else => {},
         };
@@ -701,7 +701,7 @@ pub const FastPath = union(enum) {
                 .Type => |t| if (t.namespace == .any) return .{ .tag = .{ .name = t.tag_name, .lower_name = t.lower_name } },
                 .Class => |*c| return .{ .class = c },
                 .Id => |id| return .{ .id = id.id },
-                .Attribute => |*attribute| return .{ .attribute = attribute },
+                .Attribute => |attribute| return .{ .attribute = attribute },
                 else => {},
             }
         }
