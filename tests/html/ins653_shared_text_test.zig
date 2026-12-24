@@ -208,7 +208,7 @@ fn goInALoop() !void {
     const page = try h.Page.open();
     defer page.close();
     const queue = h.engine.deferredTeardownOf(page.browser.getAgent().?).?;
-    for ([_][]const u8{ "document.createTextNode('text')", "document.createTextNode('a text of some length')", "document.createTextNode('a text of a length ' + i)", "document.createComment('')" }) |make| {
+    for ([_][]const u8{ "document.createTextNode('text')", "document.createTextNode('a text of some length')", "document.createTextNode('a text of a length ' + i)", "document.createComment('')", "document.createDocumentFragment()" }) |make| {
         const script = try std.fmt.allocPrint(testing.allocator, "(() => {{ let k = 0; for (let i = 0; i < 2000; i++) k += {s}.nodeType; }})();", .{make});
         defer testing.allocator.free(script);
         const before = queue.books;
@@ -221,7 +221,7 @@ fn goInALoop() !void {
     }
 }
 
-test "the texts a page dropped are freed in a loop" {
+test "the texts and the fragments a page dropped are freed in a loop" {
     try h.onFreshThread(goInALoop);
 }
 

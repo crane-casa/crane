@@ -369,6 +369,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
         } else if (refcount.wrapperReleaseHere(node)) |root| {
             // Its nodes lie one after another, as they were made, and are freed from the last to the first, each beside what its
             // neighbours have to forget: read once in the order in which they lie, they come out of memory before they are asked for.
+            @import("work_counts.zig").add(.dead_trees_read);
             _ = tree_teardown.measureUpTo(root, plain_teardown.Slice.most_of_a_tree);
             if (!slice.freeTree(root)) refcount.treeHeldNoMore(root);
         }

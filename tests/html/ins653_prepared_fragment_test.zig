@@ -101,6 +101,54 @@ test "the contents of a page's templates are made as the first of them were, eac
     try h.onFreshThread(contentsLikeTheLast);
 }
 
+/// `make` runs 300 times and drops what it makes. `trees`: how many of the 300 had something in them when they went.
+const dropped = [_]struct { what: []const u8, make: []const u8, trees: u64 = 0 }{
+    .{ .what = "a template whose contents were asked for", .make = "document.createElement('template').content.nodeType;" },
+    .{ .what = "one whose contents lost what was in them", .make = "const t = document.createElement('template'); t.content.append('x', document.createElement('b')); t.content.textContent = '';" },
+    .{ .what = "one with an attribute, whose contents had a listener", .make = "const t = document.createElement('template'); t.id = 'x'; t.content.addEventListener('x', () => {});" },
+    .{ .what = "one that the contents of another had", .make = "const t = kept.content.appendChild(document.createElement('template')); t.content.nodeType; t.remove();" },
+    .{ .what = "a copy of one with nothing in it", .make = "kept.cloneNode(true).content.nodeType;" },
+    .{ .what = "in a listener", .make = "document.body.onclick = () => { document.createElement('template').content.nodeType; document.createElement('p'); }; document.body.click();" },
+    .{ .what = "one with something in it", .make = "document.createElement('template').content.append('x');", .trees = 300 },
+    .{ .what = "one in whose contents is one with something in it", .make = "const t = document.createElement('template'); t.content.append(document.createElement('template')); t.content.firstChild.content.append('x');", .trees = 300 },
+    .{ .what = "one with a child of its own", .make = "document.createElement('template').appendChild(document.createElement('p')).parentNode.content.nodeType;", .trees = 300 },
+};
+
+/// A template whose contents nothing is in is two nodes, which go one after the other where the last hold of the template went: no tree is
+/// walked for them, and every book is as it was.
+fn contentsGoWithTheirTemplate() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    try page.run("globalThis.kept = document.createElement('template'); kept.content.nodeType;");
+    const scope = h.runtime.BrowserScope.ofInstance((try page.node("document")).instance());
+    for (dropped) |one| {
+        const script = try std.fmt.allocPrint(testing.allocator, "for (let i = 0; i < 300; i++) {{ {s} }}", .{one.make});
+        defer testing.allocator.free(script);
+        errdefer std.debug.print("{s}\n", .{one.what});
+        // The first round makes what its documents keep.
+        try page.run(script);
+        try settle(page);
+        const nodes = dom.instance_bridge.entryCount(scope);
+        const held = scope.dom_memory.held();
+        var counts: dom.work_counts.Counts = .{};
+        const counting = dom.work_counts.overrideForTest(&counts);
+        defer counting.restore();
+        try page.run(script);
+        try settle(page);
+        errdefer std.debug.print("{d} trees read of 300, {d} nodes more, {d} bytes more\n", .{ counts.dead_trees_read, dom.instance_bridge.entryCount(scope) - nodes, scope.dom_memory.held() - held });
+        // (The last one may be in the hand of the engine's own frame until the next collection.)
+        try testing.expect(if (one.trees == 0) counts.dead_trees_read == 0 else counts.dead_trees_read >= one.trees - 1);
+        try testing.expectEqual(nodes, dom.instance_bridge.entryCount(scope));
+        try testing.expectEqual(held, scope.dom_memory.held());
+        try dom.refcount.verifyTree(try page.node("document"));
+        try dom.refcount.verifyTree(try page.node("kept"));
+    }
+}
+
+test "a template whose contents nothing is in goes with them where its last hold went, and no tree is read for it" {
+    try h.onFreshThread(contentsGoWithTheirTemplate);
+}
+
 const checks =
     \\globalThis.wrong = [];
     \\globalThis.ask = (what, f, d = document) => {

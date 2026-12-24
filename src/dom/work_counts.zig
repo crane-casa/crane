@@ -34,6 +34,9 @@ pub const Counts = struct {
     link_urls_parsed: u64 = 0,
     /// Items that a NodeList or an HTMLCollection was asked for one by one (their `direct_item`).
     list_items: u64 = 0,
+    /// Dead trees that were read once, in the order of their nodes, before those were freed (refcount_teardown.zig releaseDead): a node with
+    /// nothing in it is none.
+    dead_trees_read: u64 = 0,
     /// Children that a `childNodes` or a `children` list came to on its way to what it was asked for, or that a place among the siblings
     /// was counted by (child_index.zig, NodeBase.index).
     children_walked: u64 = 0,
