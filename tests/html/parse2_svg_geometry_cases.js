@@ -114,6 +114,8 @@ const places = [
   ['of no height', '<svg id=s width=100 height=0 viewBox="0 0 10 10"><rect id=r width=5 height=5 /></svg>', { s: '1 0 0 1 0 0; 1 0 0 1 8 8; 0 0 5 5; 8 8 100 0 1', r: '1 0 0 1 0 0; 1 0 0 1 8 8; 0 0 5 5; 8 8 5 5 1' }],
   ['ratio by css', '<svg id=s style="width: 100px; height: 50px; object-fit: fill" preserveAspectRatio="xMaxYMid" viewBox="0 0 10 10"><rect id=r width=5 height=5 /></svg>', { s: '5 0 0 5 50 0; 5 0 0 5 58 8; 0 0 5 5; 8 8 100 50 1', r: '5 0 0 5 50 0; 5 0 0 5 58 8; 0 0 5 5; 58 8 25 25 1' }],
   ['path closed, then on', S2`<path id=r d="M10 10H20V20zL0 5" /><path id=q d="m5 5h5v5zm10 0h5" />`, { r: '1 0 0 1 0 0; 1 0 0 1 8 8; 0 5 20 15; 8 13 20 15 1', q: '1 0 0 1 0 0; 1 0 0 1 8 8; 5 5 15 5; 13 13 15 5 1' }],
+  // Its glyphs are asked of nobody yet; the browsers have a box around them.
+  ['text', S`<text id=t x=10 y=20>hello</text><g id=g transform="translate(5 5)"><text>x</text></g>`, { t: '1 0 0 1 0 0; 1 0 0 1 8 8; 0 0 0 0; 0 0 0 0 0', g: '1 0 0 1 5 5; 1 0 0 1 13 13; 0 0 0 0; 13 13 0 0 1' }],
 ];
 // The elements at a point, topmost first, up to the outermost svg element.
 const points = [
@@ -163,6 +165,18 @@ const points = [
   ['scaled to nothing', S2`<rect id=r width=40 height=40 transform="scale(0)" />`, [8, 8, 's'], [20, 20, 's']],
   ['far', S2`<rect id=r x=-500 y=-500 width=5000 height=5000 />`, [100, 50, 'r s'], [208, 109, ''], [9, 9, 'r s']],
   ['the svg hidden, a shape not', '<svg id=s width=200 height=100 style="visibility: hidden"><rect id=r width=40 height=40 visibility=visible /><rect id=q x=50 width=40 height=40 /></svg>', [28, 28, 'r'], [78, 28, ''], [150, 60, '']],
+  // The coordinates of a clip path of a use element begin at its x and y (Chrome; Firefox finds nothing of such an element, though its box is the same).
+  ['clip of a use', S2`<defs><rect id=o width=100 height=80 /></defs><clipPath id=c><rect width=20 height=20 /></clipPath><use id=u href="#o" x=50 y=10 clip-path="url(#c)" />`, [13, 13, 's'], [63, 23, 'u s'], [77, 37, 'u s'], [83, 23, 's']],
+  ['clip of a turned use', S2`<defs><rect id=o width=100 height=80 /></defs><clipPath id=c><rect width=20 height=20 /></clipPath><use id=u href="#o" x=50 y=10 transform="translate(20 0)" clip-path="url(#c)" />`, [33, 13, 's'], [63, 23, 's'], [83, 23, 'u s'], [103, 23, 's']],
+  ['clip of a use by the view box', S2`<defs><rect id=o width=100 height=80 /></defs><use id=u href="#o" x=50 y=10 style="clip-path: polygon(0 0, 20px 0, 20px 20px, 0 20px) view-box" />`, [13, 13, 's'], [63, 23, 'u s'], [77, 37, 'u s'], [83, 23, 's']],
+  ['a clipped use in a clip path', S2`<defs><circle id=o cx=50 cy=50 r=30 /></defs><clipPath id=c><rect width=50 height=100 /></clipPath><clipPath id=d><use href="#o" clip-path="url(#c)" /></clipPath><rect id=r width=100 height=100 clip-path="url(#d)" />`, [48, 58, 'r s'], [68, 58, 's'], [18, 58, 's']],
+  ['a moved one', S2`<defs><circle id=o cx=30 cy=30 r=30 /></defs><clipPath id=c><rect width=20 height=100 /></clipPath><clipPath id=d><use href="#o" x=20 clip-path="url(#c)" /></clipPath><rect id=r width=100 height=100 clip-path="url(#d)" />`, [33, 38, 'r s'], [46, 38, 'r s'], [53, 38, 's']],
+  // Dashes by the length that the author says (SVG 2 9.6.1).
+  ['pathLength', S2`<line id=r x1=10 y1=50 x2=110 y2=50 pathLength=10 stroke=red stroke-width=10 stroke-dasharray="2 2" />`, [23, 58, 'r s'], [43, 58, 's'], [63, 58, 'r s'], [83, 58, 's']],
+  ['pathLength and an offset', S2`<line id=r x1=10 y1=50 x2=110 y2=50 pathLength=10 stroke=red stroke-width=10 stroke-dasharray="2 2" stroke-dashoffset=2 />`, [23, 58, 's'], [43, 58, 'r s']],
+  ['pathLength of 0', S2`<line id=r x1=10 y1=50 x2=110 y2=50 pathLength=0 stroke=red stroke-width=10 stroke-dasharray="0 2" />`, [23, 58, 'r s'], [43, 58, 'r s']],
+  ['pathLength of a stroke that does not scale', S2`<g transform="scale(2)"><line id=r x1=5 y1=25 x2=55 y2=25 pathLength=10 stroke=red stroke-width=10 stroke-dasharray="2 2" vector-effect=non-scaling-stroke /></g>`, [23, 58, 'r s'], [33, 58, 's'], [43, 58, 'r s'], [53, 58, 's']],
+  ['the edge of a round stroke', S2`<ellipse id=r cx=100 cy=50 rx=40 ry=40 fill=none stroke=red stroke-width=10 />`, [108, 103, 'r s'], [108, 13, 'r s'], [153, 58, 'r s'], [108, 104, 's']],
 ];
 // getBBox() with options.
 const options = [
@@ -184,6 +198,9 @@ const options = [
   ['clipped', S2`<clipPath id=c><rect x=12 y=12 width=5 height=50 /></clipPath><rect id=r x=10 y=10 width=20 height=20 clip-path="url(#c)" />`, [{}, '10 10 20 20'], [{clipped: true}, '12 12 5 18']],
   ['clipped g', S2`<clipPath id=c><circle cx=15 cy=15 r=5 /></clipPath><g id=r clip-path="url(#c)"><rect width=20 height=20 /></g>`, [{}, '0 0 20 20'], [{clipped: true}, '10 10 10 10']],
   ['clipped svg', S2`<svg id=r width=10 height=10><rect width=20 height=20 /></svg>`, [{}, '0 0 20 20'], [{clipped: true}, '0 0 10 10']],
+  // Firefox; WPT's SVGGraphicsElement.getBBox-05.html has both.
+  ['clipped use', '<svg width=300 height=300><defs><rect id=o x=20 y=20 width=180 height=180 stroke=cyan stroke-width=8 /></defs><clipPath id=c><circle cx=110 cy=20 r=90 /></clipPath><use id=r href="#o" x=50 y=50 clip-path="url(#c)" /></svg>', [{}, '70 70 180 180'], [{stroke: true, clipped: true}, '70 66 180 94']],
+  ['clipped by a clipped use', '<svg width=300 height=300><defs><circle id=o cx=150 cy=150 r=50 /></defs><clipPath id=a><circle cx=100 cy=100 r=50 /></clipPath><clipPath id=c><use href="#o" clip-path="url(#a)" /></clipPath><rect id=r width=200 height=200 clip-path="url(#c)" /></svg>', [{clipped: true}, '100 100 50 50']],
 ];
 
 const round = v => Math.round(v * 100) / 100 + 0, list = (o, names) => names.map(n => round(o[n])).join(' ');
