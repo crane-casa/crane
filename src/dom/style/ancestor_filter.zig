@@ -143,6 +143,9 @@ pub const Walk = struct {
     /// rule that matches. Every later element is resolved unfiltered
     /// ([ruling load119-40]).
     off: bool = false,
+    /// `pays` said so, and how many candidates it was asked of before.
+    begun: bool = false,
+    unfiltered: u8 = 0,
     /// Debug builds: the elements pushed, which the update adds to its
     /// document's count (engine Rare.ancestor_filter_pushes).
     pushes: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
@@ -156,7 +159,29 @@ pub const Walk = struct {
     pub fn clear(self: *Walk) void {
         while (self.stack.items.len != 0) self.pop();
         self.off = false;
+        self.begun = false;
+        self.unfiltered = 0;
     }
+
+    /// Whether to ask for the filter: from the candidate on that follows the
+    /// `least` first of an update with ancestor hashes. To make one is 4 KB
+    /// zeroed and the names of the element's ancestors hashed, about 4,600
+    /// instructions (the update of one card of twelve elements,
+    /// [ruling load119-42]), and a candidate that it rejects would have walked
+    /// up for some 150. So an update pays at the most twice what it had to,
+    /// whatever its size: one that inserts a card, one of a page, and one of
+    /// many elements here and there.
+    pub fn pays(self: *Walk) bool {
+        if (self.begun) return true;
+        if (self.unfiltered < least) {
+            self.unfiltered += 1;
+            return false;
+        }
+        self.begun = true;
+        return true;
+    }
+
+    pub const least = 32;
 
     pub fn deinit(self: *Walk) void {
         if (self.filter) |filter| self.allocator.destroy(filter);

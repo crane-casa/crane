@@ -868,6 +868,8 @@ pub const StyleEngine = struct {
             kept.walk.clear();
             kept.dom_version = version;
         }
+        // (Its first candidates were counted by the reads themselves.)
+        if (made) kept.walk.begun = true;
         return &kept.walk;
     }
 
@@ -7419,8 +7421,8 @@ const Above = struct {
     asked: bool = false,
     filter: ?*const ancestor_filter.Filter = null,
 
-    /// How many such candidates a read of one element by itself matches before it makes a filter: to fill one costs as much as some ten of
-    /// them that walk up.
+    /// How many such candidates a read of one element by itself matches before it makes a filter, whose memory such reads keep: to fill it
+    /// costs as much as some ten of them that walk up. (An update's own walk counts for itself, ancestor_filter.Walk.pays.)
     const least = 8;
 
     /// Whether `rule` names an ID, a class or a type of an ancestor that no
@@ -7443,13 +7445,15 @@ const Above = struct {
     }
 
     noinline fn ask(self: *Above, res: *Resolution) void {
-        if (res.ancestor_walk == null) if (res.alone_at) |version| {
+        if (res.ancestor_walk) |walk| {
+            if (!walk.pays()) return;
+        } else if (res.alone_at) |version| {
             if (res.unfiltered < least) {
                 res.unfiltered += 1;
                 return;
             }
             res.ancestor_walk = res.engine.readWalk(version, true);
-        };
+        }
         self.asked = true;
         if (res.ancestor_walk) |walk| self.filter = walk.filterFor(res.ancestor_node.?);
     }
@@ -8336,15 +8340,17 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
     defer if (reader) |*r| r.deinit();
     var walk: UpdateWalk = .{ .allocator = allocator };
     defer walk.deinit();
-    // One ancestor filter for every subtree this update walks: a root next
-    // to the last pushes only the ancestors they do not share, not its
-    // whole chain and a fresh 4 KB filter ([ruling load119-42]). Made at
-    // the first subtree: an update that walks none pays nothing for it.
-    var filter: ?ancestor_filter.Walk = null;
-    defer if (filter) |*f| {
-        if (builtin.mode == .debug) countFilterPushes(root, f.pushes);
-        f.deinit();
-    };
+    // One ancestor filter for all that this update walks, the marked elements
+    // and what is below them: one next to the last pushes only the ancestors
+    // they do not share, not its whole chain and a fresh 4 KB filter
+    // ([ruling load119-42]). An update of few candidates makes none
+    // (ancestor_filter.Walk.pays).
+    var filter: ancestor_filter.Walk = .{ .allocator = allocator };
+    defer {
+        if (builtin.mode == .debug) countFilterPushes(root, filter.pushes);
+        filter.deinit();
+    }
+    walk.filter = &filter;
     var any_volatile = false;
     var i: usize = 0;
     while (i < subtrees.items.len) : (i += 1) {
@@ -8377,11 +8383,10 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
             try collectMarked(lists, node, false, &subtrees);
             continue;
         }
-        if (filter == null) filter = .{ .allocator = allocator };
         // Its subtree below it: it was resolved just above (GitHub #586: the
         // walk resolved each such element twice, once here and once as its
         // subtree's root).
-        if (try updateSubtreeWith(allocator, node, &filter.?, &reader.?, .below_root)) any_volatile = true;
+        if (try updateSubtreeWith(allocator, node, &filter, &reader.?, .below_root)) any_volatile = true;
         // Bounded: past it the rest resolve when read, or at the next full
         // update.
         if (subtrees.items.len < max_slotted_subtrees) try appendSlotted(lists, &subtrees, node);
@@ -8505,20 +8510,9 @@ const SubtreeStart = enum { inclusive, below_root };
 fn updateSubtreeWith(allocator: Allocator, root: *NodeBase, filter: *ancestor_filter.Walk, reader: *TreeStyleReader, start: SubtreeStart) !bool {
     var nodes = try @import("../tree_helpers.zig").getShadowIncludingInclusiveDescendants(allocator, root);
     defer nodes.deinit();
-    // In tree order: the ancestor filter follows the walk down and up - for
-    // a subtree large enough to repay it ([ruling load119-42]). Its fixed
-    // cost per update is the 4 KB made and zeroed and the root's ancestors
-    // pushed: perf_bench's style.geometry-read-toggle-300 re-walks one
-    // card's subtree (12 elements, about 25 nodes) 2,600 times a launch and
-    // read +11.9 M instructions with the filter on the Linux shadow pair -
-    // about 4,600 an update. A rejected candidate saves one failed ancestor
-    // match, a few hundred instructions (the saved espn.com copy: 361,201
-    // rejections took a walk from 78 to 14 ms), and a page's elements
-    // reject a handful each, so the filter breaks even somewhere around 10
-    // to 25 elements; 64 nodes (about 30 elements with their text) is on
-    // the safe side of that. Matching gives the same result either way.
-    const filtered = nodes.items().len >= filtered_subtree_nodes;
-    var walk: UpdateWalk = .{ .allocator = allocator, .filter = if (filtered) filter else null, .reader = reader };
+    // In tree order: the ancestor filter follows the walk down and up, from
+    // where it pays on (ancestor_filter.Walk.pays).
+    var walk: UpdateWalk = .{ .allocator = allocator, .filter = filter, .reader = reader };
     defer walk.deinit();
     var any_volatile = false;
     for (nodes.items(), 0..) |node, index| {
@@ -8528,10 +8522,6 @@ fn updateSubtreeWith(allocator: Allocator, root: *NodeBase, filter: *ancestor_fi
     }
     return any_volatile;
 }
-
-/// The nodes (elements and others) a subtree walk needs before it uses the
-/// ancestor filter (`updateSubtreeWith`).
-const filtered_subtree_nodes = 64;
 
 /// Debug builds: `pushes` elements an update's ancestor filter pushed,
 /// counted on the document's engine (Rare.ancestor_filter_pushes) when that
@@ -8547,8 +8537,8 @@ fn countFilterPushes(node: *NodeBase, pushes: usize) void {
 /// One update's per-element step (updateSubtree, updateInvalidated).
 const UpdateWalk = struct {
     allocator: Allocator,
-    /// The ancestor filter of a walk over a subtree in tree order
-    /// (updateSubtree); null for single elements.
+    /// The update's ancestor filter, which follows the elements that are
+    /// updated in tree order.
     filter: ?*ancestor_filter.Walk = null,
     /// The update's walk context (GitHub #586): every read of the update
     /// goes through one TreeStyleReader, so its inputs are prepared once and
