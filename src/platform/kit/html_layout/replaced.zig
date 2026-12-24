@@ -70,7 +70,7 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: f64, c
 /// A field and a drop-down box: their one line's, which is in the middle of the
 /// content box, higher than it or lower. A file's: its line's, at the top. A
 /// colour's: the content box's bottom edge. A box to tick stands on its own edge,
-/// whatever its margins are. Chrome 159, Firefox 161 and Safari 27.3 have all of
+/// whatever its margins are, unless the page draws it (`appearance: none`). Chrome 159, Firefox 161 and Safari 27.3 have all of
 /// these, but for a pixel or two of a box to tick in the last two; a textarea
 /// has its margin edge in Chrome and Safari.
 pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64) ?f64 {
@@ -84,7 +84,7 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
         .select => if (own != null and own.?.height > 1) null else start + (content_height - line) / 2 + from_line_top,
         .file => start + from_line_top,
         .color => start + content_height,
-        .checkbox, .radio => start + content_height + box.padding[style_mod.bottom] + border[style_mod.bottom],
+        .checkbox, .radio => if (box.style.appearance_none) null else start + content_height + box.padding[style_mod.bottom] + border[style_mod.bottom],
         else => null,
     };
 }

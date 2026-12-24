@@ -234,13 +234,22 @@ pub const More = packed struct(u8) {
     /// Known with `extent_right` and `extent_bottom`: a child with no area, which
     /// they leave out, reaches past them and the box itself (fragments.flatReach).
     flat_reaches: bool = false,
-    /// Its last layout was asked for its last line's baseline
-    /// (block.Available.last_line).
-    last_line: bool = false,
+    /// The baseline that its last layout was asked for (block.Available).
+    asked: AskedBaseline = .first,
     /// Its contents do not begin at its content box's top: `Tree.content_shifts`
     /// says how far below it.
     contents_shifted: bool = false,
-    _: u5 = 0,
+    _: u4 = 0,
+};
+
+/// Which of the baselines of what is in a box is its own (CSS Align 3 9.1).
+pub const AskedBaseline = enum(u2) {
+    first,
+    last,
+    /// "The baseline of an 'inline-block' is the baseline of its last line box
+    /// in the normal flow" (CSS 2 10.8.1): the last one, and none of a table's,
+    /// as in Chrome, Firefox and Safari.
+    last_line,
 };
 
 pub const Box = struct {
@@ -284,7 +293,7 @@ pub const Box = struct {
     extent_bottom: f64 = 0,
     more: More = .{},
     /// The baseline that it is aligned by, from the border box's top: its first
-    /// line's, or its last one's in an inline-block (`More.last_line`), and a
+    /// line's, or its last one's in an inline-block (`More.asked`), and a
     /// form control's text's; NaN when the box has no line box.
     baseline: f64 = std.math.nan(f64),
     /// A block-level or atomic box's layout cache. A pseudo-element's
@@ -1291,7 +1300,9 @@ pub const Builder = struct {
     /// The box kind an element's (or pseudo-element box's) style makes, and
     /// what it is out of flow as - before block-in-inline (`fixup`), and
     /// before what holds a fixed one is known (`element`). A button "behaves as
-    /// 'inline-block'" where it is inline (HTML 15.5.3).
+    /// 'inline-block'" where it is inline (HTML 15.5.3). A replaced element whose
+    /// display is a table part's "is handled instead as though the author had
+    /// declared [...] inline" (CSS Tables 3 2.1), as a button is in the browsers.
     pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, what: enum { other, line_break, button }) struct { Kind, OutOfFlow } {
         const out_of_flow: OutOfFlow = switch (style.position) {
             .absolute => .absolute,
@@ -1303,7 +1314,11 @@ pub const Builder = struct {
             },
         };
         var kind: Kind = undefined;
-        if (style.display.box == .internal) {
+        const internal = style.display.box == .internal;
+        const as_inline = internal and out_of_flow == .no and (replaced != .no or what == .button);
+        if (as_inline) {
+            kind = .atomic_inline;
+        } else if (internal) {
             kind = switch (style.display.internal) {
                 .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => .inline_box,
                 else => .block,

@@ -2085,6 +2085,10 @@ const Fuzz = struct {
             s.display.outer = .block;
             if (s.display.inner == .flow_root) s.display.inner = .flow;
         }
+        if (r.uintLessThan(u8, 5) == 0) s.baseline_source = if (r.boolean()) .first else .last;
+        if (r.uintLessThan(u8, 8) == 0) s.min_width = .{ .kind = if (r.boolean()) .min_content else .fit_content };
+        if (r.uintLessThan(u8, 8) == 0) s.max_width = .{ .kind = if (r.boolean()) .min_content else .max_content };
+        if (s.display.box == .normal and s.display.outer == .block and r.uintLessThan(u8, 10) == 0) s.display.inner = .table;
         return s;
     }
 

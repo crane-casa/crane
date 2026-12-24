@@ -65,7 +65,7 @@ const Piece = struct {
 
 pub const Lines = struct {
     height: f64 = 0,
-    /// The first line's, or the last one's (block.Available.last_line).
+    /// The first line's, or the last one's (block.Available.baseline).
     baseline: ?f64 = null,
     /// A line box that is not zero-height (9.4.2): text, an atomic inline,
     /// a forced break, or an inline box with margins, borders or padding at its
@@ -439,13 +439,13 @@ fn baselineOn(line: *const Line, alignment: Align, above: f64, below: f64) f64 {
 
 /// An atomic inline's baseline from its top margin edge: its own
 /// (`Box.baseline`) where it has one and is no scroll container (CSS 2 10.8.1;
-/// one with `overflow: clip` keeps it, as in Chrome and Firefox), else its bottom
-/// margin edge. A form control has its text's whatever its overflow is, as in the
-/// three browsers.
+/// one with `overflow: clip` keeps it, as in Chrome and Firefox, and one whose
+/// `baseline-source` names it), else its bottom margin edge. A form control has
+/// its text's whatever its overflow is, as in the three browsers.
 fn atomicBaseline(a: *const Box) f64 {
     const outer = a.height + a.margin[top] + a.margin[bottom];
     const b = a.baselineOrNull() orelse return outer;
-    if (a.replaced == .no and !a.html_role.isButton() and style_mod.isScrollContainer(a.style)) return outer;
+    if (a.replaced == .no and !a.html_role.isButton() and a.style.baseline_source == .auto and style_mod.isScrollContainer(a.style)) return outer;
     return a.margin[top] + b;
 }
 
@@ -737,7 +737,8 @@ const Breaker = struct {
             const last = &lines.items[lines.items.len - 1];
             if (!last.visible) last.top = c.y;
         }
-        if (self.result.baseline == null or self.available.last_line) if (c.baselineOrNull()) |b| {
+        const asked = self.available.baseline;
+        if ((self.result.baseline == null or asked != .first) and !(asked == .last_line and block.isOfTable(c.style))) if (c.baselineOrNull()) |b| {
             self.result.baseline = c.y + b;
         };
         try lines.append(self.allocator, .{ .start = at, .end = at + 1, .width = self.width, .room = self.width, .top = c.y, .height = c.height, .visible = true, .block = true });
@@ -850,7 +851,7 @@ const Breaker = struct {
         line.baseline = extent.above;
         self.result.has_lines = true;
         self.result.lines_end = line.top + line.height;
-        if (self.result.baseline == null or self.available.last_line) self.result.baseline = line.top + line.baseline;
+        if (self.result.baseline == null or self.available.baseline != .first) self.result.baseline = line.top + line.baseline;
     }
 };
 
