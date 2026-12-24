@@ -505,7 +505,7 @@ pub const SheetRecord = struct {
         if (self.compiled) |c| if (self.compiled_version == self.contents_version) return c;
         self.dropCompiled();
         const list = try self.rulesWith(options);
-        self.compiled = try Contents.compile(self.allocator, list.items);
+        self.compiled = try Contents.compile(self.allocator, list.items, .{ .quirks = self.mode.quirks });
         self.compiled_version = self.contents_version;
         return self.compiled.?;
     }
@@ -606,9 +606,9 @@ pub const RuleData = struct {
 /// HTML namespace its sheet declares as the default (html.css) is matched by
 /// any element that bucket gives it to, when the element's own facts say the
 /// key was compared exactly:
-/// - a class or an ID in a no-quirks document: the bucket looked the
-///   element's exact token up (in quirks mode every ID and class rule is a
-///   candidate, compared ASCII case-insensitively);
+/// - a class or an ID, where the sheet's names are written as the document
+///   compares them (`Contents.findsByName`): the bucket looked the element's
+///   token up, in ASCII lower case for a document in quirks mode;
 /// - a type when the element's local name has no ASCII upper case: the
 ///   bucket compared its lowercase (an element named `FOO` in another
 ///   namespace, or an HTML element made as `DIV`, must still fail `foo`);
@@ -630,10 +630,10 @@ pub const Cover = struct {
         return needs != 0 and needs & ~granted == 0;
     }
 
-    /// What an element of these facts allows.
-    pub fn allows(quirks: bool, local_name_lowercase: bool, is_html: bool) u8 {
-        var bits: u8 = universal;
-        if (!quirks) bits |= class_or_id;
+    /// What an element of these facts allows, in a sheet whose names it is
+    /// found by.
+    pub fn allows(local_name_lowercase: bool, is_html: bool) u8 {
+        var bits: u8 = universal | class_or_id;
         if (local_name_lowercase) bits |= lowercase_type;
         if (is_html) bits |= html;
         return bits;
@@ -802,6 +802,22 @@ pub const Contents = struct {
     /// (StyleEngine.scopedRebuild, [ruling load119-26]).
     other_global_rules: bool = false,
     buckets: Buckets,
+    /// Whether the buckets have IDs and classes in ASCII lower case, as a
+    /// document in quirks mode compares them (Selectors 4 6.6, 6.7): the
+    /// sheet was made for one. The names of the elements of such a document
+    /// are looked up in lower case too (`ElementKeys`), so a rule is a
+    /// candidate of the elements that have its class, in any case of its
+    /// letters, and of no other: every rule with a class or an ID was one of
+    /// every element's before (GitHub #1087).
+    ///
+    /// Blink and WebKit lower the names of a quirks document's sheets as they
+    /// parse them (CSSSelectorParser::ConsumeClass and ConsumeId) and those of
+    /// its elements when the attribute is set (Element::ClassAttributeChanged,
+    /// SpaceSplitString::ShouldFoldCase); Gecko's tables of rules lower a key
+    /// (stylo, selector_map.rs, MaybeCaseInsensitiveHashMap). A selector here
+    /// keeps its names, which script reads, and the element's folded value is
+    /// kept beside its value (attribute_values.Table.foldedOf).
+    folds: bool = false,
     /// A sheet parsed on its own (`parse`: the UA sheet) owns its tree.
     owned_tree: ?std.ArrayList(*Rule) = null,
 
@@ -852,6 +868,10 @@ pub const Contents = struct {
         /// an author sheet holds only its own class names. A sheet's contents
         /// never change after it is compiled.
         filters: KeyFilters = .{},
+        /// The IDs and classes among the maps' keys that the sheet has with
+        /// an upper-case letter, in lower case (`Contents.folds`); the others
+        /// are the selectors' own.
+        folded_names: std.ArrayList([]const u8) = .empty,
         /// Debug builds: the rules filed under a key their subject
         /// compound's :is() or :where() arguments share (`sharedArgumentKey`),
         /// which style resolution checks match no element without that key
@@ -885,12 +905,12 @@ pub const Contents = struct {
             }
 
             /// Every rule a key of `element` selects, the universal ones
-            /// first; in quirks mode every ID and class rule, which match
-            /// ASCII case-insensitively.
-            pub fn collect(self: *const Keyed, element: *const ElementKeys, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+            /// first; every ID and class rule where `element` is not found by
+            /// its names (`Contents.findsByName`).
+            pub fn collect(self: *const Keyed, element: *const ElementKeys, by_name: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
                 if (self.filed == 0) return;
                 try out.appendSlice(allocator, self.universal.items);
-                if (quirks) {
+                if (!by_name) {
                     inline for (.{ &self.id, &self.class }) |map| {
                         var it = map.valueIterator();
                         while (it.next()) |list| try out.appendSlice(allocator, list.items);
@@ -912,6 +932,8 @@ pub const Contents = struct {
                 while (it.next()) |list| list.deinit(allocator);
                 map.deinit(allocator);
             }
+            for (self.folded_names.items) |name| allocator.free(name);
+            self.folded_names.deinit(allocator);
             self.universal.deinit(allocator);
             self.pseudo.deinit(allocator);
             self.slotted.deinit(allocator);
@@ -933,16 +955,16 @@ pub const Contents = struct {
             tree.deinit(allocator);
         };
         try rules_mod.parseSheet(.{ .parse = .{ .allocator = allocator, .quirks = options.quirks, .url_resolver = options.url_resolver, .user_agent = options.user_agent } }, text, &tree, null);
-        const self = try compile(allocator, tree.items);
+        const self = try compile(allocator, tree.items, .{ .quirks = options.quirks });
         self.owned_tree = tree;
         tree_owned = false;
         return self;
     }
 
-    /// The index of the rule tree `items` (a sheet's top-level rules).
-    pub fn compile(allocator: Allocator, items: []const *Rule) Allocator.Error!*Contents {
+    /// The index of the rule tree `items` (the top-level rules of a sheet that was made with `mode`).
+    pub fn compile(allocator: Allocator, items: []const *Rule, mode: ParseMode) Allocator.Error!*Contents {
         const self = try allocator.create(Contents);
-        self.* = .{ .allocator = allocator, .buckets = .{} };
+        self.* = .{ .allocator = allocator, .buckets = .{}, .folds = mode.quirks };
         errdefer self.destroy();
         var compiler: Compiler = .{ .contents = self };
         try compiler.ruleList(items, null, null);
@@ -1041,15 +1063,42 @@ pub const Contents = struct {
         return true;
     }
 
+    /// Whether the rules filed under an ID or a class are those that the
+    /// names of `element`, in a document that is in quirks mode or not, are
+    /// looked up for. Otherwise each of them is a candidate: of a sheet that
+    /// the document made in its other mode (a constructed one stays when
+    /// document.open() begins another page), and where the element's names
+    /// could not be read (`ElementKeys.names_unread`).
+    pub inline fn findsByName(self: *const Contents, element: *const ElementKeys, quirks: bool) bool {
+        return self.folds == quirks and !element.names_unread;
+    }
+
+    /// Whether any element's rule is filed under an ID or a class.
+    inline fn hasNames(self: *const Contents) bool {
+        return self.buckets.id.count() != 0 or self.buckets.class.count() != 0;
+    }
+
+    /// `name`, an ID or a class of a rule, as the buckets have it.
+    fn nameKey(self: *Contents, name: []const u8) Allocator.Error![]const u8 {
+        if (!self.folds) return name;
+        for (name) |byte| {
+            if (std.ascii.isUpper(byte)) break;
+        } else return name;
+        const lower = try std.ascii.allocLowerString(self.allocator, name);
+        errdefer self.allocator.free(lower);
+        try self.buckets.folded_names.append(self.allocator, lower);
+        return lower;
+    }
+
     /// The rules that can match an element with these id, classes, local
     /// name and attribute names (Blink's RuleSet buckets: a rule is filed
     /// under the most selective simple selector of its subject compound).
-    /// In quirks mode ids and classes match case-insensitively, so every id
-    /// and class rule is a candidate.
-    /// `collectCandidates` for an element (no pseudo-element) in a no-quirks
-    /// document, as the bucket lists themselves (`CandidateLists`); false
-    /// when they do not fit, and `out` holds some of them.
-    pub fn candidateLists(self: *const Contents, element: *const ElementKeys, out: *CandidateLists) bool {
+    /// `collectCandidates` for an element (no pseudo-element), as the bucket
+    /// lists themselves (`CandidateLists`); false when they do not fit, or
+    /// when the element is not found by its names, and `out` holds some of
+    /// them.
+    pub fn candidateLists(self: *const Contents, element: *const ElementKeys, quirks: bool, out: *CandidateLists) bool {
+        if (!self.findsByName(element, quirks) and self.hasNames()) return false;
         if (!out.add(self.buckets.universal.items)) return false;
         if (element.is_autofilled and !out.add(self.buckets.autofill.items)) return false;
         if (element.is_focused and !out.add(self.buckets.focus.items)) return false;
@@ -1077,8 +1126,9 @@ pub const Contents = struct {
     }
 
     pub fn collectCandidates(self: *const Contents, element: *const ElementKeys, pseudo: ?[]const u8, quirks: bool, out: *std.ArrayList(u32), allocator: Allocator) Allocator.Error!void {
+        const by_name = self.findsByName(element, quirks);
         if (pseudo) |name| {
-            if (isGenerated(name)) return self.buckets.generated.collect(element, quirks, out, allocator);
+            if (isGenerated(name)) return self.buckets.generated.collect(element, by_name, out, allocator);
             return out.appendSlice(allocator, self.buckets.pseudo.items);
         }
         try out.appendSlice(allocator, self.buckets.universal.items);
@@ -1092,7 +1142,7 @@ pub const Contents = struct {
         if (element.is_root and self.buckets.root.items.len != 0) try out.appendSlice(allocator, self.buckets.root.items);
         if (element.is_link and self.buckets.link.items.len != 0) try out.appendSlice(allocator, self.buckets.link.items);
         if (element.is_heading and self.buckets.heading.items.len != 0) try out.appendSlice(allocator, self.buckets.heading.items);
-        if (quirks) {
+        if (!by_name) {
             inline for (.{ &self.buckets.id, &self.buckets.class }) |map| {
                 var it = map.valueIterator();
                 while (it.next()) |list| try out.appendSlice(allocator, list.items);
@@ -1109,9 +1159,9 @@ pub const Contents = struct {
 /// The bucket lists an element's candidates are read from in place (lane
 /// sel667, GitHub #667, [ruling sel667-3] B3c; Blink's ElementRuleCollector::
 /// CollectMatchingRulesForList walks each RuleSet bucket where it is), in
-/// `collectCandidates`' order. More than `max` lists - quirks mode's every
-/// ID and class list, an element of very many classes - and the caller
-/// copies them through `collectCandidates` instead.
+/// `collectCandidates`' order. More than `max` lists - an element of very
+/// many classes - and the caller copies them through `collectCandidates`
+/// instead.
 pub const CandidateLists = struct {
     items: [max][]const u32 = undefined,
     len: u8 = 0,
@@ -1208,13 +1258,18 @@ pub inline fn keyHash(bytes: []const u8) u64 {
     return std.hash_map.hashString(bytes);
 }
 
-/// What the buckets key on, of one element.
+/// What the buckets key on, of one element: in a document in quirks mode its
+/// ID and its classes in ASCII lower case (`Contents.folds`).
 pub const ElementKeys = struct {
     id: []const u8,
     class_name: []const u8,
     local_name_lower: []const u8,
     /// Lowercased attribute local names.
     attribute_names: []const []const u8,
+    /// The ID or the classes are not here (no memory for them in lower case,
+    /// or more classes in a quirks document than the engine's buffer has room
+    /// for): every rule filed under an ID or a class is a candidate.
+    names_unread: bool = false,
     /// False when `attribute_names` is not all of them (an element with
     /// more names than style resolution collects, or a name it cannot
     /// lowercase in its buffer): every rule filed under an attribute name
@@ -1263,15 +1318,15 @@ pub const ElementKeys = struct {
         if (self.class_scans) |count| count.* += 1;
     }
 
-    /// Whether the element carries `key` as collecting candidates reads it:
-    /// in quirks mode every ID and class rule is a candidate. Debug builds'
-    /// check of the rules filed by their :is() arguments' shared key
-    /// (engine.checkArgumentKeyed).
-    pub fn carries(self: *const ElementKeys, key: BucketKey, quirks: bool) bool {
+    /// Whether the element carries `key` as collecting candidates reads it,
+    /// from a sheet that it is found in by its names or not
+    /// (`Contents.findsByName`). Debug builds' check of the rules filed by
+    /// their :is() arguments' shared key (engine.checkArgumentKeyed).
+    pub fn carries(self: *const ElementKeys, key: BucketKey, by_name: bool) bool {
         switch (key.kind) {
-            .id => return quirks or std.mem.eql(u8, self.id, key.value),
+            .id => return !by_name or std.mem.eql(u8, self.id, key.value),
             .class => {
-                if (quirks) return true;
+                if (!by_name) return true;
                 if (self.classes) |tokens| {
                     for (tokens) |class| if (std.mem.eql(u8, class, key.value)) return true;
                     return false;
@@ -1576,7 +1631,7 @@ const Compiler = struct {
             const g = &b.generated;
             g.filed += 1;
             const key: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), value: []const u8 } =
-                if (id) |k| .{ .map = &g.id, .value = k } else if (class) |k| .{ .map = &g.class, .value = k } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
+                if (id) |k| .{ .map = &g.id, .value = try self.contents.nameKey(k) } else if (class) |k| .{ .map = &g.class, .value = try self.contents.nameKey(k) } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
             const found = key orelse {
                 const shared = sharedArgumentKey(&complex.compound) orelse return g.universal.append(a, index);
                 return self.fileByArgumentKey(index, shared, true);
@@ -1628,7 +1683,10 @@ const Compiler = struct {
             return b.universal.append(a, index);
         };
         if (rule.scope == null and t.kind != .attribute) rule.cover = Cover.needsOf(&complex.compound, t.kind, t.key);
-        const slot = try t.map.getOrPut(a, t.key);
+        const slot = try t.map.getOrPut(a, switch (t.kind) {
+            .id, .class => try self.contents.nameKey(t.key),
+            .attribute, .tag => t.key,
+        });
         if (!slot.found_existing) slot.value_ptr.* = .empty;
         try slot.value_ptr.append(a, index);
     }
@@ -1651,8 +1709,12 @@ const Compiler = struct {
             .attribute => &b.attribute,
             .tag => &b.tag,
         };
-        if (builtin.mode == .debug) try b.argument_keyed.append(a, .{ .index = index, .key = key, .generated = generated });
-        const slot = try map.getOrPut(a, key.value);
+        const value = switch (key.kind) {
+            .id, .class => try self.contents.nameKey(key.value),
+            .attribute, .tag => key.value,
+        };
+        if (builtin.mode == .debug) try b.argument_keyed.append(a, .{ .index = index, .key = .{ .kind = key.kind, .value = value }, .generated = generated });
+        const slot = try map.getOrPut(a, value);
         if (!slot.found_existing) slot.value_ptr.* = .empty;
         try slot.value_ptr.append(a, index);
     }
