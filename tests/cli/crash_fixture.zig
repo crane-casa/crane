@@ -237,11 +237,11 @@ noinline fn triggerIllegalInstruction() noreturn {
 
 /// What a failed check of the JavaScript engine's is to the handler: a trap
 /// at a place that the list beside the program names (GitHub #51,
-/// tools/engine_checks.zig).
+/// tools/engine_checks.zig), in the engine's own instructions.
 export fn crane_fixture_check() callconv(.naked) noreturn {
     switch (builtin.cpu.arch) {
         .aarch64 => asm volatile ("brk #0"),
-        .x86_64 => asm volatile ("int3"),
+        .x86_64 => asm volatile ("int3\nud2"),
         else => @compileError("no trap fixture for this architecture"),
     }
 }
