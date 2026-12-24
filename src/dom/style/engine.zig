@@ -2916,6 +2916,9 @@ pub const ReadProof = struct {
     epochs: [slots]u32 = @splat(0),
     /// The elements proven, by their style states.
     states: [slots]?*const ElementStyle = @splat(null),
+    /// Those of them that are in a size container, whose styles stand while the
+    /// document's layout does as well (`containersMove`).
+    in_containers: std.StaticBitSet(slots) = .initEmpty(),
     /// GitHub #598: what the last lone read of a navigable's document read
     /// outside its engine and its document, taken before it prepared; null
     /// before one, and for any other document. `provenRead` compares it.
@@ -2969,7 +2972,7 @@ pub const ReadProof = struct {
     /// The cached style of the element `state` is of was validated, its
     /// lineage from the root with it, by a read that resolved nothing under the
     /// stamp kept now. Its slot, or null past the last epoch.
-    fn prove(self: *ReadProof, state: *ElementStyle) ?Slot {
+    fn prove(self: *ReadProof, state: *ElementStyle, in_container: bool) ?Slot {
         if (self.epoch == saturated or self.epoch == 0) return null;
         // Proven already: what its walk proved stands.
         if (self.slotOf(state)) |slot| return slot;
@@ -2978,6 +2981,7 @@ pub const ReadProof = struct {
         self.states[slot] = state;
         self.epochs[slot] = self.epoch;
         self.walks[slot] = .none;
+        self.in_containers.setValue(slot, in_container);
         state.known.proof = slot;
         return slot;
     }
@@ -2985,7 +2989,8 @@ pub const ReadProof = struct {
     /// `prove` of the root of a walk that resolved nothing under the stamp
     /// kept now; `alone`: it asked for its elements' styles only.
     fn proveWalk(self: *ReadProof, root: *ElementStyle, alone: bool) void {
-        self.walks[self.prove(root) orelse return] = if (alone) .styles_alone else .with_reader;
+        // (Which a container's size may reach: a walk asks that for all of it.)
+        self.walks[self.prove(root, true) orelse return] = if (alone) .styles_alone else .with_reader;
     }
 };
 
@@ -3009,14 +3014,14 @@ test "a read proof holds an element at its epoch alone, and as many read in turn
     var proof: ReadProof = .{};
     for (states) |*state| try std.testing.expect(!proof.has(state));
     try std.testing.expect(!proof.check(test_stamp));
-    for (in_turn) |*state| try std.testing.expect(proof.prove(state) != null);
+    for (in_turn) |*state| try std.testing.expect(proof.prove(state, false) != null);
     // Read again and again, none of them drives another out.
     for (0..3) |_| for (in_turn) |*state| {
         try std.testing.expect(proof.check(test_stamp) and proof.has(state));
-        try std.testing.expectEqual(state.known.proof, proof.prove(state).?);
+        try std.testing.expectEqual(state.known.proof, proof.prove(state, false).?);
     };
     // One more takes the slot of the first proven.
-    _ = proof.prove(&states[ReadProof.slots]);
+    _ = proof.prove(&states[ReadProof.slots], false);
     try std.testing.expect(!proof.has(&states[0]));
     for (states[1..]) |*state| try std.testing.expect(proof.has(state));
     // Another stamp: another epoch, and nothing is proven at it.
@@ -3025,7 +3030,7 @@ test "a read proof holds an element at its epoch alone, and as many read in turn
     try std.testing.expect(!proof.check(moved));
     for (states) |*state| try std.testing.expect(!proof.has(state));
     proof.epoch = ReadProof.saturated;
-    try std.testing.expect(proof.prove(&states[0]) == null);
+    try std.testing.expect(proof.prove(&states[0], false) == null);
     try std.testing.expect(!proof.has(&states[0]));
 }
 
@@ -3037,10 +3042,10 @@ test "a read proof's slot in an element is another document's word for nothing" 
     _ = here.check(test_stamp);
     _ = there.check(test_stamp);
     // The same epoch and the same slot, and another element's.
-    try std.testing.expectEqual(here.prove(&state).?, there.prove(&other).?);
+    try std.testing.expectEqual(here.prove(&state, false).?, there.prove(&other, false).?);
     try std.testing.expect(here.has(&state) and !there.has(&state));
     // Proven there, it has a slot of that document's: the first asks for it again.
-    try std.testing.expect(there.prove(&state).? != there.slotOf(&other).?);
+    try std.testing.expect(there.prove(&state, false).? != there.slotOf(&other).?);
     try std.testing.expect(there.has(&state) and there.has(&other) and !here.has(&state));
 }
 
@@ -3048,12 +3053,12 @@ test "a read proof knows a walk's root from an element read alone, and which wal
     var state: ElementStyle = .{ .allocator = std.testing.allocator };
     var proof: ReadProof = .{};
     try std.testing.expect(!proof.check(test_stamp));
-    const slot = proof.prove(&state).?;
+    const slot = proof.prove(&state, false).?;
     try std.testing.expectEqual(ReadProof.Walked.none, proof.walks[slot]);
     proof.proveWalk(&state, true);
     try std.testing.expectEqual(ReadProof.Walked.styles_alone, proof.walks[slot]);
     // A read of it alone, afterwards, leaves what its walk proved.
-    try std.testing.expectEqual(slot, proof.prove(&state).?);
+    try std.testing.expectEqual(slot, proof.prove(&state, false).?);
     try std.testing.expectEqual(ReadProof.Walked.styles_alone, proof.walks[slot]);
     proof.proveWalk(&state, false);
     try std.testing.expectEqual(ReadProof.Walked.with_reader, proof.walks[slot]);
@@ -3061,7 +3066,7 @@ test "a read proof knows a walk's root from an element read alone, and which wal
     var stamp = test_stamp;
     stamp.dom_version = 2;
     try std.testing.expect(!proof.check(stamp));
-    try std.testing.expectEqual(ReadProof.Walked.none, proof.walks[proof.prove(&state).?]);
+    try std.testing.expectEqual(ReadProof.Walked.none, proof.walks[proof.prove(&state, false).?]);
 }
 
 /// GitHub #598: the cached style of `element` when every input a read of it
@@ -3102,9 +3107,10 @@ fn provenRead(element: *runtime.Instance, comptime walk: bool) Error!?*const Com
     const engine = &state.style_engine;
     const rare = engine.rare orelse return null;
     const proof = rare.read_proof orelse return null;
-    if (rare.tree_reader != null or containersMove(rare, document)) return null;
+    if (rare.tree_reader != null) return null;
     const own = element_style.existingOfNode(node) orelse return null;
     const slot = proof.slotOf(own) orelse return null;
+    if ((walk or proof.in_containers.isSet(slot)) and containersMove(rare, document)) return null;
     if (walk and proof.walks[slot] != .styles_alone) return null;
     const stamp = if (proof.stamp) |*s| s else return null;
     const environment = if (proof.environment) |*e| e else return null;
@@ -4041,8 +4047,8 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     // Whether a size container may be larger or smaller than anybody knows
     // (container_sizes.zig): what is in one waits for the layout then, below. A
     // walk's reads were preceded by one.
+    const lone = pseudo == null and reader == null and walk == null;
     const unsettled = reader == null and walk == null and if (engine.rare) |rare| containersMove(rare, document) else false;
-    const lone = pseudo == null and reader == null and walk == null and !unsettled;
     // GitHub #598: what this read reads outside its document, taken before
     // it prepares - so a proof says no less than what was prepared - unless
     // the kept one still holds. Not before the document has a proof: a page
@@ -4085,7 +4091,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     const read_stamp: ?ProofStamp = if (lone) readStampOf(prepared) else null;
     var proven_style: ?*const ComputedStyle = null;
     if (read_stamp) |now| if (read_proof) |proof| if (proof.check(now)) {
-        if (element_style.existingOf(element)) |state| if (proof.has(state)) if (state.cached) |cached| {
+        if (element_style.existingOf(element)) |state| if (proof.slotOf(state)) |slot| if (!unsettled or !proof.in_containers.isSet(slot)) if (state.cached) |cached| {
             if (builtin.mode != .debug) return cached.style;
             if (builtin.mode == .debug) engine.rare.?.proven_reads += 1;
             proven_style = cached.style;
@@ -4187,6 +4193,10 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     // A style of the lineage was resolved by this read (R3-7: only a read
     // that resolved nothing proves its element).
     var resolved_any = false;
+    // Whether the read's element is in a size container, where any style asks how
+    // large those are (`ReadProof.in_containers`).
+    const contained_asks = reader == null and walk == null and engine.rare != null and engine.rare.?.containers != null;
+    var in_container = false;
     if (reader) |r| {
         // The length set directly: shrinkRetainingCapacity fills the dropped
         // entries with undefined, which ReleaseSafe writes as 0xaa bytes
@@ -4379,7 +4389,10 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             if (reaches_layout) @import("../layout_source.zig").inheritedChanged(e, entry.node, res.generated);
         }
         const cached = &state.cached.?;
-        if (unsettled and (i > 0 or pseudo != null) and css.container_values.sizeType(cached.style.get(.container_type)) != null) return error.Unsized;
+        if (contained_asks and (i > 0 or pseudo != null) and css.container_values.sizeType(cached.style.get(.container_type)) != null) {
+            if (unsettled) return error.Unsized;
+            in_container = true;
+        }
         if (has_root and i == lineage.items.len - 1) res.takeRootMetrics(cached.style);
         parent_state = state;
         parent_style = cached.style;
@@ -4435,7 +4448,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     // the stamp it took, and resolved nothing, proves its element.
     if (read_stamp) |now| if (!resolved_any) if (engine.ensureReadProof() catch null) |proof| {
         if (proof.stamp == null) _ = proof.check(now);
-        if (proof.stamp.?.eql(now)) _ = proof.prove(state);
+        if (proof.stamp.?.eql(now)) _ = proof.prove(state, in_container);
     };
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;
