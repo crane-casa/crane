@@ -1121,19 +1121,19 @@ pub fn defaultPathFor(l: Longhand, initial: Value) DefaultPath {
 /// those that `computeValue` does something for. Debug builds compute every value
 /// taken so as well.
 const takes = struct {
-    const keyword = without(measured ++ [_]Longhand{
+    const keyword = without(&(measured ++ [_]Longhand{
         .text_orientation,      ._webkit_box_orient,     .overflow_x,                .overflow_y,                .content,
         .writing_mode,          .letter_spacing,         .word_spacing,              .baseline_shift,            .text_align,
         .text_align_last,       .quotes,                 .math_depth,                ._webkit_text_stroke_width, .fill,
         .stroke,                .appearance,             .color_scheme,              .line_height,               .text_size_adjust,
         .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape,
-    });
-    const length = without(measured ++ [_]Longhand{.line_height});
-    const number = without(measured ++ [_]Longhand{
+    }));
+    const length = without(&(measured ++ [_]Longhand{.line_height}));
+    const number = without(&(measured ++ [_]Longhand{
         .opacity,                .shape_image_threshold,     .fill_opacity,             .stroke_opacity, .stop_opacity, .flood_opacity,
         .stroke_width,           .stroke_dashoffset,         .stroke_dasharray,         .math_depth,     .line_height,  .corner_top_left_shape,
         .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape,
-    });
+    }));
     /// Snapped to a pixel, or measured by the font or the parent.
     const measured = [_]Longhand{
         .border_top_width, .border_right_width, .border_bottom_width, .border_left_width, .outline_width, .column_rule_width, .row_rule_width,
