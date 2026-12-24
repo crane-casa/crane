@@ -439,6 +439,15 @@ pub const Data = struct {
         old.free(allocator);
     }
 
+    /// The code units from `start` to `end`, borrowed until the next change: null where one of the two is past the length, or between
+    /// the halves of a pair, whose bytes are no part of the data's.
+    pub fn between(self: Data, start: u32, end: u32) ?[]const u8 {
+        if (start > end or end > self.head.units) return null;
+        const from = self.position(start);
+        const to = self.position(end);
+        return if (from.mid_pair or to.mid_pair) null else self.getData()[from.byte..to.byte];
+    }
+
     /// The code units from `offset` to `offset + count` (count already
     /// clamped to the length), in a new allocation. OWNED.
     pub fn substring(self: Data, allocator: std.mem.Allocator, offset: u32, count: u32) ![]u8 {

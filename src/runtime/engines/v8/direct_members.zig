@@ -950,7 +950,7 @@ pub inline fn write(comptime Interface: type, comptime checked: Receiver, compti
     const after_a_node = comptime @typeInfo(@TypeOf(change)).@"fn".param_types.len == 3;
     (if (comptime with_options and after_a_node)
         tryWriteNodeWith(Interface, checked, change, info)
-    else if (comptime with_options)
+    else if (comptime with_options or makesOfNumber(@TypeOf(change)))
         tryWriteWith(Interface, checked, change, info)
     else
         tryWrite(Interface, checked, change, arguments, info)) catch return false;
@@ -967,9 +967,20 @@ fn OptionsOf(comptime Change: type) ?type {
     return if (@import("interface.zig").isDictionaryType(given.pointer.child)) given.pointer.child else null;
 }
 
+/// Whether a writer is given a number and answers with the node that its change made (`splitText`).
+fn makesOfNumber(comptime Change: type) bool {
+    const function = @typeInfo(Change).@"fn";
+    if (function.param_types.len != 2 or function.param_types[1].? != u32) return false;
+    return switch (@typeInfo(function.return_type.?)) {
+        .error_union => |failable| failable.payload == *NodeBase,
+        else => false,
+    };
+}
+
 /// `tryWrite` with an options object: one whose members are known, all data, and convert for certain with nothing of the page's
 /// run (conversions.plainDictionaryArgument). The answer is a node the member made for its object, which has it from then on
-/// (`attachShadow`), so everything that can say no is asked before the member is.
+/// (`attachShadow`), so everything that can say no is asked before the member is. And with a number, whose answer is a node that the
+/// change made (`makesOfNumber`).
 inline fn tryWriteWith(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
     const isolate = layout.isolateOf(info);
@@ -977,16 +988,21 @@ inline fn tryWriteWith(comptime Interface: type, comptime checked: Receiver, com
     const object = @constCast(try nodeReceiver(Interface, checked, isolate, info));
     const realm = object.instance().ctx;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
-    const Options = OptionsOf(@TypeOf(change)).?;
+    const Options = OptionsOf(@TypeOf(change)) orelse void;
     // What `options` lends is here. The read may collect, and so it comes before anything the collector may move or end.
-    var reads: conversions.PlainReads(Options) = undefined;
-    const options = conversions.plainDictionaryArgument(Options, info, 0, &reads) orelse return error.AskGeneric;
+    var reads: if (Options == void) void else conversions.PlainReads(Options) = undefined;
+    const given = if (comptime Options == void)
+        // WebIDL 3.2.4.6: an `unsigned long` is an integer modulo 2^32.
+        @as(u32, @bitCast(layout.smiArgument(info, 0) orelse return error.AskGeneric))
+    else
+        conversions.plainDictionaryArgument(Options, info, 0, &reads) orelse return error.AskGeneric;
     const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
-    const node = try change(object, &options);
+    const node = try change(object, if (comptime Options == void) given else &given);
     if (comptime checks) invariant.assert(node.instance().ctx == realm, @src());
     // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
     if (plain_node_wrap.wrapIn(table, isolate, node, node.instance(), .in_a_callback) != null) {
-        dom.instance_bridge.youngFromHere(node.instance());
+        // (A text that was split off is its tree's.)
+        if (comptime Options != void) dom.instance_bridge.youngFromHere(node.instance()) else if (node.parent_node == null) dom.instance_bridge.youngFromHere(node.instance());
         invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
     } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
         // The change is made: with no memory for the wrapper the call throws, as the generic callback's does.

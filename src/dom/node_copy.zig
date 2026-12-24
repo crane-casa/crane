@@ -50,6 +50,7 @@ const instance_bridge = @import("instance_bridge.zig");
 const interfaces = @import("interfaces");
 const mutation = @import("mutation.zig");
 const node_base = @import("node_base.zig");
+const node_rare_data = @import("node_rare_data.zig");
 const node_steps = @import("node_steps.zig");
 const prepared_elements = @import("prepared_elements.zig");
 const refcount = @import("refcount.zig");
@@ -394,6 +395,24 @@ pub const Destination = struct {
             else => return null,
         }
         return self.interfaces.find(source.instance().vtable.interface_key);
+    }
+
+    /// `kindOf` of `source` where nobody is told of its copy, and it is all there is to make of `source` beside its children: no step
+    /// of a clone is for it (`mayHaveSteps`), its kind has none for an insertion, and no shadow tree is its ("clone a node" step 6).
+    /// Null for any other, and for a node that is being released, which is no node to copy.
+    pub inline fn plainKindOf(self: *Destination, source: *const NodeBase) ?*const InterfaceKind {
+        if (source.is_shadow_host or source.registeredInstance() == null) return null;
+        const kind = self.kindOf(source, false) orelse return null;
+        return if (@as(u8, @bitCast(kind.traits)) != 0 or self.mayHaveSteps(kind, source)) null else kind;
+    }
+
+    /// Whether the copy of `source`, made from it, may have steps of "clone a node" step 2 or 3 to run: attributes whose change can
+    /// act on it, or cloning steps. Its kind declares none of those (`Interfaces`); what every element shares is the step of a nonce,
+    /// which its rare data has a field for (node_steps.runCloning): what else script made it keep there - its classList, its
+    /// childNodes, its listeners - is no copy's.
+    pub inline fn mayHaveSteps(self: *Destination, kind: *const InterfaceKind, source: *const NodeBase) bool {
+        if (node_rare_data.has(source.rare, .nonce) or self.plain_cloning_steps) return true;
+        return source.node_type == NodeBase.ELEMENT_NODE and (kind.traits.attribute_changed or self.attributesAct(source));
     }
 
     /// Where the copy of the element `source` keeps its registry, steps 2.1 to 2.3: its own registry, or the fallback for

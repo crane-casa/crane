@@ -369,21 +369,19 @@ fn currentDocument(ctx: runtime.Context) ?*runtime.Instance {
 // Range Attributes
 // =============================================================================
 
-/// DOM §5 - Range.commonAncestorContainer
-/// Returns the node, furthest away from the document, that is an ancestor
-/// of both range's start node and end node.
+/// `commonAncestorContainer`, a direct member (codegen direct_members.zig), DOM 5.5: "Let container be start node. While container is not an
+/// inclusive ancestor of end node, let container be container's parent. Return container." The same node in one climb from each of the
+/// two (dom.range_contents).
+pub fn direct_commonAncestorContainer(state: *const State) error{AskGeneric}!?*const NodeBase {
+    const internal = Own.ofState(state) orelse return error.AskGeneric;
+    const start = internal.start_hold.treeNode() orelse return error.AskGeneric;
+    const end = internal.end_hold.treeNode() orelse return error.AskGeneric;
+    return dom.range_contents.commonAncestor(start, end) orelse error.AskGeneric;
+}
+
 pub fn get_commonAncestorContainer(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-
-    const start = internal.startNode() orelse return error.InvalidStateError;
-    const end = internal.endNode() orelse return error.InvalidStateError;
-
-    // "Let container be start node. While container is not an inclusive
-    // ancestor of end node, let container be container's parent. Return
-    // container." The same node in O(depth) (Meeting.of); a range's two
-    // nodes share a root, so it is found.
-    const meeting = Meeting.of(start, end) orelse return start;
-    return meeting.ancestor;
+    const container = direct_commonAncestorContainer(instance.getState(State)) catch return error.InvalidStateError;
+    return container.?.registeredInstance() orelse error.InvalidStateError;
 }
 
 // =============================================================================
@@ -906,6 +904,17 @@ const Meeting = struct {
     }
 };
 
+/// The two boundary points as dom.range_contents reads the tree between them; null before the range has any.
+fn partOf(internal: *const InternalState) ?dom.range_contents.Part {
+    return .{
+        .start = internal.start_hold.treeNode() orelse return null,
+        .start_offset = internal.start_offset,
+        .end = internal.end_hold.treeNode() orelse return null,
+        .end_offset = internal.end_offset,
+        .around = internal.around,
+    };
+}
+
 /// The number of ancestors `node` has.
 fn depthOf(node: *runtime.Instance) usize {
     var depth: usize = 0;
@@ -1412,9 +1421,26 @@ pub fn call_extractContents(instance: *runtime.Instance) anyerror!*runtime.Insta
     return (try extractThis(instance, internal)).node;
 }
 
+/// `cloneContents()` where nobody is told of a copy, a direct member (codegen direct_members.zig). A fragment of another realm than the
+/// range's gets its wrapper from the generic callback.
+pub fn direct_cloneContents(range: *const runtime.Instance) error{AskGeneric}!*NodeBase {
+    return clonePlainly(Own.get(@constCast(range)) orelse return error.AskGeneric, range.ctx);
+}
+
+/// The contents of the range whose state is `internal`, copied in one pass, in a fragment of the start node's document, which is one of
+/// `realm` where one is given (dom.range_contents clonePlain).
+fn clonePlainly(internal: *const InternalState, realm: ?runtime.Context) error{AskGeneric}!*NodeBase {
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const part = partOf(internal) orelse return error.AskGeneric;
+    const document = (part.start.getNodeDocument() orelse return error.AskGeneric).registeredInstance() orelse return error.AskGeneric;
+    if (realm) |of_range| if (document.ctx != of_range) return error.AskGeneric;
+    return dom.range_contents.clonePlain(part, document);
+}
+
 /// DOM 5.5: "The cloneContents() method steps are to return the result of
 /// cloning the contents of this."
 pub fn call_cloneContents(instance: *runtime.Instance) anyerror!*runtime.Instance {
+    if (clonePlainly(Own.get(instance) orelse return error.InvalidStateError, null)) |fragment| return fragment.instance() else |_| {}
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const bounds = Bounds.of(internal) orelse return error.InvalidStateError;
     return (try processContents(.clone, instance.ctx.allocator, bounds, null)).node;
@@ -1875,6 +1901,8 @@ fn unwrapContextualFragment(fragment: *runtime.Instance) !void {
 /// Range::toString (kTextNode or kCdataSectionNode), Gecko's
 /// nsRange::ToString (GetAsText) and WebKit's Range::toString read it.
 pub fn toString(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]const u8 {
+    if (partOf(Own.get(instance) orelse return error.InvalidStateError)) |part| if (try dom.range_contents.textOf(part, allocator)) |text| return text;
+    // A boundary point that cuts a pair of surrogates in two: its halves have bytes of their own.
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const bounds = Bounds.of(internal) orelse return error.InvalidStateError;
     const start = bounds.start_node;

@@ -1462,11 +1462,8 @@ fn plainKinds(destination: *dom_module.node_copy.Destination, source: *NodeBase,
     var read: usize = 0;
     var at = source;
     while (true) {
-        // Step 6 is a shadow host's. A node that is being released is no node to copy (`Clone.firstRegistered`).
-        if (read == kinds.len or at.is_shadow_host or at.registeredInstance() == null) return null;
-        const kind = destination.kindOf(at, false) orelse return null;
-        if (@as(u8, @bitCast(kind.traits)) != 0 or Clone.mayHaveSteps(destination, kind, at)) return null;
-        kinds[read] = kind;
+        if (read == kinds.len) return null;
+        kinds[read] = destination.plainKindOf(at) orelse return null;
         read += 1;
         if (!subtree) return read;
         at = at.firstChild() orelse after: {
@@ -1805,20 +1802,11 @@ const Clone = struct {
         return dom_module.node_base.ofLiveNode(copy) orelse error.InvalidStateError;
     }
 
-    /// Whether the copy of `source`, made from it, has steps of step 2 or 3 to run
-    /// (`copiedSteps`): attributes whose change can act on it, or cloning steps. Its kind declares
-    /// none of those (node_copy.Interfaces); what every element shares is the step of a nonce, which
-    /// its rare data has a field for (node_steps.runCloning): what else script made it keep there -
-    /// its classList, its childNodes, its listeners - is no copy's.
+    /// Whether the copy of `source`, made from it, has steps of step 2 or 3 to run (`copiedSteps`): those it may have
+    /// (node_copy.Destination.mayHaveSteps), and under the audit, which runs them for every copy, all.
     inline fn hasSteps(self: *Clone, destination: *dom_module.node_copy.Destination, kind: *const dom_module.node_copy.InterfaceKind, source: *const NodeBase) bool {
         _ = self;
-        return dom_module.node_steps.auditingNow() or mayHaveSteps(destination, kind, source);
-    }
-
-    /// `hasSteps`, but for the audit, which runs them for every copy.
-    inline fn mayHaveSteps(destination: *dom_module.node_copy.Destination, kind: *const dom_module.node_copy.InterfaceKind, source: *const NodeBase) bool {
-        if (dom_module.node_rare_data.has(source.rare, .nonce) or destination.plain_cloning_steps) return true;
-        return source.node_type == NodeType.ELEMENT_NODE and (kind.traits.attribute_changed or destination.attributesAct(source));
+        return dom_module.node_steps.auditingNow() or destination.mayHaveSteps(kind, source);
     }
 
     /// The steps `hasSteps` names; the copy goes when one fails.
