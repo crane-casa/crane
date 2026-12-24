@@ -2835,6 +2835,10 @@ test "fuzz (version 18): size containers in one another, of whose size what is i
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 18);
 }
 
+test "a fuzz round that once differed (version 19): an element that had `display: contents` came into a select, and left it again with a label's text (GitHub #1050)" {
+    try fuzzRound(0x6634b252a1ee79ec, 19);
+}
+
 test "fuzz (version 19): selects among them, whose options come and go and say something else: each is as wide as the whole layout has it (GitHub #1050)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1050);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 19);
