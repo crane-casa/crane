@@ -499,6 +499,50 @@ test "FormData - append string entries" {
     try std.testing.expectEqualStrings("value", form.entries.items[0].value.string);
 }
 
+test "FormData - an entry of a text asks for one block, and so does another text for its name" {
+    var counting: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var form: FormData = .{ .entries = .empty, .allocator = counting.allocator() };
+    defer form.empty();
+    try form.entries.ensureTotalCapacity(form.allocator, 4);
+    const before = counting.allocations;
+    try form.appendString("name", "value");
+    try form.appendString("other", "");
+    try std.testing.expectEqual(before + 2, counting.allocations);
+    try form.setString("name", "a longer value");
+    try std.testing.expectEqual(before + 3, counting.allocations);
+    try std.testing.expectEqualStrings("a longer value", form.get("name").?.string);
+    try std.testing.expectEqualStrings("", form.get("other").?.string);
+}
+
+test "FormData - an entry changes from a text to a file and back, and gives back all of it, wherever memory ends" {
+    const Case = struct {
+        fn run(allocator: Allocator) !void {
+            const file = try File.init(allocator, "bytes", "text/plain");
+            defer file.deinit(allocator);
+            var form: FormData = .{ .entries = .empty, .allocator = allocator };
+            defer form.empty();
+            try form.appendString("a", "1");
+            try form.appendFile("a", file, "f.txt");
+            try form.appendString("b", "2");
+            const kept: BlobInstance = .{ .object = file, .generation = 0, .realm = file, .is_live = struct {
+                fn always(_: BlobInstance) bool {
+                    return true;
+                }
+            }.always };
+            try form.setBlobInstance("a", kept, "g.txt");
+            try std.testing.expectEqual(@as(usize, 2), form.entries.items.len);
+            try std.testing.expect(form.get("a").? == .blob_instance);
+            try form.setBlobInstance("b", kept, null);
+            try form.setString("a", "3");
+            try std.testing.expectEqualStrings("3", form.get("a").?.string);
+            try form.setString("a", "4");
+            form.delete("a");
+            try std.testing.expect(!form.has("a") and form.has("b"));
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
+}
+
 test "FormData - append multiple entries with same name" {
     const allocator = std.testing.allocator;
 
