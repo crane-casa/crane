@@ -1,7 +1,7 @@
-//! The optimize mode of the V8 snapshot generator: one fixed mode, whatever
-//! -Doptimize says. A helper of the V8 adapter's build side
-//! (../engine_build.zig `addStartupData`, which declares
-//! -Dsnapshot-generator-optimize).
+//! How the V8 snapshot generator is built: one fixed optimize mode, whatever
+//! -Doptimize says, and no debug information. A helper of the V8 adapter's
+//! build side (../engine_build.zig `addStartupData`, whose options are
+//! -Dsnapshot-generator-optimize and -Dsnapshot-generator-strip).
 //!
 //! The generator (src/runtime/engines/v8/snapshot_generator.zig) is a
 //! build-time tool that runs once per build and writes crane_snapshot.bin.
@@ -32,6 +32,29 @@
 //! callback by its own. `-Dsnapshot-generator-optimize` builds another for a
 //! diagnosis.
 //!
+//! It has no debug information (lane nightly1, 2026-12-24). Every build that
+//! makes a program or runs the tests compiles this one first, runs it once
+//! and never again, and where LLVM compiles it - every Debug build but
+//! x86-64 Linux's, which has Zig's own backend - most of the work was to
+//! describe the program to a debugger that nobody starts. Its compile, in
+//! seconds of processor time (x86-64 macOS: by the clock) and peak memory:
+//!
+//!                     with debug information      without
+//!   arm64 Linux       861 s, 17 GB                105 s, 8.6 GB
+//!   arm64 macOS       579 s, 14 GB                 82 s, 6.5 GB
+//!   x86-64 macOS      395 s, 14 GB                 76 s, 6.2 GB
+//!   x86-64 Linux       94 s, 4.3 GB               101 s, 2.5 GB
+//!
+//! The blob is the same byte for byte in both forms on each of the four:
+//! V8 names a callback by its place in the table, and debug information
+//! moves none. (arm64 Linux's is also the same whether arm64 builds it or
+//! x86-64, which runs the generator under qemu.) What is lost is the line
+//! numbers of a generator that fails; its log names the step that failed all
+//! the same (../snapshot_generator_log.zig), and
+//! -Dsnapshot-generator-strip=false brings the numbers back. A
+//! -Dsanitize-thread build keeps them, because a race report names lines (its
+//! tests keep theirs too, whatever -Dstrip-tests says).
+//!
 //! std-only, so the test step pins it (v8-build-snapshot_generator_mode:
 //! the adapter's `facts.build_tests`).
 
@@ -59,6 +82,13 @@ pub fn sanitizeC(mode: Mode) ?std.zig.SanitizeC {
     };
 }
 
+/// Whether the generator is built without debug information. `option`:
+/// -Dsnapshot-generator-strip, if given. `thread_checked`: the build is a
+/// -Dsanitize-thread one.
+pub fn strips(option: ?bool, thread_checked: bool) bool {
+    return option orelse !thread_checked;
+}
+
 const testing = std.testing;
 
 test "the snapshot generator is a Debug build unless asked otherwise" {
@@ -80,4 +110,21 @@ test "a ReleaseSafe generator links the full UBSan runtime its Debug-built C lib
     try testing.expectEqual(@as(?std.zig.SanitizeC, .full), sanitizeC(.ReleaseSafe));
     try testing.expectEqual(@as(?std.zig.SanitizeC, null), sanitizeC(.Debug));
     try testing.expectEqual(@as(?std.zig.SanitizeC, null), sanitizeC(.ReleaseFast));
+}
+
+test "the snapshot generator is built without debug information unless asked otherwise" {
+    // Pins the DEFAULT: every build that needs a snapshot compiles this
+    // program first and runs it once, and nobody debugs it.
+    try testing.expect(strips(null, false));
+}
+
+test "a thread-checked build's generator keeps its debug information: a race report names lines" {
+    try testing.expect(!strips(null, true));
+}
+
+test "-Dsnapshot-generator-strip brings the debug information back, or leaves it out of a thread-checked build too" {
+    try testing.expect(!strips(false, false));
+    try testing.expect(!strips(false, true));
+    try testing.expect(strips(true, false));
+    try testing.expect(strips(true, true));
 }

@@ -107,9 +107,10 @@
 //!   perf_bench check-suite ... --cost-rows=<map> --memory-paths=<list>
 //!       also every workload named by a targeted line of the row map or its
 //!       baseline, and the memory list parsed (lane costfast1); and, for the
-//!       same suite, what /performance/ knows its tests by: each name with
-//!       plain words (words.zig) is a test of it, and each group of tests is
-//!       a kind of work or named as none (linux_report.zig)
+//!       same suite, what /performance/ knows its tests by: each test and
+//!       each page has plain words of its own and no words are left of one
+//!       that is gone (words.zig), and each group of tests is a kind of work
+//!       or named as none (linux_report.zig)
 //!   perf_bench daily-report --cost=<cost-tip-vs-base.txt> --merges=<git log file>
 //!                  --today=<sha> --previous=<sha> [--host=<name>] [--out=<file>]
 //!       the daily full cost run of main's report (daily.zig): the verdict,
@@ -484,12 +485,17 @@ fn checkCostRows(arena: Allocator, io: Io, s: suite.Suite, path: []const u8) !vo
 /// every group of tests is a kind of work or named as none. A test renamed, or
 /// a new group, would else leave the page in silence.
 fn checkPageNames(arena: Allocator, s: suite.Suite) !void {
+    const bare = try words.missing(arena, s);
+    for (bare) |w| std.debug.print("perf_bench: tools/perf_bench/words.zig: {s} has no plain words, and /performance/ names every test by its own: one line, what a page does in one call of it\n", .{w});
+    const same = try words.alike(arena, s);
+    for (same) |w| std.debug.print("perf_bench: tools/perf_bench/words.zig: {s} has another test's words: \"{s}\"\n", .{ w, (try words.of(arena, w)).? });
     const gone = try words.unknown(arena, s);
-    for (gone) |w| std.debug.print("perf_bench: tools/perf_bench/words.zig: {s} is no workload of the suite\n", .{w});
+    for (gone) |w| std.debug.print("perf_bench: tools/perf_bench/words.zig: {s} has words and is no row of the suite\n", .{w});
     const groups = try linux_report.unplaced(arena, s);
     for (groups) |g| std.debug.print("perf_bench: tools/perf_bench/linux_report.zig: no kind of work has the group {s}, and `kindless` does not name it\n", .{g});
-    if (gone.len + groups.len > 0) fail("{d} names on /performance/ do not fit the suite", .{gone.len + groups.len});
-    std.debug.print("perf_bench: /performance/'s names OK: {d} tests in plain words, {d} kinds of work\n", .{ words.table.len, linux_report.kinds.len });
+    const problems = bare.len + same.len + gone.len + groups.len;
+    if (problems > 0) fail("{d} names on /performance/ do not fit the suite", .{problems});
+    std.debug.print("perf_bench: /performance/'s names OK: {d} tests and pages in plain words, {d} kinds of work\n", .{ (try words.rowsOf(arena, s)).len, linux_report.kinds.len });
 }
 
 fn countWorkloads(s: suite.Suite) usize {
