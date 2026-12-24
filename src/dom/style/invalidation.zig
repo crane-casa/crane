@@ -2824,9 +2824,15 @@ pub fn invalidateRuleSubjects(allocator: Allocator, document: *NodeBase, sheets:
     if (features.rule_subjects.keys.count() == 0) return true;
     const sets = [_]*const Subjects{&features.rule_subjects};
     const probe: Probe = .of(&sets);
+    const uses = document.documentBitsConst().use_trees_seen;
     var at: ?*NodeBase = document.firstChild();
     while (at) |node| : (at = nextInLightTree(node, document)) {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        // The instances that a use element shows are in a shadow tree of its own,
+        // and matched by the sheets of the tree that their originals are in.
+        if (uses and node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| {
+            if (@import("../svg_use_shadow.zig").ruleSourceOf(shadow) != null and !invalidateTree(shadow)) return false;
+        };
         if (!probe.carriedBy(node)) continue;
         if (!invalidate(node, !node.is_shadow_host)) return false;
     }

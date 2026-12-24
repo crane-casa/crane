@@ -11,12 +11,14 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const runtime = @import("runtime");
+const engine = @import("engine");
 const dom = @import("dom");
 const html = @import("html");
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 
-fn documentOf(page: helpers.Page) !*@import("runtime").Instance {
+fn documentOf(page: helpers.Page) !*runtime.Instance {
     return page.browser.current_context.?.document_instance orelse error.NoDocument;
 }
 
@@ -152,4 +154,40 @@ fn anyOrder() !void {
 
 test "bst598 edited rules: after edits of every kind in any order each style is what a first read makes" {
     try helpers.onFreshThread(anyOrder);
+}
+
+/// The colour of the shape that the first use element of the page shows.
+fn instanceColor(page: helpers.Page, out: []u8) ![]const u8 {
+    const held = try page.browser.evaluateScript("document.querySelector('use')");
+    defer held.release();
+    const use = engine.convertToPlatformObject(page.browser.getRealm() orelse return error.NoRealm, held.borrow()) orelse return error.NoUseElement;
+    const host = dom.instance_bridge.getNodeBase(use) orelse return error.NoNode;
+    var node = (dom.tree_helpers.shadowRootForHost(host) orelse return error.NoInstances).firstChild() orelse return error.NoInstances;
+    while (node.firstChild()) |below| node = below;
+    const style = (try dom.style.computedStyle(node.registeredInstance().?, null)) orelse return error.NoStyle;
+    defer style.release();
+    const color = style.style.get(.color);
+    if (color != .color) return error.NoColor;
+    return std.fmt.bufPrint(out, "{any}", .{color.color});
+}
+
+fn instances() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style id="own">.none { color: red }</style>'; globalThis.own = document.getElementById('own').sheet;
+        \\document.body.innerHTML = '<svg><symbol id="s"><g><path class="k" d="M0 0h1"/></g></symbol><use href="#s"/></svg><p class="k">text</p>'; globalThis.p = document.querySelector('p'); getComputedStyle(p).color;
+    );
+    try page.settle();
+    var buffers: [3][256]u8 = undefined;
+    const before = try instanceColor(page, &buffers[0]);
+    try page.run("own.insertRule('.k { color: rgb(1, 2, 3) }', 0); if (getComputedStyle(p).color !== 'rgb(1, 2, 3)') throw new Error('p');");
+    const with = try instanceColor(page, &buffers[1]);
+    try testing.expect(!std.mem.eql(u8, before, with));
+    try page.run("own.deleteRule(0); if (getComputedStyle(p).color !== 'rgb(0, 0, 0)') throw new Error('p');");
+    try testing.expectEqualStrings(before, try instanceColor(page, &buffers[2]));
+}
+
+test "bst598 edited rules: what a use element shows is styled by a rule of the page that comes or goes" {
+    try helpers.onFreshThread(instances);
 }
