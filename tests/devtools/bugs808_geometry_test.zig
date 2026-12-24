@@ -314,3 +314,18 @@ fn pressedInFrames(tab: *Tab) !void {
 test "a press at the middle of an element's quad reaches it in a frame in a frame, each of them scrolled (GitHub #994)" {
     try onPage(pressedInFrames);
 }
+
+fn inTopLayer(tab: *Tab) !void {
+    _ = try tab.run("document.body.innerHTML = '<div id=cover style=\"position:absolute;left:0;top:0;width:400px;height:400px;z-index:99\"></div><div style=\"overflow:hidden;width:5px;height:5px\"><button id=menu popover style=\"margin:0;inset:auto;left:20px;top:20px;width:50px;height:50px\">menu</button></div>'; clicked = []; document.onclick = e => clicked.push(e.target.id); document.getElementById('menu').showPopover(); scrollTo(0, 0)", .{});
+    const at = try tab.call("DOM.getNodeForLocation", "{{\"x\":30,\"y\":30}}", .{});
+    const named = try tab.call("DOM.describeNode", "{{\"backendNodeId\":{d}}}", .{(cdp.at(at, "backendNodeId") orelse return error.NoNode).integer});
+    try testing.expectEqualStrings("button", (cdp.at(named, "node.localName") orelse return error.NoName).string);
+    inline for (.{ "mousePressed", "mouseReleased" }) |kind| {
+        _ = try tab.call("Input.dispatchMouseEvent", "{{\"type\":\"" ++ kind ++ "\",\"x\":30,\"y\":30,\"button\":\"left\",\"clickCount\":1}}", .{});
+    }
+    try testing.expectEqualStrings("menu", (cdp.at(try tab.run("clicked.join()", .{}), "result.value") orelse return error.NoValue).string);
+}
+
+test "a popover is what a client finds and clicks above what it covers, whatever is around it (GitHub #1048)" {
+    try onPage(inTopLayer);
+}
