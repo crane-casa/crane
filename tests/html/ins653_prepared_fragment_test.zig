@@ -43,12 +43,12 @@ fn madeLikeTheLast() !void {
         \\}
     );
     try testing.expectEqual(@as(u64, 0), counts.built_by_steps);
-    // A text and a comment are built by theirs.
-    try page.run("document.createTextNode('x'); document.createComment('x');");
-    try testing.expectEqual(@as(u64, 2), counts.built_by_steps);
+    // The texts that were appended had a first of their own, and the comments have theirs now (ins653_shared_text_test.zig).
+    try page.run("document.createTextNode('x'); document.createComment('x'); document.createComment('y');");
+    try testing.expectEqual(@as(u64, 1), counts.built_by_steps);
     // Another document prepares its own.
     try page.run("globalThis.other = document.implementation.createHTMLDocument(''); for (let i = 0; i < 5; i++) other.createDocumentFragment();");
-    try testing.expectEqual(@as(u64, 3), counts.built_by_steps);
+    try testing.expectEqual(@as(u64, 2), counts.built_by_steps);
 }
 
 test "the steps build a document's first fragment, and the others are made like it" {
