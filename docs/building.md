@@ -40,12 +40,12 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
    - Check that `$ZIG version` prints exactly `0.17.1-dev+77c319a0f0`.
 
 5. Install V8 15.7.112.43, prebuilt. A system or Homebrew V8 will not link.
-   - From the GitHub release `v8-prebuilt-15.7.112.43`, download `v8-15.7.112.43-$V8_TARGET-static.tar.gz` and `SHA256SUMS`, and verify the checksum as in step 4.
+   - From the GitHub release `v8-prebuilt-15.7.112.43-2`, download `v8-15.7.112.43-2-$V8_TARGET-static.tar.gz` and `SHA256SUMS`, and verify the checksum as in step 4.
    - Unpack it into jsengines/v8/ in the clone, then rename the directory to Crane's default V8 location (jsengines/v8/ is gitignored):
      mkdir -p jsengines/v8
-     tar -xzf v8-15.7.112.43-$V8_TARGET-static.tar.gz -C jsengines/v8
-     mv jsengines/v8/v8-15.7.112.43-$V8_TARGET-static jsengines/v8/15.7.112.43-icu
-   - Verify the files inside: run `shasum -a 256 -c SHA256SUMS` (macOS) or `sha256sum -c SHA256SUMS` (Linux) in jsengines/v8/15.7.112.43-icu.
+     tar -xzf v8-15.7.112.43-2-$V8_TARGET-static.tar.gz -C jsengines/v8
+     mv jsengines/v8/v8-15.7.112.43-2-$V8_TARGET-static jsengines/v8/15.7.112.43-2
+   - Verify the files inside: run `shasum -a 256 -c SHA256SUMS` (macOS) or `sha256sum -c SHA256SUMS` (Linux) in jsengines/v8/15.7.112.43-2.
    - Delete the downloaded tarball.
 
 6. Build the release CLI:
@@ -66,23 +66,25 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 Crane links V8 15.7.112.43 (commit `307108153d1e`). [`building-v8.md`](building-v8.md) has the details: Chromium's `libc++`, ICU's data, Temporal's Rust, Chromium's Linux sysroot and the glibc floor, and the ELF `SHT_CREL` relocations Zig's linker needs stripped.
 
-**A. Prebuilt archives** - the [`v8-prebuilt-15.7.112.43`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43) pre-release has `v8-15.7.112.43-<target>-<static|dynamic>.tar.gz` for the four targets:
+**A. Prebuilt archives** - the [`v8-prebuilt-15.7.112.43-2`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-2) pre-release has `v8-15.7.112.43-2-<target>-<static|dynamic>.tar.gz` for the four targets:
 
 ```bash
-tar -xzf v8-15.7.112.43-<target>-static.tar.gz -C ~/v8
-(cd ~/v8/v8-15.7.112.43-<target>-static && sha256sum -c SHA256SUMS)     # macOS: shasum -a 256 -c
-zig build crane-release -j2 -Dv8-dir=$HOME/v8/v8-15.7.112.43-<target>-static
+tar -xzf v8-15.7.112.43-2-<target>-static.tar.gz -C ~/v8
+(cd ~/v8/v8-15.7.112.43-2-<target>-static && sha256sum -c SHA256SUMS)     # macOS: shasum -a 256 -c
+zig build crane-release -j2 -Dv8-dir=$HOME/v8/v8-15.7.112.43-2-<target>-static
 ```
 
-Unpacked at `jsengines/v8/15.7.112.43-icu/`, `-Dv8-dir` can be left out.
+Unpacked at `jsengines/v8/15.7.112.43-2/`, `-Dv8-dir` can be left out.
 
 **B. Statically, from source** (the default link, and the release builds'): a monolith - `libv8_monolith.a`, `libv8_libplatform_fat.a`, `libv8_libbase_fat.a`, `libc++_chromium.a`, `librust_v8.a` - with ICU's data linked in, so `crane` needs no `icudtl.dat` and no shared library. About 25 GB free while it builds; Xcode on macOS.
 
 ```bash
-scripts/build-v8-15.7.sh all        # deps checkout build rust verify smoke install
-scripts/build-v8-15.7.sh clean      # optional: ~10 GB of ninja intermediates
+scripts/build-v8-15.7.sh all        # deps checkout profile build verify rust smoke licenses install
+scripts/build-v8-15.7.sh clean      # optional: the ninja intermediates
 zig build crane-release -j2 -Dv8-link=static
 ```
+
+This is how the prebuilt static archives are made too: V8's C++ and its builtins are compiled with the profiles that Chromium publishes for this very V8, and the C++ is optimized across its files ([building-v8.md](building-v8.md#with-a-profile)). `--profile=none --no-thinlto` leaves both out.
 
 On Linux both architectures compile against Chromium's Debian Bullseye sysroot (glibc 2.31), so a Crane linked with them for `-Dtarget=<arch>-linux-gnu.2.31` starts on every Linux with glibc 2.31 or newer.
 
@@ -121,6 +123,26 @@ The release crane, the production WPT runner and the embeddable library (`crane-
 Leaving the checks out of anything else, Crane's own C++ above all, is a new decision for the user. The unit tests, the bug-finding runner and the library's Debug build (`crane-lib`) check everything, V8's headers included. What that means for a crash: an empty V8 handle in the shipped build is a fault at address 0, where the bug-finding runner names the failed check.
 
 The configure step refuses a build that differs from its configuration here, by name: `wpt_runner compiles the engine's header code with the C sanitizer's checks; its modes say without`.
+
+V8's own `CHECK`s are all in the archives, and they are silent: one that fails ends the process in a trap (SIGTRAP), with no message, as Chrome's V8 does (`is_official_build`; the profiles fit only code of that shape). What it was is in a list instead, below.
+
+### A crash of a release
+
+A crash's entry in the [crash log](crash-reports.md#the-crash-log) has its frames as offsets in the program. Two files of the release's `crane-<tag>-<target>-symbols.tar.gz` say what they are: the program's debug information, for Crane's own code, and `v8-checks.tsv` for V8's, which lists each of about 60,000 places where a check of V8's ends the process, with its line in V8's source and what stands there. Unpack that package where the program was unpacked, and give the entry, in a file, to one command:
+
+```bash
+zig build crash-symbols -- <unpacked release>/bin/crane entry.txt
+```
+
+It names every frame, Crane's own with their lines, and a failed check with its words:
+
+```text
+  0 v8::internal::JSArrayBuffer::Setup + 0x6b0
+    a check of V8's failed: src/objects/js-array-buffer.cc:107: CHECK_LE(backing_store->byte_length(), kMaxByteLength);
+  1 v8::internal::Builtin_ArrayBufferConstructor + 0x1f3
+```
+
+Any host reads the programs of all four targets, and an entry of another build is refused. For a program of your own the list is `checks.tsv` in the V8 directory that it was linked from: `--checks=<v8-dir>/checks.tsv`. The V8 build makes the list, and its last step makes a check fail in a small program and has this reader find it, for each target.
 
 ## Running the Web Platform Tests
 
