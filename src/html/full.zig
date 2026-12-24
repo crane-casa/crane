@@ -331,6 +331,8 @@ pub const user_input = @import("user_input.zig");
 pub const pointer_point = @import("pointer_point.zig");
 /// What a press in a field selects.
 pub const field_press = @import("field_press.zig");
+/// Where the caret of a field is, for its user and for the page.
+pub const field_caret = @import("field_caret.zig");
 /// Drags, those that a client of the browser directs among them (HTML 6.11.5).
 pub const drag_and_drop = @import("drag_and_drop.zig");
 

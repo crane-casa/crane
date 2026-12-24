@@ -2,17 +2,20 @@
 //!
 //! HTML 4.10.20 has a field's selection from the user agent and says of no press what becomes of it.
 //! This is what Chrome 160 and Firefox 162 do on Linux, asked over their protocols
-//! (wpt-results/lanes/str652/1067-evidence/fieldclicks.txt, fieldpresses.txt):
+//! (wpt-results/lanes/str652/1067-evidence/fieldclicks.txt, fieldpresses.txt, fieldpresses2.txt):
 //!
 //! - The caret goes to the edge of a letter that is nearest to the pointer, on the line that it is level
 //!   with (field_caret.zig `nearestTo`); with Shift the end of the selection that moves goes there.
-//! - The second press takes the word, the third the line, up to and with its line break, and all of a
-//!   field of one line.
+//! - The second press takes the word (word_navigation.zig `wordAt`), the third the line, up to and with
+//!   its line break (Firefox leaves the line break), and all of a field of one line.
 //! - Until the button is up the selection follows the pointer, by letters, words or lines as it began,
-//!   and keeps what the press took.
-//!
-//! The space between two words is the word after it, as in Chrome (docs/deviations.md); Firefox takes
-//! the one before it.
+//!   and keeps what the press took. The page hears `select` once, when the button is up, after the click.
+//! - A press in what is selected leaves it, for a drag of it: the caret goes there when the button is up
+//!   again at the same place and the page has not kept the mouseup for itself. That is before the click, as
+//!   in Firefox: with `onclick="this.select()"` a second click selects all again. (Chrome puts the caret
+//!   there after the click's listeners.)
+//! - Where the page selects some of the field's text while the press gives the field the focus
+//!   (`onfocus="this.select()"`), that is what is selected after the click.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -33,9 +36,18 @@ pub const Hold = struct {
     /// What the press took: from there on the selection follows the pointer.
     taken: Span,
     by: By,
+    /// The press was in what was selected: the caret goes here, when the button is up with the pointer at
+    /// `at` still.
+    waits: ?field_caret.To = null,
+    at: ?pointer_point.Point,
 
     /// The pointer has gone to `point` of its page.
-    pub fn move(self: Hold, point: ?pointer_point.Point) void {
+    pub fn move(self: *Hold, point: ?pointer_point.Point) void {
+        if (self.by == .nothing) {
+            // It would drag the selected text along: the text stays, and is selected still.
+            if (!std.meta.eql(self.at, point)) self.waits = null;
+            return;
+        }
         const field = self.field.get() orelse return;
         const to = placeIn(field, point) orelse return;
         const span = spanAt(field, to.offset, self.by) orelse return;
@@ -47,29 +59,47 @@ pub const Hold = struct {
             .{ .start = self.taken.start, .end = @max(span.end, self.taken.end) };
         select(field, next, if (self.by == .letters) to else null);
     }
+
+    /// The button is up, and the page has heard its mouseup and left it to the user agent.
+    pub fn released(self: *const Hold) void {
+        const to = self.waits orelse return;
+        select(self.field.get() orelse return, .{ .start = to.offset, .end = to.offset }, to);
+    }
+
+    /// ... and the click after it is over: the page hears what this press has selected.
+    pub fn ended(self: *const Hold) void {
+        if (self.by != .nothing) user_input.fireFieldSelected(self.field.get() orelse return);
+    }
 };
 
 /// Some of a field's text, in UTF-16 code units.
 const Span = struct { start: u32, end: u32 };
 
-const By = enum { letters, words, lines };
+const By = enum { letters, words, lines, nothing };
 
 /// A button went down on `field` at `point` of the page, for the `count`th time there, and the page has
 /// left it to the user agent. What the pointer holds from now on; null where the field stays as it is.
-pub fn pressed(field: *Instance, point: ?pointer_point.Point, count: u32, extends: bool) ?Hold {
+/// `is_chosen`: the page has selected in the field what it wants there, since the press gave it the focus.
+pub fn pressed(field: *Instance, point: ?pointer_point.Point, count: u32, extends: bool, is_chosen: bool) ?Hold {
+    if (is_chosen) return null;
     const to = placeIn(field, point) orelse return null;
     const by: By = switch (count) {
         0, 1 => .letters,
         2 => .words,
         else => .lines,
     };
-    var hold: Hold = .{ .field = .of(field), .taken = undefined, .by = by };
+    var hold: Hold = .{ .field = .of(field), .taken = .{ .start = to.offset, .end = to.offset }, .by = by, .at = point };
     if (by != .letters) {
         hold.taken = spanAt(field, to.offset, by) orelse return null;
         select(field, .{ .start = hold.taken.start, .end = hold.taken.end }, null);
         return hold;
     }
     const before = dom.form_controls.editorSelection(field) orelse return null;
+    if (!extends and isIn(before, to.offset)) {
+        hold.by = .nothing;
+        hold.waits = to;
+        return hold;
+    }
     const anchor = if (!extends) to.offset else if (before.backward) before.end else before.start;
     hold.taken = .{ .start = anchor, .end = anchor };
     select(field, .{ .start = @min(anchor, to.offset), .end = @max(anchor, to.offset), .backward = to.offset < anchor }, to);
@@ -80,8 +110,11 @@ pub fn pressed(field: *Instance, point: ?pointer_point.Point, count: u32, extend
 pub fn pressedForMenu(field: *Instance, point: ?pointer_point.Point) void {
     const to = placeIn(field, point) orelse return;
     const before = dom.form_controls.editorSelection(field) orelse return;
-    if (before.start < before.end and to.offset >= before.start and to.offset <= before.end) return;
-    select(field, .{ .start = to.offset, .end = to.offset }, to);
+    if (!isIn(before, to.offset)) select(field, .{ .start = to.offset, .end = to.offset }, to);
+}
+
+fn isIn(selected: Selection, offset: u32) bool {
+    return selected.start < selected.end and offset >= selected.start and offset <= selected.end;
 }
 
 /// The place in `field` that is nearest to `point`, which is one of the page around every frame.
@@ -91,18 +124,18 @@ fn placeIn(field: *Instance, point: ?pointer_point.Point) ?field_caret.To {
     return field_caret.nearestTo(field, at.x, at.y);
 }
 
-/// `next` is selected in `field`, where that is something else than before; `caret` is where the end of
-/// it that moves stands, where the layout was asked for it.
+/// `next` is selected in `field`, where that is something else than before, and the page is not told
+/// (`Hold.ended`); `caret` is where the end of it that moves stands, where the layout was asked for it.
 fn select(field: *Instance, next: Selection, caret: ?field_caret.To) void {
     const before = dom.form_controls.editorSelection(field) orelse return;
     if (std.meta.eql(before, next)) return;
-    user_input.selectInField(field, next);
+    dom.form_controls.setEditorSelection(field, next);
     if (caret) |to| to.taken(field) else field_caret.moved(field);
 }
 
 /// The word or the line of `field`'s text that `offset` is in, or `offset` itself.
 fn spanAt(field: *Instance, offset: u32, by: By) ?Span {
-    if (by == .letters) return .{ .start = offset, .end = offset };
+    if (by == .letters or by == .nothing) return .{ .start = offset, .end = offset };
     var text = (dom.form_controls.editorText(field) catch return null) orelse return null;
     defer text.deinit(field.ctx.allocator);
     const whole = text.asSlice();

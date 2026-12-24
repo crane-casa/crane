@@ -38,6 +38,8 @@ pub const Carets = struct {
     last: ?Last = null,
     /// The fields whose caret was moved since anybody asked where they are scrolled to.
     unseen: std.ArrayList(Link) = .empty,
+    /// The field that a script selected in last, and how often scripts did so.
+    by_script: ?struct { field: Link, count: u64 } = null,
 
     pub fn init(allocator: std.mem.Allocator) Carets {
         return .{ .allocator = allocator };
@@ -151,6 +153,23 @@ const has_layout = platform.capabilities.layout != .unsupported;
 
 fn existing(field: *Instance) ?*Carets {
     return runtime.BrowserScope.ofInstance(field).existing(Carets);
+}
+
+/// A script has said what is selected in `field` ("set the selection range"), the same as before or not.
+pub fn selectedByScript(field: *Instance) void {
+    const carets = runtime.BrowserScope.ofInstance(field).of(Carets) catch return;
+    carets.by_script = .{ .field = .to(field), .count = if (carets.by_script) |last| last.count +% 1 else 1 };
+}
+
+/// How often scripts have done so, in the Browser of `node`.
+pub fn selectionsByScript(node: *Instance) u64 {
+    return ((existing(node) orelse return 0).by_script orelse return 0).count;
+}
+
+/// Whether the last of them, since `count` was their number, was in `field`.
+pub fn isChosenSince(field: *Instance, count: u64) bool {
+    const last = (existing(field) orelse return false).by_script orelse return false;
+    return last.count != count and last.field.instance == field and last.field.isLive();
 }
 
 /// The user has moved the caret of `field`, by a letter, a paste, a deletion or a key: the field shows

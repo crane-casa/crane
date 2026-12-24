@@ -1211,7 +1211,7 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
     // Whatever the page does with the move (Chrome 160).
-    if (pointer.selecting) |held| return held.move(pointer.point);
+    if (pointer.selecting) |*held| return held.move(pointer.point);
     // The move that begins a drag is heard, and then the drag begins, whether the
     // page cancels the mousemove or not (Chrome 160; Firefox 162 begins it before).
     // Playwright counts on it: it looks for a dragstart from the mousemove on.
@@ -1439,6 +1439,7 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     if (button == 0) if (range_control.pressed(focus_target, device.point)) |held| {
         if (pointer) |p| p.slider = held else held.end();
     };
+    const selections = field_caret.selectionsByScript(focus_target);
     if (clickFocusableAncestor(focus_target)) |area| {
         focus.focusingSteps(area, null, .click);
     } else if (nodeDocument(focus_target)) |document| {
@@ -1457,9 +1458,14 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
                 dom.selection.enterControl(control);
                 if (button == 2) {
                     field_press.pressedForMenu(control, device.point);
-                } else if (field_press.pressed(control, device.point, device.press_click_count, modifiers.shift)) |held| {
-                    // A tap is over when it comes here.
-                    if (pointer) |p| p.selecting = held;
+                } else if (field_press.pressed(control, device.point, device.press_click_count, modifiers.shift, field_caret.isChosenSince(control, selections))) |held| {
+                    if (pointer) |p| {
+                        p.selecting = held;
+                    } else {
+                        // A tap is over when it comes here.
+                        held.released();
+                        held.ended();
+                    }
                 }
             };
         } else if (button == 0) @import("selection_focus.zig").caretAtHit(hit);
@@ -1579,7 +1585,9 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (pointer.buttons & bit == 0) return;
     // Whatever becomes of the release, the slider is not held after it.
     defer if (button == 0) letGoOfSlider(pointer);
+    const selecting = if (button == 0) pointer.selecting else null;
     if (button == 0) pointer.selecting = null;
+    defer if (selecting) |held| held.ended();
     if (pointer.currentTarget()) |over| noteDiscreteInput(over);
     if (pointer.drag != null) {
         // HTML 6.11.5: the release ends the drag - the drop, or its
@@ -1627,6 +1635,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const up_target = if (captured) target else pointer.currentTarget() orelse return;
     if (!suppressed and isReachable(up_target) and fireMouseEvent(up_target, "mouseup", modifiers, @intCast(button), pointer, detail, null)) {
         if (mouseTargetNow(if (captured) null else pointer, up_target)) |current| @import("forms/select_picker.zig").mouseUp(current, button);
+        if (selecting) |held| held.released();
     }
     // The user is done with the slider that he held: its change comes before the
     // click.
@@ -3204,6 +3213,11 @@ fn moveCaretTo(target: *Instance, selection: dom.form_controls.EditorSelection, 
 pub fn selectInField(target: *Instance, next: dom.form_controls.EditorSelection) void {
     dom.form_controls.setEditorSelection(target, next);
     fireSelected(target, next);
+}
+
+/// ... and a press has selected what is selected in `target` now (field_press.zig).
+pub fn fireFieldSelected(target: *Instance) void {
+    if (isReachable(target)) fireSelected(target, dom.form_controls.editorSelection(target) orelse return);
 }
 
 fn fireSelected(target: *Instance, selected: dom.form_controls.EditorSelection) void {
