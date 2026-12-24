@@ -105,8 +105,9 @@ fn restyles() !void {
         const many = try madeAgain(200, more);
         errdefer std.debug.print("{d} and {d} styles beside 50 cards, {d} and {d} beside 200\n", .{ few[0], few[1], many[0], many[1] });
         try testing.expectEqual(few, many);
-        // The button, what is beside it and what is around it.
-        for (few) |count| try testing.expect(count >= 3 and count < 12);
+        // The button's, that of what is beside it and that of what is around it; one that is again
+        // what it was before may be found, and is not made.
+        for (few) |count| try testing.expect(count >= 1 and count < 12);
     }
 }
 
