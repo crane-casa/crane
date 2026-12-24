@@ -1427,6 +1427,9 @@ const Row = struct {
     host: journal.Host = linux_host,
     status: journal.Status = .ok,
     own_tasks: ?bool = null,
+    page: []const u8 = "workloads/x.html",
+    inputs: ?[]const journal.Input = null,
+    settings: ?[]const u8 = null,
 };
 
 fn rec(a: Allocator, r: Row) !journal.Record {
@@ -1436,7 +1439,7 @@ fn rec(a: Allocator, r: Row) !journal.Record {
         .time = r.time,
         .host = r.host,
         .engine = engineOf(r.name, r.version, r.sha),
-        .page = "workloads/x.html",
+        .page = r.page,
         .workload = r.workload,
         .kind = r.kind,
         .run = r.run,
@@ -1444,6 +1447,8 @@ fn rec(a: Allocator, r: Row) !journal.Record {
         .message = if (r.status == .ok) null else "the page gave no result in 600 s",
         .ops = r.ops,
         .own_tasks = r.own_tasks,
+        .inputs = r.inputs,
+        .settings = r.settings,
         .wall_ms = if (r.samples) |s| try a.dupe(f64, s) else try a.dupe(f64, &.{ r.ms, r.ms }),
         .cpu_ms = r.ms,
         .instructions = r.instr,
@@ -1984,13 +1989,113 @@ test "a round that timed only Crane: each browser's figures stand from the last 
     try testing.expect(has(page, "<title>Crane performance: round 27L</title>"));
     try expectSays(try textOf(a, try sectionOf(page, "headline")), "Wall time to run 2 tests once Crane 2.50 s Chrome 10.00 s Firefox 15.00 s Ladybird 20.00 s Lightpanda 25.00 s");
     try expectSays(try textOf(a, try panelOf(try sectionOf(page, "progress"), "t")), "Chrome 28.00 Firefox 42.00 14.00 7.00 23 24 December 2026");
-    try expectSays(try textOf(a, try sectionOf(page, "method")), "Crane is measured in every round, another browser when it or the tests changed: Chrome, Firefox, Ladybird and Lightpanda last on December 23, 2026.");
+    try expectSays(try textOf(a, try sectionOf(page, "method")), "Crane runs every test in every round. Another browser runs a test again when the test, the browser or the machine has changed, and all of them once a week. Chrome, Firefox, Ladybird and Lightpanda: every test from round 26L (December 23, 2026).");
     try expectSays(try textOf(a, try sectionOf(page, "method")), "Lightpanda : query.c timed out");
     // A round that timed them all has nothing to say of that.
     const all = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
     const method = try textOf(a, try sectionOf((try render(a, .{ .linux = &all }, .{})).index_html, "method"));
-    try testing.expect(!has(method, "last on"));
+    try testing.expect(!has(method, "in every round"));
+    try testing.expect(!has(method, "from round"));
     try expectSays(method, "add up the tests that all five browsers finished.");
+}
+
+/// What each of `three`'s tests rests on in round 26, and in round 28, when dom.b's page is another one.
+const before_28 = [_]journal.Input{ .{ .file = "workloads/b.html", .sha = "0000000000000000" }, .{ .file = "harness.js", .sha = "0000000000000000" } };
+const from_28 = [_]journal.Input{ .{ .file = "workloads/b.html", .sha = "ffffffffffffffff" }, .{ .file = "harness.js", .sha = "0000000000000000" } };
+
+/// Round 26L: the five browsers on `three`, each test on a page of its own. Round 27L: Crane alone. Round 28L: Crane on
+/// all, and the others on dom.b alone, whose page has changed: there each takes half of what it took.
+fn threeRounds(a: Allocator) !std.ArrayList(journal.Record) {
+    var out: std.ArrayList(journal.Record) = .empty;
+    for ([_]struct { u32, []const u8 }{ .{ 26, "2026-12-23T18:50:00Z" }, .{ 27, "2026-12-24T10:00:00Z" }, .{ 28, "2026-12-25T10:00:00Z" } }) |round| for (five, 1..) |b, times| for (three) |c| {
+        const changed = std.mem.eql(u8, c[0], "dom.b");
+        if (b[0] != .crane and (round[0] == 27 or (round[0] == 28 and !changed))) continue;
+        const by: f64 = @floatFromInt(times);
+        const half: u64 = if (round[0] == 28 and changed) 2 else 1;
+        const inputs: []const journal.Input = if (!changed) &.{ .{ .file = "workloads/x.html", .sha = "0000000000000000" }, .{ .file = "harness.js", .sha = "0000000000000000" } } else if (round[0] == 28) &from_28 else &before_28;
+        try out.append(a, try rec(a, .{
+            .round = round[0],
+            .time = round[1],
+            .name = b[0],
+            .version = b[1],
+            .workload = c[0],
+            .page = if (changed) "workloads/b.html" else "workloads/x.html",
+            .ms = c[1] * by / @as(f64, @floatFromInt(half)),
+            .instr = 2 * c[2] * times / half,
+            .cycles = 2 * c[3] * times / half,
+            .steady = c[4] * times,
+            .peak = c[4] * times,
+            .inputs = inputs,
+            .settings = "s",
+        }));
+    };
+    return out;
+}
+
+test "a browser's figures stand test by test: one that ran a changed page alone keeps its other figures, and each figure says its round where that is not the day's own" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try threeRounds(a)).items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    try testing.expect(has(page, "<title>Crane performance: round 28L</title>"));
+    // dom.a and query.c of round 26L, dom.b of round 28L.
+    try expectSays(try textOf(a, try sectionOf(page, "headline")), "Wall time to run 3 tests once Crane 12.50 s Chrome 25.00 s Firefox 37.50 s Ladybird 50.00 s Lightpanda 62.50 s");
+    // A column says the round that most of its figures are of, a figure of another round its own.
+    const time = try textOf(a, try panelOf(try sectionOf(page, "round"), "t"));
+    try expectSays(time, "Test Unit Crane Chrome 26L Firefox 26L Ladybird 26L Lightpanda 26L dom.a ms 2.0 4.0 6.0 8.0 10.0 dom.b µs 1,500 3,000 28L 4,500 28L 6,000 28L 7,500 28L query.c ms 9.0 18.0 27.0 36.0 45.0");
+    // A bar says it to a pointer: a sum its rounds, one call its own.
+    try testing.expect(has(try sectionOf(page, "headline"), "data-tip=\"Chrome 160.0.8195.19, rounds 26L and 28L|25,000.00 ms\""));
+    try testing.expect(has(try sectionOf(page, "headline"), "data-tip=\"Crane build d7333c983ce|12,500.00 ms\""));
+    // Finding elements is query.c alone.
+    try testing.expect(has(try panelOf(try sectionOf(page, "kinds"), "t"), "data-tip=\"Chrome 160.0.8195.19, round 26L|18,000.00 ms\""));
+    try expectSays(try textOf(a, try sectionOf(page, "method")), "Another browser runs a test again when the test, the browser or the machine has changed, and all of them once a week. Chrome, Firefox, Ladybird and Lightpanda: 2 tests from round 26L (December 23, 2026), 1 from this round.");
+    // The browsers' lines across the days are over every test still, though round 28L timed them on one.
+    try expectSays(try textOf(a, try panelOf(try sectionOf(page, "progress"), "t")), "Seconds to run the 3 tests that every round has had. Chrome 25.00 Firefox 37.50 14.00 14.00 12.50 23 24 25 December 2026");
+}
+
+test "one call beside Chrome's says of which round Chrome's is" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs: std.ArrayList(journal.Record) = .empty;
+    try recs.append(a, try rec(a, .{ .round = 26, .name = .crane, .ms = 3 }));
+    try recs.append(a, try rec(a, .{ .round = 26, .name = .chrome, .version = "160", .ms = 1 }));
+    const own = try report.build(a, recs.items);
+    const same_day = try panelOf(try sectionOf((try render(a, .{ .linux = &own }, .{})).index_html, "behind"), "t");
+    try testing.expect(has(same_day, "data-tip=\"Chrome|1,000 ns\""));
+    try recs.append(a, try rec(a, .{ .round = 27, .name = .crane, .version = "2", .ms = 3 }));
+    const m = try report.build(a, recs.items);
+    const behind = try panelOf(try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "behind"), "t");
+    try testing.expect(has(behind, "data-tip=\"Crane|3,000 ns\""));
+    try testing.expect(has(behind, "data-tip=\"Chrome, round 26L|1,000 ns\""));
+}
+
+test "a figure of a page that has changed since, of another version, or of a test that is gone does not stand beside Crane's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Round 28L without the others' second look at dom.b: their figure is of the page as it was.
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for ((try threeRounds(a)).items) |r| if (!(r.round == 28 and r.engine.name != .crane)) try recs.append(a, r);
+    // And a test that only round 26L's suite had.
+    for (five) |b| try recs.append(a, try rec(a, .{ .round = 26, .time = "2026-12-23T18:50:00Z", .name = b[0], .version = b[1], .workload = "dom.gone" }));
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    try expectSays(try textOf(a, try sectionOf(page, "headline")), "Wall time to run 2 tests once Crane 11.00 s Chrome 22.00 s");
+    const time = try textOf(a, try panelOf(try sectionOf(page, "round"), "t"));
+    try expectSays(time, "dom.b µs 1,500 not run not run not run not run");
+    try testing.expect(!has(time, "dom.gone"));
+    // Another Chrome in round 28L, on dom.b alone: what the one before did on the other pages is not its.
+    const other = try threeRounds(a);
+    for (other.items) |*r| if (r.round == 28 and r.engine.name == .chrome) {
+        r.engine.version = "161.0.1";
+    };
+    const updated = try report.build(a, other.items);
+    const after = try textOf(a, try panelOf(try sectionOf((try render(a, .{ .linux = &updated }, .{})).index_html, "round"), "t"));
+    try expectSays(after, "dom.b µs 1,500 3,000 4,500 28L 6,000 28L 7,500 28L");
+    try expectSays(after, "dom.a ms 2.0 not run 6.0 8.0 10.0");
+    try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &updated }, .{})).index_html, "method")), "once a week. Chrome: every test from this round. Firefox, Ladybird and Lightpanda: 2 tests from round 26L (December 23, 2026), 1 from this round.");
 }
 
 test "how often each browser ran: one number for all of them, and Crane's own beside the others' where a round timed Crane alone" {

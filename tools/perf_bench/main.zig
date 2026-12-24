@@ -192,6 +192,7 @@ pub const load = @import("load.zig");
 pub const daily = @import("daily.zig");
 pub const linux_report = @import("linux_report.zig");
 pub const words = @import("words.zig");
+pub const standing = @import("standing.zig");
 pub const relabel = @import("relabel.zig");
 pub const shadow = @import("shadow.zig");
 pub const toolchain = @import("toolchain.zig");
@@ -1416,6 +1417,7 @@ test {
     _ = daily;
     _ = linux_report;
     _ = words;
+    _ = standing;
     _ = relabel;
     _ = shadow;
     _ = toolchain;

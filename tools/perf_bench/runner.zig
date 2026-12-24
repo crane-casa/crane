@@ -88,6 +88,11 @@ pub const Config = struct {
     only: ?[]const u8 = null,
     /// Pages an engine is not launched on (`--skip=<engine>:<page>`).
     skips: []const Skip = &.{},
+    /// The rows of the rounds before this one (`--series=<journals dir>`): a
+    /// browser is not launched on a page whose figures stand there
+    /// (standing.zig, GitHub #1162), and the journal has no row of it. Null:
+    /// every engine runs on every page.
+    before: ?[]const journal.Record = null,
     iterations: u32 = 10,
     warmup: u32 = 3,
     /// The least time a timed workload's warm-up runs, beside its `warmup`
@@ -2612,4 +2617,91 @@ test "at once: two pages' consoles are alive together, never more than asked for
     defer profiles.close(io);
     var left = profiles.iterate();
     try testing.expectEqual(@as(?Io.Dir.Entry, null), try left.next(io));
+}
+
+/// A made-up engine: it asks for the page it is given and for the page's
+/// script, says so in `launches`, and ends without a mark.
+fn fetchingEngine(a: Allocator, dir: Io.Dir, root: []const u8, name: []const u8) ![]const u8 {
+    const script = try std.fmt.allocPrint(a,
+        \\#!/bin/bash
+        \\for word in "$@"; do case "$word" in http://*) url=$word ;; esac; done
+        \\rest=${{url#http://}}; at=${{rest%%/*}}; path=/${{rest#*/}}
+        \\get() {{
+        \\  exec 3<>"/dev/tcp/${{at%:*}}/${{at#*:}}"
+        \\  printf 'GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$1" "$at" >&3
+        \\  cat <&3 > /dev/null
+        \\  exec 3>&-
+        \\}}
+        \\get "$path"; get /shared.js
+        \\echo "{s} ${{path%%\?*}}" >> "{s}/launches"
+        \\
+    , .{ name, root });
+    try dir.createDirPath(testing.io, try std.fmt.allocPrint(a, "bins/{s}", .{name}));
+    const path = try std.fmt.allocPrint(a, "bins/{s}/crane", .{name});
+    try dir.writeFile(testing.io, .{ .sub_path = path, .data = script, .flags = .{ .permissions = .executable_file } });
+    return std.fmt.allocPrint(a, "{s}/{s}", .{ root, path });
+}
+
+test "a series: a browser runs again on the page that changed and its other figures stand; a changed browser runs on every page; Crane always does (GitHub #1162)" {
+    if (!proc.supported) return error.SkipZigTest;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const crane = try fetchingEngine(a, tmp.dir, root, "ours");
+    const chrome = try fetchingEngine(a, tmp.dir, root, "theirs");
+    try tmp.dir.createDirPath(io, "pages");
+    for ([_][2][]const u8{ .{ "pages/one.html", "one" }, .{ "pages/two.html", "two" }, .{ "pages/shared.js", "shared" } }) |f| try tmp.dir.writeFile(io, .{ .sub_path = f[0], .data = f[1] });
+    const pages = [_]suite_mod.Page{
+        .{ .page = "one.html", .kind = .timed, .timeout_s = 20, .workloads = &.{ "t.a", "t.b" } },
+        .{ .page = "two.html", .kind = .timed, .timeout_s = 20, .workloads = &.{"t.c"} },
+    };
+    var environ: std.process.Environ.Map = .init(a);
+    try environ.put("PATH", "/usr/bin:/bin");
+    const sha_a = "abababababababababababababababababababababababababababababababab";
+    const sha_b = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+    var series: std.ArrayList(journal.Record) = .empty;
+    // Three rounds: the first; one with another two.html; one with another browser.
+    for ([_][]const u8{
+        "ours /one.html\ntheirs /one.html\nours /two.html\ntheirs /two.html\n",
+        "ours /one.html\nours /two.html\ntheirs /two.html\n",
+        "ours /one.html\ntheirs /one.html\nours /two.html\ntheirs /two.html\n",
+    }, 1..) |expected, round| {
+        if (round == 2) try tmp.dir.writeFile(io, .{ .sub_path = "pages/two.html", .data = "another two" });
+        try tmp.dir.writeFile(io, .{ .sub_path = "launches", .data = "" });
+        const out_dir = try std.fmt.allocPrint(a, "{s}/out{d}", .{ root, round });
+        var runner: Runner = .init(testing.allocator, io, .{
+            .suite = .{ .format = suite_mod.format_name, .pages = &pages },
+            .root = try std.fmt.allocPrint(a, "{s}/pages", .{root}),
+            .out_dir = out_dir,
+            .profile_root = try std.fmt.allocPrint(a, "{s}/profiles", .{out_dir}),
+            .round = @intCast(round),
+            .runs = 1,
+            .pins = &.{
+                .{ .name = .crane, .version = "t", .build = "b", .binary = crane, .sha256 = sha_a, .commit = "t", .optimize = "o", .v8 = "v" },
+                .{ .name = .chrome, .version = if (round < 3) "160" else "161", .build = "b", .binary = chrome, .sha256 = if (round < 3) sha_a else sha_b },
+            },
+            .host = .{ .name = "h", .os = "Linux", .arch = "x86_64", .cpu = "c", .cores = 32, .memory_bytes = 1 },
+            .environ = &environ,
+            .before = series.items,
+            .max_failed_in_a_row = 0,
+        });
+        try testing.expectEqual(Outcome.complete, try runner.run());
+        try testing.expectEqualStrings(expected, try tmp.dir.readFileAlloc(io, "launches", a, .limited(1 << 20)));
+        var failure: journal.Failure = .{};
+        const records = try journal.parseJournal(a, try tmp.dir.readFileAlloc(io, try std.fmt.allocPrint(a, "out{d}/journal.jsonl", .{round}), a, .limited(1 << 20)), &failure);
+        // Each row says what its page was served, and under which settings.
+        for (records) |r| {
+            const inputs = r.inputs orelse return error.NoInputs;
+            try testing.expectEqual(@as(usize, 2), inputs.len);
+            try testing.expectEqualStrings(r.page, inputs[0].file);
+            try testing.expectEqualStrings(if (std.mem.eql(u8, r.page, "one.html")) "7692c3ad3540bb80" else if (round == 1) "3fc4ccfe745870e2" else "9909a70a3e97b3fb", inputs[0].sha);
+            try testing.expectEqualStrings("shared.js", inputs[1].file);
+            try testing.expect(r.settings != null);
+        }
+        try series.appendSlice(a, records);
+    }
 }

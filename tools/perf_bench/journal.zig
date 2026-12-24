@@ -131,6 +131,10 @@ pub const Host = struct {
     cpu: []const u8,
     cores: u32,
     memory_bytes: u64,
+    /// What else of the machine a figure rests on, where the host says it
+    /// (Linux: "microcode=0xb700037 smt=1 governor=powersave boost=1").
+    /// Absent from rows written before it was recorded.
+    tuning: ?[]const u8 = null,
 };
 
 pub const Engine = struct {
@@ -321,6 +325,21 @@ pub const Record = struct {
     counters: []const Counter = &.{},
     /// From launch to the page's load mark.
     launch_ms: ?f64 = null,
+    /// The files that the launch's page was served, each by its bytes: what
+    /// the row rests on beside its engine and its host, so that a later round
+    /// can say whether it stands (standing.zig, GitHub #1162). Absent from
+    /// rows written before it was recorded, and from a page that the engine
+    /// was not launched on.
+    inputs: ?[]const Input = null,
+    /// The run's settings for the page (runner.zig `settingsOf`); absent as
+    /// `inputs` is.
+    settings: ?[]const u8 = null,
+};
+
+/// A file below tests/perf, and the first 16 hex digits of its SHA-256.
+pub const Input = struct {
+    file: []const u8,
+    sha: []const u8,
 };
 
 pub const Counter = struct {
