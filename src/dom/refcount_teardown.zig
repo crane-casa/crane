@@ -300,25 +300,52 @@ pub fn resurrect(root: *NodeBase) void {
 /// So is a tree of up to a thousand nodes that a dead wrapper was the last hold of,
 /// whichever of its nodes that wrapper was (dom.plain_teardown Slice.freeTree).
 ///
-/// INSIDE A CALLBACK (`step.in_callback`; GitHub #680) the lone nodes go so too: each was made in it, and no frame below it
-/// holds one (DeferredTeardown.madeInCallback). Most of a page's script runs there, and one at a time they cost 2,650
-/// instructions more each. Not a tree: what hangs from such a node may be older, and be in the hand of a frame below. It is
-/// queued, and goes by the queue's rules for a callback.
-pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runtime.lifetime.ReleaseStep) usize {
-    if (dead.len == 0) return 0;
+/// INSIDE A CALLBACK (`step.in_callback`; GitHub #680) they go so too: each was made in it, and no frame below it holds one
+/// (DeferredTeardown.madeInCallback). Most of a page's script runs there, and one at a time a lone node cost 2,650 instructions
+/// more. Of the trees, those whose every node was made in it (GitHub #758): what hangs from such a node may be older, and be in the
+/// hand of a frame below (plain_teardown.Slice.oldest). Such a tree is queued, and goes by the queue's rules for a callback. One
+/// step frees as much as the queue does at one return into a callback, and the rest of them wait for the next return.
+///
+/// NO MORE THAN THE PAGE HAS USE FOR, where script goes on (`step.in_script`; GitHub #758). What a collection finds dead was made
+/// since the one before it: tens of megabytes, none of which is in the processor's cache any more. Freed at once it was read from
+/// main memory to be freed, all of it, and the page's next nodes, written into it one after another, found their part of it gone
+/// from the cache again; and the trees past `Slice.most_below` were weighed and queued, two walks more. So a step frees half a
+/// megabyte, or a quarter more than the page made since the last one (`stepOf`), and the rest waits with its references: until a
+/// document begins on the last of the storage that the step left it (runtime.DeadStorage.Busy.wakes), or the page has made as much
+/// of other nodes (ExternalMemory.becomeDue). The next node is written where one was freed a moment ago, and what waits is gone
+/// before the page has made as much again, which is when the next collection comes. The event loop's next turn, and a collection
+/// that somebody asked for, take everything.
+///
+/// It is the lazy sweep of a tracing collector, paced by what is made: Oilpan sweeps a page's arenas as they are allocated from
+/// (V8 15.7 src/heap/cppgc-internal/object-allocator.cc), and Go sweeps in proportion to what is allocated, so that it is done
+/// when the next cycle begins ("Proportional sweep", Go 1.5's pacer). H.-J. Boehm, "Reducing Garbage Collector Cache Misses"
+/// (ISMM 2000), counts what a sweep saves whose memory is written again at once.
+pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runtime.lifetime.ReleaseStep) runtime.lifetime.LetGo {
+    if (dead.len == 0) return .{};
     const refcount = @import("refcount.zig");
     const plain_teardown = @import("plain_teardown.zig");
     const frees = if (step.queue) |queue| if (step.in_callback) queue.freesInCallback() else queue.freesHere() else false;
     var slice: plain_teardown.Slice = if (frees) .beginLone(dead[dead.len - 1].instance) else undefined;
+    if (frees and step.in_callback) {
+        slice.oldest = step.queue.?.firstOfCallback(&slice.scope.slab);
+        slice.below = plain_teardown.Slice.most_of_a_tree + DeferredTeardown.small_slice;
+    }
+    const paced = frees and step.in_script;
+    const most = if (paced) stepOf(&slice.scope.dom_memory, step) else std.math.maxInt(usize);
+    var waits = false;
     // They, and what is in the trees they held, leave their storage with their document, for its next ones.
     const prepared_elements = @import("prepared_elements.zig");
-    if (frees) prepared_elements.openStorage(slice.scope, step, step.of +| @min(plain_teardown.Slice.most_below, step.of *| plain_teardown.Slice.most_of_a_tree));
+    if (frees) prepared_elements.openStorage(slice.scope, step, step.of +| @min(if (paced) std.math.maxInt(usize) else plain_teardown.Slice.most_below, step.of *| plain_teardown.Slice.most_of_a_tree));
     var left = dead.len;
     while (left != 0) : (left -= 1) {
         if (frees and slice.alike) {
-            left -= slice.freeAlike(dead[0..left]);
+            // No more of them than the step has room for.
+            const turn = if (paced) @min(left, (most -| slice.bytes) / of_a_wrapper + 1) else left;
+            left -= slice.freeAlike(dead[left - turn .. left]);
             if (left == 0) break;
         }
+        waits = if (paced) slice.bytes + (dead.len - left) * of_a_wrapper >= most else frees and step.in_callback and slice.below < plain_teardown.Slice.most_of_a_tree;
+        if (waits) break;
         if (frees) askAhead(dead[0..left]);
         const wrapper = dead[left - 1];
         // Freed, or its teardown begun, since the collection: that teardown
@@ -333,7 +360,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
         // No wrapper since ([wrap_tracking]): nothing in script reaches the
         // node now, so its teardown may return its storage.
         if (node.wrapper.isEmpty()) runtime.instance_lifecycle.markWrapperGone(wrapper.instance);
-        if (!frees or step.in_callback) {
+        if (!frees) {
             refcount.wrapperRelease(node);
         } else if (refcount.wrapperReleaseHere(node)) |root| {
             if (!slice.freeTree(root)) refcount.treeHeldNoMore(root);
@@ -347,10 +374,55 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
         books.freed_plain += slice.plain;
         books.freed_lone += slice.trees;
         books.freed_alike += slice.in_a_loop;
-        if (step.in_callback) books.freed_lone_in_callbacks += slice.trees;
+        if (step.in_callback) {
+            books.freed_lone_in_callbacks += slice.trees;
+            step.queue.?.freed_in_callbacks += slice.plain;
+        }
         slice.settle();
     }
-    return dead.len - left;
+    if (paced and waits) {
+        const memory = &slice.scope.dom_memory;
+        // The dead are none of what the engine is told is alive, the ones that wait neither.
+        if (memory.predicted == 0) memory.foretell(weighEvenly(dead[0..left]));
+        memory.step_held = memory.held();
+        prepared_elements.askForTheNextStep(slice.scope);
+    }
+    return .{ .count = dead.len - left, .waits = waits };
+}
+
+/// What each wrapper of a step counts for beside what it frees, in bytes: one of a node that lives on, or of one that is gone,
+/// takes as long as a sixth of a node that is freed.
+const of_a_wrapper = 64;
+
+/// How many bytes of nodes `step` frees: a quarter more than the page made since the last one, so that what waits comes to an end.
+fn stepOf(memory: *const runtime.gc.ExternalMemory, step: *const runtime.lifetime.ReleaseStep) usize {
+    const made = if (step.goes_on) memory.madeSinceStep() else 0;
+    return @max(runtime.gc.ExternalMemory.step_bytes, made + made / 4);
+}
+
+/// About what the trees hold that go with the wrappers of `rest`: a look at some of these. Of one that is its tree's only hold,
+/// that tree; of any other nothing. Too little is made up for by the next look, when that much was freed.
+///
+/// A look reads what the page made long ago, which the step will read again when it is its turn: so there are few, by their
+/// nodes. Any first few of them are taken evenly from the whole list: their places are the multiples of the golden section
+/// (D. Knuth, "The Art of Computer Programming" 3, 6.4, on multiplicative hashing).
+fn weighEvenly(rest: []const runtime.lifetime.DeadWrapper) usize {
+    const refcount = @import("refcount.zig");
+    const golden = 0x9E3779B97F4A7C15;
+    var measured: tree_teardown.Measure = .none;
+    var looked: usize = 0;
+    while (looked < @min(rest.len, 256) and measured.nodes < 2048) : (looked += 1) {
+        const wrapper = rest[@intCast(@as(u128, looked *% golden) * rest.len >> 64)];
+        if (runtime.SlabAllocator.generationOf(wrapper.instance) != wrapper.generation or runtime.instance_lifecycle.isCleanupStarted(wrapper.instance)) continue;
+        const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
+        if (!node.wrapper.isEmpty() or refcount.count(node) != 1) continue;
+        const root = refcount.root(null, node);
+        if (root.subtree_holds != 1 or root.node_type == NodeBase.DOCUMENT_NODE) continue;
+        const tree = tree_teardown.measureUpTo(root, @import("plain_teardown.zig").Slice.most_of_a_tree);
+        measured.nodes += tree.nodes;
+        measured.bytes += tree.bytes;
+    }
+    return measured.bytes * rest.len / looked;
 }
 
 /// Ask the processor for what the ends of the nodes before the last of `dead` will read and write, each address out of what

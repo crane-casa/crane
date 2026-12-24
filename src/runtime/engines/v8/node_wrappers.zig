@@ -250,9 +250,9 @@ pub const Registry = struct {
     /// Wrappers whose anchor holds their slot now, in the builds that count
     /// them (`counts_live`).
     live: usize = 0,
-    /// Wrappers a young collection dropped whose reference went there and then
-    /// (plain_node_wrap.zig `dropped`), cumulative (tests: counted in Debug
-    /// builds alone).
+    /// Wrappers a collection dropped whose reference went there and then
+    /// (plain_node_wrap.zig `dropped`, `letStandingGo`), cumulative (tests:
+    /// counted in Debug builds alone).
     left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
     /// The young collection's under way (v8_Isolate_SetDroppedSlots).
@@ -292,9 +292,13 @@ pub const Registry = struct {
     /// resets it; anything else that reorders the list resets it to 0 (look
     /// again).
     judged_old: usize = 0,
-    /// How long `released` was when a step last let go of some of it
-    /// (`letGoOf`): longer now, and a collection has found more since.
+    /// How many of `released`, from its start, the step that last let go of
+    /// some of it left (`letGoOf`): more now, and a collection has found
+    /// those after them since.
     left_by_step: usize = 0,
+    /// A safe point came while a walk held the agent's teardowns, and let go
+    /// of nothing: the walk's last resume does (`drainOf`).
+    held_back: bool = false,
     /// What the last look inside a callback found (`judgeFresh`), good for the
     /// same callback's next return while the list is as its step left it.
     judged: Judged = .{},
@@ -378,6 +382,28 @@ pub const Registry = struct {
         freeRaw(*NodeWrapperSlot, self.allocator, block);
     }
 
+    /// Of what a full collection recorded from `from` on, the references on nodes that stand in a document go in place, as a
+    /// young collection's do (`judgeDropped`): what waits for the drain, a step at a time, is what ends something. Not where they
+    /// are recorded (`collected`): the trees that die are counted by all of them (dom.dying_trees). And not one on a node of a
+    /// detached tree that another holds: that may be a list of it that this collection found dead too, whose reference the drain
+    /// lets go of first, and then this one is the last (dom.refcount_teardown.releaseDead). No V8 call, no free.
+    fn letStandingGo(self: *Registry, from: usize) void {
+        const items = self.released.items;
+        var to = from;
+        for (items[from..], from..) |released, i| {
+            if (items.len - i > 8) @prefetch(items[i + 8].target, .{ .rw = .write });
+            const is_there = runtime.SlabAllocator.generationOf(released.instance) == released.generation and !runtime.instance_lifecycle.isCleanupStarted(released.instance);
+            const node: *@import("dom").NodeBase = @ptrCast(@alignCast(released.target));
+            if (is_there and node.is_connected and @import("dom").refcount.wrapperLeaves(node)) {
+                if (counts_live) self.left_in_place += 1;
+                continue;
+            }
+            items[to] = released;
+            to += 1;
+        }
+        self.released.shrinkRetainingCapacity(to);
+    }
+
     /// `record`, when the list has room for one more; false, and nothing done, when it has none.
     pub inline fn recordInRoom(self: *Registry, target: *anyopaque, instance: *runtime.Instance) bool {
         const at = self.released.items.len;
@@ -391,47 +417,88 @@ pub const Registry = struct {
         return true;
     }
 
+    /// Where what the collections recorded is let go of.
+    const At = enum {
+        /// The agent's own safe point, where its queue of dead trees frees too: between tasks, or at a collection somebody asked for.
+        safe_point,
+        /// The same, and script goes on after it, outside any callback.
+        in_script,
+        /// A return into a callback's script (`releaseFresh`).
+        callback,
+        /// A walk's last resume, whose caller may still use what the walk found: nothing is freed.
+        walks_end,
+    };
+
     /// Release what the collections recorded - unless a walk holds the
-    /// agent's teardowns: its last resume drains (`drainOf`). `at` says
-    /// whether a node nothing holds any more may be freed on the way
-    /// (runtime.lifetime.releaseDead): at the agent's own safe point, where
-    /// its queue of dead trees frees too; never where a walk just ended, whose
-    /// caller may still use what the walk found.
-    fn drain(self: *Registry, at: enum { safe_point, walks_end }) void {
-        if (self.ended) return;
-        if (self.holds) |holds| if (holds.count != 0) return;
-        const queue = switch (at) {
-            .safe_point => if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null,
-            .walks_end => null,
-        };
-        while (self.released.items.len != 0) self.letGoOf(0, queue, .safe_point);
+    /// agent's teardowns: its last resume drains (`drainOf`). A node nothing
+    /// holds any more may be freed on the way (runtime.lifetime.releaseDead).
+    ///
+    /// `in_script` a step of it goes, and the answer is whether others wait
+    /// for the next: the dead are freed as the page makes its next nodes,
+    /// which are written where they were (dom.refcount_teardown.releaseDead).
+    /// What the steps after an earlier collection did not reach goes first,
+    /// all of it: no more than one collection's dead ever wait.
+    fn drain(self: *Registry, at: At) bool {
+        if (self.ended or self.isHeldBack()) return false;
+        self.held_back = false;
+        const queue = if (at == .walks_end) null else if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null;
+        if (at == .in_script and self.left_by_step != 0 and self.left_by_step < self.released.items.len) {
+            while (self.left_by_step != 0) _ = self.letGoOf(0, self.left_by_step, queue, .safe_point);
+            @import("external_memory.zig").releasesDone(self.isolate);
+        }
+        while (self.released.items.len != 0) {
+            if (!self.letGoOf(0, self.released.items.len, queue, at)) continue;
+            // Every callback from here on begins later than what waits was made.
+            self.judged_old = self.released.items.len;
+            @import("external_memory.zig").collectionOver(self.isolate);
+            return true;
+        }
         self.judged_old = 0;
         self.shrinkReleased();
         @import("external_memory.zig").collectionOver(self.isolate);
         // Every recorded reference is released: what a collection's end of
         // marking predicted dead has been queued by now, or lived.
         @import("external_memory.zig").releasesDone(self.isolate);
+        return false;
     }
 
-    /// The releases from `from` on go: those that only count together, by
-    /// the owner of the counts, and then one by itself where it left one. The
-    /// caller takes the list afresh after that one: its release can run what
-    /// wraps and collects, whose weak processing appends here.
-    fn letGoOf(self: *Registry, from: usize, queue: ?*runtime.gc.DeferredTeardown, at: enum { safe_point, callback }) void {
-        const found = self.released.items.len;
-        const let_go = runtime.lifetime.releaseDead(self.released.items[from..], &.{
+    /// A walk holds the agent's teardowns, and lets go at its last resume of what would have gone now.
+    fn isHeldBack(self: *Registry) bool {
+        const holds = self.holds orelse return false;
+        if (holds.count == 0) return false;
+        self.held_back = true;
+        return true;
+    }
+
+    /// The releases from `from` on, up to `until`, go: those that only count
+    /// together, by the owner of the counts, and then one by itself where it
+    /// left one. The caller takes the list afresh after that one: its release
+    /// can run what wraps and collects, whose weak processing appends here.
+    /// Whether it was a step, and those that are left wait for the next.
+    fn letGoOf(self: *Registry, from: usize, until: usize, queue: ?*runtime.gc.DeferredTeardown, at: At) bool {
+        const went = runtime.lifetime.releaseDead(self.released.items[from..until], &.{
             .queue = queue,
             .in_callback = at == .callback,
-            .of = found,
-            .goes_on = found <= self.left_by_step,
+            .in_script = at == .in_script,
+            .of = until,
+            .goes_on = until <= self.left_by_step,
             .leaves_some = from != 0,
         });
-        self.released.shrinkRetainingCapacity(found - let_go);
-        self.left_by_step = self.released.items.len;
-        if (self.left_by_step == from) return;
-        const released = self.released.pop().?;
+        self.left_by_step = until - went.count;
+        self.takeOut(self.left_by_step, went.count);
+        if (went.waits or self.left_by_step == from) return went.waits;
         self.left_by_step -= 1;
+        const released = self.released.items[self.left_by_step];
+        self.takeOut(self.left_by_step, 1);
         releaseOne(released);
+        return false;
+    }
+
+    /// `count` of `released`, from `at` on, went: those after them take their places.
+    fn takeOut(self: *Registry, at: usize, count: usize) void {
+        const items = self.released.items;
+        std.mem.copyForwards(Released, items[at..], items[at + count ..]);
+        self.released.shrinkRetainingCapacity(items.len - count);
     }
 
     /// THE SAFE POINT INSIDE A CALLBACK for the recorded releases (lane
@@ -444,10 +511,10 @@ pub const Registry = struct {
     /// invocation were suspended before the node existed, so none holds it,
     /// the argument by which the invocation's fresh finalizers run here too
     /// (finalizer_safe_point.zig). They go together, as at any safe point
-    /// (GitHub #680): a node by itself is freed there and then, and leaves
-    /// its storage to its document's next one; a tree a release leaves with
-    /// no hold is QUEUED (dom.refcount_teardown.settle) and freed by the
-    /// queue's rules - inside a callback, only a tree made inside it
+    /// (GitHub #680): a node by itself, or a tree made inside the invocation,
+    /// is freed there and then, and leaves its storage to its document's next
+    /// ones; any other tree a release leaves with no hold is QUEUED
+    /// (dom.refcount_teardown.settle) and freed by the queue's rules
     /// (DeferredTeardown.runFreshTrees). One made inside an outer
     /// invocation waits for script to be back there (its stamp in
     /// `waiting`); anything older waits for the drain (`judged_old`).
@@ -467,16 +534,16 @@ pub const Registry = struct {
     /// exception pending: v8_Isolate_RunFreshFinalizers answered done).
     pub fn releaseFresh(self: *Registry, queue: *runtime.gc.DeferredTeardown, innermost: u32, outermost: u32) runtime.gc.DeferredTeardown.FinalizerSteps.Fresh {
         if (self.ended) return .{ .done = true, .waiting = 0 };
-        if (self.marking_from != null or self.releasing_fresh) return .{ .done = false, .waiting = 0 };
-        if (self.holds) |holds| if (holds.count != 0) return .{ .done = false, .waiting = 0 };
+        if (self.marking_from != null or self.releasing_fresh or self.isHeldBack()) return .{ .done = false, .waiting = 0 };
         self.releasing_fresh = true;
         defer self.releasing_fresh = false;
         if (!self.judged.stands(self, innermost)) self.judgeFresh(queue, innermost, outermost);
         var room: usize = most_in_callback;
         while (room != 0 and self.judged.fresh < self.released.items.len) {
             const before = self.released.items.len;
-            self.letGoOf(before - @min(before - self.judged.fresh, room), queue, .callback);
+            const waits = self.letGoOf(before - @min(before - self.judged.fresh, room), before, queue, .callback);
             self.fresh_released += before - self.left_by_step;
+            if (waits) break;
             room -= before - self.left_by_step;
             // One that went by itself collected, and there are others in the list.
             if (self.released.items.len != self.left_by_step) self.judgeFresh(queue, innermost, outermost);
@@ -489,7 +556,8 @@ pub const Registry = struct {
     }
 
     /// What a return into a callback's script lets go of at most, as the queue of dead trees frees at one (DeferredTeardown.
-    /// small_slice): a callback that dropped a hundred thousand nodes does not stop for all of them in one place.
+    /// small_slice), and as many nodes below them (dom.refcount_teardown.releaseDead): a callback that dropped a hundred
+    /// thousand nodes does not stop for all of them in one place.
     pub const most_in_callback = runtime.gc.DeferredTeardown.small_slice;
 
     const Judged = struct {
@@ -691,10 +759,11 @@ fn endedCallback(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) 
 }
 
 /// The agent's safe point after a collection (v8_wrapper.cpp
-/// `runQueuedFinalizers` -> `drainNodeWrappers`): the agent's drain.
-fn drainCallback(raw_registry: ?*anyopaque) callconv(.c) void {
+/// `runQueuedFinalizers` -> `drainNodeWrappers`): the agent's drain, or
+/// `in_script` a step of it. Whether more is left for another.
+fn drainCallback(raw_registry: ?*anyopaque, in_script: bool) callconv(.c) bool {
     const registry: *Registry = @ptrCast(@alignCast(raw_registry.?));
-    registry.drain(.safe_point);
+    return registry.drain(if (in_script) .in_script else .safe_point);
 }
 
 /// The registry's end, at the start of v8_Isolate_Dispose (the isolate and
@@ -710,10 +779,13 @@ fn endCallback(raw_registry: ?*anyopaque) callconv(.c) void {
     alloc.destroy(registry);
 }
 
-/// `isolate`'s drain, after a walk's last resume (engine.resumeTeardowns).
+/// `isolate`'s drain, after a walk's last resume (engine.resumeTeardowns): of
+/// what a safe point would have let go of while the walk held it. Nothing
+/// else: walks are many, an insertion's and a style pass's among them, and
+/// what waits for a safe point goes better there (`drain`).
 pub fn drainOf(isolate: *ffi.Isolate) void {
     const registry = registryOf(isolate) orelse return;
-    registry.drain(.walks_end);
+    if (registry.held_back) _ = registry.drain(.walks_end);
 }
 
 /// A wrap `adopt` made, held strongly by the binding's box until `arm`.
@@ -1183,6 +1255,7 @@ fn markedCallback(raw_registry: ?*anyopaque) callconv(.c) void {
     if (!registry.ended) {
         var tracer: Tracer = .{ .visitor = undefined, .registry = registry };
         @import("external_memory.zig").endOfMarking(registry.isolate, recorded[from..], &tracer);
+        registry.letStandingGo(from);
     }
     endSet(&registry.visited, registry.allocator);
     registry.last_visited = .{ 0, 0 };

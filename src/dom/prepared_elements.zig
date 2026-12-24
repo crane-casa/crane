@@ -710,6 +710,12 @@ pub fn closeStorage(scope: *runtime.BrowserScope, goes_on: bool) void {
     if (goes_on) bridge.busy_storages.closeForNow() else bridge.busy_storages.close();
 }
 
+/// The first document that begins on the last of what this step left it asks for the next one (runtime.lifetime.LetGo.waits).
+pub fn askForTheNextStep(scope: *runtime.BrowserScope) void {
+    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
+    bridge.busy_storages.wakes = &scope.dom_memory;
+}
+
 /// The document in whose storage the copies made in `document`, a live Document's node, are written: itself, but for the inert
 /// one of templates' contents (HTML 4.12.3 "appropriate template contents owner document"). A page copies its components' rows
 /// from there, `template.content.cloneNode(true)`, and puts them into itself, where they die: those are of the document that
