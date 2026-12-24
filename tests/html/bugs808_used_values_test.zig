@@ -203,10 +203,10 @@ test "the insets do not apply to a column of a table (CSS Position 3 2)" {
     }, "null");
 }
 
-test "a length of a container's size stands as it is computed: the layout does not know the container" {
+test "a length of a container's size is of its content box" {
     const container = "<section style='container-type:size;height:100px'>";
     try expectValues(&.{
-        .{ container ++ "<div id=t style='width:10cqw;height:2cqh;margin:2cqw;padding:calc(1% + 1cqw);position:relative;left:3cqmin'></div></section>", "width height margin padding-left left", "10cqw | 2cqh | 2cqw | calc(1% + 1cqw) | 3cqmin" },
+        .{ container ++ "<div id=t style='width:10cqw;height:2cqh;margin:2cqw;padding:calc(1% + 1cqw);position:relative;left:3cqmin'></div></section>", "width height margin padding-left left", "40px | 2px | 8px | 8px | 3px" },
         // With no container around it is of the viewport.
         .{ "<div id=t style='width:calc(100cqw - 100svw + 5px)'></div>", "width", "5px" },
     }, "null");
