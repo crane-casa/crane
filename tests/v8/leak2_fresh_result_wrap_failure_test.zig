@@ -274,9 +274,21 @@ fn keptChildShape(left: usize) []const u8 {
     return if (left == 1) "the child outlives its owner" else "the whole tree stays";
 }
 
-/// The platform objects of `scope`, a page's, that live.
-fn live(scope: *runtime.BrowserScope) usize {
-    return scope.slab.stats().currently_allocated;
+/// The platform objects of `scope`, `page`'s, that live, but for the ones that
+/// the realm's cache keeps until its end, each of which stands for all of the
+/// realm's objects of an interface with no state (`standing`): it is made when
+/// a member is first called on such an object, now while the sweep warms up
+/// and now while it measures.
+fn live(page: Page, scope: *runtime.BrowserScope) usize {
+    return scope.slab.stats().currently_allocated - standing(page);
+}
+
+/// The instances that stand for the realm's objects with no state, made so far
+/// (engines/v8 stateless_objects.zig).
+fn standing(page: Page) usize {
+    var made: usize = 0;
+    for (page.cache().stateless.made) |instance| made += @intFromBool(instance != null);
+    return made;
 }
 
 /// How many platform objects a fixture of its own leaves behind, that `make`
@@ -286,14 +298,14 @@ fn live(scope: *runtime.BrowserScope) usize {
 fn leftBehind(page: Page, scope: *runtime.BrowserScope, make: []const u8, read: []const u8) !usize {
     var before: usize = 0;
     for (0..2) |pass| {
-        if (pass == 1) before = live(scope);
+        if (pass == 1) before = live(page, scope);
         try page.expect(make, "made");
         const got = try page.underFailure(read);
         testing.allocator.free(got);
         try page.expect("globalThis.fx = null; 'dropped'", "dropped");
         try page.collect();
     }
-    return live(scope) -| before;
+    return live(page, scope) -| before;
 }
 
 test "the sweep: the object that stands for all of a realm's objects of an interface with no state is the realm's, whichever pass makes it" {
@@ -316,13 +328,6 @@ test "the sweep: the object that stands for all of a realm's objects of an inter
     try testing.expectEqual(0, standing(page));
     try testing.expectEqual(0, try leftBehind(page, scope, make, "(() => { try { void fx.encoding; } catch (e) {} return 'read'; })()"));
     try testing.expectEqual(1, standing(page));
-}
-
-/// The instances that stand for the realm's objects with no state, made so far.
-fn standing(page: Page) usize {
-    var made: usize = 0;
-    for (page.cache().stateless.made) |instance| made += @intFromBool(instance != null);
-    return made;
 }
 
 test "the sweep: every accessor of a constructible object, read with its wraps failing, leaves nothing owned by nobody" {
@@ -365,6 +370,10 @@ test "the sweep: every accessor of a constructible object, read with its wraps f
     );
     defer testing.allocator.free(list);
     var leaking: usize = 0;
+    // Who left something: said last, which is what a report shows of a long
+    // output.
+    var said: std.ArrayListUnmanaged(u8) = .empty;
+    defer said.deinit(testing.allocator);
     var members: usize = 0;
     var lines = std.mem.tokenizeScalar(u8, list, '\n');
     while (lines.next()) |entry| {
@@ -380,8 +389,9 @@ test "the sweep: every accessor of a constructible object, read with its wraps f
         if (left == 0) continue;
         leaking += 1;
         std.debug.print("sweep: {s} left {d} platform object(s) owned by nothing ({s})\n", .{ key, left, keptChildShape(left) });
+        try said.print(testing.allocator, " {s} left {d};", .{ key, left });
     }
-    std.debug.print("sweep: {d} accessors read with their wraps failing; {d} left objects owned by nothing\n", .{ members, leaking });
+    std.debug.print("sweep: {d} accessors read with their wraps failing; {d} left objects owned by nothing{s}{s}\n", .{ members, leaking, if (leaking == 0) "" else ":", said.items });
     try testing.expect(members > 1000);
     try testing.expectEqual(@as(usize, 0), leaking);
 }
