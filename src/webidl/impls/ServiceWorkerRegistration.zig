@@ -76,7 +76,7 @@ fn getInternalState(instance: *runtime.Instance) ?*InternalState {
 }
 
 fn registrationOf(instance: *runtime.Instance) !*service_worker.RegistrationObject {
-    const internal = getInternalState(instance) orelse return error.NotImplemented;
+    const internal = getInternalState(instance) orelse return error.InvalidStateError;
     return internal.registration;
 }
 

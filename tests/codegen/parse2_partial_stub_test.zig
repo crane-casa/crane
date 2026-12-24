@@ -39,6 +39,14 @@ test "codegen refuses an impl that answers NotImplemented on one branch" {
     }
 }
 
+test "what codegen refuses is named: the member, and its line" {
+    var found = try stubs.classify(testing.allocator, stub ++ "/// Its steps.\npub fn get_d(instance: *runtime.Instance) anyerror!u32 {\n    const state = instance.own orelse return error.NotImplemented;\n    return state.d;\n}\n");
+    defer found.deinit(testing.allocator);
+    const partial = found.partial orelse return error.NothingFound;
+    try testing.expectEqualStrings("get_d", partial.name);
+    try testing.expectEqual(@as(usize, 7), partial.line);
+}
+
 test "codegen takes an impl whose NotImplemented are whole-body stubs, a name in a comment, or an error set's" {
     try testing.expect(try answerOf(stub));
     try testing.expect(try answerOf("/// error.NotImplemented, on one branch.\nconst ImplError = error{ NotImplemented, OutOfMemory };\nconst text = \"error.NotImplemented\"; // error.NotImplemented\n" ++ stub));
