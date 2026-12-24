@@ -25,6 +25,9 @@ pub const Counts = struct {
     complexes: u32 = 0,
     pairs: u32 = 0,
     simples: u32 = 0,
+    attributes: u32 = 0,
+    /// The pseudo-elements that are not one of the selector's own (`PseudoElementSelector.plain`).
+    elements: u32 = 0,
     /// Its text, as CSSOM writes it, in bytes.
     text: u32 = 0,
     /// The names that are written with an escape, as they are, in bytes: the text has every other name as it is.
@@ -35,7 +38,7 @@ pub const Counts = struct {
     /// Null when the text up to its first `{` is no such list. `nested`: it is a rule's in another style rule (`Counter.nesting`).
     pub fn of(source: []const u8, nested: bool) ?Counts {
         if (source.len > std.math.maxInt(u32) / 4) return null;
-        var counter: Counter = .{};
+        var counter: Counter = .{ .source = source };
         counter.counts.end = @intCast(walk(source, nested, &counter) orelse return null);
         return counter.counts;
     }
@@ -48,6 +51,8 @@ pub const Room = struct {
     complexes: []parser.ComplexSelector,
     pairs: []parser.CombinatorPair,
     simples: []parser.SimpleSelector,
+    attributes: []parser.AttributeSelector,
+    elements: []parser.PseudoElementSelector,
 };
 
 /// The list of `source` that `Counts.of` counted, written in `room`. Null for one with a pseudo-class that is none, or that is the parser's: there
@@ -127,7 +132,7 @@ fn sameCompound(a: *const parser.CompoundSelector, b: *const parser.CompoundSele
             .PseudoElement => |one| std.mem.eql(u8, one.name, y.PseudoElement.name) and one.argument == null and y.PseudoElement.argument == null and
                 one.part_names.len == 0 and y.PseudoElement.part_names.len == 0 and one.name_argument == null and y.PseudoElement.name_argument == null and
                 one.class_arguments.len == 0 and y.PseudoElement.class_arguments.len == 0,
-            .Attribute => |*one| sameAttribute(one, &y.Attribute),
+            .Attribute => |one| sameAttribute(one, y.Attribute),
             else => false,
         }) return false;
     }
@@ -490,6 +495,7 @@ inline fn between(combinator: u8) []const u8 {
 }
 
 const Counter = struct {
+    source: []const u8,
     counts: Counts = .{},
     from: usize = 0,
 
@@ -526,14 +532,17 @@ const Counter = struct {
     }
 
     /// The pseudo-element whose colon is at `colon`: CSSOM writes two.
-    inline fn pseudoElement(self: *Counter, colon: usize, start: usize, _: usize) bool {
+    inline fn pseudoElement(self: *Counter, colon: usize, start: usize, length: usize) bool {
         self.counts.simples += 1;
+        // (Whether it is one at all shows when it is written.)
+        self.counts.elements += @intFromBool(isPrefixed(self.source[start..][0..length]));
         self.counts.text += @intFromBool(start == colon + 1);
         return true;
     }
 
     inline fn attribute(self: *Counter, open: usize, read: *const Attribute) void {
         self.counts.simples += 1;
+        self.counts.attributes += 1;
         self.ends(open);
         self.counts.text += @intCast(read.textLength());
         self.from = read.end;
@@ -567,6 +576,8 @@ const Writer = struct {
     complexes: usize = 0,
     pairs: usize = 0,
     simples: usize = 0,
+    attributes: usize = 0,
+    elements: usize = 0,
     /// Of the compound that is written: from where on its text is the source's, and is not written yet, and its first simple selector.
     from: usize = 0,
     first_simple: usize = 0,
@@ -593,7 +604,7 @@ const Writer = struct {
 
     fn nesting(self: *Writer, written: ?u8) void {
         self.put(.Nesting);
-        self.room.pairs[self.pairs] = .{ .combinator = combinatorOf(written orelse ' '), .compound = .{ .simple_selectors = self.room.simples[self.simples - 1 ..][0..1], .allocator = parser.owners_memory } };
+        self.room.pairs[self.pairs] = .{ .combinator = combinatorOf(written orelse ' '), .compound = .{ .simple_selectors = self.room.simples[self.simples - 1 ..][0..1] } };
         self.pairs += 1;
         self.say("&");
         self.say(between(written orelse ' '));
@@ -653,14 +664,20 @@ const Writer = struct {
     inline fn pseudoElement(self: *Writer, colon: usize, start: usize, length: usize) bool {
         const word = self.source[start..][0..length];
         // "All other pseudo-elements whose names begin with "-webkit-" ... must be treated as valid at parse time" (Selectors 4 appendix B).
-        const name = parser.Parser.plainPseudoElement(word) orelse if (isPrefixed(word)) self.placed(start, length) else return false;
+        const one = parser.PseudoElementSelector.plain(word) orelse prefixed: {
+            if (!isPrefixed(word)) return false;
+            const own = &self.room.elements[self.elements];
+            self.elements += 1;
+            own.* = .{ .name = self.placed(start, length) };
+            break :prefixed own;
+        };
         if (start == colon + 1) {
             self.say(self.source[self.from..colon]);
             self.say(":");
             self.from = colon;
         }
         self.pointed = false;
-        self.put(.{ .PseudoElement = .{ .name = name } });
+        self.put(.{ .PseudoElement = one });
         return true;
     }
 
@@ -682,7 +699,9 @@ const Writer = struct {
             .insensitive => " i]",
             .sensitive => " s]",
         });
-        self.put(.{ .Attribute = .{
+        const own = &self.room.attributes[self.attributes];
+        self.attributes += 1;
+        own.* = .{
             .name = name,
             .lower_name = name,
             .matcher = if (read.operator.len == 0) .Presence else switch (read.operator[0]) {
@@ -695,7 +714,8 @@ const Writer = struct {
             },
             .case = read.case,
             .html_case_insensitive_value = parser.isHtmlCaseInsensitiveValueAttribute(name),
-        } });
+        };
+        self.put(.{ .Attribute = own });
     }
 
     /// `say`, and where it stands.
@@ -707,7 +727,7 @@ const Writer = struct {
 
     inline fn ends(self: *Writer, end: usize) void {
         self.say(self.source[self.from..end]);
-        self.compound = .{ .simple_selectors = self.room.simples[self.first_simple..self.simples], .allocator = parser.owners_memory, .active_hover_quirk = self.pointed };
+        self.compound = .{ .simple_selectors = self.room.simples[self.first_simple..self.simples], .active_hover_quirk = self.pointed };
     }
 
     inline fn combinator(self: *Writer, written: u8) void {
@@ -730,7 +750,7 @@ const Writer = struct {
         self.first_pair = self.pairs;
         const complex = &self.room.complexes[self.complexes];
         self.complexes += 1;
-        complex.* = .{ .compound = self.compound, .combinators = pairs, .allocator = parser.owners_memory };
+        complex.* = .{ .compound = self.compound, .combinators = pairs };
         if (pairs.len != 0) {
             // They are kept from the subject on, to its left.
             std.mem.reverse(parser.CombinatorPair, pairs);

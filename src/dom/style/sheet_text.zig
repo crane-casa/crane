@@ -402,6 +402,8 @@ const Reader = struct {
             .complexes = behind.slice(selector.ComplexSelector, bytes, behind.complexes, counts.complexes),
             .pairs = behind.slice(selector.parser.CombinatorPair, bytes, behind.pairs, counts.pairs),
             .simples = behind.slice(selector.SimpleSelector, bytes, behind.simples, counts.simples),
+            .attributes = behind.slice(selector.AttributeSelector, bytes, behind.attributes, counts.attributes),
+            .elements = behind.slice(selector.parser.PseudoElementSelector, bytes, behind.elements, counts.elements),
         }) orelse {
             a.free(block);
             a.free(bytes);
@@ -584,15 +586,29 @@ const Behind = struct {
     complexes: usize,
     pairs: usize,
     simples: usize,
+    attributes: usize,
+    elements: usize,
     entries: usize,
     end: usize,
 
     fn of(counts: selector.plain.Counts, entries: usize) Behind {
-        const complexes = comptime std.mem.alignForward(usize, @sizeOf(Rule), @alignOf(selector.ComplexSelector));
-        const pairs = std.mem.alignForward(usize, complexes + @sizeOf(selector.ComplexSelector) * counts.complexes, @alignOf(selector.parser.CombinatorPair));
-        const simples = std.mem.alignForward(usize, pairs + @sizeOf(selector.parser.CombinatorPair) * counts.pairs, @alignOf(selector.SimpleSelector));
-        const declared = std.mem.alignForward(usize, simples + @sizeOf(selector.SimpleSelector) * counts.simples, @alignOf(Entry));
-        return .{ .complexes = complexes, .pairs = pairs, .simples = simples, .entries = declared, .end = declared + @sizeOf(Entry) * entries };
+        var self: Behind = undefined;
+        self.end = @sizeOf(Rule);
+        self.complexes = self.room(selector.ComplexSelector, counts.complexes);
+        self.pairs = self.room(selector.parser.CombinatorPair, counts.pairs);
+        self.simples = self.room(selector.SimpleSelector, counts.simples);
+        self.attributes = self.room(selector.AttributeSelector, counts.attributes);
+        self.elements = self.room(selector.parser.PseudoElementSelector, counts.elements);
+        self.entries = self.room(Entry, entries);
+        return self;
+    }
+
+    /// Room for `count` of them behind all that has some, and where it is.
+    inline fn room(self: *Behind, comptime T: type, count: usize) usize {
+        comptime std.debug.assert(@alignOf(T) <= @alignOf(Rule) and @sizeOf(T) % @alignOf(Rule) == 0);
+        const at = self.end;
+        self.end += count * @sizeOf(T);
+        return at;
     }
 
     /// The block, `Allocator.free` gives it back. (Allocator.alignedAlloc writes over all of it first, and every place of it is written here.)

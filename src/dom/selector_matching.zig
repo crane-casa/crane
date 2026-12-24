@@ -724,7 +724,7 @@ const ListFilter = struct {
                 self.addKey(@backingInt(comptime attribute_names.comptimeLocalId("id")), @backingInt(value), one);
                 keyed = true;
             },
-            .Attribute => |*attribute| {
+            .Attribute => |attribute| {
                 if (attribute.namespace != .none or keyed) {
                     whole = false;
                     continue;
@@ -1521,7 +1521,7 @@ const DomCall = struct {
         const compound = &complex.compound;
         for (compound.simple_selectors[known..]) |*simple| switch (simple.*) {
             .Class => |*class| if (!classIs(.query, self.context.quirks, data, class)) return .no,
-            .Attribute => |*attribute| {
+            .Attribute => |attribute| {
                 if (attribute.namespace != .none) return .ask;
                 if (!attributeIs(self, attribute, data)) return .no;
             },
@@ -2332,7 +2332,7 @@ const IndexPlan = struct {
                     if (token == .empty) return .nothing;
                     break :blk .{ .key = .class(token), .exact = true, .simple = simple };
                 },
-                .Attribute => |*attribute| blk: {
+                .Attribute => |attribute| blk: {
                     if (attribute.namespace != .none) continue;
                     const cased = attribute.lower_name.ptr != attribute.name.ptr;
                     const names = namesOf(.of(matcher), attribute, scope);
@@ -2479,7 +2479,7 @@ const IndexPlan = struct {
         for (self.requirements[0..self.len]) |*requirement| if (requirement.value != attribute_values.ValueId.none) switch (requirement.simple.*) {
             // Its own value: one that asks for none, or for one in any case,
             // may have taken another's of the name (`add`).
-            .Attribute => |*attribute| if (exactValue(attribute, matcher) != null) operands.keep(attribute, requirement.value),
+            .Attribute => |attribute| if (exactValue(attribute, matcher) != null) operands.keep(attribute, requirement.value),
             else => {},
         };
     }
@@ -3257,7 +3257,7 @@ pub const StyleMatcher = struct {
         inner.state_reads = self.matcher.state_reads;
         inner.has_cache = self.matcher.has_cache;
         const data = inner.dataOfIn(element) orelse return false;
-        const own = &simples[at].PseudoElement;
+        const own = simples[at].PseudoElement;
         if (own.argument) |list| if (!inner.matchesList(.{ .node = element }, list)) return false;
         if (own.part_names.len != 0 and !hasPartNames(exposed, own.part_names)) return false;
         // A sub-pseudo-element (::slotted(x)::before) is what `pseudo` asks
@@ -4610,7 +4610,7 @@ const Matcher = struct {
                 // (pseudo_target), as matchesSimple accepts it for an
                 // ordinary subject. Chrome, Firefox and Safari apply it
                 // (css/css-shadow/keyframes-006.html).
-                .PseudoElement => |*pseudo| {
+                .PseudoElement => |pseudo| {
                     const wanted = self.pseudo_target orelse return false;
                     if (!pseudoTargetMatches(wanted, pseudo, subject.node)) return false;
                     continue;
@@ -4705,7 +4705,7 @@ const Matcher = struct {
             .Type => |type_selector| self.matchesType(data, type_selector.tag_name, type_selector.lower_name, type_selector.namespace),
             .Class => |*class| self.hasClass(data, class),
             .Id => |id| idIs(self.quirks, data, id.id),
-            .Attribute => |*attribute| self.matchesAttribute(data, attribute),
+            .Attribute => |attribute| self.matchesAttribute(data, attribute),
             .NamespaceURI => |constraint| namespaceMatches(data, constraint.uri),
             .NamespacedAttribute => |attribute| self.matchesNamespacedAttribute(data, &attribute.attribute, attribute.uri),
             .PseudoClass => |*pseudo| self.matchesPseudoClassRead(node, data, pseudo.kind),
@@ -4713,7 +4713,7 @@ const Matcher = struct {
             // style engine resolving that pseudo-element's style, for which
             // the compound's other simple selectors match its originating
             // element.
-            .PseudoElement => |*pseudo| if (self.pseudo_target) |wanted| pseudoTargetMatches(wanted, pseudo, node) else false,
+            .PseudoElement => |pseudo| if (self.pseudo_target) |wanted| pseudoTargetMatches(wanted, pseudo, node) else false,
         };
     }
 
@@ -5839,7 +5839,6 @@ test "has_outside_subject costs ComplexSelector no byte, and SelectorList keeps 
     const WithoutFlag = struct {
         compound: @FieldType(Complex, "compound"),
         combinators: @FieldType(Complex, "combinators"),
-        allocator: @FieldType(Complex, "allocator"),
         is_relative: bool,
         initial_combinator: @FieldType(Complex, "initial_combinator"),
         ancestor_hashes: @FieldType(Complex, "ancestor_hashes"),

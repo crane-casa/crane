@@ -21,6 +21,8 @@ const Read = struct {
             .complexes = try testing.allocator.alloc(selector.ComplexSelector, counts.complexes),
             .pairs = try testing.allocator.alloc(selector.parser.CombinatorPair, counts.pairs),
             .simples = try testing.allocator.alloc(selector.SimpleSelector, counts.simples),
+            .attributes = try testing.allocator.alloc(selector.AttributeSelector, counts.attributes),
+            .elements = try testing.allocator.alloc(selector.parser.PseudoElementSelector, counts.elements),
         };
         errdefer release(room);
         const list = plain.write(source[0..counts.end], nested, room) orelse return error.NoSelector;
@@ -39,6 +41,8 @@ const Read = struct {
         testing.allocator.free(room.complexes);
         testing.allocator.free(room.pairs);
         testing.allocator.free(room.simples);
+        testing.allocator.free(room.attributes);
+        testing.allocator.free(room.elements);
     }
 };
 

@@ -239,7 +239,6 @@ const PlainCopier = struct {
 
     fn complex(self: *PlainCopier, from: *const p.ComplexSelector, to: *p.ComplexSelector) void {
         to.* = from.*;
-        to.allocator = p.owners_memory;
         to.compound = self.compound(&from.compound);
         const pairs = self.room.pairs[self.pairs..][0..from.combinators.len];
         self.pairs += pairs.len;
@@ -262,7 +261,7 @@ const PlainCopier = struct {
             .Universal, .PseudoClass => simple.*,
             else => invariant.fail(@src(), "a list that was counted as plain is not"),
         };
-        return .{ .simple_selectors = simples, .allocator = p.owners_memory, .active_hover_quirk = from.active_hover_quirk };
+        return .{ .simple_selectors = simples, .active_hover_quirk = from.active_hover_quirk };
     }
 
     fn say(self: *PlainCopier, text: []const u8) []const u8 {
@@ -297,6 +296,7 @@ fn hashCompound(hash: *std.hash.Wyhash, compound: *const p.CompoundSelector) voi
     for (compound.simple_selectors) |simple| {
         std.hash.autoHashStrat(hash, simple, .Shallow);
         switch (simple) {
+            .Attribute => |attribute| std.hash.autoHashStrat(hash, attribute.*, .Shallow),
             .NamespacedAttribute => |attribute| std.hash.autoHashStrat(hash, attribute.*, .Shallow),
             .PseudoClass => |pseudo| switch (pseudo.kind) {
                 .Is, .Where, .Not, .Has => |list| hashChild(hash, list),
@@ -306,6 +306,7 @@ fn hashCompound(hash: *std.hash.Wyhash, compound: *const p.CompoundSelector) voi
                 else => {},
             },
             .PseudoElement => |pseudo| {
+                std.hash.autoHashStrat(hash, pseudo.*, .Shallow);
                 if (pseudo.argument) |list| hashChild(hash, list);
                 for (pseudo.part_names) |text| hash.update(text);
                 if (pseudo.name_argument) |text| hash.update(text);
@@ -350,7 +351,7 @@ fn falseGuard(allocator: Allocator) Allocator.Error!*p.SelectorList {
     const simples = try allocator.alloc(p.SimpleSelector, 1);
     errdefer allocator.free(simples);
     simples[0] = .{ .Universal = .{} };
-    selectors[0] = .{ .allocator = allocator, .compound = .{ .allocator = allocator, .simple_selectors = simples }, .combinators = &.{} };
+    selectors[0] = .{ .compound = .{ .simple_selectors = simples }, .combinators = &.{} };
     guard.* = .{ .allocator = allocator, .selectors = selectors };
     return guard;
 }
@@ -425,7 +426,7 @@ pub fn scopeReference(allocator: Allocator) Allocator.Error!p.SimpleSelector {
     simples[0] = .{ .PseudoClass = .{ .kind = .Scope } };
     const selectors = try allocator.alloc(p.ComplexSelector, 1);
     errdefer allocator.free(selectors);
-    selectors[0] = .{ .allocator = allocator, .compound = .{ .allocator = allocator, .simple_selectors = simples }, .combinators = &.{} };
+    selectors[0] = .{ .compound = .{ .simple_selectors = simples }, .combinators = &.{} };
     const list = try allocator.create(p.SelectorList);
     list.* = .{ .allocator = allocator, .selectors = selectors };
     return .{ .PseudoClass = .{ .kind = .{ .Where = list } } };
@@ -452,7 +453,7 @@ const Copier = struct {
         const selectors = try self.allocator.alloc(p.ComplexSelector, source.selectors.len);
         errdefer self.allocator.free(selectors);
         var initialized: usize = 0;
-        errdefer for (selectors[0..initialized]) |*complex| complex.deinit();
+        errdefer for (selectors[0..initialized]) |*complex| complex.deinit(self.allocator);
         for (source.selectors, 0..) |*complex, i| {
             selectors[i] = try self.copyComplex(complex);
             initialized += 1;
@@ -470,13 +471,12 @@ const Copier = struct {
 
     fn copyComplex(self: *Copier, source: *const p.ComplexSelector) Allocator.Error!p.ComplexSelector {
         var result = source.*;
-        result.allocator = self.allocator;
         result.compound = try self.copyCompound(&source.compound);
-        errdefer result.compound.deinit();
+        errdefer result.compound.deinit(self.allocator);
         result.combinators = try self.allocator.alloc(p.CombinatorPair, source.combinators.len);
         errdefer self.allocator.free(result.combinators);
         var initialized: usize = 0;
-        errdefer for (result.combinators[0..initialized]) |*pair| pair.compound.deinit();
+        errdefer for (result.combinators[0..initialized]) |*pair| pair.compound.deinit(self.allocator);
         for (source.combinators, 0..) |*pair, i| {
             result.combinators[i] = .{ .combinator = pair.combinator, .compound = try self.copyCompound(&pair.compound) };
             initialized += 1;
@@ -495,7 +495,7 @@ const Copier = struct {
             simples[i] = try self.copySimple(simple);
             initialized += 1;
         }
-        return .{ .allocator = self.allocator, .simple_selectors = simples, .active_hover_quirk = source.active_hover_quirk };
+        return .{ .simple_selectors = simples, .active_hover_quirk = source.active_hover_quirk };
     }
 
     fn copySimple(self: *Copier, source: p.SimpleSelector) Allocator.Error!p.SimpleSelector {
@@ -506,7 +506,12 @@ const Copier = struct {
             .Class => |c| .{ .Class = .{ .class_name = try self.string(c.class_name) } },
             .Id => |id| .{ .Id = .{ .id = try self.string(id.id) } },
             .NamespaceURI => |ns| .{ .NamespaceURI = .{ .uri = try self.string(ns.uri) } },
-            .Attribute => |attribute| .{ .Attribute = try self.copyAttribute(attribute) },
+            .Attribute => |attribute| blk: {
+                const box = try self.allocator.create(p.AttributeSelector);
+                errdefer self.allocator.destroy(box);
+                box.* = try self.copyAttribute(attribute.*);
+                break :blk .{ .Attribute = box };
+            },
             .NamespacedAttribute => |source_box| blk: {
                 const box = try self.allocator.create(@typeInfo(@FieldType(p.SimpleSelector, "NamespacedAttribute")).pointer.child);
                 errdefer self.allocator.destroy(box);
@@ -515,6 +520,7 @@ const Copier = struct {
             },
             .PseudoClass => |pseudo| .{ .PseudoClass = .{ .kind = try self.pseudoClass(pseudo.kind) } },
             .PseudoElement => |pseudo| blk: {
+                if (pseudo.isStatic()) break :blk source;
                 var result = p.PseudoElementSelector{ .name = try self.string(pseudo.name) };
                 errdefer result.deinit(self.allocator);
                 if (pseudo.argument) |argument| result.argument = try self.boxed(argument);
@@ -527,7 +533,9 @@ const Copier = struct {
                     result.class_arguments = classes;
                     for (pseudo.class_arguments, 0..) |name, i| classes[i] = try self.string(name);
                 }
-                break :blk .{ .PseudoElement = result };
+                const box = try self.allocator.create(p.PseudoElementSelector);
+                box.* = result;
+                break :blk .{ .PseudoElement = box };
             },
         };
     }
