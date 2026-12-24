@@ -157,10 +157,15 @@ pub fn ownerReleased(owner: *runtime.Instance) void {
 /// A new CSSRuleList of `of`, for `owner` - the sheet or group rule object
 /// whose cssRules it is - which it keeps.
 pub fn ruleList(of: sheet_mod.RulesOf, owner: *runtime.Instance) !*runtime.Instance {
-    const list = try interfaces.CSSRuleList.initWith(owner.ctx.allocator, owner.ctx, .{ .rules_of = of });
+    const list = try newRuleList(of, owner);
     // traced-edges: leak-shape: a rule list reads its rules through its model (RulesOf), never through its owner object, so a lost edge loses the owner's identity, never reads a freed object
     engine.traceChild(list, owner, slots.parent);
     return list;
+}
+
+/// `ruleList` for a getter that ties the two itself (a sheet's `cssRules`; dom.same_object_cache.madeInFields).
+pub fn newRuleList(of: sheet_mod.RulesOf, owner: *runtime.Instance) !*runtime.Instance {
+    return interfaces.CSSRuleList.initWith(owner.ctx.allocator, owner.ctx, .{ .rules_of = of });
 }
 
 /// The object of `rule`, a rule a CSSRuleList of `realm` hands out: kept by

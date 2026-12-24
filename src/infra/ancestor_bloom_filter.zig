@@ -176,72 +176,6 @@ pub fn hashStringLower(s: []const u8) u32 {
 }
 
 // ============================================================================
-// Precomputed Ancestor Hashes
-// ============================================================================
-
-/// Precomputed hashes from a selector for fast bloom filter rejection.
-///
-/// During selector parsing, we collect up to 4 hashes from non-rightmost
-/// selector components. This enables O(1) rejection check before any
-/// tree traversal.
-pub const AncestorHashes = struct {
-    /// Up to 4 precomputed hashes from selector components.
-    /// Zero means no hash at that position.
-    hashes: [4]u32 = @as([4]u32, @splat(0)),
-
-    /// Number of valid hashes (0-4).
-    len: u8 = 0,
-
-    const Self = @This();
-
-    /// Create empty ancestor hashes.
-    pub fn init() Self {
-        return .{};
-    }
-
-    /// Add a hash from a selector component.
-    pub fn addHash(self: *Self, hash: u32) void {
-        if (self.len < 4 and hash != 0) {
-            self.hashes[self.len] = hash;
-            self.len += 1;
-        }
-    }
-
-    /// Add hash from a tag name (lowercase for case-insensitivity).
-    pub fn addTagName(self: *Self, tag_name: []const u8) void {
-        self.addHash(hashStringLower(tag_name));
-    }
-
-    /// Add hash from an ID.
-    pub fn addId(self: *Self, id: []const u8) void {
-        self.addHash(hashString(id));
-    }
-
-    /// Add hash from a class name.
-    pub fn addClass(self: *Self, class_name: []const u8) void {
-        self.addHash(hashString(class_name));
-    }
-
-    /// Check if selector might match given the ancestor bloom filter.
-    ///
-    /// Returns:
-    /// - `false`: Selector **definitely won't** match (fast rejection!)
-    /// - `true`: Selector **might** match (need full evaluation)
-    pub fn mayMatch(self: *const Self, filter: *const AncestorBloomFilter) bool {
-        // If no ancestor requirements, might match
-        if (self.len == 0) return true;
-
-        // Check all precomputed hashes
-        for (self.hashes[0..self.len]) |hash| {
-            if (!filter.mightContain(hash)) {
-                return false; // Fast rejection!
-            }
-        }
-        return true;
-    }
-};
-
-// ============================================================================
 // Tests
 // ============================================================================
 
@@ -314,47 +248,6 @@ test "AncestorBloomFilter - no false negatives" {
     for (elements) |elem| {
         try testing.expect(filter.mightContain(hashString(elem)));
     }
-}
-
-test "AncestorHashes - collection" {
-    var hashes = AncestorHashes.init();
-    try testing.expectEqual(@as(u8, 0), hashes.len);
-
-    hashes.addTagName("div");
-    try testing.expectEqual(@as(u8, 1), hashes.len);
-
-    hashes.addId("myId");
-    try testing.expectEqual(@as(u8, 2), hashes.len);
-
-    hashes.addClass("container");
-    try testing.expectEqual(@as(u8, 3), hashes.len);
-
-    hashes.addClass("active");
-    try testing.expectEqual(@as(u8, 4), hashes.len);
-
-    // Max 4 hashes
-    hashes.addClass("extra");
-    try testing.expectEqual(@as(u8, 4), hashes.len);
-}
-
-test "AncestorHashes - mayMatch" {
-    var filter = AncestorBloomFilter.init();
-    filter.add(hashStringLower("div"));
-    filter.add(hashString("myId"));
-
-    // Matching hashes
-    var matching = AncestorHashes.init();
-    matching.addTagName("div");
-    try testing.expect(matching.mayMatch(&filter));
-
-    // Non-matching hashes
-    var non_matching = AncestorHashes.init();
-    non_matching.addTagName("span"); // Not in filter
-    try testing.expect(!non_matching.mayMatch(&filter));
-
-    // Empty hashes always match (no requirements)
-    var empty = AncestorHashes.init();
-    try testing.expect(empty.mayMatch(&filter));
 }
 
 test "hashString - consistency" {

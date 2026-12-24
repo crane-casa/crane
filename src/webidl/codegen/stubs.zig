@@ -14,9 +14,12 @@
 //! A whole-body stub: a container-level `pub fn` whose name the binding map
 //! reads (`call_`, `get_`, `set_`, static ones included) and whose body is
 //! only `_ = <expr>;` discards and one `return error.NotImplemented;`.
-//! Comments are not statements. A NotImplemented on one branch, a
-//! placeholder value or an empty body is not a stub here: those are GitHub
-//! #222 and #223.
+//! Comments are not statements. A placeholder value or an empty body is not a
+//! stub here (GitHub #223).
+//!
+//! A NotImplemented on one branch is refused (`Partial`; GitHub #222): the
+//! member would be on the object, and answer with an error that no
+//! specification has. The function does its steps, or is a whole-body stub.
 
 const std = @import("std");
 const Ast = std.zig.Ast;
@@ -28,11 +31,22 @@ pub fn isApiName(name: []const u8) bool {
         std.mem.startsWith(u8, name, "set_");
 }
 
+/// An `error.NotImplemented` in any other declaration than a whole-body stub,
+/// a helper's too.
+pub const Partial = struct {
+    line: usize,
+    /// The declaration's name, OWNED.
+    name: []const u8,
+};
+
 /// The whole-body stubs of one impl source, by function name.
 pub const Stubs = struct {
     names: std.StringHashMapUnmanaged(void) = .empty,
+    /// The first one, or null.
+    partial: ?Partial = null,
 
     pub fn deinit(self: *Stubs, gpa: std.mem.Allocator) void {
+        if (self.partial) |partial| gpa.free(partial.name);
         var it = self.names.keyIterator();
         while (it.next()) |key| gpa.free(key.*);
         self.names.deinit(gpa);
@@ -90,6 +104,24 @@ fn stubName(tree: *const Ast, decl: Ast.Node.Index) ?[]const u8 {
     return if (returns == 1) name else null;
 }
 
+/// `Stubs.partial`: the tokens `error` `.` `NotImplemented`, in the declaration
+/// that `fn`, `const` or `var` names.
+fn partialOf(gpa: std.mem.Allocator, tree: *const Ast) error{OutOfMemory}!?Partial {
+    for (tree.rootDecls()) |decl| {
+        if (stubName(tree, decl) != null) continue;
+        const first = tree.firstToken(decl);
+        for (first + 2..tree.lastToken(decl) + 1) |at| {
+            const token: Ast.TokenIndex = @intCast(at);
+            if (tree.tokenTag(token) != .identifier or tree.tokenTag(token - 1) != .period or tree.tokenTag(token - 2) != .keyword_error) continue;
+            if (!std.mem.eql(u8, tree.tokenSlice(token), "NotImplemented")) continue;
+            var named = first;
+            while (tree.tokenTag(named) != .identifier) named += 1;
+            return .{ .line = tree.tokenLocation(0, token).line + 1, .name = try gpa.dupe(u8, tree.tokenSlice(named)) };
+        }
+    }
+    return null;
+}
+
 /// The whole-body stubs of `source`. A source that does not parse has none:
 /// it does not compile either, and the build says why.
 pub fn classify(gpa: std.mem.Allocator, source: [:0]const u8) !Stubs {
@@ -105,6 +137,7 @@ pub fn classify(gpa: std.mem.Allocator, source: [:0]const u8) !Stubs {
         const entry = try found.names.getOrPut(gpa, owned);
         if (entry.found_existing) gpa.free(owned);
     }
+    found.partial = try partialOf(gpa, &tree);
     return found;
 }
 
@@ -155,6 +188,15 @@ pub const Index = struct {
             else => return err,
         };
         errdefer stubs.deinit(self.gpa);
+        if (stubs.partial) |partial| {
+            // Printed, not logged: the caller reports the error.
+            std.debug.print(
+                \\  error: {s}:{d}: {s} answers error.NotImplemented on one branch, which script would get as an error that no specification has.
+                \\  Write the steps of {s}. A member that has none yet is a stub: `return error.NotImplemented;` is its whole body, and codegen keeps it off the object (GitHub #216, #222).
+                \\
+            , .{ path, partial.line, partial.name, partial.name });
+            return error.PartialStub;
+        }
         const key = try self.gpa.dupe(u8, impl);
         errdefer self.gpa.free(key);
         try self.by_impl.put(self.gpa, key, stubs);

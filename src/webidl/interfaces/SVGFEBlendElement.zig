@@ -528,7 +528,7 @@ pub const SVGFEBlendElement = struct {
         // [SameObject] - Return cached instance
         if (kept_in1(state)) |cached| return cached;
         const value = try SVGFEBlendElementImpl.get_in1(instance);
-        try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
         state.own.cached_in1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -546,7 +546,7 @@ pub const SVGFEBlendElement = struct {
         // [SameObject] - Return cached instance
         if (kept_in2(state)) |cached| return cached;
         const value = try SVGFEBlendElementImpl.get_in2(instance);
-        try @import("dom").same_object_cache.made(instance, value, "in2", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "in2", .per_miss);
         state.own.cached_in2 = value;
         state.own.cached_in2_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -564,7 +564,7 @@ pub const SVGFEBlendElement = struct {
         // [SameObject] - Return cached instance
         if (kept_mode(state)) |cached| return cached;
         const value = try SVGFEBlendElementImpl.get_mode(instance);
-        try @import("dom").same_object_cache.made(instance, value, "mode", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "mode", .per_miss);
         state.own.cached_mode = value;
         state.own.cached_mode_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -581,7 +581,7 @@ pub const SVGFEBlendElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x", .per_miss);
         state.own.cached_x = value;
         state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -598,7 +598,7 @@ pub const SVGFEBlendElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y", .per_miss);
         state.own.cached_y = value;
         state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -615,7 +615,7 @@ pub const SVGFEBlendElement = struct {
         // [SameObject] - Return cached instance
         if (kept_width(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
-        try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "width", .per_miss);
         state.own.cached_width = value;
         state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -632,7 +632,7 @@ pub const SVGFEBlendElement = struct {
         // [SameObject] - Return cached instance
         if (kept_height(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
-        try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "height", .per_miss);
         state.own.cached_height = value;
         state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -649,7 +649,7 @@ pub const SVGFEBlendElement = struct {
         // [SameObject] - Return cached instance
         if (kept_result(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
-        try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "result", .per_miss);
         state.own.cached_result = value;
         state.own.cached_result_generation = runtime.SlabAllocator.generationOf(value);
         return value;

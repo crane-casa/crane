@@ -254,6 +254,8 @@ pub const EventSteps = struct {
     /// Make `event`'s Event internal state, its initialized flag set and
     /// its timeStamp taken (`initializeEventState`).
     initialize_state: *const fn (event: *runtime.Instance) anyerror!void,
+    /// `newEvent`.
+    new_event: *const fn (realm: runtime.Context, event_type: []const u8, init: EventInit) error{OutOfMemory}!*runtime.Instance,
     /// Whether `event`'s dispatch flag is set.
     dispatch_flag: *const fn (event: *runtime.Instance) bool,
     /// Set the canceled flag directly (HTML "abort the ongoing navigation"
@@ -309,6 +311,14 @@ pub fn installMouseEvent(steps: MouseEventSteps) void {
 /// Called by PointerEvent's installHooks, once, at process start (process_start.zig).
 pub fn installPointerEvent(steps: PointerEventSteps) void {
     pointer_event_steps.install(steps);
+}
+
+/// DOM "create an event" using Event in `realm`, with its type `event_type`, a string that is never freed, and `init`: what
+/// `interfaces.Event.call_constructor` makes of the two, with no name looked up and no zeros written over zeros (`start`). A
+/// listener can keep it; otherwise the caller ends it (`Instance.releaseIfUnwrapped`).
+pub fn newEvent(realm: runtime.Context, event_type: []const u8, init: EventInit) error{ NotSupported, OutOfMemory }!*runtime.Instance {
+    const steps = event_steps.get() orelse return error.NotSupported;
+    return steps.new_event(realm, event_type, init);
 }
 
 /// HTML "fire a synthetic pointer event named e at target", steps 1 to 8, with the not trusted flag set and no modifier key: a

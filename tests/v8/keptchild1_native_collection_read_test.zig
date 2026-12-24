@@ -357,30 +357,28 @@ test "a native read of labels on an input no script wrapped (dom/accessibility.z
 // Kept children of impls' own caches whose first wrap fails
 // ============================================================================
 
-/// `make` (which sets `fx`) made, its `attribute` read once with every wrap
-/// failing, then dropped and collected: nothing of it stays.
-fn expectFailedFirstReadFreed(comptime make: []const u8, comptime attribute: []const u8) !void {
+// Read natively: a page's own read makes a list with no instance (GitHub #963).
+test "an input's labels whose first wrap failed is freed, not left holding its input (form_associated.LabelsCache)" {
     var leaked_heap_blocks: usize = 0;
     {
         const page = try Page.open(&leaked_heap_blocks);
         defer page.close();
-        try page.expect(make, "made");
-        try page.expect("void fx." ++ attribute ++ "; globalThis.fx = null; 'dropped'", "dropped");
-        try page.collect();
-        const before = page.live();
-        try page.expect(make, "made");
-        try page.expectUnderFailure(failedRead(attribute), "threw");
-        try page.expect("globalThis.fx = null; 'dropped'", "dropped");
-        try page.collect();
-        const after = page.live();
-        if (after != before) std.debug.print("{s}: platform objects {d} -> {d} after a failed first read, its owner dropped and collected\n", .{ attribute, before, after });
-        try testing.expectEqual(before, after);
+        var before: usize = 0;
+        for ([_]bool{ false, true }) |fails| {
+            try page.expect(make_owner, "made");
+            var native: NativeRead = .{ .owner = try page.instance("fx"), .which = .labels };
+            var inserts: FailingInserts = undefined;
+            if (fails) inserts.start(page);
+            const read = protocol.runInRealm(page.realm, NativeRead.steps, &native);
+            if (fails) inserts.restore();
+            try read;
+            try testing.expectEqual(@as(?anyerror, if (fails) error.OutOfMemory else null), native.failure);
+            try page.expect("globalThis.fx = null; 'dropped'", "dropped");
+            try page.collect();
+            if (fails) try testing.expectEqual(before, page.live()) else before = page.live();
+        }
     }
     try testing.expectEqual(@as(usize, 0), leaked_heap_blocks);
-}
-
-test "an input's labels whose first wrap failed is freed, not left holding its input (form_associated.LabelsCache)" {
-    try expectFailedFirstReadFreed(make_owner, "labels");
 }
 
 /// `which` read natively on the unwrapped owner in a document script keeps,

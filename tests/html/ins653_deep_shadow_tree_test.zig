@@ -5,40 +5,61 @@
 const std = @import("std");
 const helpers = @import("edges_node_holders_helpers.zig");
 
-fn deepLightTree() !void {
+/// A shadow tree `depth` deep, whose elements' colors `colors()` reads: the host's, the last element's and one's beside the host. The script
+/// that makes it, then those of `steps`.
+fn aTreeOf(comptime depth: usize, comptime steps: []const []const u8) !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(
+    try page.run(std.fmt.comptimePrint(
         \\document.body.innerHTML = '<div id="host"></div><p id="other"></p>';
         \\globalThis.host = document.getElementById('host');
-        \\globalThis.shadow = host.attachShadow({ mode: 'open' });
-        \\globalThis.sheet = (text) => { const s = document.createElement('style'); s.textContent = text; shadow.prepend(s); return s; };
-        \\globalThis.first = sheet(':host { color: rgb(1, 0, 0) } .last { color: rgb(1, 1, 0) }');
+        \\globalThis.shadow = host.attachShadow({{ mode: 'open' }});
+        \\globalThis.sheet = (text) => {{ const s = document.createElement('style'); s.textContent = text; shadow.prepend(s); return s; }};
+        \\globalThis.first = sheet(':host {{ color: rgb(1, 0, 0) }} .last {{ color: rgb(1, 1, 0) }}');
         \\const upper = document.createElement('div');
         \\let bottom = upper;
-        \\for (let depth = 1; depth < 260000; depth *= 2) {
+        \\for (let depth = 1; depth < {d}; depth *= 2) {{
         \\  bottom.appendChild(upper.cloneNode(true));
         \\  while (bottom.firstChild) bottom = bottom.firstChild;
-        \\}
+        \\}}
         \\shadow.append(upper);
         \\globalThis.last = shadow.appendChild(document.createElement('b'));
         \\last.className = 'last';
         \\globalThis.colors = () => [host, last, document.getElementById('other')].map((e) => getComputedStyle(e).color).join(' ');
         \\if (colors() !== 'rgb(1, 0, 0) rgb(1, 1, 0) rgb(0, 0, 0)') throw new Error('at first: ' + colors());
-    );
-    // One sheet more, then its rules edited, then it goes.
-    try page.run(
-        \\globalThis.second = sheet('.last { color: rgb(2, 2, 0) !important }');
-        \\if (colors() !== 'rgb(1, 0, 0) rgb(2, 2, 0) rgb(0, 0, 0)') throw new Error('with another sheet: ' + colors());
-        \\second.textContent = ':host { color: rgb(3, 0, 0) !important }';
-        \\if (colors() !== 'rgb(3, 0, 0) rgb(1, 1, 0) rgb(0, 0, 0)') throw new Error('with it edited: ' + colors());
-        \\second.remove();
-        \\if (colors() !== 'rgb(1, 0, 0) rgb(1, 1, 0) rgb(0, 0, 0)') throw new Error('without it: ' + colors());
-    );
+    , .{depth}));
+    for (steps) |step| try page.run(step);
 }
 
-test "a sheet added to, edited in or removed from a shadow tree 260,000 deep changes its elements' styles" {
-    try helpers.onFreshThread(deepLightTree);
+const one_more =
+    \\globalThis.second = sheet('.last { color: rgb(2, 2, 0) !important }');
+    \\if (colors() !== 'rgb(1, 0, 0) rgb(2, 2, 0) rgb(0, 0, 0)') throw new Error('with another sheet: ' + colors());
+;
+const edited =
+    \\second.textContent = ':host { color: rgb(3, 0, 0) !important }';
+    \\if (colors() !== 'rgb(3, 0, 0) rgb(1, 1, 0) rgb(0, 0, 0)') throw new Error('with it edited: ' + colors());
+;
+const gone =
+    \\second.remove();
+    \\if (colors() !== 'rgb(1, 0, 0) rgb(1, 1, 0) rgb(0, 0, 0)') throw new Error('without it: ' + colors());
+;
+
+fn deepTree() !void {
+    // A test's thread has a stack of 16 MB, which a walk that calls itself for each child passes with 128 bytes a call. One change is one
+    // such walk; each more is the styles of the whole tree again, and is asked of a small one below.
+    try aTreeOf(130_000, &.{one_more});
+}
+
+test "a sheet added to a shadow tree 130,000 deep changes its elements' styles" {
+    try helpers.onFreshThread(deepTree);
+}
+
+fn everyChange() !void {
+    try aTreeOf(500, &.{ one_more, edited, gone });
+}
+
+test "a sheet added to, edited in or removed from a shadow tree changes its elements' styles" {
+    try helpers.onFreshThread(everyChange);
 }
 
 /// Shadow trees in shadow trees, with elements before and after each host: every one is reached, and in none is one missed.

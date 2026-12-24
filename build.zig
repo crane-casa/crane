@@ -9675,6 +9675,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .root_source_file = b.path("src/css/root.zig"),
         .target = target,
     });
+    css_mod.addImport("infra", infra_mod);
     css_mod.addImport("quirks", quirks_mod);
     // The CSSOM's model (src/dom/cssom.zig) holds a sheet's parsed rules.
     dom_mod.addImport("css", css_mod);

@@ -471,7 +471,7 @@ fn cssomSheetSources() !void {
         try until(browser, record, sheetModifiable);
         const rules = try record.rulesOf(object);
         try std.testing.expectEqual(@as(usize, 1), rules.items.len);
-        const value = (rules.items[0].block().?.get(.background_image) orelse return error.NoValue).value.value;
+        const value = (rules.items[0].blockPlace().?.get(.background_image) orelse return error.NoValue).value.value;
         const urls = value.resourceUrls();
         try std.testing.expectEqual(@as(usize, 1), urls.len);
         try std.testing.expectEqualStrings("http://127.0.0.1:65533/dir/picture.png", urls[0].url);
@@ -599,7 +599,7 @@ fn fontRuleDiscovery() !void {
 
         pub fn visit(self: *@This(), rule: *dom.style.Rule, root: *runtime.Instance) !void {
             if (self.count == self.families.len) return error.TooManyRules;
-            self.families[self.count] = dom.style.engine.resource_loading.font_loading.descriptorValue(rule.block().?, "font-family");
+            self.families[self.count] = dom.style.engine.resource_loading.font_loading.descriptorValue(rule.blockPlace().?, "font-family");
             self.roots[self.count] = root;
             self.count += 1;
         }

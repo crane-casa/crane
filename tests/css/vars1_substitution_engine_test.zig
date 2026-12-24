@@ -305,14 +305,8 @@ test "a pending value keeps its property's absence for a custom property" {
     var t: TestHost = .{ .variables = &vars, .allocator = testing.allocator };
     defer t.deinit();
     const outcome = try pending.substituteCustom(testing.allocator, t.host(null), "--y");
-    switch (outcome) {
-        .substituted => |s| {
-            defer testing.allocator.free(s.text);
-            defer testing.allocator.free(s.taint);
-            try testing.expectEqualStrings("a b", s.text);
-        },
-        else => return error.TestUnexpectedResult,
-    }
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqualStrings("a b", outcome.text.bytes);
     try testing.expect((try css.pending_values.Pending.create(.{ .allocator = testing.allocator }, null, "var()")) == null);
 }
 
@@ -391,7 +385,7 @@ test "a presentation attribute's pending value re-parses in presentation mode (S
         direct.deinit(testing.allocator);
     }
     try testing.expect(try css.svg_presentation.parse(.{ .allocator = testing.allocator }, "http://www.w3.org/2000/svg", "rect", "width", "10", &direct));
-    try testing.expect(outcome.resolved[0].value.value.eql(direct.items[0].value.value));
+    try testing.expect(outcome.one.value.eql(direct.items[0].value.value));
     var style_list: std.ArrayList(css.properties.Assignment) = .empty;
     defer style_list.deinit(testing.allocator);
     try testing.expect(!try css.properties.parseDeclaration(.{ .allocator = testing.allocator }, .{ .longhand = .width }, "10", &style_list));

@@ -77,6 +77,12 @@ pub fn get_position(instance: *runtime.Instance) anyerror!f64 {
     return try get_value(instance) / try HTMLProgressElement.get_max(instance);
 }
 
+/// The list of `labels` that has an instance, while it lives: a page's has none (codegen held_results.zig, "Kept objects").
+pub inline fn kept_labels(state: *const State) ?*runtime.Instance {
+    const internal = Own.ofState(state) orelse return null;
+    return internal.labels.live();
+}
+
 /// Getter for labels
 pub fn get_labels(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = Own.get(instance) orelse blk: {
