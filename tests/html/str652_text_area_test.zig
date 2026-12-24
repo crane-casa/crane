@@ -289,3 +289,38 @@ test "the keys go by the lines that a text area shows, those that it wraps among
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(lines);
 }
+
+fn asksNothing() !void {
+    const page = try open();
+    defer page.close();
+    const browser = html.platform_state.of((try documentOf(page)).ctx) orelse return error.NoPlatform;
+    // One that nobody listens to: what a window hears of its own scroll is not this.
+    try page.run("addEventListener('scroll', () => said.push('window')); make('', lines); t.replaceWith(t.cloneNode(true)); globalThis.t = box.firstElementChild; t.setSelectionRange(159, 159); t.focus(); t.scrollTop = 0");
+    const before = platform.adapter.layoutControlTexts(browser);
+    var keyboard: user_input.Keyboard = .{};
+    for ([_][]const u8{ "x", "Enter", "ArrowLeft", "ArrowRight", "Backspace", "x" }) |key| {
+        try press(page, &keyboard, key);
+        // The page lays itself out, and asks where the text area is.
+        try page.run("box.style.marginTop = (parseInt(box.style.marginTop) || 0) + 1 + 'px'; t.getBoundingClientRect().top; t.offsetHeight; t.selectionStart");
+        try page.settle();
+    }
+    for (0..1000) |_| try press(page, &keyboard, "x");
+    try page.settle();
+    try testing.expectEqual(before, platform.adapter.layoutControlTexts(browser));
+    // "line" on a line of its own, and what follows it on 51.
+    try expect(page, "at()", "1360");
+    try expect(page, "t.scrollHeight + ' ' + at()", "1420 1360");
+    try testing.expectEqual(before + 1, platform.adapter.layoutControlTexts(browser));
+    // One that captures hears of the text area's.
+    try page.run("t.scrollTop = 0");
+    try page.settle();
+    try page.run("said.length = 0; addEventListener('scroll', e => said.push(e.target.localName + ' ' + e.target.scrollTop), true)");
+    try press(page, &keyboard, "x");
+    try page.settle();
+    try expect(page, "said.join()", "textarea 1360");
+}
+
+test "a page that asks nothing of a text area's text pays nothing for what is typed there" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(asksNothing);
+}
