@@ -319,7 +319,8 @@ pub const Dependencies = struct {
 /// other element has the bit its flat-tree parent has (Blink StyleAdjuster:
 /// InBaseAppearance is inherited, and cleared only on an element that itself
 /// supports base appearance - the nested select of a base select).
-pub const AppearanceSupport = enum { none, select, picker };
+/// A select is one of two kinds, a drop-down box or a list box.
+pub const AppearanceSupport = enum { none, drop_down, list_box, picker };
 
 const Candidate = struct {
     decl: *const Declaration,
@@ -2182,7 +2183,7 @@ const Builder = struct {
         const inherited = if (self.ctx.parent) |p| p.flags.in_base_appearance else false;
         return switch (self.ctx.appearance_support) {
             .none => inherited,
-            .select => self.style.keyword(.appearance) == .base_select,
+            .drop_down, .list_box => self.style.keyword(.appearance) == .base_select,
             .picker => inherited and self.style.keyword(.appearance) == .base_select,
         };
     }
@@ -3326,6 +3327,18 @@ const Builder = struct {
         // an element that supports base appearance and has it, inherited,
         // cleared on one that supports it and does not).
         s.flags.in_base_appearance = self.hasBaseAppearance();
+
+        // A drop-down box with native appearance has the line of its font,
+        // whatever the page says: its `line-height` computes to `normal` in
+        // Chrome 160, Firefox 161 and Safari 27.3, and only there - not with
+        // `appearance: none`, nor on a list box - so that a page that sets it
+        // on everything has selects of one height with the text in the middle
+        // (HTML 15.5.16 resets it in the user agent's sheet, which a page's own
+        // declaration wins over).
+        if (self.ctx.appearance_support == .drop_down) switch (s.keyword(.appearance)) {
+            .none, .base_select => {},
+            else => try s.set(.line_height, Value.kw(.normal)),
+        };
 
         // CSS Color Adjustment 1 §3.1: computed-value adjustments in forced
         // colors mode when `forced-color-adjust` is `auto` (Blink StyleAdjuster

@@ -94,7 +94,7 @@ test "bst598: a read of an unchanged element in a top-level document prepares no
     try testing.expectEqual(@as(usize, 8), try p.answered("String(map.get('color'))", color, 8));
 }
 
-test "bst598: a document has a read proof, 1,936 bytes, only once script read an unchanged element's style twice" {
+test "bst598: a document has a read proof, 1,952 bytes, only once script read an unchanged element's style twice" {
     var p = try Page.open("<!doctype html><style>b { color: rgb(1, 1, 1) }</style><b id=b></b><script>const $ = (id) => document.getElementById(id); matchMedia('all').onchange = () => {};</script>");
     defer p.close();
     const engine = dom.style.engine.engineOf(p.document()) orelse return error.NoStyleEngine;
@@ -104,7 +104,7 @@ test "bst598: a document has a read proof, 1,936 bytes, only once script read an
     try testing.expect(engine.rare.?.read_proof == null);
     try p.expectText(read, "rgb(1, 1, 1)");
     try testing.expect(engine.rare.?.read_proof != null);
-    try testing.expectEqual(@as(usize, 1936), @sizeOf(dom.style.engine.ReadProof));
+    try testing.expectEqual(@as(usize, 1952), @sizeOf(dom.style.engine.ReadProof));
 }
 
 test "bst598: a script's reads of a hundred elements in turn prepare nothing for the sixteen it goes on reading" {

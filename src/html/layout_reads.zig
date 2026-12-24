@@ -251,6 +251,21 @@ fn currentLayout(document: *runtime.Instance) u32 {
     }
 }
 
+/// What the styles of `document` that ask how large a size container is ask of
+/// its layout (dom.style.container_sizes): whether there is one, whether it is
+/// current, and to make it so.
+pub fn forStyles(document: *runtime.Instance, question: dom.style.hooks.LayoutQuestion) bool {
+    if (platform.capabilities.layout == .unsupported) {
+        return false;
+    } else {
+        const browser = shownDocument(document) orelse return false;
+        if (question == .is_made or currentLayout(document) != 0) return true;
+        if (question == .is_current) return false;
+        platform.forceLayout(browser, dom.layout_source.nodeId(document));
+        return true;
+    }
+}
+
 /// Tell the platform's layout that `element`'s box changed with nothing
 /// in the DOM or the style moving (protocol 6.9 invalidateLayout): an
 /// image's natural size arriving, an object deciding what it represents.
@@ -364,28 +379,9 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         var inert: focus.InertWalk = .{};
         for (nodes, 1..) |id, count| {
             const node = dom.layout_source.nodeOf(document, id) orelse continue;
-            if (targets == .pointer) if (count != nodes.len) {
-                if (inert.isInert(node)) continue;
-            } else if (backdropOf(document)) |dialog| {
-                if (std.mem.indexOfScalar(*runtime.Instance, out.items, dialog) == null) try out.append(allocator, dialog);
-            };
+            if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
             try out.append(allocator, node);
         }
         return out.toOwnedSlice(allocator);
     }
-}
-
-/// The topmost modal dialog of `document`, if a pointer hits its ::backdrop (CSS
-/// Position 4 3.2: `position: fixed; inset: 0`), which stands below the dialog
-/// over everything around it: all of that is inert. A backdrop is no box of the
-/// layout, which has no top layer; one that the page gives another place is
-/// taken for the whole viewport too.
-fn backdropOf(document: *runtime.Instance) ?*runtime.Instance {
-    const layer = (dom.top_layer.ofDocument(document, false) catch null) orelse return null;
-    const dialog = layer.lastModal() orelse return null;
-    if (!dom.style.engine.generatedPseudos(dialog).backdrop) return null;
-    const held = (dom.style.engine.computedStyle(dialog, "backdrop") catch null) orelse return null;
-    defer held.release();
-    if (held.style.keyword(.visibility) != .visible or held.style.keyword(.pointer_events) == .none) return null;
-    return if (focus.isInertNode(dialog)) null else dialog;
 }

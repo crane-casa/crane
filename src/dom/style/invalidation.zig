@@ -120,6 +120,7 @@ const isContent = @import("../selector_matching.zig").isContent;
 const element_style = @import("element_style.zig");
 const hooks = @import("hooks.zig");
 const sheet_mod = @import("sheet.zig");
+const painted = @import("painted.zig");
 const engine_mod = @import("engine.zig");
 const layout_source = @import("../layout_source.zig");
 
@@ -456,6 +457,15 @@ pub const Designation = enum { hover, active, focus, focus_within, focus_visible
 const Designated = struct {
     /// Some selector reads it.
     read: bool = false,
+    /// A rule that reads it sets more than what is painted (`painted.set`), so that a
+    /// box may be another one with it: only then has a layout anything to hear of it.
+    /// Most rules for :hover, :active and :focus set colours, a shadow or an outline.
+    /// Null until the state first moves (`movesBoxes`): a rule's declarations are read
+    /// when somebody asks for them (sheet.zig RuleData.declarations), and most of a
+    /// page's states never move.
+    moves_boxes: ?bool = null,
+    /// The rules that read it.
+    rules: std.ArrayList(RuleOf) = .empty,
     /// How the compounds that read it relate to their selector's subject, merged.
     relation: Relation = .{},
     /// A key of each compound that reads it, one of which an element carries whose
@@ -467,7 +477,20 @@ const Designated = struct {
     /// The subjects of the rules that read it in an ancestor position, as in
     /// `Features.descendant_sets`.
     subjects: Subjects = .{},
+
+    fn movesBoxes(self: *Designated) bool {
+        if (self.moves_boxes) |known| return known;
+        const moves = for (self.rules.items) |rule| {
+            const block = rule.contents.rules.items[rule.index].declarations(rule.contents) catch return true;
+            if (!painted.isAllOf(block)) break true;
+        } else false;
+        self.moves_boxes = moves;
+        return moves;
+    }
 };
+
+/// A rule of the active sheets, which outlive what is said of them.
+const RuleOf = struct { contents: *const sheet_mod.Contents, index: u32 };
 
 /// The names some selector of a document's sheets reaches through a sibling
 /// combinator, :nth-child(of S), :has() or an @scope boundary, with the
@@ -566,6 +589,10 @@ pub const Features = struct {
     subject_keys: std.StringHashMapUnmanaged(void) = .empty,
     /// The subject feature of the rule being added (`addContents`).
     subject: Subject = .whole,
+    /// That rule; null for the boundary of an @scope, inside which any rule may be.
+    rule: ?RuleOf = null,
+    /// Some rule asks a container for its style: what it finds there may be anything.
+    asks_styles: bool = false,
     /// Some selector reads a state a form control's presence elsewhere can
     /// change: a form's or fieldset's :valid/:invalid (or :user-valid,
     /// :user-invalid), a :default submit button, a radio group's
@@ -728,6 +755,7 @@ pub const Features = struct {
         for (&self.designated) |*place| {
             place.readers.keys.deinit(self.allocator);
             place.subjects.keys.deinit(self.allocator);
+            place.rules.deinit(self.allocator);
         }
         var subjects = self.subject_keys.keyIterator();
         while (subjects.next()) |key| self.allocator.free(key.*);
@@ -736,12 +764,17 @@ pub const Features = struct {
 
     /// Every rule of `contents`, and its @scope boundaries.
     pub fn addContents(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
-        for (contents.rules.items) |*rule| {
+        for (contents.rules.items, 0..) |*rule, index| {
             self.subject = try self.subjectOf(&rule.complex.compound);
+            self.rule = .{ .contents = contents, .index = @intCast(index) };
             if (self.collect_rule_subjects) try self.addSubject(&self.rule_subjects);
             try self.addComplex(rule.complex, .self, .plain);
         }
         self.subject = .whole;
+        self.rule = null;
+        for (contents.conditions.items) |condition| if (condition.container) |container| {
+            if (container.style_queries.len != 0) self.asks_styles = true;
+        };
         for (contents.scopes.items) |scope| {
             if (scope.start) |list| try self.addList(list, .self, .scope);
             if (scope.end) |list| try self.addList(list, .self, .scope);
@@ -887,6 +920,11 @@ pub const Features = struct {
     fn noteDesignated(self: *Features, state: Designation, compound: *const selector.CompoundSelector, outer: Outer, ctx: Context) Allocator.Error!void {
         const place = &self.designated[@backingInt(state)];
         place.read = true;
+        if (self.rule) |rule| {
+            // (One that has it in several compounds is asked once.)
+            const last = place.rules.getLastOrNull();
+            if (last == null or last.?.contents != rule.contents or last.?.index != rule.index) try place.rules.append(self.allocator, rule);
+        } else place.moves_boxes = true;
         place.relation = place.relation.merge(switch (ctx) {
             .plain => relationFor(outer),
             .has => .{ .in_has = true },
@@ -1919,6 +1957,12 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
     // attr() in one, depends on its classes and attributes even when its own
     // style does not, and they would otherwise stay valid under a kept serial.
     for (state.pseudo.items) |*p| p.cached.invalidated = true;
+    return markForUpdate(node, state, above);
+}
+
+/// The next style update walks the subtree of the element `state` is of, and comes
+/// to it (`invalidateState`).
+fn markForUpdate(node: *NodeBase, state: *element_style.ElementStyle, above: ?*NodeBase) bool {
     state.walk.subtree = true;
     var at = node;
     while (shadowIncludingParentElement(at)) |parent| {
@@ -1930,6 +1974,57 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
         at = parent;
     }
     return true;
+}
+
+/// The content box of `container`, a size query container in `document`, is another
+/// one (container_sizes.zig): each style in it that asked how large a container is
+/// is stale, and the layout reads it again. Its own pseudo-elements are in it.
+/// Whether there was any. One that asked for another container around it, or in it,
+/// is made again for nothing: that is rare, and what it asked of whom is not kept.
+pub fn containerSized(allocator: std.mem.Allocator, container: *NodeBase, document: *NodeBase) std.mem.Allocator.Error!bool {
+    var any = false;
+    if (styleOf(container)) |state| {
+        var own = false;
+        for (state.pseudo.items) |*p| if (p.cached.deps.container_size) {
+            p.cached.invalidated = true;
+            own = true;
+        };
+        if (own) {
+            any = true;
+            _ = markForUpdate(container, state, null);
+            if (container.registeredInstance()) |element| layout_source.changedIn(document, element, .inherited);
+        }
+    }
+    // What is in it is its flat subtree: an element in a slot of it is there too,
+    // where its host is not.
+    var roots: std.ArrayList(*NodeBase) = .empty;
+    defer roots.deinit(allocator);
+    try roots.append(allocator, container);
+    var i: usize = 0;
+    while (i < roots.items.len) : (i += 1) {
+        var walk = @import("../tree_helpers.zig").ShadowIncludingWalk.init(roots.items[i]);
+        while (walk.next()) |node| {
+            if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+            if (slot_helpers.slotState(node)) |slot| for (slot.assigned_nodes.items) |ref| {
+                const assigned = ref.get() orelse continue;
+                if (assigned.node_type != NodeBase.ELEMENT_NODE or std.mem.indexOfScalar(*NodeBase, roots.items, assigned) != null) continue;
+                try roots.append(allocator, assigned);
+            };
+            if (node == container) continue;
+            const state = styleOf(node) orelse continue;
+            const asked = asked: {
+                if (state.cached) |cached| if (cached.deps.container_size) break :asked true;
+                break :asked for (state.pseudo.items) |p| {
+                    if (p.cached.deps.container_size) break true;
+                } else false;
+            };
+            if (!asked) continue;
+            any = true;
+            layoutHears(node, document);
+            _ = invalidateState(node, state, true, null);
+        }
+    }
+    return any;
 }
 
 /// `node`'s style state if one was made for it, which the node says itself
@@ -2293,8 +2388,8 @@ pub const Moving = struct {
     /// Some style may have been marked stale.
     marked: bool = false,
 
-    /// Null when nobody has to hear: no layout of the document is kept, or no
-    /// selector reads the state.
+    /// Null when nobody has to hear: no layout of the document is kept, no
+    /// selector reads the state, or the rules that do set nothing that a layout reads.
     pub fn begin(document: *NodeBase, state: Designation) ?Moving {
         const counts = refcount.countsOfDocumentNode(document) orelse return null;
         if (!counts.version.layout_watch) return null;
@@ -2306,7 +2401,7 @@ pub const Moving = struct {
         const features = featuresOf(engine) orelse return whole;
         if (features.opaque_selector) return whole;
         const place = &features.designated[@backingInt(state)];
-        if (!place.read) return null;
+        if (!place.read or !features.asks_styles and !place.movesBoxes()) return null;
         return .{ .document = document, .engine = engine, .reached = .{ .features = features, .place = place } };
     }
 
