@@ -359,6 +359,7 @@ pub const heading_offsets = @import("heading_offsets.zig");
 /// elements: the document's, retargeted against each scope (lane perf2 batch 8).
 pub const designated_elements = @import("designated_elements.zig");
 pub const document_internals = @import("document_internals.zig");
+pub const KeptUrl = @import("kept_url.zig").KeptUrl;
 pub const document_last_modified = @import("document_last_modified.zig");
 /// The CSSOM's model: what CSSStyleSheet, CSSRuleList and the CSSRule
 /// objects wrap.

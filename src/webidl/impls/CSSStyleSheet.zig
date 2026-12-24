@@ -62,8 +62,10 @@ pub fn call_constructor(ctx: runtime.Context, options: webidl.Opt(dictionaries.C
     const allocator = ctx.allocator;
     const init: dictionaries.CSSStyleSheetInit = if (options.wasPassed()) options.getValue() else .{};
     const document = dom.style.objects.associatedDocument(ctx) orelse return error.NotSupportedError;
-    // 2. BORROWED: nothing below changes the document.
-    const location = dom.document_internals.documentBaseURL(document) orelse return error.InvalidStateError;
+    // 2.
+    const document_url = try dom.document_internals.keptBaseURL(document) orelse return error.InvalidStateError;
+    defer document_url.unref();
+    const location = document_url.text;
     // 3.
     var base: []const u8 = location;
     var parsed_base: ?[]const u8 = null;
@@ -91,6 +93,7 @@ pub fn call_constructor(ctx: runtime.Context, options: webidl.Opt(dictionaries.C
     const record = try dom.style.SheetRecord.create(allocator, "", .{
         .location = location,
         .base_url = base,
+        .document_url = document_url,
         .media = media_text,
         .mode = .{ .quirks = dom.document_internals.getMode(document) == .quirks },
     });

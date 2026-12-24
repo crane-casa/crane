@@ -63,6 +63,9 @@ pub const DocumentRareData = struct {
     /// this document was made by cloning one ("clone a single node",
     /// Document step 2). Owned; null for any other document.
     base_url_override: ?[]u8 = null,
+    /// The document's base URL as its last style sheet has it (document_internals.keptBaseURL): counted here for the next one.
+    /// Null before the first.
+    kept_base_url: ?*@import("kept_url.zig").KeptUrl = null,
     /// HTML 4.2.5.3: owned pragma-set default language, null before any
     /// content-language pragma. Removing its meta does not clear it.
     pragma_language: ?[]const u8 = null,
@@ -197,6 +200,7 @@ pub const DocumentRareData = struct {
         }
         if (self.frozen_base_url) |url| allocator.free(url);
         if (self.base_url_override) |url| allocator.free(url);
+        if (self.kept_base_url) |url| url.unref();
         if (self.pragma_language) |language| allocator.free(language);
         if (self.robots_tag) |value| allocator.free(value);
         self.parser_form_associations.deinit(allocator);

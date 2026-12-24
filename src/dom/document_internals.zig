@@ -24,6 +24,7 @@ const interfaces = @import("interfaces");
 const csp = @import("csp");
 const html_core = @import("html_core");
 const Hook = @import("hook.zig").Hook;
+const KeptUrl = @import("kept_url.zig").KeptUrl;
 
 // Document's state type (dom.document_state): the impl owns each Document's
 // state and registers it in `Registry`; these algorithms read it there.
@@ -277,6 +278,22 @@ pub fn ownBaseURL(document: *runtime.Instance) ?[]const u8 {
     if (internal.rareData()) |rare| if (rare.frozen_base_url != null or rare.base_url_override != null) return null;
     if (internal.about_base_url != null or internal.url.len == 0) return null;
     return internal.url;
+}
+
+/// `documentBaseURL` as an object keeps it that has it for good, a style sheet: one more reference to the text that the last one was given,
+/// as long as the document's base URL is that. The caller's to give back; null where `documentBaseURL` is.
+pub fn keptBaseURL(document: *runtime.Instance) error{OutOfMemory}!?*KeptUrl {
+    const url = documentBaseURL(document) orelse return null;
+    const internal = getInternal(document) orelse return null;
+    const rare = try internal.ensureRareData(document);
+    if (rare.kept_base_url) |kept| {
+        if (std.mem.eql(u8, kept.text, url)) return kept.ref();
+        rare.kept_base_url = null;
+        kept.unref();
+    }
+    const kept: *KeptUrl = try .create(internal.allocator, url);
+    rare.kept_base_url = kept;
+    return kept.ref();
 }
 
 /// Get the document type (html or xml).
