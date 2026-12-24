@@ -358,6 +358,7 @@ pub const NamedNodeMap = struct {
         pub const call_removeNamedItem = runtime.CEReactions.reacting(NamedNodeMapImpl.kept_call_removeNamedItem);
         pub const call_removeNamedItemNS = runtime.CEReactions.reacting(NamedNodeMapImpl.kept_call_removeNamedItemNS);
         pub const getSupportedPropertyNames = NamedNodeMapImpl.kept_getSupportedPropertyNames;
+        pub const isSupportedPropertyName = if (@hasDecl(NamedNodeMapImpl, "isSupportedPropertyName")) NamedNodeMapImpl.kept_isSupportedPropertyName else {};
         pub const direct_length = if (@hasDecl(NamedNodeMapImpl, "kept_direct_length")) NamedNodeMapImpl.kept_direct_length else {};
         pub const direct_item = if (@hasDecl(NamedNodeMapImpl, "kept_direct_item")) NamedNodeMapImpl.kept_direct_item else {};
         pub const direct_getNamedItem = if (@hasDecl(NamedNodeMapImpl, "kept_direct_getNamedItem")) NamedNodeMapImpl.kept_direct_getNamedItem else {};
