@@ -703,7 +703,7 @@ pub fn installHooks() void {
     @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
-    dom.image_sources.installImageElement(imageUsability, updateTheImageData);
+    dom.image_sources.installImageElement(imageUsability, usableSize, updateTheImageData);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -745,8 +745,41 @@ fn roundedCss(value: f64) u32 {
 }
 
 /// HTML "check the usability of the image argument" for an img, and its
-/// image when good.
+/// image, with its pixels, when good.
 fn imageUsability(instance: *runtime.Instance) dom.image_sources.Usability {
+    const image = switch (usableImage(instance)) {
+        .image => |image| image,
+        .bad => return .bad,
+        .invalid_state => return .invalid_state,
+    };
+    // A canvas draws the pixels now: decoded here when nothing has yet
+    // (available_images.Image.decodeNow) [ruling imgdecode1-1]. A decode
+    // that failed outright draws nothing.
+    if (!image.decodeNow(runtime.BrowserScope.ofInstance(instance))) return .bad;
+    return .{
+        .good = .{
+            .width = image.width,
+            .height = image.height,
+            .pixels = image.pixels,
+            .alpha = .straight,
+            // "Not origin-clean if image's current request's image data is
+            // CORS-cross-origin."
+            .origin_clean = image.cors_same_origin,
+        },
+    };
+}
+
+/// `imageUsability` for one who asks for the size alone: nothing is decoded.
+fn usableSize(instance: *runtime.Instance) ?[2]u32 {
+    return switch (usableImage(instance)) {
+        .image => |image| .{ image.width, image.height },
+        .bad, .invalid_state => null,
+    };
+}
+
+/// The image of "check the usability of the image argument" for an img, as far
+/// as its header says.
+fn usableImage(instance: *runtime.Instance) union(enum) { image: DecodedImage, bad, invalid_state } {
     const internal = getInternal(instance) orelse return .bad;
     // An image that is no more the element's, while the one its source names now is still to come (`sourceMoved`).
     if (!internal.showsItsSource()) return .bad;
@@ -769,21 +802,7 @@ fn imageUsability(instance: *runtime.Instance) dom.image_sources.Usability {
     if (internal.current.state != .completely_available) return .bad;
     const image = internal.current.image orelse return .bad;
     if (image.width == 0 or image.height == 0) return .bad;
-    // A canvas draws the pixels now: decoded here when nothing has yet
-    // (available_images.Image.decodeNow) [ruling imgdecode1-1]. A decode
-    // that failed outright draws nothing.
-    if (!image.decodeNow(runtime.BrowserScope.ofInstance(instance))) return .bad;
-    return .{
-        .good = .{
-            .width = image.width,
-            .height = image.height,
-            .pixels = image.pixels,
-            .alpha = .straight,
-            // "Not origin-clean if image's current request's image data is
-            // CORS-cross-origin."
-            .origin_clean = image.cors_same_origin,
-        },
-    };
+    return .{ .image = image };
 }
 fn prepareDocumentAbort(document: *runtime.Instance) bool {
     var iter = Registry.iterator(runtime.BrowserScope.ofInstance(document)) orelse return false;
