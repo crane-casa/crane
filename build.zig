@@ -5963,7 +5963,18 @@ pub fn build(b: *std.Build) void {
         },
     }) });
     test_step.dependOn(&addSuiteRun(b, launch, console_parity_tests, "tools-console_parity", null).step);
-    if (launch.symbolizer) |symbolizer| test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = symbolizer.root_module }), "tools-symbolizer", null).step);
+    // The symbolizer's own tests run on every host: where the system names a
+    // race's functions by itself the tool is not built, and what its tests
+    // ask of it is the same.
+    const symbolizer_module = if (launch.symbolizer) |tool| tool.root_module else b.createModule(.{
+        .root_source_file = b.path("tools/symbolizer.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .strip = false,
+        .link_libc = true,
+        .link_libcpp = true,
+    });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = symbolizer_module }), "tools-symbolizer", null).step);
 
     // tests/cli/ (below): the shipped crane CLI. Selected with the Browser's
     // own spec name, -Dspec=browser (tests/console/ is the Console
