@@ -12,9 +12,11 @@
 //!
 //! Crane's form, for the tests of one test executable that a branch added or
 //! changed (build.zig `test-verify`, which names them by file):
-//!   - batched: the selected tests, in order, `batched` times over, in ONE
-//!     process - so a test that passes alone but not after itself, or after
-//!     the others of its file, fails here;
+//!   - batched: the selected tests of each file, in order, `batched` times
+//!     over, in ONE process of the file's own - so a test that passes alone
+//!     but not after itself, or after the others of its file, fails here. The
+//!     files run side by side (GitHub #1052): in one process for the whole
+//!     selection, a batch's 397 files took two hours of one processor;
 //!   - alone:   each selected test `alone` times, each in a fresh process.
 //! Any run that is not a pass (fail, crash, timeout, leak, an error logged -
 //! the Crane test runner's state check among them) fails the test's
@@ -31,7 +33,7 @@ const sched = @import("scheduler.zig");
 const report = @import("report.zig");
 
 pub const Options = struct {
-    /// Runs of the whole selection in one process.
+    /// Runs of a file's selected tests in one process.
     batched: u32 = 10,
     /// Runs of each test alone, each in a fresh process.
     alone: u32 = 5,
@@ -64,6 +66,9 @@ pub const Verify = struct {
     exec: sched.Executor,
     /// The selected tests, by index into the executable's test list.
     tests: []const u32,
+    /// The same tests, those of one file together, and where each file's end.
+    by_file: []u32,
+    file_ends: []usize,
     options: Options,
     /// One per selected test, in `tests` order.
     outcomes: []Outcome,
@@ -72,22 +77,51 @@ pub const Verify = struct {
     /// Processes started.
     processes: std.atomic.Value(u32) = .init(0),
 
-    pub fn init(gpa: Allocator, io: Io, exec: sched.Executor, tests: []const u32, options: Options) !Verify {
+    /// `names`: the executable's test names, by the same index.
+    pub fn init(gpa: Allocator, io: Io, exec: sched.Executor, tests: []const u32, names: []const []const u8, options: Options) !Verify {
         const outcomes = try gpa.alloc(Outcome, tests.len);
+        errdefer gpa.free(outcomes);
         for (outcomes) |*o| o.* = .{};
-        return .{ .gpa = gpa, .io = io, .exec = exec, .tests = tests, .options = options, .outcomes = outcomes };
+        const by_file = try gpa.alloc(u32, tests.len);
+        errdefer gpa.free(by_file);
+        var ends: std.ArrayList(usize) = .empty;
+        errdefer ends.deinit(gpa);
+        var taken: usize = 0;
+        for (tests, 0..) |first, at| {
+            const file = fileOf(names[first]);
+            const seen = for (tests[0..at]) |before| {
+                if (std.mem.eql(u8, fileOf(names[before]), file)) break true;
+            } else false;
+            if (seen) continue;
+            for (tests[at..]) |t| if (std.mem.eql(u8, fileOf(names[t]), file)) {
+                by_file[taken] = t;
+                taken += 1;
+            };
+            try ends.append(gpa, taken);
+        }
+        return .{ .gpa = gpa, .io = io, .exec = exec, .tests = tests, .by_file = by_file, .file_ends = try ends.toOwnedSlice(gpa), .options = options, .outcomes = outcomes };
+    }
+
+    /// The file of a test named "<path>.test.<name>".
+    fn fileOf(name: []const u8) []const u8 {
+        return name[0..0]; // one file, as before
     }
 
     pub fn deinit(v: *Verify) void {
         for (v.outcomes) |o| v.gpa.free(o.output);
         v.gpa.free(v.outcomes);
+        v.gpa.free(v.by_file);
+        v.gpa.free(v.file_ends);
     }
 
-    /// Job 0 is the batched sequence (when asked for); then one job per
-    /// (test, alone run).
+    /// One job for each file's batched sequence (when asked for); then one
+    /// per (test, alone run).
     fn jobCount(v: *const Verify) u32 {
-        const batched_jobs: u32 = @intFromBool(v.options.batched != 0 and v.tests.len != 0);
-        return batched_jobs + @as(u32, @intCast(v.tests.len)) * v.options.alone;
+        return v.batchedJobs() + @as(u32, @intCast(v.tests.len)) * v.options.alone;
+    }
+
+    fn batchedJobs(v: *const Verify) u32 {
+        return if (v.options.batched == 0) 0 else @intCast(v.file_ends.len);
     }
 
     pub fn execute(v: *Verify) !void {
@@ -105,36 +139,49 @@ pub const Verify = struct {
 
     fn worker(v: *Verify, w: u32) Io.Cancelable!void {
         const total = v.jobCount();
-        const has_batched = v.options.batched != 0 and v.tests.len != 0;
+        const batched_jobs = v.batchedJobs();
         while (true) {
             const job = v.next_job.fetchAdd(1, .monotonic);
             if (job >= total) return;
-            if (has_batched and job == 0) {
-                v.runBatched(w);
+            if (job < batched_jobs) {
+                const start = if (job == 0) 0 else v.file_ends[job - 1];
+                v.runBatched(w, v.by_file[start..v.file_ends[job]]);
                 continue;
             }
-            const k = job - @intFromBool(has_batched);
+            const k = job - batched_jobs;
             const position = k / v.options.alone;
-            const run_number = k % v.options.alone + 1;
-            v.runSequence(w, &.{v.tests[position]}, .alone, run_number);
+            v.runSequence(w, &.{v.tests[position]}, .alone, .{ .number = k % v.options.alone + 1 });
         }
     }
 
-    fn runBatched(v: *Verify, w: u32) void {
-        // The whole selection, `batched` times, as one sequence in one
-        // process (a new one only after a crash or timeout kills it).
-        const sequence = v.gpa.alloc(u32, v.tests.len * v.options.batched) catch {
-            v.record(0, .batched, 1, .{ .status = .launcher_error, .output = &.{} });
+    /// The selected tests of one file, `batched` times, as one sequence in
+    /// one process (a new one only after a crash or timeout kills it).
+    fn runBatched(v: *Verify, w: u32, file: []const u32) void {
+        const sequence = v.gpa.alloc(u32, file.len * v.options.batched) catch {
+            v.record(v.positionOf(file[0]), .batched, 1, .{ .status = .launcher_error, .output = &.{} });
             return;
         };
         defer v.gpa.free(sequence);
-        for (0..v.options.batched) |k| @memcpy(sequence[k * v.tests.len ..][0..v.tests.len], v.tests);
-        v.runSequence(w, sequence, .batched, 0);
+        for (0..v.options.batched) |k| @memcpy(sequence[k * file.len ..][0..file.len], file);
+        v.runSequence(w, sequence, .batched, .{ .per_round = file.len });
     }
 
+    /// A run's number: that of the round, of so many tests each, or itself.
+    const Rounds = union(enum) {
+        per_round: usize,
+        number: u32,
+
+        fn of(r: Rounds, i: usize) u32 {
+            return switch (r) {
+                .per_round => |tests| @intCast(i / tests + 1),
+                .number => |n| n,
+            };
+        }
+    };
+
     /// Runs `sequence` in order, restarting after a crash or timeout. In the
-    /// batched phase a test's run number is its round; alone, `run_number`.
-    fn runSequence(v: *Verify, w: u32, sequence: []const u32, phase: Phase, run_number: u32) void {
+    /// batched phase a test's run number is its round.
+    fn runSequence(v: *Verify, w: u32, sequence: []const u32, phase: Phase, rounds: Rounds) void {
         var i: usize = 0;
         while (i < sequence.len) {
             _ = v.processes.fetchAdd(1, .monotonic);
@@ -145,13 +192,13 @@ pub const Verify = struct {
                     const msg: []u8 = std.fmt.allocPrint(v.gpa, "launcher: could not start the test process: {s}\n", .{
                         if (why.written().len != 0) why.written() else @errorName(err),
                     }) catch &.{};
-                    v.record(v.positionOf(sequence[i]), phase, v.roundOf(phase, i, run_number), .{ .status = .launcher_error, .output = msg });
+                    v.record(v.positionOf(sequence[i]), phase, rounds.of(i), .{ .status = .launcher_error, .output = msg });
                 }
                 return;
             };
             while (i < sequence.len) {
                 const t = sequence[i];
-                const round = v.roundOf(phase, i, run_number);
+                const round = rounds.of(i);
                 i += 1;
                 const res = v.exec.vtable.run(v.exec.ptr, w, t) catch |err| sched.RunResult{
                     .status = .crash,
@@ -163,13 +210,6 @@ pub const Verify = struct {
             }
             v.exec.vtable.stop(v.exec.ptr, w);
         }
-    }
-
-    fn roundOf(v: *const Verify, phase: Phase, i: usize, run_number: u32) u32 {
-        return switch (phase) {
-            .batched => @intCast(i / v.tests.len + 1),
-            .alone => run_number,
-        };
     }
 
     fn positionOf(v: *const Verify, t: u32) usize {
@@ -277,10 +317,30 @@ const Fake = struct {
     }
 };
 
+const one_file = [_][]const u8{ "a.test.zero", "a.test.one", "a.test.two", "a.test.three" };
+
+test "verify: each file's tests are repeated in a process of their own, the files side by side" {
+    var fake: Fake = .{ .gpa = testing.allocator };
+    // Tests 0 and 3 are of one file, 1 and 2 of another, asked for in turns.
+    const names = [_][]const u8{ "a.test.zero", "b.test.one", "b.test.two", "a.test.three" };
+    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1, 3, 2 }, &names, .{ .batched = 5, .alone = 0, .jobs = 2 });
+    defer v.deinit();
+    try testing.expectEqualSlices(u32, &.{ 0, 3, 1, 2 }, v.by_file);
+    try testing.expectEqualSlices(usize, &.{ 2, 4 }, v.file_ends);
+    try v.execute();
+    // One process for each file, and every test five times in its file's.
+    try testing.expectEqual(@as(u32, 2), v.processes.load(.monotonic));
+    for (v.outcomes) |o| try testing.expectEqual(@as(u32, 5), o.batched_runs);
+    try testing.expect(v.outcomes[0].passed(v.options));
+    // Test 1 fails after itself still, in its third round.
+    try testing.expectEqual(Phase.batched, v.outcomes[1].first_bad.?.phase);
+    try testing.expectEqual(@as(u32, 3), v.outcomes[1].first_bad.?.run);
+}
+
 test "verify: a test whose every run takes more than ten seconds is named with its fastest, the slowest first" {
     const seconds = std.time.ns_per_s;
     var fake: Fake = .{ .gpa = testing.allocator, .takes = .{ 11 * seconds, 63 * seconds, 9 * seconds, 1 } };
-    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1, 2, 3 }, .{ .batched = 2, .alone = 2, .jobs = 1 });
+    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1, 2, 3 }, &one_file, .{ .batched = 2, .alone = 2, .jobs = 1 });
     defer v.deinit();
     try v.execute();
     var out: Io.Writer.Allocating = .init(testing.allocator);
@@ -292,7 +352,7 @@ test "verify: a test whose every run takes more than ten seconds is named with i
 
 test "verify: a test that passes every run passes; one that fails once in ten, or only after itself, fails, naming its first bad run" {
     var fake: Fake = .{ .gpa = testing.allocator };
-    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1, 2 }, .{ .batched = 10, .alone = 5, .jobs = 1 });
+    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1, 2 }, &one_file, .{ .batched = 10, .alone = 5, .jobs = 1 });
     defer v.deinit();
     try v.execute();
     // Test 0: 10/10 batched, 5/5 alone.
@@ -323,7 +383,7 @@ test "verify: a test that passes every run passes; one that fails once in ten, o
 
 test "verify: a crash in an alone run fails the test and the next runs go on in new processes, several jobs at once" {
     var fake: Fake = .{ .gpa = testing.allocator };
-    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 3 }, .{ .batched = 2, .alone = 5, .jobs = 3 });
+    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 3 }, &one_file, .{ .batched = 2, .alone = 5, .jobs = 3 });
     defer v.deinit();
     try v.execute();
     try testing.expect(v.outcomes[0].passed(v.options));
@@ -336,7 +396,7 @@ test "verify: a crash in an alone run fails the test and the next runs go on in 
 
 test "verify under ThreadSanitizer: once, in one process, no alone runs" {
     var fake: Fake = .{ .gpa = testing.allocator };
-    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1 }, .{ .batched = 1, .alone = 0 });
+    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1 }, &one_file, .{ .batched = 1, .alone = 0 });
     defer v.deinit();
     try v.execute();
     try testing.expectEqual(@as(u32, 0), v.failures());
@@ -361,7 +421,7 @@ test "real processes: verify mode catches the fixture's test that fails on its t
     }
     var exec = try child_mod.Executor.init(gpa, io, &argv, 30 * std.time.ns_per_s, 2);
     defer exec.deinit();
-    var v = try Verify.init(gpa, io, exec.executor(), &selected, .{ .batched = 10, .alone = 5, .jobs = 2 });
+    var v = try Verify.init(gpa, io, exec.executor(), &selected, md.names, .{ .batched = 10, .alone = 5, .jobs = 2 });
     defer v.deinit();
     try v.execute();
     errdefer std.debug.print("{s}\n", .{v.outcomes[1].output});
