@@ -3116,6 +3116,37 @@ pub fn provenWalk(root: *runtime.Instance) Error!bool {
     return true;
 }
 
+/// The epoch of the read proof of `element`'s document while that proves the
+/// style of `element` (`provenRead`); null else. Each input of any style of the
+/// document, its tree and its attributes among them, is then where it was when
+/// the epoch began: what somebody worked out from those, reading no volatile
+/// style, stands for as long as this answers the same (dom.svg_geometry keeps
+/// the boxes of a drawing so).
+pub fn provenEpoch(element: *runtime.Instance) Error!?u32 {
+    if ((try provenRead(element, false)) == null) return null;
+    const document = instance_bridge.getNodeBase(element).?.documentInstance().?;
+    return hooks.engineOf(document).?.rare.?.read_proof.?.epoch;
+}
+
+/// The style of the element `node` as a read under the epoch that stands
+/// (`provenEpoch`) left it, HELD; null where that read left none, or a
+/// volatile one, which stands for nothing. Debug builds read in full as well
+/// and fail on another style.
+pub fn standingStyle(node: *const NodeBase) Error!?HeldStyle {
+    const state = element_style.existingOfNode(node) orelse return null;
+    const cached = if (state.cached) |*c| c else return null;
+    if (cached.invalidated or cached.@"volatile") return null;
+    const element = node.registeredInstance() orelse return null;
+    if (builtin.mode == .debug) {
+        // (A check's own look is none of the reader's: `Rare.prepares` counts those.)
+        const rare = hooks.engineOf(node.documentInstance().?).?.rare.?;
+        const looked = rare.prepares;
+        defer rare.prepares = looked;
+        if ((try resolvedStyle(element, null)) != cached.style) invariant.fail(@src(), "a standing style is another than a full read's: the read proof misses an input");
+    }
+    return try held_style.hold(element.ctx, cached.style);
+}
+
 /// The styles of a walk `provenWalk` answered for, each read from its
 /// element's cache, found from its node: an element's style slot is at one
 /// distance from its NodeBase whatever the element (dom.element_data.
