@@ -5,10 +5,15 @@
 //! that resolves the element, a fifth of what an element costs that needs no cascade. In Blink such elements have the cache's
 //! ComputedStyle itself.
 //!
-//! Held here: how many styles a list of rows has, and that what happens to one row's reaches no other row.
+//! And a style that comes out anew has, of the groups of values that it is made of, those of the element's last one that say the same: a
+//! layout that asks whether a value of its own moved (dom.layout_source `layoutValuesDiffer`) compares addresses, not 300 values, and a
+//! page with two states keeps its groups once.
+//!
+//! Held here: how many styles a list of rows has, that what happens to one row's reaches no other row, and what two styles share.
 const std = @import("std");
 const testing = std.testing;
 const dom = @import("dom");
+const css = dom.style.css;
 const interfaces = @import("interfaces");
 const runtime = @import("runtime");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -28,6 +33,24 @@ fn styles(page: helpers.Page) !usize {
         try seen.put(testing.allocator, @intFromPtr((state.cached orelse return error.NoCachedStyle).style), {});
     }
     return seen.count();
+}
+
+/// The style of the first row of `#list`, held for the caller.
+fn styleOfFirst(page: helpers.Page) !*css.computed_style.ComputedStyle {
+    const document = page.browser.current_context.?.document_instance.?;
+    const list = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned("list"))) orelse return error.NoList;
+    const row = (dom.instance_bridge.getNodeBase(list) orelse return error.NoList).firstChild() orelse return error.NoRow;
+    const state = dom.style.element_style.existingOf(row.registeredInstance() orelse return error.NoElement) orelse return error.NoStyleState;
+    const style = (state.cached orelse return error.NoCachedStyle).style;
+    style.retain();
+    return style;
+}
+
+/// How many of its groups `style` has that `other` has not.
+fn ownGroups(style: *const css.computed_style.ComputedStyle, other: *const css.computed_style.ComputedStyle) usize {
+    var own: usize = 0;
+    for (style.slots, other.slots) |a, b| own += @intFromBool(a != b);
+    return own;
 }
 
 const rows =
@@ -84,4 +107,33 @@ fn oneOfThem() !void {
 
 test "bst598 one style: what is written to one row, or moves in it, no other has" {
     try helpers.onFreshThread(oneOfThem);
+}
+
+fn sharedGroups() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(rows);
+    try page.run("document.head.insertAdjacentHTML('beforeend', '<style>.x .row { outline-offset: 3px } .y .row { --own: 4px }</style>'); check();");
+    const was = try styleOfFirst(page);
+    defer was.release();
+    // One value moves: every group but its own is the one that it was.
+    try page.run("document.body.className = 'x'; if (getComputedStyle(row[0]).outlineOffset !== '3px') throw new Error('outline'); check();");
+    const now = try styleOfFirst(page);
+    defer now.release();
+    try testing.expect(now != was);
+    try testing.expectEqual(@as(usize, 1), ownGroups(now, was));
+    // The page's sheets change, and nothing that these rows have: no group is another one, though no style is kept from before.
+    try page.run("document.head.insertAdjacentHTML('beforeend', '<style>.never { color: red }</style>'); check();");
+    const again = try styleOfFirst(page);
+    defer again.release();
+    try testing.expectEqual(@as(usize, 0), ownGroups(again, now));
+    // A custom property and the padding that reads it; the outline is as it was at first.
+    try page.run("document.body.className = 'y'; for (const e of row) if (getComputedStyle(e).paddingTop !== '4px') throw new Error('padding');");
+    const other = try styleOfFirst(page);
+    defer other.release();
+    try testing.expect(ownGroups(other, now) <= 2);
+}
+
+test "bst598 one style: a style that comes out anew has the groups of the one before it that say the same" {
+    try helpers.onFreshThread(sharedGroups);
 }
