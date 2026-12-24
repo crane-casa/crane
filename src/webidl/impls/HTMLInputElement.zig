@@ -248,6 +248,8 @@ pub const InternalState = struct {
         /// write/reset/type change; also records last-user-edit provenance.
         editor_text: ?[]u8 = null,
         bad_input: bool = false,
+        /// Where the user is in a date and time control.
+        parts_caret: dom.form_controls.PartsCaret = .{},
         selected_files: ?*runtime.Instance = null,
         selected_files_generation: u64 = 0,
         selected_files_realm: ?runtime.Context = null,
@@ -444,7 +446,8 @@ fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
                 !isIntegral((number - stepBase(instance, input_type)) / step);
         }
     };
-    flags.badInput = input_type == .number and internal.restNow().bad_input;
+    // The value attribute may have given a control a value since whose dirty value flag is false.
+    flags.badInput = internal.restNow().bad_input and value.len == 0;
     return flags;
 }
 
@@ -556,19 +559,28 @@ fn userEdit(instance: *runtime.Instance, edit: dom.form_controls.UserEdit) !void
     // HTML Number state: the UI's text and the sanitized value are separate.
     // Blink NumberInputType::ConvertFromVisibleValue/HasBadInput retain the
     // inner editor and accept a trailing decimal separator while editing.
-    const visible = if (input_type == .number and raw.len > 1 and raw[raw.len - 1] == '.' and parseValidFloat(raw[0 .. raw.len - 1]) != null)
+    const visible = edit.value orelse if (input_type == .number and raw.len > 1 and raw[raw.len - 1] == '.' and parseValidFloat(raw[0 .. raw.len - 1]) != null)
         raw[0 .. raw.len - 1]
     else
         raw;
     var sanitized = try sanitize(internal.allocator, instance, input_type, visible);
     defer sanitized.deinit(internal.allocator);
     const empty = sanitized.isEmpty();
-    try internal.setValue(sanitized.asSlice());
+    const is_same = edit.value != null and same: {
+        const old = try valueIn(instance, input_type);
+        defer internal.allocator.free(old);
+        break :same std.mem.eql(u8, old, sanitized.asSlice());
+    };
+    // Parts that make no other value leave the dirty value flag as it is, as in Chrome.
+    if (is_same) internal.clearEditor() else try internal.setValue(sanitized.asSlice());
     dom.style.dynamicStateChanged(instance);
     dom.style.engine.resource_loading.font_loading.controlValueChanged(instance, internal.has_style_state);
     if (dom.inspector_probes.active()) dom.inspector_probes.controlValueChanged(instance);
     rest.editor_text = raw;
-    rest.bad_input = input_type == .number and raw.len != 0 and empty;
+    // The text of a number that is none, and the parts of a date that is none: "suffering from bad
+    // input" (HTML 4.10.21.1, 4.10.5.1.7 to 4.10.5.1.12).
+    rest.bad_input = (input_type == .number or edit.value != null) and raw.len != 0 and empty;
+    if (edit.value != null) return;
     // HTML 4.10.19.3–4: only this non-IDL path records a user edit.
     const previous_selection = internal.selection;
     internal.selection = .{ .start = edit.selection_start, .end = edit.selection_end, .direction = .none };
@@ -576,6 +588,11 @@ fn userEdit(instance: *runtime.Instance, edit: dom.form_controls.UserEdit) !void
     // direction change, coalescing through this control's existing flag.
     if (!std.meta.eql(previous_selection, internal.selection))
         dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
+}
+
+fn partsCaret(instance: *runtime.Instance) ?*dom.form_controls.PartsCaret {
+    const rest = (getInternal(instance) orelse return null).restOf() catch return null;
+    return &rest.parts_caret;
 }
 
 /// ElementStyle notifies once, on creation, so value writes can use the
@@ -599,7 +616,7 @@ pub fn installHooks() void {
         .legacy_pre_activation = &legacyPreActivation,
         .legacy_canceled_activation = &legacyCanceledActivation,
     });
-    dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations, .selected_coordinate = &selectedCoordinate });
+    dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .parts_caret = &partsCaret, .stepped_value = &steppedValue, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations, .selected_coordinate = &selectedCoordinate });
     // An input removed from its tree while script held no wrapper of it is
     // an orphan nothing deinits: the states no deinit reached free their
     // value, editor text and custom validity at their Browser's end
@@ -1979,20 +1996,52 @@ fn numberAttributeForStep(instance: *runtime.Instance, comptime name: []const u8
 
 /// § 4.10.5.4 stepUp(n) / stepDown(n).
 fn stepValue(instance: *runtime.Instance, n: i32, comptime up: bool) !void {
-    const allocator = instance.ctx.allocator;
     const input_type = typeOf(instance);
     // 1. The method does not apply: InvalidStateError.
     if (!input_type.numeric()) return error.InvalidStateError;
     // 2. No allowed value step: InvalidStateError.
     const allowed_step = allowedValueStep(instance, input_type) orelse return error.InvalidStateError;
+    // Browsers use the SIGNED count (Blink InputType::ApplyStep; WebKit applyStep).
+    // 3-10.
+    const result = try stepped(instance, input_type, allowed_step, if (up) @as(i64, n) else -@as(i64, n)) orelse return;
+    // 11-12. Set the value to its string.
+    const text = try numberToString(instance.ctx.allocator, input_type, result);
+    defer instance.ctx.allocator.free(text);
+    try set_value(instance, runtime.DOMString.initInterned(text));
+}
+
+/// What a user's key makes of a number, one step up or down (HTML 4.10.5.1.12 leaves the
+/// control to the user agent): the caller's to end. Null where the number stays what it is.
+/// The values are those of the two methods, as in Firefox: Chrome's `applyStep` comes to a
+/// bound that is off the steps first, and takes a number out of an empty range.
+fn steppedValue(instance: *runtime.Instance, up: bool) anyerror!?runtime.DOMString {
+    const input_type = typeOf(instance);
+    if (input_type != .number) return null;
+    const result = try stepped(instance, input_type, allowedValueStep(instance, input_type), if (up) 1 else -1) orelse return null;
+    const allocator = instance.ctx.allocator;
+    const current = try currentValue(instance);
+    defer allocator.free(current);
+    if (stringToNumber(input_type, current)) |number| if (number == result) return null;
+    const text = try numberToString(allocator, input_type, result);
+    defer allocator.free(text);
+    return try runtime.DOMString.initDupe(allocator, text);
+}
+
+/// The value after `count` steps up, or down where it is negative: steps 3 to 10 of the two
+/// methods, null where one of them returns. `allowed_step` is null for `step=any`, which
+/// has none and which the methods refuse: a user's key goes on by 1 from where the number is.
+fn stepped(instance: *runtime.Instance, input_type: InputType, allowed_step: ?f64, count: i64) !?f64 {
+    const allocator = instance.ctx.allocator;
     const decimal = input_type == .number or input_type == .range;
     // Blink/WebKit use Decimal for ApplyStep. Keep the original decimal
     // strings in f128 through the arithmetic, narrowing only for the
     // state's final number-to-string conversion (as for stepMismatch).
-    const step: f128 = if (decimal) blk: {
-        const candidate = numberAttributeForStep(instance, "step") orelse break :blk allowed_step;
-        break :blk if (candidate > 0) candidate else allowed_step;
-    } else allowed_step;
+    const step: f128 = blk: {
+        const allowed = allowed_step orelse break :blk 1;
+        if (!decimal) break :blk allowed;
+        const candidate = numberAttributeForStep(instance, "step") orelse break :blk allowed;
+        break :blk if (candidate > 0) candidate else allowed;
+    };
     const minimum: ?f128 = if (minimumOf(instance, input_type)) |value|
         (if (decimal) numberAttributeForStep(instance, "min") orelse value else value)
     else
@@ -2001,16 +2050,18 @@ fn stepValue(instance: *runtime.Instance, n: i32, comptime up: bool) !void {
         (if (decimal) numberAttributeForStep(instance, "max") orelse value else value)
     else
         null;
-    const base: f128 = if (decimal)
+    // What the steps are counted from; null where every number is one.
+    const steps_from: ?f128 = if (allowed_step == null)
+        null
+    else if (decimal)
         numberAttributeForStep(instance, "min") orelse numberAttributeForStep(instance, "value") orelse 0
     else
         stepBase(instance, input_type);
     if (minimum != null and maximum != null) {
         // 3. A minimum greater than the maximum: nothing.
-        if (minimum.? > maximum.?) return;
+        if (minimum.? > maximum.?) return null;
         // 4. No allowed value between them: nothing.
-        const first = alignedStep(minimum.?, base, step, true);
-        if (first > maximum.?) return;
+        if (steps_from) |base| if (alignedStep(minimum.?, base, step, true) > maximum.?) return null;
     }
     // 5. The value as a number, or zero.
     const current = try currentValue(instance);
@@ -2022,25 +2073,25 @@ fn stepValue(instance: *runtime.Instance, n: i32, comptime up: bool) !void {
         0;
     // 6.
     const before = value;
-    // 7: browsers use the SIGNED count, and count an off-step snap as the
-    // first requested step (Blink InputType::ApplyStep; WebKit applyStep).
+    // 7: browsers count an off-step snap as the first requested step.
     // This differs from the text's method-name direction / one-snap branch.
-    const signed_count: i64 = if (up) @as(i64, n) else -@as(i64, n);
-    var count = signed_count;
-    const mismatch = forms.numericStepMismatch(value, base, step);
-    if (mismatch and count != 0) {
-        value = alignedStep(value, base, step, count > 0);
-        count += if (count < 0) @as(i64, 1) else -1;
+    var left = count;
+    const mismatch = if (steps_from) |base| forms.numericStepMismatch(value, base, step) else false;
+    if (mismatch and left != 0) {
+        value = alignedStep(value, steps_from.?, step, left > 0);
+        left += if (left < 0) @as(i64, 1) else -1;
     }
-    value += step * @as(f128, @floatFromInt(count));
-    if (!mismatch or n != 0) value = base + @round((value - base) / step) * step;
+    value += step * @as(f128, @floatFromInt(left));
+    if (steps_from) |base| if (!mismatch or count != 0) {
+        value = base + @round((value - base) / step) * step;
+    };
     // 8. Below the minimum: the smallest step at or above it.
     if (minimum) |min| {
-        if (value < min) value = alignedStep(min, base, step, true);
+        if (value < min) value = if (steps_from) |base| alignedStep(min, base, step, true) else min;
     }
     // 9. Above the maximum: the largest step at or below it.
     if (maximum) |max| {
-        if (value > max) value = alignedStep(max, base, step, false);
+        if (value > max) value = if (steps_from) |base| alignedStep(max, base, step, false) else max;
     }
     // 10. Moving the wrong way: nothing, unless step 5 replaced an invalid
     // value with zero. Chrome/Firefox allow that initial bound clamp;
@@ -2048,13 +2099,9 @@ fn stepValue(instance: *runtime.Instance, n: i32, comptime up: bool) !void {
     // spec change: use the majority, as Blink ApplyStep(current_was_invalid).
     // Use the requested direction even when an off-step snap consumed the
     // last step. The remaining count may already be zero.
-    if (current_number != null and ((signed_count < 0 and value > before) or (signed_count > 0 and value < before))) return;
-    // 11-12. Set the value to its string.
+    if (current_number != null and ((count < 0 and value > before) or (count > 0 and value < before))) return null;
     const result: f64 = @floatCast(value);
-    if (!std.math.isFinite(result)) return;
-    const text = try numberToString(allocator, input_type, result);
-    defer allocator.free(text);
-    try set_value(instance, runtime.DOMString.initInterned(text));
+    return if (std.math.isFinite(result)) result else null;
 }
 
 fn alignedStep(value: f128, base: f128, step: f128, up: bool) f128 {

@@ -790,6 +790,8 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
         if (fire_events and isElement(entry)) commitUserEdit(entry);
         if (!old_chain.isLive(i)) continue;
         const document = nodeDocument(entry);
+        // What is typed into it from here on is another step of the history.
+        if (document) |d| if (isElement(entry)) @import("execcommand/undo.zig").focusLeft(d, entry);
         const document_generation = if (document) |d| runtime.SlabAllocator.generationOf(d) else 0;
         // Browsers over the spec's later designation in step 4.1:
         // Blink Document::SetFocusedElement, WebKit Document::setFocusedElement,
@@ -837,6 +839,7 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
                     // `focus` find it there; those of `blur` have run, and one may have written
                     // the field.
                     if (entry == new_focus_target) @import("selection_focus.zig").intoTextControl(entry, trigger == .keyboard);
+                    if (entry == new_focus_target) @import("forms/date_parts.zig").enter(entry);
                 }
             }
         } else if (isDocument(entry)) {
@@ -1763,6 +1766,8 @@ fn takePendingEdit(element: *Instance) bool {
 /// finds nothing pending.
 pub fn commitUserEdit(entry: *Instance) void {
     if (!form_associated.isInput(entry) and !form_associated.isTextArea(entry)) return;
+    // A date and time control has said its changes, but for what is typed into its part still.
+    if (@import("forms/date_parts.zig").leave(entry)) return;
     if (!takePendingEdit(entry)) return;
     // HTML focus update step 2.1: commit user validity before change.
     dom.form_controls.setUserValidity(entry, true) catch {};
