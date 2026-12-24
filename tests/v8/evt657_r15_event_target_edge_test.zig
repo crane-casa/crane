@@ -45,7 +45,7 @@ fn expectEdge(realm: runtime.Context, comptime event: []const u8, comptime targe
     const wrapper = try wrapperOf(realm, "events." ++ event);
     // (And behind it the one for its record's name: engines/v8/young_objects.zig.)
     try testing.expectEqual(@as(c_int, 1 + @as(c_int, @intFromBool(@import("v8").young_objects.enabled))), ffi.v8_Object_InternalFieldCount(wrapper));
-    const held = ffi.v8_test_Object_GetTracedField(isolate, wrapper, 0);
+    const held = ffi.v8_Object_TracedField(isolate, wrapper, 0);
     defer if (held) |h| ffi.v8_Global_Dispose(h);
     const wanted = target orelse return testing.expect(held == null);
     try testing.expect(held != null);

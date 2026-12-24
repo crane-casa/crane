@@ -108,6 +108,9 @@ comptime {
 pub const iterator_target_field: u32 = constant("iterator_target_field");
 pub const iterator_place_field: u32 = constant("iterator_place_field");
 
+/// The field of an observable array's handler that has its list (observable_array.zig).
+pub const observable_array_list_field: u32 = constant("observable_array_list_field");
+
 /// How many pieces a text may be put together of, for `flatPieces`: `translate(${x}px, ${y}px)` has four or five.
 pub const most_pieces = 8;
 
@@ -384,6 +387,53 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// `receiverField` of the object of a fast call (`objectOfLocal`), for whose map V8 compiled it.
         pub inline fn objectField(object: Tagged, comptime index: u32) Tagged {
             return taggedField(object, placed("internal_fields_offset") + index * placed("internal_field_size"));
+        }
+
+        /// The object a handle holds, one that is not empty: its tagged address, valid until the next thing that can collect.
+        pub inline fn objectOfHandle(handle: *const anyopaque) Tagged {
+            return load(Tagged, load(usize, @intFromPtr(handle), 0), 0);
+        }
+
+        /// The items of the value `array`, compressed, when it is an Array just like `like`, one that `v8::Array::New` made of
+        /// the items it was given: of the same map, so of the same realm, with that realm's Array.prototype as its
+        /// prototype, no property of its own but its items, and each of them there (V8's PACKED_ELEMENTS). Then `Array::Get` reads each
+        /// from the one block they are in, and asks nobody. Null for any other value. In V8's heap: valid until the next
+        /// thing that can collect.
+        pub inline fn packedItems(isolate: *Isolate, array: Tagged, like: Tagged) ?[]align(1) const u32 {
+            if (!isHeapObject(array) or mapOf(array) != mapOf(like)) return null;
+            const items = itemsOf(array);
+            if (comptime compared) for (0..@max(items.len, 1)) |i| {
+                var length: u32 = 0;
+                const item = ffi.v8_Debug_ArrayItem(isolate, array, @intCast(i), &length);
+                agree(length == items.len and (i >= items.len or item == expand(array, items[i])), @src());
+            };
+            return items;
+        }
+
+        inline fn itemsOf(array: Tagged) []align(1) const u32 {
+            const length = load(u32, array, placed("array_length_offset") -% heap_object_tag) >> smi_shift;
+            const block = taggedField(array, placed("object_elements_offset"));
+            return @as([*]align(1) const u32, @ptrFromInt(block +% (placed("elements_header_size") -% heap_object_tag)))[0..length];
+        }
+
+        /// What the word `compressed` of an object in `object`'s cage names (`taggedField`).
+        pub inline fn expand(object: Tagged, compressed: u32) Tagged {
+            return (object & ~@as(usize, placed("cage_base_alignment") - 1)) +% compressed;
+        }
+
+        /// `ReturnValue::Set` of the item at `index` of the Array in field `field` of `this`, one of `packedItems`' kind whose items are
+        /// all objects. False, and nothing set, past its end.
+        pub inline fn returnPackedItem(isolate: *Isolate, info: *const FunctionCallbackInfo, comptime field: u32, index: u32) bool {
+            const array = receiverField(info, field);
+            const items = itemsOf(array);
+            if (index >= items.len) return false;
+            const item = expand(array, items[index]);
+            if (comptime compared) {
+                var length: u32 = 0;
+                agree(ffi.v8_Debug_ArrayItem(isolate, array, index, &length) == item and length == items.len and isHeapObject(item), @src());
+            }
+            setReturn(info, item);
+            return true;
         }
 
         /// `Object::SetInternalField` of `this` with the small integer `value`: the tagged half of field `index`'s slot, which the object's

@@ -678,7 +678,7 @@ fn buildRule(session: *PageSession, contexts: *Contexts, rule: *Rule, record: ?*
         .selectorList = try selectorList(arena, rule, data, c),
         .origin = origin,
         .style = try buildStyle(arena, .{
-            .block = rule.block(),
+            .block = try rule.block(),
             .data = data,
             .text = if (c) |ctx| ctx.sheet.text else "",
             .lines = if (c) |ctx| &ctx.lines else null,
@@ -1107,7 +1107,7 @@ fn keyframeObject(arena: Allocator, c: *SheetContext, keyframe: *Rule) !C.CSSKey
         .styleSheetId = c.sheet.id,
         .origin = c.sheet.origin,
         .keyText = .{ .text = keyframe.prelude, .range = if (data) |d| sourceRangeOf(c, d.header) else null },
-        .style = try buildStyle(arena, .{ .block = keyframe.block(), .data = data, .text = c.sheet.text, .lines = &c.lines, .sheet_id = c.sheet.id }),
+        .style = try buildStyle(arena, .{ .block = keyframe.blockPlace(), .data = data, .text = c.sheet.text, .lines = &c.lines, .sheet_id = c.sheet.id }),
     };
 }
 
@@ -1315,7 +1315,7 @@ fn setStyleText(session: *PageSession, edit: C.StyleDeclarationEdit) !C.CSSStyle
     if (!css_source.hasProperties(source.data.items[index].kind)) return session.fail("Source range didn't match existing style source range");
     var mapping = try sheet.mapping(arena);
     const rule = mapping.ruleFor(index) orelse return session.fail("Source range didn't match existing style source range");
-    const block = rule.block() orelse return session.fail("Source range didn't match existing style source range");
+    const block = try rule.block() orelse return session.fail("Source range didn't match existing style source range");
     const document = editContext(session, sheet.record) orelse return session.fail("Source range didn't match existing style source range");
     var context = try dom.style.engine.resource_loading.ParseContext.forSheet(sheet.record, document, edit.text);
     defer context.deinit();
@@ -1325,7 +1325,7 @@ fn setStyleText(session: *PageSession, edit: C.StyleDeclarationEdit) !C.CSSStyle
     // TakeSerializedStyle: the rule's style over the new source data.
     var contexts: Contexts = .{};
     const c = (try contexts.of(session, sheet.record)).?;
-    return buildStyle(arena, .{ .block = rule.block(), .data = c.mapping.sourceFor(rule), .text = sheet.text, .lines = &c.lines, .sheet_id = sheet.id });
+    return buildStyle(arena, .{ .block = try rule.block(), .data = c.mapping.sourceFor(rule), .text = sheet.text, .lines = &c.lines, .sheet_id = sheet.id });
 }
 
 pub fn setRuleSelector(session: *PageSession, params: C.setRuleSelector.Params) !C.setRuleSelector.Result {
@@ -1940,7 +1940,7 @@ pub fn setEffectivePropertyValueForNode(session: *PageSession, params: C.setEffe
             i -= 1;
             const m = insp.matched_rules[i];
             if (m.origin == .user_agent) continue;
-            const rule_block = m.rule.block() orelse continue;
+            const rule_block = try m.rule.block() orelse continue;
             var buf: std.ArrayList(u8) = .empty;
             defer buf.deinit(rule_block.allocator);
             try rule_block.getPropertyValue(params.propertyName, &buf);

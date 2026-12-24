@@ -256,7 +256,10 @@ fn uniqueAttributesFlood() !void {
     defer page.close();
     // 1,000 rows whose style attributes no other row holds, then three rows
     // with one new content, then a row with the 401st row's content. Built
-    // first, read after: no read dirties a style.
+    // first, read after: no read dirties a style. Each declaration is
+    // important, which gives its element a cascade of its own: what others
+    // declare is computed over the style of the rules, and has no entry
+    // (GitHub #1084).
     try page.run(
         \\document.head.insertAdjacentHTML('beforeend', '<style>.row { display: block; margin: 2px 0; color: #333; }</style>');
         \\document.body.innerHTML = '<div id="list"></div>';
@@ -264,9 +267,9 @@ fn uniqueAttributesFlood() !void {
         \\  const list = document.getElementById('list');
         \\  const make = (style) => { const e = document.createElement('div'); e.className = 'row'; e.setAttribute('style', style); list.append(e); return e; };
         \\  globalThis.flood = [];
-        \\  for (let i = 0; i < 1000; i++) flood.push(make('margin-top: ' + i + 'px'));
-        \\  globalThis.repeats = [make('margin-top: 5000px'), make('margin-top: 5000px'), make('margin-top: 5000px')];
-        \\  globalThis.again = make('margin-top: 400px');
+        \\  for (let i = 0; i < 1000; i++) flood.push(make('margin-top: ' + i + 'px !important'));
+        \\  globalThis.repeats = [1, 2, 3].map(() => make('margin-top: 5000px !important'));
+        \\  globalThis.again = make('margin-top: 400px !important');
         \\  for (let i = 0; i < 1000; i++) if (getComputedStyle(flood[i]).marginTop !== i + 'px') throw new Error('row ' + i);
         \\}
     );

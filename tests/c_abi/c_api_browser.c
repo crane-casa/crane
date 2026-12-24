@@ -519,3 +519,29 @@ CRANE_C_CASE(browser_enable_test_utils) {
     CHECK_EVAL(b, tab, "typeof TestUtils", "{\"type\":\"string\",\"value\":\"undefined\"}");
     return 0;
 }
+
+CRANE_C_CASE(browser_enable_automation) {
+    /* navigator.webdriver (WebDriver 4, GitHub #165): false by default, true
+     * for an embedder that runs the Browser for a program, and false for an
+     * older embedder's struct, which ends before the field. */
+    crane_browser_options_t options = crane_c_options();
+    crane_browser_t *b = NULL;
+    crane_tab_id tab = 0;
+    CHECK_OK(crane_c_browser(t, &options, &b));
+    CHECK_OK(crane_c_open(b, NULL, &tab));
+    CHECK_EVAL(b, tab, "navigator.webdriver", "{\"type\":\"boolean\",\"value\":false}");
+
+    crane_browser_options_t on = crane_c_options();
+    on.enable_automation = true;
+    CHECK_OK(crane_c_browser(t, &on, &b));
+    CHECK_OK(crane_c_open(b, NULL, &tab));
+    CHECK_EVAL(b, tab, "navigator.webdriver", "{\"type\":\"boolean\",\"value\":true}");
+
+    crane_browser_options_t older = crane_c_options();
+    older.struct_size = (uint32_t)offsetof(crane_browser_options_t, enable_automation);
+    older.enable_automation = true;
+    CHECK_OK(crane_c_browser(t, &older, &b));
+    CHECK_OK(crane_c_open(b, NULL, &tab));
+    CHECK_EVAL(b, tab, "navigator.webdriver", "{\"type\":\"boolean\",\"value\":false}");
+    return 0;
+}

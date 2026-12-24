@@ -199,6 +199,9 @@ pub const MatchedPropertiesCache = struct {
     /// Lookups answered and not (counters for tests and measurements).
     hits: u32 = 0,
     misses: u32 = 0,
+    /// The styles made of an entry's by computing a style attribute over it
+    /// (engine.zig, `styleOver`; a counter for tests).
+    over: u32 = 0,
     /// Full correspondences `find` ran (`corresponds`), and values `add`'s
     /// adoption compared (counters for tests and measurements).
     correspondences: u32 = 0,
@@ -262,6 +265,8 @@ pub const MatchedPropertiesCache = struct {
         inputs: Inputs,
         /// The cascade took a non-inherited value from the parent.
         parent_non_inherited: bool,
+        /// What a style attribute computed over this style has to know of it.
+        facts: css.cascade.RulesFacts,
         /// The parent value that rejected the last lookup this entry did not
         /// stand for (null: none yet), compared before every other check:
         /// a lookup whose parent holds another value there is rejected in a
@@ -275,7 +280,17 @@ pub const MatchedPropertiesCache = struct {
 
     const Bucket = struct {
         len: u8 = 0,
+        /// The rules of this key make no style that stands for them alone
+        /// (`rulesNext`).
+        refused: bool = false,
         items: [per_key]Entry = undefined,
+    };
+
+    /// What rules alone make of an element (`rulesStyle`), borrowed.
+    pub const Rules = struct {
+        style: *const ComputedStyle,
+        facts: css.cascade.RulesFacts,
+        parent_non_inherited: bool,
     };
 
     pub fn create(allocator: Allocator) Allocator.Error!*MatchedPropertiesCache {
@@ -383,6 +398,34 @@ pub const MatchedPropertiesCache = struct {
     /// (its cascade took a non-inherited value from the parent), for the
     /// parent's child_explicit_inheritance ([ruling stylerecalc1-24]).
     pub fn findReporting(self: *MatchedPropertiesCache, lookup: Lookup, parent_non_inherited: *bool) ?*const ComputedStyle {
+        const entry = self.findEntry(lookup) orelse return null;
+        parent_non_inherited.* = entry.hit.?.parent_non_inherited;
+        return entry.holder;
+    }
+
+    /// The style that the rules of `lookup` make by themselves of any element under
+    /// such a parent, for an element that declares something more (engine.zig,
+    /// `styleOver`): `find`, with what computing over it asks.
+    pub fn rulesStyle(self: *MatchedPropertiesCache, lookup: Lookup) ?Rules {
+        const entry = self.findEntry(lookup) orelse return null;
+        return .{ .style = entry.holder, .facts = entry.hit.?.facts, .parent_non_inherited = entry.hit.?.parent_non_inherited };
+    }
+
+    /// Whether to make that style, which `rulesStyle` did not find: not for the first
+    /// element of its rules, which may be the only one - its own style, added under
+    /// this key (`Lookup.shape`), tells the next - nor for rules whose style stands
+    /// for no other element's, nor where the key has no place for it.
+    pub fn rulesNext(self: *const MatchedPropertiesCache, lookup: Lookup) bool {
+        const bucket = self.buckets.getPtr(lookup.key) orelse return false;
+        return !bucket.refused and bucket.len < per_key;
+    }
+
+    /// The style just made of the rules of `lookup` was not kept to stand for them.
+    pub fn refuseRules(self: *MatchedPropertiesCache, lookup: Lookup) void {
+        if (self.buckets.getPtr(lookup.key)) |bucket| bucket.refused = true;
+    }
+
+    fn findEntry(self: *MatchedPropertiesCache, lookup: Lookup) ?*const Entry {
         self.enter(lookup.generation);
         // No parent (the root): no entry stands for it.
         if (lookup.parent) |parent| if (self.buckets.getPtr(lookup.key)) |bucket| {
@@ -397,8 +440,7 @@ pub const MatchedPropertiesCache = struct {
                 entry.last_used = self.tick();
                 hit.served = true;
                 self.hits +%= 1;
-                parent_non_inherited.* = hit.parent_non_inherited;
-                return entry.holder;
+                return entry;
             }
         };
         self.misses +%= 1;
@@ -431,32 +473,9 @@ pub const MatchedPropertiesCache = struct {
         // sighting when the last prune found such entries serving no hit
         // (`admits`).
         if (found == null and lookup.shape != null and !self.admits(lookup.key)) return;
-        // Adoption, the most recent entry first (Blink's Find scans
-        // backwards): every group and custom property record the cascade
-        // made that holds an entry's values becomes the entry's. The scan
-        // is bounded by what is left to share (lane style1 b4): a group
-        // adopted from one entry is compared with no other, and one that no
-        // entry holds equal is compared first at the value where its group
-        // last differed - one value per entry when elements differ where
-        // they differed before (a sibling-index() width, an inline margin).
-        var scan = style.adoption();
-        var custom_alone = style.customHeldAlone();
-        if (found) |bucket| {
-            var i = bucket.len;
-            while (i > 0 and (scan.pending.mask != 0 or custom_alone)) {
-                i -= 1;
-                const entry = &bucket.items[i];
-                var adopted = style.adoptEqualGroupsIn(entry.holder, &scan, &self.difference_hints);
-                if (custom_alone) {
-                    adopted += style.adoptEqualCustom(entry.holder);
-                    custom_alone = style.customHeldAlone();
-                }
-                if (adopted != 0) entry.last_used = self.tick();
-            }
-            self.adoption_compares +%= scan.compared;
-        }
+        const alone = if (found) |bucket| self.adopt(bucket, style) else style.customHeldAlone() or style.adoption().pending.mask != 0;
         // Nothing of its own left to share and no hit to serve: not kept.
-        if (!cacheable and scan.pending.mask == 0 and !custom_alone) return;
+        if (!cacheable and !alone) return;
         const bucket = found orelse made: {
             const gop = self.buckets.getOrPut(self.allocator, lookup.key) catch return;
             gop.value_ptr.* = .{};
@@ -472,7 +491,7 @@ pub const MatchedPropertiesCache = struct {
         // (+1,657 instructions per resolution on the all-miss full-key bench)
         // and bought no hit on any measured page.
         if (bucket.len == per_key) return;
-        const entry = self.makeEntry(lookup, if (cacheable) dependencies.?.parent_non_inherited else null, style) catch {
+        const entry = self.makeEntry(lookup, if (cacheable) dependencies else null, style) catch {
             if (bucket.len == 0) _ = self.buckets.swapRemove(lookup.key);
             return;
         };
@@ -482,10 +501,51 @@ pub const MatchedPropertiesCache = struct {
         if (self.entries > limit) self.prune();
     }
 
-    fn makeEntry(self: *MatchedPropertiesCache, lookup: Lookup, parent_non_inherited: ?bool, style: *const ComputedStyle) Allocator.Error!Entry {
+    /// Adoption, the most recent entry first (Blink's Find scans
+    /// backwards): every group and custom property record the cascade
+    /// made that holds an entry's values becomes the entry's. The scan
+    /// is bounded by what is left to share (lane style1 b4): a group
+    /// adopted from one entry is compared with no other, and one that no
+    /// entry holds equal is compared first at the value where its group
+    /// last differed - one value per entry when elements differ where
+    /// they differed before (a sibling-index() width, an inline margin).
+    /// Whether `style` still has a group or a record of its own.
+    fn adopt(self: *MatchedPropertiesCache, bucket: *Bucket, style: *ComputedStyle) bool {
+        var scan = style.adoption();
+        var custom_alone = style.customHeldAlone();
+        var i = bucket.len;
+        while (i > 0 and (scan.pending.mask != 0 or custom_alone)) {
+            i -= 1;
+            const entry = &bucket.items[i];
+            var adopted = style.adoptEqualGroupsIn(entry.holder, &scan, &self.difference_hints);
+            if (custom_alone) {
+                adopted += style.adoptEqualCustom(entry.holder);
+                custom_alone = style.customHeldAlone();
+            }
+            if (adopted != 0) entry.last_used = self.tick();
+        }
+        self.adoption_compares +%= scan.compared;
+        return scan.pending.mask != 0 or custom_alone;
+    }
+
+    /// `style` was made over the one that the rules of `lookup` make
+    /// (`rulesStyle`): it takes the groups of one made so before that has the same
+    /// in them, as where a style attribute says the same for many, and the first
+    /// two are kept for that.
+    pub fn addOver(self: *MatchedPropertiesCache, lookup: Lookup, style: *ComputedStyle) void {
+        self.over +%= 1;
+        const bucket = self.buckets.getPtr(lookup.key) orelse return;
+        if (!self.adopt(bucket, style) or bucket.len > per_key / 2) return;
+        bucket.items[bucket.len] = self.makeEntry(lookup, null, style) catch return;
+        bucket.len += 1;
+        self.entries += 1;
+        if (self.entries > limit) self.prune();
+    }
+
+    fn makeEntry(self: *MatchedPropertiesCache, lookup: Lookup, dependencies: ?css.cascade.Dependencies, style: *const ComputedStyle) Allocator.Error!Entry {
         const holder = try style.clone(self.allocator);
         errdefer holder.destroy();
-        const non_inherited = parent_non_inherited orelse {
+        const read = dependencies orelse {
             noteHeldStyle(holder, .hold);
             return .{ .holder = holder, .last_used = self.tick() };
         };
@@ -510,7 +570,8 @@ pub const MatchedPropertiesCache = struct {
             .matched = matched,
             .pseudo = lookup.pseudo,
             .inputs = lookup.inputs,
-            .parent_non_inherited = non_inherited,
+            .parent_non_inherited = read.parent_non_inherited,
+            .facts = .of(lookup.matched, read),
         };
         noteHeldStyle(holder, .hold);
         noteHeldStyle(hit.parent, .hold);

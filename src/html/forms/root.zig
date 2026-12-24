@@ -1,6 +1,7 @@
 //! HTML 4.10.21: shared native-control constraint validation algorithms.
 const std = @import("std");
 const runtime = @import("runtime");
+const dom = @import("dom");
 const form_associated = @import("../form_associated.zig");
 pub const ValidityFlags = @import("dictionaries").ValidityStateFlags;
 pub const options = @import("options.zig");
@@ -69,7 +70,6 @@ pub fn numericStepMismatch(value: f128, base: f128, step: f128) bool {
 /// nested CEReactions scope and run callbacks before the rest of form.reset.
 pub fn replaceText(parent: *runtime.Instance, value: runtime.DOMString) !void {
     const interfaces = @import("interfaces");
-    const dom = @import("dom");
     const parent_base = dom.instance_bridge.getNodeBase(@ptrCast(parent)) orelse return error.InvalidStateError;
     var text: ?*runtime.Instance = null;
     errdefer if (text) |node| dom.node_creation.destroyUninserted(node);
@@ -216,11 +216,45 @@ pub fn validationMessage(allocator: std.mem.Allocator, candidate: bool, flags: V
 /// returns false for this invocation.
 pub fn checkValidity(instance: *runtime.Instance, candidate: bool, flags: ValidityFlags) !bool {
     if (!candidate or isValid(flags)) return true;
+    _ = try sayInvalid(instance);
+    return false;
+}
+
+/// HTML "report validity steps" 1–2 (GitHub #1020).
+pub fn reportValidity(instance: *runtime.Instance, candidate: bool, flags: ValidityFlags) !bool {
+    if (!candidate or isValid(flags)) return true;
+    // Step 1.2: "If report is true, then report the problems with the
+    // constraints of this element to the user."
+    if (try sayInvalid(instance)) _ = showProblem(instance);
+    return false;
+}
+
+/// "The result of firing an event named invalid at element, with the cancelable
+/// attribute initialized to true": false for one that was canceled.
+fn sayInvalid(instance: *runtime.Instance) !bool {
     // No engine means no listener can run. Do not make an event that
     // releaseIfUnwrapped would leave ownerless, following the pre-event break
     // in HTMLFormElement.validateCustomControls at base 63d0e68b2a.
     if (!instance.ctx.hasEngine()) return false;
-    try form_associated.fireSimpleEvent(instance, "invalid", .{ .cancelable = true });
+    return dom.fire_event.fire(instance, "invalid", .{ .cancelable = true });
+}
+
+/// What a page sees of a problem being reported to its user: `element`, or a
+/// form-associated custom element's validation anchor, gets the focus and is
+/// brought into view, which "interactively validate the constraints" step 3
+/// leaves to the user agent and Chrome (Blink's ListedElement::
+/// ShowValidationMessage), Firefox (HTMLFormElement::CheckValidFormSubmission)
+/// and Safari (ValidatedFormListedElement::focusAndShowValidationMessage) do.
+/// No message is drawn. False for one that cannot have the focus - it is not
+/// rendered, say: a form goes on to its next field, as in Chrome and Safari.
+pub fn showProblem(element: *runtime.Instance) bool {
+    const focus = @import("../focus.zig");
+    const anchor = if (form_associated.isFormAssociatedCustom(element)) dom.custom_elements.validationAnchor(element) else null;
+    for ([_]*runtime.Instance{ anchor orelse element, element }) |at| {
+        if (!focus.isFocusableArea(at) and focus.getFocusableArea(at, .other) == null) continue;
+        focus.focusMethod(at, null, false);
+        return true;
+    }
     return false;
 }
 

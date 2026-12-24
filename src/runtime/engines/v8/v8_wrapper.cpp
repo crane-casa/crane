@@ -4856,6 +4856,20 @@ static constexpr size_t kPlatformAnchorLinkOffset = offsetof(PlatformAnchor, lin
 /// Number, `iterator_objects.Place`. A target is an object, null once the
 /// iterator let go of it, and undefined in the one a realm prepares.
 enum IteratorField : int { kIteratorTarget, kIteratorPlace, kIteratorFieldCount };
+/// The slots of an observable array's handler (WebIDL 3.10, "create an
+/// observable array exotic object", step 2): fields of an instance of the
+/// isolate's template (IsolateData::observable_array_handler).
+enum ObservableArrayField : int {
+    /// [[BackingList]]: an Array of its values, which script never sees. It is
+    /// made as v8::Array::New makes one of the items it is given, so that an
+    /// item of an ObservableArray<I> can be read where it is
+    /// (v8_layout_reads.zig packedItems).
+    kObservableArrayList,
+    /// [[Type]], [[SetAlgorithm]] and [[DeleteAlgorithm]]: the adapter's state,
+    /// an aligned pointer (observable_array.zig ObservableArrayState).
+    kObservableArrayState,
+    kObservableArrayFieldCount,
+};
 static_assert(kPlatformAnchorLinkOffset == kNodeAnchorSlotOffset && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::slot_),
               "an anchor's first own word says which kind it is (NodeWrapperRootsHandler::namesCell)");
 
@@ -5002,6 +5016,22 @@ static PlatformAnchor* platformAnchorAt(Isolate* isolate, uintptr_t address) {
     return Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange);
 }
 
+/// The item at `index` of the Array at `address` - an object's tagged address,
+/// as the answer is one - and the Array's length in `*length`: v8_layout_reads.zig
+/// packedItems' own answers, by Array::Get and Array::Length. Debug comparisons
+/// only.
+uintptr_t v8_Debug_ArrayItem(Isolate* isolate, uintptr_t address, uint32_t index, uint32_t* length) {
+    HandleScope handle_scope(isolate);
+    uintptr_t* slot = &address;
+    Local<Value> object = Local<Value>::New(isolate, *reinterpret_cast<const Local<Value>*>(&slot));
+    if (!object->IsArray()) return 0;
+    *length = object.As<Array>()->Length();
+    Local<Context> context;
+    Local<Value> item;
+    if (!object.As<Object>()->GetCreationContext(isolate).ToLocal(&context) || !object.As<Array>()->Get(context, index).ToLocal(&item)) return 0;
+    return *reinterpret_cast<const uintptr_t*>(*item);
+}
+
 static CraneWrapperCell* namedRecordOf(Isolate* isolate, Local<Object> object);
 
 /// Its link, or what it would be of an object that has no anchor; 0 for any
@@ -5067,11 +5097,51 @@ bool v8_ResultStrings_KeepProperty(CraneResultStrings* kept, int slot, const Pro
     return keepResultString(kept, slot, info->GetIsolate(), info->GetReturnValue().Get());
 }
 
+/// simdutf, which V8's archive has whole (third_party/simdutf of V8's tree) and
+/// its public headers do not declare: a name that is wrong or gone is an error
+/// of the link.
+extern "C++" {
+namespace simdutf {
+struct result {
+    int error;  // 0 for none.
+    size_t count;
+};
+bool validate_ascii(const char* input, size_t length) noexcept;
+size_t utf16_length_from_utf8(const char* input, size_t length) noexcept;
+result convert_utf8_to_utf16_with_errors(const char* input, size_t length, char16_t* output) noexcept;
+}  // namespace simdutf
+}  // extern "C++"
+
+/// A String of `length` bytes of UTF-8, which is what String::NewFromUtf8 makes
+/// of them. V8's decoder asks a table about each byte of a text outside ASCII,
+/// and goes over it twice: 54 instructions a byte of a Russian page (GitHub
+/// #1082). V8 keeps one byte a character where all are below U+0100, as before
+/// (NewFromTwoByte looks). A text that is ill-formed is left to V8, which puts
+/// a U+FFFD for each piece of it, as the Encoding Standard's decoder does.
+static MaybeLocal<String> stringOfUtf8(Isolate* isolate, const char* bytes, int length) {
+    const size_t size = length > 0 ? static_cast<size_t>(length) : 0;
+    if (simdutf::validate_ascii(bytes, size)) {
+        return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(bytes), NewStringType::kNormal, static_cast<int>(size));
+    }
+    char16_t few[256];
+    std::unique_ptr<char16_t[]> many;
+    const size_t units = simdutf::utf16_length_from_utf8(bytes, size);
+    if (units > std::size(few)) many.reset(new (std::nothrow) char16_t[units]);
+    char16_t* to = units > std::size(few) ? many.get() : few;
+    if (to) {
+        const simdutf::result done = simdutf::convert_utf8_to_utf16_with_errors(bytes, size, to);
+        if (done.error == 0) {
+            return String::NewFromTwoByte(isolate, reinterpret_cast<const uint16_t*>(to), NewStringType::kNormal, static_cast<int>(done.count));
+        }
+    }
+    return String::NewFromUtf8(isolate, bytes, NewStringType::kNormal, length);
+}
+
 /// The String of a text's bytes: one for each of its code units with `ascii`,
 /// else UTF-8.
 static MaybeLocal<String> stringOfText(Isolate* isolate, const char* bytes, int length, bool ascii) {
     if (ascii) return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(bytes), NewStringType::kNormal, length);
-    return String::NewFromUtf8(isolate, bytes, NewStringType::kNormal, length);
+    return stringOfUtf8(isolate, bytes, length);
 }
 
 bool v8_ResultStrings_KeepText(CraneResultStrings* kept, int slot, Isolate* isolate, const char* bytes, int length, bool ascii) {
@@ -5772,12 +5842,17 @@ struct IsolateData {
     /// The agent's safe point (`runQueuedFinalizers`), once
     /// `node_wrappers_collected` is set: the agent's released references go
     /// (its drain).
-    void (*node_wrappers_drain)(void* registry) = nullptr;
+    /// (`in_script`: a step of them, and whether more wait for another.)
+    bool (*node_wrappers_drain)(void* registry, bool in_script) = nullptr;
     /// The node wrappers' drain is owed to the agent's next safe point
     /// (`noteNodeWrappersCollected`, set by the collection itself): the
     /// registry holds releases a collection recorded, or anchors a scavenge
     /// dropped wait for their free.
     bool node_wrappers_collected = false;
+    /// The last drain was a step of it in script, and more wait: for the next,
+    /// which the host owes (v8_Isolate_OweNodeWrappersDrain), or for the first
+    /// drain between tasks or of everything (`oweLeftReleases`).
+    bool node_wrappers_left = false;
 #if CRANE_CHECK_HANDLE_FLAGS
     /// Whether a full collection found a node's wrapper dead since an agent's
     /// end last asked (checkNothingToFinalize): the flag above is every
@@ -5862,6 +5937,18 @@ struct IsolateData {
             void* table = nullptr;
         } image;
     } last_call;
+    /// The native context whose realm was asked for last, by its compressed address, and the entry it names (realmEntryOf): apart
+    /// from the last call's, whose context may be a closure's. Emptied with that.
+    struct LastContext {
+        uint32_t context = 0;
+        void* entry = nullptr;
+    } last_context;
+    /// The native context an Array's iteration was asked about in last, and its initial Array.prototype (iteratesByDefault): their
+    /// compressed addresses, emptied with the last call's.
+    struct LastArrays {
+        uint32_t context = 0;
+        uint32_t prototype = 0;
+    } last_arrays;
     /// The members' fast calls (fastCallOf). V8 keeps the ADDRESS of the
     /// CFunction a template is made with, not its words (15.7.112.43
     /// src/api/api.cc FunctionTemplate::SetCallHandler), and its compiler's
@@ -6241,27 +6328,14 @@ struct IsolateData {
     /// every invalidation through the use counter (isolateUseCounter), which
     /// clears this, once and for good, as the protector itself stays invalid.
     bool array_iteration_default = true;
-    /// GitHub #659: what every ObservableArray handler of this isolate is
-    /// made from (v8_ObservableArray_New), made at its first array and
-    /// released at v8_Isolate_Dispose.
-    struct ObservableArrayHandler {
-        /// A template whose instances carry WebIDL's eight traps as own data
-        /// properties: functions each realm makes once and every array of
-        /// it shares (V8's template instantiation cache), where each array
-        /// made eight of its own.
-        Global<ObjectTemplate> handler;
-        /// The private name each handler keeps its array's state under (an
-        /// External), which a trap reads from its this value, the handler.
-        Global<Private> state_key;
-        /// The handler last read and its state (observableArrayStateOf): a
-        /// trap's this, or a Proxy's handler, read again - a script's push and
-        /// pop run four to seven traps of one array - takes them from here,
-        /// not from the private property's lookup (about 1,000 instructions
-        /// through the API). A weak handle: it keeps no handler alive.
-        /// Forgotten when that array's state goes (v8_ObservableArray_Forget).
-        Global<Object> last_handler;
-        void* last_state = nullptr;
-    } observable_array_handler;
+    /// GitHub #659: what every ObservableArray's handler of this isolate is an
+    /// instance of (v8_ObservableArray_New), made at its first array and
+    /// released at v8_Isolate_Dispose. Its instances have the array's list and
+    /// its state in fields of their own (ObservableArrayField) and WebIDL's
+    /// eight traps as own data properties: functions each realm makes once and
+    /// every array of it shares (V8's template instantiation cache), where each
+    /// array made eight of its own.
+    Global<FunctionTemplate> observable_array_handler;
 
     /// GitHub #652: the template of every promise reaction's holder
     /// (v8_Promise_React), made at the isolate's first reaction and released
@@ -6484,6 +6558,8 @@ static void installUseCounter(Isolate* isolate) {
 
 extern "C" {
 
+static Local<Value> keptArrayPrototype(Isolate* isolate, Local<Context> context);
+
 /// GitHub #659, #948, WebIDL 3.2.21 "create a sequence from an iterable": whether
 /// `value` is an Array whose iteration is the default one, so that reading
 /// it by index - its length read before each step, one [[Get]] per index -
@@ -6495,16 +6571,72 @@ extern "C" {
 /// forEachInIterable (IterationMode::FastArray); Blink's IsArray shortcut
 /// skips the check (its TODO, crbug 715122), which a patched iterator would
 /// observe. An Array of another realm walks the protocol. No handle is kept.
-bool v8_Sequence_IteratesByDefault(Global<Value>* value) {
-    Isolate* isolate = Isolate::GetCurrent();
+static bool iteratesByDefault(Isolate* isolate, Local<Value> value) {
     IsolateData* record = isolateData(isolate);
-    if (!record || !record->array_iteration_default || !value || value->IsEmpty()) return false;
+    if (!record || !record->array_iteration_default || !value->IsArray()) return false;
+    Local<Context> context = isolate->GetCurrentContext();
+    if (context.IsEmpty()) return false;
+    const auto addressOf = [](Local<Data> of) { return static_cast<uint32_t>(internal::ValueHelper::ValueAsAddress(*of)); };
+    // An Array that the current realm makes has the Array.prototype that the realm keeps (keepArrayPrototype). Where that is holds
+    // until a collection may move it, so one look says it for all until then: to make an Array and ask it was 350 instructions of
+    // each sequence (GitHub #678, #928).
+    if (record->last_arrays.context != addressOf(context)) {
+        const uint32_t prototype = addressOf(keptArrayPrototype(isolate, context));
+        record->last_arrays = {addressOf(context), prototype};
+    }
+    return addressOf(value.As<Object>()->GetPrototype()) == record->last_arrays.prototype;
+}
+bool v8_Sequence_IteratesByDefault(Global<Value>* value) {
+    if (!value || value->IsEmpty()) return false;
+    Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
-    Local<Value> local = value->Get(isolate);
-    if (!local->IsArray()) return false;
-    if (isolate->GetCurrentContext().IsEmpty()) return false;
-    // An Array the current realm makes has its initial Array.prototype.
-    return local.As<Object>()->GetPrototype() == Array::New(isolate)->GetPrototype();
+    return iteratesByDefault(isolate, value->Get(isolate));
+}
+
+/// Where V8 keeps the items of `array` one behind the other, each a value of its own (PACKED_ELEMENTS and HOLEY_ELEMENTS: no accessor is
+/// among them, but there may be a hole, which is no value of script's): compressed, `*length` of them. Null for an Array that keeps them
+/// another way, small integers and doubles among those. 15.7.112.43: src/objects/map.h (Map's bytes after its instance type; Bits2),
+/// src/objects/elements-kind.h, src/objects/js-array.h (JSArray: map, properties, elements, length), src/objects/fixed-array.h.
+static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7, "re-read src/objects/map.h, js-array.h and elements-kind.h before upgrading");
+static const uint32_t* packedItemsOf(Local<Array> array, uint32_t* length) {
+    using internal::Internals;
+    const internal::Address object = internal::ValueHelper::ValueAsAddress(*array);
+    const internal::Address map = Internals::ReadTaggedPointerField(object, Internals::kHeapObjectMapOffset);
+    const uint8_t kind = Internals::ReadRawField<uint8_t>(map, Internals::kMapInstanceTypeOffset + 3) >> 2;
+    if (kind != 2 && kind != 3) return nullptr;
+    const internal::Address elements = Internals::ReadTaggedPointerField(object, 2 * internal::kApiTaggedSize);
+    *length = array->Length();
+    return reinterpret_cast<const uint32_t*>(elements - internal::kHeapObjectTag + Internals::kFixedArrayHeaderSize);
+}
+
+/// The items of argument `index` of the call `info`, an Array that iterates by default (iteratesByDefault) and keeps them so, `room` of
+/// them at most: the address of each, uncompressed, valid until the next thing that can collect. How many there are, or -1 for any
+/// other value, with nothing run and nothing read that a page can tell.
+int v8_FunctionCallbackInfo_ArgumentItems(const FunctionCallbackInfo<Value>* info, int index, uintptr_t* items, int room) {
+    if (index >= info->Length()) return -1;
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Value> value = (*info)[index];
+    if (!iteratesByDefault(isolate, value)) return -1;
+    uint32_t length = 0;
+    const uint32_t* packed = packedItemsOf(value.As<Array>(), &length);
+    if (!packed || length > static_cast<uint32_t>(room)) return -1;
+    const uintptr_t cage = internal::ValueHelper::ValueAsAddress(*value) & ~uintptr_t{0xffffffff};
+    // (A small integer is itself, whatever the upper half of its word has.)
+    for (uint32_t i = 0; i < length; i++) items[i] = (packed[i] & internal::kHeapObjectTag) ? cage + packed[i] : packed[i];
+#if CRANE_FOR_TESTS
+    Local<Context> context = isolate->GetCurrentContext();
+    for (uint32_t i = 0; i < length; i++) {
+        Local<Value> read;
+        if (!(packed[i] & internal::kHeapObjectTag) || !value.As<Array>()->HasRealIndexedProperty(context, i).FromMaybe(false)) continue;
+        // (Nothing that collects comes between the two.)
+        if (!value.As<Array>()->Get(context, i).ToLocal(&read) || internal::ValueHelper::ValueAsAddress(*read) != items[i]) {
+            fprintf(stderr, "v8_wrapper: an Array has not the items that were read of it\n");
+            abort();
+        }
+    }
+#endif
+    return static_cast<int>(length);
 }
 
 /// The length of `array`, an Array (v8_Sequence_IteratesByDefault): its own
@@ -6645,6 +6777,8 @@ static void noteCollectionBegins(Isolate* isolate, bool full) {
     }
     // So may a context, and a WindowProxy.
     record->last_call = {};
+    record->last_context = {};
+    record->last_arrays = {};
     if (full) record->last_full_epoch = record->collection_serial;
     noteNodeWrappersCollected(record);
 }
@@ -6657,7 +6791,11 @@ IsolateData::LastCall* v8_Isolate_LastCall(Isolate* isolate) {
 
 /// A context of `isolate` got its realm, or got, lost or passed on a WindowProxy: what it said is no answer any more.
 static void forgetLastCall(Isolate* isolate) {
-    if (IsolateData* record = isolateData(isolate)) record->last_call = {};
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    record->last_call = {};
+    record->last_context = {};
+    record->last_arrays = {};
 }
 
 /// Hand the isolate its agent's argument keys (string_caches.zig), or take them back with null. False for an isolate
@@ -7023,7 +7161,7 @@ extern "C" Global<Value>* v8_Promise_ResolvedWithDictionary(Isolate* isolate, Gl
 // the same collection ("Node wrappers on the agent's C++ heap", below;
 // `noteNodeWrappersCollected`).
 
-static void drainNodeWrappers(IsolateData* record);
+static void drainNodeWrappers(IsolateData* record, bool in_script);
 static void noteNodeWrappersCollected(IsolateData* record);
 static inline void platformWrapperDied(IsolateData* record, CraneWrapperCell* cell);
 /// For a wrapper a collection dropped: its prologue has owed the drain already,
@@ -7047,6 +7185,11 @@ static inline void oweFinalizers(IsolateData* record, uint8_t bits) {
 static inline bool finalizersWait(const IsolateData* record) {
     return !record->queued_finalizers.empty() || !record->unjudged_finalizers.empty() || !record->awaited_finalizers.empty() ||
            record->node_wrappers_collected;
+}
+
+/// The releases that steps in script left go with this drain, which is none.
+static inline void oweLeftReleases(IsolateData* record) {
+    if (record->node_wrappers_left) record->node_wrappers_collected = true;
 }
 
 /// Nothing waits any more - a drain ran every finalizer, at whichever safe
@@ -7406,7 +7549,7 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
         record->node_wrappers_collected = false;
         // The anchors scavenges dropped are freed and the recorded releases
         // go (`drainNodeWrappers`, "Node wrappers on the agent's C++ heap").
-        drainNodeWrappers(record);
+        drainNodeWrappers(record, in_script);
         result.progress = true;
         result.ran = true;
     }
@@ -7456,6 +7599,7 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
 static bool runQueuedFinalizers(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     if (!record) return false;
+    oweLeftReleases(record);
     if (!finalizersWait(record)) {
         settleFinalizersOwed(record);
         return false;
@@ -7470,6 +7614,7 @@ static bool runQueuedFinalizers(Isolate* isolate) {
 static bool runFinalizerSliceBetweenTasks(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     if (!record) return false;
+    oweLeftReleases(record);
     if (!finalizersWait(record)) {
         settleFinalizersOwed(record);
         return false;
@@ -9158,11 +9303,24 @@ extern "C" uint64_t v8_Debug_WrappedInstanceDeadBytes(Isolate* isolate) {
 /// wrappers left, and the releases its collections recorded go (the Zig side
 /// defers them while a walk holds the agent's teardowns). Only from the agent's safe point
 /// (`runQueuedFinalizers`) - never inside a collection or one of V8's GC
-/// callbacks.
-static void drainNodeWrappers(IsolateData* record) {
+/// callbacks. `in_script`: script goes on after it, and a step of them goes
+/// (dom.refcount_teardown.releaseDead).
+static void drainNodeWrappers(IsolateData* record, bool in_script) {
     reportDroppedTableEntries(record);
     reportWrappedInstances(record);
-    if (record->node_wrappers && record->node_wrappers_drain) record->node_wrappers_drain(record->node_wrappers);
+    if (record->node_wrappers && record->node_wrappers_drain) record->node_wrappers_left = record->node_wrappers_drain(record->node_wrappers, in_script);
+}
+
+/// The host wants another step of the releases that the last one left
+/// (`node_wrappers_left`): the next binding exit runs it, whatever the
+/// finalizers' pacing. Nothing where none are left. Only stores: the host may
+/// be inside a DOM algorithm. On the isolate's thread.
+extern "C" void v8_Isolate_OweNodeWrappersDrain(Isolate* isolate) {
+    IsolateData* record = isolate ? isolateData(isolate) : nullptr;
+    if (!record || !record->node_wrappers_left) return;
+    record->node_wrappers_collected = true;
+    noteNewBatch(record);
+    oweFinalizers(record, record->finalizers_owed_mask | record->batch_owed_mask);
 }
 
 /// The node wrappers' drain is OWED to the agent's next safe point
@@ -9218,7 +9376,7 @@ extern "C" void* v8_Isolate_NodeWrappers(Isolate* isolate) {
 /// False for an isolate with no record or no C++ heap (the snapshot
 /// creator's): no node is wrapped there.
 extern "C" bool v8_Isolate_SetNodeWrappers(Isolate* isolate, void* registry, void (*collected)(void*, void*),
-                                           void (*dropped)(void*, void*), void (*drain)(void*), void (*end)(void*),
+                                           void (*dropped)(void*, void*), bool (*drain)(void*, bool), void (*end)(void*),
                                            void* (*instance_of)(void*)) {
     IsolateData* record = isolateData(isolate);
     if (!record) return false;
@@ -10232,11 +10390,11 @@ extern "C" void* v8_TracedHold_New(Global<Value>* source) {
     if (!source || source->IsEmpty()) return nullptr;
     Isolate* isolate = Isolate::GetCurrent();
     if (!isolate) return nullptr;
-    HoldSlab* slab = holdSlabOf(isolate);
     HandleScope scope(isolate);
+    // Before the slab: the agent's first is made here, which can collect, and `source` may be a wrapper's own, weak handle.
     Local<Value> value = source->Get(isolate);
     if (value.IsEmpty()) return nullptr;
-    return slab->make(isolate, value);
+    return holdSlabOf(isolate)->make(isolate, value);
 }
 
 static void* scriptFunctionRealmEntry(Isolate* isolate, Local<Value> value);
@@ -11573,10 +11731,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             for (SyntheticJsonExport* entry : record->synthetic_json_exports) deleteSyntheticExport(entry);
             record->synthetic_json_exports.clear();
             record->null_value.Reset();
-            record->observable_array_handler.handler.Reset();
-            record->observable_array_handler.state_key.Reset();
-            record->observable_array_handler.last_handler.Reset();
-            record->observable_array_handler.last_state = nullptr;
+            record->observable_array_handler.Reset();
             record->reaction_holder.Reset();
             record->dictionary_templates.clear();
             record->dictionary_shapes = {};
@@ -12343,6 +12498,8 @@ enum CraneContextSlot : int {
     kEngineConsoleIndex,
     /// %Uint8Array% of the context's realm, or undefined (keepUint8Array).
     kUint8ArrayIndex,
+    /// %Array.prototype% of the context's realm (keepArrayPrototype).
+    kArrayPrototypeIndex,
     /// The first of the realm's prepared objects, one slot an interface to the
     /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
     /// slots grow. Any other goes above it.
@@ -12351,8 +12508,8 @@ enum CraneContextSlot : int {
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
                   kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
                   kWasmIntrinsicsIndex == 7 && kEngineConsoleIndex == 8 && kUint8ArrayIndex == 9 &&
-                  kPreparedObjectsIndex == 10,
-              "a context's embedder-data slots are 1..9, one user each, and the prepared objects from 10");
+                  kArrayPrototypeIndex == 10 && kPreparedObjectsIndex == 11,
+              "a context's embedder-data slots are 1..10, one user each, and the prepared objects from 11");
 
 /// The value `context` keeps in `slot`, undefined before one is set.
 ///
@@ -12418,6 +12575,21 @@ static void keepUint8Array(Isolate* isolate, Local<Context> context) {
     context->SetEmbedderDataV2(kUint8ArrayIndex, constructor);
 }
 
+/// Keep %Array.prototype% of `context`'s realm in its slot, for the question
+/// whether an Array iterates by default (v8_Sequence_IteratesByDefault): the
+/// prototype of the Arrays that the realm makes, which no script can replace.
+static void keepArrayPrototype(Isolate* isolate, Local<Context> context) {
+    Context::Scope scope(context);
+    context->SetEmbedderDataV2(kArrayPrototypeIndex, Array::New(isolate)->GetPrototype());
+}
+
+/// It; of a context that no realm was registered for, which keeps none, too:
+/// `context` is the current one.
+static Local<Value> keptArrayPrototype(Isolate* isolate, Local<Context> context) {
+    Local<Value> prototype = valueInSlot(isolate, context, kArrayPrototypeIndex);
+    return prototype->IsObject() ? prototype : Array::New(isolate)->GetPrototype();
+}
+
 /// Record `entry` as `context_handle`'s realm in Crane's registry
 /// (context_manager.ContextEntry), for v8_FunctionCallbackInfo_CurrentGlobalEntry
 /// to read with no lookup. BORROWED: the registry owns it, keeps it until its
@@ -12431,14 +12603,25 @@ void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
     Local<Context> context = context_handle->Get(isolate);
     context->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
     keepUint8Array(isolate, context);
+    keepArrayPrototype(isolate, context);
     forgetLastCall(isolate);
 }
 
 /// The realm `context` names in its own slot (v8_Context_SetRealmEntry's `entry`), or null for a context no realm was
-/// registered for.
+/// registered for. The context asked about last answers with one compare (IsolateData::LastContext): V8's own look is 85
+/// instructions, and a page has few realms.
 static void* realmEntryOf(Isolate* isolate, Local<Context> context) {
+    IsolateData* record = isolateData(isolate);
+    const uint32_t at = static_cast<uint32_t>(internal::ValueHelper::ValueAsAddress(*context));
+    const bool known = record && record->last_context.context == at;
+#ifdef NDEBUG
+    if (known) return record->last_context.entry;
+#endif
     if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
-    return context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+    void* entry = context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+    assert(!known || record->last_context.entry == entry);
+    if (record) record->last_context = {at, entry};
+    return entry;
 }
 
 /// The entry `context_handle`, and the context script runs in now, name as their realm; null for none, and for no context.
@@ -13008,12 +13191,7 @@ int64_t v8_Debug_LiveStringGlobals() {
 
 Global<String>* v8_String_NewFromUtf8(Isolate* isolate, const uint8_t* data, int length) {
     HandleScope handle_scope(isolate);
-    MaybeLocal<String> maybe_str = String::NewFromUtf8(
-        isolate,
-        reinterpret_cast<const char*>(data),
-        NewStringType::kNormal,
-        length
-    );
+    MaybeLocal<String> maybe_str = stringOfUtf8(isolate, reinterpret_cast<const char*>(data), length);
     if (maybe_str.IsEmpty()) {
         return nullptr;
     }
@@ -13036,6 +13214,97 @@ void v8_String_Dispose(Global<String>* str) {
     }
 }
 
+/// Whether every byte of `bytes[0, n)` is ASCII (below 0x80): eight at a
+/// time, OR-ed into one word. A loop that looks at each byte pays the C
+/// sanitizer's checks on each one in a ReleaseSafe build (sanitize_c's trap
+/// mode instruments v8_wrapper.cpp): about twenty instructions a byte, +1,660
+/// a call for a 101-character selector (perf_bench query.matches-compound,
+/// 1.30x), where this is a few a word.
+///
+/// A long text, which TextEncoder is given, goes sixty-four at a time: those
+/// checks were 1,900 of the 5,500 instructions of a text of a thousand
+/// characters (GitHub #906).
+static bool asciiOnly(const uint8_t* bytes, size_t n) {
+    constexpr uint64_t kHighBits = 0x8080808080808080ull;
+    uint64_t any = 0;
+    size_t i = 0;
+    for (; i + sizeof(uint64_t[8]) <= n; i += sizeof(uint64_t[8])) {
+        uint64_t words[8];
+        memcpy(words, bytes + i, sizeof words);
+        any |= words[0] | words[1] | words[2] | words[3] | words[4] | words[5] | words[6] | words[7];
+    }
+    for (; i + sizeof(uint64_t) <= n; i += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, bytes + i, sizeof word);
+        any |= word;
+    }
+    uint8_t tail = 0;
+    for (; i < n; ++i) tail |= bytes[i];
+    return (any & kHighBits) == 0 && (tail & 0x80) == 0;
+}
+
+// simdutf, WHICH IS IN V8's ARCHIVE (third_party/simdutf of its tree: V8 counts a text's UTF-8 by it, and reads base64). It takes a text sixteen to
+// sixty-four characters at a time, as the processor that it finds can. None of V8's public headers has it: these are declared as its own does
+// (simdutf.h), and one that another V8 has no more is an error of the link.
+// (This part of the file has the names of C.)
+extern "C++" {
+namespace simdutf {
+size_t utf8_length_from_latin1(const char* input, size_t length) noexcept;
+size_t convert_latin1_to_utf8(const char* input, size_t length, char* utf8_output) noexcept;
+/// 0 for a text with a surrogate that is none of a pair.
+size_t convert_utf16_to_utf8(const char16_t* input, size_t length, char* utf8_output) noexcept;
+}  // namespace simdutf
+}  // extern "C++"
+
+/// The UTF-8 of all `count` characters of `text`, in `to` if `capacity` is enough for it: how many bytes it is, either way.
+static size_t latin1AsUtf8(const uint8_t* text, size_t count, char* to, size_t capacity) {
+    if (count <= capacity && asciiOnly(text, count)) {
+        if (count != 0) memcpy(to, text, count);
+        return count;
+    }
+    const char* characters = reinterpret_cast<const char*>(text);
+    const size_t length = simdutf::utf8_length_from_latin1(characters, count);
+    if (length <= capacity) simdutf::convert_latin1_to_utf8(characters, count, to);
+    return length;
+}
+
+/// The UTF-8 of all of `text`, in `to` if `capacity` is enough for it: how many bytes it is, either way. A surrogate that is none of a pair is its three
+/// bytes, or with `replace` U+FFFD: String::WriteUtf8 with kNone, or with kReplaceInvalidUtf8.
+///
+/// V8 writes a text that is not all ASCII unit by unit (unibrow::Utf8::Encode, src/strings/unicode.cc), 24 instructions for each: for each of the
+/// 230,000 characters of a style sheet of which one is beyond Latin-1, for it has them all in two bytes then (GitHub #1065). Blink keeps a text as
+/// V8 has it, in one byte or in two; Crane's are UTF-8.
+static size_t wholeUtf8(Isolate* isolate, Local<String> text, char* to, size_t capacity, bool replace = false) {
+    const size_t count = static_cast<size_t>(text->Length());
+    if (text->IsOneByte()) {
+        // Where V8 has the characters, until it allocates next. A String of parts is one whole from here on, as after any reading of it.
+        String::ValueView view(isolate, text);
+        if (view.is_one_byte()) return latin1AsUtf8(view.data8(), count, to, capacity);
+    }
+    // No character takes more than three bytes for each of its code units.
+    size_t length = count * 3;
+    if (length > capacity) {
+        length = text->Utf8Length(isolate);
+        if (length > capacity) return length;
+    }
+    {
+        String::ValueView view(isolate, text);
+        length = view.is_one_byte() ? 0 : simdutf::convert_utf16_to_utf8(reinterpret_cast<const char16_t*>(view.data16()), count, to);
+        if (length != 0) return length;
+    }
+    return text->WriteUtf8(isolate, to, capacity, replace ? String::WriteFlags::kReplaceInvalidUtf8 : String::WriteFlags::kNone, nullptr);
+}
+
+/// The same of as many whole characters as `to` has room for, and in `units` of how many UTF-16 code units they are.
+static size_t writeUtf8(Isolate* isolate, Local<String> text, char* to, size_t capacity, size_t* units, bool replace = false) {
+    const size_t length = wholeUtf8(isolate, text, to, capacity, replace);
+    if (length <= capacity) {
+        *units = static_cast<size_t>(text->Length());
+        return length;
+    }
+    return text->WriteUtf8(isolate, to, capacity, replace ? String::WriteFlags::kReplaceInvalidUtf8 : String::WriteFlags::kNone, units);
+}
+
 /// V8 13.1's `String::WriteUtf8(isolate, buffer, capacity)` - no options - the
 /// contract `v8_String_WriteUtf8`'s callers read (helpers.writtenUtf8,
 /// intl_binding until lane icu1, observable_array, conversions, protocol_values): as many
@@ -13048,10 +13317,10 @@ void v8_String_Dispose(Global<String>* str) {
 /// character - so neither flag reproduces 13.1: the NUL is added here.
 /// Lone surrogates stay three-byte sequences (no kReplaceInvalidUtf8), as
 /// 13.1 wrote them without REPLACE_INVALID_UTF8.
-static int writeUtf8NulIfRoom(Isolate* isolate, const String* str, char* buffer, int capacity) {
+static int writeUtf8NulIfRoom(Isolate* isolate, Local<String> str, char* buffer, int capacity) {
     const size_t cap = capacity < 0 ? str->Utf8Length(isolate) + 1 : static_cast<size_t>(capacity);
     size_t chars = 0;
-    size_t written = str->WriteUtf8(isolate, buffer, cap, String::WriteFlags::kNone, &chars);
+    size_t written = writeUtf8(isolate, str, buffer, cap, &chars);
     if (chars == static_cast<size_t>(str->Length()) && written < cap) buffer[written++] = '\0';
     return static_cast<int>(written);
 }
@@ -13067,7 +13336,7 @@ int v8_String_WriteUtf8(Global<String>* str, char* buffer, int length) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<String> local_str = str->Get(isolate);
-    return writeUtf8NulIfRoom(isolate, *local_str, buffer, length);
+    return writeUtf8NulIfRoom(isolate, local_str, buffer, length);
 }
 
 Global<String>* v8_String_Empty(Isolate* isolate) {
@@ -14186,7 +14455,7 @@ static inline MaybeLocal<Value> valueOfItem(Isolate* isolate, const ListItem& it
     if (item.kind == 0) return static_cast<const Global<Value>*>(item.data)->Get(isolate);
     MaybeLocal<String> made = item.kind == 1
         ? String::NewFromOneByte(isolate, static_cast<const uint8_t*>(item.data), NewStringType::kNormal, item.length)
-        : String::NewFromUtf8(isolate, static_cast<const char*>(item.data), NewStringType::kNormal, item.length);
+        : stringOfUtf8(isolate, static_cast<const char*>(item.data), static_cast<int>(item.length));
     Local<String> string;
     if (!made.ToLocal(&string)) return {};
     return string.As<Value>();
@@ -14330,9 +14599,6 @@ static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size
 // a code point at a time, and each of the two numbers of the answer through a handle and a property defined by name: 12,900 instructions for
 // twenty characters. Blink does the same as these two (modules/encoding/text_encoder.cc, TextEncoder::encodeInto).
 
-/// Below, with the reading of arguments.
-static bool asciiOnly(const uint8_t* bytes, size_t n);
-
 /// A new Uint8Array of `bytes`, `kMostOnHeap` of them at most, as the call's result, of the function's realm: what a short text becomes that the
 /// caller read where V8 has it. (Its handles go with the callback's.) False, and nothing set, where there is none to be had on V8's heap.
 bool v8_FunctionCallbackInfo_SetReturnFewBytes(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, size_t length) {
@@ -14363,7 +14629,7 @@ bool v8_FunctionCallbackInfo_SetReturnUtf8(const FunctionCallbackInfo<Value>* in
     }
     const size_t length = ascii ? characters : text->Utf8Length(isolate);
     if (length <= kMostOnHeap) {
-        if (!ascii) text->WriteUtf8(isolate, reinterpret_cast<char*>(room), sizeof room, String::WriteFlags::kReplaceInvalidUtf8);
+        if (!ascii) wholeUtf8(isolate, text, reinterpret_cast<char*>(room), sizeof room, true);
         Local<Object> array = newBytesOnHeap(isolate, room, length);
         if (!array.IsEmpty()) {
             info->GetReturnValue().Set(array);
@@ -14376,7 +14642,7 @@ bool v8_FunctionCallbackInfo_SetReturnUtf8(const FunctionCallbackInfo<Value>* in
         String::ValueView view(isolate, text);
         if (length != 0) memcpy(buffer->Data(), view.data8(), length);
     } else {
-        text->WriteUtf8(isolate, static_cast<char*>(buffer->Data()), length, String::WriteFlags::kReplaceInvalidUtf8);
+        wholeUtf8(isolate, text, static_cast<char*>(buffer->Data()), length, true);
     }
     info->GetReturnValue().Set(Uint8Array::New(buffer, 0, length));
     return true;
@@ -14413,7 +14679,7 @@ bool v8_FunctionCallbackInfo_SetReturnUtf8Into(const FunctionCallbackInfo<Value>
                 read = written = fit;
             }
         }
-        if (read == 0) written = text->WriteUtf8(isolate, reinterpret_cast<char*>(to), room, String::WriteFlags::kReplaceInvalidUtf8, &read);
+        if (read == 0) written = writeUtf8(isolate, text, reinterpret_cast<char*>(to), room, &read, true);
     }
     const CraneDictionaryValue values[] = {{3, 0, static_cast<double>(read), nullptr}, {3, 0, static_cast<double>(written), nullptr}};
     Local<Object> result;
@@ -15428,7 +15694,7 @@ bool v8_Object_SetTracedField(Isolate* isolate, Global<Object>* owner, int field
     return true;
 }
 
-Global<Value>* v8_test_Object_GetTracedField(Isolate* isolate, Global<Object>* owner, int field) {
+Global<Value>* v8_Object_TracedField(Isolate* isolate, Global<Object>* owner, int field) {
     HandleScope scope(isolate);
     Local<Object> object = owner->Get(isolate);
     if (object->InternalFieldCount() <= field) return nullptr;
@@ -15466,6 +15732,13 @@ void v8_FunctionCallbackInfo_KeepInFields(const FunctionCallbackInfo<Value>* inf
     Local<Object> kept = object->Get(info->GetIsolate());
     owner->SetInternalField(owner_field, kept);
     if (object_field >= 0) kept->SetInternalField(object_field, owner);
+}
+
+/// The receiver of the call `info` keeps the value that the call's argument `index` is in its field `field`, which its interface's
+/// template gives every wrapper: a controller, the reason it was aborted with before anybody asked for its signal
+/// (AbortController.zig `direct_abort`).
+void v8_FunctionCallbackInfo_KeepArgument(const FunctionCallbackInfo<Value>* info, int field, int index) {
+    info->This()->SetInternalField(field, (*info)[index]);
 }
 
 /// `same_object_owner`: `a`'s platform object, when `b` is the value of a [SameObject] attribute of its own; else null. The pair is then noted
@@ -16351,7 +16624,7 @@ Global<Module>* v8_Module_CreateJsonModule(
 
     Local<String> text;
     Local<Value> parsed;
-    if (!String::NewFromUtf8(isolate, source, NewStringType::kNormal, source_len).ToLocal(&text) ||
+    if (!stringOfUtf8(isolate, source, source_len).ToLocal(&text) ||
         !JSON::Parse(ctx, text).ToLocal(&parsed)) {
         if (try_catch.HasCaught()) {
             *out_error = extractException(isolate, &try_catch);
@@ -16725,19 +16998,20 @@ Global<Value>* v8_Exception_ErrorInContext(Global<Context>* context, Global<Stri
     return trackHandle(new Global<Value>(isolate, exception));
 }
 
-/// A `stack` own property on `object` from the stack as it is now (v8::Exception::CaptureStackTrace), in
-/// `context`'s realm: a DOMException's, as Blink's V8ThrowDOMException::AttachStackProperty gives one. Reads
-/// no global property and runs no script, so it works in a realm whose WindowProxy went on to a new Window
-/// (lane v8up b3e). False when V8 refused.
-bool v8_Exception_CaptureStackTrace(Global<Context>* context, Global<Object>* object) {
-    if (!context || !object) return false;
-    Isolate* isolate = Isolate::GetCurrent();
+/// The `stack` of a DOMException: an own property of `wrapper` from the stack as it is now (v8::Exception::CaptureStackTrace), in
+/// `context`'s realm, as Blink's V8ThrowDOMException::AttachStackProperty gives one. Reads no global property and runs no script,
+/// so it works in a realm whose WindowProxy went on to a new Window (lane v8up b3e). An exception V8 refuses one has none.
+///
+/// The property moves the wrapper off its constructor's initial map, and no record is told: each holds the wrapper of such an
+/// object by a weak handle from the start (interface_bindings.zig `WrapperFacts.gets_a_stack`).
+void v8_PlatformWrapper_CaptureStack(Isolate* isolate, Global<Context>* context, Global<Object>* wrapper) {
     HandleScope handle_scope(isolate);
-    Local<Context> ctx = context->Get(isolate);
-    const bool captured = Exception::CaptureStackTrace(ctx, object->Get(isolate)).FromMaybe(false);
-    // The `stack` own property changes the object (a DOMException's wrapper).
-    notePlatformWrapperChanged(isolate, object->Get(isolate));
-    return captured;
+    (void)Exception::CaptureStackTrace(context->Get(isolate), wrapper->Get(isolate));
+}
+
+/// The same for the object that the construct call `info` makes: in the constructor's realm, whose context the call runs in.
+void v8_FunctionCallbackInfo_CaptureStack(const FunctionCallbackInfo<Value>* info) {
+    (void)Exception::CaptureStackTrace(info->GetIsolate()->GetCurrentContext(), info->This());
 }
 
 /// Get the holder object from FunctionCallbackInfo.
@@ -17880,13 +18154,13 @@ Global<Value>* v8_FunctionCallbackInfo_GetArgument(const FunctionCallbackInfo<Va
 // `info` of a live callback (call_frame.zig; tmp/plans/perf3-design.md 5.2).
 
 /// A string result: `length` bytes of ASCII (`one_byte`: NewFromOneByte, a copy
-/// with no decode) or well-formed UTF-8 (NewFromUtf8). WTF-8 with surrogate code
+/// with no decode) or well-formed UTF-8 (stringOfUtf8). WTF-8 with surrogate code
 /// points takes the two-byte path the binding had (conversions.newStringFromWtf8).
 /// Undefined when V8 refuses the length (String::kMaxLength), as before.
 static Local<Value> newResultString(Isolate* isolate, const uint8_t* bytes, int length, bool one_byte) {
     MaybeLocal<String> made = one_byte
         ? String::NewFromOneByte(isolate, bytes, NewStringType::kNormal, length)
-        : String::NewFromUtf8(isolate, reinterpret_cast<const char*>(bytes), NewStringType::kNormal, length);
+        : stringOfUtf8(isolate, reinterpret_cast<const char*>(bytes), length);
     Local<String> string;
     if (!made.ToLocal(&string)) return Undefined(isolate);
     return string;
@@ -17937,53 +18211,13 @@ size_t v8_ArgumentRead_Size() {
     return sizeof(ArgumentRead);
 }
 
-/// Whether every byte of `bytes[0, n)` is ASCII (below 0x80): eight at a
-/// time, OR-ed into one word. A loop that looks at each byte pays the C
-/// sanitizer's checks on each one in a ReleaseSafe build (sanitize_c's trap
-/// mode instruments v8_wrapper.cpp): about twenty instructions a byte, +1,660
-/// a call for a 101-character selector (perf_bench query.matches-compound,
-/// 1.30x), where this is a few a word.
-///
-/// A long text, which TextEncoder is given, goes sixty-four at a time: those
-/// checks were 1,900 of the 5,500 instructions of a text of a thousand
-/// characters (GitHub #906).
-static bool asciiOnly(const uint8_t* bytes, size_t n) {
-    constexpr uint64_t kHighBits = 0x8080808080808080ull;
-    uint64_t any = 0;
-    size_t i = 0;
-    for (; i + sizeof(uint64_t[8]) <= n; i += sizeof(uint64_t[8])) {
-        uint64_t words[8];
-        memcpy(words, bytes + i, sizeof words);
-        any |= words[0] | words[1] | words[2] | words[3] | words[4] | words[5] | words[6] | words[7];
-    }
-    for (; i + sizeof(uint64_t) <= n; i += sizeof(uint64_t)) {
-        uint64_t word;
-        memcpy(&word, bytes + i, sizeof word);
-        any |= word;
-    }
-    uint8_t tail = 0;
-    for (; i < n; ++i) tail |= bytes[i];
-    return (any & kHighBits) == 0 && (tail & 0x80) == 0;
-}
-
-/// How many bytes of `bytes[0, n)` are 0x80 or above: the characters a
-/// Latin-1 string widens to two UTF-8 bytes. Byte by byte - only for a
-/// String that is not all ASCII (`asciiOnly`), which few arguments are.
-static size_t highBytes(const uint8_t* bytes, size_t n) {
-    size_t count = 0;
-    for (size_t i = 0; i < n; ++i) count += bytes[i] >> 7;
-    return count;
-}
-
 /// A String argument whose characters are all one byte (V8's one-byte
 /// representation: Latin-1, ASCII included - what nearly every argument is),
 /// read into `buffer` as the WTF-8 String::WriteUtf8 gives, without its
-/// encoder: V8's one-byte characters copied out of String::ValueView, then, only when a
-/// character is not ASCII, each such character widened in place to its two
-/// UTF-8 bytes, from the end. `out->length` is the bytes it takes, `fits`
-/// whether `buffer` held them. False, with nothing read, for a two-byte
-/// String or one with more characters than `buffer` has bytes: the caller
-/// encodes those.
+/// encoder: `latin1AsUtf8` of V8's characters, where String::ValueView has
+/// them. `out->length` is the bytes it takes, `fits` whether `buffer` held
+/// them. False, with nothing read, for a two-byte String or one with more
+/// characters than `buffer` has bytes: the caller encodes those.
 ///
 /// GitHub #551, #595: WriteUtf8's setup was most of reading a short
 /// argument - the id of `document.getElementById(id)`, the name of
@@ -17994,41 +18228,22 @@ static size_t highBytes(const uint8_t* bytes, size_t n) {
 static bool readOneByteArgument(Isolate* isolate, Local<String> str, int chars, ArgumentRead* out, char* buffer,
                                 int capacity) {
     if (chars > capacity || !str->IsOneByte()) return false;
-    uint8_t* bytes = reinterpret_cast<uint8_t*>(buffer);
-    const size_t length = static_cast<size_t>(chars);
-    {
-        // A cons string - script's `a + b` - is flattened by the view, as
-        // String::WriteUtf8 flattened it (V8 15.7 src/objects/string.cc
-        // String::WriteUtf8: `string = Flatten(isolate, string)`) and as
-        // Blink's reads do (String::ValueView); a flat one is read in place.
-        // String::WriteOneByte read the tree without flattening it
-        // (WriteToFlat): nothing allocated, so the page's young generation
-        // filled more slowly and the collection that settled perf_bench's
-        // query.qsa-generated rows (selectors made by concatenation) came
-        // later - their settled footprint rose 13-30% (lane gebn1,
-        // [ruling gebn1-13]). Flattened once, the string is flat for every
-        // later read.
-        String::ValueView view(isolate, str);
-        if (!view.is_one_byte() || view.length() != static_cast<uint32_t>(chars)) return false;
-        if (length > 0) memcpy(bytes, view.data8(), length);
-    }
-    int wide = asciiOnly(bytes, length) ? 0 : static_cast<int>(highBytes(bytes, length));
-    const int needed = chars + wide;
-    out->length = needed;
-    if (needed > capacity) return true;
-    // U+0080..U+00FF is 110000xx 10xxxxxx. From the end, so no byte is
-    // overwritten before it is read: `to` never falls below `from`.
-    for (int from = chars, to = needed; wide > 0;) {
-        const uint8_t c = bytes[--from];
-        if (c < 0x80) {
-            bytes[--to] = c;
-            continue;
-        }
-        bytes[--to] = static_cast<uint8_t>(0x80 | (c & 0x3F));
-        bytes[--to] = static_cast<uint8_t>(0xC0 | (c >> 6));
-        --wide;
-    }
-    out->fits = true;
+    // A cons string - script's `a + b` - is flattened by the view, as
+    // String::WriteUtf8 flattened it (V8 15.7 src/objects/string.cc
+    // String::WriteUtf8: `string = Flatten(isolate, string)`) and as
+    // Blink's reads do (String::ValueView); a flat one is read in place.
+    // String::WriteOneByte read the tree without flattening it
+    // (WriteToFlat): nothing allocated, so the page's young generation
+    // filled more slowly and the collection that settled perf_bench's
+    // query.qsa-generated rows (selectors made by concatenation) came
+    // later - their settled footprint rose 13-30% (lane gebn1,
+    // [ruling gebn1-13]). Flattened once, the string is flat for every
+    // later read.
+    String::ValueView view(isolate, str);
+    if (!view.is_one_byte() || view.length() != static_cast<uint32_t>(chars)) return false;
+    const size_t length = latin1AsUtf8(view.data8(), static_cast<size_t>(chars), buffer, static_cast<size_t>(capacity));
+    out->length = static_cast<int>(length);
+    out->fits = length <= static_cast<size_t>(capacity);
     return true;
 }
 
@@ -18041,14 +18256,10 @@ static void readString(Isolate* isolate, Local<String> str, ArgumentRead* out, c
     out->boolean = chars != 0;
     if (readOneByteArgument(isolate, str, chars, out, buffer, capacity)) return;
     if (IsolateData* record = isolateData(isolate)) record->argument_utf8_writes++;
-    size_t written_chars = 0;
-    const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &written_chars) : 0;
-    if (written_chars == static_cast<size_t>(chars)) {
-        out->fits = true;
-        out->length = static_cast<int>(written);
-    } else {
-        out->length = static_cast<int>(str->Utf8Length(isolate));
-    }
+    const size_t room = capacity > 0 ? static_cast<size_t>(capacity) : 0;
+    const size_t length = wholeUtf8(isolate, str, buffer, room);
+    out->length = static_cast<int>(length);
+    out->fits = length <= room;
 }
 
 /// Argument `index` of the call, read with no handle: its kind; ToBoolean of it
@@ -18130,10 +18341,8 @@ int v8_FunctionCallbackInfo_ReadArgumentString(const FunctionCallbackInfo<Value>
     Isolate* isolate = info->GetIsolate();
     Local<String> str = value.As<String>();
     if (length < 0) return -1;
-    size_t chars = 0;
-    const size_t written = str->WriteUtf8(isolate, buffer, static_cast<size_t>(length), String::WriteFlags::kNone, &chars);
-    if (chars != static_cast<size_t>(str->Length())) return -1;
-    return static_cast<int>(written);
+    const size_t written = wholeUtf8(isolate, str, buffer, static_cast<size_t>(length));
+    return written <= static_cast<size_t>(length) ? static_cast<int>(written) : -1;
 }
 
 void v8_FunctionCallbackInfo_SetReturnValue(const FunctionCallbackInfo<Value>* info, Global<Value>* value) {
@@ -18253,21 +18462,6 @@ void v8_FunctionCallbackInfo_SetReturnValueGlobal(const FunctionCallbackInfo<Val
     // the return slot: no HandleScope and no Local copy (perf3 phase 1b; a
     // scope and a copy per wrapper or handle result before).
     info->GetReturnValue().Set(*global);
-}
-
-/// The call's result is `array[index]`, read in the call's current context,
-/// with no handle made for it: a trap that answers an element of a list the
-/// adapter keeps in an Array (observable_array.zig's get trap). Undefined
-/// when the element cannot be read.
-void v8_FunctionCallbackInfo_SetReturnValueArrayElement(const FunctionCallbackInfo<Value>* info, Global<Array>* arr, uint32_t index) {
-    Isolate* isolate = info->GetIsolate();
-    HandleScope handle_scope(isolate);
-    Local<Value> value;
-    if (!arr || arr->IsEmpty() || !arr->Get(isolate)->Get(isolate->GetCurrentContext(), index).ToLocal(&value)) {
-        info->GetReturnValue().SetUndefined();
-        return;
-    }
-    info->GetReturnValue().Set(value);
 }
 
 void v8_Function_Dispose(Global<Function>* fn) {
@@ -19358,9 +19552,7 @@ int v8_String_Utf8Length_Raw(const void* str) {
 }
 
 int v8_String_WriteUtf8_Raw(const void* str, char* buffer, int length) {
-    Isolate* isolate = Isolate::GetCurrent();
-    const String* string_ptr = reinterpret_cast<const String*>(str);
-    return writeUtf8NulIfRoom(isolate, string_ptr, buffer, length);
+    return writeUtf8NulIfRoom(Isolate::GetCurrent(), *reinterpret_cast<const Local<String>*>(&str), buffer, length);
 }
 
 // A property key's WTF-8 in one pass when it fits (lane qperf1, GitHub
@@ -19370,16 +19562,10 @@ int v8_String_WriteUtf8_Raw(const void* str, char* buffer, int length) {
 // bytes written in *length when the whole key fit, else 0 with the bytes it
 // needs in *length.
 int v8_String_ReadWtf8_Raw(const void* str, char* buffer, int capacity, int* length) {
-    Isolate* isolate = Isolate::GetCurrent();
-    const String* string_ptr = reinterpret_cast<const String*>(str);
-    size_t chars = 0;
-    const size_t written = capacity > 0 ? string_ptr->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &chars) : 0;
-    if (chars == static_cast<size_t>(string_ptr->Length())) {
-        *length = static_cast<int>(written);
-        return 1;
-    }
-    *length = static_cast<int>(string_ptr->Utf8Length(isolate));
-    return 0;
+    const size_t room = capacity > 0 ? static_cast<size_t>(capacity) : 0;
+    const size_t whole = wholeUtf8(Isolate::GetCurrent(), *reinterpret_cast<const Local<String>*>(&str), buffer, room);
+    *length = static_cast<int>(whole);
+    return whole <= room;
 }
 
 // Number value extraction for raw pointers (from callbacks/anyopaque)
@@ -19432,7 +19618,8 @@ int v8_Value_StringWriteUtf8_Raw(const void* value, char* buffer, int buffer_len
     
     Local<String> str = val.As<String>();
     if (buffer_len <= 0) return 0;
-    return static_cast<int>(str->WriteUtf8(isolate, buffer, static_cast<size_t>(buffer_len)));
+    size_t units = 0;
+    return static_cast<int>(writeUtf8(isolate, str, buffer, static_cast<size_t>(buffer_len), &units));
 }
 
 // ============================================================================
@@ -23024,25 +23211,8 @@ int v8_JSON_Stringify_ToBuffer(
         return -1;  // Stringify failed (e.g., circular reference, BigInt)
     }
     
-    Local<String> json_str = maybe_json.ToLocalChecked();
-    
-    // Get the UTF-8 length
-    int utf8_length = json_str->Utf8Length(isolate);
-    
-    // If buffer_len is 0, just return the required size
-    if (buffer_len == 0) {
-        return utf8_length;
-    }
-    
-    // Check if buffer is large enough
-    if (buffer_len < utf8_length) {
-        // Return required size so caller can allocate larger buffer
-        return utf8_length;
-    }
-    
-    // Write UTF-8 to buffer
-    if (buffer_len <= 0) return 0;
-    return static_cast<int>(json_str->WriteUtf8(isolate, buffer, static_cast<size_t>(buffer_len)));
+    // Its length, and the text itself where `buffer_len` is enough for it.
+    return static_cast<int>(wholeUtf8(isolate, maybe_json.ToLocalChecked(), buffer, buffer_len > 0 ? static_cast<size_t>(buffer_len) : 0));
 }
 
 /// Parse JSON string from buffer and return V8 value
@@ -23755,6 +23925,10 @@ namespace {
 // the V8 string; and whether P is "length".
 enum ObservableArrayKeyKind : int { kObservableArrayKeyOther = 0, kObservableArrayKeyIndex = 1, kObservableArrayKeyLength = 2 };
 
+Local<Array> ObservableArrayListOf(Local<Object> handler) {
+    return handler->GetInternalField(kObservableArrayList).As<Value>().As<Array>();
+}
+
 int ObservableArrayKeyOf(Isolate* isolate, Local<Value> key, uint32_t* index) {
     // 1. If P is not a String, then return false.
     if (!key->IsString()) return kObservableArrayKeyOther;
@@ -23926,13 +24100,13 @@ extern "C" {
 /// WebIDL 3.10 "create an observable array exotic object" in `context`'s
 /// realm, its traps the eight native `traps` (in this order: defineProperty,
 /// deleteProperty, get, getOwnPropertyDescriptor, has, ownKeys,
-/// preventExtensions, set), its state `state` - kept on the handler under
-/// the isolate's private name (IsolateData::observable_array_handler), where
-/// each trap reads it from its this value. `*made_traps` is true when this
-/// call made the isolate's handler template (GitHub #659: a Debug count).
-/// The Proxy, OWNED by the caller (a new Global); null on failure.
-Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, const ZigCallback* traps, bool* made_traps) {
+/// preventExtensions, set), its state `state`, in a field of the handler where
+/// each trap reads it. `*made_traps` is true when this call made the isolate's
+/// handler template (GitHub #659: a Debug count). The Proxy, and in `*handler`
+/// its handler, each OWNED by the caller (a new Global); null on failure.
+Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, const ZigCallback* traps, bool* made_traps, Global<Object>** handler_out) {
     *made_traps = false;
+    *handler_out = nullptr;
     if (!context || !traps) return nullptr;
     Isolate* isolate = Isolate::GetCurrent();
     IsolateData* record = isolateData(isolate);
@@ -23951,102 +24125,82 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, co
     // ObservableArrayProxyHandler. Each array made its eight with
     // Function::New - a FunctionTemplateInfo, a SharedFunctionInfo and a
     // JSFunction apiece, their names internalized and added one by one.
-    if (record->observable_array_handler.handler.IsEmpty()) {
+    //
+    // A trap's signature is the handlers' template: V8 throws for a call on
+    // anything else, so a trap reads its handler's fields unasked. No page has
+    // a handler, but a DevTools client is shown a Proxy's as an object.
+    if (record->observable_array_handler.IsEmpty()) {
         static const struct { const char* name; int length; } kTraps[8] = {
             { "defineProperty", 3 }, { "deleteProperty", 2 }, { "get", 3 }, { "getOwnPropertyDescriptor", 2 },
             { "has", 2 }, { "ownKeys", 1 }, { "preventExtensions", 0 }, { "set", 4 },
         };
-        Local<ObjectTemplate> handler_template = ObjectTemplate::New(isolate);
+        Local<FunctionTemplate> made_by = FunctionTemplate::New(isolate);
+        Local<Signature> of_a_handler = Signature::New(isolate, made_by);
+        Local<ObjectTemplate> handler_template = made_by->InstanceTemplate();
+        handler_template->SetInternalFieldCount(kObservableArrayFieldCount);
         for (int i = 0; i < 8; i++) {
             Local<String> name = String::NewFromUtf8(isolate, kTraps[i].name, NewStringType::kInternalized).ToLocalChecked();
-            Local<FunctionTemplate> trap = FunctionTemplate::New(isolate, reinterpret_cast<FunctionCallback>(traps[i]), Local<Value>(), Local<Signature>(), kTraps[i].length, ConstructorBehavior::kThrow);
+            Local<FunctionTemplate> trap = FunctionTemplate::New(isolate, reinterpret_cast<FunctionCallback>(traps[i]), Local<Value>(), of_a_handler, kTraps[i].length, ConstructorBehavior::kThrow);
             trap->RemovePrototype();
             handler_template->Set(name, trap);
         }
-        record->observable_array_handler.handler.Reset(isolate, handler_template);
-        record->observable_array_handler.state_key.Reset(isolate, Private::New(isolate, String::NewFromUtf8Literal(isolate, "crane:observableArray:state")));
+        record->observable_array_handler.Reset(isolate, made_by);
         *made_traps = true;
     }
     // 1. Let innerArray be ! ArrayCreate(0).
     Local<Array> inner_array = Array::New(isolate, 0);
     // 2-5. Let handler be OrdinaryObjectCreate(null, << [[Type]],
-    // [[SetAlgorithm]], [[DeleteAlgorithm]], [[BackingList]] >>) - its slots
-    // the state, its prototype null: a trap the handler does not have reads
-    // undefined, never a property a page put on Object.prototype. An
-    // instance of the template, its prototype then set to null, as Blink's
-    // GetProxyHandlerObject does: its traps are added through V8's ordinary
-    // property addition, which sets the map's may-have-interesting-properties
-    // flag that the builtin ProxyGetProperty's GetInterestingMethod reads
-    // ("get" is an interesting name: 15.7.112.43 src/objects/name-inl.h:256;
-    // Object::New's dictionary path never set it, and `array.length` read
-    // the target's own 0 - lane oarray2). The state is a private property of
-    // the handler: no internal field, so nothing that reads a platform
-    // object's field 0 (the realm global's) can mistake it for one.
+    // [[SetAlgorithm]], [[DeleteAlgorithm]], [[BackingList]] >>), its prototype
+    // null: a trap the handler does not have reads undefined, never a property
+    // a page put on Object.prototype. An instance of the template, its
+    // prototype then set to null, as Blink's GetProxyHandlerObject does: its
+    // traps are added through V8's ordinary property addition, which sets the
+    // map's may-have-interesting-properties flag that the builtin
+    // ProxyGetProperty's GetInterestingMethod reads ("get" is an interesting
+    // name: 15.7.112.43 src/objects/name-inl.h:256; Object::New's dictionary
+    // path never set it, and `array.length` read the target's own 0 - lane
+    // oarray2). The list and the state are fields of it (ObservableArrayField),
+    // as Blink's backing list is: they were private properties, 1,000
+    // instructions to look one up through the API (GitHub #678).
     Local<Object> handler;
-    if (!record->observable_array_handler.handler.Get(isolate)->NewInstance(ctx).ToLocal(&handler)) return nullptr;
-    Local<Private> state_key = record->observable_array_handler.state_key.Get(isolate);
-    if (!handler->SetPrivate(ctx, state_key, External::New(isolate, state, kCraneExternalTag)).FromMaybe(false)) return nullptr;
+    if (!record->observable_array_handler.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&handler)) return nullptr;
+    handler->SetInternalField(kObservableArrayList, Array::New(isolate, static_cast<Local<Value>*>(nullptr), 0));
+    handler->SetAlignedPointerInInternalField(kObservableArrayState, state, kCraneEmbedderDataTag);
     if (!handler->SetPrototype(ctx, Null(isolate)).FromMaybe(false)) return nullptr;
     // 22. Return ! ProxyCreate(innerArray, handler).
     Local<Proxy> proxy;
     if (!Proxy::New(ctx, inner_array, handler).ToLocal(&proxy)) return nullptr;
+    *handler_out = trackHandle(new Global<Object>(isolate, handler));
     return trackHandle(new Global<Object>(isolate, proxy.As<Object>()));
 }
 
-/// The state `handler` (an observable array's handler) keeps; null for any
-/// other object. No handle.
-static void* observableArrayStateOf(Isolate* isolate, Local<Context> context, Local<Value> handler) {
-    IsolateData* record = isolateData(isolate);
-    if (!record) return nullptr;
-    IsolateData::ObservableArrayHandler& made = record->observable_array_handler;
-    if (made.state_key.IsEmpty() || !handler->IsObject()) return nullptr;
-    if (made.last_state && made.last_handler == handler) return made.last_state;
-    if (context.IsEmpty()) context = isolate->GetCurrentContext();
-    if (context.IsEmpty()) return nullptr;
-    Local<Value> data;
-    if (!handler.As<Object>()->GetPrivate(context, made.state_key.Get(isolate)).ToLocal(&data)) return nullptr;
-    if (!data->IsExternal()) return nullptr;
-    void* state = data.As<External>()->Value(kCraneExternalTag);
-    // Weak (phantom): the cache keeps nothing alive - a handler reaches its
-    // backing list, whose values may reach the array itself (lane
-    // hleakcss1's leak through a strong handle) - and V8 empties it when the
-    // handler dies, so no later handler can match it.
-    made.last_handler.Reset(isolate, handler.As<Object>());
-    made.last_handler.SetWeak();
-    made.last_state = state;
-    return state;
+/// The array whose handler is `handler` has no state from here on: its agent
+/// ends, and what a DevTools client still holds of it answers nothing.
+void v8_ObservableArray_Forget(Global<Object>* handler) {
+    if (!handler || handler->IsEmpty()) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    handler->Get(isolate)->SetAlignedPointerInInternalField(kObservableArrayState, nullptr, kCraneEmbedderDataTag);
 }
 
-/// The array whose state is `state` is going (its state is freed next):
-/// the last-read cache forgets it, so no read can answer a freed state.
-void v8_ObservableArray_Forget(void* state) {
-    IsolateData* record = isolateData(Isolate::GetCurrent());
-    if (!record || record->observable_array_handler.last_state != state) return;
-    record->observable_array_handler.last_handler.Reset();
-    record->observable_array_handler.last_state = nullptr;
-}
-
-/// The state of the array whose trap this is: its handler's - the trap's
-/// this value. Null when it is no handler. No handle.
+/// The state of the array whose trap this is: its handler's, the trap's this
+/// value, which its signature says it is. Null once it is forgotten. No handle.
 void* v8_ObservableArray_State(const FunctionCallbackInfo<Value>* info) {
-    // The current context only for the private property's lookup (a miss).
-    return observableArrayStateOf(info->GetIsolate(), Local<Context>(), info->This());
+    return info->This()->GetAlignedPointerFromInternalField(info->GetIsolate(), kObservableArrayState, kCraneEmbedderDataTag);
 }
 
-/// The state of the array whose Proxy `proxy` is: its handler's (O(1); the
-/// agent's arrays were searched one by one). Null for anything else.
+/// The state of the array whose Proxy `proxy` is: its handler's. Null for
+/// anything else - a Proxy that a page made, whatever its handler has.
 void* v8_ObservableArray_StateOfProxy(Global<Value>* proxy) {
     Isolate* isolate = Isolate::GetCurrent();
-    if (!proxy || proxy->IsEmpty()) return nullptr;
+    IsolateData* record = isolateData(isolate);
+    if (!record || record->observable_array_handler.IsEmpty() || !proxy || proxy->IsEmpty()) return nullptr;
     HandleScope handle_scope(isolate);
     Local<Value> local = proxy->Get(isolate);
     if (!local->IsProxy()) return nullptr;
-    // A private name reads the same in any realm: the current one, else
-    // the Proxy's own (a host read outside script).
-    Local<Context> context = isolate->GetCurrentContext();
-    if (context.IsEmpty() && !local.As<Object>()->GetCreationContext(isolate).ToLocal(&context)) return nullptr;
-    Context::Scope context_scope(context);
-    return observableArrayStateOf(isolate, context, local.As<Proxy>()->GetHandler());
+    Local<Value> handler = local.As<Proxy>()->GetHandler();
+    if (!record->observable_array_handler.Get(isolate)->HasInstance(handler)) return nullptr;
+    return handler.As<Object>()->GetAlignedPointerFromInternalField(isolate, kObservableArrayState, kCraneEmbedderDataTag);
 }
 
 /// What argument `arg` of a trap is as a key: 2 "length", 1 an array index
@@ -24168,17 +24322,15 @@ void v8_ObservableArray_ReturnLengthDescriptor(const FunctionCallbackInfo<Value>
 }
 
 /// The getOwnPropertyDescriptor trap's step 4.3-4.5 (WebIDL 3.10.4), for
-/// the index of a value the adapter keeps in `list` (the backing list's V8
-/// Array): "Return FromPropertyDescriptor(PropertyDescriptor{
-/// [[Configurable]]: true, [[Enumerable]]: true, [[Writable]]: true,
-/// [[Value]]: jsValue })".
-void v8_ObservableArray_ReturnElementDescriptor(const FunctionCallbackInfo<Value>* info, Global<Array>* list, uint32_t index) {
+/// the index of a value in the handler's list: "Return
+/// FromPropertyDescriptor(PropertyDescriptor{ [[Configurable]]: true,
+/// [[Enumerable]]: true, [[Writable]]: true, [[Value]]: jsValue })".
+void v8_ObservableArray_ReturnElementDescriptor(const FunctionCallbackInfo<Value>* info, uint32_t index) {
     Isolate* isolate = info->GetIsolate();
-    if (!list || list->IsEmpty()) return;
     HandleScope handle_scope(isolate);
     Local<Context> context = isolate->GetCurrentContext();
     Local<Value> value;
-    if (!list->Get(isolate)->Get(context, index).ToLocal(&value)) return;
+    if (!ObservableArrayListOf(info->This())->Get(context, index).ToLocal(&value)) return;
     Local<Object> descriptor;
     if (!ObservableArrayDataDescriptor(isolate, context, value, true, true, true).ToLocal(&descriptor)) return;
     info->GetReturnValue().Set(descriptor);
@@ -24243,33 +24395,84 @@ bool v8_ObservableArray_ToLength(const FunctionCallbackInfo<Value>* info, int ar
     return true;
 }
 
-/// The attribute setter's store (WebIDL 4.5.10.10 step 5.2 for each kept
-/// value, observable_array.zig assignValues): the backing list's V8 Array
-/// `list` becomes exactly the `count` `values` (BORROWED) - each index
-/// written in place (CreateDataProperty: a define, so no setter a page put
-/// on Array.prototype runs), the length shortened only when the list
-/// shrinks - in one HandleScope, in the list's own realm, with no handle
-/// made for the caller. The setter used to empty the list (an API "length"
-/// store) and then store each value with a call of its own. False if it
-/// could not be written.
-bool v8_ObservableArray_AssignList(Global<Array>* list, Global<Value>* const* values, uint32_t count) {
-    if (!list || list->IsEmpty()) return false;
+/// The get trap's step 4 (WebIDL 3.10.3): the value at `index` of the handler's
+/// list, into the trap's return slot. observable_array.zig reads an item of an
+/// ObservableArray<I> where it is (v8_layout_reads.zig returnPackedItem).
+void v8_ObservableArray_ReturnItem(const FunctionCallbackInfo<Value>* info, uint32_t index) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Value> value;
+    if (!ObservableArrayListOf(info->This())->Get(isolate->GetCurrentContext(), index).ToLocal(&value)) return;
+    info->GetReturnValue().Set(value);
+}
+
+/// The value at `index` of the list of the array whose handler is `handler`, for
+/// the host: OWNED (a new Global); null when it could not be read.
+Global<Value>* v8_ObservableArray_Item(Global<Object>* handler, uint32_t index) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Object> keeper = handler->Get(isolate);
+    Local<Context> context;
+    Local<Value> value;
+    if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return nullptr;
+    if (!ObservableArrayListOf(keeper)->Get(context, index).ToLocal(&value)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, value));
+}
+
+// The list of the array whose handler is `handler`, changed. The values are
+// BORROWED: the list keeps them. It is written in the realm the array was made
+// in, whichever realm's script changes it: a list made in another would keep
+// that realm for as long as the array.
+
+void v8_ObservableArray_Shorten(Global<Object>* handler, uint32_t length);
+
+/// The list becomes the `count` `values`.
+void v8_ObservableArray_KeepValues(Global<Object>* handler, Global<Value>* const* values, uint32_t count) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Object> keeper = handler->Get(isolate);
+    Local<Context> context;
+    if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return;
+    Context::Scope context_scope(context);
+    std::vector<Local<Value>> items(count);
+    for (uint32_t i = 0; i < count; i++) items[i] = values[i]->Get(isolate);
+    keeper->SetInternalField(kObservableArrayList, Array::New(isolate, items.data(), count));
+}
+
+/// The list becomes `array`'s first `count` items: a copy of `array`, an Array
+/// just like the list (v8_layout_reads.zig packedItems) - of the same realm, each
+/// item its own, and no property beside them.
+void v8_ObservableArray_KeepCopy(Global<Object>* handler, Global<Value>* array, uint32_t count) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Object> copy = array->Get(isolate).As<Object>()->Clone(isolate);
+    handler->Get(isolate)->SetInternalField(kObservableArrayList, copy);
+    if (count < copy.As<Array>()->Length()) v8_ObservableArray_Shorten(handler, count);
+}
+
+/// The value at `index` becomes `value`; at the list's length it is appended.
+/// Defined, never [[Set]]: no setter a page put on Array.prototype runs. False
+/// when it could not be written.
+bool v8_ObservableArray_KeepItem(Global<Object>* handler, uint32_t index, Global<Value>* value) {
     Isolate* isolate = Isolate::GetCurrent();
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     HandleScope handle_scope(isolate);
-    Local<Array> array = list->Get(isolate);
+    Local<Object> keeper = handler->Get(isolate);
     Local<Context> context;
-    if (!array->GetCreationContext(isolate).ToLocal(&context)) return false;
-    const uint32_t old_length = array->Length();
-    for (uint32_t i = 0; i < count; i++) {
-        if (!values[i]) return false;
-        if (!array->CreateDataProperty(context, i, values[i]->Get(isolate)).FromMaybe(false)) return false;
-    }
-    if (old_length > count) {
-        Local<String> length_key = String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized);
-        if (!array->Set(context, length_key, Integer::NewFromUnsigned(isolate, count)).FromMaybe(false)) return false;
-    }
-    return true;
+    if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return false;
+    return ObservableArrayListOf(keeper)->CreateDataProperty(context, index, value->Get(isolate)).FromMaybe(false);
+}
+
+/// The list's values from `length` on go.
+void v8_ObservableArray_Shorten(Global<Object>* handler, uint32_t length) {
+    Isolate* isolate = Isolate::GetCurrent();
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    Local<Object> keeper = handler->Get(isolate);
+    Local<Context> context;
+    if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return;
+    Local<String> length_key = String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized);
+    ObservableArrayListOf(keeper)->Set(context, length_key, Integer::NewFromUnsigned(isolate, length)).FromMaybe(false);
 }
 
 /// A property descriptor the defineProperty trap converted (WebIDL 3.10.1
@@ -31147,7 +31350,7 @@ int v8_RegExpBuiltinExecCaptures(Isolate* isolate, PatternMatcher* matcher, cons
             length = static_cast<int32_t>(string->Utf8Length(isolate));
             std::memcpy(at, &length, sizeof(length));
             at += sizeof(length);
-            if (length > 0) string->WriteUtf8(isolate, at, static_cast<size_t>(length));
+            if (length > 0) wholeUtf8(isolate, string, at, static_cast<size_t>(length));
             at += length;
         } else {
             std::memcpy(at, &length, sizeof(length));
@@ -31190,7 +31393,7 @@ int v8_ParseTextAsScript(Isolate* isolate, PatternMatcher* matcher, const char* 
     Context::Scope context_scope(context);
     TryCatch try_catch(isolate);
     Local<String> text = String::Empty(isolate);
-    if (source_len > 0 && !String::NewFromUtf8(isolate, source, NewStringType::kNormal, source_len).ToLocal(&text)) return -2;
+    if (source_len > 0 && !stringOfUtf8(isolate, source, source_len).ToLocal(&text)) return -2;
     ScriptCompiler::Source script_source(text);
     Local<UnboundScript> script;
     if (ScriptCompiler::CompileUnboundScript(isolate, &script_source, ScriptCompiler::kNoCompileOptions).ToLocal(&script)) return 1;
@@ -31366,7 +31569,7 @@ int v8_ScriptStream_Finish(Isolate* isolate, PatternMatcher* matcher, CraneScrip
     Context::Scope context_scope(context);
     TryCatch try_catch(isolate);
     Local<String> text = String::Empty(isolate);
-    if (source_len > 0 && !String::NewFromUtf8(isolate, source, NewStringType::kNormal, source_len).ToLocal(&text)) return -2;
+    if (source_len > 0 && !stringOfUtf8(isolate, source, source_len).ToLocal(&text)) return -2;
     ScriptOrigin origin(String::Empty(isolate));
     Local<Script> script;
     if (ScriptCompiler::Compile(context, stream->source.get(), text, origin).ToLocal(&script)) return 1;

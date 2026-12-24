@@ -25,7 +25,7 @@ fn expectUntouched(list: *const selector.SelectorList) !void {
 fn expectCompound(compound: *const selector.CompoundSelector) anyerror!void {
     for (compound.simple_selectors) |*simple| switch (simple.*) {
         .Class => |*class| try testing.expectEqual(selector.ClassOperand{}, class.operand),
-        .Attribute => |*attribute| try testing.expectEqual(selector.AttributeOperand{}, attribute.operand),
+        .Attribute => |attribute| try testing.expectEqual(selector.AttributeOperand{}, attribute.operand),
         .PseudoClass => |*pseudo| switch (pseudo.kind) {
             .Is, .Where, .Not, .Has => |list| try expectUntouched(list),
             .NthChild, .NthLastChild => |pattern| if (pattern.of) |list| try expectUntouched(list),

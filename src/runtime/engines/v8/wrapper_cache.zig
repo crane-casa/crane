@@ -556,7 +556,7 @@ fn releaseWorldCount(entry: *Cell) void {
 /// 100 MB of memory it is told of - 650,000 dropped Events ended at 198 MB
 /// against 88 with a weak handle (v8_wrapper.cpp, "The wrappers V8 will not
 /// drop"). A weak v8::Global is processed in every collection whatever the
-/// object's map. The cache knows of three ways a wrapper is not unmodified:
+/// object's map. The cache knows of four ways a wrapper is not unmodified:
 /// - FROM BIRTH, answered here from the interface's template
 ///   (interface_bindings.wrapperIsBornChanged, computed from each interface's
 ///   metadata, never a list of names): its instance template has own
@@ -565,16 +565,18 @@ fn releaseWorldCount(entry: *Cell) void {
 ///   [LegacyUnforgeable] isTrusted, and every interface that inherits from
 ///   one with such a member (Location's, whose wrapper is a Proxy and so no
 ///   API object at all, are among them);
+/// - AS SOON AS IT IS MADE, answered here too: a DOMException's gets its
+///   `stack` (`WrapperFacts.gets_a_stack`);
 /// - WHEN THE BINDING CHANGES IT: `WrapperCache.changed`, called by the
 ///   adapter's own writes on a wrapper (a traced child's or [SameObject]
-///   value's private property, a prototype, a captured stack);
+///   value's private property, a prototype);
 /// - when script changes it (an expando, a WeakMap key): not known here. Such
 ///   a wrapper waits for a full collection, as in Blink and as a node's has
 ///   since the wrapper redesign.
 /// tests/v8/wrap1_platform_anchor_test.zig asks V8 itself, template by
 /// template, and pins this answer against it.
 fn heldByWeakHandle(facts: WrapperFacts) bool {
-    return facts.born_changed;
+    return facts.born_changed or facts.gets_a_stack;
 }
 
 /// `heldByWeakHandle` of the wrappers of `instance`'s interface.
@@ -1632,7 +1634,8 @@ fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u
     // A walk holds the agent's teardowns, or a realm's is under way: each
     // record waits, or ends, by itself.
     if (holds.count != 0 or runtime.cleanup_coordinator.isContextTearingDown()) return 0;
-    var run: Run = .{ .left = .{ .torn_down = &holds.torn_down, .queue = record.deferred_teardown, .collection = collection, .waiting = waiting } };
+    const left: Left = .{ .torn_down = &holds.torn_down, .queue = record.deferred_teardown, .collection = collection, .waiting = waiting };
+    var run: Run = .{ .rows = .{ .{ .left = left }, .{ .left = left } }, .torn_down = left.torn_down, .queue = left.queue };
     return if (innermost == 0) run.end(words[0..n], .any, 0) else run.end(words[0..n], .fresh, innermost);
 }
 
@@ -1648,14 +1651,35 @@ fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u
 /// NodeIterator 2,145 and 1,915, a Range 2,159 and 1,930, an XPathResult 4,686
 /// and 4,447, with no more cycles (GitHub #973, #650).
 const Run = struct {
-    left: Left,
-    /// The cache of the row under way, whether its records may be plain ones at
-    /// all (`endPlainly`), and how many of the run ended before the row.
+    /// The row under way, `now`, and the one of another interface before it,
+    /// which goes on where an object of that one comes next. A page drops the
+    /// objects of two interfaces in turn - a controller and its signal, a
+    /// request and its headers - and every one of them began a row of one: what
+    /// its interface says asked again, and its realm's storage closed and found,
+    /// 300 instructions of each two (GitHub #927).
+    rows: [2]Row,
+    now: u1 = 0,
+    /// The agent's.
+    torn_down: *TornDown,
+    queue: ?*DeferredTeardown,
+    /// The cache of the rows, whether its records may be plain ones at all
+    /// (`endPlainly`), and how many of the run ended before its first.
     cache: ?*WrapperCache = null,
     may_be_plain: bool = false,
     before: usize = 0,
-    /// What the row's objects have in common.
-    kind: Kind = .none,
+    /// Those that a look at a row has read of (`row`).
+    objects: [row_most]*runtime.Instance = undefined,
+
+    const Row = struct {
+        /// What the row's objects have in common.
+        kind: Kind = .none,
+        left: Left,
+
+        /// Whether the object of the record `word` is of the row's interface.
+        inline fn isLike(self: *const Row, word: usize) bool {
+            return !isWeakArm(word) and @as(*const Cell, @ptrFromInt(word)).instance.vtable == self.kind.vtable;
+        }
+    };
 
     const Which = enum { any, fresh };
 
@@ -1666,19 +1690,36 @@ const Run = struct {
         const ended = self.endSome(words, which, innermost);
         self.enter(null, ended);
         // The nodes that these were the last to have (`takeLastHold`), before anything else runs.
-        if (self.left.queue) |of| if (of.last_held != 0) of.endLastHolds();
+        if (self.queue) |of| if (of.last_held != 0) of.endLastHolds();
         return ended;
     }
 
     inline fn endSome(self: *Run, words: []const usize, comptime which: Which, innermost: u32) usize {
         if (words.len == 0 or !self.one(words, 0, which, innermost)) return 0;
+        if (words.len == 1) return 1;
         // (One that has something to end is looked at by itself, and the next run begins behind it.)
-        if (self.kind.ends_row != null) askForRecords(words[1..]) else askAhead(words[1..], &self.kind);
+        const first = &self.rows[self.now];
+        if (first.kind.ends_row == null) askAhead(words[1..], &first.kind) else {
+            askForRecords(words[1..]);
+            // A row asks for its objects itself.
+            if (!first.isLike(words[1])) askForEach(words[1..]);
+        }
         var ended: usize = 1;
         while (ended < words.len) {
-            if (self.left.room != 0) if (self.kind.ends_row) |ends_row| {
-                ended += self.row(ends_row, words[ended..], which, innermost);
-                if (ended == words.len) break;
+            const under_way = &self.rows[self.now];
+            // The next one is asked before a look at the rest: up to 64 records before the first of the objects.
+            if (under_way.left.room != 0) if (under_way.kind.ends_row) |ends_row| if (under_way.isLike(words[ended])) {
+                const reach = &self.torn_down.reach;
+                const looked_at = @min(words.len - ended, under_way.left.room, reach.*);
+                const took = self.row(under_way, ends_row, words[ended..][0..looked_at], which, innermost);
+                ended += took;
+                if (took != looked_at) {
+                    reach.* = @intCast(@max(took, TornDown.least_reach));
+                } else {
+                    reach.* = @intCast(@min(@max(reach.*, 2 * took), row_most));
+                    // All of them were like it, and so may the next ones be.
+                    continue;
+                }
             };
             if (!self.one(words, ended, which, innermost)) break;
             ended += 1;
@@ -1689,23 +1730,22 @@ const Run = struct {
     /// How many objects a row has at the most: as many as a run.
     const row_most = 64;
 
-    /// End the first of `words`, objects like the one that ended before them, while their realm has room for what they leave
+    /// End the first of `words`, objects like the last one of the row `under_way`, while their realm has room for what they leave
     /// (`VTable.ends_row`): how many. Fewer than there are when one is not like them, or has something to end: `one` looks at it.
+    /// There are `row_most` of `words` at the most, no more than there is room for.
     ///
     /// Everything that `endsPlainly` asks of an object is asked here, of each before the first of them ends: the records first, then
     /// the objects, each of which was asked for while the one before it was looked at.
-    noinline fn row(self: *Run, ends_row: EndsRow, words: []const usize, comptime which: Which, innermost: u32) usize {
-        const kind = self.kind;
+    noinline fn row(self: *Run, under_way: *Row, ends_row: EndsRow, words: []const usize, comptime which: Which, innermost: u32) usize {
+        const kind = under_way.kind;
         if (kind.worlds) return 0;
         const cache = self.cache.?;
-        const most = @min(words.len, self.left.room, row_most);
-        const entries: []const *Cell = @ptrCast(words[0..most]);
-        if (isWeakArm(words[0])) return 0;
+        const entries: []const *Cell = @ptrCast(words);
+        const objects = &self.objects;
         // One Browser's, all of them: which of its generations are of the callback under way is asked once.
-        const made_since = if (which == .fresh) (if (self.left.queue) |queue| queue.madeSince(entries[0].instance) else null) orelse std.math.maxInt(u64) else 0;
-        var objects: [row_most]*runtime.Instance = undefined;
+        const made_since = if (which == .fresh) (if (self.queue) |queue| queue.madeSince(entries[0].instance) else null) orelse std.math.maxInt(u64) else 0;
         var count: usize = 0;
-        for (words[0..most], entries) |word, *of| {
+        for (words, entries) |word, *of| {
             if (isWeakArm(word)) break;
             const entry = of.*;
             if (entry.cache() != cache or !entry.waitsForItsEnd() or entry.wrapper != null) break;
@@ -1725,10 +1765,18 @@ const Run = struct {
         const all = objects[0..alike];
         if (kind.vtable.?.ends_ahead) |ask| for (all) |instance| ask(instance);
         if (comptime builtin.mode == .debug) for (all) |instance| invariant.assert(!isRealmWindow(instance) and !engineOwns(instance), @src());
-        const ended = ends_row(all, @ptrCast(entries[0..alike]), &self.left.keeper, self.left.queue);
-        self.left.room -= @intCast(ended);
+        const ended = ends_row(all, @ptrCast(entries[0..alike]), &under_way.left.keeper, self.queue);
+        under_way.left.room -= @intCast(ended);
         cache.giveBackRow(entries[0..ended]);
+        if (comptime builtin.mode == .debug) countRow(cache, @min(count + 1, words.len), ended);
         return ended;
+    }
+
+    /// Debug builds: how many records the rows look at, and how many objects end there.
+    fn countRow(cache: *const WrapperCache, looked_at: usize, ended: usize) void {
+        const record = @import("protocol_agents.zig").callbackRecordOf(cache.isolate orelse return) orelse return;
+        record.read_path_counts.row_looks += looked_at;
+        record.read_path_counts.row_ends += ended;
     }
 
     /// How many of `objects`, from the first one on, are of the interface whose vtable is `vtable` and the ones that their records
@@ -1746,7 +1794,7 @@ const Run = struct {
     inline fn isFresh(self: *const Run, entry: *const Cell, innermost: u32) bool {
         const stamp = entry.stampOfMaking();
         if (stamp != 0) return stamp >= innermost;
-        const queue = self.left.queue orelse return false;
+        const queue = self.queue orelse return false;
         return queue.madeInCallback(entry.instance, entry.stamp.generation);
     }
 
@@ -1760,22 +1808,35 @@ const Run = struct {
         if (which == .fresh and !self.isFresh(entry, innermost)) return false;
         // (The record's place is written over with the next free one's.)
         const instance = entry.instance;
-        const like = self.kind.vtable;
-        if (!endsPlainly(cache, entry, &self.kind, self.left.queue)) return false;
-        if (self.kind.vtable != like) self.left.close();
+        // (What a slot says that is another's by now, or nobody's, costs a row and nothing else: `endsPlainly` asks for the object.)
+        if (self.rows[self.now].kind.vtable) |like| if (like != instance.vtable) self.turnTo(instance.vtable);
+        const under_way = &self.rows[self.now];
+        if (!endsPlainly(cache, entry, &under_way.kind, self.queue)) return false;
         cache.giveBack(entry);
-        self.left.take(cache, instance);
+        under_way.left.take(cache, instance);
         return true;
     }
 
-    /// The row under way is over, `ended` of the run have ended, and `cache`'s begins.
+    /// The next object is of another interface than the last one, the one whose vtable is `vtable`: the row before this one goes on, if
+    /// it is of that interface, and else one begins in its place.
+    inline fn turnTo(self: *Run, vtable: *const runtime.VTable) void {
+        self.now ^= 1;
+        const row_of = &self.rows[self.now];
+        if (row_of.kind.vtable == vtable) return;
+        row_of.left.close();
+        row_of.kind = .none;
+    }
+
+    /// The rows are over, `ended` of the run have ended, and `cache`'s begin.
     fn enter(self: *Run, cache: ?*WrapperCache, ended: usize) void {
-        self.left.close();
+        for (&self.rows) |*each| {
+            each.left.close();
+            each.kind = .none;
+        }
         if (self.cache) |of| of.pending -= ended - self.before;
         self.before = ended;
         self.cache = cache;
         self.may_be_plain = if (cache) |of| !of.world and !of.realm_collected else false;
-        self.kind = .none;
     }
 };
 
@@ -1803,9 +1864,13 @@ const Kind = struct {
             .vtable = vtable,
             .ends = vtable.ends_plainly,
             .ends_row = vtable.ends_row,
-            .lines = (vtable.state_size + @sizeOf(usize) + line - 1) / line,
+            .lines = linesOf(vtable),
             .worlds = protocol_worlds_mod.realmMayHaveWorlds(instance.ctx),
         };
+    }
+
+    inline fn linesOf(vtable: *const runtime.VTable) usize {
+        return (vtable.state_size + @sizeOf(usize) + line - 1) / line;
     }
 };
 
@@ -1855,6 +1920,19 @@ noinline fn askAhead(words: []const usize, kind: *const Kind) void {
         // Dead, and with nothing of its end begun: what it owns stands.
         if (!runtime.SlabAllocator.standsAs(instance, entry.*.stamp.generation, .{ .wrapped = true, .wrapper_collected = true })) continue;
         if (instance.vtable == vtable) ask(instance);
+    };
+}
+
+/// The same for the objects of a run that begins with two interfaces, whose records were asked for: each State is as long as its own
+/// interface says.
+noinline fn askForEach(words: []const usize) void {
+    const entries: []const *Cell = @ptrCast(words);
+    for (words, entries) |word, *entry| if (!isWeakArm(word)) @prefetch(entry.*.instance, .{ .rw = .write });
+    for (words, entries) |word, *entry| if (!isWeakArm(word)) {
+        const instance = entry.*.instance;
+        // (Another's by now, or nobody's: a free slot names no interface.)
+        if (!runtime.SlabAllocator.standsAs(instance, entry.*.stamp.generation, .{ .wrapped = true, .wrapper_collected = true })) continue;
+        askForState(instance, Kind.linesOf(instance.vtable));
     };
 }
 
@@ -1947,8 +2025,13 @@ const Left = struct {
 pub const TornDown = struct {
     objects: [64]*runtime.Instance = undefined,
     count: u8 = 0,
+    /// How many records the next look at a row of like objects goes over at the most (`Run.endSome`): what the last one took, or
+    /// twice that if it took all that it looked at. A page goes on as it did, from one run and one collection to the next.
+    reach: u8 = least_reach,
     /// How many ended so since `drained` last said.
     ended: u64 = 0,
+
+    const least_reach = 4;
 
     inline fn add(self: *TornDown, instance: *runtime.Instance) void {
         self.objects[self.count] = instance;

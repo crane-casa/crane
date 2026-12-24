@@ -52,7 +52,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// Getter for paintTime: this's paint timing info's rendering update end
 /// time (Paint Timing 4.1).
 pub fn get_paintTime(instance: *runtime.Instance) anyerror!typedefs.DOMHighResTimeStamp {
-    const times = performance_timeline.paintTimesOf(instance) orelse return error.NotImplemented;
+    const times = performance_timeline.paintTimesOf(instance) orelse return error.InvalidStateError;
     return times.paint_time;
 }
 

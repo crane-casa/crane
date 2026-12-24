@@ -4273,11 +4273,22 @@ pub inline fn observableArrayItems(array: JSValue, allocator: std.mem.Allocator,
     return impl.observableArrayItems(array, allocator, out);
 }
 
+/// WebIDL's setter steps for an attribute of observable array type (4.5.10.10),
+/// `value` (BORROWED) the one the page gave, in `realm`. First all of it is
+/// converted to sequence<T> - its iterator, then each item, in the text's order
+/// (error.TypeError for a value that is not iterable, an exception pending for
+/// what a page's code or an item threw) - and until then the array is as it was.
+/// Then `replaceObservableArrayItems`' steps. An engine does the two in one: it
+/// may read a plain Array's items straight into the backing list.
+pub inline fn assignObservableArray(array: JSValue, realm: Context, value: JSValue) Error!void {
+    return impl.assignObservableArray(array, realm, value);
+}
+
 /// WebIDL's setter steps for an attribute of observable array type, after
-/// the conversion of the value to sequence<T> (`values`, BORROWED): "set the
-/// length of the backing list to 0" - each value deleted, last first - then
-/// "set the indexed value" for each new value in order. A set step's error
-/// stops there and throws, as in WebIDL.
+/// the conversion of the value to sequence<T> (`values`, BORROWED), for the
+/// host: "set the length of the backing list to 0" - each value deleted, last
+/// first - then "set the indexed value" for each new value in order. A set
+/// step's error stops there and throws, as in WebIDL.
 pub inline fn replaceObservableArrayItems(array: JSValue, values: []const JSValue) Error!void {
     return impl.replaceObservableArrayItems(array, values);
 }
@@ -4311,6 +4322,15 @@ pub inline fn createSimpleException(realm: Context, kind: SimpleExceptionKind, m
 /// WebIDL "create a DOMException". OWNED.
 pub inline fn createDOMException(realm: Context, exception_name: []const u8, message: []const u8) Error!Owned {
     return impl.createDOMException(realm, exception_name, message);
+}
+
+/// `createDOMException`'s object with no hold of it: for whoever keeps it by an
+/// edge or a traced hold of its own at once (AbortSignal, its reason). It has
+/// its wrapper, with the `stack` there is now, which is as weak as any other:
+/// the caller keeps it before it does anything that allocates in the engine.
+/// (GitHub #928: the strong handle in between was made to be let go of.)
+pub inline fn newDOMException(realm: Context, exception_name: []const u8, message: []const u8) Error!*Instance {
+    return impl.newDOMException(realm, exception_name, message);
 }
 
 // ============================================================================
@@ -5145,7 +5165,9 @@ pub const TracedSlot = struct {
     /// wrapper to another map. Null, or past what the owner's interface
     /// declares: kept by `name`. A child's place only (`traceChildChecked`,
     /// `traceEachOther`, `forgetTracedChild`), never a value's: a field
-    /// that holds undefined holds nothing.
+    /// that holds undefined holds nothing. (A member that the binding answers
+    /// in the call itself may put a value of its caller's there, which
+    /// `valueInPlace` reads.)
     ///
     /// With `same_object`: a child that has no need of its owner, which no
     /// edge back keeps then - a controller's signal, which script may hold
@@ -5400,6 +5422,14 @@ pub inline fn forgetTracedChild(owner: *Instance, slot: TracedSlot) void {
 /// not report the value as kept (a reader of the slot would find none).
 pub inline fn traceValueChecked(owner: *Instance, value: JSValue, slot: TracedSlot) Error!void {
     return impl.traceValueChecked(owner, value, slot);
+}
+
+/// The value of script's that `owner`'s wrapper keeps in the place `place`
+/// (`TracedSlot.field`), where a direct member of the interface left it in its
+/// call (AbortController's abort(), its reason): OWNED. Null when nothing is
+/// there, and for an owner with no wrapper.
+pub inline fn valueInPlace(owner: *Instance, place: u8) ?Owned {
+    return impl.valueInPlace(owner, place);
 }
 
 /// DEBT (lane traceerr1): `traceValueChecked` with its failure dropped. The

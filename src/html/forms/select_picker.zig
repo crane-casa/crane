@@ -373,7 +373,7 @@ pub fn keyDown(target: *Instance, key: []const u8, shortcut: bool) bool {
             break;
         };
     }
-    if (next) |item| focus.focusingSteps(item, null, .other);
+    if (next) |item| focus.focusInView(item, null, .other);
     return true;
 }
 
@@ -445,7 +445,7 @@ pub fn typeAhead(target: *Instance, typed: []const u8) bool {
             // queued notifications (step 6).
             dom.form_controls.pickOption(select, item, false) catch {};
             sendSelectUpdateNotifications(select);
-        } else focus.focusingSteps(item, null, .other);
+        } else focus.focusInView(item, null, .other);
         break;
     }
     return true;

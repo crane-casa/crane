@@ -104,9 +104,20 @@ CRANE_V8_LAYOUT(map_object_words_offset, 4, internal::Internals::kMapInstanceTyp
 CRANE_V8_LAYOUT(internal_fields_offset, 16, internal::Internals::kJSAPIObjectWithEmbedderSlotsHeaderSize)
 CRANE_V8_LAYOUT(internal_field_size, 8, internal::Internals::kEmbedderDataSlotSize)
 
+// v8-internal.h, Internals: an Array whose items are all there, each a tagged word of one block (V8's PACKED_ELEMENTS, the
+// kind of the Array that v8::Array::New makes of the items it is given). The block is the last word of the header every
+// object has, the length the first after it; the block's own header is its map and its size. No public header names the
+// first two; every build with Debug modules compares the length and each item with the API's own (v8_Debug_ArrayItem).
+CRANE_V8_LAYOUT(object_elements_offset, 8, internal::Internals::kJSObjectHeaderSize - internal::kApiTaggedSize)
+CRANE_V8_LAYOUT(array_length_offset, 12, internal::Internals::kJSObjectHeaderSize)
+CRANE_V8_LAYOUT(elements_header_size, 8, internal::Internals::kFixedArrayHeaderSize)
+
 // v8_wrapper.cpp's own: which internal field of an iterator object is which (IteratorField).
 CRANE_V8_LAYOUT(iterator_target_field, 0, kIteratorTarget)
 CRANE_V8_LAYOUT(iterator_place_field, 1, kIteratorPlace)
+
+// v8_wrapper.cpp's own: the field of an observable array's handler that has its list (ObservableArrayField).
+CRANE_V8_LAYOUT(observable_array_list_field, 0, kObservableArrayList)
 
 // v8_wrapper.cpp's own: a node wrapper's anchor (NodeAnchor), the tag it is wrapped with, and its slot field.
 CRANE_V8_LAYOUT(node_anchor_tag, 2, crane_tags::kNodeAnchor)
