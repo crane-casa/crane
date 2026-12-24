@@ -580,6 +580,13 @@ pub inline fn deinitializePlatform() void {
     return impl.deinitializePlatform();
 }
 
+/// End the process at once with `code`, wherever its threads are and whatever stands in its memory: the system takes all of it back. No
+/// destructor and no exit handler runs, and no buffer of the process's own is written: the caller wrote what it had to. A program's own
+/// `main` ends so (tools/crane.zig, GitHub #1106); never a library, whose host's process it is. Any thread.
+pub inline fn endProcess(code: u8) noreturn {
+    impl.endProcess(code);
+}
+
 /// A host's names for its profile root (`defaultDataDirectory`): `display`,
 /// the folder macOS's Application Support takes ("Crane", "Crane Nightly"),
 /// and `id`, the XDG data directory's ("crane", "crane-nightly"). A

@@ -118,8 +118,9 @@ test "conformance: the bound platform matches every operation" {
     // geometry read would answer from; GitHub #59); 275 since usedBox (6.9: a
     // box's used margins, paddings and insets, what getComputedStyle()
     // answers; GitHub #710); 276 since clipAround (6.9: the box around a node
-    // that shows only a part of what is in it; GitHub #640).
-    try testing.expectEqual(@as(usize, 276), count);
+    // that shows only a part of what is in it; GitHub #640); 277 since
+    // endProcess (6.1: a program ends at once; GitHub #1106).
+    try testing.expectEqual(@as(usize, 277), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
