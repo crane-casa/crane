@@ -1461,6 +1461,9 @@ fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: 
     const wf = b.addWriteFiles();
     _ = wf.addCopyDirectory(b.path("tests/test_runner"), "", .{ .include_extensions = &.{".zig"} });
     _ = wf.addCopyFile(b.path("tools/global_state_baseline.txt"), "global_state_baseline.txt");
+    // A copy: a suite may hold tools/crash_handler.zig's module, which has the
+    // file itself.
+    _ = wf.addCopyFile(b.path("tools/engine_checks.zig"), "engine_checks.zig");
 
     var suite: std.Io.Writer.Allocating = .init(b.allocator);
     const w = &suite.writer;
@@ -1524,6 +1527,10 @@ fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: 
     w.print("pub const runtime: ?type = {s};\n", .{if (has_runtime) "@import(\"runtime\")" else "null"}) catch @panic("OOM");
     const has_engine = root.import_table.get("engine") != null and engine.isLinkedInto(root);
     w.print("/// The engine, where the executable links it.\n{s}\n", .{if (has_engine) suite_engine_line else "pub const engine: ?type = null;"}) catch @panic("OOM");
+    // Where a check of the engine's own that fails says nothing, the runner does.
+    const failed_checks = if (engine.isLinkedInto(root)) engine.failedChecks(b) else null;
+    w.writeAll("/// The list of the engine's checks (tools/engine_checks.zig), where it has one.\n") catch @panic("OOM");
+    if (failed_checks) |path| w.print("pub const failed_checks: ?[]const u8 = \"{f}\";\n", .{std.zig.fmtString(path)}) catch @panic("OOM") else w.writeAll("pub const failed_checks: ?[]const u8 = null;\n") catch @panic("OOM");
     // The platform the executable's graph already holds - the root's own
     // import, or one of its imports' (an engine test's root imports the
     // engine, whose runtime imports the platform) - so the runner makes its
@@ -6463,6 +6470,25 @@ pub fn build(b: *std.Build) void {
     // Verify mode for its tests, which live in the tool, from this
     // executable (finishTestVerify): -Dverify-files=tools/ubsan_symbols.zig.
     test_step.dependOn(&addSuiteRun(b, launch, ubsan_symbols_tests, "tools-ubsan_symbols", null).step);
+
+    // ========================================================================
+    // What a crash entry's frames are
+    // ========================================================================
+    // tools/crash_lines.zig names each frame of a crash log's entry - the
+    // function, the file, the line - from the program and its symbols, and
+    // from the list of the engine's checks where one of those ended the process.
+    const crash_lines_module = b.createModule(.{
+        .root_source_file = b.path("tools/crash_lines.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .link_libc = true,
+    });
+    const run_crash_lines = b.addRunArtifact(b.addExecutable(.{ .name = "crash_lines", .root_module = crash_lines_module }));
+    // What it is given is no input of the build.
+    run_crash_lines.has_side_effects = true;
+    run_crash_lines.addPassthruArgs();
+    b.step("crash-symbols", "Name the frames of a crash entry (-- <program> [--checks=<list>] [<entry>]; docs/building.md, \"A crash of a release\")").dependOn(&run_crash_lines.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = crash_lines_module }), "tools-crash_lines", null).step);
 
     // ========================================================================
     // The thread-local block check

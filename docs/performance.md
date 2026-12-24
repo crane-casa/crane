@@ -989,7 +989,7 @@ zig build crane-release -j2 -Dwpt-runner-release-fast -Dcpu=apple_m1 # the Relea
 # Crane's pins (the browsers' pins are written by their setup scripts on the host); `optimize`
 # and `target_cpu` are the build's own crane.modes lines. For the ReleaseFast build:
 # name=crane_fast, <fast>/. `v8` is the LINKED archive's version - the directory -Dv8 selects,
-# jsengines/v8/15.7.112.43-icu/include/v8-version.h (jsengines/v8/include is still 13.1.203's and is
+# jsengines/v8/15.7.112.43-3/include/v8-version.h (jsengines/v8/include is still 13.1.203's and is
 # linked by nothing) - checked in the binary's own bytes before the pin is written:
 LC_ALL=C grep -a -q -F 15.7.112.43 <safe>/crane
 cat > crane.pin <<PIN
@@ -1195,6 +1195,13 @@ toolchain. Where the bytes were timed made no difference. A copy is the same byt
   condition; BUILD_INFO's `made_on=<host>:<machine>` says it and the window prints it. `v8_lib=` (the
   sum of the V8 library) and `built_for=` (the target) must be the same on both sides; a console that
   names no `v8_lib=` is taken as before, and the window says that it was not compared;
+- **the V8 that is measured is the V8 that is released** (GitHub #51): every host links the published
+  archives, `jsengines/v8/15.7.112.43-3`, compiled with Chromium's profiles and link-time optimization
+  (docs/building-v8.md, "With a Profile"). A figure from a tree that links `15.7.112.43-icu` is of a V8
+  without them: the suite stands at 0.978 of its instructions since, JavaScript alone at 0.95 to 0.96, code
+  that runs for the first time at 0.82. Until then the hosts linked archives of their own building, the
+  same V8 and arguments against the host's own system, which count the same (all 312 rows together 1.0002
+  on x86-64 Linux, 1.0005 on macOS);
 - **a copy is timed where it was copied**: `consoleHostProblem` takes a console built on X on host Y
   when its BUILD_INFO names `copied_to=Y` and a `toolchain=`, and `checkConsole` hashes every file
   against SHA256SUMS on Y before anything runs; a copy without `toolchain=` (a freeze from before) is

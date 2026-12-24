@@ -3,8 +3,11 @@
 //! `-Dv8` picks the V8 version. There is one: 15.7 is 15.7.112.43, the V8
 //! Chrome 157 ships (the user, 2026-11-10; tmp/plans/v8-update-plan.md), built
 //! with ICU (the user, 2026-11-22: "Rebuild with ICU") by
-//! scripts/build-v8-15.7.sh into jsengines/v8/15.7.112.43-icu/ - beside
-//! 15.7.112.43/, the first build, which had no ICU. The adapter
+//! scripts/build-v8-15.7.sh into jsengines/v8/15.7.112.43-3/. The 3 is that
+//! script's number for the way it builds (`V8_BUILD`): with Chromium's
+//! published profiles and link-time optimization (GitHub #51). Older ways have
+//! directories of their own, which older checkouts link: 15.7.112.43/ had no
+//! ICU, 15.7.112.43-icu/ no profile. The adapter
 //! (v8_wrapper.cpp) was ported to it from 13.1.203 and no longer compiles
 //! against that one, so 13.1 is not a value any more: its archive table and
 //! the defines kept by hand for it went with it (the build migration, batch
@@ -24,14 +27,14 @@
 //! `-Dv8-build` picks between builds of that V8. The adapter's build file
 //! (../engine_build.zig, `link`) links the archives of one output directory:
 //!
-//! - `static` (the default): out/static, the release build - no ThinLTO, no
-//!   PGO.
-//! - `official`: the build with what Chrome's official build adds (ThinLTO
-//!   with Chrome's clang PGO profile, and V8's builtins PGO). 15.7 has none:
-//!   out/official was 13.1.203's (scripts/build-v8-official.sh; opt-in, the
-//!   user kept static as the default on 2026-11-04 after lane v8opt1 measured
-//!   no gain) and is retired until roadmap item v8-pgo trains Crane's own
-//!   profile (ruling R3), so `select` answers error.NoOfficialBuild.
+//! - `static` (the default): out/static, the release build, with what Chrome's
+//!   official build adds: ThinLTO with Chrome's clang PGO profile, and V8's
+//!   builtins PGO.
+//! - `official`: 13.1.203 had those in a build of its own, out/official
+//!   (scripts/build-v8-official.sh; opt-in, the user kept static as the default
+//!   on 2026-11-04 after lane v8opt1 measured no gain). 15.7 has one build and
+//!   `select` answers error.NoOfficialBuild, until roadmap item v8-pgo trains
+//!   Crane's own profile (ruling R3).
 //!
 //! An iOS target has no V8 archive at all: iOS is JavaScriptCore's (the
 //! user, 2026-11-10, ruling R4: "ios was always supposed to use javascript
@@ -119,7 +122,7 @@ pub const ChromiumMeta = struct {
 };
 
 /// Resolved V8 layout for either static or dynamic linking, rooted at either
-/// the default `jsengines/v8/15.7.112.43-icu` directory or a caller-supplied
+/// the default `jsengines/v8/15.7.112.43-3` directory or a caller-supplied
 /// `-Dv8-dir=<path>`.
 pub const ResolvedArchives = struct {
     /// Output directory (`<root>/out/static` or `<root>/out/dynamic`).
@@ -381,9 +384,10 @@ pub const SelectError = error{
     NoOfficialBuild,
 };
 
-/// The directory scripts/build-v8-15.7.sh installs 15.7.112.43, built with
-/// ICU, into.
-const dir_15_7 = "jsengines/v8/15.7.112.43-icu";
+/// The directory scripts/build-v8-15.7.sh installs 15.7.112.43 into
+/// (`INSTALL_NAME` there). Another way to build it is another directory: two
+/// checkouts on one machine each link the archives they name.
+const dir_15_7 = "jsengines/v8/15.7.112.43-3";
 
 /// The archives `version` and `build` name for a target whose OS is `os`.
 pub fn select(version: Version, build: Build, os: std.Target.Os.Tag) SelectError!Archives {
@@ -430,39 +434,39 @@ test "-Dv8 takes 15.7 alone: 13.1, which the adapter no longer compiles against,
     try testing.expect(std.meta.stringToEnum(Version, "13.1") == null);
 }
 
-test "15.7 static on macOS: the 15.7.112.43-icu directory, its include/ (with v8-gn.h), Chromium's libc++, Temporal's Rust and ICU's headers" {
+test "15.7 static on macOS: the 15.7.112.43-3 directory, its include/ (with v8-gn.h), Chromium's libc++, Temporal's Rust and ICU's headers" {
     const a = try select(.@"15.7", .static, .macos);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/static", a.dir);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/static/obj/libv8_monolith.a", a.monolith);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/static/obj/libv8_libplatform_fat.a", a.libplatform);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/static/obj/libv8_libbase_fat.a", a.libbase);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/include", a.include);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/static", a.dir);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/static/obj/libv8_monolith.a", a.monolith);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/static/obj/libv8_libplatform_fat.a", a.libplatform);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/static/obj/libv8_libbase_fat.a", a.libbase);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/include", a.include);
     const c = a.chromium;
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/static/obj/libc++_chromium.a", c.libcxx);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/static/obj/librust_v8.a", c.rust);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/libcxx/flags.txt", c.libcxx_flags);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/system-libs.txt", c.system_libs);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/static/obj/libc++_chromium.a", c.libcxx);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/static/obj/librust_v8.a", c.rust);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/libcxx/flags.txt", c.libcxx_flags);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/system-libs.txt", c.system_libs);
     // -I order: __config_site first, then libc++'s headers, then libc++abi's.
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/libcxx/config", c.libcxx_include[0]);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/libcxx/include", c.libcxx_include[1]);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/libcxx/abi-include", c.libcxx_include[2]);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/icu/include", a.icu.include);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/icu/flags.txt", a.icu.flags);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/libcxx/config", c.libcxx_include[0]);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/libcxx/include", c.libcxx_include[1]);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/libcxx/abi-include", c.libcxx_include[2]);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/icu/include", a.icu.include);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/icu/flags.txt", a.icu.flags);
 }
 
-test "the archive a build links is the one built with ICU, never the first 15.7 build without it" {
-    // jsengines/v8/15.7.112.43 (v8_enable_i18n_support = false) stays on the
-    // pool's hosts for builds of an older Crane; this tree links only the
-    // ICU build (the user, 2026-11-22: "Rebuild with ICU").
+test "the archive a build links is this checkout's, never one that an older checkout links" {
+    // jsengines/v8/15.7.112.43 (v8_enable_i18n_support = false) and
+    // 15.7.112.43-icu (no profile, no ThinLTO) stay on the pool's hosts for
+    // builds of an older Crane.
     const a = try select(.@"15.7", .static, .linux);
-    try testing.expect(std.mem.startsWith(u8, a.dir, "jsengines/v8/15.7.112.43-icu/"));
-    try testing.expect(std.mem.startsWith(u8, a.monolith, "jsengines/v8/15.7.112.43-icu/"));
+    try testing.expect(std.mem.startsWith(u8, a.dir, "jsengines/v8/15.7.112.43-3/"));
+    try testing.expect(std.mem.startsWith(u8, a.monolith, "jsengines/v8/15.7.112.43-3/"));
 }
 
 test "15.7 static on Linux: the same directory (each host installs its own build there)" {
     const a = try select(.@"15.7", .static, .linux);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/static/obj/libv8_monolith.a", a.monolith);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/static/obj/libc++_chromium.a", a.chromium.libcxx);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/static/obj/libv8_monolith.a", a.monolith);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/static/obj/libc++_chromium.a", a.chromium.libcxx);
 }
 
 test "15.7 has no official build on any OS: retired until roadmap item v8-pgo (ruling R3)" {
@@ -483,30 +487,30 @@ test "a plain build defaults to static V8 linking (-Dv8-link=static)" {
 
 test "-Dv8-dir overrides the default V8 root for static builds (absolute, relative, trailing slash)" {
     const abs = try selectResolved(testing.allocator, .{
-        .custom_dir = "/opt/crane-v8/15.7.112.43-icu/",
+        .custom_dir = "/opt/crane-v8/15.7.112.43-3/",
         .os = .linux,
     });
     defer abs.deinit(testing.allocator);
-    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-icu/out/static", abs.dir);
-    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-icu/out/static/obj/libv8_monolith.a", abs.link_inputs.static.monolith);
-    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-icu/include", abs.include);
-    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-icu/libcxx/flags.txt", abs.chromium.libcxx_flags);
-    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-icu/icu/flags.txt", abs.icu.flags);
-    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-icu/system-libs.txt", abs.chromium.system_libs);
+    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-3/out/static", abs.dir);
+    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-3/out/static/obj/libv8_monolith.a", abs.link_inputs.static.monolith);
+    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-3/include", abs.include);
+    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-3/libcxx/flags.txt", abs.chromium.libcxx_flags);
+    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-3/icu/flags.txt", abs.icu.flags);
+    try testing.expectEqualStrings("/opt/crane-v8/15.7.112.43-3/system-libs.txt", abs.chromium.system_libs);
 
     const rel = try selectResolved(testing.allocator, .{
-        .custom_dir = "../../jsengines/v8/15.7.112.43-icu",
+        .custom_dir = "../../jsengines/v8/15.7.112.43-3",
         .os = .macos,
     });
     defer rel.deinit(testing.allocator);
-    try testing.expectEqualStrings("../../jsengines/v8/15.7.112.43-icu/out/static/obj/libv8_monolith.a", rel.link_inputs.static.monolith);
+    try testing.expectEqualStrings("../../jsengines/v8/15.7.112.43-3/out/static/obj/libv8_monolith.a", rel.link_inputs.static.monolith);
 
     const empty = try selectResolved(testing.allocator, .{
         .custom_dir = "",
         .os = .linux,
     });
     defer empty.deinit(testing.allocator);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/static/obj/libv8_monolith.a", empty.link_inputs.static.monolith);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/static/obj/libv8_monolith.a", empty.link_inputs.static.monolith);
 }
 
 test "-Dv8-link=dynamic resolves shared V8 libraries on macOS (.dylib) and Linux (.so)" {
@@ -533,13 +537,13 @@ test "-Dv8-link=dynamic resolves shared V8 libraries on macOS (.dylib) and Linux
         .os = .linux,
     });
     defer lin.deinit(testing.allocator);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/dynamic", lin.dir);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/dynamic/libv8.so", lin.link_inputs.dynamic.v8);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/dynamic/libv8_libplatform.so", lin.link_inputs.dynamic.libplatform);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/dynamic/libv8_libbase.so", lin.link_inputs.dynamic.libbase);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/dynamic/libc++.so", lin.link_inputs.dynamic.libcxx);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/dynamic/libicuuc.so", lin.link_inputs.dynamic.icuuc);
-    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-icu/out/dynamic/libthird_party_icu_icui18n.so", lin.link_inputs.dynamic.icui18n);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/dynamic", lin.dir);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/dynamic/libv8.so", lin.link_inputs.dynamic.v8);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/dynamic/libv8_libplatform.so", lin.link_inputs.dynamic.libplatform);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/dynamic/libv8_libbase.so", lin.link_inputs.dynamic.libbase);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/dynamic/libc++.so", lin.link_inputs.dynamic.libcxx);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/dynamic/libicuuc.so", lin.link_inputs.dynamic.icuuc);
+    try testing.expectEqualStrings("jsengines/v8/15.7.112.43-3/out/dynamic/libthird_party_icu_icui18n.so", lin.link_inputs.dynamic.icui18n);
 }
 
 test "-Dv8-link=dynamic rejects iOS and official builds" {
