@@ -65,3 +65,53 @@ fn places() !void {
 test "an absolutely positioned block after text stands under it, and what was inline on the line" {
     try helpers.onFreshThread(places);
 }
+
+fn sides() !void {
+    try check(&.{
+        // In a right-to-left block, its right edge at the right side, whatever is beside it.
+        .{ "globalThis.px = markup => { H.innerHTML = markup; return [...H.querySelectorAll('.a, .w')].map(e => { const r = e.getBoundingClientRect(); return Math.round(r.x) + ',' + Math.round(r.y); }).join(' '); }; px('<div dir=rtl><div class=a></div></div>')", "270,0" },
+        .{ "['abc', '<p>abc</p>', '<b dir=ltr>abc</b>'].map(text => px(`<div dir=rtl>${text}<div class=a></div></div>`)).join(' ')", "270,20 270,20 270,20" },
+        .{ "px('<div dir=rtl style=\"padding:0 20px 0 10px\">abc<div class=a></div></div>')", "250,20" },
+        .{ "px('<div dir=rtl><div class=a style=\"margin-right:7px;margin-left:3px\"></div></div>')", "263,0" },
+        .{ "['text-align:left', 'text-align:center', 'text-indent:40px'].map(style => px(`<div dir=rtl style=\"${style}\"><div class=a></div></div>`)).join(' ')", "270,0 270,0 270,0" },
+        .{ "px('<div dir=rtl><div style=\"float:right;width:50px;height:50px\"></div><div class=a></div></div>')", "270,0" },
+        .{ "px('<div dir=rtl><div class=a style=\"position:fixed\"></div></div>')", "270,0" },
+        // The block that it was met in says which side, not the box itself, nor its containing block.
+        .{ "px('<div dir=rtl><div class=a dir=ltr></div></div>') + ' ' + px('<div><div class=a dir=rtl></div></div>')", "270,0 0,0" },
+        .{ "px('<div dir=rtl style=\"position:relative\"><div dir=ltr><div class=a></div></div></div>') + ' ' + px('<div style=\"position:relative\"><div dir=rtl><div class=a></div></div></div>')", "0,0 270,0" },
+        // What was inline stands before the text that comes after it, and after what comes before.
+        .{ "px('<div dir=rtl><span class=a></span></div>') + ' ' + px('<div dir=rtl><span class=a></span>abc</div>')", "270,0 270,0" },
+        .{ "px('<div dir=rtl>abc<span class=a></span></div>').split(',')[0] - Math.round(270 - 3 * ch)", "0" },
+        // As wide as there is room from there on.
+        .{ "globalThis.wide = markup => { H.innerHTML = markup; const r = document.querySelector('.w').getBoundingClientRect(); return [r.x, r.right].map(Math.round).join(); }; globalThis.words = 'abcd '.repeat(14); wide(`<div dir=rtl style=\"margin-left:100px;width:200px\"><div class=w style=\"position:absolute\">${words}</div></div>`)", "0,300" },
+        .{ "wide(`<div dir=rtl style=\"margin-left:100px;width:200px;position:relative\"><div class=w style=\"position:absolute\">${words}</div></div>`)", "100,300" },
+        .{ "wide(`<div style=\"position:relative\"><div dir=rtl style=\"width:200px\"><div class=w style=\"position:absolute\">${words}</div></div></div>`)", "0,200" },
+    });
+}
+
+test "in a right-to-left block an absolutely positioned box without insets has its right edge where its first box would have it" {
+    try helpers.onFreshThread(sides);
+}
+
+fn alone() !void {
+    try check(&.{
+        // What was inline, on a line that has nothing else: where text-align, the indent and the floats leave it.
+        .{ "globalThis.px = markup => { H.innerHTML = markup; return [...H.querySelectorAll('.a')].map(e => { const r = e.getBoundingClientRect(); return Math.round(r.x) + ',' + Math.round(r.y); }).join(' '); }; ['left', 'center', 'right', 'end', 'justify'].map(a => px(`<div style=\"text-align:${a}\"><span class=a></span></div>`)).join(' ')", "0,0 150,0 300,0 300,0 0,0" },
+        .{ "['left', 'center', 'right', 'end', 'justify'].map(a => px(`<div dir=rtl style=\"text-align:${a}\"><span class=a></span></div>`)).join(' ')", "-30,0 120,0 270,0 -30,0 270,0" },
+        .{ "px('<div style=\"text-align:center\"><p>abc</p><span class=a></span></div>') + ' ' + px('<div style=\"text-align:center\"><span class=a></span><p>abc</p></div>')", "150,20 150,0" },
+        .{ "px('<div style=\"text-align:center;padding-left:20px\"><span class=a></span></div>')", "160,0" },
+        .{ "px('<div style=\"text-indent:40px\"><span class=a></span></div>') + ' ' + px('<div dir=rtl style=\"text-indent:40px\"><span class=a></span></div>')", "40,0 230,0" },
+        .{ "['left', 'right'].map(f => ['', 'text-align:center'].map(a => px(`<div style=\"${a}\"><div style=\"float:${f};width:50px;height:50px\"></div><span class=a></span></div>`)).join(' ')).join(' ')", "50,0 175,0 0,0 125,0" },
+        .{ "px('<div dir=rtl><div style=\"float:right;width:50px;height:50px\"></div><span class=a></span></div>')", "220,0" },
+        .{ "px('<div style=\"text-align:center\"><div style=\"float:left;width:50px;height:50px\"></div><p>abc</p><span class=a></span></div>')", "175,20" },
+        .{ "px('<div style=\"text-align:center\"><span class=a></span><span class=a></span></div>')", "150,0 150,0" },
+        // A block does not follow them.
+        .{ "px('<div style=\"text-align:center;text-indent:40px\"><div class=a></div></div>')", "0,0" },
+        // It follows the alignment as that changes.
+        .{ "H.innerHTML = '<div id=d><span class=a></span></div>'; const e = document.querySelector('.a'), x = () => Math.round(e.getBoundingClientRect().x), was = x(); d.style.textAlign = 'center'; const now = x(); d.dir = 'rtl'; d.style.textAlign = ''; [was, now, x()].join()", "0,150,270" },
+    });
+}
+
+test "an absolutely positioned box that was inline, alone in its block, stands where text-align, the indent and the floats leave it" {
+    try helpers.onFreshThread(alone);
+}
