@@ -425,6 +425,30 @@ test "how a navigation began and what kind it is: a reload, a traversal that loa
 
 const not_used: Fixture.Only = .{ .methods = &.{ "frameNavigated Navigation F1", "backForwardCacheNotUsed", "contextCreated" } };
 
+test "the fixture waits for what a page starts, however long its server takes" {
+    var f: Fixture = .{};
+    try f.start(.{ .back_forward_cache_size = 0 }, &pages);
+    defer f.stop();
+    try f.enable();
+    try f.navigate("/a");
+    try f.navigate("/form");
+    for ([_]struct { []const u8, []const u8, u32 }{
+        .{ "history.back()", "a", 1000 },
+        .{ "history.forward()", "form", 200 },
+        .{ "document.forms[0].submit(), ''", "posted", 200 },
+        .{ "location.href = '/framed', ''", "framed /f1", 200 },
+        .{ "title = 'left', location.reload()", "framed /f1", 200 },
+        .{ "frames[0].location = '/f2', ''", "framed /f2", 200 },
+        .{ "history.back()", "framed /f1", 200 },
+        .{ "document.body.append(Object.assign(document.createElement('a'), { id: 'link', href: '/b' })), link.click()", "b", 200 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        f.site.takes_ms.store(case[2], .release);
+        try f.run(case[0]);
+        try testing.expectEqualStrings(case[1], try f.evaluate("[window.title || document.title, ...[...document.querySelectorAll('iframe')].map(f => f.contentWindow.location.pathname)].join(' ')"));
+    }
+}
+
 test "a traversal that has to load its page says why the back/forward cache had none, once the page is there" {
     // Chrome adds BrowsingInstanceNotSwapped to a page that could not be kept
     // and was left for one of its own site: its processes' own reason, which
@@ -516,10 +540,13 @@ test "the pages that a renderer's crash took say so when Back loads them again" 
     const from = f.rec.log.items.len;
     _ = try f.rec.send("Runtime.evaluate", "{\"expression\":\"function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); 1; new Promise(() => {})\",\"awaitPromise\":true}", f.session);
     _ = try f.rec.awaitEvent("Inspector.targetCrashed", f.session, from, &.{});
+    // The tab is in another Browser from here on, which the fixture cannot look into.
+    const crashed = f.rec.log.items.len;
     _ = try f.call("Page.reload", "{}");
-    try f.settle();
+    _ = try f.rec.awaitEvent("Page.loadEventFired", f.session, crashed, &.{});
     try f.skip();
-    try f.run("history.back()");
+    _ = try f.evaluate("history.back()");
+    _ = try f.rec.awaitEvent("Page.backForwardCacheNotUsed", f.session, f.told, &.{});
     try testing.expect(std.mem.endsWith(u8, try f.heard(.{ .methods = &.{"backForwardCacheNotUsed"} }), " Circumstantial RendererProcessCrashed tree /a RendererProcessCrashed"));
 }
 

@@ -6045,6 +6045,14 @@ fn refreshComesDue(data: ?*anyopaque) void {
     const refresh: *DeclarativeRefresh = @ptrCast(@alignCast(data.?));
     const document = refresh.document;
     if (!isShownByItsWindow(document)) return;
+    // STATED DEVIATION from step 13 ([ruling str652-64]; docs/deviations.md;
+    // GitHub #962): a refresh that comes due while its navigable is on its way
+    // to another page does nothing. HTML navigates, which ends that navigation:
+    // the page that a click had asked for was lost to a refresh of the page that
+    // the user was leaving. Chrome 160, Firefox 162 and Safari 27.3 go to the
+    // click's page: a navigation that starts cancels what the page's scheduler
+    // holds.
+    if (@import("dom").navigables.isOnItsWay(document)) return;
     const window = (get_defaultView(document) catch null) orelse return;
     const internal = getInternal(document) orelse return;
     const own_url = document.ctx.allocator.dupe(u8, @import("dom").document_internals.documentURL(document) orelse return) catch return;

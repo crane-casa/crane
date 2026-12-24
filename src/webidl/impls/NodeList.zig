@@ -194,11 +194,14 @@ fn makeElementsByName(list: *runtime.Instance, document: *runtime.Instance, name
     named.document.take(list, document, live_collections.root_slot);
 }
 
+/// Whether `list` is the one of what is asked, which is always a getElementsByName() (dom.node_lists.keptByName). One of an heir of
+/// NodeList's is none.
 fn isByName(list: *const runtime.Instance, asked: *const dom.kept_lists.Asked) bool {
-    const internal = Own.get(list) orelse return false;
-    if (internal.items != .elements_by_name or asked.kind != .elements_by_name) return false;
+    if (list.vtable != &interfaces.NodeList.vtable) return false;
+    const internal = Own.ofState(@ptrCast(@alignCast(list.state))) orelse return false;
+    if (internal.items != .elements_by_name) return false;
     const named = internal.items.elements_by_name;
-    return named.document.hold.node == asked.root.instance() and named.name.is(asked.name);
+    return named.document.hold.node == asked.instance and named.name.is(asked.name);
 }
 
 fn makeNamedControls(list: *runtime.Instance, collection: *runtime.Instance, name: []const u8) anyerror!void {
@@ -236,6 +239,8 @@ pub inline fn direct_length(list: dom.WithState(State)) u32 {
     return switch (internal.items) {
         .fixed => |*nodes| nodes.len,
         .children => |*of| dom.child_index.lengthHere(of.treeNode() orelse return 0),
+        // Counted, and nothing changed since.
+        .elements_by_name => if (countedItems(internal)) |items| @intCast(items.len) else walkedLength(list.instance),
         else => walkedLength(list.instance),
     };
 }
@@ -309,8 +314,7 @@ pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Ins
             return if (index < labels.len) labels[index] else null;
         },
         .elements_by_name => |named| {
-            var room: dom.kept_lists.KeptName.Room = undefined;
-            var walk = NameWalk.init(prepareCache(named) orelse return null, named.name.bytes(&room));
+            var walk = NameWalk.init(prepareCache(named) orelse return null, &named.name);
             return named.items.item(&named.cache, &walk, index);
         },
         .of_form => |named| {
@@ -337,8 +341,7 @@ noinline fn walkedLength(of: *const runtime.Instance) u32 {
             return @intCast(labels.len);
         },
         .elements_by_name => |named| {
-            var room: dom.kept_lists.KeptName.Room = undefined;
-            var walk = NameWalk.init(prepareCache(named) orelse return 0, named.name.bytes(&room));
+            var walk = NameWalk.init(prepareCache(named) orelse return 0, &named.name);
             const kept = named.items.outsideBytes();
             const length = named.items.count(&named.cache, runtime.allocatorOf(list), &walk);
             // The array the count filled grew: the engine counts what this
@@ -427,7 +430,7 @@ fn prepareCache(named: *ElementsByName) ?*runtime.Instance {
 /// each through its Instance, by bytes.
 const NameWalk = struct {
     root_instance: *runtime.Instance,
-    name: []const u8,
+    name: *const dom.kept_lists.KeptName,
     /// The root's tree node, the reader of its Browser's elements and the
     /// wanted value's number, filled on the walk's first step (`prepare`): a
     /// list whose kept items answer the read never walks, and pays for none
@@ -437,7 +440,7 @@ const NameWalk = struct {
     wanted: dom.attribute_values.ValueId = undefined,
     prepared: bool = false,
 
-    fn init(root: *runtime.Instance, name: []const u8) NameWalk {
+    fn init(root: *runtime.Instance, name: *const dom.kept_lists.KeptName) NameWalk {
         return .{ .root_instance = root, .name = name };
     }
 
@@ -448,7 +451,8 @@ const NameWalk = struct {
         const scope = runtime.BrowserScope.ofInstance(self.root_instance);
         self.root = dom.instance_bridge.getNodeBase(@ptrCast(self.root_instance)) orelse return false;
         self.reader = dom.element_data.NodeReader.of(scope) orelse return false;
-        self.wanted = if (self.name.len == 0) .empty else (dom.attribute_values.tableOf(scope) orelse return false).find(self.name) orelse return false;
+        var room: dom.kept_lists.KeptName.Room = undefined;
+        self.wanted = if (self.name.len == 0) .empty else (dom.attribute_values.tableOf(scope) orelse return false).find(self.name.bytes(&room)) orelse return false;
         self.prepared = true;
         return true;
     }

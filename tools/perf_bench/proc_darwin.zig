@@ -88,11 +88,48 @@ pub fn usageOf(pid: i32) ?Usage {
         .instructions = info.instructions,
         .cycles = info.cycles,
         .footprint = info.phys_footprint,
+        .reusable = reusableOf(pid),
         .resident = info.resident_size,
         .start_abs = info.proc_start_abstime,
         .peak_interval = info.interval_max_phys_footprint,
         .peak_lifetime = info.lifetime_max_phys_footprint,
     };
+}
+
+/// <kern/ledger.h>'s, which the SDK does not ship.
+const LedgerTemplate = extern struct { name: [32]u8, group: [32]u8, units: [32]u8 };
+const LedgerEntry = extern struct { balance: i64, credit: i64, debit: i64, limit: u64, refill_period: u64, last_refill: u64 };
+const ledger_entry_info = 1;
+const ledger_template_info = 2;
+/// More than any macOS keeps for a task (27.3: 70).
+const max_ledger_entries = 256;
+
+/// The bytes of `pid`'s pages that its footprint leaves out although they are
+/// resident: those it gave back with MADV_FREE_REUSABLE (GitHub #901). The
+/// kernel keeps them in the ledger that the footprint comes from, as
+/// "reusable", and there a page stays when it is written again, until someone
+/// calls MADV_FREE_REUSE on it. Crane's heap does (kit/posix `commitPages`);
+/// macOS's malloc does not. Null when the kernel does not say.
+///
+/// `ledger` is exported by libsystem_kernel and declared in no public header,
+/// so it is found at run time, as `resetPeak` finds its call. XNU
+/// (bsd/kern/sys_generic.c, `ledger`; osfmk/kern/ledger.c): the template names
+/// the entries in the order the other call gives their values, and a process
+/// may ask for any other of its own user.
+fn reusableOf(pid: i32) ?u64 {
+    const sym = std.c.dlsym(rtld_default, "ledger") orelse return null;
+    const ledger: *const fn (c_int, usize, ?*anyopaque, ?*anyopaque) callconv(.c) c_int = @ptrCast(@alignCast(sym));
+    var names: [max_ledger_entries]LedgerTemplate = undefined;
+    var named: i64 = names.len;
+    if (ledger(ledger_template_info, @intFromPtr(&names), &named, null) != 0) return null;
+    var entries: [max_ledger_entries]LedgerEntry = undefined;
+    var count: i64 = entries.len;
+    if (ledger(ledger_entry_info, @intCast(pid), &entries, &count) != 0) return null;
+    const n: usize = @intCast(std.math.clamp(@min(named, count), 0, max_ledger_entries));
+    for (names[0..n], entries[0..n]) |*name, entry| {
+        if (std.mem.eql(u8, std.mem.sliceTo(&name.name, 0), "reusable")) return @intCast(@max(entry.balance, 0));
+    }
+    return null;
 }
 
 /// RTLD_DEFAULT (<dlfcn.h>: `((void *) -2)`): every image the process loaded.

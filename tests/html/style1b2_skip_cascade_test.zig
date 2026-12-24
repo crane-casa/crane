@@ -53,10 +53,11 @@ fn siblingsHit() !void {
     try rows(page, 1000, "");
     const c = counters(page);
     std.debug.print("\nSTYLE1B2_HITS 1,000 siblings: hits {d} misses {d}\n", .{ c.hits, c.misses });
-    // The first row runs the cascade; the 999 after it do not.
+    // The first row runs the cascade; the 999 after it do not. (A row is 1,024 px wide less the body's margins, its own, its paddings and its
+    // borders: the used value, which each has a box for.)
     try testing.expect(c.hits >= 999);
     try page.run(
-        \\if (new Set(style1b2Values).size !== 1 || style1b2Values[0] !== '20px auto') throw new Error(style1b2Values[0]);
+        \\if (new Set(style1b2Values).size !== 1 || style1b2Values[0] !== '20px 978px') throw new Error(style1b2Values[0]);
     );
 }
 

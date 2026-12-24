@@ -338,6 +338,8 @@ pub const DeferredTeardown = struct {
     /// which at the first safe point that frees a node here): each is asked once a collection whether anybody uses it. BORROWED
     /// from the Browser's scope, which outlives the agent.
     dead_nodes: ?*@import("dead_storage.zig").DeadStorage.Busy = null,
+    /// They were made room in for what the newest collection found dead.
+    nodes_opened: bool = false,
     /// The DOM's books of the trees its counts queued here (refcount step 7,
     /// dom.refcount_teardown): diagnostics and tests.
     books: Books = .{},

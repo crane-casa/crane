@@ -215,6 +215,7 @@ fn nonGeometryLength() !void {
         \\target.style.fontSize = '10cqw';
         \\target.style.width = '10cqw';
         \\equal(getComputedStyle(target).fontSize, '14px', 'font size skips');
-        \\equal(getComputedStyle(target).width, '10cqw', 'width retains');
+        \\// Its computed value: the resolved one is the box's width in px (CSSOM 9).
+        \\equal(String(target.computedStyleMap().get('width')), '10cqw', 'width retains');
     );
 }

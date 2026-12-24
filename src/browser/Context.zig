@@ -14,6 +14,7 @@
 //! - HTML Standard: Creating a new realm https://html.spec.whatwg.org/multipage/webappapis.html#creating-a-new-javascript-realm
 
 const std = @import("std");
+const invariant = @import("invariant");
 const sorting = @import("sorting");
 const log = std.log.scoped(.browser_context);
 const engine = @import("engine");
@@ -941,7 +942,7 @@ fn startTimeoutSteps(realm: runtime.Context, ms: u64, steps: *const dom_mod.wind
 /// is on its way). None of its steps has had `data`, so it is on the list.
 fn cancelTimeoutSteps(key: usize) bool {
     const record: *StepTimer = @ptrFromInt(key);
-    std.debug.assert(!record.ended);
+    invariant.assert(!record.ended, @src());
     record.forget();
     switch (record.state) {
         .held => {},

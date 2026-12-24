@@ -173,10 +173,10 @@ pub const Implementation = struct {
     /// observer held before their fetch (html_core.navigation.observer,
     /// N3): each goes on from a task. The window thread.
     resume_held_navigations: ?*const fn (navigables: *html_core.Navigables, navigable_id: u64) void = null,
-    /// `endNavigationForReload`, `reloadEnded` and `browserAddressOnItsWay`.
+    /// `endNavigationForReload`, `reloadEnded` and `staysOnItsWay`.
     end_navigation_for_reload: ?*const fn (browsing_context: *anyopaque) bool = null,
     reload_ended: ?*const fn (browsing_context: *anyopaque, ended_navigation: bool) void = null,
-    browser_address_on_its_way: ?*const fn (browsing_context: *anyopaque) bool = null,
+    stays_on_its_way: ?*const fn (browsing_context: *anyopaque, asker: Asker, whose: Whose) bool = null,
 };
 
 var implementation: Hook(?Implementation) = .init(null);
@@ -210,11 +210,18 @@ pub fn reloadEnded(browsing_context: *anyopaque, ended_navigation: bool) void {
     (impl.reload_ended orelse return)(browsing_context, ended_navigation);
 }
 
-/// Whether `browsing_context`'s navigable is on its way to an address that the
-/// browser's own side has given: the user's, or a tool's.
-pub fn browserAddressOnItsWay(browsing_context: *anyopaque) bool {
+/// Who asks for something of a navigable that is on its way, and who sent it.
+pub const Asker = html_core.navigation.apply_history_step.Asker;
+pub const Whose = html_core.navigation.apply_history_step.Whose;
+
+/// Whether what `asker` asks of `browsing_context`'s navigable is ignored: it is on
+/// its way by an address that the browser's own side has given - the user's, or a
+/// tool's - by a traversal, a page's too unless `whose` leaves those out, or by the
+/// user's own reload, and the user has asked for nothing since (`Asker` states the
+/// deviation).
+pub fn staysOnItsWay(browsing_context: *anyopaque, asker: Asker, whose: Whose) bool {
     const impl = implementation.get() orelse return false;
-    return (impl.browser_address_on_its_way orelse return false)(browsing_context);
+    return (impl.stays_on_its_way orelse return false)(browsing_context, asker, whose);
 }
 
 /// The URL navigation `record` (a record `Navigables.navigation` keeps)
@@ -472,6 +479,24 @@ pub fn navigationPlanned(document: *runtime.Instance) bool {
         if (navigablePlanned(browsing_context)) return true;
     }
     return false;
+}
+
+/// Whether the navigable that shows `document` is on its way to another page, or
+/// to this one again: by a navigation, but for a javascript: URL's, by a
+/// traversal, a form's planned navigation aimed at it, or a reload that waits
+/// for its turn (html_core.navigation.apply_history_step.reload).
+pub fn isOnItsWay(document: *runtime.Instance) bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const own: *BrowsingContext = @import("browser_state.zig").browsingContextOf(window) orelse return false;
+    if (integrationOf(own)) |integration| switch (integration.ongoing_navigation) {
+        .traversal => return true,
+        .id => |id| if (own.navigables) |navigables| if (navigables.navigation(id)) |record| {
+            const url = navigationUrl(record) orelse return true;
+            if (!html_core.navigation.navigate_steps.isJavascript(url)) return true;
+        },
+        .none => {},
+    };
+    return html_core.navigation.apply_history_step.reloadPendingFor(own) or @import("form_submission.zig").hasPlannedNavigationTo(own);
 }
 
 /// navigationPlanned's test for any navigable: a queued javascript: URL, or

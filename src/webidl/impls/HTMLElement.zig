@@ -26,6 +26,7 @@ const dom = @import("dom");
 // An element's attributes and local name, read in place (dom.element_data,
 // which Element installs); written through dom.element_attributes.
 const element_data = dom.element_data;
+const measured = @import("html").layout_reads.measured;
 
 pub const State = HTMLElement.State;
 
@@ -396,9 +397,7 @@ pub fn get_scrollParent(instance: *runtime.Instance) anyerror!?*runtime.Instance
 pub fn get_offsetParent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return null;
-    const parent = dom.layout_source.nodeOf(instance, box.offset_parent) orelse return null;
-    return dom.retarget.retargetAgainst(parent, instance);
+    return offsetParentOf(instance);
 }
 
 /// Getter for offsetTop (CSSOM View 7): the border edge's y relative to the
@@ -408,8 +407,7 @@ pub fn get_offsetParent(instance: *runtime.Instance) anyerror!?*runtime.Instance
 pub fn get_offsetTop(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
-    return rounded(box.offset.y);
+    return offsetFrom(instance, .y);
 }
 
 /// Getter for offsetLeft (CSSOM View 7): as offsetTop, for the left edge.
@@ -417,8 +415,7 @@ pub fn get_offsetTop(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetLeft(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
-    return rounded(box.offset.x);
+    return offsetFrom(instance, .x);
 }
 
 /// Getter for offsetWidth (CSSOM View 7): the border boxes' bounding box.
@@ -426,9 +423,7 @@ pub fn get_offsetLeft(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its size alone: no position or offsetParent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return rounded(size.offset.width);
+    return offsetSize(instance, .width);
 }
 
 /// Getter for offsetHeight (CSSOM View 7): as offsetWidth.
@@ -436,9 +431,49 @@ pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its size alone: no position or offsetParent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return rounded(size.offset.height);
+    return offsetSize(instance, .height);
+}
+
+fn offsetParentOf(instance: *runtime.Instance) ?*runtime.Instance {
+    const box = @import("html").layout_reads.layoutBox(instance) orelse return null;
+    const parent = dom.layout_source.nodeOf(instance, box.offset_parent) orelse return null;
+    return dom.retarget.retargetAgainst(parent, instance);
+}
+
+/// Where the border edge is from the offsetParent, the renderer's; 0 with no box.
+fn offsetFrom(instance: *runtime.Instance, comptime axis: enum { x, y }) i32 {
+    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
+    return rounded(@field(box.offset, @tagName(axis)));
+}
+
+/// A size of the border box, the renderer's; 0 with no box. It alone: no
+/// position or offsetParent (GitHub #585).
+fn offsetSize(instance: *runtime.Instance, comptime size: enum { width, height }) i32 {
+    const box = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return rounded(@field(box.offset, @tagName(size)));
+}
+
+// The same as direct members (codegen/direct_members.zig).
+
+pub fn direct_offsetParent(element: *const dom.NodeBase) error{AskGeneric}!?*const dom.NodeBase {
+    const parent = offsetParentOf(try measured(element)) orelse return null;
+    return dom.node_base.ofState(parent.state);
+}
+
+pub fn direct_offsetTop(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return offsetFrom(try measured(element), .y);
+}
+
+pub fn direct_offsetLeft(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return offsetFrom(try measured(element), .x);
+}
+
+pub fn direct_offsetWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return offsetSize(try measured(element), .width);
+}
+
+pub fn direct_offsetHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return offsetSize(try measured(element), .height);
 }
 
 /// A CSS px value as a long: rounded to the nearest, as Blink's

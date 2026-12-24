@@ -1149,10 +1149,13 @@ pub fn getComputedStyleForNode(session: *PageSession, params: C.getComputedStyle
         return .{ .computedStyle = &.{}, .extraFields = .{ .isAppearanceBase = false } };
     defer held.release();
     const style = held.style;
+    // The resolved values script reads (Blink's CSSComputedStyleDeclaration):
+    // the used ones where the element has a box.
+    const box = dom.style.used_values.boxOf(element, null);
     var buf: std.ArrayList(u8) = .empty;
     for (css.properties.lexicographic) |l| {
         buf.clearRetainingCapacity();
-        style.serializeResolved(l, &buf, arena) catch continue;
+        style.serializeResolvedProperty(.{ .longhand = l }, if (box) |*b| b else null, &buf, arena, arena) catch continue;
         try out.append(arena, .{ .name = l.name(), .value = try arena.dupe(u8, buf.items) });
     }
     // Then its custom properties (GetVariables).
