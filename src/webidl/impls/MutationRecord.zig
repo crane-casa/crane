@@ -111,6 +111,26 @@ pub const InternalState = struct {
         for (self.more_nodes.holds) |*held| named.trace(held, tracer);
     }
 
+    /// runtime.VTable.ends_plainly: a record whose NodeLists nobody read and
+    /// that names no more than one added or removed node, which most do. What
+    /// is left is what it holds a count on (`letGo`).
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "cached_addedNodes", "cached_addedNodes_generation", "cached_removedNodes", "cached_removedNodes_generation" });
+            runtime.endKnowsFields(InternalState, &.{ "mutation_type", "added_count", "removed_count", "name", "old_value", "target", "sibling_before", "sibling_after", "first_node", "more_nodes" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return state.own.cached_addedNodes == null and state.own.cached_removedNodes == null and self.more_nodes.holds.len == 0;
+    }
+
+    /// Each node goes with those of the other records that end with this one
+    /// where it is the record that had it last (gc.DeferredTeardown.takeLastHold).
+    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown, instance: *runtime.Instance) void {
+        const self: *InternalState = &state._embedded;
+        for ([_]*node_holds.RefHold{ &self.first_node, &self.sibling_before, &self.sibling_after, &self.target }) |held| held.leave(queue);
+        self.releaseTexts(instance);
+    }
+
     /// The node `index` of the added and then the removed ones; null for one
     /// a realm's end freed (a teardown net).
     fn node(self: *const InternalState, index: usize) ?*runtime.Instance {
@@ -119,17 +139,22 @@ pub const InternalState = struct {
 
     /// Let go of everything it names. A NodeList script read is its
     /// wrapper's.
-    fn release(self: *InternalState, scope: *runtime.BrowserScope) void {
+    fn release(self: *InternalState, instance: *runtime.Instance) void {
         self.target.release();
         self.sibling_before.release();
         self.sibling_after.release();
         self.first_node.release();
         self.more_nodes.release();
-        if (self.name) |id| attribute_names.release(scope, id);
+        self.releaseTexts(instance);
+    }
+
+    /// The attribute's name and the old value.
+    inline fn releaseTexts(self: *InternalState, instance: *runtime.Instance) void {
+        if (self.name) |id| attribute_names.release(runtime.BrowserScope.ofInstance(instance), id);
         self.name = null;
         switch (self.old_value) {
-            .none => {},
-            .value => |id| attribute_values.release(scope, id),
+            .none => return,
+            .value => |id| attribute_values.release(runtime.BrowserScope.ofInstance(instance), id),
             .data => |data| self.more_nodes.allocator.free(data),
         }
         self.old_value = .none;
@@ -160,7 +185,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 
 /// MutationRecord's own teardown.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    if (Own.get(instance)) |internal| internal.release(runtime.BrowserScope.ofInstance(instance));
+    if (Own.get(instance)) |internal| internal.release(instance);
     Own.remove(instance);
 }
 

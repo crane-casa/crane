@@ -18,10 +18,13 @@
 //! GetV), so a string iterates its code points.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const engine = @import("engine");
+const invariant = @import("invariant");
 
 const ffi = @import("ffi.zig");
 const support = @import("protocol_support.zig");
+const protocol_agents = @import("protocol_agents.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
 
 const Context = engine.Context;
@@ -493,15 +496,43 @@ pub fn releaseIteratorRecord(record: *engine.IteratorRecord) void {
 // WebIDL: ECMAScript to IDL
 // ============================================================================
 
-/// WebIDL 3.2.21 steps 1-3 for `value`: the @@iterator method (OWNED), or
-/// null when it is undefined. Not an Object is a TypeError (step 1).
-fn sequenceMethod(entered: Entered, object: *ffi.Value) Error!?*ffi.Value {
+/// How the items of an iterable are got: what WebIDL 3.2.21 finds of an Object in its step 2.
+pub const Iteration = union(enum) {
+    /// An Array of the current realm whose iteration nobody has changed (ffi.v8_Sequence_IteratesByDefault). Its method is
+    /// %Array.prototype.values%, and that nobody got it no page can tell: `createSequence` reads its items by index.
+    default_array,
+    /// V's @@iterator. OWNED: `release`.
+    method: *ffi.Value,
+
+    /// That of `object`, an Object: null when its @@iterator is undefined.
+    pub fn of(at: anytype, object: *ffi.Value) Error!?Iteration {
+        // 2. Let method be ? GetMethod(V, %Symbol.iterator%).
+        if (ffi.v8_Sequence_IteratesByDefault(object)) return .default_array;
+        return .{ .method = (try support.getSymbolMethod(at, object, .iterator)) orelse return null };
+    }
+
+    pub fn release(self: Iteration) void {
+        switch (self) {
+            .default_array => {},
+            .method => |method| ffi.v8_Global_Dispose(method),
+        }
+    }
+
+    /// How many items to make room for before the first of `object`'s is there: an Array's length, which a page sets as it likes.
+    pub fn expected(self: Iteration, object: *ffi.Value) usize {
+        return if (self == .default_array) @min(ffi.v8_Sequence_ArrayLength(object), 1024) else 0;
+    }
+};
+
+/// WebIDL 3.2.21 steps 1-3 for `value`: null when it is not iterable. Not an
+/// Object is a TypeError (step 1).
+fn iterationOf(entered: Entered, object: *ffi.Value) Error!?Iteration {
     // 1. If V is not an Object, throw a TypeError.
     if (!ffi.v8_Value_IsObject(object)) return error.TypeError;
     // 2. Let method be ? GetMethod(V, %Symbol.iterator%).
     // 3. If method is undefined - throw a TypeError, or, for a union with a
     //    sequence member, that member does not apply: the caller's choice.
-    return support.getSymbolMethod(entered, object, .iterator);
+    return .of(entered, object);
 }
 
 /// WebIDL "create a sequence from an iterable" (3.2.21.1), item by item:
@@ -509,7 +540,18 @@ fn sequenceMethod(entered: Entered, object: *ffi.Value) Error!?*ffi.Value {
 /// the iterator, as the spec's conversion does. `at` is where it runs:
 /// an Entered realm, or anything else with an `isolate` and a `context()`
 /// (the binding's own conversions, conversions.zig, run in the caller's).
-pub fn createSequence(at: anytype, object: *ffi.Value, method: *ffi.Value, allocator: Allocator, context: anytype, comptime each: fn (@TypeOf(context), *ffi.Value) Error!void) Error!void {
+///
+/// An Array that iterates by default has its items read by index (GitHub #948): the iterator, a call of its `next` for each item,
+/// the object that answers it and the two properties read of that were 14,900 of the 22,000 instructions of `AbortSignal.any([a,
+/// b])`. Gecko does so (ForOfIterator::nextFromOptimizedArray) and JavaScriptCore (forEachInIterable's IterationMode::FastArray),
+/// each where its own protector holds; Blink reads every Array so, whatever a page has put in its iterator's place
+/// (NativeValueTraits<IDLSequence<T>>::NativeValue, crbug.com/715122).
+pub fn createSequence(at: anytype, object: *ffi.Value, iteration: Iteration, allocator: Allocator, context: anytype, comptime each: fn (@TypeOf(context), *ffi.Value) Error!void) Error!void {
+    const method = switch (iteration) {
+        .default_array => return readByIndex(at, object, allocator, context, each),
+        .method => |method| method,
+    };
+    protocol_agents.countReadPath(at.isolate, "sequence_protocol_walks");
     // 1. Let iteratorRecord be ? GetIteratorFromMethod(iterable, method).
     const record = try getIteratorFromMethod(at, object, method, .sync, allocator);
     defer record.release();
@@ -526,6 +568,53 @@ pub fn createSequence(at: anytype, object: *ffi.Value, method: *ffi.Value, alloc
     }
 }
 
+/// `createSequence` from `array`, whose iteration is the default one. The `next` of its iterator reads, from index 0 up, the length
+/// - an Array's own - and is over there, or else Get(array, index) (ECMA-262 23.1.5.1): a hole reads through the prototype chain,
+/// an accessor runs, and what it throws comes out. What the page changes meanwhile the next step finds, but for the iterator
+/// itself: that one was made, and its `next` got, before the first item.
+fn readByIndex(at: anytype, array: *ffi.Value, allocator: Allocator, context: anytype, comptime each: fn (@TypeOf(context), *ffi.Value) Error!void) Error!void {
+    protocol_agents.countReadPath(at.isolate, "sequence_array_fast_reads");
+    if (builtin.mode == .debug) try checkAgainstIterator(at, array, allocator);
+    var index: u32 = 0;
+    while (true) : (index += 1) {
+        var step: ffi.ArrayStep = undefined;
+        const next = ffi.v8_Sequence_ArrayStepCatching(at.context(), array, index, &step);
+        switch (step) {
+            .item => try each(context, next orelse return error.OperationFailed),
+            .over => return,
+            .threw => return support.rethrow(at.isolate, next),
+        }
+    }
+}
+
+/// Debug builds: what `readByIndex` is about to read of `array` is what its iterator has, item for item. Asked where nothing that a
+/// page could see is read twice - each index an own data property, with no hole and no accessor - of the first Arrays and of some of
+/// those after them. A difference means that V8's protector no longer guards what ffi.v8_Sequence_IteratesByDefault relies on.
+fn checkAgainstIterator(at: anytype, array: *ffi.Value, allocator: Allocator) Error!void {
+    const read = protocol_agents.readPathCountsOfCurrent().sequence_array_fast_reads;
+    if (read > 32 and read % 64 != 0) return;
+    if (ffi.v8_Sequence_ArrayLength(array) > 64 or !ffi.v8_Sequence_DebugOwnDataElements(at.context(), array)) return;
+    const method = (try support.getSymbolMethod(at, array, .iterator)) orelse invariant.fail(@src(), "an Array that iterates by default has an @@iterator");
+    defer ffi.v8_Global_Dispose(method);
+    const record = try getIteratorFromMethod(at, array, method, .sync, allocator);
+    defer record.release();
+    var index: u32 = 0;
+    while (true) : (index += 1) {
+        const walked = try stepValue(at, record);
+        defer if (walked) |value| ffi.v8_Global_Dispose(value);
+        var step: ffi.ArrayStep = undefined;
+        const got = ffi.v8_Sequence_ArrayStepCatching(at.context(), array, index, &step);
+        defer if (got) |value| ffi.v8_Global_Dispose(value);
+        const value = walked orelse return invariant.assert(step == .over, @src());
+        invariant.assert(step == .item and isSame(value, got.?), @src());
+    }
+}
+
+/// Of two values that were read of one place: NaN is one of its own, and no value but NaN is not itself.
+fn isSame(a: *ffi.Value, b: *ffi.Value) bool {
+    return ffi.v8_Value_StrictEquals(a, b) or !(ffi.v8_Value_StrictEquals(a, a) or ffi.v8_Value_StrictEquals(b, b));
+}
+
 /// WebIDL: every item of an iterable, `each` given it BORROWED; false when
 /// `value` has no @@iterator.
 pub fn iterate(realm: Context, value: JSValue, each: engine.IterateSteps, data: ?*anyopaque) Error!bool {
@@ -533,23 +622,8 @@ pub fn iterate(realm: Context, value: JSValue, each: engine.IterateSteps, data: 
     defer entered.leave();
     const object = try support.ownGlobal(entered, value);
     defer ffi.v8_Global_Dispose(object);
-    // An Array that iterates as it was made to is read by index, which is what its iterator does (webidl_conversions.zig
-    // defaultArrayItems; GitHub #659, #968): its length before each item, and one [[Get]] of it. An iterator takes its
-    // `next` before the first item, so what `each` does to the iteration of Arrays is no matter here.
-    if (ffi.v8_Sequence_IteratesByDefault(object)) {
-        var index: u32 = 0;
-        while (index < ffi.v8_Sequence_ArrayLength(object)) : (index += 1) {
-            var threw = false;
-            const item = ffi.v8_Sequence_ArrayItemCatching(entered.context(), object, index, &threw);
-            if (threw) return support.rethrow(entered.isolate, item);
-            const next = item orelse return error.OperationFailed;
-            defer ffi.v8_Global_Dispose(next);
-            try each(data, support.borrowed(next));
-        }
-        return true;
-    }
-    const method = (try sequenceMethod(entered, object)) orelse return false;
-    defer ffi.v8_Global_Dispose(method);
+    const iteration = (try iterationOf(entered, object)) orelse return false;
+    defer iteration.release();
 
     const Each = struct {
         steps: engine.IterateSteps,
@@ -559,7 +633,7 @@ pub fn iterate(realm: Context, value: JSValue, each: engine.IterateSteps, data: 
             try self.steps(self.data, support.borrowed(next));
         }
     };
-    try createSequence(entered, object, method, realm.allocator, Each{ .steps = each, .data = data }, Each.item);
+    try createSequence(entered, object, iteration, realm.allocator, Each{ .steps = each, .data = data }, Each.item);
     return true;
 }
 
@@ -571,8 +645,8 @@ pub fn convertToSequence(realm: Context, value: JSValue, allocator: Allocator) E
     const object = try support.ownGlobal(entered, value);
     defer ffi.v8_Global_Dispose(object);
     // 3. If method is undefined, throw a TypeError.
-    const method = (try sequenceMethod(entered, object)) orelse return error.TypeError;
-    defer ffi.v8_Global_Dispose(method);
+    const iteration = (try iterationOf(entered, object)) orelse return error.TypeError;
+    defer iteration.release();
 
     var items: std.ArrayListUnmanaged(Owned) = .empty;
     errdefer {
@@ -591,7 +665,8 @@ pub fn convertToSequence(realm: Context, value: JSValue, allocator: Allocator) E
         }
     };
     // 4. Return the result of creating a sequence from V and method.
-    try createSequence(entered, object, method, allocator, Collect{ .items = &items, .allocator = allocator }, Collect.item);
+    items.ensureTotalCapacityPrecise(allocator, iteration.expected(object)) catch return error.OutOfMemory;
+    try createSequence(entered, object, iteration, allocator, Collect{ .items = &items, .allocator = allocator }, Collect.item);
     return items.toOwnedSlice(allocator) catch error.OutOfMemory;
 }
 
@@ -616,8 +691,8 @@ pub fn convertToSequenceOfStringPairs(realm: Context, value: JSValue, conversion
     defer ffi.v8_Global_Dispose(object);
     // The union's sequence member applies to an Object with an @@iterator.
     if (!ffi.v8_Value_IsObject(object)) return null;
-    const method = (try support.getSymbolMethod(entered, object, .iterator)) orelse return null;
-    defer ffi.v8_Global_Dispose(method);
+    const iteration = (try Iteration.of(entered, object)) orelse return null;
+    defer iteration.release();
 
     // Converting to sequence<sequence<S>>: every inner sequence, every
     // string, before any pair is looked at - an exception converting a
@@ -637,8 +712,8 @@ pub fn convertToSequenceOfStringPairs(realm: Context, value: JSValue, conversion
         fn item(self: @This(), next: *ffi.Value) Error!void {
             defer ffi.v8_Global_Dispose(next);
             // The item converted to sequence<S>: 3.2.21 again.
-            const inner_method = (try sequenceMethod(self.entered, next)) orelse return error.TypeError;
-            defer ffi.v8_Global_Dispose(inner_method);
+            const inner_iteration = (try iterationOf(self.entered, next)) orelse return error.TypeError;
+            defer inner_iteration.release();
             var strings: std.ArrayListUnmanaged([]u8) = .empty;
             errdefer {
                 for (strings.items) |s| self.allocator.free(s);
@@ -656,7 +731,7 @@ pub fn convertToSequenceOfStringPairs(realm: Context, value: JSValue, conversion
                     };
                 }
             };
-            try createSequence(self.entered, next, inner_method, self.allocator, Inner{ .outer = self, .strings = &strings }, Inner.item);
+            try createSequence(self.entered, next, inner_iteration, self.allocator, Inner{ .outer = self, .strings = &strings }, Inner.item);
             const pair = strings.toOwnedSlice(self.allocator) catch return error.OutOfMemory;
             self.pairs.append(self.allocator, pair) catch {
                 freeStrings(pair, self.allocator);
@@ -664,7 +739,7 @@ pub fn convertToSequenceOfStringPairs(realm: Context, value: JSValue, conversion
             };
         }
     };
-    try createSequence(entered, object, method, allocator, Outer{ .realm = realm, .entered = entered, .pairs = &pairs, .conversion = conversion, .allocator = allocator }, Outer.item);
+    try createSequence(entered, object, iteration, allocator, Outer{ .realm = realm, .entered = entered, .pairs = &pairs, .conversion = conversion, .allocator = allocator }, Outer.item);
 
     // URLSearchParams' initialize step 1.1 and Headers' fill step 1.1: "If
     // pair's size is not 2, then throw a TypeError."

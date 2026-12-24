@@ -31,15 +31,14 @@ const Instance = @import("instance.zig").Instance;
 const VTable = @import("instance.zig").VTable;
 
 /// The interfaces whose dead objects leave their storage with their realm.
-pub const interfaces = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver", "URL", "AbortController", "AbortSignal", "Headers", "Response" } ++ small;
+pub const interfaces = [_][]const u8{
+    "Event", "CustomEvent", "MutationObserver", "ResizeObserver", "URL", "AbortController", "AbortSignal", "Headers", "Response", "MouseEvent", "PointerEvent", "MutationRecord",
+} ++ small;
 
 /// What a page makes to ask something once, and the events that it makes itself: each one's row takes 4 to 12 percent fewer
 /// instructions than with the heap in the storage's place, and up to 14 percent fewer cycles.
 const small = [_][]const u8{
-    "EventTarget", "TextDecoder",       "FormData",      "FileReader",          "DataTransfer",              "StaticRange",
-    "DOMMatrix",   "DOMMatrixReadOnly", "Path2D",        "PerformanceObserver", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
-    "UIEvent",     "FocusEvent",        "MouseEvent",    "PointerEvent",        "WheelEvent",                "KeyboardEvent",
-    "InputEvent",  "CompositionEvent",  "ProgressEvent",
+    "EventTarget", "TextDecoder", "FormData", "FileReader", "DataTransfer", "StaticRange", "DOMMatrix", "DOMMatrixReadOnly", "Path2D", "PerformanceObserver", "ByteLengthQueuingStrategy", "CountQueuingStrategy", "UIEvent", "FocusEvent", "WheelEvent", "KeyboardEvent", "InputEvent", "CompositionEvent", "ProgressEvent",
 };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
@@ -120,7 +119,7 @@ pub const DeadObjects = struct {
             if (vtable.keeps_storage == 0) return null;
             if (collection != self.collection) {
                 self.collection = collection;
-                self.busy.giveBack();
+                self.busy.giveBackOld();
             }
             const objects = realm.dead_objects orelse self.create(allocator, realm) orelse return null;
             const place = vtable.keeps_storage - 1;

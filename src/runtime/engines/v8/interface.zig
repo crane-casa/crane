@@ -9719,6 +9719,9 @@ pub const OverloadArg = struct {
         return false;
     }
     pub fn hasIteratorMethod(self: OverloadArg) Error!bool {
+        // An Array that iterates by default has its method, and nobody can tell that it was not got: the conversion asks for
+        // itself how the items are got then (protocol_conversions.Iteration), and reads them by index.
+        if (self.value) |v| if (v8.v8_Sequence_IteratesByDefault(v)) return true;
         const method = (try self.getMethod(v8.v8_Symbol_GetIterator)) orelse return false;
         const found = self.found orelse {
             v8.v8_Value_Dispose(method);

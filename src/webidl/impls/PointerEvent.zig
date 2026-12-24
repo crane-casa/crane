@@ -76,7 +76,7 @@ fn newSynthetic(realm: runtime.Context, event_type: []const u8, view: ?*runtime.
         state.base.base.own.view = window;
     } else event_construction.initializeUIEvent(event, .{ .view = window, .detail = 0, .which = 0 });
     // MouseEventInit's coordinates, which are 0: where that is on the page.
-    event_construction.placeMouseEvent(&state.base.own, 0, 0, view);
+    event_construction.placeMouseEventAtOrigin(&state.base.own, view);
     // PointerEventInit's members whose default is not 0, false or null.
     state.own.width = 1.0;
     state.own.height = 1.0;
