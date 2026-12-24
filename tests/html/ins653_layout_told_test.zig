@@ -74,7 +74,8 @@ const changes = [_]Told{
     .{ .what = "a text's data", .change = "text.data = 'w' + i;", .most = 1 },
     .{ .what = "the text of an element", .change = "words.textContent = 'w' + (i & 15);", .most = 3 },
     .{ .what = "an attribute that no box is made from, of an element in a drawing", .change = "rect.setAttribute('x', i & 255); rect.setAttribute('y', (i & 63) + 0.5);", .most = 0 },
-    .{ .what = "a title", .change = "host.title = 'title ' + i;", .most = 0 },
+    // (A rule of the browser's own sheet asks for a title, of an abbr: the element's style is asked for once.)
+    .{ .what = "a title", .change = "host.title = 'title ' + i;", .most = 1 },
     .{ .what = "a name of the page's own", .change = "host.setAttribute('data-i', i); host.setAttribute('aria-label', 'n' + i);", .most = 0 },
 };
 

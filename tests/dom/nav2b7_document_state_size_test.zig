@@ -108,9 +108,14 @@ test "Document's state keeps none of what few Documents set: that is its rare da
 // collections are, by the getter's own cache, and no more in the state:
 // 1,584 -> 1,552 bytes.
 //
+// Lane ins653 (GitHub #1125) keeps the kinds of element of whose attributes the
+// document's layout made a box (refcount.DocumentCounts.boxed_kinds), by which
+// it is told of no other attribute: 1,552 -> 1,560 bytes, a 1,568-byte block,
+// 16 bytes more per Document.
+//
 // The pin has one line of its own, and what moved it is told above, not in
 // the test's name: two lanes that move it meet in that line alone.
-const pinned = 1552;
+const pinned = 1560;
 
 test "Document's state has the size pinned here in a safe build" {
     const T = document_state.InternalState;
