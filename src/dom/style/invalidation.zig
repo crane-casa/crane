@@ -474,7 +474,7 @@ const Designated = struct {
     /// when somebody asks for them (sheet.zig RuleData.declarations), and most of a
     /// page's states never move.
     moves_boxes: ?bool = null,
-    /// The rules that read it.
+    /// The rules that read it, of the sheets there are and of some that there were.
     rules: std.ArrayList(RuleOf) = .empty,
     /// How the compounds that read it relate to their selector's subject, merged.
     relation: Relation = .{},
@@ -493,8 +493,8 @@ const Designated = struct {
 
     fn movesBoxes(self: *Designated) bool {
         if (self.moves_boxes) |known| return known;
-        const moves = for (self.rules.items) |rule| {
-            const block = rule.contents.rules.items[rule.index].declarations(rule.contents) catch return true;
+        const moves = for (self.rules.items) |of| {
+            const block = (of.rule.block() catch return true) orelse continue;
             if (!painted.isAllOf(block)) break true;
         } else false;
         self.moves_boxes = moves;
@@ -502,8 +502,26 @@ const Designated = struct {
     }
 };
 
-/// A rule of the active sheets, which outlive what is said of them.
-const RuleOf = struct { contents: *const sheet_mod.Contents, index: u32 };
+/// A rule that a selector is of. What is said of the sheets stays when one of them
+/// leaves or is edited (`Features.extend`), and what was compiled of that one is freed:
+/// so the rule itself is named, and held. Not one of the user agent's, which last as
+/// long as the process, and whose counts every thread would write to.
+const RuleOf = struct {
+    rule: *sheet_mod.Rule,
+    held: bool,
+
+    fn of(contents: *const sheet_mod.Contents, data: *const sheet_mod.RuleData) RuleOf {
+        return .{ .rule = contents.style_rules.items[data.position], .held = contents.owned_tree == null };
+    }
+
+    fn hold(self: RuleOf) void {
+        if (self.held) self.rule.ref();
+    }
+
+    fn release(self: RuleOf) void {
+        if (self.held) self.rule.unref();
+    }
+};
 
 /// The names some selector of a document's sheets reaches through a sibling
 /// combinator, :nth-child(of S), :has() or an @scope boundary, with the
@@ -780,6 +798,7 @@ pub const Features = struct {
         for (&self.designated) |*place| {
             place.readers.keys.deinit(self.allocator);
             place.subjects.keys.deinit(self.allocator);
+            for (place.rules.items) |of| of.release();
             place.rules.deinit(self.allocator);
         }
         var subjects = self.subject_keys.keyIterator();
@@ -808,10 +827,10 @@ pub const Features = struct {
     /// Every rule of `contents` that may apply, and its @scope boundaries. One under an @media that does not match now is no style's
     /// (`Contents.mayApply`): when it comes into use every style is resolved again, and the features are read again too.
     pub fn addContents(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
-        for (contents.rules.items, 0..) |*rule, index| {
+        for (contents.rules.items) |*rule| {
             if (!contents.mayApply(rule)) continue;
             self.subject = try self.subjectOf(&rule.complex.compound);
-            self.rule = .{ .contents = contents, .index = @intCast(index) };
+            self.rule = .of(contents, rule);
             if (self.collect_rule_subjects) switch (ofScope(&rule.complex.compound)) {
                 .element => try self.addSubject(&self.rule_subjects),
                 .host => self.host_subject = true,
@@ -981,10 +1000,15 @@ pub const Features = struct {
     fn noteDesignated(self: *Features, state: Designation, compound: *const selector.CompoundSelector, within: Outer, ctx: Context) Allocator.Error!void {
         const place = &self.designated[@backingInt(state)];
         place.read = true;
-        if (self.rule) |rule| {
+        if (self.rule) |of| {
             // (One that has it in several compounds is asked once.)
             const last = place.rules.getLastOrNull();
-            if (last == null or last.?.contents != rule.contents or last.?.index != rule.index) try place.rules.append(self.allocator, rule);
+            if (last == null or last.?.rule != of.rule) {
+                try place.rules.append(self.allocator, of);
+                of.hold();
+                // One more, or one whose declarations are others: those before it were known to paint alone.
+                if (place.moves_boxes == false) place.moves_boxes = null;
+            }
         } else place.moves_boxes = true;
         const outer = self.host orelse within;
         place.relation = place.relation.merge(switch (ctx) {
