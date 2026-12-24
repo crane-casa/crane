@@ -2042,10 +2042,12 @@ pub const ExternalMemory = struct {
         return self.held() -| (self.step_held orelse return 0);
     }
 
-    /// The least a step frees (dom.refcount_teardown.releaseDead): half of
-    /// what the smallest cache of a processor of Crane's keeps by itself for
-    /// one core (1 MB), so that what a page writes next is in it still.
-    pub const step_bytes: usize = 512 * 1024;
+    /// The least a step frees (dom.refcount_teardown.releaseDead, which has
+    /// the counts it was chosen by).
+    pub const step_bytes: usize = 2 * 1024 * 1024;
+    /// How much a page makes of nodes that no storage waits for until it is
+    /// asked for the next step.
+    pub const step_due: usize = step_bytes / 4;
 
     /// The references of every wrapper a collection found dead are released
     /// (the adapter's drain emptied its list; or the agent ended): each
@@ -2101,7 +2103,7 @@ pub const ExternalMemory = struct {
         const queue = self.queue orelse return;
         queue.oweReport();
         // The page makes other nodes than those whose storage waits for them (runtime.DeadStorage.Busy.wakes).
-        if (self.madeSinceStep() >= step_bytes) queue.oweReleases();
+        if (self.madeSinceStep() >= step_due) queue.oweReleases();
     }
 
     /// The adapter told its engine `bytes`: the window moves around it.

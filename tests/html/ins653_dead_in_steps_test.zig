@@ -75,20 +75,20 @@ fn waitsForTheNext() !void {
     try settle(page);
     const memory = &(try scopeOf(page)).dom_memory;
     const start = try Books.of(page);
-    // Of 150 copies a step frees fifteen or so.
-    try page.run("copies(150); young();");
+    // Of 300 copies a step frees sixty or so.
+    try page.run("copies(300); young();");
     const first = try Books.of(page);
     errdefer std.debug.print("{d} freed at the first step, {d} nodes wait, {d} bytes foretold of {d}, {d} alive\n", .{ first.freed - start.freed, first.nodes - start.nodes, memory.predicted, memory.held() - start.held, memory.live });
     try testing.expect(first.freed - start.freed >= ExternalMemory.step_bytes / 512);
-    try testing.expect(first.freed - start.freed < 75 * nodes_of_a_copy);
-    try testing.expect(first.nodes - start.nodes >= 75 * nodes_of_a_copy);
+    try testing.expect(first.freed - start.freed < 150 * nodes_of_a_copy);
+    try testing.expect(first.nodes - start.nodes >= 150 * nodes_of_a_copy);
     // What waits is about what was foretold, and none of what lives.
     try testing.expect(memory.predicted >= (first.held - start.held) / 10 * 9 and memory.live <= start.held + 1024 * 1024);
     // More goes as more is made.
-    try page.run("copies(40);");
+    try page.run("copies(100);");
     const next = try Books.of(page);
-    errdefer std.debug.print("then {d} freed of {d} made\n", .{ next.freed - first.freed, 40 * nodes_of_a_copy });
-    try testing.expect(next.freed - first.freed >= 30 * nodes_of_a_copy and next.freed - first.freed < 100 * nodes_of_a_copy);
+    errdefer std.debug.print("then {d} freed of {d} made\n", .{ next.freed - first.freed, 100 * nodes_of_a_copy });
+    try testing.expect(next.freed - first.freed >= 50 * nodes_of_a_copy and next.freed - first.freed < 200 * nodes_of_a_copy);
     // They were written where the dead were, but for the first few and the newest of the dead, which wait.
     const asked = (try scopeOf(page)).slab.stats().total_allocated;
     try page.run("copies(20);");
