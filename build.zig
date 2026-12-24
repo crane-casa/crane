@@ -6707,7 +6707,7 @@ pub fn build(b: *std.Build) void {
     // How this tree links the crane it is frozen beside, for BUILD_INFO
     // (`perf_bench toolchain`'s link=, GitHub #805).
     const crane_link_options = b.addOptions();
-    crane_link_options.addOption([]const u8, "link", if (crane_release.lto == null) "plain" else b.fmt("whole-{d}", .{kit_build.link_time_parts}));
+    crane_link_options.addOption([]const u8, "link", if (crane_release.lto == null) "plain" else b.fmt("whole-{d}", .{kit_build.linkTimeParts(target.result)}));
     const perf_bench_module = b.createModule(.{
         .root_source_file = b.path("tools/perf_bench/main.zig"),
         .target = target,

@@ -163,11 +163,19 @@ pub fn vectorizesAtLink(target: std.Target) bool {
     return target.cpu.arch != .aarch64;
 }
 
-/// How many parts `optimizeAtLink` makes a program's machine code in. Eight is
-/// measured on the release crane (GitHub #805): four held 19.2 GB at their most
-/// where eight held 17.3, took no less time, and gave a program of the same
-/// speed.
-pub const link_time_parts = 8;
+/// How many parts `optimizeAtLink` makes the machine code of a program for
+/// `target` in. Eight is measured on the release crane (GitHub #805): four held
+/// 19.2 GB at their most where eight held 17.3, took no less time, and gave a
+/// program of the same speed.
+///
+/// One for an Intel Mac. For x86-64 LLVM keeps a table of addresses as their
+/// distances from the table (RelLookupTableConverter), and Mach-O has no
+/// distance to what another object has: "symbol '___anon_1586276' can not be
+/// undefined in a subtraction expression". LLVM itself makes no such tables for
+/// an arm64 Mac.
+pub fn linkTimeParts(target: std.Target) u8 {
+    return if (target.ofmt == .macho and target.cpu.arch == .x86_64) 1 else 8;
+}
 
 /// A program `optimizeAtLink` optimizes.
 pub const LinkedCode = struct {
@@ -222,7 +230,7 @@ pub fn countedName(b: *std.Build, target: std.Target) []const u8 {
 
 /// What `optimizeAtLink` makes.
 pub const Optimized = struct {
-    /// The machine code, in `link_time_parts` objects.
+    /// The machine code, in `linkTimeParts` objects.
     objects: []const std.Build.LazyPath,
     /// With a profile: how much of it the program has, in a line of text.
     report: ?std.Build.LazyPath = null,
@@ -232,7 +240,7 @@ pub const Optimized = struct {
 };
 
 /// The machine code of a program optimized as a whole (`linkTimeOptimization`),
-/// in `link_time_parts` objects, each made by a thread of its own (GitHub
+/// in `linkTimeParts` objects, each made by a thread of its own (GitHub
 /// #805). It is the optimization a compile step's `lto` asks of the linker, the
 /// same passes over the same code; the build system has no word for the
 /// linker's `--lto-partitions`, and without it one thread makes the machine
@@ -272,7 +280,8 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
     if (by_tool) run.addArg("--");
     run.addFileArg(.zig_exe);
     run.addArgs(&.{ "ld.lld", "--lto-O3", "-O3", "--disable-verify" });
-    run.addArg(b.fmt("--lto-partitions={d}", .{link_time_parts}));
+    const parts = linkTimeParts(linked.target);
+    run.addArg(b.fmt("--lto-partitions={d}", .{parts}));
     // What the compiler itself tells the linker about the target.
     if (linked.target.cpu.arch == .x86_64) run.addArgs(&.{ "-mllvm", "-float-abi=hard" });
     if (!vectorizesAtLink(linked.target)) run.addArgs(&.{ "-mllvm", "-vectorize-loops=false" });
@@ -284,7 +293,7 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
     for (linked.code) |file| run.addFileArg(file);
     if (!macho) for (linked.archives) |file| run.addFileArg(file);
 
-    const objects = b.allocator.alloc(std.Build.LazyPath, link_time_parts) catch @panic("OOM");
+    const objects = b.allocator.alloc(std.Build.LazyPath, parts) catch @panic("OOM");
     // Each under a name that says what it is.
     const named = b.addWriteFiles();
     for (objects, 0..) |*object, part| {
@@ -804,18 +813,19 @@ test "libcurl keeps its own C sanitizer, off in every mode; zlib none as shipped
 }
 
 test "the targets that are optimized at link time: all that the release is built for, on arm64 but for their loops, and the compile leaves its loops to the link on x86-64 Linux" {
-    const Expected = struct { target: []const u8, lto: ?std.zig.LtoMode = .full, vectorizes: bool = true, compile: ?std.zig.LtoMode = null };
+    const Expected = struct { target: []const u8, lto: ?std.zig.LtoMode = .full, vectorizes: bool = true, compile: ?std.zig.LtoMode = null, parts: u8 = 8 };
     for ([_]Expected{
         .{ .target = "x86_64-linux-gnu.2.31", .compile = .full },
         .{ .target = "aarch64-linux-gnu.2.31", .vectorizes = false },
         .{ .target = "aarch64-macos.13.0", .vectorizes = false },
-        .{ .target = "x86_64-macos.13.0" },
+        .{ .target = "x86_64-macos.13.0", .parts = 1 },
         .{ .target = "aarch64-ios.17.0", .lto = null, .vectorizes = false },
     }) |expected| {
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.lto, linkTimeOptimization(target));
         try testing.expectEqual(expected.vectorizes, vectorizesAtLink(target));
         try testing.expectEqual(expected.compile, compiledForLink(target));
+        try testing.expectEqual(expected.parts, linkTimeParts(target));
     }
 }
 
