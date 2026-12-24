@@ -348,7 +348,7 @@
   }
 
   // ==========================================================================
-  // /performance/'s trend charts: a crosshair and a readout on the round the
+  // The trend charts of /performance/macos/, the archive: a crosshair and a readout on the round the
   // pointer or the keyboard is on. The generator draws each chart at several
   // widths and the page shows one; every round's facts are on its <g class="pt">
   // and in its <title>, so without script the native tooltip still names them.
