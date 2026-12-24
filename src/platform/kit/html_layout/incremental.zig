@@ -696,6 +696,12 @@ const Pass = struct {
         // The parent is what a renderer that keeps no boxes reads (`.tree`
         // on it); the boxes kept say where the child's were.
         const tree = self.tree;
+        // In a select there is no level but the select's own box, whatever is
+        // known of the one that the parent was in before it came there.
+        if (tree.of(parent) == null and try self.relabels(parent)) {
+            _ = tree.contents.swapRemove(child.id);
+            return;
+        }
         // A details element's first summary has its place whether it has a box
         // or none, and another one, or the user agent's line, takes it: the
         // level is generated again. Freed, the child no longer says what it was.
