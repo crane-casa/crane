@@ -24,8 +24,8 @@ pub const Area = struct {
     right: f64,
     bottom: f64,
 
-    pub fn of(rect: platform.Rect) Area {
-        return .{ .left = rect.x, .top = rect.y, .right = rect.x + rect.width, .bottom = rect.y + rect.height };
+    pub fn of(box: platform.Rect) Area {
+        return .{ .left = box.x, .top = box.y, .right = box.x + box.width, .bottom = box.y + box.height };
     }
 
     pub fn size(width: f64, height: f64) Area {
