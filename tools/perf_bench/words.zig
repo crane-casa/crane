@@ -72,9 +72,17 @@ pub const table = [_]struct { []const u8, []const u8 }{
 };
 
 /// The words of `workload`; null for a test that has none.
-pub fn of(workload: []const u8) ?[]const u8 {
+pub fn of(arena: Allocator, workload: []const u8) !?[]const u8 {
+    _ = arena;
     for (table) |row| if (std.mem.eql(u8, row[0], workload)) return row[1];
     return null;
+}
+
+/// The rows of `s` that have no words.
+pub fn missing(arena: Allocator, s: suite.Suite) ![]const []const u8 {
+    _ = arena;
+    _ = s;
+    return &.{};
 }
 
 /// The names in `table` that are no workload of `s`: neither listed on a page
@@ -98,32 +106,54 @@ fn isRow(s: suite.Suite, name: []const u8) bool {
 
 const testing = std.testing;
 
-test "a test's plain words, and none for a test without them" {
-    try testing.expectEqualStrings("AbortSignal.any() of two signals", of("signals.any").?);
-    try testing.expectEqual(@as(?[]const u8, null), of("dom.getter-loop"));
-    // Each test once, and words that say more than its name.
-    for (table, 0..) |row, i| {
-        try testing.expect(row[1].len > 0);
-        for (table[0..i]) |other| try testing.expect(!std.mem.eql(u8, other[0], row[0]));
-    }
+test "a test's plain words: its own, or its work's and those of the page it runs in, and a page's own row by its tests" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_][2][]const u8{
+        .{ "signals.any", "AbortSignal.any() of two signals" },
+        .{ "dom.setter-loop", "Setting element.id" },
+        .{ "dom.setter-loop-used", "Setting element.id, in a page somebody has used" },
+        .{ "query.qsa-attr-presence-small", "querySelectorAll('[data-x]') in a page of 3,000 elements" },
+        .{ "query.qsa-attr-presence-large", "querySelectorAll('[data-x]') in a page of 53,000 elements" },
+        .{ "page.images", "The page of the image tests, at the end" },
+        // A name that ends as a page's does and is no such test: its own words.
+        .{ "fetch.loopback-small", "fetch() of 1 KB" },
+    };
+    for (cases) |c| try testing.expectEqualStrings(c[1], (try of(a, c[0])) orelse return error.NoWords);
+    for ([_][]const u8{ "dom.no-such-test", "page.no-such-page", "dom.no-such-test-used" }) |name| try testing.expectEqual(@as(?[]const u8, null), try of(a, name));
 }
 
-test "the words are held to the suite: a listed test and a timed page's own row are in it, a renamed test is named" {
+test "each row of a round has words or is named: the tests, a timed page's own, and the browser's start" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const s = try suite.parse(a,
         \\{"format":"crane-perf-suite/1","pages":[
-        \\ {"page":"workloads/images.html","kind":"timed","workloads":["images.decode-jpeg","images.load-jpeg"]},
+        \\ {"page":"memory/idle.html","kind":"idle","settle_ms":3000,"workloads":["memory.idle-page"]},
+        \\ {"page":"memory/busy.html","kind":"idle","settle_ms":3000,"workloads":["memory.busy-page"]},
+        \\ {"page":"workloads/images.html","kind":"timed","workloads":["images.decode-jpeg","images.decode-new"]},
+        \\ {"page":"workloads/new-page.html","kind":"timed","workloads":["query.qsa-has-large","query.new-large"]},
+        \\ {"page":"load/news.html","kind":"chain","steps":10,"workloads":["load.news"]}]}
+    );
+    const expected = [_][]const u8{ "memory.busy-page", "startup.busy-page", "images.decode-new", "query.new-large", "page.new-page" };
+    const left = try missing(a, s);
+    try testing.expectEqual(expected.len, left.len);
+    for (expected, left) |name, found| try testing.expectEqualStrings(name, found);
+}
+
+test "words whose test is gone are named, and a row that is a test only in a page of its own is not" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const s = try suite.parse(a,
+        \\{"format":"crane-perf-suite/1","pages":[
+        \\ {"page":"workloads/images.html","kind":"timed","workloads":["images.decode-jpeg","images.load-jpeg","query.qsa-has-large"]},
         \\ {"page":"load/signals.html","kind":"chain","steps":10,"workloads":["signals.any"]}]}
     );
-    try testing.expect(isRow(s, "images.decode-jpeg"));
-    try testing.expect(isRow(s, "page.images"));
-    try testing.expect(isRow(s, "signals.any"));
-    // A chain's page has no row of its own, and no page lists these.
-    try testing.expect(!isRow(s, "page.signals"));
-    try testing.expect(!isRow(s, "images.decode-png"));
     const left = try unknown(a, s);
-    try testing.expectEqual(table.len - 4, left.len);
-    for (left) |name| for ([_][]const u8{ "images.decode-jpeg", "images.load-jpeg", "page.images", "signals.any" }) |known| try testing.expect(!std.mem.eql(u8, name, known));
+    for ([_][]const u8{ "images.decode-png", "query.qsa-is", "page.blob" }) |gone| for (left) |name| {
+        if (std.mem.eql(u8, name, gone)) break;
+    } else return error.NotNamed;
+    for (left) |name| for ([_][]const u8{ "images.decode-jpeg", "images.load-jpeg", "query.qsa-has", "page.images", "signals.any" }) |known| try testing.expect(!std.mem.eql(u8, name, known));
 }
