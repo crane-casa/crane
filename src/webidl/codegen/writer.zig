@@ -3518,6 +3518,48 @@ pub fn writeDirectConstructor(writer: anytype, impl_name: []const u8, interface:
     try writer.print("    pub const direct_constructor = {s}.direct_constructor;\n\n", .{impl_name});
 }
 
+/// An interface in codegen's list of constructors that are answered from plain arguments (direct_members.zig
+/// `plain_constructors`): the binding's own marker, `constructs_plainly`. Refused and left out as `writeDirectConstructor` does.
+pub fn writeConstructsPlainly(writer: anytype, interface: []const u8, own: []const types.Constructor, list: []const []const u8) !void {
+    if (own.len == 0 or !direct_members.hasConstructor(list, interface)) return;
+    if (direct_members.plainConstructorRefusal(own)) |why| {
+        std.debug.print("codegen: direct_members.zig: {s}'s constructor cannot be answered from plain arguments: {s}\n", .{ interface, why });
+        return error.DirectMember;
+    }
+    try writer.writeAll("    /// Its constructor's steps make an object and write it, no more: the binding runs them outside its\n");
+    try writer.writeAll("    /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).\n");
+    try writer.writeAll("    pub const constructs_plainly = true;\n\n");
+}
+
+/// An interface in codegen's list of those whose objects have no state (direct_members.zig `stateless`): the binding's mark.
+/// Refused and left out as `writeDirectConstructor` does.
+pub fn writeStateless(writer: anytype, interface: []const u8, own: []const types.Constructor, attributes: []const types.Attribute, inherits: bool, list: []const []const u8) !void {
+    if (own.len == 0 or !direct_members.hasConstructor(list, interface)) return;
+    if (direct_members.statelessRefusal(own, attributes, inherits)) |why| {
+        std.debug.print("codegen: direct_members.zig: the objects of {s} have a state: {s}\n", .{ interface, why });
+        return error.DirectMember;
+    }
+    try writer.writeAll("    /// Its objects have no state: an object of the engine's is all there is to one, and one instance in\n");
+    try writer.writeAll("    /// each realm stands for all of them (codegen direct_members.zig `stateless`).\n");
+    try writer.writeAll("    pub const stateless = true;\n\n");
+}
+
+/// An interface in codegen's list of those whose objects are a few numbers (direct_members.zig `of_numbers`): their names, in the order the
+/// constructor takes them, and what each is when a call has none. Refused and left out as `writeDirectConstructor` does.
+pub fn writeNumbers(writer: anytype, interface: []const u8, own: []const types.Constructor, list: []const []const u8) !void {
+    // (An interface that a generation over part of the IDL has without its numbers is no error.)
+    if (own.len == 0 or own[0].arguments.len == 0 or !direct_members.hasConstructor(list, interface)) return;
+    if (direct_members.numbersRefusal(own)) |why| {
+        std.debug.print("codegen: direct_members.zig: the objects of {s} are no numbers alone: {s}\n", .{ interface, why });
+        return error.DirectMember;
+    }
+    try writer.writeAll("    /// An object's whole state, in the order the constructor takes it, and what each number is when a call has none:\n");
+    try writer.writeAll("    /// the engine's own object can keep it (codegen direct_members.zig `of_numbers`).\n");
+    try writer.writeAll("    pub const numbers = .{ ");
+    for (own[0].arguments, 0..) |argument, i| try writer.print("{s}.{{ \"{s}\", {d} }}", .{ if (i == 0) "" else ", ", argument.name, argument.default.?.integer });
+    try writer.writeAll(" };\n\n");
+}
+
 /// Whether an operation's delegate runs a [CEReactions] bracket. The one test
 /// both the bracket and the `ce_reactions` table use.
 fn operationRunsCEReactions(op: types.Operation) bool {
@@ -7689,6 +7731,42 @@ test "writeDirectConstructor writes a listed interface's, refuses one its IDL do
     try testing.expectError(error.DirectMember, writeDirectConstructor(&buffer.writer, "BoxImpl", "Box", &.{.{}}, &.{"Box"}));
     try writeDirectConstructor(&buffer.writer, "BoxImpl", "Box", &own, &.{"Box"});
     try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const direct_constructor = BoxImpl.direct_constructor;") != null);
+}
+
+test "writeConstructsPlainly marks a listed interface, refuses one that has two constructors, and writes nothing for the rest" {
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writeConstructsPlainly(&buffer.writer, "Box", &.{.{}}, &.{"Node"});
+    try writeConstructsPlainly(&buffer.writer, "Box", &.{}, &.{"Box"});
+    try testing.expectEqualStrings("", buffer.written());
+    try testing.expectError(error.DirectMember, writeConstructsPlainly(&buffer.writer, "Box", &.{ .{}, .{} }, &.{"Box"}));
+    try writeConstructsPlainly(&buffer.writer, "Box", &.{.{}}, &.{"Box"});
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const constructs_plainly = true;") != null);
+}
+
+test "writeStateless marks a listed interface, refuses one that can be written, and writes nothing for the rest" {
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writeStateless(&buffer.writer, "Box", &.{.{}}, &.{}, false, &.{"Node"});
+    try writeStateless(&buffer.writer, "Box", &.{}, &.{}, false, &.{"Box"});
+    try testing.expectEqualStrings("", buffer.written());
+    try testing.expectError(error.DirectMember, writeStateless(&buffer.writer, "Box", &.{.{}}, &.{.{ .name = "x", .idlType = .{ .type = "long" }, .readonly = false }}, false, &.{"Box"}));
+    try writeStateless(&buffer.writer, "Box", &.{.{}}, &.{}, false, &.{"Box"});
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const stateless = true;") != null);
+}
+
+test "writeNumbers writes a listed interface's numbers, refuses one that takes something else, and writes nothing for the rest" {
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    var numbers = [_]types.Argument{ .{ .name = "x", .idlType = .{ .type = "unrestricted double" }, .optional = true, .default = .{ .integer = 0 } }, .{ .name = "w", .idlType = .{ .type = "unrestricted double" }, .optional = true, .default = .{ .integer = 1 } } };
+    const own: []const types.Constructor = &.{.{ .arguments = &numbers }};
+    try writeNumbers(&buffer.writer, "Box", own, &.{"Node"});
+    try writeNumbers(&buffer.writer, "Box", &.{.{}}, &.{"Box"});
+    try testing.expectEqualStrings("", buffer.written());
+    var text = [_]types.Argument{.{ .name = "x", .idlType = .{ .type = "DOMString" }, .optional = true }};
+    try testing.expectError(error.DirectMember, writeNumbers(&buffer.writer, "Box", &.{.{ .arguments = &text }}, &.{"Box"}));
+    try writeNumbers(&buffer.writer, "Box", own, &.{"Box"});
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const numbers = .{ .{ \"x\", 0 }, .{ \"w\", 1 } };") != null);
 }
 
 test "writeFreshResultAttributes writes the interface's entries and refuses one that is not a fresh platform object of its own" {

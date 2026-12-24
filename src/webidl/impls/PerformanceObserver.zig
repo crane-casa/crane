@@ -26,20 +26,38 @@ pub const ImplError = error{
 };
 
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
+    /// Kept by value in this interface's own State (runtime.OwnState), which never moves: a timeline lists `observer`.
+    pub const embedded_in_state = true;
+
     observer: performance_timeline.Observer,
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the
     /// observer's holder anchor, reached in a collection's atomic pause,
     /// keeps its callback - a traced hold (refcount step 8). Read-only.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        // A checked read: null for an object of another type (lint-impls'
-        // unchecked-state ratchet).
-        const state = instance.stateAs(State) orelse return;
-        const internal = state.own._internal orelse return;
+        const internal = Own.get(instance) orelse return;
         if (internal.observer.callback) |callback| engine.traceHeld(tracer, callback.hold);
     }
+
+    /// runtime.VTable.ends_plainly: no timeline ever listed it and it has no buffer, so `deinit` would find the hold of its
+    /// callback and nothing else (`letGo`).
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(performance_timeline.Observer, &.{ "allocator", "instance", "callback", "buffer", "observer_type", "requires_dropped_entries", "options", "registered_on", "kept_alive" });
+        }
+        const observer: *const performance_timeline.Observer = &state._embedded.observer;
+        return !observer.kept_alive and observer.registered_on == null and observer.buffer.capacity == 0 and observer.options.capacity == 0;
+    }
+
+    pub fn letGo(state: anytype) void {
+        const observer = &state._embedded.observer;
+        if (observer.callback) |callback| callback.release();
+        observer.callback = null;
+    }
 };
+
+const Own = runtime.OwnState(State, InternalState);
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
@@ -60,35 +78,22 @@ fn reportException(global: *runtime.Instance, info: *const engine.ErrorInfo) voi
     _ = @import("html").report_exception.reportErrorInfo(global, &extracted, .{});
 }
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-    const internal = try allocator.create(InternalState);
-    internal.* = .{ .allocator = allocator, .observer = performance_timeline.Observer.init(allocator, instance) };
-    instance.getState(State).own._internal = internal;
-    return instance;
+/// Construction (the generated chain made the object): an observer no timeline lists.
+pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = args;
+    Own.createFor(StateType, instance).* = .{ .observer = performance_timeline.Observer.init(allocator, instance) };
 }
 
-/// Deinitialize instance: off its global's list (if that is still there),
-/// its callback released.
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return;
+/// PerformanceObserver's own teardown: off its global's list (if that is still
+/// there), its callback released.
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const internal = Own.get(instance) orelse return;
     internal.observer.deinit();
-    internal.allocator.destroy(internal);
-    state.own._internal = null;
-    // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+    Own.remove(instance);
 }
 
 fn observerOf(instance: *runtime.Instance) !*performance_timeline.Observer {
-    const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
-    return &internal.observer;
+    return &(Own.get(instance) orelse return error.InvalidStateError).observer;
 }
 
 /// Constructor: a new PerformanceObserver with its observer callback set to

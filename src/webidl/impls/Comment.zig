@@ -88,6 +88,14 @@ pub fn call_constructor(ctx: runtime.Context, data: webidl.Opt(runtime.DOMString
     return instance;
 }
 
+/// `new Comment(data)`, answered from the call's own words (codegen direct_members.zig `constructors`): the node its realm's
+/// document makes of `data`, which is what the steps above come to.
+pub fn direct_constructor(realm: runtime.Context, data: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    const global: *runtime.Instance = @ptrCast(@alignCast((realm.realm orelse return error.AskGeneric).global_object orelse return error.AskGeneric));
+    const document = interfaces.Window.get_document(global) catch return error.AskGeneric;
+    return interfaces.Document.call_createComment(document, .initInterned(data.bytes())) catch return error.AskGeneric;
+}
+
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
