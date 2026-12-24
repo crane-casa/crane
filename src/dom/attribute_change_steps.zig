@@ -83,6 +83,25 @@ pub const TypeSteps = struct {
         namespace: ?[]const u8,
     ) void,
 
+    /// Whether the steps that a change of the attribute `key` names, one of theirs in no namespace, has on `element` run no script, change no
+    /// attribute and tell nobody, as things stand before it. A direct writer (Element `tellsNobody`) makes such a change and runs them
+    /// itself; null: it makes none of theirs.
+    quiet: ?*const fn (element: *runtime.Instance, key: Key) bool = null,
+
+    /// `of`, with `quiet` for each of the names.
+    pub fn ofQuiet(comptime Name: type, comptime steps: fn (*runtime.Instance, Name, ?[]const u8, ?[]const u8) void, comptime quiet: fn (*runtime.Instance, Name) bool) TypeSteps {
+        var made: TypeSteps = .of(Name, steps);
+        made.quiet = &struct {
+            fn ask(element: *runtime.Instance, key: Key) bool {
+                inline for (comptime std.enums.values(Name)) |name| {
+                    if (key.index == comptime @as(u16, @intCast(@backingInt(attribute_names.comptimeLocalId(@tagName(name)))))) return quiet(element, name);
+                }
+                return false;
+            }
+        }.ask;
+        return made;
+    }
+
     /// For attributes in no namespace, as all of an HTML element's are.
     pub fn of(comptime Name: type, comptime steps: fn (*runtime.Instance, Name, ?[]const u8, ?[]const u8) void) TypeSteps {
         return inAnyNamespace(Name, struct {
@@ -230,13 +249,14 @@ inline fn factsOf(bits: DocumentBits) u64 {
 /// In which documents Element's own steps for each static name have anything to do beside the element's place in its
 /// tree scope's ID map and among the nodes its parent's slots have, which are the tree's own books (`mayTell`): the ID's and
 /// `disabled`'s form steps where a form owner is kept, every other step everywhere - headingoffset's fact of its document
-/// too, which is no step here (dom.heading_offsets).
+/// too, which is no step here (dom.heading_offsets) - but `name`'s, which is five kinds of element's alone.
 const own_tells_in: [attribute_names.names.len]u64 = blk: {
     @setEvalBranchQuota(1_000_000);
     var table: [attribute_names.names.len]u64 = @splat(0);
     for (&table, own_by_name, 0..) |*tells, own, index| {
         var others = own;
         others.id = false;
+        others.name = false;
         others.slot = false;
         others.form_past_names = false;
         others.form_owner = false;
@@ -249,6 +269,8 @@ const own_tells_in: [attribute_names.names.len]u64 = blk: {
     break :blk table;
 };
 
+const name_attribute = attribute_names.comptimeLocalId("name");
+
 /// Whether a change of the attribute `name`, in no namespace, of `element` can have a step of the name's - Element's
 /// own, or one installed for it (`installForAttribute`) - with anything to do beside the ID map, the parent's slots and the
 /// quiet steps, in a document with the facts `seen`. One of the questions of a direct writer (Element's `tellsNobody`): a name whose steps are
@@ -258,6 +280,8 @@ pub inline fn mayTell(name: NameId, element: *const element_name.ElementName, se
     if (!name.isStatic()) return false;
     const index: u32 = @backingInt(name);
     if (index >= attribute_names.names.len) return true;
+    // The name of an embed, a form, an iframe, an img or an object, by which their tree scope finds them (dom.tree_ordered_map).
+    if (name == name_attribute and element.named_type != .other) return true;
     const tables = entries.read();
     const facts = factsOf(seen) | any_document;
     if (tables.tells_in[index] & facts == 0) return false;
@@ -620,7 +644,7 @@ pub noinline fn runQuiet(element: *runtime.Instance, name: *const element_name.E
 
 /// Debug: account in `audit` for the steps that the search finds for a change that tells nobody and that have nothing
 /// to do there, as `mayTell` and `TypeSteps.takes` answered: those installed for the attribute `key` names on `element`
-/// that need a fact its document has not, those of its type (`type_steps`) when they are for other attributes, and the
+/// that need a fact its document has not, those of its type (`type_steps`) when they are for other attributes, the
 /// form steps of `own`, where no owner is kept. Any other the search finds fails the change (`Audit.end`).
 pub inline fn auditIdle(audit: *Audit, own: OwnSteps, element: *const element_name.ElementName, type_steps: ?TypeSteps, key: Key) void {
     if (!audits) return;
@@ -630,7 +654,8 @@ pub inline fn auditIdle(audit: *Audit, own: OwnSteps, element: *const element_na
         const entry = &tables.attributes.slice()[@ctz(bits)];
         if (entry.takes(element.namespace, element.namespace_uri) and !entry.steps.quiet and entry.steps.onlyWhere() != any_document) audit.ran(.installed, @ptrCast(entry.steps.change));
     }
-    if (type_steps) |*steps| if (!steps.takes(key)) audit.ran(.element_type, @ptrCast(steps.run));
+    // (Those that are for it are quiet, and the writer's to run: `TypeSteps.quiet`.)
+    if (type_steps) |*steps| if (!steps.takes(key) or steps.quiet != null) audit.ran(.element_type, @ptrCast(steps.run));
     if (own.form_past_names) audit.ran(.form_past_names, null);
     if (own.form_owner) audit.ran(.form_owner, null);
 }
@@ -863,8 +888,12 @@ test "a step that needs a fact of the document is skipped where the document has
     const other = &element_name.unnamed;
     try std.testing.expect(!mayTell(id, html, none) and mayTell(id, html, forms) and !mayTell(class, html, forms));
     try std.testing.expect(!mayTell(comptime attribute_names.comptimeLocalId("slot"), html, .{ .form_owners_seen = true, .shadow_trees_seen = true }));
-    inline for (.{ "style", "name", "onclick", "aria-labelledby", "background", "form", "headingoffset", "headingreset" }) |name| {
+    inline for (.{ "style", "onclick", "aria-labelledby", "background", "form", "headingoffset", "headingreset" }) |name| {
         try std.testing.expect(mayTell(comptime attribute_names.comptimeLocalId(name), html, none));
+    }
+    // A name's for the five kinds of element that a tree scope finds by it.
+    inline for (.{ "embed", "form", "iframe", "img", "object", "input", "a", "div" }, .{ true, true, true, true, true, false, false, false }) |tag, told| {
+        try std.testing.expectEqual(told, mayTell(comptime attribute_names.comptimeLocalId("name"), &comptime element_name.ElementName.initStatic(html_uri, tag), forms));
     }
     try std.testing.expect(!mayTell(comptime attribute_names.comptimeLocalId("disabled"), html, none));
     // An installed one's: where its fact is, or everywhere, and for an HTML element where the step is HTML's.

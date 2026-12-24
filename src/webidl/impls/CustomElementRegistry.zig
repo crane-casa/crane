@@ -370,6 +370,8 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
     // define() before step 16 and leaves no half-added definition. Nothing
     // script can observe happens in it: the spec's step order is unchanged.
     try engine.noteUnwrappedTracedOwner(instance);
+    // Nor in this: the elements of the name from before go the long way from here on (dom.element_name ElementName.defined).
+    try dom.element_name.noteDefined(runtime.BrowserScope.ofInstance(instance), local_name);
     // Step 16: "Append definition to this's custom element definition set."
     try internal.addDefinition(def);
     registered = true;

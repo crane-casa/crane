@@ -8,7 +8,8 @@
 //! one of the same tree (`layoutVerifications`; a difference panics).
 //! And what the layout relies on besides: an element inserted or moved under
 //! a connected parent is reported `.style` by the style invalidation (its
-//! new place may restyle it), the elements under it are not.
+//! new place may restyle it) when a style was read of it before - one of which
+//! none was has no box (GitHub #1125) - and the elements under it are not.
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
@@ -164,18 +165,19 @@ const Pending = struct {
     }
 };
 
-test "an element inserted or moved under a connected parent is reported .style - under a display: contents parent and one whose display changes in the same batch too; the elements inserted under it before it are not" {
+test "an element moved under a connected parent is reported .style - under a display: contents parent and one whose display changes in the same batch too; a new one, which has no style, and the elements inserted under it before it are not" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const browser = try open();
     defer browser.deinit();
     const bp = try browserPlatformOf(browser);
     const pending: Pending = .{ .bp = bp, .document = dom.layout_source.nodeId(try instanceIn(browser, "document")) };
     const full = platform.adapter.layoutFullPasses(bp);
-    // A subtree built out of the document, then inserted: the element
-    // inserted is reported .style (style/invalidation.zig markInserted); the
-    // elements under it, inserted while it was out of the document, get no
-    // report of their own - their boxes are generated with it, and a moved
-    // box's descendants hear through its resolution (`.inherited`).
+    // A subtree built out of the document, then inserted: its insertion alone
+    // is reported, for no style was read of it (style/invalidation.zig
+    // markInserted). The elements under it, inserted while it was out of the
+    // document, get no report of their own - their boxes are generated with
+    // it, and a moved box's descendants hear through its resolution
+    // (`.inherited`).
     try expectAnswer(browser,
         \\globalThis.fresh = document.createElement('div');
         \\fresh.innerHTML = '<span><b>x</b></span>';
@@ -186,7 +188,7 @@ test "an element inserted or moved under a connected parent is reported .style -
     , "ok");
     const fresh = try idOf(browser, "fresh");
     try testing.expect(pending.has(.inserted, try idOf(browser, "section"), fresh));
-    try testing.expect(pending.restyled(fresh));
+    try testing.expect(!pending.restyled(fresh));
     try testing.expect(!pending.restyled(try idOf(browser, "inner")));
     try testing.expect(!pending.restyled(try idOf(browser, "deep")));
     try expectAnswer(browser, "String(fresh.clientHeight >= 0)", "true");
@@ -217,16 +219,33 @@ test "an element inserted or moved under a connected parent is reported .style -
     const box = try idOf(browser, "box");
     const kid = try idOf(browser, "kid");
     try testing.expect(pending.has(.inserted, box, kid));
-    try testing.expect(pending.restyled(kid));
+    try testing.expect(!pending.restyled(kid));
     try expectAnswer(browser, "String(kid.clientHeight > 0)", "true");
+    // One that had a box, and one whose style script reads where it came to.
+    try expectAnswer(browser,
+        \\globalThis.kid1 = rows[8].querySelector('.meta');
+        \\box.append(kid1);
+        \\'ok'
+    , "ok");
+    try testing.expect(pending.restyled(try idOf(browser, "kid1")));
+    try expectAnswer(browser, "String(kid1.clientHeight > 0)", "true");
+    try expectAnswer(browser,
+        \\globalThis.asked = document.createElement('p');
+        \\box.append(asked);
+        \\getComputedStyle(asked).color;
+        \\section.append(asked);
+        \\'ok'
+    , "ok");
+    try testing.expect(pending.restyled(try idOf(browser, "asked")));
+    try expectAnswer(browser, "String(asked.clientHeight >= 0 && asked.parentNode === section)", "true");
     // Under a parent whose display changes in the same batch: contents to
     // block, and none and back.
     try expectAnswer(browser,
         \\box.style.display = 'block';
-        \\globalThis.kid2 = document.createElement('p');
+        \\globalThis.kid2 = rows[9].querySelector('.meta');
         \\box.append(kid2);
         \\host.style.display = 'none';
-        \\globalThis.kid3 = document.createElement('p');
+        \\globalThis.kid3 = rows[10].querySelector('.meta');
         \\host.append(kid3);
         \\host.style.display = '';
         \\'ok'

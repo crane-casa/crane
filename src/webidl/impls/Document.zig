@@ -454,6 +454,8 @@ pub fn installHooks() void {
     // the removing steps that pass them on when their element leaves.
     @import("dom").pointer_states.install(.{ .get = &pointerState, .set = &setPointerState, .get_all = &pointerStates });
     @import("dom").node_steps.registerRemoving(.{ .run = &@import("dom").pointer_states.removingSteps, .filter = .{ .elements = true, .connected = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });
+    // The place that an element was scrolled to, which ends as it leaves.
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("dom").layout_source.removingSteps, .filter = .{ .elements = true, .connected = true, .subtree_root = true, .scrolled_seen = true }, .phase = .before_kind, .tells_nobody = true });
     // A moved element under the pointer loses :hover as the browsers' next
     // hit test makes it (dom.pointer_states.movingSteps).
     @import("dom").node_steps.registerMoving(.{ .run = &@import("dom").pointer_states.movingSteps, .filter = .{ .elements = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });
@@ -2926,6 +2928,9 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
         if (custom_element_creation.knownHtmlTag(localName.asSlice())) |which| {
             return custom_element_creation.createKnownHtml(instance, which, localName.asSlice());
         }
+        // A name that nobody has defined (GitHub #1104): as the document's last one of it was. What it has one of is a valid element local
+        // name in lowercase (steps 1 and 2), and no registry has a definition of it (5).
+        if (nodeOf(instance)) |document| if (@import("dom").prepared_elements.makeNamedAs(document, localName.asSlice())) |element| return element.instance();
     }
 
     // DOM 4.5 createElement step 1: "If localName is not a valid element local
@@ -2960,7 +2965,7 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
         std.mem.eql(u8, internal.content_type.asSlice(), "application/xhtml+xml");
 
     // Step 5: create an element given this, localName, namespace.
-    return @import("html").custom_element_creation.create(.{
+    const element = try @import("html").custom_element_creation.create(.{
         .document = instance,
         .local_name = local_name_slice,
         .namespace = if (in_html_namespace) html_namespace else null,
@@ -2968,6 +2973,8 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
         .registry = .{ .explicit = flattened.registry },
         .synchronous = true,
     });
+    if (!options.was_passed) @import("dom").prepared_elements.learnNamed(instance, element);
+    return element;
 }
 
 const html_namespace = "http://www.w3.org/1999/xhtml";
@@ -4076,15 +4083,28 @@ pub fn direct_createEvent(document: *const NodeBase, interface: *@import("dom").
 }
 
 pub fn direct_createTextNode(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    const string = data.bytes();
-    if (node_copy.newIn(interfaces.Text, @constCast(document), .{ .data = string })) |text| return text;
-    return madeNode(call_createTextNode(@constCast(document.instance()), .initInterned(string)));
+    return newLeaf(interfaces.Text, document, data) orelse madeNode(call_createTextNode(@constCast(document.instance()), .initInterned(data.bytes())));
 }
 
 pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    const string = data.bytes();
-    if (node_copy.newIn(interfaces.Comment, @constCast(document), .{ .data = string })) |comment| return comment;
-    return madeNode(call_createComment(@constCast(document.instance()), .initInterned(string)));
+    return newLeaf(interfaces.Comment, document, data) orelse madeNode(call_createComment(@constCast(document.instance()), .initInterned(data.bytes())));
+}
+
+/// A new Text or Comment, an `Interface`, with `data`: made as the document's first was (dom.prepared_elements), or that one, by its steps.
+/// Null, and nothing made, where the caller has to take them one by one, and without memory.
+inline fn newLeaf(comptime Interface: type, document: *const NodeBase, data: *@import("dom").CallText) ?*NodeBase {
+    const prepared_elements = @import("dom").prepared_elements;
+    if (prepared_elements.makeLeaf(Interface, document)) |leaf| {
+        @import("dom").character_data.setNewLeafData(leaf, data) catch {
+            Interface.deinit(leaf.instance());
+            return null;
+        };
+        return leaf;
+    }
+    const leaf = node_copy.newIn(Interface, @constCast(document), .{ .data = data }) orelse return null;
+    prepared_elements.learnLeaf(Interface, document, leaf);
+    @import("dom").instance_bridge.youngFromHere(leaf.instance());
+    return leaf;
 }
 
 pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric}!*NodeBase {
@@ -4092,6 +4112,7 @@ pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric
     if (prepared_elements.makeFragment(document)) |fragment| return fragment;
     if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| {
         prepared_elements.learnFragment(document, fragment);
+        @import("dom").instance_bridge.youngFromHere(fragment.instance());
         return fragment;
     }
     return madeNode(call_createDocumentFragment(@constCast(document.instance())));

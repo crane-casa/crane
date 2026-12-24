@@ -135,7 +135,7 @@ test "an incremental layout whose source ran out of memory keeps no boxes, and t
     // A reported restyle of row 5, whose style read then runs out: the
     // incremental pass keeps none of what it laid out.
     c.tree.touch();
-    layout.invalidate(TestTree.document, .{ .id = rows[5] }, .style, .none);
+    _ = layout.invalidate(TestTree.document, .{ .id = rows[5] }, .style, .none);
     c.fail = rows[5];
     try testing.expect(box(&layout, rows[5]) == null);
     try testing.expect(box(&layout, html) == null);
@@ -166,7 +166,7 @@ test "the Debug verification of an incremental layout skips its comparison when 
     // difference), and the incremental tree - every read of which was made -
     // is kept.
     c.tree.touch();
-    layout.invalidate(TestTree.document, .{ .id = rows[2] }, .style, .none);
+    _ = layout.invalidate(TestTree.document, .{ .id = rows[2] }, .style, .none);
     c.fail = rows[11];
     const verifications = layout.verifications;
     try testing.expect(box(&layout, rows[2]) != null);
@@ -196,7 +196,7 @@ test "a node the source answers unchanged whose Debug re-read runs out of memory
     // An empty re-read under out of memory proves nothing - no panic - and
     // the pass is failed whole.
     c.tree.touch();
-    layout.invalidate(TestTree.document, .{ .id = rows[3] }, .style, .none);
+    _ = layout.invalidate(TestTree.document, .{ .id = rows[3] }, .style, .none);
     c.fail = rows[3];
     try testing.expect(box(&layout, html) == null);
     try testing.expect(box(&layout, rows[3]) == null);

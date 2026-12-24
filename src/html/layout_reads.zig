@@ -388,7 +388,7 @@ pub fn invalidate(element: *runtime.Instance) void {
     } else {
         const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
         const browser = platform_state.of(document.ctx) orelse return;
-        platform.invalidateLayout(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), .attribute, .none);
+        _ = platform.invalidateLayout(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), .attribute, .none);
         dom.update_the_rendering.changed(document);
     }
 }
@@ -443,6 +443,7 @@ pub fn setScrollPosition(element: *runtime.Instance, point: platform.Point) void
         return;
     } else {
         const browser, const document = laidOut(element) orelse return;
+        if (point.x != 0 or point.y != 0) dom.layout_source.markScrolled(document, element);
         platform.setScrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), point, .instant);
     }
 }

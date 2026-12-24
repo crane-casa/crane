@@ -2858,6 +2858,8 @@ inline fn inUseShadowTreeOf(node: *NodeBase, document: *const NodeBase) bool {
 }
 
 fn isInUseShadowTree(node: *NodeBase) bool {
+    // SVG's elements alone are copied into one (svg_use_shadow.zig `isLeftOut`).
+    if (node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.namespace != .svg) return false;
     var root = node;
     while (root.parent_node) |parent| root = parent;
     return @import("../svg_use_shadow.zig").ruleSourceOf(root) != null;
@@ -3433,8 +3435,11 @@ fn invalidatePositional(features: *Features, element: *NodeBase, relation: Relat
 fn markInserted(node: *NodeBase) bool {
     if (node.registeredInstance() == null) return false;
     // A laid-out document's layout reads its style again: an element moved
-    // keeps its boxes, which its new place may restyle (GitHub #547).
-    if (node.getNodeDocument()) |document| layoutHears(node, document);
+    // keeps its boxes, which its new place may restyle (GitHub #547). One with
+    // no style state has no box - a layout that makes one reads the style,
+    // which makes the state - so the layout is told of its insertion alone,
+    // and makes its box from the style it has by then (GitHub #1125).
+    if (node.child_facts.styled) if (node.getNodeDocument()) |document| layoutHears(node, document);
     // An element never styled carries no mark and gets no style state here
     // ([ruling stylerecalc1-18]): a control's first ElementStyle is its first
     // style (its style-state-created hook, read by

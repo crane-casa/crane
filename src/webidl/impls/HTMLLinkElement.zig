@@ -70,9 +70,15 @@ pub const ImplError = error{
 /// The element's own state. relList, the DOMTokenList, is the generated
 /// interface's ([SameObject]).
 pub const InternalState = struct {
+    /// Kept by value in the element's own State (runtime.OwnState), and made when something needs it: the parser makes the element, it comes to a
+    /// document, or its disabled attribute goes (`getInternal`). A link that a page makes and gives its attributes has none yet.
+    pub const embedded_in_state = true;
+    /// One that has it goes through its chain: a load, a document's style engine or its render-blocking set may name the element.
+    pub const plain_teardown: dom_module.plain_teardown.Level = .nothing_until_made;
+
     /// The link element's DOM steps, dispatched by kind (dom.node_steps;
     /// GitHub #653/#676): its insertion steps run as its post-connection steps.
-    pub const node_steps: dom_module.node_steps.Steps = .{ .post_connection = &insertionSteps, .removing = &removingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    pub const node_steps: dom_module.node_steps.Steps = .{ .post_connection = &insertionSteps, .removing = &removingSteps, .attribute_changed = .ofQuiet(Stepped, attributeChangeSteps, changesQuietly) };
 
     /// The stylesheet link's load (`style_sheet_loading`), by name, while it
     /// fetches or its event waits.
@@ -91,16 +97,31 @@ pub const InternalState = struct {
     sheet_document_generation: u64 = 0,
 };
 
+/// In this interface's own State, by value (runtime.OwnState).
+const Own = runtime.OwnState(State, InternalState);
+
+/// What the state of a link that has none would say.
+const untouched: InternalState = .{};
+
+/// The state of `instance`, a link, for a reader.
+fn stateOf(instance: *runtime.Instance) *const InternalState {
+    return Own.get(instance) orelse &untouched;
+}
+
+/// The state of `instance`, made now where it has none; null for what is no link element.
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+    if (Own.get(instance)) |made| return made;
+    const internal = Own.create(instance) catch return null;
+    internal.* = .{};
+    return internal;
+}
+
+fn isLink(instance: *const runtime.Instance) bool {
+    return instance.stateAs(State) != null;
 }
 
 /// dom.teardown_sweeps: a link still alive at its Browser's end - held past
-/// every realm's end, so its deinit never ran - returns its InternalState
-/// block, which the old state arena freed wholesale (lane hard1: the span
-/// engine's leak report named 27 in the full worklist;
-/// tests/html/hard1_orphan_side_blocks_test.zig) - and, first, its style
+/// every realm's end, so its deinit never ran - gives back its style
 /// sheet: a link held past every realm's end keeps the sheet a finished
 /// fetch gave it, and its entry in its document's owner list, which nothing
 /// else released (GH #414, tests/html/sweep414_link_pi_final_sweep_test.zig;
@@ -112,15 +133,13 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
 fn sweepLive(scope: *runtime.BrowserScope) void {
     var live = scope.slab.iterateLive();
     while (live.next()) |instance| {
-        const state = instance.stateAs(State) orelse continue;
-        const internal = state.own._internal orelse continue;
+        const internal = Own.get(instance) orelse continue;
         if (internal.sheet) |record| {
             internal.sheet = null;
             style_block.releaseSweptSheet(record, internal.sheet_document, internal.sheet_document_generation);
             internal.sheet_document = null;
         }
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
+        Own.remove(instance);
     }
 }
 
@@ -157,37 +176,16 @@ pub fn installHooks() void {
 const html_namespace = "http://www.w3.org/1999/xhtml";
 const svg_namespace = "http://www.w3.org/2000/svg";
 
-/// Initialize instance: the chain to HTMLElement.
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-    errdefer interfaces.HTMLElement.deinit(instance);
-    // From the arena that holds the element's state, as every element's
-    // internal state is: teardown does not always run `deinit`.
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = .{};
-    instance.getState(StateType).own._internal = internal;
-    return instance;
-}
-
-/// Deinitialize instance: its style sheet's load ends with it.
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
+/// HTMLLinkElement's own teardown: its style sheet's load ends with it. The generated chain runs HTMLElement's after it.
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    if (Own.get(instance)) |internal| {
         style_sheet_loading.elementGone(instance, internal.load);
         removeSheet(internal);
         // Erase borrowed render-blocking membership before this element's
         // identity can end.
         dom_module.document_rendering.unblock(instance);
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
     }
-    // Chain to parent class (via interface per Golden Rule #13)
-    interfaces.HTMLElement.deinit(instance);
+    Own.remove(instance);
 }
 
 /// Constructor implementation
@@ -376,6 +374,12 @@ fn eqlOptional(a: ?[]const u8, b: ?[]const u8) bool {
 /// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
 const Stepped = enum { rel, disabled, href, crossorigin, as, type, blocking, media, sizes, referrerpolicy, fetchpriority };
 
+/// Whether a change is the element's own affair (dom.attribute_change_steps TypeSteps.quiet): a link that is in no document fetches nothing, and
+/// is no document's icon, sheet or expect link.
+fn changesQuietly(instance: *runtime.Instance, _: Stepped) bool {
+    return !(instance_bridge.getNodeBase(instance) orelse return false).is_connected;
+}
+
 /// The attribute changes that are appropriate times to fetch and process
 /// the element's link, for an element that is browsing-context connected
 /// (`fetchAndProcess` checks): its href changing; its rel coming to create a
@@ -387,8 +391,13 @@ const Stepped = enum { rel, disabled, href, crossorigin, as, type, blocking, med
 /// fetches nothing again (Chromium issue 41436016).
 fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     // An SVG or other element named "link" is not this element.
-    const internal = getInternal(element) orelse return;
+    if (!isLink(element)) return;
     if (eqlOptional(old_value, value)) return;
+    // Explicitly enabled (HTML 4.2.4).
+    if (name == .disabled and old_value != null and value == null) (getInternal(element) orelse return).explicitly_enabled = true;
+    // One in no document fetches nothing and is no icon, and with no state it has no load and no sheet and blocks nothing: there is nothing else
+    // to do for the attributes that a page gives a link before it puts it in, and no word of theirs to look for.
+    if (Own.get(element) == null and changesQuietly(element, name)) return;
     // The expect link type: a change to href, media, rel or blocking
     // processes the link once the change is made (`expectAttributeChanged`).
     // A rel that drops "expect" unblocks first, before a stylesheet link it
@@ -396,7 +405,6 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
     defer expectAttributeChanged(element, name);
     defer notifyIconAttributeChange(element, name, old_value, value);
     if (name == .rel and !hasToken(value orelse "", "expect")) unblockExpect(element);
-    if (name == .disabled and old_value != null and value == null) internal.explicitly_enabled = true;
     const refetch = switch (name) {
         .href, .crossorigin, .disabled, .as => true,
         .rel => relLinkType(old_value) != relLinkType(value) or
@@ -411,11 +419,12 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
         // Only a stylesheet link is implicitly potentially render-blocking
         // (4.6.7.23); a parser-made expect link is not (tests
         // element-render-blocking-005 and -016).
-        if (name == .blocking and !style_sheet_loading.potentiallyRenderBlocking(element, parserCreated(internal, element) and linkType(element) == .stylesheet)) {
+        if (name == .blocking and !style_sheet_loading.potentiallyRenderBlocking(element, parserCreated(stateOf(element), element) and linkType(element) == .stylesheet)) {
             dom_module.document_rendering.unblock(element);
         }
         if (name == .media) {
             // The associated CSS style sheet's media follows the attribute.
+            const internal = stateOf(element);
             if (internal.sheet) |record| {
                 record.setMedia(value orelse "") catch {};
                 if (internal.sheet_document) |document| dom_module.style.sheetsChanged(document);
@@ -479,7 +488,6 @@ fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     _ = old_parent;
     if (node.node_type != 1) return false;
     const instance = linkOf(node) orelse return false;
-    const internal = getInternal(instance) orelse return false;
     if (hasToken(attribute(instance, "rel") orelse "", "icon")) notifyIconLinkChanged(instance);
     // HTML 3.1.6: a render-blocking element that becomes browsing-context
     // disconnected is unblocked - as an expect link here; a stylesheet
@@ -487,6 +495,7 @@ fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     unblockExpect(instance);
     // No longer connected: the link no longer contributes to styling, and
     // its sheet goes.
+    const internal = Own.get(instance) orelse return true;
     removeSheet(internal);
     if (internal.load.isNone()) return true;
     const load = internal.load;
@@ -562,8 +571,7 @@ fn removeSheet(internal: *InternalState) void {
 
 /// dom.style's `link_sheet_of`.
 fn sheetOf(element: *runtime.Instance) ?*dom_module.style.SheetRecord {
-    const internal = getInternal(element) orelse return null;
-    return internal.sheet;
+    return stateOf(element).sheet;
 }
 
 // ============================================================================
@@ -597,7 +605,7 @@ fn processExpect(element: *runtime.Instance) void {
 /// dom.document_rendering's "process internal resource links": process
 /// `link`, an expect link of the set, for `candidate`'s change.
 fn processFromSet(link: *runtime.Instance, candidate: ?*runtime.Instance) void {
-    if (getInternal(link) == null) return;
+    if (!isLink(link)) return;
     processInternalResourceLink(link, candidate);
 }
 
@@ -647,6 +655,8 @@ fn processInternalResourceLink(element: *runtime.Instance, candidate: ?*runtime.
     const indicated = dom_module.fragment_scroll.selectTheIndicatedPart(document, fragment);
     // Steps 5-6.
     if (blocksRendering(element, document, indicated)) {
+        // Its document names it from here on, so it has a state, with which it goes from there at its end (`deinitOwn`).
+        if (getInternal(element) == null) return;
         dom_module.document_rendering.blockExpectLink(element) catch {};
     } else {
         unblockExpect(element);
@@ -776,8 +786,7 @@ fn indicatorAttributeChanged(element: *runtime.Instance, local_name: []const u8,
 fn linkOf(node: *NodeBase) ?*runtime.Instance {
     const ptr = instance_bridge.getInstance(node) orelse return null;
     const instance: *runtime.Instance = @ptrCast(@alignCast(ptr));
-    if (getInternal(instance) == null) return null;
-    return instance;
+    return if (isLink(instance)) instance else null;
 }
 
 // ============================================================================

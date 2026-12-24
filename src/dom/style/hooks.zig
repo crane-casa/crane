@@ -39,7 +39,9 @@ pub const Hooks = struct {
     /// (protocol 6.9 invalidateLayout; dom.layout_source.changed; GitHub
     /// #547). `child`: the node an `.inserted` or `.removed` change names
     /// (null for one that makes no box, and for every other reason; #584).
-    layout_changed: ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) void = null,
+    /// The layout's answer: whether it reads the node's child list, or the
+    /// Text's data, again before it answers anything from it (#1125).
+    layout_changed: ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) bool = null,
     /// HTML's: what the styles that ask how large a container is ask of the
     /// layout of their document (container_sizes.zig).
     layout_of: ?*const fn (document: *runtime.Instance, question: LayoutQuestion) bool = null,
@@ -164,7 +166,7 @@ pub fn environmentProvider() ?@import("environment_variables.zig").Hooks {
 }
 
 /// What tells the platform's layout of a change (null: nothing installed).
-pub fn layoutChanged() ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) void {
+pub fn layoutChanged() @FieldType(Hooks, "layout_changed") {
     return hooks.read().layout_changed;
 }
 

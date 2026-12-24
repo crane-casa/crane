@@ -895,13 +895,23 @@ pub const Subtree = struct {
         if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE and self.scope.get() == null) return;
         const facts = factsOf(node) orelse return;
         if (!facts.hasKeys()) return;
-        const maps = self.scope.get() orelse return;
+        const kept = self.scope.get();
+        if (parent.is_connected or parent.node_type == NodeBase.DOCUMENT_NODE) idMoved(self.scope.root, facts.id);
+        const maps = kept orelse return;
         switch (way) {
             .joins => maps.register(facts, node, self.scope.root, self.scope.values),
             .leaves => maps.unregister(facts, node, self.scope.root, self.scope.values),
         }
     }
 };
+
+/// An element with the ID `id` came to the tree whose root is `root`, a connected one's, or left it, or its ID was that one or is it now. In a
+/// document that has an icon, the `use` elements that name the ID look again (dom.svg_use_shadow).
+inline fn idMoved(root: *NodeBase, id: ValueId) void {
+    const svg_use_shadow = @import("svg_use_shadow.zig");
+    const document = root.getNodeDocument() orelse return;
+    if (document.documentBitsConst().use_ids & svg_use_shadow.bitOf(id) != 0) svg_use_shadow.idMoved(document, root, id);
+}
 
 /// `root`'s tree is about to be freed, node by node: a scope that ends with it has its maps ended first, since they name
 /// elements by their addresses (the file's comment). A document's end with its state, before its tree goes.
@@ -975,6 +985,10 @@ pub fn nameChanged(node: *NodeBase, data: element_data.View, old: OldName) void 
         },
     }
     const root = rootOf(node);
+    if (node.is_connected and were.id != now.id) {
+        idMoved(root, were.id);
+        idMoved(root, now.id);
+    }
     const maps = mapsOfRoot(root) orelse return;
     const values = valuesOf(root) orelse return;
     // One ID for another, of an element whose name nobody reads: most changes.

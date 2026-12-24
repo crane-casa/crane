@@ -1177,15 +1177,6 @@ fn selectedLoad(instance: *runtime.Instance, selection: Selection, url: []const 
     return .{ .selection = .fetch, .url = resolved, .density = source.density, .owned_url = true };
 }
 
-/// Setter for src: it reflects the src content attribute
-/// (https://html.spec.whatwg.org/multipage/embedded-content.html#dom-img-src),
-/// whose change is a relevant mutation: the attribute change steps run
-/// "update the image data".
-pub fn set_src(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const dom_value = runtime.DOMString.initInterned(value);
-    try Element.call_setAttribute(instance, runtime.DOMString.initInterned("src"), .{ .domstring = dom_value });
-}
-
 /// Start an update of `instance`'s image data, superseding any in flight.
 ///
 /// 1. Queue a microtask to run the rest - so `img.onload = fn` set after

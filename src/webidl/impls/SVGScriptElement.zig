@@ -125,11 +125,6 @@ fn flagsOf(element: *runtime.Instance) ?*ScriptFlags {
     return &internal.flags;
 }
 
-/// Setter for type: DOM "set an attribute value" for `type`.
-pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    try dom_module.element_attributes.set(instance, "type", value.asSlice(), .{});
-}
-
 /// Getter for crossOrigin: SVG 2 15.10.1 "Interface SVGScriptElement", "The
 /// crossOrigin IDL attribute reflects the 'crossorigin' content attribute,
 /// limited to only known values" - HTML 2.6.1's enumerated reflection of a

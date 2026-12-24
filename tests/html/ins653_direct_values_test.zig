@@ -126,8 +126,8 @@ const property_start =
     \\'ok'
 ;
 
-/// A property that reflects an attribute, set to a value of its own type: codegen writes its direct setter. `size` and `rel`
-/// have setters of their own, which are counted where they write the attribute (`work_counts.quiet_attributes`).
+/// A property that reflects an attribute, set to a value of its own type: codegen writes its direct setter. `size` has a setter of its
+/// own, which is counted where it writes the attribute (`work_counts.quiet_attributes`).
 const direct_properties = [_]Case{
     .{ "el.hidden = i % 2 === 0; if (el.hidden === (i % 2 === 0) && el.getAttribute('hidden') === (i % 2 ? null : '')) k++;", 1 },
     .{ "button.disabled = true; const there = button.getAttribute('disabled') === ''; button.disabled = true; button.disabled = false; button.disabled = false; if (there && !button.hasAttribute('disabled')) k++;", 4 },
@@ -139,7 +139,7 @@ const direct_properties = [_]Case{
     .{ "cell.colSpan = i + 1; cell.rowSpan = 0; if (cell.colSpan === i + 1 && cell.getAttribute('rowspan') === '0') k++;", 2 },
     .{ "field.maxLength = i; field.size = i + 1; if (field.maxLength === i && field.getAttribute('size') === String(i + 1)) k++;", 1 },
     .{ "link.href = '/page?' + i; if (link.getAttribute('href') === '/page?' + i && link.href.endsWith('/page?' + i)) k++;", 1 },
-    .{ "link.target = '_blank'; link.rel = 'next'; link.target = ''; if (link.relList.contains('next') && link.getAttribute('target') === '') k++;", 2 },
+    .{ "link.target = '_blank'; link.rel = 'next'; link.target = ''; if (link.relList.contains('next') && link.getAttribute('target') === '') k++;", 3 },
     .{ "picture.alt = 'p' + i; label.htmlFor = 'f' + i; field.placeholder = '\\u00e9 ' + i; if (picture.alt === 'p' + i && label.getAttribute('for') === 'f' + i && field.getAttribute('placeholder') === '\\u00e9 ' + i) k++;", 3 },
     .{ "el.lang = 'x-' + i; el.accessKey = i; el.inert = true; el.inert = false; if (el.getAttribute('lang') === 'x-' + i && el.accessKey === '' + i && !el.inert) k++;", 4 },
 };
@@ -152,7 +152,7 @@ const generic_properties = [_]Case{
     .{ "let threw = 0; try { field.maxLength = -1; } catch (e) { if (e.name === 'IndexSizeError') threw++; } try { field.size = 0; } catch (e) { if (e.name === 'IndexSizeError') threw++; } if (threw === 2) k++;", 0 },
     .{ "cell.colSpan = 2 ** 31; if (cell.getAttribute('colspan') === '1') k++; cell.colSpan = -1; if (cell.getAttribute('colspan') !== '1') k--;", 1 },
     // A USVString has no lone surrogate; a DOMString has.
-    .{ "link.href = '/\\ud800'; link.rel = '\\ud800'; if (link.getAttribute('href') === '/\\ufffd' && link.getAttribute('rel') === '\\ud800') k++;", 0 },
+    .{ "link.href = '/\\ud800'; link.rel = '\\ud800'; if (link.getAttribute('href') === '/\\ufffd' && link.getAttribute('rel') === '\\ud800') k++;", 1 },
 };
 
 test "a property that reflects an attribute is set by the direct path, to a value of its own type" {

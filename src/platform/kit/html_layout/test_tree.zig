@@ -31,6 +31,14 @@ pub const Node = struct {
     answered: ?u64 = null,
     /// The style `TestTree.resolves` was last told of, as a fingerprint.
     resolved: ?u64 = null,
+    /// The layout said that it reads the node's children, or its text, again
+    /// anyway (protocol 6.9 invalidateLayout), and it has not since: as Crane,
+    /// the test tells it of no other change there (`Fixture.tell`).
+    marked: bool = false,
+    /// The incremental layout has had its style once, so it may have boxes: one
+    /// that nobody ever asked for has none, and in no document it is told of
+    /// nothing (`Fixture.tell`; NodeBase.ChildFacts.styled in Crane).
+    styled: bool = false,
     /// Its width is so many percent of the content box of the size container
     /// (LayoutStyle.size_container) that it is in, as the layout said last.
     of_container: ?f64 = null,
@@ -65,6 +73,9 @@ pub const TestTree = struct {
     /// The styles the open pass gave one, by what each hashes to.
     numbered: std.ArrayList(u64) = .empty,
     in_pass: bool = false,
+    /// A read ends no mark (`Node.marked`): that of the whole layout that an
+    /// incremental one is compared with, which Crane's page never makes.
+    keeps_marks: bool = false,
     /// How often a layout moved a scroll position (LayoutSource.scrolled).
     scrolled_by_layout: u64 = 0,
     /// The elements in the top layer, the lowest first (LayoutSource.topLayer).
@@ -178,6 +189,13 @@ pub const TestTree = struct {
     }
 
     /// The node itself, to change it between layouts (then `touch`).
+    /// Whether `node` is in the document's tree.
+    pub fn isIn(self: *TestTree, node: u64) bool {
+        var up = node;
+        while (up != 0) : (up = self.at(up).parent) if (up == document.id) return true;
+        return false;
+    }
+
     pub fn at(self: *TestTree, node: u64) *Node {
         return &self.nodes.items[node - 1];
     }
@@ -214,10 +232,36 @@ pub const TestTree = struct {
             .styleChanged = styleChangedOf,
             .styleNumber = if (self.numbers) styleNumberOf else null,
             .scrolled = scrolledOf,
+            .heldBack = heldBackOf,
             .topLayer = topLayerOf,
             .containerSized = containerSizedOf,
             .passEnds = passEndsOf,
         };
+    }
+
+    fn heldBackOf(context: ?*anyopaque, node: LayoutNode, all: bool) callconv(.c) bool {
+        const self = of(context);
+        const n = self.nodeOf(node) orelse return false;
+        return n.marked or all and self.marksIn(n);
+    }
+
+    fn isSelect(n: *const Node) bool {
+        return n.kind == .element and std.mem.eql(u8, n.name, "select");
+    }
+
+    /// Whether something in `n` has a mark.
+    fn marksIn(self: *TestTree, n: *const Node) bool {
+        for (n.children.items) |child| {
+            const in = self.nodeOf(.{ .id = child }) orelse continue;
+            if (in.marked or self.marksIn(in)) return true;
+        }
+        return false;
+    }
+
+    /// The layout read what is in `n`, for one box.
+    fn unmark(self: *TestTree, n: *Node) void {
+        n.marked = false;
+        for (n.children.items) |child| if (self.nodeOf(.{ .id = child })) |in| self.unmark(in);
     }
 
     fn passEndsOf(context: ?*anyopaque, _: LayoutNode) callconv(.c) platform.LayoutRest {
@@ -321,6 +365,7 @@ pub const TestTree = struct {
     fn childrenOf(context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
         const self = of(context);
         const n = self.nodeOf(node) orelse return 0;
+        if (!self.keeps_marks) n.marked = false;
         for (n.children.items, 0..) |child, i| {
             if (i < capacity) out[i] = .{ .id = child };
         }
@@ -336,7 +381,11 @@ pub const TestTree = struct {
         const self = of(context);
         self.lowest_frame = @min(self.lowest_frame, @frameAddress());
         const n = self.nodeOf(node) orelse return .empty;
-        if (n.kind == .element and std.mem.eql(u8, n.name, "select")) return platform.Str.from(self.labelsOf(node.id));
+        if (!self.keeps_marks and n.kind == .text) n.marked = false;
+        if (isSelect(n)) {
+            if (!self.keeps_marks) self.unmark(n);
+            return platform.Str.from(self.labelsOf(node.id));
+        }
         return platform.Str.from(n.text);
     }
 
@@ -403,6 +452,7 @@ pub const TestTree = struct {
         if (!n.has_style) return false;
         if (self.waits(node, n)) return false;
         self.styles_read += 1;
+        if (!self.keeps_marks) n.styled = true;
         self.resolve(node, n);
         out.* = self.valueOf(n);
         self.gives(n);

@@ -90,6 +90,9 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     // read in the same pass - or one more than are kept (`allKept`).
     try pass.planChildChanges();
     if (doc.tree.containers != 0) try pass.beginLevel();
+    // A node that went to another document has no box of its own any more, and is
+    // made again where it is now: nobody told what changed in it there.
+    for (doc.reports.items) |report| if (report.reason == .adopted) try pass.remade.put(scratch, report.node);
     var i: usize = 0;
     while (i < doc.reports.items.len) : (i += 1) {
         const report = doc.reports.items[i];
@@ -192,6 +195,8 @@ const Pass = struct {
             .style => try self.recheck(report.node),
             .attribute => try self.attributeChanged(report.node),
             .inherited => try self.inheritedChanged(report.node),
+            // Its box goes when its level is generated again (`relayout`).
+            .adopted => {},
         }
     }
 
@@ -343,6 +348,12 @@ const Pass = struct {
     /// last layout left them and the source as it is now (no report read in
     /// the pass changes the source, and none it adds is a child-list one) - and
     /// kept with those that a later round of the pass reads (`relayout`).
+    ///
+    /// A list that changed more than once is one report, which names no child
+    /// (`Layout.invalidate`; GitHub #1125). So a child that went from here and
+    /// came to such a list is asked for where it is now: its removal read alone
+    /// would take the box that the other list's report has made for it, and
+    /// leave the one it had here.
     fn planChildChanges(self: *Pass) Error!void {
         const reports = self.doc.reports.items;
         var any = false;
@@ -374,7 +385,8 @@ const Pass = struct {
             times.value_ptr.* = if (times.found_existing) times.value_ptr.* + 1 else 1;
         }
         for (reports, levels) |*report, level| report.alone = switch (report.reason) {
-            .inserted, .removed => report.child.id != 0 and (changes.get(level) orelse 0) == 1 and (named.get(report.child.id) orelse 0) == 1,
+            .inserted, .removed => report.child.id != 0 and (changes.get(level) orelse 0) == 1 and (named.get(report.child.id) orelse 0) == 1 and
+                (report.reason == .inserted or !self.isUnderBox(report.child)),
             else => false,
         };
     }
@@ -418,7 +430,8 @@ const Pass = struct {
         }
         var inside = switch (report.reason) {
             .tree, .inserted, .removed, .inherited => true,
-            .style, .attribute, .text => false,
+            // (`.adopted`: where its own box still stands.)
+            .style, .attribute, .text, .adopted => false,
         };
         while (true) {
             if (tree.of(node)) |boxed| {
@@ -504,6 +517,21 @@ const Pass = struct {
         const came = tree.waiting.items[count..];
         std.mem.copyForwards(LayoutNode, tree.waiting.items[later..], came);
         tree.waiting.shrinkRetainingCapacity(later + came.len);
+    }
+
+    /// Whether a report of the batch may make boxes of `node` where it is now:
+    /// one of the nodes above it has a box, or passes its children to a level
+    /// that a box has. So it is in the document, and so it is under a parent
+    /// that left the document in the batch: that one's box stands until the
+    /// report of its leaving is read, and a report of its children read before
+    /// makes theirs, from the source as it is now.
+    fn isUnderBox(self: *Pass, node: LayoutNode) bool {
+        const tree = self.tree;
+        var at = self.reader.parent(node);
+        while (at.id != 0) : (at = self.reader.parent(at)) {
+            if (at.id == self.document.id or tree.of(at) != null or tree.contents.contains(at.id)) return true;
+        }
+        return false;
     }
 
     /// The level an inserted child's boxes go into: its flat parent's (the
@@ -668,6 +696,12 @@ const Pass = struct {
         // The parent is what a renderer that keeps no boxes reads (`.tree`
         // on it); the boxes kept say where the child's were.
         const tree = self.tree;
+        // In a select there is no level but the select's own box, whatever is
+        // known of the one that the parent was in before it came there.
+        if (tree.of(parent) == null and try self.relabels(parent)) {
+            _ = tree.contents.swapRemove(child.id);
+            return;
+        }
         // A details element's first summary has its place whether it has a box
         // or none, and another one, or the user agent's line, takes it: the
         // level is generated again. Freed, the child no longer says what it was.
@@ -862,6 +896,18 @@ const Pass = struct {
         return false;
     }
 
+    /// Whether a report still to be read may make another box of one that
+    /// `index` is in, or its node is in one that has none yet.
+    fn isUndecided(self: *Pass, index: Index) Error!bool {
+        try self.noteChanges();
+        const tree = self.tree;
+        var at = tree.get(index).parent;
+        while (at != none) : (at = tree.get(at).parent) if (self.unread(at)) return true;
+        var up = self.reader.parent(tree.get(index).node);
+        while (up.id != 0 and up.id != self.document.id) : (up = self.reader.parent(up)) if (tree.of(up) == null) return true;
+        return false;
+    }
+
     /// Debug builds: box `index`, whose node the source answered unchanged
     /// (LayoutSource.styleChanged false), read in full - its style, which
     /// pseudo-element boxes it has, theirs and their generated text - must
@@ -879,6 +925,10 @@ const Pass = struct {
         var value: LayoutStyle = undefined;
         if (!self.reader.style(node, &value)) {
             if (self.ranOutOfMemory()) return;
+            // A size that nobody has said yet decides it: that of a box around it
+            // which its own report, still to be read, makes a size container. What is in
+            // that is made again then.
+            if (try self.isUndecided(index)) return;
             std.debug.panic("html_layout: styleChanged answered unchanged for a node with no style now ({t})", .{node_kind});
         }
         if (index == tree.root) value = box_tree.Builder.rootStyle(&value);
@@ -1352,7 +1402,9 @@ const Pass = struct {
     /// report, and its box here goes with the level's old ones.
     fn lists(self: *Pass, index: Index, child: Index) bool {
         if (!self.lists_moved) return true;
-        // Past display: contents elements, whose children are in it.
+        // Past display: contents elements, whose children are in it. (As they
+        // were at the last layout: one that has a box of its own by now is not
+        // known here, and what is read of the box is let go with it.)
         var up = self.reader.parent(self.tree.get(child).node);
         while (self.tree.contents.contains(up.id)) up = self.reader.parent(up);
         return self.tree.of(up) == index;
