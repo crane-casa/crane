@@ -31,14 +31,14 @@ const holds_nothing = [_][]const u8{
     "new (class extends XPathEvaluator {})()",
     "new (class extends DOMParser {})()",
     "new (class extends TextEncoder {})()",
-    // (Those of the interface's own constructor have none either: node650_number_objects_test.zig.)
+    // (Those of the interface's own constructor have none either: node650_number_objects_test.zig, node650_matrices_test.zig.)
     "new (class extends DOMRect {})(1, 2, 3, i)",
     "new (class extends DOMRectReadOnly {})(1, 2, 3, i)",
-    "DOMRect.fromRect({ x: i })",
     "new (class extends DOMPoint {})(1, i)",
     "new (class extends DOMPointReadOnly {})(1, i)",
-    "new DOMMatrix()",
-    "new DOMMatrixReadOnly([1, 0, 0, 1, i, 0])",
+    "new (class extends DOMMatrix {})()",
+    "new (class extends DOMMatrixReadOnly {})([1, 0, 0, 1, i, 0])",
+    "new DOMMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, i + 2, 0, 0, 0, 0, 1])",
     "new ByteLengthQueuingStrategy({ highWaterMark: i })",
     "new CountQueuingStrategy({ highWaterMark: i })",
     // A list, a buffer or an object that is made when it is needed.

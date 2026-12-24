@@ -135,6 +135,11 @@ pub fn get_left(instance: *runtime.Instance) anyerror!f64 {
     return rectOf(instance).left();
 }
 
+/// `fromRect` of a dictionary: the rectangle that it gives (codegen direct_members.zig `number_operations`).
+pub fn numbers_static_fromRect(other: geometry.Rect) geometry.Rect {
+    return other;
+}
+
 /// Operation: fromRect
 /// Creates a new DOMRectReadOnly from a DOMRectInit dictionary
 pub fn call_static_fromRect(instance: *runtime.Instance, other: webidl.Opt(dictionaries.DOMRectInit)) anyerror!*runtime.Instance {

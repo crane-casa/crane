@@ -165,6 +165,33 @@ pub const DOMMatrixReadOnly = struct {
     /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).
     pub const constructs_plainly = true;
 
+    /// The numbers that are an object's whole state, what each is in one that was given nothing, and the attribute that is
+    /// the same one: the engine's own object can keep them (codegen direct_members.zig `of_numbers`).
+    pub const numbers = .{ .{ "m11", 1, "a" }, .{ "m12", 0, "b" }, .{ "m21", 0, "c" }, .{ "m22", 1, "d" }, .{ "m41", 0, "e" }, .{ "m42", 0, "f" } };
+
+    /// Which ones the object of a constructor's call is, of what the call is given.
+    pub const numbers_constructor = DOMMatrixReadOnlyImpl.numbers_constructor;
+
+    /// What else its State has, in every object that is numbers alone.
+    pub const numbers_beside = .{ .{ "m13", 0 }, .{ "m14", 0 }, .{ "m23", 0 }, .{ "m24", 0 }, .{ "m31", 0 }, .{ "m32", 0 }, .{ "m33", 1 }, .{ "m34", 0 }, .{ "m43", 0 }, .{ "m44", 1 }, .{ "is2D", true } };
+
+    /// Its operations as functions of the numbers (codegen direct_members.zig `number_operations`).
+    pub const numbers_static_fromMatrix = DOMMatrixReadOnlyImpl.numbers_static_fromMatrix;
+    pub const numbers_translate = DOMMatrixReadOnlyImpl.numbers_translate;
+    pub const numbers_scale = DOMMatrixReadOnlyImpl.numbers_scale;
+    pub const numbers_scaleNonUniform = DOMMatrixReadOnlyImpl.numbers_scaleNonUniform;
+    pub const numbers_scale3d = DOMMatrixReadOnlyImpl.numbers_scale3d;
+    pub const numbers_rotate = DOMMatrixReadOnlyImpl.numbers_rotate;
+    pub const numbers_rotateFromVector = DOMMatrixReadOnlyImpl.numbers_rotateFromVector;
+    pub const numbers_rotateAxisAngle = DOMMatrixReadOnlyImpl.numbers_rotateAxisAngle;
+    pub const numbers_skewX = DOMMatrixReadOnlyImpl.numbers_skewX;
+    pub const numbers_skewY = DOMMatrixReadOnlyImpl.numbers_skewY;
+    pub const numbers_multiply = DOMMatrixReadOnlyImpl.numbers_multiply;
+    pub const numbers_flipX = DOMMatrixReadOnlyImpl.numbers_flipX;
+    pub const numbers_flipY = DOMMatrixReadOnlyImpl.numbers_flipY;
+    pub const numbers_inverse = DOMMatrixReadOnlyImpl.numbers_inverse;
+    pub const numbers_transformPoint = DOMMatrixReadOnlyImpl.numbers_transformPoint;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,
@@ -411,33 +438,27 @@ pub const DOMMatrixReadOnly = struct {
     }
 
     pub fn get_a(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_a) @compileError("DOMMatrixReadOnlyImpl declares no get_a: DOMMatrixReadOnly.a is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_a(instance);
+        return if (comptime @hasDecl(DOMMatrixReadOnlyImpl, "get_a")) try DOMMatrixReadOnlyImpl.get_a(instance) else try @import("dom").direct_getter.value(f64, instance, direct_a);
     }
 
     pub fn get_b(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_b) @compileError("DOMMatrixReadOnlyImpl declares no get_b: DOMMatrixReadOnly.b is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_b(instance);
+        return if (comptime @hasDecl(DOMMatrixReadOnlyImpl, "get_b")) try DOMMatrixReadOnlyImpl.get_b(instance) else try @import("dom").direct_getter.value(f64, instance, direct_b);
     }
 
     pub fn get_c(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_c) @compileError("DOMMatrixReadOnlyImpl declares no get_c: DOMMatrixReadOnly.c is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_c(instance);
+        return if (comptime @hasDecl(DOMMatrixReadOnlyImpl, "get_c")) try DOMMatrixReadOnlyImpl.get_c(instance) else try @import("dom").direct_getter.value(f64, instance, direct_c);
     }
 
     pub fn get_d(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_d) @compileError("DOMMatrixReadOnlyImpl declares no get_d: DOMMatrixReadOnly.d is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_d(instance);
+        return if (comptime @hasDecl(DOMMatrixReadOnlyImpl, "get_d")) try DOMMatrixReadOnlyImpl.get_d(instance) else try @import("dom").direct_getter.value(f64, instance, direct_d);
     }
 
     pub fn get_e(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_e) @compileError("DOMMatrixReadOnlyImpl declares no get_e: DOMMatrixReadOnly.e is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_e(instance);
+        return if (comptime @hasDecl(DOMMatrixReadOnlyImpl, "get_e")) try DOMMatrixReadOnlyImpl.get_e(instance) else try @import("dom").direct_getter.value(f64, instance, direct_e);
     }
 
     pub fn get_f(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_f) @compileError("DOMMatrixReadOnlyImpl declares no get_f: DOMMatrixReadOnly.f is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_f(instance);
+        return if (comptime @hasDecl(DOMMatrixReadOnlyImpl, "get_f")) try DOMMatrixReadOnlyImpl.get_f(instance) else try @import("dom").direct_getter.value(f64, instance, direct_f);
     }
 
     pub fn get_m11(instance: *runtime.Instance) anyerror!f64 {
@@ -577,8 +598,7 @@ pub const DOMMatrixReadOnly = struct {
     }
 
     pub fn get_isIdentity(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_isIdentity) @compileError("DOMMatrixReadOnlyImpl declares no get_isIdentity: DOMMatrixReadOnly.isIdentity is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_isIdentity(instance);
+        return if (comptime @hasDecl(DOMMatrixReadOnlyImpl, "get_isIdentity")) try DOMMatrixReadOnlyImpl.get_isIdentity(instance) else try @import("dom").direct_getter.value(bool, instance, direct_isIdentity);
     }
 
     /// Extended attributes: [NewObject]
@@ -734,6 +754,16 @@ pub const DOMMatrixReadOnly = struct {
         return try DOMMatrixReadOnlyImpl.call_scaleNonUniform(instance, scaleX, scaleY);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_a = DOMMatrixReadOnlyImpl.direct_a;
+    pub const direct_b = DOMMatrixReadOnlyImpl.direct_b;
+    pub const direct_c = DOMMatrixReadOnlyImpl.direct_c;
+    pub const direct_d = DOMMatrixReadOnlyImpl.direct_d;
+    pub const direct_e = DOMMatrixReadOnlyImpl.direct_e;
+    pub const direct_f = DOMMatrixReadOnlyImpl.direct_f;
+    pub const direct_isIdentity = DOMMatrixReadOnlyImpl.direct_isIdentity;
+
     /// WebIDL [NewObject] operations: a new platform object per call, which
     /// the binding frees itself when it cannot wrap it.
     pub const new_object_operations = .{
@@ -770,12 +800,12 @@ pub const DOMMatrixReadOnly = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_a = @hasDecl(DOMMatrixReadOnlyImpl, "get_a"),
-        .get_b = @hasDecl(DOMMatrixReadOnlyImpl, "get_b"),
-        .get_c = @hasDecl(DOMMatrixReadOnlyImpl, "get_c"),
-        .get_d = @hasDecl(DOMMatrixReadOnlyImpl, "get_d"),
-        .get_e = @hasDecl(DOMMatrixReadOnlyImpl, "get_e"),
-        .get_f = @hasDecl(DOMMatrixReadOnlyImpl, "get_f"),
+        .get_a = true,
+        .get_b = true,
+        .get_c = true,
+        .get_d = true,
+        .get_e = true,
+        .get_f = true,
         .get_m11 = true,
         .get_m12 = true,
         .get_m13 = true,
@@ -793,7 +823,7 @@ pub const DOMMatrixReadOnly = struct {
         .get_m43 = true,
         .get_m44 = true,
         .get_is2D = true,
-        .get_isIdentity = @hasDecl(DOMMatrixReadOnlyImpl, "get_isIdentity"),
+        .get_isIdentity = true,
         .call_rotate = @hasDecl(DOMMatrixReadOnlyImpl, "call_rotate"),
         .call_flipX = @hasDecl(DOMMatrixReadOnlyImpl, "call_flipX"),
         .call_multiply = @hasDecl(DOMMatrixReadOnlyImpl, "call_multiply"),

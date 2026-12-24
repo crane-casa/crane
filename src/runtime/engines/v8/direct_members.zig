@@ -1470,7 +1470,7 @@ fn Fast(comptime Interface: type, comptime declaration: []const u8) type {
             const isolate = layout.isolateOfFast(options);
             const object = layout.objectOfLocal(receiver);
             // One whose numbers are its own.
-            if (comptime number_objects.kindOf(Interface) != 0) if (number_objects.fast(Interface, read, object)) |number| {
+            if (comptime number_objects.kindOf(Interface) != 0) if (number_objects.fast(Interface, declaration["direct_".len..], read, object)) |number| {
                 protocol_agents.countReadPath(isolate, "direct_member_calls");
                 protocol_agents.countReadPath(isolate, "fast_member_calls");
                 return number;

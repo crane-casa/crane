@@ -3338,7 +3338,7 @@ pub extern fn v8_Isolate_SetStatelessInstances(isolate: *Isolate, kinds: u16, in
 pub const stateless_mark: i32 = 0x57A700;
 /// Who makes the instance that an object of numbers becomes the wrapper of (number_objects.zig), of one of the `kinds` interfaces that
 /// are numbered after those with no state: `instance`, given the object, OWNED, and its numbers. BORROWED, or null.
-pub extern fn v8_Isolate_SetNumberObjects(isolate: *Isolate, kinds: u16, instance: *const fn (isolate: *Isolate, realm_entry: *anyopaque, kind: u16, object: *Object, numbers: *const [4]f64) callconv(.c) ?*anyopaque) void;
+pub extern fn v8_Isolate_SetNumberObjects(isolate: *Isolate, kinds: u16, described: [*]const @import("number_objects.zig").Described, instance: *const fn (isolate: *Isolate, realm_entry: *anyopaque, kind: u16, object: *Object, numbers: *const [@import("number_objects.zig").most]f64) callconv(.c) ?*anyopaque) void;
 /// The return value is a copy of `prepared`, a realm's prepared object of an interface, by the weak handle v8_Context_PreparedObject made.
 pub extern fn v8_FunctionCallbackInfo_ReturnCopy(info: *const FunctionCallbackInfo, prepared: *const Object) void;
 /// Internal field `field` of `this`, which its template has, is the call's argument `index` from here. False, with nothing done, when that is
@@ -3347,7 +3347,17 @@ pub extern fn v8_FunctionCallbackInfo_SetNumber(info: *const FunctionCallbackInf
 /// The same of the object that is the call's result, with `number`.
 pub extern fn v8_FunctionCallbackInfo_SetReturnedNumber(info: *const FunctionCallbackInfo, field: u32, number: f64) void;
 /// The numbers that `this` is, and of which interface; 0, with nothing written, for any other object.
-pub extern fn v8_FunctionCallbackInfo_ReceiverNumbers(info: *const FunctionCallbackInfo, numbers: *[4]f64) u16;
+pub extern fn v8_FunctionCallbackInfo_ReceiverNumbers(info: *const FunctionCallbackInfo, numbers: *[@import("number_objects.zig").most]f64) u16;
+/// The numbers that argument `index` of the call has as an Array, each a Number and the Array iterated as every one is, unless a page changed
+/// that: how many there are, copied to `numbers`, which has room for `most`; -1 for any other argument, with nothing done.
+pub extern fn v8_FunctionCallbackInfo_ArrayNumbers(info: *const FunctionCallbackInfo, index: c_int, numbers: [*]f64, most: u32) i32;
+/// The numbers of argument `index`, when it is an object of numbers whose attributes a page has not changed: each that a dictionary would
+/// have asked it for is one of them, or what its interface says of every such object. The number of its interface, or 0 with nothing done.
+pub extern fn v8_FunctionCallbackInfo_ArgumentNumbers(info: *const FunctionCallbackInfo, index: c_int, numbers: *[@import("number_objects.zig").most]f64) u16;
+/// Field `field` of `this` has the Number `number`. (It allocates.)
+pub extern fn v8_FunctionCallbackInfo_SetReceiverNumber(info: *const FunctionCallbackInfo, field: u32, number: f64) void;
+/// The realm that made `this`, an object: its context's entry (context_manager.zig `hosted`), or null.
+pub extern fn v8_FunctionCallbackInfo_ReceiverRealm(info: *const FunctionCallbackInfo) ?*anyopaque;
 /// A new object of the call's realm, its result: `shape`'s members with `values`. False, and nothing set, for none.
 pub extern fn v8_FunctionCallbackInfo_SetReturnShaped(info: *const FunctionCallbackInfo, shape: *const DictionaryShape, values: [*]const DictionaryValue) bool;
 /// The same object of `context`'s realm: owned, or null.

@@ -85,6 +85,9 @@ pub const DOMPoint = struct {
     /// the engine's own object can keep it (codegen direct_members.zig `of_numbers`).
     pub const numbers = .{ .{ "x", 0 }, .{ "y", 0 }, .{ "z", 0 }, .{ "w", 1 } };
 
+    /// Its operations as functions of the numbers (codegen direct_members.zig `number_operations`).
+    pub const numbers_static_fromPoint = DOMPointImpl.numbers_static_fromPoint;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,

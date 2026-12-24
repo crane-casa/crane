@@ -53,6 +53,7 @@ pub const setReceiverField = reads.setReceiverField;
 pub const setReturnedField = reads.setReturnedField;
 pub const smallInteger = reads.smallInteger;
 pub const returnReceiverField = reads.returnReceiverField;
+pub const returnReceiver = reads.returnReceiver;
 pub const wrappedValue = reads.wrappedValue;
 pub const heapObjectArgument = reads.heapObjectArgument;
 pub const argumentHandle = reads.argumentHandle;
