@@ -8,25 +8,26 @@
 //! `live_collections.zig`.
 //!
 //! lint-impls: hook for NodeList
+const std = @import("std");
 const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const tree_ordered_map = @import("tree_ordered_map.zig");
+const kept_lists = @import("kept_lists.zig");
 
 /// What the NodeList impl supplies.
 pub const Implementation = struct {
     /// Make `list` - just created, empty - the static list of `nodes`, in
-    /// order, which it holds (src/dom/node_holds.zig). `within`: a node
-    /// every one of them is a descendant of (querySelectorAll's receiver),
-    /// whose tree's root they share - found once, not once per node.
-    set_static: *const fn (list: *runtime.Instance, nodes: []const *runtime.Instance, within: ?*runtime.Instance) anyerror!void,
-    /// `set_static`, given the tree nodes themselves - every one a
-    /// descendant of `within` - so no node is looked up.
-    set_static_bases: *const fn (list: *runtime.Instance, nodes: []const *NodeBase, within: *NodeBase) anyerror!void,
+    /// order, which it holds (src/dom/node_holds.zig).
+    set_static: *const fn (list: *runtime.Instance, nodes: []const *runtime.Instance) anyerror!void,
+    /// `set_static` of the elements that a search of `searched` found below it (`setFound`).
+    set_found: *const fn (list: *runtime.Instance, searched: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) anyerror!void,
     labels: *const fn (list: *runtime.Instance, element: *runtime.Instance) anyerror!void,
-    elements_by_name: *const fn (list: *runtime.Instance, document: *runtime.Instance, name: []const u8) anyerror!void,
+    elements_by_name: *const fn (list: *runtime.Instance, document: *runtime.Instance, name: kept_lists.Name) anyerror!void,
+    /// Whether `list` is getElementsByName()'s of the document and the name that are asked.
+    is_by_name: kept_lists.IsOf,
     named_controls: *const fn (*runtime.Instance, *runtime.Instance, []const u8) anyerror!void,
     named_form_images: *const fn (*runtime.Instance, *runtime.Instance, []const u8) anyerror!void,
     /// Make `list` - just created, empty - `root`'s children: the live
@@ -45,20 +46,13 @@ pub fn install(impl: Implementation) void {
 /// Make `list` - a NodeList just created, empty - the static list of
 /// `nodes`, in order.
 pub fn setStatic(list: *runtime.Instance, nodes: []const *runtime.Instance) !void {
-    const impl = implementation.get() orelse return error.NotSupported;
-    try impl.set_static(list, nodes, null);
+    try (implementation.get() orelse return error.NotSupported).set_static(list, nodes);
 }
 
-/// `setStatic`, for nodes that are all descendants of `within`.
-pub fn setStaticWithin(list: *runtime.Instance, nodes: []const *runtime.Instance, within: *runtime.Instance) !void {
-    const impl = implementation.get() orelse return error.NotSupported;
-    try impl.set_static(list, nodes, within);
-}
-
-/// `setStaticWithin`, given the tree nodes (querySelectorAll's walk).
-pub fn setStaticBasesWithin(list: *runtime.Instance, nodes: []const *NodeBase, within: *NodeBase) !void {
-    const impl = implementation.get() orelse return error.NotSupported;
-    try impl.set_static_bases(list, nodes, within);
+/// `setStatic` of what querySelectorAll() found below `searched`, in tree order. `list` may take the array of `found`, made with the
+/// allocator of its Browser (runtime.allocatorOf), but for one that is `borrowed`: the caller's own.
+pub fn setFound(list: *runtime.Instance, searched: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) !void {
+    try (implementation.get() orelse return error.NotSupported).set_found(list, searched, found, borrowed);
 }
 
 pub fn labels(list: *runtime.Instance, element: *runtime.Instance) !void {
@@ -79,49 +73,40 @@ pub fn childNodes(list: *runtime.Instance, root: *runtime.Instance) !void {
     try (implementation.get() orelse return error.NotSupported).child_nodes(list, root);
 }
 
-/// HTML getElementsByName: a live NodeList over the document's descendants.
-pub fn elementsByName(list: *runtime.Instance, document: *runtime.Instance, name: []const u8) !void {
-    try (implementation.get() orelse return error.NotSupported).elements_by_name(list, document, name);
-}
-
-fn byNameKey(document: *runtime.Instance, name: []const u8) tree_ordered_map.ListKey {
-    return .{ .kind = .elements_by_name, .root = document, .root_generation = runtime.SlabAllocator.generationOf(document), .name = name };
-}
-
-/// The list getElementsByName made for `document` and `name` before, while it lives: read, and nothing written.
-pub inline fn knownByName(document: *runtime.Instance, name: *const @import("call_text.zig").CallText) ?*runtime.Instance {
-    return tree_ordered_map.knownList(document, .elements_by_name, document, name);
-}
-
 /// What getElementsByName returns (lane perf2): the live NodeList made for
-/// `document` and `name` before, while it lives, else a new one, kept.
+/// `document` and `name` before, while it lives, else a new one, kept (dom.kept_lists).
 /// HTML 3.1.3: "When the method is invoked on a Document object again with
 /// the same argument, the user agent may return the same as the object
-/// returned by the earlier call." Kept WEAKLY, as WebKit's NodeListsNodeData
-/// (a raw pointer the list's destructor removes) and Gecko's function-string
-/// hashtable (GetFuncStringContentList; removed at the list's last release)
-/// keep theirs, never as Blink's strong Member (dom.tree_ordered_map
-/// `QueryCaches.lists` says why): the list's wrapper owns it, and once the
-/// collector took that wrapper the cache answers nothing and a new list is
-/// made (live_collections.Link.get; GitHub #687). The caller hands it to
+/// returned by the earlier call." The caller hands it to
 /// script and never frees it.
-pub fn elementsByNameFor(document: *runtime.Instance, name: []const u8) !*runtime.Instance {
-    const key = byNameKey(document, name);
-    if (tree_ordered_map.cachedList(document, key)) |kept| return kept;
+pub inline fn elementsByNameFor(document: *const NodeBase, name: kept_lists.Name) !*runtime.Instance {
+    const asked: kept_lists.Asked = .{ .kind = .elements_by_name, .root = document, .instance = document.instance(), .name = name };
+    return keptByName(&asked) orelse newByName(&asked);
+}
+
+/// A new one, kept.
+noinline fn newByName(asked: *const kept_lists.Asked) !*runtime.Instance {
+    const impl = implementation.get() orelse return error.NotSupported;
     const interfaces = @import("interfaces");
+    const document = asked.instance;
     const list = try interfaces.NodeList.init(document.ctx.getAllocator(), document.ctx);
-    errdefer interfaces.NodeList.deinit(list);
-    try elementsByName(list, document, name);
-    tree_ordered_map.rememberList(document, key, list);
+    errdefer runtime.gc.releaseOwned(list);
+    try impl.elements_by_name(list, document, asked.name);
+    tree_ordered_map.keepList(document, asked, list);
     return list;
 }
 
+/// The list that the document that is asked remembers for getElementsByName() of a name, while it stands.
+pub inline fn keptByName(asked: *const kept_lists.Asked) ?*runtime.Instance {
+    const lists = tree_ordered_map.keptLists(asked.instance) orelse return null;
+    return lists.find(asked, (implementation.get() orelse return null).is_by_name);
+}
+
 test "setStatic without an installed implementation reports NotSupported" {
-    const std = @import("std");
     const override = implementation.overrideForTest(null);
     defer override.restore();
     // Never dereferenced: with no implementation the call does not reach it.
     var list: runtime.Instance = undefined;
-    try std.testing.expectError(error.NotSupported, elementsByName(&list, &list, ""));
+    try std.testing.expectError(error.NotSupported, childNodes(&list, &list));
     try std.testing.expectError(error.NotSupported, setStatic(&list, &.{}));
 }

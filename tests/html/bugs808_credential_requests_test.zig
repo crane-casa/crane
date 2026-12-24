@@ -89,7 +89,7 @@ test "parseCreationOptionsFromJSON() decodes credBlob, whose bytes the client st
         \\true
         \\false
         \\EncodingError
-        \\Invalid base64url string for credBlob.
+        \\Failed to execute 'parseCreationOptionsFromJSON' on 'PublicKeyCredential': Invalid base64url string for credBlob.
         \\0
     );
 }

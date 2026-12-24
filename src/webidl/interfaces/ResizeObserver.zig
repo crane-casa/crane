@@ -62,6 +62,10 @@ pub const ResizeObserver = struct {
         pub const has_constructor = implemented.call_constructor;
     };
 
+    /// The object the constructor steps make for one callback (codegen
+    /// direct_members.zig `constructors`).
+    pub const direct_constructor = ResizeObserverImpl.direct_constructor;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,

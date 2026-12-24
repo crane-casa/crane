@@ -129,7 +129,8 @@
 //!
 //! A [SameObject] attribute whose object is made is one more read of that kind (`answerKept`): codegen writes its
 //! getter's first step - "the owner keeps this child" - as a function of its own, `kept_<attribute>`, and the child's
-//! wrapper is the call's result when it is tied to this owner already.
+//! wrapper is the call's result when it is tied to this owner already. Where a field of each wrapper ties the two, the read
+//! that makes the object is one too (`answerFirst`).
 //!
 //! What one step hands the next is one word: a node, a State, a text's address (dom.CallText), an index. A struct, an
 //! optional of a number or an error union with a value goes through memory where it is made on more than one path, and is
@@ -165,6 +166,7 @@ const isolate_templates = @import("isolate_templates.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
 const context_manager = @import("context_manager.zig");
 const conversions = @import("conversions.zig");
+const interface = @import("interface.zig");
 const support = @import("protocol_support.zig");
 
 const NodeBase = dom.NodeBase;
@@ -202,9 +204,9 @@ pub fn keeps(comptime Interface: type, comptime attribute: []const u8) bool {
 
 /// `read`, an operation's direct member, where the operation's argument is a USVString or a ByteString: `Argument`, its Zig type, is
 /// `[]const u8` for both. Each has a step more than a DOMString (WebIDL 3.2.12 replaces a lone surrogate, 3.2.11 refuses a character above
-/// U+00FF), which an ASCII text has nothing for: another is the generic callback's.
-pub fn ofArgument(comptime read: anytype, comptime Argument: type) if (Argument == []const u8) @TypeOf(Ascii(read).ask) else @TypeOf(read) {
-    return if (Argument == []const u8) Ascii(read).ask else read;
+/// U+00FF), which an ASCII text has nothing for: another is the generic callback's. (The engine does the step itself for a String it writes.)
+pub fn ofArgument(comptime read: anytype, comptime Argument: type) if (Argument == []const u8 and !writesUtf8(read)) @TypeOf(Ascii(read).ask) else @TypeOf(read) {
+    return if (Argument == []const u8 and !writesUtf8(read)) Ascii(read).ask else read;
 }
 
 fn Ascii(comptime read: anytype) type {
@@ -386,7 +388,7 @@ inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, com
         partOf(takes[0].?, try objectReceiver(Interface, checked, isolate, info, checked != .own_global));
     const realm = (if (comptime takes[0].? == *const NodeBase) receiver.instance() else receiver).ctx;
     // (A realm that has ended, or is detached, has no open table.)
-    if (plain_node_wrap.openTable(isolate, realm) == null) return error.AskGeneric;
+    if (!plain_node_wrap.isOpen(isolate, realm)) return error.AskGeneric;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const made = try switch (comptime takes.len) {
         1 => make(receiver),
@@ -422,10 +424,11 @@ fn required(comptime takes: []const ?type) c_int {
 /// Argument `index` of a maker's call as its parameter takes it. One that script would have to convert, or that the member does not
 /// take, is the generic callback's.
 inline fn madeFrom(comptime Takes: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!Takes {
+    // (dom.NumberOr)
+    if (comptime @typeInfo(Takes) == .@"enum" and Takes != dom.Omitted) return if (try optionalNumber(isolate, info, index)) |given| @fromBackingInt(given) else .given_none;
     return switch (Takes) {
         *dom.CallText => string_caches.textArgument(isolate, info, index) orelse error.AskGeneric,
         *NodeBase => nodeToWrite(isolate, info, index),
-        ?u32 => optionalNumber(isolate, info, index),
         // Left out, or null or undefined in its place.
         dom.Omitted => if (layout.nullishArgument(isolate, info, index) == .other) error.AskGeneric else .omitted,
         else => @compileError("a maker takes no " ++ @typeName(Takes)),
@@ -461,7 +464,14 @@ inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, c
     const realm = receiver.instance().ctx;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
-    const node = try if (comptime @typeInfo(@TypeOf(make)).@"fn".param_types.len == 2)
+    const copies_receiver = comptime @typeInfo(@TypeOf(make)).@"fn".param_types.len == 2;
+    // A copy is of its document's realm. A node that was moved into the document of a frame is of the realm that made it, and its
+    // copy is not: the generic callback makes that a wrapper in the frame's realm, as it does for each node below it.
+    if (comptime copies_receiver) {
+        if (!receiver.documentIsLive()) return error.AskGeneric;
+        if ((receiver.documentInstance() orelse return error.AskGeneric).ctx != realm) return error.AskGeneric;
+    }
+    const node = try if (comptime copies_receiver)
         make(receiver, try optionalBoolean(isolate, info, 0) orelse false)
     else
         make(receiver, try nodeToWrite(isolate, info, 0), try optionalBoolean(isolate, info, 1) orelse false);
@@ -510,7 +520,7 @@ inline fn tryAnswerMade(comptime Interface: type, comptime checked: Receiver, co
     } else if (comptime checks) auditMaker(Interface, checked, isolate, info, made);
     if (comptime Name == dom.CallText.HtmlTag) {
         if (made.name != layout.argumentAddress(info, 0)) {
-            if (!learnTag(isolate, info, made)) return error.AskGeneric;
+            if (!learnTag(isolate, info, made)) return tryConstructElement(isolate, info, made);
         } else if (comptime checks) invariant.assert(made.tag == @backingInt(dom.prepared_elements.tagOf(string_caches.textArgument(isolate, info, 0).?).?), @src());
     } else if (last.named.name != layout.argumentAddress(info, 1) or last.named.space != layout.argumentAddress(info, 0)) {
         if (!learnPlace(isolate, info, last)) return error.AskGeneric;
@@ -529,6 +539,46 @@ inline fn tryAnswerMade(comptime Interface: type, comptime checked: Receiver, co
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
     teardown.returnToScript();
+}
+
+/// `document.createElement(name)` for the name of a custom element that the document has made one of (GitHub #951): a class that a
+/// script wrote runs, and what it made is the call's. Out of line: `tryAnswerMade` is every element's.
+///
+/// Once the class has run nothing is the generic callback's to do again, so all that can say no is asked before. The class's
+/// call is a DOM algorithm's on the agent's stack, and a [CEReactions] member's, whose reactions run before the element is
+/// answered (HTML 4.13.6). Its wrapper is a local of this callback's own handle scope, V8's, from the class's return on.
+noinline fn tryConstructElement(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, made: *const Made) AskGeneric!void {
+    const name = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
+    // Forgotten when that read a String for the first time and it collected (`learnTag`).
+    if (made.receiver == 0) return error.AskGeneric;
+    const document = makerOf(made);
+    // [ruling lean1-5], as `nodeOfSlot` asks it.
+    if (!document.ownerIsAddress()) return error.AskGeneric;
+    const definition = dom.prepared_elements.definitionNamed(document, name) orelse return error.AskGeneric;
+    const instance = document.instance();
+    const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx orelse return error.AskGeneric));
+
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    const constructed = constructed: {
+        const scope = runtime.CEReactions.begin(instance);
+        defer runtime.CEReactions.end(scope);
+        break :constructed dom.custom_elements.construct(@constCast(document), definition);
+    };
+    const element = constructed catch |err| return failed(isolate, context, err);
+    const node = dom.node_base.ofState(element.state);
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    protocol_agents.countReadPath(isolate, "direct_makes");
+    if (layout.returnNodeWrapper(info, &node.wrapper)) return;
+    // The element that a class that failed leaves, which nobody has seen.
+    if (binding_plumbing.returnNewWrapper(info, element)) return;
+    dom.node_creation.destroyUninserted(element);
+    failed(isolate, context, error.OutOfMemory);
+}
+
+/// The exception of a `document.createElement()` that failed with `err`, in the function's realm, as the generic callback throws it.
+fn failed(isolate: *ffi.Isolate, context: *ffi.Context, err: anyerror) void {
+    interface.throwMemberErrorFor(isolate, context, err, .{ .kind = .operation, .interface_name = "Document", .member_name = "createElement" });
 }
 
 const Made = ffi.LastCall.Made;
@@ -622,15 +672,21 @@ pub inline fn construct(comptime Interface: type, comptime make: anytype, info: 
 /// object has: then the realm is that one, the call is the main world's, and NewTarget is the interface object itself -
 /// nothing the constructor's steps ask can be different (plain_object_wrap.zig `Constructor`). What makes nothing different
 /// is asked last: with something owed at a binding's return the generic callback answers, and pays it.
+///
+/// Or one callback function, a callable, which is lent from the call's frame as a listener is (`answerListener`): the object
+/// makes the one hold it keeps.
 inline fn tryConstruct(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
     const isolate = layout.isolateOf(info);
     const given = layout.argumentCount(info);
-    if (given != 1 and given != 2) return error.AskGeneric;
+    const takes_callback = comptime @typeInfo(@TypeOf(make)).@"fn".param_types[1].? == runtime.BorrowedCallbackFunction;
+    if (given != 1 and (takes_callback or given != 2)) return error.AskGeneric;
     const object = layout.constructed(info) orelse return error.AskGeneric;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return error.AskGeneric;
     const known = storage.constructors.find(&Interface.vtable, object) orelse return error.AskGeneric;
     if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
-    const instance = if (given == 1)
+    const instance = if (comptime takes_callback)
+        try makeCalling(make, info, known.realm)
+    else if (given == 1)
         try make(known.realm, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric, null)
     else
         try makeWith(make, isolate, info, known.realm);
@@ -639,6 +695,17 @@ inline fn tryConstruct(comptime Interface: type, comptime make: anytype, info: *
         return error.AskGeneric;
     };
     protocol_agents.countReadPath(isolate, "direct_member_calls");
+}
+
+/// `make` with the callback function that is the call's first argument.
+inline fn makeCalling(comptime make: anytype, info: *const ffi.FunctionCallbackInfo, realm: runtime.Context) AskGeneric!*runtime.Instance {
+    if (!ffi.v8_FunctionCallbackInfo_ArgumentIsCallable(info, 0)) return error.AskGeneric;
+    var word: usize = undefined;
+    // Past the call the word names nothing (interface.endBorrowedCallback).
+    defer if (comptime checks) {
+        word = 0;
+    };
+    return make(realm, .{ .function = .{ .handle = .{ .ptr = @ptrCast(layout.argumentHandle(info, 0, &word)) } }, .owner = .frame });
 }
 
 /// `make` with the options object that is the call's second argument: one whose members are known, all data, and convert for
@@ -650,6 +717,24 @@ noinline fn makeWith(comptime make: anytype, isolate: *ffi.Isolate, info: *const
     var reads: conversions.PlainReads(Init) = undefined;
     const init = conversions.plainDictionaryArgument(Init, info, 1, &reads) orelse return error.AskGeneric;
     return make(realm, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric, &init);
+}
+
+/// Answer the call `info` is, of a member of the kept object of `node` that `this` is (held_objects.zig), with `read`, the direct
+/// member its interface's view has. False with nothing done when the generic steps are to answer.
+pub inline fn answerOfKept(comptime read: anytype, node: *const NodeBase, info: *const ffi.FunctionCallbackInfo) bool {
+    const isolate = layout.isolateOf(info);
+    const left = answerWith(read, node, isolate, info) catch return false;
+    return left == .nothing or out_of_line.give(isolate, info, @ptrFromInt(@backingInt(left)));
+}
+
+/// `write` for a member of the kept object of `node`, whose view `Interface` is.
+pub inline fn writeOfKept(comptime Interface: type, comptime change: anytype, comptime arguments: Arguments, node: *const NodeBase, info: *const ffi.FunctionCallbackInfo) bool {
+    if (!dom.node_steps.directWritesNow()) return false;
+    if (comptime arguments == .any_number) if (layout.argumentCount(info) > dom.call_lists.most) return false;
+    const isolate = layout.isolateOf(info);
+    const teardown = teardownQueue(isolate) orelse return false;
+    writeWith(Interface, change, arguments, @constCast(node), isolate, teardown, info) catch return false;
+    return true;
 }
 
 inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!Left {
@@ -666,6 +751,12 @@ inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, compti
         if (comptime Payload(read) == runtime.JSValue) if (protocol_worlds.realmMayHaveWorlds(object.instance.ctx)) return error.AskGeneric;
         break :object partOf(Of, object);
     };
+    return answerWith(read, receiver, isolate, info);
+}
+
+/// The answer of `read`, whose object `receiver` is, to the call `info`.
+inline fn answerWith(comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!Left {
+    const function = @typeInfo(@TypeOf(read)).@"fn";
     if (comptime writesTexts(read)) {
         try answerTexts(read, receiver, info);
         if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
@@ -673,6 +764,11 @@ inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, compti
     }
     if (comptime takesBytes(read)) {
         try answerBytes(read, receiver, isolate, info);
+        if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+        return .nothing;
+    }
+    if (comptime writesUtf8(read)) {
+        try answerUtf8(read, info);
         if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
         return .nothing;
     }
@@ -708,15 +804,23 @@ pub const Arguments = enum {
 /// Make the change the call `info` asks for with `change`, `Interface`'s direct member and a writer. False with nothing done
 /// when it cannot, as in an isolated world.
 pub inline fn write(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) bool {
-    (if (comptime OptionsOf(@TypeOf(change)) != null) tryWriteWith(Interface, checked, change, info) else tryWrite(Interface, checked, change, arguments, info)) catch return false;
+    const with_options = comptime OptionsOf(@TypeOf(change)) != null;
+    const after_a_node = comptime @typeInfo(@TypeOf(change)).@"fn".param_types.len == 3;
+    (if (comptime with_options and after_a_node)
+        tryWriteNodeWith(Interface, checked, change, info)
+    else if (comptime with_options)
+        tryWriteWith(Interface, checked, change, info)
+    else
+        tryWrite(Interface, checked, change, arguments, info)) catch return false;
     return true;
 }
 
-/// The dictionary a writer is given its one argument as, for one that takes an options object; null for any other.
+/// The dictionary a writer is given its last argument as, for one that takes an options object, alone or after a node; null for
+/// any other.
 fn OptionsOf(comptime Change: type) ?type {
     const takes = @typeInfo(Change).@"fn".param_types;
-    if (takes.len != 2) return null;
-    const given = @typeInfo(takes[1].?);
+    if (takes.len != 2 and (takes.len != 3 or takes[1].? != *NodeBase)) return null;
+    const given = @typeInfo(takes[takes.len - 1].?);
     if (given != .pointer or given.pointer.size != .one) return null;
     return if (@import("interface.zig").isDictionaryType(given.pointer.child)) given.pointer.child else null;
 }
@@ -752,17 +856,31 @@ inline fn tryWriteWith(comptime Interface: type, comptime checked: Receiver, com
     teardown.returnToScript();
 }
 
+/// `tryWrite` for an object that is no node, a node, and an options object of the same kind as `tryWriteWith`'s, or none:
+/// `observer.observe(target, options)`.
+inline fn tryWriteNodeWith(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
+    const Options = OptionsOf(@TypeOf(change)).?;
+    // What `options` lends is here. Its read may collect, and so it comes first.
+    var reads: conversions.PlainReads(Options) = undefined;
+    const options: Options = if (layout.argumentCount(info) < 2) .{} else conversions.plainDictionaryArgument(Options, info, 1, &reads) orelse return error.AskGeneric;
+    const object = try objectReceiver(Interface, checked, isolate, info, false);
+    const queued = if (comptime checks) teardown.queued_total else {};
+    try change(.{ .instance = @constCast(object.instance), .state = @constCast(object.state) }, try nodeToWrite(isolate, info, 0), &options);
+    if (comptime checks) invariant.assert(teardown.queued_total == queued, @src());
+    if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+    leaveWriter(isolate, teardown);
+}
+
 inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     // A test gives every write to the generic callback, to compare with what that does.
     if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
     const isolate = layout.isolateOf(info);
     const takes = @typeInfo(@TypeOf(change)).@"fn".param_types;
-    const takes_nodes = comptime takes.len == 2 and takes[1].? == *const dom.CallNodes;
-    const takes_texts = comptime takes.len == 2 and takes[1].? == *const dom.CallTexts;
-    const takes_list = comptime takes_nodes or takes_texts;
-    if (comptime takes_list != (arguments == .any_number)) @compileError("a direct member of an operation that takes any number of arguments is given a list of them, and no other is");
     // The commonest no of a member that takes a list, before anything is read of the object.
-    if (comptime takes_list) if (layout.argumentCount(info) > dom.call_lists.most) return error.AskGeneric;
+    if (comptime arguments == .any_number) if (layout.argumentCount(info) > dom.call_lists.most) return error.AskGeneric;
     const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const object = if (comptime takes[0].? == *NodeBase)
         @constCast(try nodeReceiver(Interface, checked, isolate, info))
@@ -770,6 +888,15 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
         const linked = try objectReceiver(Interface, checked, isolate, info, returnsWrapper(@typeInfo(@TypeOf(change)).@"fn".return_type.?));
         break :object if (comptime takes[0].? == *Interface.State) @constCast(linked.state) else dom.ToWrite(Interface.State){ .instance = @constCast(linked.instance), .state = @constCast(linked.state) };
     };
+    return writeWith(Interface, change, arguments, object, isolate, teardown, info);
+}
+
+/// The change that `change`, a member of `Interface`, makes to `object` for the call `info`, and its result.
+inline fn writeWith(comptime Interface: type, comptime change: anytype, comptime arguments: Arguments, object: anytype, isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const takes = @typeInfo(@TypeOf(change)).@"fn".param_types;
+    const takes_nodes = comptime takes.len == 2 and takes[1].? == *const dom.CallNodes;
+    const takes_texts = comptime takes.len == 2 and takes[1].? == *const dom.CallTexts;
+    if (comptime (takes_nodes or takes_texts) != (arguments == .any_number)) @compileError("a direct member of an operation that takes any number of arguments is given a list of them, and no other is");
     const queued = if (comptime checks) teardown.queued_total else {};
     // Two nodes: the second is the one the member hands back (replaceChild), or a place, which may be null (insertBefore).
     const hands_back_second = comptime takes.len == 3 and takes[2].? == *NodeBase;
@@ -980,32 +1107,75 @@ fn answerBytesIn(room: *[ffi.argument_bytes_room]u8, comptime read: anytype, rec
     binding_plumbing.returnText(isolate, info, text);
 }
 
+/// Whether the engine writes the String that is the call's argument (dom.CallString), as `read`'s result says.
+pub fn writesUtf8(comptime read: anytype) bool {
+    const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    return parameters.len >= 2 and parameters[1].? == dom.CallString;
+}
+
+/// The call's result, made of its String by the engine.
+pub inline fn answerUtf8(comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const read_and_written = struct {
+        const shape: ffi.DictionaryShape = .of(&.{ "read", "written" });
+    };
+    const done = switch (@typeInfo(@TypeOf(read)).@"fn".return_type.?) {
+        dom.Utf8 => ffi.v8_FunctionCallbackInfo_SetReturnUtf8(info, 0),
+        dom.Utf8Into => ffi.v8_FunctionCallbackInfo_SetReturnUtf8Into(info, &read_and_written.shape),
+        else => comptime unreachable,
+    };
+    if (!done) return error.AskGeneric;
+}
+
 /// Whether `read` reads the characters of its argument (dom.CallCharacters).
 pub fn takesCharacters(comptime read: anytype) bool {
     const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
     return parameters.len == 2 and parameters[1].? == dom.CallCharacters;
 }
 
+/// Answer the call `info` is with `read`, the direct member of an operation that has no object, a namespace's (codegen direct_members.zig
+/// `of_namespaces`), and end it. What it says is every world's and every realm's: it is made of texts.
+pub inline fn answerWithNoObject(comptime read: anytype, info: *const ffi.FunctionCallbackInfo, comptime rest: Rest) void {
+    tryAnswerWithNoObject(read, info) catch return rest(info);
+}
+
+inline fn tryAnswerWithNoObject(comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const isolate = layout.isolateOf(info);
+    const takes = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    if (layout.argumentCount(info) != takes.len) return error.AskGeneric;
+    if (comptime takes[0].? == dom.CallCharacters) {
+        try answerCharacters(read, null, isolate, info);
+    } else {
+        comptime std.debug.assert(takes.len == 2 and takes[0].? == *dom.CallText and takes[1].? == *dom.CallText);
+        const text = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
+        const second = string_caches.textArgument(isolate, info, 1) orelse return error.AskGeneric;
+        // (One took the other's place in the table: `ask`.)
+        if (text == second and layout.heapObjectArgument(info, 0).? != layout.heapObjectArgument(info, 1).?) return error.AskGeneric;
+        const left = try setResult(isolate, info, try read(text, second));
+        if (comptime checks) invariant.assert(left == .nothing, @src());
+    }
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+}
+
 /// What `read` makes of the characters of the call's argument, as its result: written in the call's frame or, where it is longer than
-/// that, in a block of `object`'s realm.
-pub noinline fn answerCharacters(comptime read: anytype, object: *const runtime.Instance, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+/// that, in a block of `object`'s realm; null for a member that has no object, whose longer results are the generic callback's.
+pub noinline fn answerCharacters(comptime read: anytype, object: ?*const runtime.Instance, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
     // The buffer, with ReleaseSafe's 0xAA fill off for its declaration only (interface.zig `keyBufferNote`).
     @setRuntimeSafety(false);
     var room: [longest_joined]u8 = undefined;
     return answerCharactersIn(&room, read, object, isolate, info);
 }
 
-fn answerCharactersIn(room: *[longest_joined]u8, comptime read: anytype, object: *const runtime.Instance, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+fn answerCharactersIn(room: *[longest_joined]u8, comptime read: anytype, object: ?*const runtime.Instance, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
     const characters = layout.oneByteArgument(info, 0) orelse of_any: {
         var length: usize = 0;
         const start = ffi.v8_FunctionCallbackInfo_ArgumentCharacters(info, 0, &length) orelse return error.AskGeneric;
         break :of_any start[0..length];
     };
-    const result = try read(object, .{ .characters = characters });
+    const result = if (comptime @typeInfo(@TypeOf(read)).@"fn".param_types.len == 1) try read(.{ .characters = characters }) else try read(object.?, .{ .characters = characters });
     const most = result.most();
     // What V8 has no String for is the generic callback's to say.
-    if (most > 1 << 28) return error.AskGeneric;
-    const allocator = object.ctx.allocator;
+    if (most > 1 << 28 or (most > room.len and object == null)) return error.AskGeneric;
+    const allocator = if (object) |given| given.ctx.allocator else undefined;
     const buffer: []u8 = if (most <= room.len) room else allocator.alloc(u8, most) catch return error.AskGeneric;
     defer if (most > room.len) allocator.free(buffer);
     binding_plumbing.returnCharacters(isolate, info, result.write(buffer) orelse return error.AskGeneric);
@@ -1261,6 +1431,29 @@ inline fn tryDispatch(comptime Target: type, comptime Event: type, comptime disp
     protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
+/// Answer the call `info` is, of `Interface`'s operation with no argument that runs script, `element.click()`, with `steps`
+/// (HTMLElement.direct_click), which is given its element and the bracket the generic callback would have run it in. The
+/// element is in the calling frame until the call returns. False, and nothing done, for any other receiver.
+pub inline fn answerActivation(comptime Interface: type, comptime checked: Receiver, comptime steps: anytype, info: *const ffi.FunctionCallbackInfo) bool {
+    tryActivation(Interface, checked, steps, info) catch return false;
+    return true;
+}
+
+inline fn tryActivation(comptime Interface: type, comptime checked: Receiver, comptime steps: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
+    // A test gives every such call to the generic callback, to compare with what that does.
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const node = try nodeReceiver(Interface, checked, isolate, info);
+    if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+    try steps(@constCast(node), Bracket{ .isolate = isolate });
+}
+
+/// Whether `direct`, a direct member, is an operation's that has no argument and runs script (`answerActivation`).
+pub fn activates(comptime direct: anytype) bool {
+    const takes = @typeInfo(@TypeOf(direct)).@"fn".param_types;
+    return takes.len == 2 and takes[0] != null and takes[0].? == *NodeBase and takes[1] == null;
+}
+
 /// The bracket of a DOM algorithm that a direct member opens itself, for what runs script (dom_algorithm.zig).
 const Bracket = struct {
     isolate: *ffi.Isolate,
@@ -1293,17 +1486,23 @@ pub fn changesListeners(comptime direct: anytype) bool {
 }
 
 /// Answer the call `info` is, of `Interface`'s [SameObject] attribute, with the child its object keeps - `kept`, codegen's
-/// `kept_<attribute>` of the node or of the State - and end it. `rest` is what there is to do when there is none yet, or when
-/// the child's main-world wrapper is not tied to this owner: the generic getter makes the one, and draws the other's edges
-/// (binding_plumbing.linkSameObject).
-pub inline fn answerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, info: *const ffi.FunctionCallbackInfo, comptime rest: Rest) void {
-    tryAnswerKept(Interface, checked, node_interface, kept, info) catch |why| switch (why) {
+/// `kept_<attribute>` of the node or of the State - and end it. With none yet, `first` makes it, where codegen or the impl says how
+/// (`answerFirst`); void where neither does. `rest` is what there is to do otherwise, and when the child's main-world wrapper is not tied to
+/// this owner: the generic getter makes the one, and draws the other's edges (binding_plumbing.linkSameObject).
+pub inline fn answerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, comptime first: type, info: *const ffi.FunctionCallbackInfo, comptime rest: Rest) void {
+    tryAnswerKept(Interface, checked, node_interface, kept, first, info) catch |why| switch (why) {
         error.AskGeneric => return rest(info),
         error.Elsewhere => return if (comptime checked == .signed) world_members.Kept(Interface, node_interface, kept, rest).call(info) else rest(info),
     };
 }
 
-inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
+/// How the first read of `Interface`'s [SameObject] attribute `attribute` makes its object: codegen's `first_<attribute>`, or void.
+pub fn firstOf(comptime Interface: type, comptime attribute: []const u8) type {
+    const name = "first_" ++ attribute;
+    return if (@hasDecl(Interface, name)) @field(Interface, name) else void;
+}
+
+inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, comptime first: type, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     const isolate = layout.isolateOf(info);
     const Reads = @typeInfo(@TypeOf(kept)).@"fn".param_types[0].?;
     var owner: *const runtime.Instance = undefined;
@@ -1316,7 +1515,7 @@ inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, co
         const object = try objectReceiver(Interface, checked, isolate, info, true);
         owner = object.instance;
         break :child kept(object.state);
-    } orelse return error.AskGeneric;
+    } orelse return if (comptime first != void) answerFirst(first, isolate, info, @constCast(owner)) else error.AskGeneric;
     const record = wrapper_cache.mainRecordOf(child) orelse return error.AskGeneric;
     // Both edges between the two wrappers are in place (Cell.same_object_owner; only a wrapper the cache holds by its anchor is
     // ever tied, so the record is not a boxed one).
@@ -1324,6 +1523,40 @@ inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, co
     if (comptime checks) invariant.assert(!record.bits.boxed and ffi.v8_Value_SameObjectLinkedTo(isolate, @ptrCast(record.handle()), owner), @src());
     if (!layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
+}
+
+/// The first read of a [SameObject] attribute of `owner`, whose main-world wrapper the call `info` has for its receiver, where a field of
+/// that wrapper keeps the object's (GitHub #950): `first` makes the object, it gets its wrapper as any new object does (`tryAnswerNew`), the
+/// two are tied, and only then does the owner name it (dom.same_object_cache, "The edge is drawn FIRST"). A page reads such an attribute
+/// once, of an object that it just made - `new AbortController().signal`, `response.headers` - and the generic getter asked each of the two
+/// for its record, its cache and its realm three times over.
+///
+/// The generic getter does what is more than that: an object of a realm that has ended, is detached or is not the function's, the first
+/// wrapper of an interface in a realm, and an object that something waits for since before script saw it.
+fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, owner: *runtime.Instance) Unanswered!void {
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
+    const realm = owner.ctx;
+    // (A realm that has ended, or is detached, has no open table.)
+    if (!plain_node_wrap.isOpen(isolate, realm)) return error.AskGeneric;
+    if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
+    const object = first.make(owner) catch return error.AskGeneric;
+    // (One that has a wrapper though this owner did not hand it out.)
+    const wrapper = (if (wrapper_cache.mainRecordOf(object) == null) copyOfPrepared(isolate, object) else null) orelse {
+        // One that is made anew for each read that finds none is this call's to free; the owner has the other already.
+        if (comptime first.how == .per_miss) runtime.gc.releaseFreshResult(object);
+        return error.AskGeneric;
+    };
+    if (comptime checks) {
+        invariant.assert(owner.vtable.traced_fields > first.owner_field, @src());
+        if (first.object_field) |field| invariant.assert(object.vtable.traced_fields > field, @src());
+    }
+    ffi.v8_FunctionCallbackInfo_KeepInFields(info, first.owner_field, wrapper, if (first.object_field) |field| field else -1);
+    (wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object was given its wrapper above")).same_object_owner = owner;
+    first.name(owner, object);
+    invariant.assert(layout.returnNodeWrapper(info, wrapper), @src());
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
 }
 
 /// What an indexed read of a list came to.
@@ -1346,27 +1579,43 @@ pub fn declarationOf(comptime function: []const u8) []const u8 {
     return declarationName(function["call_".len..]);
 }
 
-/// `Definer`'s part of `state`, the State of an interface that is `Definer` or an heir of it: a State nests its parent's
-/// (runtime.FlattenedState).
-pub inline fn stateOfDefiner(comptime Definer: type, state: anytype) *const Definer.State {
-    return if (comptime @TypeOf(state) == *const Definer.State) state else stateOfDefiner(Definer, &state.base);
+/// Whose template an interceptor is on, and so what its holder is: an interface's own, whose holder is the wrapper of an object of it,
+/// or the one of the objects that nodes keep and that have no instance (held_objects.zig), whose direct members are functions of
+/// the node.
+pub const Holder = enum {
+    wrapper,
+    kept,
+
+    /// What a direct member of `Interface` is given of the holder.
+    fn Of(comptime self: Holder, comptime Interface: type) type {
+        return if (self == .kept) *const NodeBase else *const Interface.State;
+    }
+};
+
+/// What a direct member of `Definer`'s is given of `state`, which `holderState` answered for an interface that is `Definer` or an
+/// heir of it: of a State the definer's part, which nests its parent's (runtime.FlattenedState); of a kept object its node.
+pub inline fn stateOfDefiner(comptime Definer: type, state: anytype) if (@TypeOf(state) == *const NodeBase) *const NodeBase else *const Definer.State {
+    if (comptime @TypeOf(state) == *const NodeBase or @TypeOf(state) == *const Definer.State) return state;
+    return stateOfDefiner(Definer, &state.base);
 }
 
-/// What `read`, `Definer`'s direct member of an indexed getter, says of the object whose State `state` is and of `index`: it takes
-/// the object's node, or the definer's part of the State.
+/// What `read`, `Definer`'s direct member of an indexed getter, says of `index` in the object that `state` is of (`stateOfDefiner`): it
+/// takes the object's node, or the definer's part of the State.
 pub inline fn askIndexed(comptime how: std.builtin.CallModifier, comptime Definer: type, comptime read: anytype, state: anytype, index: u32) Answered(read) {
-    if (comptime @typeInfo(@TypeOf(read)).@"fn".param_types[0].? == *const NodeBase) return @call(how, read, .{ dom.node_base.ofState(state), index });
+    const takes_node = comptime @typeInfo(@TypeOf(read)).@"fn".param_types[0].? == *const NodeBase;
+    if (comptime takes_node and @TypeOf(state) != *const NodeBase) return @call(how, read, .{ dom.node_base.ofState(state), index });
     return @call(how, read, .{ stateOfDefiner(Definer, state), index });
 }
 
 /// Answer the indexed interceptor's read `info` is - WebIDL 3.9.1 [[GetOwnProperty]], for an index - with `Definer`'s direct
 /// member of the operation that is `Interface`'s indexed getter (`item`; `definerOf`): the item's own wrapper, or no such
 /// index. `list[i]` is the read `list.item(i)` is but for its null, so the one function answers both.
-pub inline fn answerIndexed(comptime Interface: type, comptime Definer: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) Indexed {
+pub inline fn answerIndexed(comptime Interface: type, comptime holder: Holder, comptime Definer: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) Indexed {
     const isolate = layout.isolateOfProperty(info);
-    const list = holderState(Interface, isolate, info, true) catch |why| switch (why) {
+    const list = holderState(Interface, holder, isolate, info, true) catch |why| switch (why) {
         error.AskGeneric => return .ask_generic,
-        error.Elsewhere => return world_members.indexed(Interface, Definer, read, index, info),
+        // A kept object is the page's.
+        error.Elsewhere => return if (comptime holder == .kept) .ask_generic else world_members.indexed(Interface, Definer, read, index, info),
     };
     const item = (askIndexed(page_call, Definer, read, list, index) catch return .ask_generic) orelse return .no_such_index;
     // A node, by its own slot; no other list's getter is a direct member's.
@@ -1380,8 +1629,10 @@ pub inline fn answerIndexed(comptime Interface: type, comptime Definer: type, co
 }
 
 /// `Interface`'s State of the object an interceptor's holder - a list, a form; for `heir[i]` too - is the own wrapper of; with
-/// `main_world`, only when the wrapper is the main world's, which a node's always is here (the module's comment).
-pub inline fn holderState(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo, comptime main_world: bool) Unanswered!*const Interface.State {
+/// `main_world`, only when the wrapper is the main world's, which a node's always is here (the module's comment). Of a `kept`
+/// one, the node that keeps it.
+pub inline fn holderState(comptime Interface: type, comptime holder: Holder, isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo, comptime main_world: bool) Unanswered!holder.Of(Interface) {
+    if (comptime holder == .kept) return nodeOfSlot(layout.holderKeptSlot(isolate, info) orelse return error.AskGeneric);
     if (comptime Interface.vtable.counted != null) {
         const instance = (try nodeOfSlot(layout.holderNodeSlot(isolate, info) orelse return error.Elsewhere)).instance();
         // The interceptor is the interface's own template's, and it has no heirs that are nodes.
@@ -1680,7 +1931,6 @@ pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallback
             .handle => |held| if (!layout.returnHandle(info, @ptrCast(@alignCast(held.ptr)))) return error.AskGeneric,
             .instance => |instance| return setObject(info, instance),
         },
-        dom.NewBytes => if (!ffi.v8_FunctionCallbackInfo_SetReturnUint8Array(info, value.bytes.ptr, value.bytes.len)) return error.AskGeneric,
         []const u8 => binding_plumbing.returnText(isolate, info, value),
         ?[]const u8 => if (value) |text| binding_plumbing.returnText(isolate, info, text) else layout.returnNull(isolate, info),
         dom.JoinedText => {

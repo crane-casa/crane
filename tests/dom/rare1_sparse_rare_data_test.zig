@@ -70,10 +70,9 @@ test "the sparse block's header is an 8-byte extern struct, its slots 8 bytes" {
     try testing.expect(@typeInfo(rare_data.Block).@"struct".layout == .@"extern");
     try expectSize(rare_data.Block, 8);
     try testing.expectEqual(@as(usize, 8), @sizeOf(rare_data.Slot));
-    // The fields' order is their use (Z8, framework-pages.md note 3): classList
-    // at bit 0 (reserved: N1 moves the generated cache there), style_object at bit 1,
-    // so the two hot reads need no popcount.
-    try testing.expectEqual(@as(u6, 0), @backingInt(rare_data.Field.class_list));
+    // The fields' order is their use (Z8, framework-pages.md note 3): classList's
+    // object at bit 0, style's at bit 1, so the two hot reads need no popcount.
+    try testing.expectEqual(@as(u6, 0), @backingInt(rare_data.Field.class_list_object));
     try testing.expectEqual(@as(u6, 1), @backingInt(rare_data.Field.style_object));
 }
 

@@ -140,7 +140,8 @@ pub const Cell = extern struct {
 
     /// The owner whose [SameObject] child this wrapper is, once both edges between their wrappers are in place; null for
     /// none. v8_wrapper.cpp writes it (v8_Object_LinkSameObject; CraneWrapperCell::same_object_owner says why it can name no
-    /// other owner than the linked one), and it is compared, never read through. Or the stamp `fresh` had when the record took
+    /// other owner than the linked one), and it is compared, never read through. Of a child that needs no edge back,
+    /// protocol_tracing.zig `drawInField`, which says why there. Or the stamp `fresh` had when the record took
     /// its wrapper's anchor for it, doubled and one more, which is no instance's address (`stampOfMaking`).
     same_object_owner: ?*align(1) const runtime.Instance = null,
 
@@ -575,11 +576,20 @@ pub fn instanceHeldBytes(instance: *const runtime.Instance) usize {
 /// block of its own holds what every other one of its interface holds.
 pub fn plainFactsOf(instance: *const runtime.Instance) @import("plain_object_wrap.zig").Facts {
     const facts = wrapperFactsOf(instance);
-    return .{
-        .held = if (facts.state_blocks.len == 0) heldCode(heldBytes(instance, facts)) else 0,
+    var plain: @import("plain_object_wrap.zig").Facts = .{
+        .held = .of(if (facts.state_blocks.len == 0) heldCode(heldBytes(instance, facts)) else 0),
         .weak = heldByWeakHandle(facts),
         .holds_nodes = instance.vtable.trace_held_nodes != null,
     };
+    if (facts.state_blocks.len == 1) {
+        const block = &facts.state_blocks[0];
+        if (block.kept == .by_value and block.traced_holds == null) if (block.outside) |outside| {
+            plain.outside = outside;
+            plain.at = @intCast(block.offset);
+            plain.fixed = @intCast(heldBytes(instance, facts) - outside(@as([*]const u8, @ptrCast(instance.state)) + block.offset));
+        };
+    }
+    return plain;
 }
 
 /// `Cell.Stamp.held` of a wrapper made for `instance` now.
@@ -616,7 +626,7 @@ const held_shift = 4;
 /// What a record whose instance holds `bytes` puts into the figure
 /// (`Cell.Stamp.held`), encoded: `bytes` to the next `held_unit` when that is
 /// at most `exact_units` units, else `held_digits` digits and a power of two.
-fn heldCode(bytes: usize) u8 {
+pub fn heldCode(bytes: usize) u8 {
     const units = bytes / held_unit + @intFromBool(bytes % held_unit != 0);
     if (units <= exact_units) return @intCast(units);
     const top = std.math.log2_int(usize, units);
@@ -1392,33 +1402,43 @@ fn dropped(data: ?*anyopaque, raw: *v8.WrapperCell) callconv(.c) usize {
 }
 
 /// `dropped` for the wrappers a young collection dropped, at its end
-/// (v8_wrapper.cpp droppedCellsDied): `words` are the records' addresses, on the
-/// agent's queue already, and among them weak arms', whose low bit is set. Answers
-/// the bytes of the records' shares.
+/// (v8_wrapper.cpp droppedCellsDied): `words` are the records' addresses, which
+/// go on the agent's queue next. Answers the bytes of the records' shares.
 ///
 /// A page drops such objects by the thousand, and each was last touched when it
 /// was made, tens of thousands of objects ago: its record, its slot and the word
-/// before its State are read ahead of its turn, each from the one before.
+/// before its State are read ahead of its turn, each from the one before. Nearly
+/// all are one realm's, and what its cache counts is counted once for a row of
+/// them.
 fn diedTogether(_: ?*anyopaque, words: [*]const usize, n: usize) callconv(.c) usize {
+    const entries: [*]const *Cell = @ptrCast(words);
     var share: usize = 0;
-    for (words[0..n], 0..) |word, i| {
+    // The cache of the row under way, and how many of it left their objects.
+    var of: ?*WrapperCache = null;
+    var row: usize = 0;
+    for (entries[0..n], 0..) |entry, i| {
         const left = n - i;
-        if (left > 24) @prefetch(@as(*const anyopaque, @ptrFromInt(words[i + 24])), .{ .rw = .write });
-        if (left > 16) if (recordAt(words[i + 16])) |ahead| @prefetch(ahead.instance, .{ .rw = .write });
-        // The slot of one whose storage went back says so: its State is not asked for (`diedNamed`).
-        if (left > 8) if (recordAt(words[i + 8])) |ahead| @prefetch(@as(*allowzero const u8, @ptrFromInt(@intFromPtr(ahead.instance.state) -% @sizeOf(usize))), .{ .rw = .write });
-        const entry = recordAt(word) orelse continue;
+        if (left > 24) @prefetch(entries[i + 24], .{ .rw = .write });
+        if (left > 16) @prefetch(entries[i + 16].instance, .{ .rw = .write });
+        // The slot of one whose storage went back says so: its State is not asked for (`leaveObject`).
+        if (left > 8) @prefetch(@as(*allowzero const u8, @ptrFromInt(@intFromPtr(entries[i + 8].instance.state) -% @sizeOf(usize))), .{ .rw = .write });
         share += takeShare(entry);
         const cache = entry.cache();
-        if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) invariant.assert(cache.isolate != null, @src());
-        cache.died(entry);
+        if (cache != of) {
+            if (of) |before| before.leftTheirObjects(row);
+            row = 0;
+            of = cache;
+            if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) invariant.assert(cache.isolate != null, @src());
+        }
+        if (!entry.bits.listed or cache.world) {
+            cache.died(entry);
+            continue;
+        }
+        row += 1;
+        WrapperCache.leaveObject(entry);
     }
+    if (of) |last| last.leftTheirObjects(row);
     return share;
-}
-
-/// The record a word of the queue is, or null for a weak arm's.
-inline fn recordAt(word: usize) ?*Cell {
-    return if (word & 1 != 0) null else @ptrFromInt(word);
 }
 
 /// The binding changed the wrapper `raw` holds by a traced reference
@@ -1491,21 +1511,72 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
 /// collection and calls no other finalizer, so what is asked once holds for
 /// the run. A word with its low bit set is no record of a cache's. All were
 /// found dead by `collection`, and `waiting` such records are left with them.
-fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize) callconv(.c) usize {
+///
+/// `innermost` is not 0 where a binding returned into the script of a callback
+/// that began then (`freshStampOf`): the run goes as far as the objects that
+/// were made since.
+fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize {
     const caches: *Caches = @ptrCast(@alignCast(data orelse return 0));
     const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", caches));
     const holds = &record.teardown_holds;
     // A walk holds the agent's teardowns, or a realm's is under way: each
     // record waits, or ends, by itself.
     if (holds.count != 0 or runtime.cleanup_coordinator.isContextTearingDown()) return 0;
-    var left: Left = .{ .torn_down = &holds.torn_down, .queue = record.deferred_teardown, .collection = collection, .waiting = waiting };
-    for (words[0..n], 0..) |word, ended| {
-        if (word & 1 != 0) return ended;
-        askAhead(words[ended..n]);
-        const entry: *Cell = @ptrFromInt(word);
-        if (!endPlainly(entry.cache(), entry, &left)) return ended;
+    var run: Run = .{ .left = .{ .torn_down = &holds.torn_down, .queue = record.deferred_teardown, .collection = collection, .waiting = waiting } };
+    return if (innermost == 0) run.end(words[0..n], .any, 0) else run.end(words[0..n], .fresh, innermost);
+}
+
+/// A run of plain ends (`endPlainRun`), on the stack while it lasts. Nearly all
+/// of its records are one realm's: what is a cache's to say is asked, and what
+/// it counts is counted, once for each row of its records.
+const Run = struct {
+    left: Left,
+    /// The cache of the row under way, how many of the row ended, and whether
+    /// its records may be plain ones at all (`endPlainly`).
+    cache: ?*WrapperCache = null,
+    ended: usize = 0,
+    may_be_plain: bool = false,
+
+    /// End the first of `words`, as far as each has nothing to end and - for
+    /// `fresh` ones, `freshStampOf`'s rule - was made since the innermost
+    /// callback began: how many.
+    fn end(self: *Run, words: []const usize, comptime which: enum { any, fresh }, innermost: u32) usize {
+        const queue = self.left.queue;
+        // The nodes that these were the last to have (`takeLastHold`), before anything else runs.
+        defer if (queue) |of| if (of.last_held != 0) of.endLastHolds();
+        defer self.enter(null);
+        for (words, 0..) |word, i| {
+            askAhead(words[i..]);
+            const entry = recordAt(word) orelse return i;
+            const cache = entry.cache();
+            if (cache != self.cache) self.enter(cache);
+            if (!self.may_be_plain) return i;
+            if (which == .fresh) {
+                const stamp = entry.stampOfMaking();
+                if (!(if (stamp != 0) stamp >= innermost else (queue orelse return i).madeInCallback(entry.instance, entry.stamp.generation))) return i;
+            }
+            // (The record's place is written over with the next free one's.)
+            const instance = entry.instance;
+            if (!endsPlainly(cache, entry, queue)) return i;
+            self.ended += 1;
+            cache.giveBack(entry);
+            self.left.take(cache, instance);
+        }
+        return words.len;
     }
-    return n;
+
+    /// The row under way is over, and `cache`'s begins.
+    fn enter(self: *Run, cache: ?*WrapperCache) void {
+        if (self.cache) |before| before.pending -= self.ended;
+        self.ended = 0;
+        self.cache = cache;
+        self.may_be_plain = if (cache) |of| !of.world and !of.realm_collected else false;
+    }
+};
+
+/// The record a word of the queue is, or null for a weak arm's.
+inline fn recordAt(word: usize) ?*Cell {
+    return if (word & 1 != 0) null else @ptrFromInt(word);
 }
 
 /// Ask the processor for what the ends of the objects behind the first of
@@ -1629,23 +1700,34 @@ fn drained(data: ?*anyopaque) callconv(.c) u64 {
 ///   what it frees.
 /// A Window, a document and a node are no types that end so.
 fn endPlainly(cache: *WrapperCache, entry: *Cell, left: *Left) bool {
-    const wanted: u32 = @bitCast(Cell.Bits{ .in_use = true, .collected = true });
-    const either: u32 = @bitCast(Cell.Bits{ .weak_handle = true, .marked = true });
-    if (@as(u32, @bitCast(entry.bits)) & ~either != wanted or cache.world or cache.realm_collected) return false;
+    if (cache.world or cache.realm_collected or runtime.cleanup_coordinator.isContextTearingDown()) return false;
     const instance = entry.instance;
-    if (!runtime.SlabAllocator.standsAs(instance, entry.stamp.generation, .{ .wrapped = true, .wrapper_collected = true })) return false;
-    const ends = instance.vtable.ends_plainly orelse return false;
-    if (instance.engineWord().* != null or runtime.cleanup_coordinator.isContextTearingDown()) return false;
-    if (protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and wrappedElsewhere(instance, cache)) return false;
-    if (!ends(instance)) return false;
-    if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) auditPlainEnd(entry);
-
-    // A collection emptied the record's handle and took its share of the
-    // figure (`died`): there is nothing of it but its place.
-    invariant.assert(entry.wrapper == null and entry.stamp.held == 0, @src());
+    if (!endsPlainly(cache, entry, left.queue)) return false;
     cache.pending -= 1;
     cache.giveBack(entry);
     left.take(cache, instance);
+    return true;
+}
+
+/// Whether the object of `entry` has nothing to end, and then it has let go of
+/// what it held (`endPlainly`, whose record is `cache`'s and may be a plain one,
+/// with no realm's teardown under way): what is left of it is its storage, and
+/// of the record its place. The last hold of a node that it lets go of is
+/// `queue`'s to end when the run is over; null for an object that ends alone.
+inline fn endsPlainly(cache: *WrapperCache, entry: *Cell, queue: ?*DeferredTeardown) bool {
+    const wanted: u32 = @bitCast(Cell.Bits{ .in_use = true, .collected = true });
+    const either: u32 = @bitCast(Cell.Bits{ .weak_handle = true, .marked = true });
+    if (@as(u32, @bitCast(entry.bits)) & ~either != wanted) return false;
+    const instance = entry.instance;
+    if (!runtime.SlabAllocator.standsAs(instance, entry.stamp.generation, .{ .wrapped = true, .wrapper_collected = true })) return false;
+    const ends = instance.vtable.ends_plainly orelse return false;
+    if (instance.engineWord().* != null) return false;
+    if (protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and wrappedElsewhere(instance, cache)) return false;
+    if (!ends(instance, queue)) return false;
+    if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) auditPlainEnd(entry);
+    // A collection emptied the record's handle and took its share of the
+    // figure (`died`): there is nothing of it but its place.
+    invariant.assert(entry.wrapper == null and entry.stamp.held == 0, @src());
     return true;
 }
 
@@ -2295,15 +2377,20 @@ pub const WrapperCache = struct {
         self.listed += 1;
     }
 
-    /// `entry`, a record `allocCell` just issued for an object with no wrapper, holds one now, made with its anchor and told
-    /// to the collector's schedule in one entry (plain_object_wrap.zig): by a weak handle when `weak`, by a traced reference
-    /// otherwise, and with the share `held` of the figure.
-    pub fn takePlain(self: *Self, entry: *Cell, weak: bool, held: u8) void {
-        entry.stamp.held = held;
-        entry.bits.boxed = false;
-        entry.bits.weak_handle = weak;
+    /// `entry`, a record `takeCell` gave for an object with no wrapper, holds one now, made with its anchor and told to the collector's schedule
+    /// in one entry, which wrote what the record says of it (plain_object_wrap.zig): the object names its record, and the cache counts it.
+    pub inline fn tookPlain(self: *Self, entry: *Cell, comptime weak: bool) void {
+        // (An isolated world's wrapper is made the long way.)
+        if (comptime builtin.mode == .debug) invariant.assert(!self.world and entry.bits == newPlainBits(weak), @src());
         if (weak) self.mayBeReset(entry);
-        self.list(entry);
+        entry.instance.engineWord().* = entry;
+        self.listed += 1;
+    }
+
+    /// What `Cell.bits` of a record says that a plain wrapper was just made for: by a weak handle, which names the wrapper's anchor, when
+    /// `weak`, and by a traced reference otherwise.
+    pub fn newPlainBits(comptime weak: bool) Cell.Bits {
+        return .{ .in_use = true, .listed = true, .weak_handle = weak, .names_anchor = weak };
     }
 
     /// Whether the first wrapper of `instance`, an object of this realm, has more to do than hold it: something waited for it -
@@ -2525,6 +2612,22 @@ pub const WrapperCache = struct {
         return cell;
     }
 
+    /// `allocCell` for `instance`, an object with no wrapper, whose first is made next by a step that writes the rest of the record in one go:
+    /// `wrapper`, `fresh`, `bits` and `same_object_owner` (v8_wrapper.cpp `holdPlatformWrapper`). Until then the record reads as a free one
+    /// does, which is what a collection that the wrapper's making asks for passes by. `held` is its share of the figure, and `instance` is
+    /// one that a wrapper was made for (instance_lifecycle.markWrapped): with that said here its stamp is read once and written once.
+    pub inline fn takeCell(self: *Self, instance: *runtime.Instance, held: u8) error{OutOfMemory}!*Cell {
+        const chunk = if (comptime builtin.mode == .debug) (if (self.pool_grows_for_test) null else self.partial) orelse try self.addChunk() else self.partial orelse try self.addChunk();
+        const cell = chunk.free.?;
+        const next = @as(*FreeCell, @ptrCast(cell)).next;
+        chunk.free = next;
+        chunk.live += 1;
+        if (next == null) self.unlistPartial(chunk);
+        cell.instance = instance;
+        cell.stamp = .{ .generation = @intCast(runtime.instance_lifecycle.markWrappedNow(instance)), .held = held };
+        return cell;
+    }
+
     /// `entry` goes back to the pool: nothing names it any more - not its
     /// instance, not the agent's finalizer queue or holds, not its wrapper's
     /// anchor (the caller let go of a live record's wrapper first, `letGo`;
@@ -2660,12 +2763,26 @@ pub const WrapperCache = struct {
     /// `died` of a record its object names, as nearly every one is: the
     /// object's slot is asked once for the mark and for the name.
     inline fn diedNamed(self: *Self, entry: *Cell) void {
-        entry.bits.collected = true;
-        entry.bits.listed = false;
         takeHeld(self.isolate, entry, .dead);
-        self.pending += 1;
-        self.deaths +%= 1;
-        self.listed -= 1;
+        leaveObject(entry);
+        self.leftTheirObjects(1);
+    }
+
+    /// `count` records of this cache left their objects (`leaveObject`), and
+    /// wait for their end.
+    fn leftTheirObjects(self: *Self, count: usize) void {
+        self.pending += count;
+        self.deaths +%= count;
+        self.listed -= count;
+    }
+
+    /// The object of `entry`, whose wrapper a collection took, names it no
+    /// more, and the record says that it waits.
+    inline fn leaveObject(entry: *Cell) void {
+        var bits = entry.bits;
+        bits.collected = true;
+        bits.listed = false;
+        entry.bits = bits;
         // An instance whose storage went back took its word with it. One that
         // stands is marked, as `noteWrapperCollected` marks it: one read and
         // one write of its stamp.

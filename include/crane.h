@@ -161,6 +161,10 @@ typedef enum {
     CRANE_SAME_DOCUMENT_TRAVERSE = 3,
     CRANE_SAME_DOCUMENT_INTERCEPT = 4
 } crane_same_document_kind;
+/* A navigation, a reload or a traversal of the embedder's is the user's: until
+ * its page is there, what the page before it does on its own - a script's
+ * address, history.back(), window.stop() - ends it no more, only what the user
+ * has made that page do since, and the embedder. */
 typedef enum {
     CRANE_ABORT_SUPERSEDED = 0,              /* a later navigation or a traversal replaced it */
     CRANE_ABORT_STOPPED = 1,                 /* stopped (window.stop(), the embedder) */

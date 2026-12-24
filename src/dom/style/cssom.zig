@@ -92,6 +92,7 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
             else
                 try rules_mod.build(build_options, &parsed, .imports_allowed)) orelse return error.SyntaxError;
         }
+        if (!in_function) if (try rules_mod.buildPlain(build_options, text)) |built| break :rule built;
         if (try css.rules.parseRule(allocator, text)) |value| {
             var parsed = value;
             defer parsed.deinitOwned(allocator);

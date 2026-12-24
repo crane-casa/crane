@@ -241,6 +241,11 @@ pub const Navigables = struct {
     /// document's Window and tab on every geometry read (dom.layout_source;
     /// GitHub #585). The window agent thread's, as the rest of the list.
     layout_inputs: u64 = 0,
+    /// Moves when the values of an animation in this Browser may have
+    /// (dom.animations.registry `valuesChanged`): its targets' styles, which no
+    /// report to the layout names then. The layout source asks for them where
+    /// this moved, as it reads `layout_inputs`.
+    animated: u64 = 0,
 
     pub fn init(allocator: Allocator) Navigables {
         return .{ .allocator = allocator };

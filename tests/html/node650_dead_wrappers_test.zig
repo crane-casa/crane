@@ -197,8 +197,9 @@ const marked = [_]Marked{
     // More than are counted.
     .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = Array.from({ length: 9 }, () => new ResizeObserver(() => {})); for (const o of also) o.observe(node); for (const o of also) o.disconnect();", .word = .flags },
     .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new MutationObserver(() => {}); also.observe(node, { attributes: true });", .word = .rare },
-    .{ .script = "globalThis.node = document.createElement('div'); node.addEventListener('click', () => {});", .word = .rare },
-    .{ .script = "globalThis.node = document.createElement('div'); node.onclick = () => {};", .word = .rare },
+    .{ .script = "globalThis.node = document.createElement('div'); node.addEventListener('click', () => {});", .word = null },
+    .{ .script = "globalThis.node = document.createElement('div'); node.onclick = () => {};", .word = null },
+    .{ .script = "globalThis.node = document.createElement('div'); node.onclick = () => {}; node.nonce = 'n';", .word = .rare },
     .{ .script = "globalThis.node = document.createElement('div'); node.attachShadow({ mode: 'open' });", .word = .rare },
     .{ .script = "globalThis.node = document.createElement('x-node650');", .word = .flags },
 };

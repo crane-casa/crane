@@ -122,6 +122,11 @@ pub fn LiveList(comptime T: type) type {
             link.* = .{};
         }
 
+        /// `remove` for an entry that only knows its own link, whose list stands if it is on one.
+        pub fn leave(link: *Link) void {
+            if (link.list) |list| list.remove(link);
+        }
+
         pub fn contains(self: *const Self, link: *const Link) bool {
             return link.list == self;
         }

@@ -1,0 +1,125 @@
+//! Lane bind621 (GitHub #1011): `sheet.insertRule('.a { color: red }', 0)`, as style libraries call it by the hundred, reads the rule where its
+//! text stands.
+//!
+//! The text was made tokens, the tokens a serialized selector and a list of declarations with a block of the heap for each name and value, and
+//! those were read again for the rule: 14,000 of its 22,600 instructions, Chrome's whole call taking some 7,000.
+//!
+//! - a plain rule asks the heap for what the rule is made of, and for nothing on the way;
+//! - whatever the text, the rule is the one that the token stream's reading makes, in a sheet, in a group and in a style rule: a comment behind
+//!   the text is no part of any rule, and sends it that way. (Chrome 160 says the same of all of them but five: it serializes a type selector in
+//!   lower case, and takes what follows a rule that is inserted into a style rule for nothing.)
+const std = @import("std");
+const testing = std.testing;
+const runtime = @import("runtime");
+const bind621_page = @import("bind621_page.zig");
+const Fixture = bind621_page.Fixture;
+
+/// What the Browser's heap is asked for while this looks.
+const Asked = struct {
+    count: std.atomic.Value(usize) = .init(0),
+
+    fn of(fixture: *Fixture, source: []const u8) !usize {
+        const heap = fixture.browser.scope.existingHeapEngine() orelse return error.NoHeap;
+        var self: Asked = .{};
+        heap.setAllocObserver(.{ .context = &self, .on_alloc = note, .on_free = pass });
+        defer heap.setAllocObserver(null);
+        try fixture.expectOk(source);
+        return self.count.load(.monotonic);
+    }
+
+    fn note(context: ?*anyopaque, _: runtime.heap.PartitionId, _: usize, _: usize) void {
+        const self: *Asked = @ptrCast(@alignCast(context.?));
+        _ = self.count.fetchAdd(1, .monotonic);
+    }
+
+    fn pass(_: ?*anyopaque, _: runtime.heap.PartitionId, _: usize) void {}
+};
+
+test "a plain rule that a page inserts asks the heap for what it is made of" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("globalThis.sheet = document.head.appendChild(document.createElement('style')).sheet; 'ok'");
+    for ([_]struct { most: usize, rule: []const u8 }{
+        // The rule, its selector's text and what the selector is, and the declarations that have no room in the rule.
+        .{ .most = 8, .rule = ".a { color: red }" },
+        .{ .most = 8, .rule = "#id{COLOR:Red;}" },
+        .{ .most = 12, .rule = "a.b > c:hover { top: 0; left: 0 !important; z-index: 3 }" },
+    }) |row| {
+        var source: [400]u8 = undefined;
+        const loop = try std.fmt.bufPrint(&source, "for (let i = 0; i < 200; i++) {{ sheet.insertRule('{s}', 0); sheet.deleteRule(0); }} sheet.cssRules.length === 0 ? 'ok' : 'no'", .{row.rule});
+        try fixture.expectOk(loop);
+        const asked = try Asked.of(&fixture, loop);
+        errdefer std.debug.print("{d} blocks for 200 of {s}\n", .{ asked, row.rule });
+        // A script asks for a few itself.
+        try testing.expect(asked < 200 * row.most + 100);
+    }
+}
+
+test "a rule is what its text says, whichever way it is read" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\(() => {
+        \\  const style = document.head.appendChild(document.createElement('style'));
+        \\  style.textContent = '@media all { .x { top: 0 } } .host { left: 0 }';
+        \\  const texts = [
+        \\    '.a { color: red }', ' .a{color:red}', '.a{color:red;}', '.a { color : red ; background-color: blue }', 'a:hover { color: red }', 'a , b { color: red }', 'a,b{color:red}', '#id { COLOR: Red }',
+        \\    '.a { color: red !important }', '.a { color: red ! important }', '.a{}', '.a { }', '.a { ; }', '.a {', '.a { color: red', '.a { color: red } }', '.a { color: red } .b {}', '.a { color: red } x', '{ color: red }', '.a color: red }', 'a > b { color: red }',
+        \\    'a>b{color:red}', 'a   b { color: red }', 'a\n\tb { color: red }', '* { margin: 0 }', '*{margin:0}', '.a { --x: 1 }', '.a { --x: a  b }', '.a { --x:}', '.a { --x: ; }', '.a { --X:Y }', '.a { nope: 1 }', '.a { color: nope }', '.a { color: red; color: blue }',
+        \\    '.a { color: blue !important; color: red }', '.a { color: red; ; ; top: 1px; }', '.a::before { top: 1px }', 'a:first-child { top: 1px }', ':is(.a) { color: red }', '.a.b { color: red }', 'A { color: red }', '.A { color: red }', '.a { font: 12px a }', '.a { margin: 1px 2px }',
+        \\    '.a\n{\ncolor: red;\n}\n', '.a { color: red }/* c */', '/* c */.a { color: red }', '.a/**/.b { color: red }', '.a { width: 10PX }', '.a { color: #FFF }', '.\\31 a { color: red }', '1a { color: red }', '.1a { color: red }', '.-a { color: red }', '.--a { color: red }', '.-1 { color: red }', '#1 { color: red }', '#a1 { color: red }', '#-1 { color: red }',
+        \\    '.a { color: red; b { top: 0 } }', '.a { &.b { color: red } }', '.a, { color: red }', ', .a { color: red }', '.a,, .b { color: red }', '.a > { color: red }', '> .a { color: red }', '+ .a { color: red }', 'a + b ~ c > d e { top: 0 }', 'a+b~c>d e{top:0}', 'u+a{top:0}', 'a+1{top:0}', 'a-1{top:0}', 'a -1{top:0}', 'a.5{top:0}', '.a {color:red}}', '.a{{color:red}}',
+        \\    '.a { :hover { top: 0 } }', '.a { top: 0; left }', '.a { top 0; left: 0 }', '.a { top: 0 1; left: 0 }', '.a { a:hover b; left: 0 }', '.a { background-color: red; left: 1px; top: 2px; right: 3px; bottom: 4px; width: 5px; height: 6px }', '.a { opacity: .5 }', '.a { z-index: +1 }', '.a { margin: -1px }', '.a { line-height: 1.5 }',
+        \\    '   ', '', '.a', 'a{', 'a}', '.a { color: red; } ;', '.a; { color: red }', 'svg|a { color: red }', '*|* { color: red }', '|a { color: red }', '.a:hover{color:red}', '.a:nope{color:red}', '::nope{color:red}', '::-webkit-nope{color:red}', '.a .b .c{color:red}', '.a  >  .b{color:red}', 'a.b#c{color:red}', 'x-y{color:red}', 'x_y{color:red}', '_a{color:red}', '-a{color:red}', '--a{color:red}', 'a-{color:red}', '-{color:red}', 'a--> b{color:red}',
+        \\    '--x:hover { color: red }', ' --x:hover { color: red }', '.a --x:hover { color: red }', 'a { --x:hover { color: red } }', 'color: red', 'color:red { top: 0 }', 'color: red { top: 0 }', '.a { filter: none; transition: none }', '.a { grid-area: a }', '.a { display: FLEX }', '.a { color: RED; COLOR: blue }', '.a{color:red;background-color:blue;}', '.\u00e9 { color: red }', '.a { --x: \u00e9 }', '.a { color: red\u00a0 }', '.a\f{ color: red }', '.a { color: red }\r\n', '\r\n.a { color: red }', '@media all { a { top: 0 } }', '@font-face { font-family: a }', '@x { a: b }',
+        \\  ];
+        \\  const bad = [], say = (into, text) => {
+        \\    try {
+        \\      into.insertRule(text, 0);
+        \\      const rule = into.cssRules[0], said = [rule.constructor.name, rule.selectorText, rule.cssText, rule.style && [...rule.style].join(), rule.cssRules && rule.cssRules.length].join(' | ');
+        \\      into.deleteRule(0);
+        \\      return said;
+        \\    } catch (e) { return e.name; }
+        \\  };
+        \\  let made = 0;
+        \\  for (const into of [style.sheet, style.sheet.cssRules[0], style.sheet.cssRules[1]]) for (const text of texts) {
+        \\    const plain = say(into, text), read = say(into, text + '/**/');
+        \\    if (plain !== read) bad.push(`${JSON.stringify(text)} in ${into.constructor.name}: ${plain}, and as tokens ${read}`);
+        \\    if (plain.includes(' | ')) made++;
+        \\  }
+        \\  if (made < 200) bad.push('only ' + made + ' of them are rules');
+        \\  return bad.length ? bad.length + ': ' + bad.slice(0, 5).join('\n') : 'ok';
+        \\})()
+    );
+}
+
+test "the style of an element is what an inserted rule says, until the rule goes" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\(() => {
+        \\  const sheet = document.head.appendChild(document.createElement('style')).sheet, e = document.body.appendChild(document.createElement('p')), bad = [];
+        \\  e.className = 'a';
+        \\  const color = () => getComputedStyle(e).color, is = (what, got, wanted) => { if (got !== wanted) bad.push(what + ': ' + got + ', not ' + wanted); };
+        \\  is('none', color(), 'rgb(0, 0, 0)');
+        \\  sheet.insertRule('.a { color: red }', 0);
+        \\  is('one', color(), 'rgb(255, 0, 0)');
+        \\  sheet.insertRule('p.a { color: blue; --x: 1 }', 0);
+        \\  is('a stronger one', color(), 'rgb(0, 0, 255)');
+        \\  is('its custom property', getComputedStyle(e).getPropertyValue('--x'), '1');
+        \\  sheet.insertRule('.b { color: green !important }', 1);
+        \\  is('one for another class', color(), 'rgb(0, 0, 255)');
+        \\  e.className = 'a b';
+        \\  is('an important one', color(), 'rgb(0, 128, 0)');
+        \\  sheet.cssRules[1].selectorText = '.c';
+        \\  is('another selector', color(), 'rgb(0, 0, 255)');
+        \\  sheet.cssRules[0].style.color = 'lime';
+        \\  is('another value', color(), 'rgb(0, 255, 0)');
+        \\  sheet.deleteRule(0);
+        \\  is('the first one again', color(), 'rgb(255, 0, 0)');
+        \\  while (sheet.cssRules.length) sheet.deleteRule(0);
+        \\  is('none again', color(), 'rgb(0, 0, 0)');
+        \\  return bad.length ? bad.join('; ') : 'ok';
+        \\})()
+    );
+}

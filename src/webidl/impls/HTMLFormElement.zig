@@ -45,8 +45,12 @@ pub const ImplError = error{
 const utils = @import("webidl").utils;
 const Registry = runtime.InstanceRegistry(.html_form_element, InternalState);
 
-/// Internal state for HTMLFormElement implementation
+/// Internal state for HTMLFormElement implementation, made with the first thing asked of it (`ownState`): a form that
+/// script makes, fills and shows is its tree until then.
 pub const InternalState = struct {
+    /// (dom.plain_teardown.)
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+
     /// What the tree names now: each name's candidates (`NamedElements`).
     named: NamedElements = .{},
     /// HTML's past names map (`PastNames`).
@@ -229,28 +233,26 @@ fn stopNestedFormEvent(node: *runtime.Instance, target: *runtime.Instance, phase
     return .stop;
 }
 
-/// HTMLFormElement's own construction steps: the generated chain runs HTMLElement's first.
-pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = allocator;
-    _ = StateType;
-    _ = args;
-    // Initialize HTMLFormElement's own internal state in registry
-    // The registry owns this block, so `Registry.remove` returns it to the
-    // arena. With `set` it was dropped from the map and held to process
-    // exit - 904 bytes per discarded element, measured.
-    const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
+/// The state of `form`, or null while nothing made it (`ownState`).
+fn madeState(form: *const runtime.Instance) ?*InternalState {
+    return (form.stateAs(State) orelse return null).own._internal;
+}
+
+/// The state of `form`, made now where it has none. The registry owns the block, and `Registry.remove` returns it to the
+/// arena; it frees and reports a dead form's that is at this address.
+fn ownState(form: *runtime.Instance) !*InternalState {
+    if (madeState(form)) |internal| return internal;
+    const internal = try Registry.createIn(form, runtime.arenaOf(form));
     internal.* = .{};
-    // The same block, for a direct member, which has the State.
-    instance.getState(State).own._internal = internal;
+    form.getState(State).own._internal = internal;
+    return internal;
 }
 
 /// HTMLFormElement's own teardown: the generated chain runs HTMLElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    // Clean up from registry
-    if (Registry.get(instance)) |internal| {
-        internal.elements.end(instance, "elements");
-        internal.deinit();
-    }
+    const internal = madeState(instance) orelse return;
+    internal.elements.end(instance, "elements");
+    internal.deinit();
     instance.getState(State).own._internal = null;
     Registry.remove(instance);
 }
@@ -366,7 +368,7 @@ pub fn get_method(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// Getter for elements
 /// Spec: https://html.spec.whatwg.org/multipage/forms.html#dom-form-elements
 pub fn get_elements(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = Registry.get(instance) orelse return error.InvalidState;
+    const internal = try ownState(instance);
     if (try internal.elements.get(instance, "elements")) |collection| return collection;
     const collection = try interfaces.HTMLFormControlsCollection.init(instance.ctx.allocator, instance.ctx);
     errdefer runtime.Instance.deinit(collection);
@@ -491,7 +493,8 @@ pub fn call_getter(instance: *runtime.Instance, index: u32) anyerror!*runtime.In
 pub fn call_getter__1(instance: *runtime.Instance, name: runtime.DOMString) anyerror!typedefs.RadioNodeListOrElement {
     const key = name.asSlice();
     if (key.len == 0) return error.NotFoundError;
-    const internal = Registry.get(instance) orelse return error.NotFoundError;
+    if (namesNothing(instance)) return error.NotFoundError;
+    const internal = try ownState(instance);
     const named = try namedElements(instance, internal);
     if (named.map.get(key)) |candidates| {
         if (candidates.control) |first| {
@@ -582,7 +585,7 @@ fn recordPastName(instance: *runtime.Instance, internal: *InternalState, name: [
 /// parser association and form attribute, the IDs of its tree). Answers
 /// whether entries remain.
 fn ownerChanged(form: *runtime.Instance, change: @import("dom").form_submission.OwnerChange) bool {
-    const internal = Registry.get(form) orelse return false;
+    const internal = madeState(form) orelse return false;
     const past = &internal.past_names;
     // A moved subtree reaches an entry when its element or the form is in
     // it (their ancestors, connectedness, parser association), or when the
@@ -688,13 +691,12 @@ fn nextInSubtree(node: *dom.NodeBase, root: *dom.NodeBase) ?*dom.NodeBase {
 /// this full list supports named lookup. [LegacyUnenumerableNamedProperties]
 /// also makes each named property's descriptor non-enumerable.
 pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
-    const internal = Registry.get(instance) orelse return error.InvalidState;
     var names: std.ArrayListUnmanaged(runtime.DOMString) = .empty;
     errdefer {
         for (names.items) |*name| name.deinit(allocator);
         names.deinit(allocator);
     }
-    const past = internal.past_names.entries.items;
+    const past: []const PastEntry = if (madeState(instance)) |internal| internal.past_names.entries.items else &.{};
     var held = form_associated.heldBy(instance);
     // Steps 1-5: the walk is tree order; for each element, id, then name,
     // then its past names oldest first. An element with past names is this
@@ -750,10 +752,19 @@ pub fn isSupportedPropertyName(instance: *runtime.Instance, name: runtime.DOMStr
     const key = name.asSlice();
     // Step 6: no empty name.
     if (key.len == 0) return false;
-    const internal = Registry.get(instance) orelse return false;
+    if (namesNothing(instance)) return false;
+    const internal = try ownState(instance);
     const named = try namedElements(instance, internal);
     if (named.map.contains(key)) return true;
     return internal.past_names.get(key) != null;
+}
+
+/// Whether the form can name nothing, found without a walk: it has no child, no control that the parser gave it from beside
+/// it, no document whose controls could name it by their form attribute, and no state, where the names of the past are. A page
+/// asks a form that it has just made for its members, and each read of one asks for a control of that name first.
+fn namesNothing(form: *runtime.Instance) bool {
+    const node = dom.node_base.ofState(form.state);
+    return node.firstChild() == null and !node.child_facts.of_type.holds_outside and !node.is_connected and madeState(form) == null;
 }
 
 /// The form's `NamedElements`, read again when the tree version moved: one
@@ -892,10 +903,10 @@ pub fn call_requestSubmit(instance: *runtime.Instance, submitter: webidl.Opt(?*r
 /// 3. Reset this.
 /// 4. Set this's locked for reset to false.
 pub fn call_reset(instance: *runtime.Instance) anyerror!void {
-    const internal = Registry.get(instance) orelse return;
+    const internal = try ownState(instance);
     if (internal.locked_for_reset) return;
     internal.locked_for_reset = true;
-    // Looked up again: the reset event's listeners can run anything.
+    // Looked up again, by its address: the reset event's listeners can run anything.
     defer if (Registry.get(instance)) |after| {
         after.locked_for_reset = false;
     };
@@ -1153,7 +1164,7 @@ fn isSubmittable(element: *runtime.Instance) bool {
 /// already constructing one.
 fn constructEntryList(allocator: std.mem.Allocator, form: *runtime.Instance, submitter: ?*runtime.Instance, encoding: *const encoding_mod.Encoding) !?EntryList {
     // 1. If form's constructing entry list is true, then return null.
-    const internal = Registry.get(form) orelse return null;
+    const internal = try ownState(form);
     if (internal.constructing_entry_list) return null;
     // 2. Set form's constructing entry list to true.
     internal.constructing_entry_list = true;
@@ -1485,7 +1496,7 @@ fn submit(form: *runtime.Instance, submitter: *runtime.Instance, options: Submit
     // 1. If form cannot navigate, then return.
     if (cannotNavigate(form)) return;
     // 2. If form's constructing entry list is true, then return.
-    if (Registry.get(form)) |internal| {
+    if (madeState(form)) |internal| {
         if (internal.constructing_entry_list) return;
     }
     // 3. Let form document be form's node document.
@@ -1496,7 +1507,7 @@ fn submit(form: *runtime.Instance, submitter: *runtime.Instance, options: Submit
 
     // 5. If submitted from submit() method is false:
     if (!options.from_submit_method) {
-        const internal = Registry.get(form) orelse return;
+        const internal = try ownState(form);
         // 5.1-5.2: firing submission events.
         if (internal.firing_submission_events) return;
         internal.firing_submission_events = true;
@@ -1962,7 +1973,7 @@ fn planNavigation(
     // its initiating frame").
     task.source = dom.navigables.snapshotSource(document, chosen, url);
 
-    const internal = Registry.get(form) orelse return task.destroy();
+    const internal = ownState(form) catch return task.destroy();
     if (chosen.window.ctx.getOptionalEventLoop() == null) return task.destroy();
     // Steps 3 and 5, as the browsers do them (golden rule 2). The spec text
     // removes the form's planned navigation from its task queue whatever it
@@ -2012,7 +2023,7 @@ fn dropPlannedNavigation(data: ?*anyopaque) void {
 /// Blink's cancel_last_submission_, WebKit's m_plannedFormSubmission->cancel():
 /// the form's last planned navigation, if its task has not run, does not.
 fn cancelLastPlannedNavigation(form: *runtime.Instance) void {
-    const internal = Registry.get(form) orelse return;
+    const internal = madeState(form) orelse return;
     if (internal.planned_navigation == 0) return;
     @import("dom").form_submission.cancelPlannedNavigation(form.ctx, internal.planned_navigable, internal.planned_navigation);
     internal.planned_navigation = 0;
@@ -2032,7 +2043,7 @@ fn runPlannedNavigation(data: ?*anyopaque) void {
     // null" - the navigable's plan, and the form's own if the form is still
     // there and this is still its last.
     if (!@import("dom").form_submission.takePlannedNavigation(task.window.ctx, task.navigable, task.token)) return;
-    if (task.form.get()) |form| if (Registry.get(form)) |internal| {
+    if (task.form.get()) |form| if (madeState(form)) |internal| {
         if (internal.planned_navigation == task.token) {
             internal.planned_navigation = 0;
             internal.planned_navigable = 0;

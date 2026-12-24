@@ -29,11 +29,39 @@ test "a URL made against a base URL that is given as text is one block of the he
         errdefer std.debug.print("'{s}' against '{s}'\n", .{ of[0], of[1] });
         var counting = testing.FailingAllocator.init(testing.allocator, .{});
         var record: URLRecord = undefined;
-        try parser.parseAgainst(&record, counting.allocator(), of[0], of[1]);
+        try parser.parseAgainst(&record, .{ .allocator = counting.allocator() }, of[0], of[1]);
         defer record.deinit();
         try testing.expectEqualStrings(of[2], record.text);
         try testing.expectEqual(1, counting.allocations);
         try testing.expectEqual(0, counting.deallocations);
+    }
+}
+
+test "the text of a URL stands in the room that its holder has for it, if it is no longer, and what the setters make of it does not" {
+    for (resolved) |of| {
+        const url_text = of[2];
+        errdefer std.debug.print("'{s}' against '{s}'\n", .{ of[0], of[1] });
+        // Of one byte too few, just enough, and more: what is behind it stays.
+        for ([_]usize{ url_text.len - 1, url_text.len, url_text.len + 7 }) |size| {
+            var counting = testing.FailingAllocator.init(testing.allocator, .{});
+            var bytes: [64]u8 = @splat('-');
+            const room = bytes[0..size];
+            var record: URLRecord = undefined;
+            try parser.parseAgainst(&record, .{ .allocator = counting.allocator(), .room = room }, of[0], of[1]);
+            defer record.deinit();
+            try testing.expectEqualStrings(url_text, record.text);
+            const fits = size >= url_text.len;
+            try testing.expectEqual(@intFromBool(!fits), counting.allocations);
+            try testing.expectEqual(fits, record.text.ptr == room.ptr);
+            try testing.expect(std.mem.allEqual(u8, bytes[if (fits) url_text.len else 0..], '-'));
+            // Its other texts are stretches of it, and a copy is made of its pieces.
+            if (record.host) |host| if (host == .domain) try testing.expect(record.at.get(record.text, .hostname).ptr == host.domain.ptr);
+            try record.setFragment("a fragment that is longer than the room is, whatever the URL was before");
+            try testing.expect(record.owns_text and std.mem.endsWith(u8, record.text, "#a fragment that is longer than the room is, whatever the URL was before"));
+            try record.setFragment(null);
+            try testing.expect(record.text.ptr != room.ptr);
+            try testing.expectEqual(1, counting.allocations - counting.deallocations);
+        }
     }
 }
 

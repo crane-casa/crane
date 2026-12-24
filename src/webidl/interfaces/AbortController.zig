@@ -68,8 +68,6 @@ pub const AbortController = struct {
         Meta.BaseType,
         Meta.MixinTypes,
         struct {
-            cached_signal: ?*runtime.Instance = null,
-            cached_signal_generation: u64 = 0,
             _internal: ?*AbortControllerImpl.InternalState = null,
         },
     );
@@ -154,7 +152,6 @@ pub const AbortController = struct {
     /// defines `deinit` chains by hand.
     pub inline fn deinitChain(instance: *runtime.Instance) void {
         if (comptime @hasDecl(AbortControllerImpl, "deinit") and @hasDecl(AbortControllerImpl, "deinitOwn")) @compileError("AbortControllerImpl defines both deinit and deinitOwn");
-        @import("dom").same_object_cache.end(State, instance);
         if (comptime @hasDecl(AbortControllerImpl, "deinit")) return AbortControllerImpl.deinit(instance);
         if (comptime @hasDecl(AbortControllerImpl, "deinitOwn")) AbortControllerImpl.deinitOwn(instance);
     }
@@ -192,21 +189,13 @@ pub const AbortController = struct {
     }
 
     /// Extended attributes: [SameObject]
-    pub inline fn kept_signal(state: *const State) ?*runtime.Instance {
-        const cached = state.own.cached_signal orelse return null;
-        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_signal_generation)) cached else null;
-    }
+    pub const kept_signal = if (@hasDecl(AbortControllerImpl, "kept_signal")) AbortControllerImpl.kept_signal else {};
+
+    pub const first_signal = if (@hasDecl(AbortControllerImpl, "first_signal")) AbortControllerImpl.first_signal else void;
 
     pub fn get_signal(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_signal) @compileError("AbortControllerImpl declares no get_signal: AbortController.signal is not implemented");
-        const state = instance.getState(State);
-        // [SameObject] - Return cached instance
-        if (kept_signal(state)) |cached| return cached;
-        const value = try AbortControllerImpl.get_signal(instance);
-        try @import("dom").same_object_cache.made(instance, value, "signal", .impl_keeps);
-        state.own.cached_signal = value;
-        state.own.cached_signal_generation = runtime.SlabAllocator.generationOf(value);
-        return value;
+        return try AbortControllerImpl.get_signal(instance);
     }
 
     pub fn call_abort(instance: *runtime.Instance, reason: webidl.Opt(runtime.JSValue)) anyerror!void {

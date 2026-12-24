@@ -200,6 +200,9 @@ pub const InternalState = struct {
     /// The input's insertion and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
     pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    /// An input that nobody wrote a value to, checked, edited or asked for an object is its attributes (`untouched`;
+    /// dom.plain_teardown, dom.prepared_elements). `getInternal` makes the state for who writes it.
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
@@ -297,8 +300,34 @@ const SavedRadio = struct {
     }
 };
 
+/// What an input as it is made says of itself: no value of its own, unchecked, no edit, no selection and no object made.
+/// Its allocator is nobody's to use: a reader takes the element's realm's.
+const untouched: InternalState = .{ .allocator = .failing };
+
+/// The state of `instance`, or null while nothing made it, and for what is no input. Read from the input's own State: an
+/// entry of the registry at its address may be a dead input's.
+fn madeState(instance: *const runtime.Instance) ?*InternalState {
+    return (instance.stateAs(State) orelse return null).own._internal;
+}
+
+/// `madeState` for a reader.
+fn stateOf(instance: *const runtime.Instance) *const InternalState {
+    return madeState(instance) orelse &untouched;
+}
+
+/// The state of the input `instance` for a writer: made now where it has none. Null for what is no input, and without memory.
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Registry.get(instance);
+    const state = instance.stateAs(State) orelse return null;
+    return state.own._internal orelse makeState(instance, state);
+}
+
+noinline fn makeState(instance: *runtime.Instance, state: *State) ?*InternalState {
+    // createIn: the registry owns the block and returns it to the arena on remove, and frees and reports a dead input's that is
+    // at this address.
+    const internal = Registry.createIn(instance, runtime.arenaOf(instance)) catch return null;
+    internal.* = .{ .allocator = instance.ctx.allocator };
+    state.own._internal = internal;
+    return internal;
 }
 
 fn validationState(instance: *runtime.Instance) !*forms.Validation {
@@ -306,11 +335,12 @@ fn validationState(instance: *runtime.Instance) !*forms.Validation {
 }
 
 fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
-    const internal = getInternal(instance) orelse return .{};
+    const internal = stateOf(instance);
+    const allocator = instance.ctx.allocator;
     var flags = forms.ValidityFlags{ .customError = !internal.validation.custom_error.isEmpty() };
     const input_type = typeOf(instance);
     const value = valueIn(instance, input_type) catch return flags;
-    defer internal.allocator.free(value);
+    defer allocator.free(value);
     // HTML 4.10.5.3.4 and each state's constraint definition. Text-entry
     // requiredness depends on mutability; checkbox/file requiredness does not.
     flags.valueMissing = switch (input_type) {
@@ -326,7 +356,7 @@ fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
     };
     flags.typeMismatch = switch (input_type) {
         .email => forms.emailTypeMismatch(value, hasAttribute(instance, "multiple")),
-        .url => forms.urlTypeMismatch(internal.allocator, value) catch false,
+        .url => forms.urlTypeMismatch(allocator, value) catch false,
         else => false,
     };
     const text_constraints = switch (input_type) {
@@ -426,19 +456,18 @@ fn radioValueMissing(instance: *runtime.Instance) bool {
     var group = form_associated.radioGroup(instance) orelse return false;
     var required = false;
     while (group.next()) |member| {
-        if (getInternal(member)) |state| if (state.checkedness) return false;
+        if (stateOf(member).checkedness) return false;
         required = required or hasAttribute(member, "required");
     }
     return required;
 }
 
 fn editorText(instance: *runtime.Instance) !runtime.DOMString {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (internal.editor_text) |raw| return runtime.DOMString.initDupe(instance.ctx.allocator, raw);
+    if (stateOf(instance).editor_text) |raw| return runtime.DOMString.initDupe(instance.ctx.allocator, raw);
     return get_value(instance);
 }
 
-fn liveFiles(internal: *InternalState) ?*runtime.Instance {
+fn liveFiles(internal: *const InternalState) ?*runtime.Instance {
     const files = internal.selected_files orelse return null;
     // Check the saved realm, not a possibly retired Instance's ctx. Keeping
     // cross-realm Instances beyond their realm's teardown is a protocol gap;
@@ -463,8 +492,7 @@ fn emptySelectedFiles(instance: *runtime.Instance) void {
     // FileInputType::setValue). Gecko HTMLInputElement::AfterSetFilesOrDirectories
     // drops its list instead; follow the browser majority, including when
     // inputs share a list.
-    const internal = getInternal(instance) orelse return;
-    const files = liveFiles(internal) orelse return;
+    const files = liveFiles(stateOf(instance)) orelse return;
     // NotSupported: no FileList hook installed (an engine-free test build);
     // the list then stays as it is.
     dom.file_lists.clear(files) catch {};
@@ -546,8 +574,9 @@ pub fn installHooks() void {
 /// invalid-after-clone.html, PASS in all three at wpt.fyi cc74d2669f).
 fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
     _ = subtree;
-    const source = getInternal(node) orelse return false;
-    const target = getInternal(copy) orelse return false;
+    // An untouched input's copy is one.
+    const source = madeState(node) orelse return false;
+    const target = getInternal(copy) orelse return error.OutOfMemory;
     // The value and its dirty value flag: a non-null value is a dirty one.
     if (source.value) |value| try target.setValue(value) else target.clearValue();
     // And whether a type change stored it (typeChangeSteps, step 1): WebKit
@@ -562,38 +591,15 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
     return true;
 }
 
-/// Initialize instance (creates the instance)
-/// Chains to parent class: HTMLElement -> Element -> Node -> EventTarget
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    // Chain to parent class (HTMLElement)
-    const instance = try interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-    errdefer interfaces.HTMLElement.deinit(instance);
-
-    // createIn, not set: the registry then owns the block and returns it to the
-    // arena on remove, rather than dropping it from the map and holding it to
-    // process exit.
-    const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
-    internal.* = .{ .allocator = ctx.allocator };
-
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    if (Registry.get(instance)) |internal| {
-        dropFiles(instance, internal);
-        internal.labels.deinit(instance);
-        if (internal.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
-        internal.deinit();
-    }
+/// HTMLInputElement's own teardown: the generated chain runs HTMLElement's after it.
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const internal = madeState(instance) orelse return;
+    dropFiles(instance, internal);
+    internal.labels.deinit(instance);
+    if (internal.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
+    internal.deinit();
+    instance.getState(State).own._internal = null;
     Registry.remove(instance);
-
-    interfaces.HTMLElement.deinit(instance);
 }
 
 /// Constructor implementation
@@ -615,7 +621,8 @@ const Stepped = enum { type, src, multiple, alpha, colorspace, checked, name, fo
 
 /// dom.attribute_change_steps for input elements.
 fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
-    const internal = getInternal(instance) orelse return;
+    if (!isInput(instance)) return;
+    const internal = stateOf(instance);
     if (name == .type) {
         const previous = InputType.fromAttribute(old_value);
         const now = InputType.fromAttribute(value);
@@ -627,20 +634,12 @@ fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?
         // state's value sanitization algorithm. A clean value is derived
         // from its attribute; an assigned value must be updated here.
         if (typeOf(instance) != .email) return;
-        if (internal.value) |dirty| {
-            var sanitized = sanitize(internal.allocator, instance, .email, dirty) catch return;
-            defer sanitized.deinit(internal.allocator);
-            internal.setValue(sanitized.asSlice()) catch {};
-        }
+        sanitizeOwn(instance, .email);
     } else if (name == .alpha or name == .colorspace) {
         // Color state: update a color well control color on either attribute
         // change. Clean values still reparse their value attribute on read.
         if (typeOf(instance) != .color) return;
-        if (internal.value) |dirty| {
-            var sanitized = sanitize(internal.allocator, instance, .color, dirty) catch return;
-            defer sanitized.deinit(internal.allocator);
-            internal.setValue(sanitized.asSlice()) catch {};
-        }
+        sanitizeOwn(instance, .color);
     } else if (name == .checked) {
         // "When the checked content attribute is added, if the control does
         // not have dirty checkedness, the user agent must set the checkedness
@@ -665,9 +664,25 @@ fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?
     }
 }
 
+/// The value sanitization algorithm of the state `now`, on a value of the element's own (a clean one is sanitized when read).
+fn sanitizeOwn(instance: *runtime.Instance, now: InputType) void {
+    const internal = madeState(instance) orelse return;
+    const dirty = internal.value orelse return;
+    var sanitized = sanitize(internal.allocator, instance, now, dirty) catch return;
+    defer sanitized.deinit(internal.allocator);
+    internal.setValue(sanitized.asSlice()) catch {};
+}
+
 /// § 4.10.5 "When an input element's type attribute changes state".
 fn typeChangeSteps(instance: *runtime.Instance, previous: InputType, now: InputType) void {
-    const internal = getInternal(instance) orelse return;
+    const internal = madeState(instance) orelse {
+        // An untouched input has no value, edit, files, checkedness or selection for the steps to change. What is left: the
+        // image a button of that state shows, and step 2's note that the value was taken from the attribute.
+        if (now == .image) updateImageResource(instance, borrowedAttribute(instance, "src"), false);
+        if (previous.valueMode() != .value and now.valueMode() == .value and hasAttribute(instance, "value"))
+            (getInternal(instance) orelse return).value_taken_by_type_change = true;
+        return;
+    };
     internal.clearEditor();
     if (now == .image) updateImageResource(instance, borrowedAttribute(instance, "src"), false);
     // Blink/WebKit replace their FileInputType on a type change, so a later
@@ -765,11 +780,7 @@ fn typeChangeSteps(instance: *runtime.Instance, previous: InputType, now: InputT
     if (now == .radio and internal.checkedness) uncheckOthersInGroup(instance);
     // 6. The value sanitization algorithm of the new state, on a dirty value
     // (a clean one is sanitized when read).
-    if (internal.value) |dirty| {
-        var sanitized = sanitize(internal.allocator, instance, now, dirty) catch return;
-        defer sanitized.deinit(internal.allocator);
-        internal.setValue(sanitized.asSlice()) catch {};
-    }
+    sanitizeOwn(instance, now);
     // 7-9. Newly selectable: the text entry cursor at the beginning, the
     // direction "none".
     if (!previous.selectionApplies() and now.selectionApplies()) {
@@ -784,13 +795,13 @@ fn insertionStepsCallback(node: *NodeBase) bool {
     if (node.node_type != 1) return false;
     const instance_ptr = instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
-    const internal = getInternal(instance) orelse return false;
+    if (!isInput(instance)) return false;
     var acted = false;
-    if (typeOf(instance) == .image and internal.image_loader == null) {
+    if (typeOf(instance) == .image and stateOf(instance).image_loader == null) {
         updateImageResource(instance, borrowedAttribute(instance, "src"), false);
         acted = true;
     }
-    if (!internal.checkedness or typeOf(instance) != .radio) return acted;
+    if (!stateOf(instance).checkedness or typeOf(instance) != .radio) return acted;
     if (!(interfaces.Node.get_isConnected(instance) catch false) and form_associated.formOwner(instance) == null) return acted;
     uncheckOthersInGroup(instance);
     return true;
@@ -800,6 +811,7 @@ fn insertionStepsCallback(node: *NodeBase) bool {
 /// src differs from the value when it was last an Image Button. Removal
 /// records absence but is not itself a fetch trigger.
 fn updateImageResource(instance: *runtime.Instance, source: ?[]const u8, force: bool) void {
+    if (source == null and madeState(instance) == null) return;
     const internal = getInternal(instance) orelse return;
     if (!force) if (source) |src| if (internal.image_src) |previous| {
         if (std.mem.eql(u8, previous, src)) return;
@@ -815,8 +827,7 @@ fn updateImageResource(instance: *runtime.Instance, source: ?[]const u8, force: 
 }
 
 fn imageAdoptingSteps(instance: *runtime.Instance, _: ?*runtime.Instance) void {
-    const internal = getInternal(instance) orelse return;
-    if (internal.image_loader) |loader| loader.cancel();
+    if (stateOf(instance).image_loader) |loader| loader.cancel();
     if (typeOf(instance) == .image) updateImageResource(instance, borrowedAttribute(instance, "src"), true);
 }
 
@@ -848,6 +859,8 @@ fn abortImageDocument(document: *runtime.Instance) void {
 /// Set the element's checkedness; a radio button that becomes checked
 /// unchecks the others in its group.
 fn setCheckedness(instance: *runtime.Instance, checked: bool) void {
+    // An untouched input is unchecked.
+    if (!checked and madeState(instance) == null) return;
     setCheckednessOf(instance, getInternal(instance) orelse return, checked);
 }
 
@@ -879,7 +892,7 @@ fn inSameGroup(instance: *runtime.Instance, other: *runtime.Instance) bool {
 /// button group must be set to false."
 fn uncheckOthersInGroup(instance: *runtime.Instance) void {
     var group = form_associated.radioGroup(instance) orelse return;
-    while (group.next()) |button| if (button != instance) if (getInternal(button)) |other| {
+    while (group.next()) |button| if (button != instance) if (madeState(button)) |other| {
         other.checkedness = false;
     };
 }
@@ -887,7 +900,7 @@ fn uncheckOthersInGroup(instance: *runtime.Instance) void {
 /// The checked radio button in `instance`'s group other than itself, if any.
 fn checkedInGroup(instance: *runtime.Instance) ?*runtime.Instance {
     var group = form_associated.radioGroup(instance) orelse return null;
-    while (group.next()) |button| if (button != instance) if (getInternal(button)) |other| if (other.checkedness) return button;
+    while (group.next()) |button| if (button != instance and stateOf(button).checkedness) return button;
     return null;
 }
 
@@ -929,7 +942,7 @@ fn legacyPreActivation(instance: *runtime.Instance) void {
 
 /// "The legacy-canceled-activation behavior for input elements": undo it.
 fn legacyCanceledActivation(instance: *runtime.Instance) void {
-    const internal = getInternal(instance) orelse return;
+    const internal = madeState(instance) orelse return;
     switch (typeOf(instance)) {
         .checkbox => {
             internal.checkedness = internal.saved_checkedness;
@@ -967,7 +980,7 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
                 // Blink RadioInputType::RunInputActivationBehavior compares
                 // the pre-activation state with the post-click state. The
                 // spec's unconditional steps below omit that condition.
-                const internal = getInternal(instance) orelse return;
+                const internal = stateOf(instance);
                 if (internal.saved_checkedness == internal.checkedness) return;
             }
             // 1. If the element is not connected, then return.
@@ -1034,8 +1047,7 @@ fn coordinateOf(event: *runtime.Instance) [2]i32 {
 }
 
 fn selectedCoordinate(instance: *runtime.Instance) [2]i32 {
-    const internal = getInternal(instance) orelse return .{ 0, 0 };
-    return internal.selected_coordinate;
+    return stateOf(instance).selected_coordinate;
 }
 
 /// An event's "user navigation involvement": "activation" when it is
@@ -1056,12 +1068,12 @@ fn isMutable(instance: *runtime.Instance, input_type: InputType) bool {
 }
 
 fn userValidity(instance: *runtime.Instance) bool {
-    return if (getInternal(instance)) |internal| internal.user_validity else false;
+    return stateOf(instance).user_validity;
 }
 
 fn setUserValidity(instance: *runtime.Instance, value: bool) !void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (internal.user_validity != value) {
+    if (stateOf(instance).user_validity != value) {
+        const internal = getInternal(instance) orelse return error.InvalidStateError;
         internal.user_validity = value;
         dom.style.dynamicStateChanged(instance);
     }
@@ -1076,18 +1088,19 @@ fn setUserValidity(instance: *runtime.Instance, value: bool) !void {
 /// and then invoke the value sanitization algorithm, if the type
 /// attribute's current state defines one."
 fn resetAlgorithm(instance: *runtime.Instance) void {
-    const internal = getInternal(instance) orelse return;
-    internal.user_validity = false;
-    internal.clearValue();
-    // The value is the attribute's again: nothing is stored on the element
-    // (typeChangeSteps, step 1; WebKit HTMLInputElement::reset's
-    // `setValue({ })` leaves m_valueIfDirty null).
-    internal.value_taken_by_type_change = false;
-    emptySelectedFiles(instance);
-    internal.dirty_checkedness = false;
+    if (madeState(instance)) |internal| {
+        internal.user_validity = false;
+        internal.clearValue();
+        // The value is the attribute's again: nothing is stored on the element
+        // (typeChangeSteps, step 1; WebKit HTMLInputElement::reset's
+        // `setValue({ })` leaves m_valueIfDirty null).
+        internal.value_taken_by_type_change = false;
+        emptySelectedFiles(instance);
+        internal.dirty_checkedness = false;
+    }
     setCheckedness(instance, hasAttribute(instance, "checked"));
     dom.style.dynamicStateChanged(instance);
-    dom.style.engine.resource_loading.font_loading.controlValueChanged(instance, internal.has_style_state);
+    dom.style.engine.resource_loading.font_loading.controlValueChanged(instance, stateOf(instance).has_style_state);
     if (dom.inspector_probes.active()) dom.inspector_probes.controlValueChanged(instance);
 }
 
@@ -1098,8 +1111,8 @@ fn resetAlgorithm(instance: *runtime.Instance) void {
 /// The element's value as the given state reads it, owned by the
 /// element's allocator.
 fn valueIn(instance: *runtime.Instance, input_type: InputType) ![]u8 {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const allocator = internal.allocator;
+    const internal = stateOf(instance);
+    const allocator = instance.ctx.allocator;
     return switch (input_type.valueMode()) {
         // "value": the element's value - the dirty one, or the value
         // attribute sanitized.
@@ -1138,10 +1151,9 @@ fn currentValue(instance: *runtime.Instance) ![]u8 {
 /// selection is of "the contents of the text control" - Blink's and WebKit's
 /// inner editor: the-input-element/email-set-value.html, all three browsers).
 fn relevantValueLength(instance: *runtime.Instance) u32 {
-    const internal = getInternal(instance) orelse return 0;
-    if (internal.editor_text) |raw| return form_associated.utf16Length(raw);
+    if (stateOf(instance).editor_text) |raw| return form_associated.utf16Length(raw);
     const text = currentValue(instance) catch return 0;
-    defer internal.allocator.free(text);
+    defer instance.ctx.allocator.free(text);
     return form_associated.utf16Length(text);
 }
 
@@ -1149,7 +1161,7 @@ fn relevantValueLength(instance: *runtime.Instance) u32 {
 pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
     const text = try currentValue(instance);
     if (text.len == 0) {
-        getInternal(instance).?.allocator.free(text);
+        instance.ctx.allocator.free(text);
         return runtime.DOMString.initEmpty();
     }
     return runtime.DOMString.initOwned(text);
@@ -1159,7 +1171,7 @@ pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// the sanitization changes of the attribute, a value put together and a very long one are the getter's.
 pub fn direct_value(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
     const input_type = typeIn(element);
-    return keptText(element, input_type, if (input_type.valueMode() == .value) (getInternal(element.instance()) orelse return error.AskGeneric).value else null);
+    return keptText(element, input_type, if (input_type.valueMode() == .value) stateOf(element.instance()).value else null);
 }
 
 /// `direct_value` of a control of the type `input_type`, whose text is `own` once it has one of its own.
@@ -1883,7 +1895,7 @@ fn numberAttributeForStep(instance: *runtime.Instance, comptime name: []const u8
 
 /// § 4.10.5.4 stepUp(n) / stepDown(n).
 fn stepValue(instance: *runtime.Instance, n: i32, comptime up: bool) !void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    const allocator = instance.ctx.allocator;
     const input_type = typeOf(instance);
     // 1. The method does not apply: InvalidStateError.
     if (!input_type.numeric()) return error.InvalidStateError;
@@ -1918,7 +1930,7 @@ fn stepValue(instance: *runtime.Instance, n: i32, comptime up: bool) !void {
     }
     // 5. The value as a number, or zero.
     const current = try currentValue(instance);
-    defer internal.allocator.free(current);
+    defer allocator.free(current);
     const current_number = stringToNumber(input_type, current);
     var value: f128 = if (current_number) |number|
         (if (decimal) std.fmt.parseFloat(f128, current) catch number else number)
@@ -1956,8 +1968,8 @@ fn stepValue(instance: *runtime.Instance, n: i32, comptime up: bool) !void {
     // 11-12. Set the value to its string.
     const result: f64 = @floatCast(value);
     if (!std.math.isFinite(result)) return;
-    const text = try numberToString(internal.allocator, input_type, result);
-    defer internal.allocator.free(text);
+    const text = try numberToString(allocator, input_type, result);
+    defer allocator.free(text);
     try set_value(instance, runtime.DOMString.initInterned(text));
 }
 
@@ -1987,9 +1999,8 @@ pub fn call_stepDown(instance: *runtime.Instance, n: webidl.Opt(i32)) anyerror!v
 pub fn get_valueAsNumber(instance: *runtime.Instance) anyerror!f64 {
     const input_type = typeOf(instance);
     if (!input_type.numeric()) return std.math.nan(f64);
-    const internal = getInternal(instance) orelse return std.math.nan(f64);
     const current = try currentValue(instance);
-    defer internal.allocator.free(current);
+    defer instance.ctx.allocator.free(current);
     return stringToNumber(input_type, current) orelse std.math.nan(f64);
 }
 
@@ -2003,9 +2014,8 @@ pub fn set_valueAsNumber(instance: *runtime.Instance, value: f64) anyerror!void 
     const input_type = typeOf(instance);
     if (!input_type.numeric()) return error.InvalidStateError;
     if (std.math.isNan(value)) return set_value(instance, runtime.DOMString.initEmpty());
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const text = try numberToString(internal.allocator, input_type, value);
-    defer internal.allocator.free(text);
+    const text = try numberToString(instance.ctx.allocator, input_type, value);
+    defer instance.ctx.allocator.free(text);
     try set_value(instance, runtime.DOMString.initInterned(text));
 }
 
@@ -2020,17 +2030,16 @@ pub fn get_autocomplete(instance: *runtime.Instance) anyerror!runtime.DOMString 
 
 /// Getter for checked: the element's checkedness.
 pub fn get_checked(instance: *runtime.Instance) anyerror!bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.checkedness;
+    return stateOf(instance).checkedness;
 }
 
 /// `checked` and `indeterminate`, direct members.
 pub fn direct_checked(element: *const dom.NodeBase) bool {
-    return (getInternal(element.instance()) orelse return false).checkedness;
+    return stateOf(element.instance()).checkedness;
 }
 
 pub fn direct_indeterminate(element: *const dom.NodeBase) bool {
-    return (getInternal(element.instance()) orelse return false).indeterminate;
+    return stateOf(element.instance()).indeterminate;
 }
 
 /// Setter for checked: "set the element's checkedness to the new value and
@@ -2052,15 +2061,13 @@ pub fn direct_set_checked(element: *dom.NodeBase, value: bool) error{AskGeneric}
 
 /// Getter for indeterminate
 pub fn get_indeterminate(instance: *runtime.Instance) anyerror!bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.indeterminate;
+    return stateOf(instance).indeterminate;
 }
 
 /// Setter for indeterminate
 pub fn set_indeterminate(instance: *runtime.Instance, value: bool) anyerror!void {
-    const internal = getInternal(instance) orelse return error.InvalidState;
-    if (internal.indeterminate != value) {
-        internal.indeterminate = value;
+    if (stateOf(instance).indeterminate != value) {
+        (getInternal(instance) orelse return error.InvalidState).indeterminate = value;
         dom.style.dynamicStateChanged(instance);
     }
 }
@@ -2304,7 +2311,7 @@ pub fn get_validity(instance: *runtime.Instance) anyerror!*runtime.Instance {
 
 /// Getter for validationMessage
 pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return forms.validationMessage(instance.ctx.allocator, try get_willValidate(instance), constraintFlags(instance), (try validationState(instance)).custom_error);
+    return forms.validationMessage(instance.ctx.allocator, try get_willValidate(instance), constraintFlags(instance), stateOf(instance).validation.custom_error);
 }
 
 /// Getter for labels: null in the Hidden state, else the element's labels.
@@ -2493,7 +2500,7 @@ fn setEditorSelection(instance: *runtime.Instance, selection: dom.form_controls.
 
 /// The selection as it reads now.
 fn currentSelection(instance: *runtime.Instance) form_associated.TextSelection {
-    const internal = getInternal(instance) orelse return .{};
+    const internal = madeState(instance) orelse return .{};
     return internal.selection.clamped(relevantValueLength(instance));
 }
 
@@ -2502,7 +2509,7 @@ fn currentSelection(instance: *runtime.Instance) form_associated.TextSelection {
 fn selectionOf(element: *const dom.NodeBase) error{AskGeneric}!form_associated.TextSelection {
     const input_type = typeIn(element);
     if (!input_type.selectionApplies()) return error.AskGeneric;
-    const internal = getInternal(element.instance()) orelse return error.AskGeneric;
+    const internal = stateOf(element.instance());
     const text = internal.editor_text orelse try keptText(element, input_type, if (input_type.valueMode() == .value) internal.value else null);
     return internal.selection.clamped(form_associated.utf16Length(text));
 }

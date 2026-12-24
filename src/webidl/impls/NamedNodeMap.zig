@@ -97,8 +97,14 @@ fn ownerOf(instance: *runtime.Instance) ?*runtime.Instance {
 /// A NamedNodeMap is its element's attribute list, not a copy of it: every
 /// member below reads the element when it is called.
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-    const owner = ownerOf(instance) orelse return 0;
-    return @intCast(dom.element_attributes.count(owner));
+    return kept_get_length(ownerOf(instance) orelse return 0);
+}
+
+// The members named `kept_`, here and below, are the ones they stand beside, of the map that `element` is given: of the one that
+// it keeps for the page with no instance (codegen held_results.zig, "Kept objects"), and of any other, whose element it is.
+
+pub fn kept_get_length(element: *runtime.Instance) anyerror!u32 {
+    return @intCast(dom.element_attributes.count(element));
 }
 
 /// Operation: item(index) - "If index is equal to or greater than this's
@@ -106,8 +112,11 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 /// attribute list[index]."
 /// Spec: https://dom.spec.whatwg.org/#dom-namednodemap-item
 pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
-    const owner = ownerOf(instance) orelse return null;
-    return dom.element_attributes.nodeAt(owner, index);
+    return kept_call_item(ownerOf(instance) orelse return null, index);
+}
+
+pub fn kept_call_item(element: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
+    return dom.element_attributes.nodeAt(element, index);
 }
 
 // ----------------------------------------------------------------------------
@@ -116,17 +125,26 @@ pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Ins
 // its place or its name. An Attr not made yet is the generic callback's to make.
 // ----------------------------------------------------------------------------
 
-pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
+inline fn ownerOfState(state: *const State) error{AskGeneric}!*const dom.NodeBase {
     const internal = state.own._internal orelse return error.AskGeneric;
-    const owner = internal.owner_element orelse return error.AskGeneric;
-    return @intCast(dom.element_attributes.count(owner));
+    return dom.node_base.ofState((internal.owner_element orelse return error.AskGeneric).state);
+}
+
+pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
+    return kept_direct_length(try ownerOfState(state));
+}
+
+pub inline fn kept_direct_length(element: *const dom.NodeBase) u32 {
+    return @intCast(dom.element_data.ofElement(element).data.stored().len);
 }
 
 pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {
-    const internal = state.own._internal orelse return error.AskGeneric;
-    const owner = internal.owner_element orelse return error.AskGeneric;
-    if (dom.element_attributes.existingNodeAt(owner, index)) |made| return dom.node_base.ofState(made.state);
-    return if (index >= dom.element_attributes.count(owner)) null else error.AskGeneric;
+    return kept_direct_item(try ownerOfState(state), index);
+}
+
+pub inline fn kept_direct_item(element: *const dom.NodeBase, index: u32) error{AskGeneric}!?*const dom.NodeBase {
+    if (dom.element_attributes.existingNodeAt(@constCast(element.instance()), index)) |made| return dom.node_base.ofState(made.state);
+    return if (index >= kept_direct_length(element)) null else error.AskGeneric;
 }
 
 /// getNamedItem(qualifiedName), and `map[qualifiedName]`: the supported property names are the attributes' qualified names.
@@ -134,42 +152,55 @@ pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*c
 /// of an HTML document (DOM 4.9 "get an attribute by name" step 1), which has no such property (`getSupportedPropertyNames`
 /// step 2) - and is the generic callbacks'.
 pub fn direct_getNamedItem(state: *const State, qualifiedName: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
+    return kept_direct_getNamedItem(try ownerOfState(state), qualifiedName);
+}
+
+pub inline fn kept_direct_getNamedItem(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
     if (!qualifiedName.isLowercase()) return error.AskGeneric;
-    const internal = state.own._internal orelse return error.AskGeneric;
-    const owner = internal.owner_element orelse return error.AskGeneric;
-    const attributes = dom.element_data.of(owner) orelse return error.AskGeneric;
-    const index = attributes.indexOfQualifiedName(qualifiedName.bytes()) orelse return null;
-    return dom.node_base.ofState((dom.element_attributes.existingNodeAt(owner, index) orelse return error.AskGeneric).state);
+    const index = dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes()) orelse return null;
+    return dom.node_base.ofState((dom.element_attributes.existingNodeAt(@constCast(element.instance()), index) orelse return error.AskGeneric).state);
 }
 
 /// Operation: getNamedItem(qualifiedName) - "getting an attribute given
 /// qualifiedName and element".
 /// Spec: https://dom.spec.whatwg.org/#dom-namednodemap-getnameditem
 pub fn call_getNamedItem(instance: *runtime.Instance, qualifiedName: runtime.DOMString) anyerror!?*runtime.Instance {
-    const owner = ownerOf(instance) orelse return null;
-    return interfaces.Element.call_getAttributeNode(owner, qualifiedName);
+    return kept_call_getNamedItem(ownerOf(instance) orelse return null, qualifiedName);
+}
+
+pub fn kept_call_getNamedItem(element: *runtime.Instance, qualifiedName: runtime.DOMString) anyerror!?*runtime.Instance {
+    return interfaces.Element.call_getAttributeNode(element, qualifiedName);
 }
 
 /// Operation: getNamedItemNS(namespace, localName)
 /// Spec: https://dom.spec.whatwg.org/#dom-namednodemap-getnameditemns
 pub fn call_getNamedItemNS(instance: *runtime.Instance, namespace: ?runtime.DOMString, localName: runtime.DOMString) anyerror!?*runtime.Instance {
-    const owner = ownerOf(instance) orelse return null;
-    return interfaces.Element.call_getAttributeNodeNS(owner, namespace, localName);
+    return kept_call_getNamedItemNS(ownerOf(instance) orelse return null, namespace, localName);
+}
+
+pub fn kept_call_getNamedItemNS(element: *runtime.Instance, namespace: ?runtime.DOMString, localName: runtime.DOMString) anyerror!?*runtime.Instance {
+    return interfaces.Element.call_getAttributeNodeNS(element, namespace, localName);
 }
 
 /// Operation: setNamedItem(attr) - "setting an attribute given attr and
 /// element".
 /// Spec: https://dom.spec.whatwg.org/#dom-namednodemap-setnameditem
 pub fn call_setNamedItem(instance: *runtime.Instance, attr: *runtime.Instance) anyerror!?*runtime.Instance {
-    const owner = ownerOf(instance) orelse return error.InvalidState;
-    return interfaces.Element.call_setAttributeNode(owner, attr);
+    return kept_call_setNamedItem(ownerOf(instance) orelse return error.InvalidState, attr);
+}
+
+pub fn kept_call_setNamedItem(element: *runtime.Instance, attr: *runtime.Instance) anyerror!?*runtime.Instance {
+    return interfaces.Element.call_setAttributeNode(element, attr);
 }
 
 /// Operation: setNamedItemNS(attr)
 /// Spec: https://dom.spec.whatwg.org/#dom-namednodemap-setnameditemns
 pub fn call_setNamedItemNS(instance: *runtime.Instance, attr: *runtime.Instance) anyerror!?*runtime.Instance {
-    const owner = ownerOf(instance) orelse return error.InvalidState;
-    return interfaces.Element.call_setAttributeNodeNS(owner, attr);
+    return kept_call_setNamedItemNS(ownerOf(instance) orelse return error.InvalidState, attr);
+}
+
+pub fn kept_call_setNamedItemNS(element: *runtime.Instance, attr: *runtime.Instance) anyerror!?*runtime.Instance {
+    return interfaces.Element.call_setAttributeNodeNS(element, attr);
 }
 
 /// Operation: removeNamedItem(qualifiedName)
@@ -180,18 +211,24 @@ pub fn call_setNamedItemNS(instance: *runtime.Instance, attr: *runtime.Instance)
 /// DOMException. 3. Return attr." The node removing hands back is the one
 /// getAttributeNode names, so the element's own members do both steps.
 pub fn call_removeNamedItem(instance: *runtime.Instance, qualifiedName: runtime.DOMString) anyerror!*runtime.Instance {
-    const owner = ownerOf(instance) orelse return error.NotFoundError;
-    const attr = (try interfaces.Element.call_getAttributeNode(owner, qualifiedName)) orelse return error.NotFoundError;
-    return interfaces.Element.call_removeAttributeNode(owner, attr);
+    return kept_call_removeNamedItem(ownerOf(instance) orelse return error.NotFoundError, qualifiedName);
+}
+
+pub fn kept_call_removeNamedItem(element: *runtime.Instance, qualifiedName: runtime.DOMString) anyerror!*runtime.Instance {
+    const attr = (try interfaces.Element.call_getAttributeNode(element, qualifiedName)) orelse return error.NotFoundError;
+    return interfaces.Element.call_removeAttributeNode(element, attr);
 }
 
 /// Operation: removeNamedItemNS(namespace, localName) - the same, by
 /// namespace and local name.
 /// Spec: https://dom.spec.whatwg.org/#dom-namednodemap-removenameditemns
 pub fn call_removeNamedItemNS(instance: *runtime.Instance, namespace: ?runtime.DOMString, localName: runtime.DOMString) anyerror!*runtime.Instance {
-    const owner = ownerOf(instance) orelse return error.NotFoundError;
-    const attr = (try interfaces.Element.call_getAttributeNodeNS(owner, namespace, localName)) orelse return error.NotFoundError;
-    return interfaces.Element.call_removeAttributeNode(owner, attr);
+    return kept_call_removeNamedItemNS(ownerOf(instance) orelse return error.NotFoundError, namespace, localName);
+}
+
+pub fn kept_call_removeNamedItemNS(element: *runtime.Instance, namespace: ?runtime.DOMString, localName: runtime.DOMString) anyerror!*runtime.Instance {
+    const attr = (try interfaces.Element.call_getAttributeNodeNS(element, namespace, localName)) orelse return error.NotFoundError;
+    return interfaces.Element.call_removeAttributeNode(element, attr);
 }
 
 // ============================================================================
@@ -207,8 +244,11 @@ pub fn call_removeNamedItemNS(instance: *runtime.Instance, namespace: ?runtime.D
 /// node document is an HTML document, then for each name of names: if name,
 /// in ASCII lowercase, is not name, remove name from names."
 pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
-    const owner = ownerOf(instance) orelse return &[_]runtime.DOMString{};
-    const lowercase_only = isHtmlElementInHtmlDocument(owner);
+    return kept_getSupportedPropertyNames(ownerOf(instance) orelse return &[_]runtime.DOMString{}, allocator);
+}
+
+pub fn kept_getSupportedPropertyNames(element: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
+    const lowercase_only = isHtmlElementInHtmlDocument(element);
 
     var names: std.ArrayList(runtime.DOMString) = .empty;
     errdefer {
@@ -217,7 +257,7 @@ pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem
     }
 
     var index: usize = 0;
-    while (dom.element_attributes.at(owner, index)) |attribute| : (index += 1) {
+    while (dom.element_attributes.at(element, index)) |attribute| : (index += 1) {
         const qualified = if (attribute.prefix) |prefix|
             try std.fmt.allocPrint(allocator, "{s}:{s}", .{ prefix, attribute.local_name })
         else

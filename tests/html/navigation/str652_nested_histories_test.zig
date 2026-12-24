@@ -73,7 +73,7 @@ test "the frame of a document loaded again takes up the steps of its name, or wi
     const away = h.currentEntry(top).?.id;
     _ = h.leaveWithDocument(&.{ 2, 3, 4 });
     try testing.expectEqual(@as(u32, 5), h.lengthAndIndex().length);
-    h.setCurrentStep(h.entries.items[0].step + 3);
+    h.setCurrentStep(h.entryAt(top, 0).?.step + 3);
     try h.recordActivation(h.currentEntry(top).?.id, .traverse, null);
     try testing.expect(h.currentEntry(top).?.id != away);
 
@@ -240,7 +240,7 @@ test "a replace between the steps of the page's frames, at their first and at a 
     try expectSteps(&h, 3, "- /src3 /c");
     // The page's steps are all gone, and with them what its frame had left.
     try testing.expectEqual(@as(usize, 0), h.left.count());
-    try testing.expectEqual(@as(usize, 1), h.nested.items.len);
+    try testing.expectEqual(@as(usize, 1), h.entries.nested.count());
 }
 
 test "a replace of one of a page's entries leaves the steps of the page's other entries, its frame's among them" {
@@ -519,8 +519,9 @@ const Both = struct {
     /// Every entry, and whose it is: for a failure.
     fn print(self: *Both) void {
         std.debug.print("at {d} of {d}, step {d}; frames {any}, in them {any}\n", .{ self.current, self.list.items.len, self.h.current_step, self.frames, self.inner });
-        for (self.h.entries.items) |*entry| std.debug.print("  navigable {d} step {d}..{?d} state {d} {s}{s}\n", .{ entry.navigable, entry.step, entry.until, entry.document_state, entry.url, if (entry.pending) " pending" else "" });
-        for (self.h.nested.items) |record| std.debug.print("  nested {d} of state {d}{s}\n", .{ record.navigable, record.document_state, if (self.h.left.contains(record.navigable)) ", left" else "" });
+        var all = self.h.entries.all();
+        while (all.next()) |entry| std.debug.print("  navigable {d} step {d}..{?d} state {d} {s}{s}\n", .{ entry.navigable, entry.step, entry.until, entry.document_state, entry.url, if (entry.pending) " pending" else "" });
+        for (self.h.entries.nested.values()) |record| std.debug.print("  nested {d} of state {d}{s}\n", .{ record.navigable, record.document_state, if (self.h.left.contains(record.navigable)) ", left" else "" });
         for (self.list.items) |s| std.debug.print("  list {any}\n", .{s});
     }
 
@@ -554,14 +555,11 @@ const Both = struct {
         try testing.expectEqual(self.current, try h.navigationEntries(testing.allocator, &listed));
         for (listed.items, 0..) |entry, i| for (listed.items[0..i]) |earlier| try testing.expect(earlier.id != entry.id);
         // No two entries of the page share a key, and nothing waits.
-        for (h.entries.items, 0..) |*entry, i| {
-            try testing.expect(!entry.pending);
-            for (h.entries.items[0..i]) |*other| {
-                if (entry.navigable == top and other.navigable == top) try testing.expect(!std.mem.eql(u8, &entry.api_key, &other.api_key));
-            }
-        }
+        const pages = h.entries.listedOf(top);
+        for (pages, 0..) |entry, i| for (pages[0..i]) |other| try testing.expect(!std.mem.eql(u8, &entry.api_key, &other.api_key));
+        try testing.expectEqual(@as(usize, 0), h.entries.pending.items.len);
         // Nothing is kept that no document state in the history lists.
-        for (h.nested.items) |record| try testing.expect(h.hasDocumentState(record.document_state) and h.hasNavigable(record.navigable));
+        for (h.entries.nested.values()) |record| try testing.expect(h.hasDocumentState(record.document_state) and h.hasNavigable(record.navigable));
     }
 };
 

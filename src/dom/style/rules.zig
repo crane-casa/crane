@@ -38,6 +38,7 @@
 //! Spec: https://drafts.csswg.org/css-cascade-5/#at-import
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const css = @import("css");
@@ -1086,6 +1087,65 @@ pub const SourceSink = struct {
     joined: *const fn (context: *anyopaque, rule: *Rule, parsed: *const css.rules.Rule) Allocator.Error!void,
 };
 
+/// `build` of the one style rule in `text`, read where it stands: nothing is made of the text but the rule (GitHub #1011). Null for one that is
+/// written in any other way, or that CSS drops: css.rules.parseRule says which.
+pub fn buildPlain(options: BuildOptions, text: []const u8) Allocator.Error!?*Rule {
+    const plain = css.rules.PlainRule.of(text) orelse return null;
+    if (comptime builtin.mode == .debug) checkPlain(options.parse.allocator, text, plain);
+    const a = options.parse.allocator;
+    const parsed_selector = parseSheetSelector(a, try a.dupe(u8, plain.prelude), options.parse.namespaces, if (options.nesting) |n| n.kind else null, options.parse.user_agent) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    const declarations = DeclarationBlock.ofPlain(options.parse, plain.body) catch |err| {
+        freeSelector(a, parsed_selector);
+        return err;
+    } orelse {
+        freeSelector(a, parsed_selector);
+        return null;
+    };
+    return try styleRule(options, parsed_selector, declarations, false);
+}
+
+/// Debug: `plain` is the rule that the token stream reads in `text`. In memory of its own where that is enough, so that a page's rules cost the
+/// heap the same in every build.
+fn checkPlain(general: Allocator, text: []const u8, plain: css.rules.PlainRule) void {
+    var room: [16 * 1024]u8 = undefined;
+    var room_first: std.heap.BufferFirstAllocator = .init(&room, general);
+    const a = room_first.allocator();
+    var read = css.rules.parseRule(a, text) catch return;
+    defer if (read) |*parsed| parsed.deinitOwned(a);
+    const same = if (read) |*parsed| parsed.kind == .qualified and parsed.children.len == 0 and std.mem.eql(u8, parsed.prelude, plain.prelude) and DeclarationBlock.declaresAll(plain.body, parsed.declarations) else false;
+    if (!same) std.debug.panic("a plain rule is not what its tokens are: {s}", .{text});
+}
+
+fn freeSelector(a: Allocator, parsed: selector.CssomSelector) void {
+    a.free(parsed.text);
+    var selectors = parsed.selectors;
+    selectors.deinit();
+}
+
+/// The style rule of a selector and a block, both OWNED and taken, whether it fails or not. `has_children`: rules of its own come next
+/// (`buildChildren`).
+fn styleRule(options: BuildOptions, parsed: selector.CssomSelector, declarations: DeclarationBlock, has_children: bool) Allocator.Error!*Rule {
+    const a = options.parse.allocator;
+    var selectors = parsed.selectors;
+    var block = declarations;
+    const resolved = resolveIfNeeded(a, &selectors, options.nesting, has_children) catch |err| {
+        a.free(parsed.text);
+        selectors.deinit();
+        block.deinit();
+        return err;
+    };
+    // make consumes the prelude even when its Rule allocation fails.
+    return make(a, parsed.text, .{ .style = .{ .selectors = selectors, .block = block, .resolved = resolved } }) catch |err| {
+        freeResolved(a, resolved);
+        selectors.deinit();
+        block.deinit();
+        return err;
+    };
+}
+
 /// The rule `parsed` (css.rules) as a `Rule`, or null when CSS drops it
 /// where it stands (`position`).
 pub fn build(options: BuildOptions, parsed: *const css.rules.Rule, position: Position) Allocator.Error!?*Rule {
@@ -1093,26 +1153,16 @@ pub fn build(options: BuildOptions, parsed: *const css.rules.Rule, position: Pos
     switch (parsed.kind) {
         .qualified => {
             if (parsed.prelude.len == 0) return null;
-            var parsed_selector = parseSheetSelector(a, try a.dupe(u8, parsed.prelude), options.parse.namespaces, if (options.nesting) |n| n.kind else null, options.parse.user_agent) catch |err| switch (err) {
+            const parsed_selector = parseSheetSelector(a, try a.dupe(u8, parsed.prelude), options.parse.namespaces, if (options.nesting) |n| n.kind else null, options.parse.user_agent) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 // "A style rule whose selector is invalid is dropped."
                 else => return null,
             };
-            const prelude = parsed_selector.text;
-            var owns_prelude = true;
-            errdefer if (owns_prelude) a.free(prelude);
-            var owns_selectors = true;
-            errdefer if (owns_selectors) parsed_selector.selectors.deinit();
-            var declarations = try DeclarationBlock.fromDeclarations(options.parse, parsed.declarations);
-            var owns_payload = true;
-            errdefer if (owns_payload) declarations.deinit();
-            const resolved = try resolveIfNeeded(a, &parsed_selector.selectors, options.nesting, parsed.children.len != 0);
-            errdefer if (owns_payload) freeResolved(a, resolved);
-            // make consumes the prelude even when its Rule allocation fails.
-            owns_prelude = false;
-            const rule = try make(a, prelude, .{ .style = .{ .selectors = parsed_selector.selectors, .block = declarations, .resolved = resolved } });
-            owns_payload = false;
-            owns_selectors = false;
+            const declarations = DeclarationBlock.fromDeclarations(options.parse, parsed.declarations) catch |err| {
+                freeSelector(a, parsed_selector);
+                return err;
+            };
+            const rule = try styleRule(options, parsed_selector, declarations, parsed.children.len != 0);
             errdefer rule.unref();
             try buildChildren(options, rule, parsed.children);
             return rule;

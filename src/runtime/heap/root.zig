@@ -4512,8 +4512,17 @@ pub const Engine = struct {
                 invariant.assert(len == words * 8, @src());
                 @memset(block[0 .. words * 8], byte);
             },
-            else => @memset(block[0..len], byte),
+            else => if (len >= 128 and len <= 256) fillTwice(block, len, byte) else @memset(block[0..len], byte),
         }
+    }
+
+    /// `fillHeld` of 128 to 256 bytes, as the State of an event, a URL or an
+    /// observer is: the first 128 and the last 128, whatever is between them
+    /// twice. A call to memset was 71 instructions of each event's end.
+    inline fn fillTwice(block: [*]u8, len: usize, byte: u8) void {
+        invariant.assert(len >= 128, @src());
+        block[0..128].* = @splat(byte);
+        block[len - 128 ..][0..128].* = @splat(byte);
     }
 
     /// Read what the frees of the span at `key` need of it into `g`; false,

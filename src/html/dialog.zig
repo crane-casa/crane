@@ -6,6 +6,7 @@ const dom = @import("dom");
 const webidl = @import("webidl");
 const form_associated = @import("form_associated.zig");
 const close_watchers = @import("close_watchers.zig");
+const pointer_point = @import("pointer_point.zig");
 
 /// Form submission step 11.3–5. The caller owns a passed value: closing the
 /// dialog dispatches beforetoggle, which can replace the submitter's attribute.
@@ -37,9 +38,13 @@ fn flatParent(node: *runtime.Instance) ?*runtime.Instance {
     return parent;
 }
 
-/// HTML "nearest clicked dialog", steps 3–5. Element-origin input supplies
-/// an actual hit target; backdrop hit testing belongs to the layout host.
-fn nearestClickedDialog(target: *runtime.Instance) ?*runtime.Instance {
+/// HTML "nearest clicked dialog" for an event at `point` of the page's viewport,
+/// null where the pointer is nowhere.
+fn nearestClickedDialog(target: *runtime.Instance, point: ?pointer_point.Point) ?*runtime.Instance {
+    // Step 2: a modal dialog that the pointer is outside of has the event for its
+    // ::backdrop.
+    if (point) |at| if (dom.dialog.isModal(target) and form_associated.hasAttribute(target, "open") and pointer_point.isOutside(target, at)) return null;
+    // Steps 3-5.
     var current: ?*runtime.Instance = target;
     while (current) |node| : (current = flatParent(node)) {
         if (node.stateAs(interfaces.HTMLDialogElement.State) != null and
@@ -49,14 +54,14 @@ fn nearestClickedDialog(target: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// HTML 4.11.5 "light dismiss open dialogs", called after popover dismiss
-/// for trusted pointerdown/up, independently of event cancellation.
-pub fn lightDismiss(target: *runtime.Instance, down: bool) void {
+/// for trusted pointerdown/up at `point`, independently of event cancellation.
+pub fn lightDismiss(target: *runtime.Instance, point: ?pointer_point.Point, down: bool) void {
     const state = (dom.top_layer.ofElement(target, false) catch null) orelse return;
     // 3. An empty list preserves the target for BOTH pointer events. A later
     // press can observe it if a dialog opens after that press's pointerdown
     // (Q47, 2026-10-29). Do not move target cleanup before this return.
     if (state.lastOpenDialog() == null) return;
-    const ancestor = nearestClickedDialog(target);
+    const ancestor = nearestClickedDialog(target, point);
     if (down) {
         // 5.
         state.setDialogPointerdownTarget(ancestor);

@@ -16,60 +16,80 @@
 //! That parse is a function of three strings - the href, the document base
 //! URL's serialization and the document's encoding - and of the blob URL
 //! store, whose entry only the url's ORIGIN reads (dom.hyperlink_url_origin
-//! keeps it, from "set the url" time). So the record step 3 makes is kept
-//! here, with its blob URL entry let go, and given back to a getter while
-//! the three strings are the ones it was parsed from: a change of href, a
-//! <base> inserted, changed or removed, the document's URL changed
-//! (pushState, an about: base), the encoding changed, the element adopted
-//! into another document - each makes the next getter parse again. The key
-//! is the inputs themselves rather than a signal that they changed: Gecko
-//! keeps a link's parsed URI the same way (Link::mCachedURI) but resets it on
-//! a base change only for the links Document::RefreshLinkHrefs finds in
-//! mStyledLinks - those registered for :visited - so an unregistered link can
-//! keep a stale URI (dom/base/Link.cpp, Document.cpp at firefox ac8fd43fe1).
-//! Blink resolves on every read through a per-document cache keyed by the
-//! base URL and the relative string (Document::CompleteURLWithOverride,
-//! url_cache_, core/dom/document.cc at chromium 215e11b8cc); WebKit parses
-//! on every read (HTMLAnchorElement::href -> Document::encodingParseURL).
+//! keeps it, from "set the url" time). So a Browser keeps the records that
+//! step 3 made last (`Recent`), each with its three strings and its blob URL
+//! entry let go, and gives one back to a getter for as long as the three
+//! strings are the ones it was parsed from: a change of href, a <base>
+//! inserted, changed or removed, the document's URL changed (pushState, an
+//! about: base), the encoding changed, the element adopted into another
+//! document - each makes the next getter parse again, and nothing has to
+//! say so. The key is the inputs themselves: Gecko keeps a link's parsed URI
+//! on the link (Link::mCachedURI) and resets it on a base change only for the
+//! links Document::RefreshLinkHrefs finds in mStyledLinks - those registered
+//! for :visited - so an unregistered link can keep a stale URI
+//! (dom/base/Link.cpp, Document.cpp at firefox ac8fd43fe1). Blink resolves on
+//! every read through a per-document cache keyed by the base URL and the
+//! relative string (Document::CompleteURLWithOverride, url_cache_,
+//! core/dom/document.cc at chromium 215e11b8cc); WebKit parses on every read
+//! (HTMLAnchorElement::href -> Document::encodingParseURL).
 //!
-//! The record lives in the element's rare block (`node_rare_data.Field.
-//! hyperlink_url`), made by the first getter and freed with the element or
-//! when the href changes ("set the url", `forget`).
+//! NOT ON THE LINK, where the record was until GitHub #963. A page reads the
+//! parts of a link's url one after another - its origin, its path, its search -
+//! and then the next link's: a router's click, a list of links that is
+//! filtered. Kept on each, a url was four allocations for one read, and an
+//! element that owned something: a link that script made, asked and dropped
+//! took 14,700 instructions, 11,400 of them for the url. Blink's cache is the
+//! model; it is a Browser's here, for a url says nothing of whose it is.
 
 const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
 const api_parser = @import("api_parser");
-const rare_data = @import("node_rare_data.zig");
+const node_base = @import("node_base.zig");
 const encoding_parse = @import("encoding_parse.zig");
 const document_internals = @import("document_internals.zig");
 
 pub const URLRecord = api_parser.URLRecord;
-pub const URLText = api_parser.URLText;
 
-/// The element's parsed url and what it was parsed from.
-pub const Kept = struct {
+/// The part of a url that a getter answers.
+pub const Part = api_parser.URLPart;
+
+/// How many urls a Browser keeps, each in one place (`placeOf`): a page's menu, or a screen of its list.
+const kept_urls = 64;
+
+/// The urls that a Browser's links were asked for last, parsed. A side table of its scope, of its window agent's thread.
+pub const Recent = struct {
     allocator: std.mem.Allocator,
+    urls: [kept_urls]?*Kept = @splat(null),
+
+    pub fn init(allocator: std.mem.Allocator) Recent {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Recent) void {
+        for (&self.urls) |*place| {
+            const kept = place.* orelse continue;
+            place.* = null;
+            kept.destroy(self.allocator);
+        }
+    }
+};
+
+/// A parsed url and what it was parsed from.
+const Kept = struct {
     record: URLRecord,
-    /// `record`, serialized, once a getter has asked for a part of it (`textOf`).
-    text: ?URLText = null,
-    /// The href, then the document base URL, then the encoding's name, in
-    /// one block: what `record` was parsed from.
+    /// The href, then the document base URL, then the encoding's name, in one block.
     key: []u8,
     href_len: usize,
     base_len: usize,
 
     fn matches(self: *const Kept, href: []const u8, base: []const u8, encoding: []const u8) bool {
-        if (self.href_len != href.len or self.base_len != base.len) return false;
-        if (self.key.len != href.len + base.len + encoding.len) return false;
+        if (self.href_len != href.len or self.base_len != base.len or self.key.len != href.len + base.len + encoding.len) return false;
         return std.mem.eql(u8, self.key[0..href.len], href) and
             std.mem.eql(u8, self.key[href.len..][0..base.len], base) and
             std.mem.eql(u8, self.key[href.len + base.len ..], encoding);
     }
 
-    pub fn destroy(self: *Kept) void {
-        const allocator = self.allocator;
-        if (self.text) |*text| text.deinit(allocator);
+    fn destroy(self: *Kept, allocator: std.mem.Allocator) void {
         self.record.deinit();
         allocator.free(self.key);
         allocator.destroy(self);
@@ -77,80 +97,67 @@ pub const Kept = struct {
 };
 
 /// The url "set the url" gives `element` whose href is `href` (borrowed), as
-/// a getter reads it after "reinitialize url": the kept record when it was
-/// parsed from the same href, base URL and encoding, else parsed now (and
-/// kept). Null when the href does not parse (failure: the url is null).
-/// BORROWED until the element's next getter or href change.
+/// a getter reads it after "reinitialize url": the record kept of the same
+/// href, base URL and encoding, else parsed now, and kept. Null when the href
+/// does not parse (failure: the url is null).
+/// BORROWED until the next url of a link of the Browser is asked for.
 pub fn of(element: *runtime.Instance, href: []const u8) error{OutOfMemory}!?*const URLRecord {
-    return &((try keptOf(element, href)) orelse return null).record;
-}
-
-/// The url of `of`, serialized, which a getter returns a part of. BORROWED as `of`'s record is.
-pub fn textOf(element: *runtime.Instance, href: []const u8) !?*const URLText {
-    const kept = (try keptOf(element, href)) orelse return null;
-    if (kept.text == null) kept.text = try .of(kept.allocator, &kept.record);
-    return &kept.text.?;
-}
-
-fn keptOf(element: *runtime.Instance, href: []const u8) error{OutOfMemory}!?*Kept {
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse element;
-    const base = document_internals.documentBaseURL(document) orelse "";
+    const document = node_base.ofState(element.state).documentInstance() orelse element;
+    const base = document_internals.ownBaseURL(document) orelse document_internals.documentBaseURL(document) orelse "";
     const encoding = document_internals.getEncoding(document) orelse "";
-    const access = rare_data.access(element);
-    if (access) |a| {
-        if (rare_data.get(a.holder.*, .hyperlink_url)) |kept| {
-            if (kept.matches(href, base, encoding)) return kept;
-        }
+    const recent = try runtime.BrowserScope.ofInstance(element).table(.link_urls, Recent);
+    const place = &recent.urls[placeOf(href)];
+    if (place.*) |kept| if (kept.matches(href, base, encoding)) return &kept.record;
+    return if (try parse(recent, place, element, href, base, encoding)) |kept| &kept.record else null;
+}
+
+/// `part` of the url of `of`, or null where `of` answers null. BORROWED as `of`'s record is; `error.Elsewhere` for an origin that
+/// is not in the url's text.
+pub inline fn partOf(element: *runtime.Instance, href: []const u8, comptime part: Part) error{ OutOfMemory, Elsewhere }!?[]const u8 {
+    const url = (try of(element, href)) orelse return null;
+    if (part != .origin) return url.at.get(url.text, part);
+    return switch (url.origin()) {
+        .beginning => url.text[0..url.at.host_end],
+        .none => "null",
+        .elsewhere => error.Elsewhere,
+    };
+}
+
+/// Where the url of `href` is kept: by every byte of it, for the links of a page differ in their middle as often as in their end.
+fn placeOf(href: []const u8) usize {
+    const odd = 0x9E37_79B9_7F4A_7C15;
+    var mixed: u64 = href.len;
+    var at: usize = 0;
+    while (at + 8 < href.len) : (at += 8) {
+        mixed = (mixed ^ std.mem.readInt(u64, href[at..][0..8], .little)) *% odd;
+        mixed ^= mixed >> 32;
     }
-    const allocator = element.ctx.allocator;
+    var end: u64 = 0;
+    if (href.len >= 8) end = std.mem.readInt(u64, href[href.len - 8 ..][0..8], .little) else for (href) |byte| end = end << 8 | byte;
+    return @intCast(((mixed ^ end) *% odd) >> comptime (64 - @as(comptime_int, std.math.log2_int(usize, kept_urls))));
+}
+
+noinline fn parse(recent: *Recent, place: *?*Kept, element: *runtime.Instance, href: []const u8, base: []const u8, encoding: []const u8) error{OutOfMemory}!?*Kept {
+    const allocator = recent.allocator;
     // 3. Let url be the result of encoding-parsing a URL given this
     //    element's href content attribute's value, relative to this
     //    element's node document.
-    var record = (try encoding_parse.encodingParse(allocator, element, href)) orelse {
-        forget(element);
-        return null;
-    };
+    var record = (try encoding_parse.encodingParse(allocator, element, href)) orelse return null;
     // The blob URL entry is the origin's alone, which "set the url" captured
     // (dom.hyperlink_url_origin): a kept record holds no Blob.
     if (record.blob_url_entry) |entry| {
         entry.release();
         record.blob_url_entry = null;
     }
-    const holder = (access orelse {
-        // No rare block to keep it in (not an element): parsed, not kept.
-        record.deinit();
-        return error.OutOfMemory;
-    }).holder;
-    const kept = allocator.create(Kept) catch {
-        record.deinit();
-        return error.OutOfMemory;
-    };
-    const key = allocator.alloc(u8, href.len + base.len + encoding.len) catch {
-        allocator.destroy(kept);
-        record.deinit();
-        return error.OutOfMemory;
-    };
+    errdefer record.deinit();
+    const key = try allocator.alloc(u8, href.len + base.len + encoding.len);
+    errdefer allocator.free(key);
+    const kept = try allocator.create(Kept);
     @memcpy(key[0..href.len], href);
     @memcpy(key[href.len..][0..base.len], base);
     @memcpy(key[href.len + base.len ..], encoding);
-    kept.* = .{ .allocator = allocator, .record = record, .key = key, .href_len = href.len, .base_len = base.len };
-    // 4. If url is not failure, then set this element's url to url.
-    if (rare_data.get(holder.*, .hyperlink_url)) |old| {
-        rare_data.clear(holder, .hyperlink_url);
-        old.destroy();
-    }
-    rare_data.put(rare_data.contextOf(element), holder, .hyperlink_url, kept) catch {
-        kept.destroy();
-        return error.OutOfMemory;
-    };
+    kept.* = .{ .record = record, .key = key, .href_len = href.len, .base_len = base.len };
+    if (place.*) |old| old.destroy(allocator);
+    place.* = kept;
     return kept;
-}
-
-/// "Set the url" step 1, for what is kept here: the element's url is null
-/// until a getter parses its new href (the href changed, or went).
-pub fn forget(element: *runtime.Instance) void {
-    const access = rare_data.access(element) orelse return;
-    const kept = rare_data.get(access.holder.*, .hyperlink_url) orelse return;
-    rare_data.clear(access.holder, .hyperlink_url);
-    kept.destroy();
 }
