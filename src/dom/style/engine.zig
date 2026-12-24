@@ -1087,7 +1087,12 @@ pub const StyleEngine = struct {
             try features.addContents(contents);
         };
         for (active.sheets.items) |s| try features.addContents(s.contents);
-        for (active.scopes.values()) |*scope| for (scope.sheets.items) |s| try features.addContents(s.contents);
+        // Each component of a page has the one sheet of its kind.
+        var added: std.AutoHashMapUnmanaged(*const Contents, void) = .empty;
+        defer added.deinit(self.allocator);
+        for (active.scopes.values()) |*scope| for (scope.sheets.items) |s| {
+            if (!(try added.getOrPut(self.allocator, s.contents)).found_existing) try features.addContents(s.contents);
+        };
         rare.invalidation.features = features;
         return features;
     }
