@@ -315,6 +315,10 @@ scroll-axis-lock: auto
 scroll-marker-group: none
 scroll-target-group: none
 -webkit-box-orient: horizontal
+-webkit-box-align: stretch
+-webkit-box-flex: 0
+-webkit-box-ordinal-group: 1
+-webkit-box-pack: start
 transform: none
 transform-origin: 50% 50%
 transform-box: view-box

@@ -90,9 +90,10 @@ test "a node's State nests no EventTarget level: the NodeBase is at its first by
     try testing.expect(@FieldType(interfaces.Node.State, "base") == void);
     try testing.expectEqual(@as(usize, 0), dom.node_base.offset_in_state);
     try testing.expectEqual(@sizeOf(NodeBase), @sizeOf(interfaces.Node.State));
-    // EventTarget's own State is what it was, for every target that is no
-    // node: the list's address and the live word.
-    try testing.expectEqual(@as(usize, 16), @sizeOf(interfaces.EventTarget.State));
+    // EventTarget's own State, for every target that is no node: the list's
+    // address, the live word, and room for the first listener (lane evt657
+    // round 50, tests/html/evt657_r50_first_listener_test.zig).
+    try testing.expectEqual(@as(usize, 8 + 8 + 40), @sizeOf(interfaces.EventTarget.State));
 }
 
 test "the node type is one byte and the State chain's live bits are the byte beside it" {

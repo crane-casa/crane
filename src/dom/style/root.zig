@@ -25,6 +25,7 @@ pub const font_hints = @import("font_hints.zig");
 pub const matched_properties_cache = @import("matched_properties_cache.zig");
 pub const media_texts = @import("media_texts.zig");
 pub const match_sharing = @import("match_sharing.zig");
+pub const painted = @import("painted.zig");
 pub const highlights = @import("highlights.zig");
 pub const css_attributes = @import("css_attributes.zig");
 pub const member_values = @import("member_values.zig");
@@ -34,6 +35,7 @@ pub const invalidation = @import("invalidation.zig");
 pub const designations = @import("designations.zig");
 pub const text_facts = @import("text_facts.zig");
 pub const custom_names = @import("custom_names.zig");
+pub const container_sizes = @import("container_sizes.zig");
 
 pub const StyleEngine = engine.StyleEngine;
 pub const SheetRecord = sheet.SheetRecord;
@@ -134,6 +136,7 @@ test {
     _ = engine;
     _ = ua_sheet;
     _ = matched_properties_cache;
+    _ = painted;
     _ = css_attributes;
     _ = member_values;
 }

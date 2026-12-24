@@ -65,6 +65,13 @@ pub const InternalState = struct {
         value: *runtime.Instance,
         edge: same_object.Traced = .{ .slot = .{ .name = "crypto" } },
     } = null,
+    /// Prioritized Task Scheduling 4.1.1: this worker's Scheduler, kept by a
+    /// collector-traced edge.
+    scheduler: ?struct {
+        owner: *runtime.Instance,
+        value: *runtime.Instance,
+        edge: same_object.Traced = .{ .slot = .{ .name = "scheduler" } },
+    } = null,
     /// Trusted Types 4.1: this worker's trusted type policy factory, kept by a
     /// collector-traced edge.
     trusted_types: ?struct {
@@ -199,6 +206,7 @@ pub const InternalState = struct {
             caches.value.releaseIfUnwrapped(caches.generation);
         }
         if (self.crypto) |*crypto| crypto.edge.release(crypto.owner);
+        if (self.scheduler) |*scheduler| scheduler.edge.release(scheduler.owner);
         if (self.trusted_types) |*factory| factory.edge.release(factory.owner);
         if (self.fonts) |*set| set.edge.release(set.owner);
         // The WorkerLocation and WorkerNavigator objects are the wrapper
@@ -306,8 +314,10 @@ pub fn installHooks() void {
             .performance = &settingsPerformance,
             .crypto = &settingsCrypto,
             .trusted_types = &settingsTrustedTypes,
+            .scheduler = &settingsScheduler,
         },
         .time_origin = &settingsTimeOrigin,
+        .made_scheduler = &madeScheduler,
         .cookie_jar = &settingsCookieJar,
         .policy_container = &settingsPolicyContainer,
         .reporting = &settingsReporting,
@@ -485,6 +495,30 @@ fn settingsCaches(instance: *runtime.Instance) anyerror!*runtime.Instance {
 fn settingsTimeOrigin(instance: *runtime.Instance) ?i64 {
     const internal = instance.getState(State).own._internal orelse return null;
     return internal.time_origin_ns;
+}
+
+/// Prioritized Task Scheduling 4.1.1: one Scheduler per global, reached
+/// through the settings hook. "Initialized as a new Scheduler", it is made
+/// when it is first asked for: nobody can tell.
+fn settingsScheduler(instance: *runtime.Instance) anyerror!*runtime.Instance {
+    const state = instance.stateAs(State) orelse return error.InvalidStateError;
+    const internal = state.own._internal orelse return error.InvalidStateError;
+    if (internal.scheduler) |scheduler| return scheduler.value;
+    const scheduler = try interfaces.Scheduler.init(internal.allocator, instance.ctx);
+    internal.scheduler = .{ .owner = instance, .value = scheduler };
+    // Kept only once the edge is drawn (lane traceerr1).
+    internal.scheduler.?.edge.hold(instance, scheduler) catch |err| {
+        internal.scheduler = null;
+        runtime.gc.releaseOwned(scheduler);
+        return err;
+    };
+    return scheduler;
+}
+
+fn madeScheduler(instance: *runtime.Instance) ?*runtime.Instance {
+    const state = instance.stateAs(State) orelse return null;
+    const internal = state.own._internal orelse return null;
+    return if (internal.scheduler) |scheduler| scheduler.value else null;
 }
 
 /// WebCrypto §10: each worker global gets its own Crypto instance.

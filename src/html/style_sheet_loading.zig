@@ -114,6 +114,20 @@ const Kind = enum {
     inserted_import,
 };
 
+/// What the owner of a load names it by, until it lets the name go: the load may have ended before (`find`).
+pub const Name = struct {
+    /// Where the load is, or was.
+    at: ?*const Load = null,
+    /// Its number, which no other load has: another may have come to its place.
+    id: u64 = 0,
+
+    pub const none: Name = .{};
+
+    pub fn isNone(self: Name) bool {
+        return self.at == null;
+    }
+};
+
 const Load = struct {
     id: u64,
     kind: Kind,
@@ -178,6 +192,10 @@ const Load = struct {
     import_root_encoding: ?*const stylesheet_encoding.Encoding = null,
     import_root_origin_clean: bool = true,
 
+    fn name(self: *const Load) Name {
+        return .{ .at = self, .id = self.id };
+    }
+
     /// The load's element and document are weak links (refcount step 5i: a
     /// style sheet owner's registration never counts - the queued event's
     /// `event_ref` is the load's only reference): once weak references see
@@ -233,22 +251,32 @@ const Sheet = struct {
 
 // Every load whose event has not yet fired is on the list of its element's
 // realm (runtime.ContextData objects(.style_sheet_loads); `Load.realm`): the
-// element's style sheet load, found through its element - by the element's
-// owner (cancel, abandon), its end (elementGone) and its modulepreload's
-// fetch - and through its node document's realm by "abort a document" and
-// the load event's delay. It was one list per thread, every realm's loads in
-// it, never given back. An element adopted from another realm before its load
-// began keeps the load on its own realm's list, which its realm's end
-// discards.
+// element's style sheet load, found by the name its element keeps of it
+// (`Name`) - by the element's owner (cancel, abandon), its end (elementGone)
+// and its modulepreload's fetch - and through its node document's realm by
+// "abort a document" and the load event's delay. It was one list per thread,
+// every realm's loads in it, never given back. An element adopted from another
+// realm before its load began keeps the load on its own realm's list, which
+// its realm's end discards.
+//
+// Nothing that a page does once for each of its style elements goes over the
+// list: a script that makes a thousand of them has a thousand loads on it until
+// it ends, as each keeps its place until its event has fired.
 
 /// The loads of `realm` whose event has not yet fired (BORROWED: one that
 /// ends leaves it, so a walk that can end one re-reads it).
 fn loadsIn(realm: runtime.Context) []const *Load {
     return @ptrCast(realm.objects(.style_sheet_loads).items);
 }
-/// The next load's id: a load is looked up by id only in its own realm's
-/// list (`loadsIn`), so an id needs no owner - only uniqueness.
-// process-wide: an id counter whose only property is uniqueness in the process (a load is found by id only in its realm's list); written with an atomic fetch-add from every thread that loads a style sheet, it carries no state of any instance.
+
+/// Those of them that insertRule()'s @import rules started (BORROWED, as `loadsIn`).
+fn insertedImportsIn(realm: runtime.Context) []const *Load {
+    return @ptrCast(realm.objects(.inserted_import_loads).items);
+}
+
+/// The next load's id: a load is looked up by its name only in its own realm's
+/// list (`find`), so an id needs no owner - only uniqueness.
+// process-wide: an id counter whose only property is uniqueness in the process (a load is found by its name only in its realm's list); written with an atomic fetch-add from every thread that loads a style sheet, it carries no state of any instance.
 var next_id: std.atomic.Value(u64) = .init(1);
 
 // ============================================================================
@@ -322,10 +350,14 @@ fn mediaMatches(element: *runtime.Instance) bool {
 /// (lane unload1; tests/html/unload1_shadow_frames_test.zig).
 pub fn blockingMayHaveEnded(document: *runtime.Instance) void {
     const realm = document.ctx;
+    const allocator = realm.allocator;
+    var children = dom.navigables.childNavigablesInAllTreesOf(document, allocator);
+    defer children.deinit(allocator);
+    // With no frame in it the document is the only one to wake, and nothing is read after.
+    if (children.items.len == 0) return dom.document_lifecycle.loadDelayMayHaveEnded(document);
     const generation = runtime.SlabAllocator.generationOf(document);
     const parent_pin: ?engine.Owned = if (realm.hasEngine()) engine.retainValue(realm, .{ .instance = document }) catch return else null;
     defer if (parent_pin) |pin| pin.release();
-    const allocator = realm.allocator;
     const Child = struct {
         document: *runtime.Instance,
         generation: u64,
@@ -338,8 +370,6 @@ pub fn blockingMayHaveEnded(document: *runtime.Instance) void {
         for (snapshot.items) |child| child.pin.release();
         snapshot.deinit(allocator);
     }
-    var children = dom.navigables.childNavigablesInAllTreesOf(document, allocator);
-    defer children.deinit(allocator);
     for (children.items) |child| {
         const child_document: *runtime.Instance = @ptrCast(@alignCast(child.browsing_context.getActiveDocument() orelse continue));
         if (!child_document.ctx.hasEngine()) continue;
@@ -468,19 +498,19 @@ fn discardRealm(realm: runtime.Context) void {
 /// HTML "default fetch and process the linked resource" for `element`, a
 /// link element whose stylesheet link is to be fetched: create a link
 /// request from its options, fetch it, and then its critical subresources.
-/// The load's id, or null when there is nothing to fetch ("If request is
+/// The load's name, or none when there is nothing to fetch ("If request is
 /// null, then return": the href does not parse) - and then no event fires.
-pub fn startLink(element: *runtime.Instance, options: LinkOptions, parser_sheet_enabled: bool) ?u64 {
+pub fn startLink(element: *runtime.Instance, options: LinkOptions, parser_sheet_enabled: bool) Name {
     // "Create a link request", step 1: "Assert: options's href is not the
     // empty string" - the caller returns before an empty one.
-    const id = startLinkFetch(element, .stylesheet, options, .style) orelse return null;
-    const load = find(element.ctx, id) orelse return null;
+    const name = startLinkFetch(element, .stylesheet, options, .style);
+    const load = find(element.ctx, name) orelse return .none;
     load.blocks_scripts = parser_sheet_enabled;
     // The stylesheet link type's linked resource fetch setup steps, step 4:
     // "If el is potentially render-blocking, then block rendering on el" -
     // a link the parser made is implicitly so (4.6.7.23).
     blockRenderingFor(load, options.parser_created);
-    return id;
+    return name;
 }
 
 /// HTML "block rendering" on the load's element when it is potentially
@@ -552,21 +582,21 @@ fn unblockRenderingFor(load: *Load) void {
 /// element whose preload link is to be fetched, `destination` its `as`
 /// attribute's state translated ("translate a preload destination"): the
 /// preload steps' fetch, then `error` at the element for a network error and
-/// `load` otherwise. The load's id, or null when nothing is fetched.
+/// `load` otherwise. The load's name, or none when nothing is fetched.
 ///
 /// Steps 6-7 and 11-12, the preload entry and its commit to the document's
 /// map of preloaded resources, are the request's (`link_preload`): Fetch
 /// step 11 makes the entry, and the response handed over whole fills it
 /// (fetch.internal.document_resources, dom.document_resources), for a later
 /// fetch of the same preload key to consume.
-pub fn startPreload(element: *runtime.Instance, options: LinkOptions, destination: fetch.internal.Destination) ?u64 {
+pub fn startPreload(element: *runtime.Instance, options: LinkOptions, destination: fetch.internal.Destination) Name {
     return startLinkFetch(element, .preload, options, destination);
 }
 
 /// HTML 4.6.8.19 steps 2-7: a link request with the empty destination,
 /// prefetch initiator and the element's CORS settings. The existing Load
 /// owns the fetch and its eventual load/error event.
-pub fn startPrefetch(element: *runtime.Instance, options: LinkOptions) ?u64 {
+pub fn startPrefetch(element: *runtime.Instance, options: LinkOptions) Name {
     return startLinkFetch(element, .prefetch, options, .empty);
 }
 
@@ -583,22 +613,22 @@ pub fn startPrefetch(element: *runtime.Instance, options: LinkOptions) ?u64 {
 ///
 /// Not done, stated: step 1.3's optional "fetch the descendants of and
 /// link" - the script's own imports.
-pub fn startModulePreload(element: *runtime.Instance, options: LinkOptions, destination: fetch.internal.Destination) ?u64 {
-    const load = newLoad(element, .modulepreload) orelse return null;
+pub fn startModulePreload(element: *runtime.Instance, options: LinkOptions, destination: fetch.internal.Destination) Name {
+    const load = newLoad(element, .modulepreload) orelse return .none;
     // `complete` and `release` can free the load.
-    const id = load.id;
+    const name = load.name();
     // Step 3: "A module preload destination is "json", "style", "text", or
     // a script-like destination."
     if (!(destination.isScriptLike() or destination == .json or destination == .style or destination == .text)) {
         load.failed = true;
         complete(load);
-        return id;
+        return name;
     }
     // Steps 4-5: encoding-parse the href relative to the node document;
     // failure is no fetch.
     const url = encodingParse(element, load.document, options.href) orelse {
         release(load, .settled);
-        return null;
+        return .none;
     };
     defer element.ctx.allocator.free(url);
     // Steps 7-13: the script fetch options - the crossorigin attribute's
@@ -617,9 +647,9 @@ pub fn startModulePreload(element: *runtime.Instance, options: LinkOptions, dest
     const preload = preload_allocator.create(ModulePreload) catch {
         load.failed = true;
         complete(load);
-        return id;
+        return name;
     };
-    preload.* = .{ .allocator = preload_allocator, .load_id = id, .realm = element.ctx };
+    preload.* = .{ .allocator = preload_allocator, .load = name, .realm = element.ctx };
     // The fetch counts as in flight from here: its client can run at once
     // (a task dropped by an ending loop).
     load.module_in_flight = true;
@@ -631,17 +661,17 @@ pub fn startModulePreload(element: *runtime.Instance, options: LinkOptions, dest
         load.failed = true;
         complete(load);
     }
-    return id;
+    return name;
 }
 
-/// A modulepreload's fetch, as its module loader's client. It names its load
-/// by id rather than by address: a load that ended first - its element went,
-/// or fetches again - is not found, and the fetch, which the module map
-/// still takes, ends with no event (WebKit's ScriptModuleLoader clears a
-/// loader's client the same way; Blink's ModuleMap keeps the fetch).
+/// A modulepreload's fetch, as its module loader's client. It keeps its
+/// load's name: a load that ended first - its element went, or fetches again -
+/// is not found, and the fetch, which the module map still takes, ends with no
+/// event (WebKit's ScriptModuleLoader clears a loader's client the same way;
+/// Blink's ModuleMap keeps the fetch).
 const ModulePreload = struct {
     allocator: std.mem.Allocator,
-    load_id: u64,
+    load: Name,
     /// The load's realm, whose list it is on (`Load.realm`): it outlives
     /// the load's element, which may be gone by the time the fetch ends.
     realm: runtime.Context,
@@ -654,10 +684,10 @@ const ModulePreload = struct {
     fn take(context: *anyopaque) ?*Load {
         const self: *ModulePreload = @ptrCast(@alignCast(context));
         const alloc = self.allocator;
-        const id = self.load_id;
+        const name = self.load;
         const realm = self.realm;
         alloc.destroy(self);
-        const load = find(realm, id) orelse return null;
+        const load = find(realm, name) orelse return null;
         if (!load.module_in_flight) return null;
         load.module_in_flight = false;
         load.in_flight -= 1;
@@ -678,40 +708,60 @@ const ModulePreload = struct {
     }
 };
 
-fn startLinkFetch(element: *runtime.Instance, kind: Kind, options: LinkOptions, destination: fetch.internal.Destination) ?u64 {
-    const load = newLoad(element, kind) orelse return null;
+fn startLinkFetch(element: *runtime.Instance, kind: Kind, options: LinkOptions, destination: fetch.internal.Destination) Name {
+    const load = newLoad(element, kind) orelse return .none;
     load.fetch_render_blocking = kind == .stylesheet and fetchRenderBlocking(load, options.parser_created);
     // `complete` can free the load: what is read after it is taken first.
-    const id = load.id;
+    const name = load.name();
     // Step 2: "Let url be the result of encoding-parsing a URL given
     // options's href, relative to options's base URL." Step 3: failure is
     // no request.
     const url = encodingParse(element, load.document, options.href) orelse {
         release(load, .settled);
-        return null;
+        return .none;
     };
     defer element.ctx.allocator.free(url);
     startFetch(load, url, null, options, destination);
     drainStatic(load);
     if (load.in_flight == 0 and !load.event_queued) complete(load);
-    return id;
+    return name;
 }
 
 /// HTML "update a style block" step 6 onwards, for `element`, a style
 /// element whose style sheet is `text`: fetch the sheet's critical
-/// subresources, then fire its event. The load's id, or null when none
+/// subresources, then fire its event. The load's name, or none when none
 /// could start (no event fires).
-pub fn startStyle(element: *runtime.Instance, text: []const u8, parser_created: bool) ?u64 {
-    const load = newLoad(element, .style) orelse return null;
-    load.fetch_render_blocking = fetchRenderBlocking(load, parser_created);
+pub fn startStyle(element: *runtime.Instance, text: []const u8, parser_created: bool) Name {
+    const load = newLoad(element, .style) orelse return .none;
     // `complete` can free the load (a realm with no event loop releases it
     // at once): what is read after it is taken first.
-    const id = load.id;
-    const document_allocator = load.document.ctx.allocator;
-    // The sheet's location is null: its imports resolve against the node
-    // document's base URL (CSSOM "style sheet base URL").
-    const base = interfaces.Node.get_baseURI(load.document) catch null;
-    defer if (base) |b| document_allocator.free(b);
+    const name = load.name();
+    startStyleImports(load, text, parser_created);
+    drainStatic(load);
+    // Without critical subresources the rules are immediately available
+    // to script (HTML 4.2.7), even though the load event runs in a task.
+    load.blocks_scripts = parser_created and load.in_flight > 0;
+    // 4.2.6 step 6: "If element's media attribute's value matches the
+    // environment and element is potentially render-blocking, then block
+    // rendering on element" - a style element the parser made is implicitly
+    // so.
+    blockRenderingFor(load, parser_created);
+    // "If the style sheet has no critical subresources, once the style sheet
+    // has been parsed and processed": now.
+    if (load.in_flight == 0 and !load.event_queued) complete(load);
+    return name;
+}
+
+/// Fetch the @import rules of `text`, the text of a style element that `load` is of. What their requests need of the element and its
+/// document is asked for where there are any: most style elements import nothing, and the media attribute, the base URL and the
+/// environment were read for each.
+fn startStyleImports(load: *Load, text: []const u8, parser_created: bool) void {
+    const requests = css.import_rules.importRequests(load.allocator, text) catch {
+        load.failed = true;
+        return;
+    };
+    defer css.import_rules.freeRequests(load.allocator, requests);
+    if (requests.len == 0) return;
     // A document no browsing context can show - a DOMParser or
     // createHTMLDocument document, an SVG resource document parsed in
     // secure static mode (SVG 2 §16.1.7.3; dom.style.svg_resources) -
@@ -726,20 +776,13 @@ pub fn startStyle(element: *runtime.Instance, text: []const u8, parser_created: 
     // import.html). A link in such a document already fetches nothing here
     // (it is not browsing-context connected, HTML 4.2.4). A document still
     // loading into its navigable is not gone.
-    if (dom.document_activity.activity(load.document, load.document_generation) != .gone) fetchImports(load, null, text, base);
-    drainStatic(load);
-    // Without critical subresources the rules are immediately available
-    // to script (HTML 4.2.7), even though the load event runs in a task.
-    load.blocks_scripts = parser_created and load.in_flight > 0;
-    // 4.2.6 step 6: "If element's media attribute's value matches the
-    // environment and element is potentially render-blocking, then block
-    // rendering on element" - a style element the parser made is implicitly
-    // so.
-    blockRenderingFor(load, parser_created);
-    // "If the style sheet has no critical subresources, once the style sheet
-    // has been parsed and processed": now.
-    if (load.in_flight == 0 and !load.event_queued) complete(load);
-    return id;
+    if (dom.document_activity.activity(load.document, load.document_generation) == .gone) return;
+    load.fetch_render_blocking = fetchRenderBlocking(load, parser_created);
+    // The sheet's location is null: its imports resolve against the node
+    // document's base URL (CSSOM "style sheet base URL").
+    const base = interfaces.Node.get_baseURI(load.document) catch null;
+    defer if (base) |b| load.document.ctx.allocator.free(b);
+    fetchRequests(load, null, requests, base);
 }
 
 /// CSS Cascade 5 "fetch an @import" for an @import rule CSSOM's insertRule()
@@ -785,7 +828,7 @@ pub fn installImportInserted() void {
 
 /// A style element whose block Content Security Policy blocked ("update a
 /// style block" step 5): no sheet is made, and the element fires `error`
-/// as one whose sheet failed would. The load's id, or null when none could
+/// as one whose sheet failed would. The load's name, or none when none could
 /// start (no event fires).
 ///
 /// Deviation, stated (golden rule 2, browser majority): HTML's step 5
@@ -796,27 +839,27 @@ pub fn installImportInserted() void {
 /// style-src-error-event-fires.html and style-src-inline-style-nonce-
 /// blocked-error-event.html, Chrome 2/2, Firefox 1/2, Safari 2/2 at
 /// wpt.fyi cc74d2669f. No whatwg/html issue asks for it.
-pub fn startBlockedStyle(element: *runtime.Instance) ?u64 {
-    const load = newLoad(element, .style) orelse return null;
+pub fn startBlockedStyle(element: *runtime.Instance) Name {
+    const load = newLoad(element, .style) orelse return .none;
     // `complete` can free the load.
-    const id = load.id;
+    const name = load.name();
     load.failed = true;
     complete(load);
-    return id;
+    return name;
 }
 
-/// The element fetches again, or no longer has a style sheet: the load `id`
+/// The element fetches again, or no longer has a style sheet: the load `name`
 /// ends, its fetches terminated, and its event does not fire - HTML
 /// "process the linked resource" step 2, "if el no longer creates an
 /// external resource link that contributes to the styling processing model,
 /// or if, since the resource in question was fetched, it has become
 /// appropriate to fetch it again".
-pub fn cancel(element: *runtime.Instance, id: u64) void {
-    const load = find(element.ctx, id) orelse return;
+pub fn cancel(element: *runtime.Instance, name: Name) void {
+    const load = find(element.ctx, name) orelse return;
     terminateFetches(load);
     if (load.event_queued) {
         load.superseded = true;
-        if (load.documentIsLive()) queueBlockingMayHaveEnded(load.document);
+        if (mayHaveHeld(load)) queueBlockingMayHaveEnded(load.document);
         return;
     }
     release(load, .mutation);
@@ -826,35 +869,47 @@ pub fn cancel(element: *runtime.Instance, id: u64) void {
 /// load still fetching the sheet's critical subresources ends with no event,
 /// as the sheet has no element to fire it at any more. One whose event is
 /// already queued still fires it: the task is in the queue.
-pub fn abandon(element: *runtime.Instance, id: u64) void {
-    const load = find(element.ctx, id) orelse return;
+pub fn abandon(element: *runtime.Instance, name: Name) void {
+    const load = find(element.ctx, name) orelse return;
     if (load.event_queued) {
+        const held = mayHaveHeld(load);
         load.blocks_scripts = false;
         load.delays_load = false;
-        if (load.documentIsLive()) queueBlockingMayHaveEnded(load.document);
+        if (held) queueBlockingMayHaveEnded(load.document);
         return;
     }
     terminateFetches(load);
     release(load, .mutation);
 }
 
-/// `element` is being destroyed: every load it has ends.
-pub fn elementGone(element: *runtime.Instance) void {
+/// Whether something may wait for the end of `load`, which its element gives up or whose event has fired: a script that it blocked, of
+/// its document or of a frame's in it, or the load event that it delayed. Of a document that has loaded nothing waits, nor does a page
+/// for what a frame of its loads after its own load (dom.document_lifecycle.loadUnderWay): the element that comes and goes in a page
+/// that is there wakes nobody.
+fn mayHaveHeld(load: *const Load) bool {
+    return load.documentIsLive() and (load.blocks_scripts or dom.document_lifecycle.loadUnderWay(load.document));
+}
+
+/// `element` is being destroyed, and its own load is `name`: every load it
+/// has ends. Those of before are over, or their event waits and does not fire
+/// (`cancel`), or does (`abandon`): and one that waits keeps the element, so
+/// that only the end of the realm or of the Browser comes before it, and then
+/// its task finds no element (`runEventTask`).
+pub fn elementGone(element: *runtime.Instance, name: Name) void {
+    if (find(element.ctx, name)) |load| endOf(load);
+    // What insertRule() has started for its sheet, which the element does not
+    // know of.
     var i: usize = 0;
-    while (i < loadsIn(element.ctx).len) {
-        const load = loadsIn(element.ctx)[i];
-        if (load.element != element or !load.elementIsLive()) {
-            i += 1;
-            continue;
-        }
-        terminateFetches(load);
-        if (load.event_queued) {
-            load.superseded = true;
-            i += 1;
-            continue;
-        }
-        release(load, .teardown);
+    while (i < insertedImportsIn(element.ctx).len) {
+        const load = insertedImportsIn(element.ctx)[i];
+        if (load.element == element and load.elementIsLive()) endOf(load) else i += 1;
     }
+}
+
+/// `load`'s element goes.
+fn endOf(load: *Load) void {
+    terminateFetches(load);
+    if (load.event_queued) load.superseded = true else release(load, .teardown);
 }
 
 // ============================================================================
@@ -863,8 +918,6 @@ pub fn elementGone(element: *runtime.Instance) void {
 
 fn newLoad(element: *runtime.Instance, kind: Kind) ?*Load {
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
-    var mode = interfaces.Document.get_compatMode(document) catch runtime.DOMString.initInterned("CSS1Compat");
-    defer mode.deinit(document.ctx.allocator);
     const allocator = element.ctx.allocator;
     const load = allocator.create(Load) catch return null;
     load.* = .{
@@ -876,22 +929,27 @@ fn newLoad(element: *runtime.Instance, kind: Kind) ?*Load {
         .document = document,
         .document_generation = runtime.SlabAllocator.generationOf(document),
         .realm = element.ctx,
-        .quirks = std.mem.eql(u8, mode.asSlice(), "BackCompat"),
+        .quirks = dom.document_internals.getMode(document) == .quirks,
     };
     element.ctx.addObject(.style_sheet_loads, load) catch {
+        allocator.destroy(load);
+        return null;
+    };
+    if (kind == .inserted_import) element.ctx.addObject(.inserted_import_loads, load) catch {
+        element.ctx.forgetObject(.style_sheet_loads, load);
         allocator.destroy(load);
         return null;
     };
     return load;
 }
 
-/// The load `id` of an element of `realm`, if it has not ended: on the
-/// realm's list.
-fn find(realm: runtime.Context, id: u64) ?*Load {
-    for (loadsIn(realm)) |load| {
-        if (load.id == id) return load;
-    }
-    return null;
+/// The load `name` of an element of `realm`, if it has not ended: on the
+/// realm's list. One that ended is not read, only its address is looked for,
+/// and a load that came to it since has a number of its own.
+fn find(realm: runtime.Context, name: Name) ?*Load {
+    const at = name.at orelse return null;
+    if (!realm.hasObject(.style_sheet_loads, at) or at.id != name.id) return null;
+    return @constCast(at);
 }
 
 /// Terminate every fetch `load` has running. Their clients hear nothing
@@ -981,6 +1039,7 @@ const Ending = enum {
 fn release(load: *Load, ending: Ending) void {
     unblockRenderingFor(load);
     load.realm.forgetObject(.style_sheet_loads, load);
+    if (load.kind == .inserted_import) load.realm.forgetObject(.inserted_import_loads, load);
     terminateFetches(load);
     for (load.sheets.items) |sheet| {
         load.allocator.free(sheet.url);
@@ -992,13 +1051,15 @@ fn release(load: *Load, ending: Ending) void {
     if (load.import_root_location) |l| load.allocator.free(l);
     const document = load.document;
     const document_live = load.documentIsLive();
+    const held = ending != .teardown and mayHaveHeld(load);
     load.allocator.destroy(load);
     // Font Loading 3 §3.1: the pending request has left loads. Mark the
     // next rendering turn; preserve the stylesheet event/blocking order.
     if (document_live and ending != .teardown) dom.style.engine.resource_loading.fontEnvironmentChanged(document);
-    if (document_live) switch (ending) {
+    if (held) switch (ending) {
         .settled => blockingMayHaveEnded(document),
         .mutation => queueBlockingMayHaveEnded(document),
+        // (Nothing is held then.)
         .teardown => {},
     };
 }
@@ -1017,11 +1078,11 @@ fn complete(load: *Load) void {
         return release(load, .settled);
     }
     // The queued task keeps the element alive: a link made by script,
-    // inserted and dropped still fires. The hold is a flag, so it is taken
-    // for an element's first waiting task and ended with its last.
+    // inserted and dropped still fires. Each of an element's waiting tasks
+    // has a keep of its own (engine.keepPlatformObjectAliveChecked counts).
     // An event whose element could not be kept is not queued (lane
     // traceerr1), as one with no loop to queue it on.
-    if (!otherEventQueued(load)) engine.keepPlatformObjectAliveChecked(load.element) catch {
+    engine.keepPlatformObjectAliveChecked(load.element) catch {
         log.warn("style sheet load event not queued: the element could not be kept", .{});
         return release(load, .settled);
     };
@@ -1031,14 +1092,6 @@ fn complete(load: *Load) void {
     // task: "queue an element task on the networking task source given
     // element" (dom.element_tasks, [ruling queuetask1-3]).
     dom.element_tasks.queueElementTask(load.element, .networking, &runEventTask, load, &dropEventTask) catch dropEventTask(load);
-}
-
-/// Whether another load of `load`'s element has its event task queued.
-fn otherEventQueued(load: *const Load) bool {
-    for (loadsIn(load.realm)) |other| {
-        if (other != load and other.element == load.element and other.event_queued and other.elementIsLive()) return true;
-    }
-    return false;
 }
 
 /// The element task: fire `load` or `error` at the element.
@@ -1063,7 +1116,7 @@ fn dropEventTask(data: ?*anyopaque) void {
 
 fn finishEventTask(load: *Load, ending: Ending) void {
     load.event_queued = false;
-    if (load.elementIsLive() and !otherEventQueued(load)) engine.releasePlatformObject(load.element);
+    if (load.elementIsLive()) engine.releasePlatformObject(load.element);
     load.event_ref.release(load.element);
     release(load, ending);
 }
@@ -1438,14 +1491,20 @@ fn fail(load: *Load) void {
     load.failed = true;
 }
 
-/// Fetch the @import rules of `text`, the sheet `sheet` fetched (null: the
-/// style element's own), resolving them against `base`.
-fn fetchImports(load: *Load, sheet: ?*Sheet, text: []const u8, base: ?[]const u8) void {
+/// Fetch the @import rules of `text`, which `sheet` fetched, resolving them
+/// against `base`.
+fn fetchImports(load: *Load, sheet: *Sheet, text: []const u8, base: []const u8) void {
     const requests = css.import_rules.importRequests(load.allocator, text) catch {
         load.failed = true;
         return;
     };
     defer css.import_rules.freeRequests(load.allocator, requests);
+    fetchRequests(load, sheet, requests, base);
+}
+
+/// Fetch what `requests` import, the @import rules of `sheet` (null: of the
+/// style element's own), resolving them against `base`.
+fn fetchRequests(load: *Load, sheet: ?*Sheet, requests: []const css.import_rules.ImportRequest, base: ?[]const u8) void {
     for (requests, 0..) |request, index| {
         // CSS Values "fetch a style resource" step 1: "If that failed,
         // return" - an import whose URL does not parse is not fetched.

@@ -1,6 +1,6 @@
 //! ins653 (GitHub #963): what an element keeps beside its attributes and its children - a control's value, an image's load, a
-//! form's names, a template's contents - is made when something is first written there or asked of it. Until then the element
-//! answers as one whose state stands and is as it was made.
+//! form's names, a script's flags, a link's sheet, a template's contents - is made when something is first written there or asked of
+//! it. Until then the element answers as one whose state stands and is as it was made.
 //!
 //! - Every member of the interface's own, the pseudo-classes, what a form sends and resets, what a copy says and what markup it
 //!   gives: asked of a new element each, and of one like it whose state was made first by a step that changes nothing.
@@ -39,7 +39,7 @@ const compare =
     \\};
     \\// Each makes the state of its kind of element and leaves it as it was.
     \\const makes = { input: (e) => { e.setCustomValidity('x'); e.setCustomValidity(''); }, textarea: (e) => { e.setCustomValidity('x'); e.setCustomValidity(''); }, form: (e) => e.elements.length, fieldset: (e) => { e.setCustomValidity('x'); e.setCustomValidity(''); }, output: (e) => { e.setCustomValidity('x'); e.setCustomValidity(''); },
-    \\  img: (e) => e.decode().catch(() => 0), canvas: (e) => { const w = e.getAttribute('width'); e.width = 5; w === null ? e.removeAttribute('width') : e.setAttribute('width', w); }, option: (e) => e.index, style: (e) => { e.append(''); e.firstChild.remove(); }, template: (e) => e.content, meter: (e) => e.labels, progress: (e) => e.labels, dialog: (e) => e.returnValue = '', details: (e) => 0, source: (e) => 0, optgroup: (e) => 0 };
+    \\  img: (e) => e.decode().catch(() => 0), canvas: (e) => { const w = e.getAttribute('width'); e.width = 5; w === null ? e.removeAttribute('width') : e.setAttribute('width', w); }, option: (e) => e.index, style: (e) => { e.append(''); e.firstChild.remove(); }, link: (e) => { document.body.append(e); e.remove(); }, script: (e) => { document.body.append(e); e.remove(); }, template: (e) => e.content, meter: (e) => e.labels, progress: (e) => e.labels, dialog: (e) => e.returnValue = '', details: (e) => 0, source: (e) => 0, optgroup: (e) => 0 };
     \\const attributes = [{}, { id: 'x', name: 'x', class: 'c' }, { value: '7', name: 'n' }, { type: 'checkbox', checked: '', name: 'n' }, { type: 'number', value: '3', min: '1', max: '2', name: 'n' }, { type: 'range', value: '7', name: 'n' }, { type: 'radio', name: 'n', value: 'r', required: '' }, { type: 'file', name: 'n' }, { type: 'submit' }, { type: 'date', value: '2026-12-23', name: 'n' }, { type: 'image', alt: 'a' },
     \\  { type: 'color', value: '#ff0000', name: 'n' }, { width: '20', height: '10', src: 'data:,x' }, { open: '', disabled: '', required: '' }, { label: 'l', selected: '', value: 'v' }, { max: '10', value: '4', placeholder: 'p', readonly: '' }];
     \\globalThis.differences = () => {

@@ -1609,7 +1609,7 @@ pub const Browser = struct {
         const document: ?*runtime.Instance = if (bc.getActiveDocument()) |d| @ptrCast(@alignCast(d)) else null;
         const integration = integrationOf(bc);
         const navigating = if (integration) |i| i.ongoing_navigation != .none else false;
-        const queued = if (bc.traversal_queue) |queue| queue.items.items.len > 0 or queue.running != null else false;
+        const queued = if (bc.traversal_queue) |queue| !queue.isIdle() else false;
         const loaded = if (document) |d| ((interfaces.Document.get_readyState(d) catch ._loading_) == ._complete_) else false;
         var navigating_to: ?[]const u8 = null;
         if (integration) |i| switch (i.ongoing_navigation) {

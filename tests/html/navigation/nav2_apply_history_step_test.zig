@@ -291,13 +291,15 @@ test "STATED DEVIATION (inline commits): a commit made inline while an apply run
     h.setCurrentEntry(frame, f0);
     // The other frame commits a cross-document push meanwhile.
     try h.commitDocument(other, "http://x.test/o1", null, "http://x.test", .push);
-    // The apply was settled: step 0 (its target), then the push at step 1 -
-    // which cleared the frame's f1 (forward of the target).
+    // The apply was settled: step 0 (its target), then the push at step 1. The
+    // frame's f1 (forward of the target) stays ahead of it for as long as the frame
+    // shows it (GitHub #1007).
     try testing.expect(!h.isApplying(5));
     try testing.expectEqual(@as(u32, 1), h.current_step);
     try testing.expectEqualStrings("http://x.test/o1", h.currentEntry(other).?.url);
-    try testing.expectEqual(f0, h.currentEntry(frame).?.id);
-    try testing.expectEqual(@as(usize, 1), h.entryCount(frame));
+    try testing.expectEqual(f0, h.listedCurrentEntry(frame).?.id);
+    try testing.expectEqual(@as(usize, 2), h.entryCount(frame));
+    try testing.expectEqual(@as(u32, 2), h.lateEntry(frame).?.step);
     // The changing frame's view stays held until its target is active; the
     // non-changing ones were released and read the push.
     try testing.expect(h.isViewHeld(frame));

@@ -6162,6 +6162,10 @@ struct IsolateData {
     /// Where a realm keeps the end of a walk that it prepared (iteratorEnd): a
     /// slot like those of `prepared_slots`, 0 before the first.
     uint16_t iterator_end_slot = 0;
+    /// The template of the objects that states are (continuationState), and where a realm keeps the one that it prepared: 0 before the
+    /// first. The template is reset by v8_Isolate_Dispose while the isolate lives.
+    uint16_t continuation_slot = 0;
+    Global<FunctionTemplate> continuation_template;
     /// Where a realm of this isolate keeps the prepared object of the
     /// interface whose registration index is the position here: the context's
     /// embedder-data slot, 0 for an interface no realm has wrapped an object
@@ -11741,6 +11745,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->dictionary_templates.clear();
             record->dictionary_shapes = {};
             record->iterator_result.Reset();
+            record->continuation_template.Reset();
             for (PropertyKey& kept : record->property_keys) kept.key.Reset();
         }
 
@@ -12619,9 +12624,8 @@ static void* realmEntryOf(Isolate* isolate, Local<Context> context) {
     IsolateData* record = isolateData(isolate);
     const uint32_t at = static_cast<uint32_t>(internal::ValueHelper::ValueAsAddress(*context));
     const bool known = record && record->last_context.context == at;
-#ifdef NDEBUG
-    if (known) return record->last_context.entry;
-#endif
+    // (A test asks V8 as well.)
+    if (known && !CRANE_FOR_TESTS) return record->last_context.entry;
     if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
     void* entry = context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
     assert(!known || record->last_context.entry == entry);
@@ -17756,6 +17760,106 @@ void v8_FunctionCallbackInfo_SetReturnEnd(const FunctionCallbackInfo<Value>* inf
     if (!end.IsEmpty()) info->GetReturnValue().Set(end);
 }
 
+// ----------------------------------------------------------------------------
+// The continuation state (engine.setContinuationState)
+//
+// V8 keeps one value with each promise reaction and each function of a microtask, the one that was current when it was made, and puts it
+// back while the job runs (Isolate::SetContinuationPreservedEmbedderData). Crane's is an object for each state, whose internal fields have
+// what the state hands on:
+//
+// - V8 traces them, so what a state has goes with the last job that waits with it.
+// - Nobody can ask the object anything. It has no prototype and no property, no script is ever given it, and a DevTools client neither
+//   finds it by a prototype nor gets it by its number in a heap snapshot (CraneInspector::isInspectableHeapObject).
+// - It never changes once it is current: jobs may have it by then. Whoever else has something to hand on - the place where a promise was
+//   made, GitHub #57 - takes fields of its own behind these, and makes a new object with what the current one has in the others.
+// ----------------------------------------------------------------------------
+
+/// ffi.zig `continuation_values_most` is the first two's number.
+enum ContinuationField : int { kContinuationValues, kContinuationFieldCount = kContinuationValues + 2 };
+
+/// The object of a new state, of the realm `ctx`, which is entered: a copy of the one that the realm prepared, for preparedObject's reasons
+/// and by its rules. Empty when V8 could not make it.
+static Local<Object> newContinuationState(Isolate* isolate, IsolateData* record, Local<Context> ctx) {
+    Local<Object> prepared = preparedIn(ctx, record->continuation_slot);
+    if (prepared.IsEmpty()) {
+        if (record->continuation_template.IsEmpty()) {
+            Local<FunctionTemplate> made = FunctionTemplate::New(isolate);
+            made->SetClassName(String::NewFromUtf8Literal(isolate, "ContinuationState", NewStringType::kInternalized));
+            made->InstanceTemplate()->SetInternalFieldCount(kContinuationFieldCount);
+            record->continuation_template.Reset(isolate, made);
+            record->continuation_slot = newPreparedSlot(record);
+        }
+        if (!record->continuation_template.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&prepared)) return Local<Object>();
+        if (!prepared->SetPrototype(ctx, Null(isolate)).FromMaybe(false)) return Local<Object>();
+        prepareIn(isolate, record, ctx, record->continuation_slot, prepared);
+    }
+    return prepared->Clone(isolate);
+}
+
+/// (Asked inside V8's heap walk too: it allocates nothing on V8's heap.)
+static bool isContinuationState(Isolate* isolate, IsolateData* record, Local<Object> object) {
+    if (record->continuation_template.IsEmpty()) return false;
+    HandleScope scope(isolate);
+    return record->continuation_template.Get(isolate)->HasInstance(object);
+}
+
+/// ffi.zig ContinuationValue.
+struct ContinuationValue {
+    Global<Value>* handle;
+    double number;
+    uint32_t kind;  // 0 undefined, 1 a handle, 2 a number
+};
+
+/// What runs now hands `values` on, their handles BORROWED, in a state of `context`'s realm. False, and what was current still is, for one
+/// that V8 could not make.
+bool v8_Isolate_SetContinuation(Isolate* isolate, Global<Context>* context, const ContinuationValue* values, size_t count) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || count > kContinuationFieldCount - kContinuationValues) return false;
+    HandleScope scope(isolate);
+    Local<Context> realm = context->Get(isolate);
+    Context::Scope entered(realm);
+    Local<Object> state = newContinuationState(isolate, record, realm);
+    if (state.IsEmpty()) return false;
+    for (size_t i = 0; i < count; i++) {
+        const ContinuationValue& given = values[i];
+        if (given.kind == 0) continue;
+        Local<Value> value = given.kind == 1 ? given.handle->Get(isolate) : Number::New(isolate, given.number).As<Value>();
+        state->SetInternalField(kContinuationValues + static_cast<int>(i), value);
+    }
+    isolate->SetContinuationPreservedEmbedderData(state);
+    return true;
+}
+
+/// What runs now hands nothing on from here. One write: no script runs, and an agent that is terminated does it as any other.
+void v8_Isolate_ClearContinuation(Isolate* isolate) {
+    isolate->SetContinuationPreservedEmbedderData(Local<Data>());
+}
+
+/// Whether what runs now has a state.
+bool v8_Isolate_HasContinuation(Isolate* isolate) {
+    HandleScope scope(isolate);
+    Local<Data> current = isolate->GetContinuationPreservedEmbedderData();
+    return !current.IsEmpty() && !(current->IsValue() && current.As<Value>()->IsUndefined());
+}
+
+/// The value at `place` of the state that what runs now has, into `out`: a new handle, which is the caller's, or a number. Undefined for no
+/// state, for another realm's than `context`'s, and for undefined.
+void v8_Isolate_ContinuationValue(Isolate* isolate, Global<Context>* context, size_t place, ContinuationValue* out) {
+    *out = {nullptr, 0, 0};
+    IsolateData* record = isolateData(isolate);
+    if (!record || place >= kContinuationFieldCount - kContinuationValues) return;
+    HandleScope scope(isolate);
+    Local<Data> current = isolate->GetContinuationPreservedEmbedderData();
+    if (current.IsEmpty() || !current->IsValue() || !current.As<Value>()->IsObject()) return;
+    Local<Object> state = current.As<Object>();
+    Local<Context> realm;
+    if (!isContinuationState(isolate, record, state) || !state->GetCreationContext(isolate).ToLocal(&realm) || realm != context->Get(isolate)) return;
+    Local<Value> value = state->GetInternalField(kContinuationValues + static_cast<int>(place)).As<Value>();
+    if (value->IsUndefined()) return;
+    if (value->IsNumber()) *out = {nullptr, value.As<Number>()->Value(), 2};
+    else *out = {trackHandle(new Global<Value>(isolate, value)), 0, 1};
+}
+
 /// The result of a step of `this`, an iterator object, as the call's: `key`, or
 /// `value`, or a new Array of both, and the iterator is at `place` from here on.
 /// The two are one value when they are one item. False, and nothing set, when V8
@@ -18764,14 +18868,14 @@ void v8_ObjectTemplate_SetValueIteratorToArrayMethods(Global<ObjectTemplate>* tp
 // ObjectTemplate - set property with attributes
 void v8_ObjectTemplate_SetWithAttributes(
     Global<ObjectTemplate>* tpl,
-    Global<String>* name,
+    Global<Name>* name,
     Global<Value>* value,
     int attributes
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<ObjectTemplate> local_tpl = tpl->Get(isolate);
-    Local<String> key = name->Get(isolate);
+    Local<Name> key = name->Get(isolate);
     Local<Value> val = value->Get(isolate);
     local_tpl->Set(key, val, static_cast<PropertyAttribute>(attributes));
 }
@@ -24649,13 +24753,6 @@ int v8_ObservableArray_DefineProperty(const FunctionCallbackInfo<Value>* info, i
 }
 
 } // extern "C"
-
-extern "C" void v8_FunctionTemplate_SetPrototypeProviderTemplate(Global<FunctionTemplate>* tpl, Global<FunctionTemplate>* provider) {
-    if (!tpl || !provider) return;
-    Isolate* isolate = Isolate::GetCurrent();
-    HandleScope handle_scope(isolate);
-    tpl->Get(isolate)->SetPrototypeProviderTemplate(provider->Get(isolate));
-}
 
 // ============================================================================
 // ShadowRealm Support
@@ -31998,9 +32095,7 @@ public:
     /// is asked, for V8 caches an instance of one whose objects a page only
     /// ever constructed too, and the realm has no prepared object of that; and
     /// by HasInstance, since IsLeafTemplateForApiObject is false for every
-    /// object whose template has an interceptor (GitHub #822). With them the
-    /// template of a window's named properties object (window_properties.zig),
-    /// whose cached instance inherits EventTarget.prototype. Few objects get
+    /// object whose template has an interceptor (GitHub #822). Few objects get
     /// here: two an interface that the page uses, and what V8 or Crane made of
     /// a template that is neither.
     bool isInspectableHeapObject(Local<Object> object) override {
@@ -32011,8 +32106,12 @@ public:
         if (Object::Unwrap<CraneWrappable>(isolate_, object, crane_tags::kCraneWrappableRange)) return true;
         // Or none yet.
         if (namedRecordOf(isolate_, object)) return true;
-        // Script's own, and nothing beside it.
-        if (IsolateData* record = isolateData(isolate_); record && (statelessNumberOf(record, object) != 0 || numberObjectKindOf(record, object) != 0)) return true;
+        if (IsolateData* record = isolateData(isolate_)) {
+            // Script's own, and nothing beside it.
+            if (statelessNumberOf(record, object) != 0 || numberObjectKindOf(record, object) != 0) return true;
+            // What a task handed on (continuationState), and the one that it is a copy of.
+            if (isContinuationState(isolate_, record, object)) return false;
+        }
         // A held object (held_objects.zig) has none; the prepared one's field
         // is empty.
         if (!heldNodeWrapper(isolate_, object).IsEmpty()) return true;

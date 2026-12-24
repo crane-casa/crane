@@ -97,11 +97,12 @@ fn others() !void {
         .{ "box", "PageDown", "0 728" },            .{ "summary", " ", "0 0 summary" }, .{ "summary", "ArrowUp", "0 -40" },
         // (The next button of a group takes the focus, so it is brought into view.)
         .{ "radio", "ArrowDown", "0 -500 second" }, .{ "radio", "PageDown", "0 728" },
-        // One where it writes, or that goes by keys, takes them all.
+        // One where it writes, or that goes by keys, takes them all, but for the pages of a text of one
+        // line (GitHub #1036).
          .{ "text", " ", "0 0" },
-        .{ "text", "PageDown", "0 0" },             .{ "area", "ArrowDown", "0 0" },    .{ "slider", "PageDown", "0 0" },
-        .{ "slider", "ArrowUp", "0 0" },            .{ "host", "PageDown", "0 0" },     .{ "host", "ArrowDown", "0 0" },
-        .{ "select", "ArrowDown", "0 0" },          .{ "day", "ArrowUp", "0 0" },
+        .{ "text", "PageDown", "0 728" },           .{ "area", "ArrowDown", "0 0" },    .{ "area", "PageDown", "0 728" },
+        .{ "slider", "PageDown", "0 0" },           .{ "slider", "ArrowUp", "0 0" },    .{ "host", "PageDown", "0 0" },
+        .{ "host", "ArrowDown", "0 0" },            .{ "select", "ArrowDown", "0 0" },  .{ "day", "ArrowUp", "0 0" },
     };
     for (cases) |case| {
         errdefer std.debug.print("{s} with {s}\n", .{ case[1], case[0] });

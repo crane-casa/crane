@@ -38,7 +38,7 @@ pub const Key = struct {
     /// The engine's slot-assignment version.
     slot_version: u64 = 0,
     /// The document's focused, hovered, pointed, activated and target
-    /// elements, by address and generation.
+    /// elements, by their generations.
     singletons: [5]u64,
 
     pub fn eql(a: Key, b: Key) bool {
@@ -68,7 +68,10 @@ pub const SingletonDeps = packed struct(u8) {
     any_active: bool = false,
     /// Matching evaluated :target.
     any_target: bool = false,
-    _pad: u3 = 0,
+    /// It asked how large a query container is, in a query or in a unit
+    /// (container_sizes.zig): another size of one around it may make it another.
+    container_size: bool = false,
+    _pad: u2 = 0,
 };
 
 pub const Cached = struct {
@@ -320,8 +323,8 @@ pub const ElementStyle = struct {
 
     /// Whether a value the platform's layout reads of the element may have
     /// moved since its LayoutSource last answered it (GitHub #637): the
-    /// element's own style, each of its ::before, ::after and ::marker
-    /// boxes', and the HTML state its box takes (dom.layout_source
+    /// element's own style, each of its ::before, ::after, ::marker and
+    /// ::backdrop boxes', and the HTML state its box takes (dom.layout_source
     /// `elementState`). A resolution moves a bit when its values differ
     /// where the layout reads (dom.layout_source.layoutValuesDiffer) - Blink
     /// decides the same at its style recalc (ComputedStyle::
@@ -329,6 +332,8 @@ pub const ElementStyle = struct {
     /// and WebKit (Style::difference) too; the layout source's answers
     /// clear them. Every bit starts set: unknown is changed.
     pub const LayoutRead = packed struct(u8) {
+        /// The element's own, or its ::backdrop's: few have one, and there is no
+        /// room for its bit.
         own: bool = true,
         before: bool = true,
         after: bool = true,
@@ -376,11 +381,11 @@ pub const ElementStyle = struct {
 
         /// Pseudo-element `name`'s bit as it is in `was`.
         pub fn restorePseudo(self: *LayoutRead, name: []const u8, was: LayoutRead) void {
-            self.setPseudo(name, was.pseudoChanged(name));
+            if (std.mem.eql(u8, name, "backdrop")) self.own = was.own else self.setPseudo(name, was.pseudoChanged(name));
         }
 
         fn setPseudo(self: *LayoutRead, name: []const u8, value: bool) void {
-            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value;
+            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value else if (value and std.mem.eql(u8, name, "backdrop")) self.own = true;
         }
     };
 
@@ -395,7 +400,11 @@ pub const ElementStyle = struct {
         /// so the update walks its whole subtree even when its own
         /// re-resolution keeps its serial (engine.updateInvalidated).
         resolved: bool = false,
-        _: u5 = 0,
+        /// The element was not displayed at the last update, which noted that
+        /// below it and goes there no more while it is not
+        /// (engine.UpdateWalk.update).
+        below_hidden: bool = false,
+        _: u4 = 0,
     };
 
     /// Blink's dynamic restyle flags (ContainerNode::
@@ -692,7 +701,8 @@ pub const ElementStyle = struct {
         self.layout.own = true;
     }
 
-    /// The element left the document (its removing steps): no cached style
+    /// The element left the document (its removing steps), or what is above it
+    /// is displayed no more (engine.UpdateWalk.hideBelow): no cached style
     /// of it is a before-change style any more. And what the layout read of
     /// it is unknown from here, as after `dropCache`: a resolution tells
     /// that an element lost its ::before and ::after boxes by `rendered`,

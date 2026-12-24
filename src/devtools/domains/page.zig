@@ -896,24 +896,25 @@ pub fn setFontSizes(session: *PageSession, params: P.setFontSizes.Params) !P.set
     return .{};
 }
 
-/// The viewports, from the tab's viewport (life1's browser/viewport.zig -
-/// the platform's window or an Emulation override), where the page is scrolled
-/// to; and the size of what can be scrolled, which is never smaller than the
-/// viewport (Blink's InspectorPageAgent::getLayoutMetrics). With no layout, the
-/// page is at its start and no larger than the viewport.
+/// The viewports: as large as the page itself says (innerWidth, innerHeight: a
+/// size that a client gave it, the platform's window, or the one that a page has
+/// with neither), where the page is scrolled to; and the size of what can be
+/// scrolled, which is never smaller than the viewport (Blink's
+/// InspectorPageAgent::getLayoutMetrics). With no layout, the page is at its
+/// start and no larger than the viewport.
 pub fn getLayoutMetrics(session: *PageSession, params: P.getLayoutMetrics.Params) !P.getLayoutMetrics.Result {
     _ = params;
-    const bc = frames.navigable(session, session.tab) orelse return session.fail("No frame for given id found");
-    const size = bc.traversableViewport() orelse frames.ViewportSize{ .width = 0, .height = 0 };
-    const width: i64 = @intCast(size.width);
-    const height: i64 = @intCast(size.height);
-    const w: f64 = @floatFromInt(size.width);
-    const h: f64 = @floatFromInt(size.height);
+    if (frames.navigable(session, session.tab) == null) return session.fail("No frame for given id found");
+    const html = @import("html");
+    const shown = @import("dom.zig").topDocument(session);
+    const w, const h = (if (shown) |document| html.visible_area.viewportOf(document) else null) orelse .{ 0, 0 };
+    const width = std.math.lossyCast(i64, @round(w));
+    const height = std.math.lossyCast(i64, @round(h));
     var x: f64 = 0;
     var y: f64 = 0;
     var content: protocol.DOM.Rect = .{ .x = 0, .y = 0, .width = w, .height = h };
-    if (@import("dom.zig").topDocument(session)) |document| {
-        const layout_reads = @import("html").layout_reads;
+    if (shown) |document| {
+        const layout_reads = html.layout_reads;
         // The root element's scrolling area is the viewport's (CSSOM View 6).
         if (interfaces.Document.get_documentElement(document) catch null) |root| if (layout_reads.layoutBox(root)) |area| {
             content.width = @max(w, @round(area.scroll_width));

@@ -275,19 +275,22 @@ pub const CSSRule = struct {
     }
 
     pub fn get_parentRule(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_parentRule) @compileError("CSSRuleImpl declares no get_parentRule: CSSRule.parentRule is not implemented");
-        return try CSSRuleImpl.get_parentRule(instance);
+        return if (comptime @hasDecl(CSSRuleImpl, "get_parentRule")) try CSSRuleImpl.get_parentRule(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_parentRule);
     }
 
     pub fn get_parentStyleSheet(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_parentStyleSheet) @compileError("CSSRuleImpl declares no get_parentStyleSheet: CSSRule.parentStyleSheet is not implemented");
-        return try CSSRuleImpl.get_parentStyleSheet(instance);
+        return if (comptime @hasDecl(CSSRuleImpl, "get_parentStyleSheet")) try CSSRuleImpl.get_parentStyleSheet(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_parentStyleSheet);
     }
 
     pub fn get_type(instance: *runtime.Instance) anyerror!u16 {
-        if (comptime !implemented.get_type) @compileError("CSSRuleImpl declares no get_type: CSSRule.type is not implemented");
-        return try CSSRuleImpl.get_type(instance);
+        return if (comptime @hasDecl(CSSRuleImpl, "get_type")) try CSSRuleImpl.get_type(instance) else try @import("dom").direct_getter.value(u16, instance, direct_type);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_parentRule = CSSRuleImpl.direct_parentRule;
+    pub const direct_parentStyleSheet = CSSRuleImpl.direct_parentStyleSheet;
+    pub const direct_type = CSSRuleImpl.direct_type;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
@@ -296,8 +299,8 @@ pub const CSSRule = struct {
     pub const implemented = .{
         .get_cssText = @hasDecl(CSSRuleImpl, "get_cssText"),
         .set_cssText = @hasDecl(CSSRuleImpl, "set_cssText"),
-        .get_parentRule = @hasDecl(CSSRuleImpl, "get_parentRule"),
-        .get_parentStyleSheet = @hasDecl(CSSRuleImpl, "get_parentStyleSheet"),
-        .get_type = @hasDecl(CSSRuleImpl, "get_type"),
+        .get_parentRule = true,
+        .get_parentStyleSheet = true,
+        .get_type = true,
     };
 };

@@ -18,6 +18,8 @@ const markup =
     \\<iframe id=f></iframe><div id=none hidden>x</div><div id=pass style="display:contents"><i id=held></i></div><div id=far></div>
 ;
 
+const Size = struct { width: u32, height: u32 };
+
 /// A page session on the fixture's tab, at the page above.
 const Tab = struct {
     allocator: std.mem.Allocator,
@@ -25,13 +27,14 @@ const Tab = struct {
     session: []u8,
     arena: std.heap.ArenaAllocator,
 
-    fn open(allocator: std.mem.Allocator, rec: *replay.Recorder) !Tab {
+    /// `size`: what the client sets the viewport to; null leaves it as it is.
+    fn open(allocator: std.mem.Allocator, rec: *replay.Recorder, size: ?Size) !Tab {
         _ = try rec.result(try rec.send("Target.setAutoAttach", "{\"autoAttach\":true,\"waitForDebuggerOnStart\":false,\"flatten\":true}", ""));
         const attached = try rec.awaitEvent("Target.attachedToTarget", "", 0, &.{.{ .path = "params.targetInfo.type", .equals = "page" }});
         var tab: Tab = .{ .allocator = allocator, .rec = rec, .session = try replay.dupeAt(allocator, rec.at(attached), "params.sessionId"), .arena = .init(allocator) };
         errdefer tab.close();
         inline for (.{ "Runtime.enable", "DOM.enable", "Page.enable" }) |method| _ = try tab.call(method, "{}", .{});
-        _ = try tab.call("Emulation.setDeviceMetricsOverride", "{{\"width\":800,\"height\":600,\"deviceScaleFactor\":1,\"mobile\":false}}", .{});
+        if (size) |s| try tab.resize(s);
         _ = try tab.run("document.open(); document.write({f}); document.close(); f.contentDocument.body.innerHTML = '<div id=in style=\"width:40px;height:20px\"></div>'; f.contentDocument.body.style.margin = 0; 1", .{std.json.fmt(markup, .{})});
         return tab;
     }
@@ -39,6 +42,10 @@ const Tab = struct {
     fn close(self: *Tab) void {
         self.arena.deinit();
         self.allocator.free(self.session);
+    }
+
+    fn resize(self: *Tab, size: Size) !void {
+        _ = try self.call("Emulation.setDeviceMetricsOverride", "{{\"width\":{d},\"height\":{d},\"deviceScaleFactor\":1,\"mobile\":false}}", .{ size.width, size.height });
     }
 
     fn call(self: *Tab, comptime method: []const u8, comptime format: []const u8, args: anytype) !std.json.Value {
@@ -85,12 +92,16 @@ const Tab = struct {
 };
 
 fn onPage(comptime test_: fn (tab: *Tab) anyerror!void) !void {
+    return onPageOf(.{ .width = 800, .height = 600 }, test_);
+}
+
+fn onPageOf(size: ?Size, comptime test_: fn (tab: *Tab) anyerror!void) !void {
     if (platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     var gpa: replay.LeakChecked = .init;
     defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
     const fx = try replay.Fixture.start(gpa.allocator());
     defer fx.stop();
-    var tab: Tab = try .open(gpa.allocator(), &fx.rec);
+    var tab: Tab = try .open(gpa.allocator(), &fx.rec, size);
     defer tab.close();
     try test_(&tab);
 }
@@ -202,15 +213,45 @@ fn metrics(tab: *Tab) !void {
 }
 
 fn expectNumber(expected: f64, value: ?std.json.Value) !void {
-    try testing.expectEqual(expected, switch (value orelse return error.NoValue) {
-        .integer => |n| @as(f64, @floatFromInt(n)),
-        .float => |n| n,
-        else => return error.NotANumber,
-    });
+    try testing.expectEqual(expected, try number(value));
 }
 
 test "Page.getLayoutMetrics says how far the page is scrolled and how large it is" {
     try onPage(metrics);
+}
+
+fn viewports(tab: *Tab) !void {
+    _ = try tab.run("scrollTo(7, 40)", .{});
+    // Before the client has given it a size, with one, and after that is taken back, by either way to say so: Chrome 159 answers what the
+    // page says of itself each time.
+    const Step = union(enum) { as_made, size: Size, taken_back };
+    for ([_]Step{ .as_made, .{ .size = .{ .width = 700, .height = 500 } }, .taken_back, .{ .size = .{ .width = 650, .height = 450 } }, .{ .size = .{ .width = 0, .height = 0 } } }) |step| {
+        errdefer std.debug.print("{any}\n", .{step});
+        switch (step) {
+            .as_made => {},
+            .size => |size| try tab.resize(size),
+            .taken_back => _ = try tab.call("Emulation.clearDeviceMetricsOverride", "{}", .{}),
+        }
+        const got = try tab.call("Page.getLayoutMetrics", "{}", .{});
+        inline for (.{ .{ "clientWidth", "innerWidth" }, .{ "clientHeight", "innerHeight" }, .{ "pageX", "scrollX" }, .{ "pageY", "scrollY" } }) |part| {
+            const says = try number(cdp.at(try tab.run(part[1], .{}), "result.value"));
+            try testing.expect(says > 0);
+            inline for (.{ "layoutViewport", "cssLayoutViewport", "visualViewport", "cssVisualViewport" }) |name| try expectNumber(says, cdp.at(got, name ++ "." ++ part[0]));
+        }
+        try testing.expect(try number(cdp.at(got, "cssContentSize.width")) >= 1200);
+    }
+}
+
+fn number(value: ?std.json.Value) !f64 {
+    return switch (value orelse return error.NoValue) {
+        .integer => |n| @floatFromInt(n),
+        .float => |n| n,
+        else => error.NotANumber,
+    };
+}
+
+test "Page.getLayoutMetrics says how large the viewport is, whether a client has set it or not (GitHub #1098)" {
+    try onPageOf(null, viewports);
 }
 
 fn intoView(tab: *Tab) !void {
@@ -313,4 +354,19 @@ fn pressedInFrames(tab: *Tab) !void {
 
 test "a press at the middle of an element's quad reaches it in a frame in a frame, each of them scrolled (GitHub #994)" {
     try onPage(pressedInFrames);
+}
+
+fn inTopLayer(tab: *Tab) !void {
+    _ = try tab.run("document.body.innerHTML = '<div id=cover style=\"position:absolute;left:0;top:0;width:400px;height:400px;z-index:99\"></div><div style=\"overflow:hidden;width:5px;height:5px\"><button id=menu popover style=\"margin:0;inset:auto;left:20px;top:20px;width:50px;height:50px\">menu</button></div>'; clicked = []; document.onclick = e => clicked.push(e.target.id); document.getElementById('menu').showPopover(); scrollTo(0, 0)", .{});
+    const at = try tab.call("DOM.getNodeForLocation", "{{\"x\":30,\"y\":30}}", .{});
+    const named = try tab.call("DOM.describeNode", "{{\"backendNodeId\":{d}}}", .{(cdp.at(at, "backendNodeId") orelse return error.NoNode).integer});
+    try testing.expectEqualStrings("button", (cdp.at(named, "node.localName") orelse return error.NoName).string);
+    inline for (.{ "mousePressed", "mouseReleased" }) |kind| {
+        _ = try tab.call("Input.dispatchMouseEvent", "{{\"type\":\"" ++ kind ++ "\",\"x\":30,\"y\":30,\"button\":\"left\",\"clickCount\":1}}", .{});
+    }
+    try testing.expectEqualStrings("menu", (cdp.at(try tab.run("clicked.join()", .{}), "result.value") orelse return error.NoValue).string);
+}
+
+test "a popover is what a client finds and clicks above what it covers, whatever is around it (GitHub #1048)" {
+    try onPage(inTopLayer);
 }

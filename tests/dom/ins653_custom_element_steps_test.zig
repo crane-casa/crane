@@ -190,6 +190,8 @@ test "a clone of elements no definition can name reads no custom element data, a
     _ = try interfaces.Node.call_appendChild(root, scoped);
     const named = try page.element("x-a");
     _ = try interfaces.Node.call_appendChild(root, named);
+    _ = try interfaces.Node.call_appendChild(root, try page.element("x-nobodys"));
+    try dom.element_name.noteDefined(runtime.BrowserScope.ofInstance(root), "x-a");
     const counting = Count.install();
     defer counting.restore();
 

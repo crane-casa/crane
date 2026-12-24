@@ -198,6 +198,9 @@ pub fn get_wholeText(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// https://dom.spec.whatwg.org/#concept-text-split
 pub fn call_splitText(instance: *runtime.Instance, offset: u32) anyerror!*runtime.Instance {
     _ = getInternal(instance) orelse return error.InvalidStateError;
+    if (dom.node_steps.directWritesNow()) if (dom.node_base.ofLiveNode(instance)) |node| {
+        if (dom.mutation.splitTextDirectly(node, offset)) |text| return text.instance() else |_| {}
+    };
 
     // Step 1: Get length from CharacterData (use interface per Golden Rule #13)
     const length = try interfaces.CharacterData.get_length(instance);
@@ -257,6 +260,11 @@ pub fn call_splitText(instance: *runtime.Instance, offset: u32) anyerror!*runtim
 
     // Step 9: Return new node
     return new_node;
+}
+
+/// `splitText()` where nobody is told (dom.mutation splitTextDirectly): a direct member, which writes its node and makes another.
+pub fn direct_splitText(node: *dom.NodeBase, offset: u32) error{AskGeneric}!*dom.NodeBase {
+    return dom.mutation.splitTextDirectly(node, offset);
 }
 
 // =============================================================================

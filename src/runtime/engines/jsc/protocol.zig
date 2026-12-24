@@ -872,6 +872,14 @@ pub fn reactToPromiseFor(_: Context, _: JSValue, _: *const engine.PromiseReactio
 pub fn createPromiseOfUndefined(_: Context, _: JSValue) Error!Owned {
     return error.NotSupported;
 }
+/// Nothing is handed on (engine.setContinuationState).
+pub fn setContinuationState(_: Context, _: []const JSValue) Error!void {}
+pub fn continuationStateValue(_: Context, _: u32) ?Owned {
+    return null;
+}
+pub fn hasContinuationState(_: *Agent) bool {
+    return false;
+}
 
 pub fn queueRealmMicrotask(_: Context, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;
@@ -987,6 +995,13 @@ pub fn endNativeFrame(_: *Agent, _: usize) void {}
 pub fn keepInNativeFrame(_: *Instance) bool {
     return false;
 }
+/// None is kept (engine.FrameHold).
+pub const FrameHold = struct {
+    pub fn enter(_: *FrameHold, _: *Instance) bool {
+        return false;
+    }
+    pub fn leave(_: *FrameHold) void {}
+};
 pub fn keepForCall(_: Context, _: Owned) Error!bool {
     return false;
 }
@@ -1069,6 +1084,7 @@ pub fn weakHoldIsEmpty(_: engine.WeakHold) bool {
 }
 pub fn releaseWeakHold(_: engine.WeakHold) void {}
 pub fn traceWrapperOf(_: *Tracer, _: *Instance) void {}
+pub fn wrapForWalk(_: *Instance) Error!void {}
 pub fn traceVisitOnce(_: *Tracer, _: *const anyopaque) bool {
     return true;
 }

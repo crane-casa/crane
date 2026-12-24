@@ -50,9 +50,12 @@ const access_keys = @import("access_keys.zig");
 pub const EditorCommand = @import("editor_command.zig").EditorCommand;
 const pointer_capture = dom.pointer_capture;
 const drag_and_drop = @import("drag_and_drop.zig");
+const pointer_lock = @import("pointer_lock.zig");
 const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
 const range_control = @import("forms/range_control.zig");
+const date_parts = @import("forms/date_parts.zig");
+const undo = @import("execcommand/undo.zig");
 const touch_pan = @import("touch_pan.zig");
 
 const Instance = runtime.Instance;
@@ -679,7 +682,10 @@ pub const Pointer = struct {
     /// (`Coordinates`): null until the embedder has placed the pointer, and
     /// with no renderer.
     point: ?pointer_point.Point = null,
-    /// Where it was before: what its next move goes on from.
+    /// Where the device is: `point`, but while the page has a pointer lock,
+    /// whose events keep to where it began (`place`).
+    device_point: ?pointer_point.Point = null,
+    /// Where the device was before: what its next move goes on from.
     previous_point: ?pointer_point.Point = null,
     /// How far the move whose events are fired now was: 0 for every other
     /// event (Pointer Lock 2: "movementX/Y must be zero for all mouse events
@@ -701,15 +707,34 @@ pub const Pointer = struct {
     pub fn place(self: *Pointer, position: Position) void {
         self.position = position;
         const at = position.point();
-        self.previous_point = self.point orelse at;
-        self.point = at;
+        self.previous_point = self.device_point orelse at;
+        self.device_point = at;
+        // Pointer Lock 2: "When pointer lock is enabled clientX, clientY,
+        // screenX, and screenY must hold constant values as if the pointer did
+        // not move at all once pointer lock was entered."
+        if (self.point == null or self.locked() == null) self.point = at;
+    }
+
+    /// The element that has the pointer lock in the tab this mouse is in
+    /// (pointer_lock.zig), which every one of its events goes to.
+    fn locked(self: *const Pointer) ?*Instance {
+        if (self.pointer_type != .mouse) return null;
+        const over = if (self.hit_document) |document| document.get() else null;
+        const near = over orelse (if (self.position) |position| position.origin.get() else null) orelse return null;
+        return pointer_lock.targetOf(near);
+    }
+
+    /// What the pointer's events go to now: the pointer lock's target, or the
+    /// element under it.
+    fn eventsGoTo(self: *Pointer) ?*Instance {
+        return self.locked() orelse self.currentTarget();
     }
 
     /// Pointer Lock 2, movementX: "eNow.screenX - ePrevious.screenX". Across
     /// a frame's edge too, where Chrome starts again at 0: the sum of the
     /// movements is then where the pointer went, as the specification says.
     fn takeMovement(self: *Pointer) void {
-        const now = self.point orelse return;
+        const now = self.device_point orelse return;
         const before = (self.previous_point orelse now).pixel();
         self.previous_point = now;
         for (&self.movement, now.pixel(), before) |*out, to, from| out.* = @floatFromInt(@as(i64, to) - from);
@@ -1190,6 +1215,7 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     // HTML 6.11.5: a drag in progress takes the move; the pointer's own events
     // are suppressed.
     if (drag_and_drop.moved(pointer, hit, modifiers)) return;
+    if (pointer.locked()) |target| return if (how == .moved) lockedMove(pointer, target, modifiers);
     const there = Weak.of(hit);
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
@@ -1207,6 +1233,23 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     // page cancels the mousemove or not (Chrome 160; Firefox 162 begins it before).
     // Playwright counts on it: it looks for a dragstart from the mousemove on.
     if (there.get()) |still| drag_and_drop.begin(pointer, still, modifiers);
+}
+
+/// A move of a mouse while the page has a pointer lock: `target` hears of it,
+/// wherever the device is, and nobody of a boundary or a drag ("There will be no
+/// dispatching of events that require the concept of a mouse cursor": Pointer
+/// Lock 2). What the page was told that the pointer is over, it still is for the
+/// page (`hit`), and the first move after the lock goes on from there.
+fn lockedMove(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
+    pointer.takeMovement();
+    defer pointer.movement = .{ 0, 0 };
+    const there = Weak.of(target);
+    const heard = pointerEventTarget(pointer, target, modifiers, true);
+    _ = firePointerEventOnly(heard, "pointermove", pointer, modifiers, -1, 0, null);
+    if (pointer.compatibility_suppressed) return;
+    if (there.get()) |still| if (isReachable(still)) {
+        _ = fireMouseEvent(still, "mousemove", modifiers, 0, pointer, 0, null);
+    };
 }
 
 /// The first click-focusable inclusive ancestor of `target`, or null.
@@ -1256,7 +1299,7 @@ pub fn pointerDown(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // HTML 6.11.5: during a drag "device input events ... must be suppressed".
     if (pointer.drag != null) return;
-    const hit = pointer.currentTarget() orelse return;
+    const hit = pointer.eventsGoTo() orelse return;
     noteDiscreteInput(hit);
     const bit = buttonBit(button);
     if (pointer.buttons & bit != 0) return;
@@ -1308,7 +1351,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // capture target, or the element under it (8.1: capture retargets "the
     // events for a particular pointer (including any compatibility mouse
     // events)").
-    const down_target = capturedOr(pointer, pointer.currentTarget() orelse return);
+    const down_target = capturedOr(pointer, pointer.eventsGoTo() orelse return);
     const goes_on = fireMouseEvent(down_target, "mousedown", modifiers, @intCast(button), pointer, detail, null);
     if (goes_on) mousedownDefaults(pointer, down_target, button, modifiers, pointer);
     // What asks for a menu begins no drag (Blink's EventHandler::SendContextMenuEvent
@@ -1344,7 +1387,7 @@ fn askForMenu(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // (Firefox 162; Chrome 160 sends it to that one). Where a listener has taken it out of
     // the document, to what is under the pointer then, as both do.
     const pressed = liveTarget(pointer.down_targets[button]);
-    const target = if (pressed != null and isReachable(pressed.?)) pressed.? else pointer.currentTarget() orelse return;
+    const target = if (pressed != null and isReachable(pressed.?)) pressed.? else pointer.eventsGoTo() orelse return;
     _ = firePointerEventOnly(target, "contextmenu", pointer, modifiers, @intCast(button), 0, null);
 }
 
@@ -1406,7 +1449,7 @@ fn askForMenuByKey(key_target: *Instance) void {
 /// it was over); with no pointer (a touch's fallback mouse events), `target`
 /// while it is connected.
 fn mouseTargetNow(pointer: ?*Pointer, target: *Instance) ?*Instance {
-    if (pointer) |p| return capturedOr(p, p.currentTarget() orelse return null);
+    if (pointer) |p| return capturedOr(p, p.eventsGoTo() orelse return null);
     return if (isConnected(target)) target else null;
 }
 
@@ -1561,7 +1604,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (pointer.buttons & bit == 0) return;
     // Whatever becomes of the release, the slider is not held after it.
     defer if (button == 0) letGoOfSlider(pointer);
-    if (pointer.currentTarget()) |over| noteDiscreteInput(over);
+    if (pointer.eventsGoTo()) |over| noteDiscreteInput(over);
     if (pointer.drag != null) {
         // HTML 6.11.5: the release ends the drag - the drop, or its
         // failure - and its pointerup, mouseup and click are suppressed.
@@ -1585,7 +1628,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // the count its press set).
     const click_count = pointer.press_click_count;
     const detail: i32 = @intCast(@min(click_count, std.math.maxInt(i32)));
-    const hit = pointer.currentTarget() orelse return;
+    const hit = pointer.eventsGoTo() orelse return;
     const target = pointerEventTarget(pointer, hit, modifiers, true);
     const captured = capturedTarget(pointer, target) != null;
     if (pointer.buttons == 0) {
@@ -1605,7 +1648,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     } else {
         _ = firePointerEventOnly(target, "pointermove", pointer, modifiers, @intCast(button), 0, null);
     }
-    const up_target = if (captured) target else pointer.currentTarget() orelse return;
+    const up_target = if (captured) target else pointer.eventsGoTo() orelse return;
     if (!suppressed and isReachable(up_target) and fireMouseEvent(up_target, "mouseup", modifiers, @intCast(button), pointer, detail, null)) {
         if (mouseTargetNow(if (captured) null else pointer, up_target)) |current| @import("forms/select_picker.zig").mouseUp(current, button);
     }
@@ -1620,7 +1663,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
         break :blk target;
     } else blk: {
         const pressed = down orelse return;
-        const click_up = pointer.currentTarget() orelse return;
+        const click_up = pointer.eventsGoTo() orelse return;
         if (!isConnected(pressed) or nodeDocument(pressed) != nodeDocument(click_up)) return;
         break :blk commonAncestor(pressed, click_up) orelse return;
     };
@@ -1681,7 +1724,7 @@ pub const WheelDelta = struct {
     mode: u32 = 0,
 };
 
-/// `pointer`'s wheel turned over `target`, the element target of the wheel
+/// `pointer`'s wheel turned over `hit`, the element target of the wheel
 /// event transaction (Pointer Events 4 12: "the topmost event target at the
 /// time the first wheel event occurs in the group") - the embedder's hit
 /// test, which pointer capture does not move (capture retargets pointer
@@ -1696,7 +1739,10 @@ pub const WheelDelta = struct {
 /// (user_scroll.zig; with no layout, nothing scrolls either way). Nothing
 /// fires into a document that has gone (`inFullyActiveDocument`), and a wheel
 /// is no activation-triggering input event (HTML 6.4.2).
-pub fn wheel(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
+pub fn wheel(pointer: *const Pointer, hit: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
+    // "All relevant user generated MouseEvent events: (...) and wheel" are the
+    // pointer lock's target's (Pointer Lock 2), and so what they scroll.
+    const target = pointer_lock.targetOf(hit) orelse hit;
     const task = beginInputTask(target);
     defer dom.script_timing.endInputTask(task);
     if (inFullyActiveDocument(target) == null) return true;
@@ -2359,6 +2405,9 @@ pub const Keyboard = struct {
     /// The Esc key held while a fullscreen keyboard lock is active
     /// (Fullscreen 6: a long press exits; html.fullscreen.escapeKey).
     escape_hold: fullscreen.EscapeHold = .{},
+    /// The Esc key that is down ended a pointer lock: the page hears neither of
+    /// its press nor of its release.
+    escape_unlocks: bool = false,
     /// The column that the up and down arrows go on in, over a line that is
     /// shorter: the one that the first of them came from, as long as the caret is
     /// where the last one has put it.
@@ -2466,6 +2515,18 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
     // keydown's default action (Blink: KeyboardEventManager::
     // DefaultKeyboardEventHandler -> the window's CloseWatcherStack).
     const escape = isKey(key, "Escape");
+    // Pointer Lock 2: "The ESC key is the recommended default unlock gesture",
+    // which is the user agent's and not the page's (Chrome's
+    // ExclusiveAccessManager takes the press, Gecko's PresShell the press and
+    // the release).
+    if (escape and !key.repeat) {
+        keyboard.escape_unlocks = pointer_lock.escape(document);
+        // One press leaves fullscreen too, as in Chrome.
+        if (keyboard.escape_unlocks) if (nodeDocument(target)) |d| {
+            _ = close_watchers.closeRequestEndsInFullscreen(d);
+        };
+    }
+    if (escape and keyboard.escape_unlocks) return;
     var close_request_document = if (escape) nodeDocument(target) else null;
     if (close_request_document) |d| {
         // Fullscreen 6: while a keyboard lock is active the Esc key is no
@@ -2544,6 +2605,7 @@ fn runEditorCommand(keyboard: *Keyboard, target: *Instance, command: EditorComma
         .copy => clipboard.byKey(target, .copy),
         .cut => clipboard.byKey(target, .cut),
         .paste => clipboard.byKey(target, .paste),
+        .undo, .redo => return execcommand.historyByKey(target, command.does == .redo),
         else => {
             const kind = textControlKind(target);
             if (kind != .none) return runInField(keyboard, target, kind, command);
@@ -2560,8 +2622,7 @@ fn runEditorCommand(keyboard: *Keyboard, target: *Instance, command: EditorComma
                 .move_to_text_edge => moveSelectionByKey(target, command.forward, command.extend, "documentboundary"),
                 .delete_character => execcommand.deleteByKey(target, if (command.forward) .forward_delete else .delete),
                 .delete_word => execcommand.deleteWordByKey(target, command.forward),
-                .undo, .redo => execcommand.historyByKey(target, command.does == .redo),
-                .select_all, .copy, .cut, .paste => invariant.fail(@src(), "these returned above"),
+                .select_all, .undo, .redo, .copy, .cut, .paste => invariant.fail(@src(), "these returned above"),
             }
         },
     }
@@ -2579,9 +2640,7 @@ fn runInField(keyboard: *Keyboard, target: *Instance, kind: TextControl, command
         .select_all => selectWholeField(target),
         .delete_character => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .forward else .backward),
         .delete_word => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .word_forward else .word_backward),
-        // A field has no history of its own to go back in (GitHub #995).
-        .undo, .redo => return false,
-        .copy, .cut, .paste => invariant.fail(@src(), "the clipboard's returned above"),
+        .undo, .redo, .copy, .cut, .paste => invariant.fail(@src(), "the history's and the clipboard's returned above"),
     }
     return true;
 }
@@ -2648,6 +2707,10 @@ fn keyUpSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: Mod
     // As keyDown: no key is routed for a document that is not fully active.
     if (!isFullyActive(document)) return;
     noteDiscreteInput(document);
+    if (keyboard.escape_unlocks and isKey(key, "Escape")) {
+        keyboard.escape_unlocks = false;
+        return;
+    }
     const target = keyTarget(document) orelse return;
     // Fullscreen 6: releasing a held Esc key decides its long press too
     // (html.fullscreen.escapeKey), for a platform that sends no repeats.
@@ -2692,6 +2755,8 @@ fn isMutable(element: *Instance) bool {
 
 fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifiers: Modifiers) void {
     if (keyAsksForMenu(@import("platform").identity.navigator_platform.slice(), key, modifiers)) return askForMenuByKey(target);
+    // A date and time control has parts, which Tab goes through (GitHub #1077).
+    if (date_parts.keyDown(target, key, modifiers)) return;
     // Tab and Shift+Tab: sequential focus navigation (HTML 6.6.5).
     if (isKey(key, "Tab")) {
         const document = nodeDocument(target) orelse return;
@@ -2706,6 +2771,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         dom.pointer_states.set(document, .pointed, null);
         keyboard.space_armed = null;
         focus.navigateSequentially(document, if (modifiers.shift) .backward else .forward);
+        if (modifiers.shift) date_parts.enterFromEnd(focus.designatedFocusedArea(document));
         return;
     }
     if (isKey(key, "Enter") and !modifiers.ctrl and !modifiers.alt and !modifiers.meta) {
@@ -2785,6 +2851,16 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         // responding to the change event").
         if (implicitSubmission(target, modifiers)) return;
     }
+    // Undo and redo, wherever the focus is: the platform's bindings - Meta+Z and
+    // Meta+Shift+Z where navigator.platform names a Mac, else Ctrl+Z, Ctrl+Y
+    // and Ctrl+Shift+Z (Blink editing_behavior.cc's key table: "Undo",
+    // "Redo") - run the undo and redo commands, announced by a cancelable
+    // beforeinput (historyUndo / historyRedo) at the editing host or the field
+    // that the step is of (execcommand/root.zig historyByKey).
+    if (historyShortcut(target, key, modifiers)) |redo| {
+        _ = @import("execcommand/root.zig").historyByKey(target, redo);
+        return;
+    }
     const kind = textControlKind(target);
     // The clipboard shortcuts, in a text control or anywhere else: the
     // Clipboard API's copy, cut and paste actions as the user's own
@@ -2797,13 +2873,18 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         .select_all => if (kind != .none) return selectWholeField(target),
     };
     if (kind != .none) {
+        // Up and down step a number (HTML 4.10.5.1.12 leaves the control to the user agent), whatever
+        // is held with them and whichever the platform, as in Chrome 160 (Firefox 162 but for Meta).
+        if ((isKey(key, "ArrowUp") or isKey(key, "ArrowDown")) and isNumberInput(target)) return stepNumber(target, isKey(key, "ArrowUp"));
         // Where a key takes the caret by lines, in a read-only field too (GitHub
         // #995).
-        if (caretMotion(target, key, modifiers)) |motion| {
-            // The arrows step a number, which is not theirs here (HTML 4.10.5.1.12
-            // leaves the control to the user agent): its caret stays.
-            if (isNumberInput(target) and (motion == .line_up or motion == .line_down)) return;
-            return moveTextControlByLines(keyboard, target, motion, modifiers.shift);
+        if (caretMotion(target, key, modifiers)) |motion| return moveTextControlByLines(keyboard, target, motion, modifiers.shift);
+        // A page of a text area's lines on. Where its caret goes no further, and from a field of one
+        // line, the page around it scrolls (GitHub #1036).
+        const page_down = isKey(key, "PageDown");
+        if ((page_down or isKey(key, "PageUp")) and !modifiers.ctrl and !modifiers.alt and !modifiers.meta) {
+            if (form_associated.isTextArea(target) and moveTextControlByPage(keyboard, target, page_down, modifiers.shift)) return;
+            return scrollPageByKey(target, key, modifiers);
         }
         // SD1-TEXTCONTROL-WORD-KEYS: navigation also applies to readonly
         // controls. The modifier follows navigator.platform, as WPT's
@@ -2887,19 +2968,6 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             var platform = interfaces.Navigator.get_platform(navigator) catch return;
             defer platform.deinit(target.ctx.allocator);
             if (isWordModifier(platform.asSlice(), modifiers)) execcommand.deleteWordByKey(target, isKey(key, "Delete"));
-            return;
-        }
-    }
-    // Undo and redo in an editing host: the platform's bindings - Meta+Z and
-    // Meta+Shift+Z where navigator.platform names a Mac, else Ctrl+Z, Ctrl+Y
-    // and Ctrl+Shift+Z (Blink editing_behavior.cc's key table: "Undo",
-    // "Redo") - run the undo and redo commands, announced by a cancelable
-    // beforeinput (historyUndo / historyRedo) at the editing host
-    // (execcommand/root.zig historyByKey).
-    if (historyShortcut(target, key, modifiers)) |redo| {
-        const execcommand = @import("execcommand/root.zig");
-        if (execcommand.isEditableTarget(target)) {
-            execcommand.historyByKey(target, redo);
             return;
         }
     }
@@ -3022,6 +3090,10 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     // date or a time, are theirs, those too that move nothing yet.
     if (form_associated.isInput(target) and !isKeyboardActivatable(target)) return;
     if (@import("execcommand/root.zig").isEditableTarget(target)) return;
+    scrollPageByKey(target, key, modifiers);
+}
+
+fn scrollPageByKey(target: *Instance, key: Key, modifiers: Modifiers) void {
     const document = nodeDocument(target) orelse return;
     user_scroll.byKey(document, scrollStart(document, target), key.key, modifiers.ctrl, modifiers.alt, modifiers.shift, modifiers.meta);
 }
@@ -3291,6 +3363,48 @@ fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretM
         },
     };
     moveCaretTo(target, selection, next, extend);
+}
+
+/// PageDown (`down`) and PageUp in the text area `target`: its caret goes on by as many lines as a page
+/// of it has, in its column - the start of the first line, and the end of the last - from the end of
+/// the selection that the key goes to, or, with Shift, from the one that moves. Chrome 160's
+/// (wpt-results/lanes/str652/fields-evidence/pagekeys.txt; Blink's ModifySelectionWithPageGranularity).
+/// False when it is there already.
+fn moveTextControlByPage(keyboard: *Keyboard, target: *Instance, down: bool, extend: bool) bool {
+    const selection = dom.form_controls.editorSelection(target) orelse return false;
+    var value = getValue(target) orelse return false;
+    defer value.deinit(target.ctx.allocator);
+    const text = value.asSlice();
+    const from_end = if (extend) !selection.backward else down;
+    const caret = if (from_end) selection.end else selection.start;
+    var line: FieldLine = .around(text, caret);
+    const kept: ?u32 = if (keyboard.column) |column| (if (column.field.get() == target and column.caret == caret) column.at else null) else null;
+    const column = kept orelse line.columnOf(caret);
+    for (0..linesOfPage(target)) |_| line = (if (down) line.after(text) else line.before(text)) orelse break;
+    const is_last = (if (down) line.after(text) else line.before(text)) == null;
+    const next = if (!is_last) line.atColumn(column) else if (down) line.end else line.start;
+    if (next == caret and (extend or selection.start == selection.end)) return false;
+    keyboard.column = .{ .field = Weak.of(target), .caret = next, .at = column };
+    moveCaretTo(target, selection, next, extend);
+    return true;
+}
+
+/// How many lines of the text area `area` a page goes on by: as many as there are in what a page
+/// scrolls by, so that one of before stays (Blink's VerticalScrollDistance).
+fn linesOfPage(area: *Instance) usize {
+    const rows: f64 = @floatFromInt(@max(interfaces.HTMLTextAreaElement.get_rows(area) catch 2, 1));
+    const metrics = @import("layout_reads.zig").layoutBox(area) orelse return @intFromFloat(@max(rows - 1, 1));
+    const held = (dom.style.engine.computedStyle(area, null) catch null) orelse return 1;
+    defer held.release();
+    const size = held.style.get(.font_size).length.value;
+    const line = switch (held.style.get(.line_height)) {
+        .length => |length| length.value,
+        .number => |number| number * size,
+        // Of the font: a text area that is as high as its rows says it. TODO(renderer): the layout
+        // knows it of any other.
+        else => if (held.style.keyword(.height) == .auto) (if (@import("layout_reads.zig").contentBox(area)) |box| box.content.height / rows else size * 1.2) else size * 1.2,
+    };
+    return @intFromFloat(std.math.clamp(@divFloor(user_scroll.pageStep(metrics.client.height), @max(line, 1)), 1, 10_000));
 }
 
 /// A line of a field's text, without its line break. TODO(renderer): a line that the
@@ -3610,21 +3724,87 @@ fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_t
         if (form_associated.utf16Length(text) > room) text = text[0..form_associated.byteOffsetOfUtf16(text, room)];
         if (text.len == 0) return;
     }
+    // The line breaks of a text area are typed, as its characters are.
+    const types = std.mem.eql(u8, input_type, "insertText") or std.mem.eql(u8, input_type, "insertLineBreak");
+    if (!editField(target, kind, current, selection, text, if (types) .types else .apart)) return;
+    _ = fireInputEvent(target, "input", input_type, if (carriesData(input_type)) text else null);
+}
+
+/// The user's edit of `target`, whose text is `current`: `text` takes the place of what is in
+/// `range`, in UTF-16 code units, with the caret behind it. The document's history has it
+/// (execcommand/undo.zig; GitHub #1034). False when nothing was written.
+fn editField(target: *Instance, kind: TextControl, current: []const u8, range: [2]u32, text: []const u8, by: undo.FieldEdit) bool {
     focus.willEditByUser(target);
-    if (kind == .none) return;
-    const cut_start = form_associated.byteOffsetOfUtf16(current, selection[0]);
-    const cut_end = form_associated.byteOffsetOfUtf16(current, selection[1]);
-    const joined = std.mem.concat(target.ctx.allocator, u8, &.{ current[0..cut_start], text, current[cut_end..] }) catch return;
-    defer target.ctx.allocator.free(joined);
-    const caret = selection[0] + form_associated.utf16Length(text);
-    if (!(dom.form_controls.userEdit(target, .{ .text = joined, .selection_start = caret, .selection_end = caret }) catch return)) {
+    if (kind == .none) return false;
+    const allocator = target.ctx.allocator;
+    const cut_start = form_associated.byteOffsetOfUtf16(current, range[0]);
+    const cut_end = form_associated.byteOffsetOfUtf16(current, range[1]);
+    const joined = std.mem.concat(allocator, u8, &.{ current[0..cut_start], text, current[cut_end..] }) catch return false;
+    defer allocator.free(joined);
+    const caret = range[0] + form_associated.utf16Length(text);
+    const before = dom.form_controls.editorSelection(target);
+    if (!(dom.form_controls.userEdit(target, .{ .text = joined, .selection_start = caret, .selection_end = caret }) catch return false)) {
         switch (kind) {
-            .selection => setRangeText(target, text, selection[0], selection[1]),
+            .selection => setRangeText(target, text, range[0], range[1]),
             .value_only => setValue(target, joined),
             .none => invariant.fail(@src(), "a text control with no kind returned above"),
         }
     }
-    _ = fireInputEvent(target, "input", input_type, if (carriesData(input_type)) text else null);
+    const was = before orelse return true;
+    const is = dom.form_controls.editorSelection(target) orelse return true;
+    var value = getValue(target) orelse return true;
+    defer value.deinit(allocator);
+    // As the field took it: one of a single line has no line breaks.
+    const now = value.asSlice();
+    const tail = current[cut_end..];
+    if (now.len < cut_start + tail.len or !std.mem.startsWith(u8, now, current[0..cut_start]) or !std.mem.endsWith(u8, now, tail)) return true;
+    undo.recordField(nodeDocument(target) orelse return true, by, .{
+        .field = .to(target),
+        .start = range[0],
+        .removed = @constCast(current[cut_start..cut_end]),
+        .inserted = @constCast(now[cut_start .. now.len - tail.len]),
+        .before = .of(current, was),
+        .after = .of(now, is),
+    });
+    return true;
+}
+
+/// The text of `field`, a text control, as the user has it: the caller's to end. Null for want of
+/// memory.
+pub fn fieldText(field: *Instance) ?runtime.DOMString {
+    return getValue(field);
+}
+
+/// An undo or a redo writes `text` into `field`, with `selection`: an edit of the user's.
+pub fn writeField(field: *Instance, text: []const u8, selection: dom.form_controls.EditorSelection) void {
+    focus.willEditByUser(field);
+    if (!(dom.form_controls.userEdit(field, .{ .text = text, .selection_start = selection.start, .selection_end = selection.end }) catch return)) return;
+    if (selection.backward) dom.form_controls.setEditorSelection(field, selection);
+}
+
+/// The user steps the number of `target`, a number field, up or down by a key (GitHub #1035).
+/// It is an edit that the page hears of and may cancel, and it is committed at once: a
+/// `change` at each press.
+///
+/// HTML leaves the control to the browser, and the two that have such keys say it in two ways.
+/// Chrome's beforeinput is an `insertText` that a page can cancel, and its input a plain Event
+/// without a kind. Firefox's two are `insertReplacementText` with the new number as their data,
+/// which cannot be cancelled. Here it is Firefox's kind, which tells a page that follows the
+/// edits of a field what became of the text, with Chrome's cancel, as every other edit of a
+/// field has it.
+fn stepNumber(target: *Instance, up: bool) void {
+    if (!isMutable(target)) return;
+    var number = (dom.form_controls.steppedValue(target, up) catch return) orelse return;
+    defer number.deinit(target.ctx.allocator);
+    const text = number.asSlice();
+    if (!fireInputEvent(target, "beforeinput", "insertReplacementText", text)) return;
+    if (!isConnected(target) or !isNumberInput(target)) return;
+    var value = getValue(target) orelse return;
+    defer value.deinit(target.ctx.allocator);
+    const current = value.asSlice();
+    if (!editField(target, .value_only, current, .{ 0, form_associated.utf16Length(current) }, text, .apart)) return;
+    _ = fireInputEvent(target, "input", "insertReplacementText", text);
+    if (isConnected(target)) focus.commitUserEdit(target);
 }
 
 /// Whether a text control's beforeinput and input of `input_type` carry the
@@ -3937,19 +4117,7 @@ fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirectio
     const live_length = form_associated.utf16Length(live_text);
     range[0] = @min(range[0], live_length);
     range[1] = @min(range[1], live_length);
-    focus.willEditByUser(target);
-    if (kind == .none) return;
-    const cut_start = form_associated.byteOffsetOfUtf16(live_text, range[0]);
-    const cut_end = form_associated.byteOffsetOfUtf16(live_text, range[1]);
-    const joined = std.mem.concat(target.ctx.allocator, u8, &.{ live_text[0..cut_start], live_text[cut_end..] }) catch return;
-    defer target.ctx.allocator.free(joined);
-    if (!(dom.form_controls.userEdit(target, .{ .text = joined, .selection_start = range[0], .selection_end = range[0] }) catch return)) {
-        switch (kind) {
-            .selection => setRangeText(target, "", range[0], range[1]),
-            .value_only => setValue(target, joined),
-            .none => invariant.fail(@src(), "a text control with no kind returned above"),
-        }
-    }
+    if (!editField(target, kind, live_text, range, "", if (direction == .cut) .apart else .deletes)) return;
     _ = fireInputEvent(target, "input", input_type, null);
 }
 
@@ -4012,6 +4180,7 @@ test "the code point before or after a caret, in UTF-16 units" {
 }
 
 test {
-    // Its own tests run with these.
+    // Their own tests run with these.
     _ = @import("touch_pan.zig");
+    _ = @import("forms/date_parts.zig");
 }

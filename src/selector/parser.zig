@@ -2053,15 +2053,15 @@ pub const Parser = struct {
         ctx.compound_only = true;
         var stream = Stream{ .tokens = tokens };
         _ = stream.skipWhitespace();
-        const start = stream.pos;
         if (stream.atEnd()) return error.InvalidSelector;
         var compound = try self.parseCompound(&stream, ctx);
         compound.deinit(self.allocator);
         _ = stream.skipWhitespace();
         if (!stream.atEnd()) return error.InvalidSelector;
         // Parsed once to validate; parse the same tokens as a complex
-        // selector of one compound, which is what matching takes.
-        return self.boxedList(tokens[start..], ctx, .{ .forgiving = false, .relative = false });
+        // selector of one compound, which is what matching takes. (All of them:
+        // the list leaves the white space at both ends out of the text.)
+        return self.boxedList(tokens, ctx, .{ .forgiving = false, .relative = false });
     }
 
     /// The only token of `args` (whitespace around it allowed), of `tag`.

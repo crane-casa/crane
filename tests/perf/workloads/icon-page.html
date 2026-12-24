@@ -1,0 +1,58 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>DOM changes in a page that draws its icons with use elements</title>
+<!-- The insertion and attribute rows of used-page.html in a page with a sheet of twenty icons, each a <symbol> with an ID, and a
+     hundred <svg><use href="#..."></use></svg> that show them, as an application draws its buttons and its menus. None of the
+     changes is in an icon, or gives or takes an ID that one names. The bar is the clean rows': the icons are no reason for a change
+     of anything else to cost more (GitHub #1140). -->
+<script src="../harness.js"></script>
+<body>
+<div id="host"></div>
+<script>
+let drawn = false;
+// The page's icons, once; they are built in a task of their own, and the rows begin after it.
+async function drawIcons() {
+  if (drawn) return;
+  drawn = true;
+  const names = Array.from({ length: 20 }, (_, i) => 'icon-' + i);
+  document.body.insertAdjacentHTML('afterbegin',
+    '<svg width="0" height="0"><defs>' + names.map((n) => `<symbol id="${n}" viewBox="0 0 16 16"><path d="M2 2h12v12H2z"></path></symbol>`).join('') + '</defs></svg>' +
+    '<nav>' + Array.from({ length: 100 }, (_, i) => `<button><svg class="icon" width="16" height="16"><use href="#${names[i % names.length]}"></use></svg>b</button>`).join('') + '</nav>');
+  await new Promise((resolve) => setTimeout(resolve, 100));
+}
+perf.add('dom.insert-remove-icons', {
+  ops: 20000,
+  async setup() {
+    await drawIcons();
+    this.list = document.createElement('ul');
+    for (let i = 0; i < 100; i++) this.list.appendChild(document.createElement('li'));
+    document.getElementById('host').appendChild(this.list);
+  },
+  run(n) {
+    const list = this.list;
+    for (let i = 0; i < n; i++) {
+      const child = list.lastChild;
+      list.removeChild(child);
+      list.insertBefore(child, list.childNodes[(i * 7) % 99]);
+    }
+  },
+  teardown() { this.list.remove(); },
+});
+perf.add('dom.set-get-attribute-icons', {
+  ops: 50000,
+  async setup() { await drawIcons(); this.el = document.getElementById('host').appendChild(document.createElement('div')); },
+  run(n) { const el = this.el; let k = 0; for (let i = 0; i < n; i++) { el.setAttribute('data-k', 'v' + (i & 7)); k += el.getAttribute('data-k').length; } this.sink = k; },
+  teardown() { this.el.remove(); },
+});
+// Rows with an ID each, as an application gives them, none an icon's.
+perf.add('dom.insert-ids-icons', {
+  ops: 20000,
+  async setup() {
+    await drawIcons();
+    this.list = document.getElementById('host').appendChild(document.createElement('ul'));
+    this.rows = Array.from({ length: 8 }, (_, i) => Object.assign(document.createElement('li'), { id: 'row-' + i }));
+  },
+  run(n) { const { list, rows } = this; for (let i = 0; i < n; i++) { const row = rows[i & 7]; list.appendChild(row); row.remove(); } },
+  teardown() { this.list.remove(); },
+});
+</script>
