@@ -85,15 +85,23 @@ pub const InternalState = struct {
     // nsGlobalWindowInner::mEvent), and inner invoke swaps it through
     // dom.window_globals.
 
-    /// runtime.VTable.ends_plainly: it never had a listener or an event handler,
-    /// for which its list has its block. (One that its owner watches names what
-    /// says so, which is nobody's: AbortSignal.timeout()'s.)
+    /// runtime.VTable.ends_plainly: all that it keeps are its listeners and
+    /// event handlers, which are let go of as a dead node's are
+    /// (`releaseNodeListeners`): that runs no script, starts no collection and
+    /// ends no other object.
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
             runtime.endKnowsFields(InternalState, &.{"listeners"});
         }
-        return state._embedded.listeners.allocatedBytes() == 0;
+        return true;
+    }
+
+    /// (One that its owner watches, and that nobody ever listened to, names
+    /// what says so, which is nobody's: AbortSignal.timeout()'s.)
+    pub fn letGo(state: anytype, _: ?*runtime.gc.DeferredTeardown, instance: *runtime.Instance) void {
+        const list = &state._embedded.listeners;
+        if (list.allocatedBytes() != 0) releaseOwnListeners(instance, list);
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what a
@@ -534,6 +542,12 @@ fn ensureListeners(target: *runtime.Instance) !Listeners {
     return .{ .place = .{ .own = &internal.listeners } };
 }
 
+/// `instance`, a target that is no node, ends with `list` in its own State.
+noinline fn releaseOwnListeners(instance: *runtime.Instance, list: *ListenerList) void {
+    const listeners: Listeners = .{ .place = .{ .own = list } };
+    listeners.release(runtime.allocatorOf(instance), registryOf(instance), true);
+}
+
 /// dom.event_handlers.releaseNodeListeners: `node` is being torn down - by
 /// its own deinit or by its Browser's final sweep, both while the agent
 /// lives - and its rare block goes next (Node's releaseNodeBase).
@@ -718,10 +732,14 @@ fn initInternal(instance: *runtime.Instance, allocator: std.mem.Allocator) !*Int
 /// What every chained target's construction does first, a node's included:
 /// its Browser's table exists and knows its scope, and the allocator the
 /// target is made with is that Browser's. Once a realm, whose targets are one
-/// Browser's: it was 80 instructions of every `new EventTarget()` and of every
-/// signal, to find the same.
-fn noteScope(instance: *runtime.Instance, allocator: std.mem.Allocator) !void {
+/// Browser's: it was 80 instructions of every `new EventTarget()`, of every
+/// signal and of every node, to find the same.
+inline fn noteScope(instance: *runtime.Instance, allocator: std.mem.Allocator) !void {
     if (instance.ctx.event_targets_noted and builtin.mode != .debug) return;
+    return noteFirst(instance, allocator);
+}
+
+noinline fn noteFirst(instance: *runtime.Instance, allocator: std.mem.Allocator) !void {
     // The table's end releases what no deinit and no sweep reached - a scope
     // with no Browser (runtime.initializeRuntime's) runs no sweeps - so it
     // must exist, and know its scope, once a state is made here.
