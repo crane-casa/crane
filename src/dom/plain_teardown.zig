@@ -609,6 +609,8 @@ pub const Slice = struct {
     /// its own node, which may have waited for them.
     lone: u32 = 0,
     document_node: ?*NodeBase = null,
+    /// The document that had its turn before this one: a template and what is in it are of two, and go by turns.
+    before: Turn = .{},
     /// Whether each node freed was a tree no queue ever had (`beginLone`).
     whole_trees: bool = false,
     /// Where the lone nodes of the last document and type leave their storage (dom.prepared_elements), null for the heap.
@@ -625,9 +627,34 @@ pub const Slice = struct {
     trees: usize = 0,
     /// How many nodes `freeTree` may still free beside the roots.
     below: usize = most_below,
+    /// The least generation of a node that `freeTree` may free: in a callback, of what was made inside it
+    /// (DeferredTeardown.firstOfCallback). A frame below it may have an older one in its hand, counted or not.
+    oldest: u64 = 0,
     /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
     storage: [16]*runtime.Instance = undefined,
     waiting: usize = 0,
+
+    /// What the slice knows of a document while another has its turn, and how many of its nodes it has freed that the document was
+    /// not told of.
+    const Turn = struct {
+        document: u64 = 0,
+        counts: ?*refcount.DocumentCounts = null,
+        nodes: usize = 0,
+        lone: u32 = 0,
+        document_node: ?*NodeBase = null,
+        kept_type: ?*const runtime.VTable = null,
+        kept_in: ?*runtime.DeadStorage = null,
+
+        fn tell(self: *Turn) void {
+            // A document freed before its nodes took its counts with it.
+            if (self.counts) |counts| if (self.nodes != 0) {
+                refcount.nodesFreed(counts, @intCast(self.nodes));
+                if (self.lone != 0) refcount.loneTreesFreed(counts, self.document_node, self.lone);
+            };
+            self.nodes = 0;
+            self.lone = 0;
+        }
+    };
 
     /// For a walk below `root`, a node that stands.
     pub fn begin(root: *const NodeBase) Slice {
@@ -693,13 +720,15 @@ pub const Slice = struct {
     }
 
     /// `plainOf` of `node`, which it refused, once what script had it make has gone that can go by itself: the block that lists of
-    /// its children made and that is there for none any more (node_rare_data.dropListsBlock: script read `childNodes` of a copy
-    /// that it dropped), and its level's own state (`Level.ended_by`: script checked a box).
+    /// its own made and that is there for none any more (node_rare_data.holdsListsAlone: script read `childNodes` of a copy
+    /// that it dropped, or a row's `cells`), and its level's own state (`Level.ended_by`: script checked a box).
     noinline fn withoutWhatItMade(self: *Slice, node: *NodeBase, instance: *runtime.Instance, comptime mask: u64) ?*const Plain {
-        if (rare_data.dropListsBlock(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &node.rare)) {
-            if (plainOf(node, instance, mask)) |plain| return plain;
-        }
         const plain = Plain.of(instance) orelse return null;
+        if (rare_data.holdsListsAlone(node.rare)) {
+            plain.release_kept(&node.rare);
+            rare_data.dropListsBlock(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &node.rare);
+            if (plainOf(node, instance, mask)) |now| return now;
+        }
         const ends = plain.ends orelse return null;
         // Last, and of a node that nothing else sends through its chain, which would find the state gone.
         const its_state: u64 = @bitCast(Flags{ .live = plain.ends_live });
@@ -713,6 +742,7 @@ pub const Slice = struct {
     noinline fn intoContents(self: *Slice, host: *NodeBase, instance: *const runtime.Instance) ?*NodeBase {
         const plain = Plain.of(instance) orelse return null;
         const contents = plain.contents.of(host) orelse return null;
+        if (SlabAllocator.generationOf(contents) < self.oldest) return null;
         const root = node_base.ofLiveNode(contents) orelse return null;
         const of_contents = Plain.of(contents) orelse return null;
         // As they stand: their template's, and otherwise as any fragment that goes.
@@ -763,11 +793,12 @@ pub const Slice = struct {
     ///
     /// So is a component: a host, what is in it, and its shadow tree, which goes before it.
     ///
-    /// False when there is more of it than goes in one go, or a node that takes its chain: the nodes freed by then have left
-    /// the tree, and the rest, `root` among it, is the caller's to queue.
+    /// False when there is more of it than goes in one go, a node that takes its chain, or one that is too old to go here
+    /// (`oldest`): the nodes freed by then have left the tree, and the rest, `root` among it, is the caller's to queue.
     pub noinline fn freeTree(self: *Slice, root: *NodeBase) bool {
         if (!self.allowed) return false;
         const instance = root.registeredInstance() orelse return false;
+        if (SlabAllocator.generationOf(instance) < self.oldest) return false;
         const has_contents = if (Plain.of(instance)) |plain| plain.contents.of(root) != null else false;
         if (if (root.is_shadow_host) !isPlainHost(root, instance) else !has_contents and plainOf(root, instance, root_mask) == null and self.withoutWhatItMade(root, instance, root_mask) == null) return false;
         var left: usize = @min(most_of_a_tree, self.below);
@@ -782,7 +813,7 @@ pub const Slice = struct {
                     at = child;
                     continue;
                 }
-                if (left == 0 or !self.freeShadowRoot(at, .all_of_the_tree)) return false;
+                if (left == 0 or SlabAllocator.generationOf(shadow.instance()) < self.oldest or !self.freeShadowRoot(at, .all_of_the_tree)) return false;
                 left -= 1;
                 self.below -= 1;
                 continue;
@@ -801,7 +832,7 @@ pub const Slice = struct {
                 continue;
             };
             const of_node = at.registeredInstance() orelse return false;
-            if (left == 0) return false;
+            if (left == 0 or SlabAllocator.generationOf(of_node) < self.oldest) return false;
             at = self.free(parent, at, of_node) orelse self.intoContents(at, of_node) orelse return false;
             left -= 1;
             self.below -= 1;
@@ -1027,19 +1058,39 @@ pub const Slice = struct {
 
     /// Of a node of another document than the last one's.
     noinline fn changeDocument(self: *Slice, node: *const NodeBase) void {
-        self.leaveDocument();
-        self.document = node.document_generation;
-        self.counts = documentCountsOf(node);
-        self.document_node = node.documentBase();
-        self.kept_type = null;
+        var next = self.before;
+        self.before = self.turn();
+        if (next.document != node.document_generation) {
+            next.tell();
+            next = .{ .document = node.document_generation, .counts = documentCountsOf(node), .document_node = node.documentBase() };
+        }
+        self.document = next.document;
+        self.counts = next.counts;
+        self.left = self.plain - next.nodes;
+        self.lone = next.lone;
+        self.document_node = next.document_node;
+        self.kept_type = next.kept_type;
+        self.kept_in = next.kept_in;
     }
 
-    fn leaveDocument(self: *Slice) void {
-        // A document freed before its nodes took its counts with it.
-        if (self.counts) |counts| {
-            refcount.nodesFreed(counts, @intCast(self.plain - self.left));
-            if (self.lone != 0) refcount.loneTreesFreed(counts, self.document_node, self.lone);
-        }
+    /// The one that has its turn.
+    inline fn turn(self: *const Slice) Turn {
+        return .{
+            .document = self.document,
+            .counts = self.counts,
+            .nodes = self.plain - self.left,
+            .lone = self.lone,
+            .document_node = self.document_node,
+            .kept_type = self.kept_type,
+            .kept_in = self.kept_in,
+        };
+    }
+
+    /// Both are told of all.
+    fn leaveDocuments(self: *Slice) void {
+        self.before.tell();
+        var now = self.turn();
+        now.tell();
         self.left = self.plain;
         self.lone = 0;
     }
@@ -1052,7 +1103,7 @@ pub const Slice = struct {
         self.freeStorage();
         // The figure before the document, whose own tree may be dead with these.
         if (self.whole_trees) instance_bridge.loneNodesFreed(self.scope, nodes, self.bytes) else instance_bridge.nodesFreed(self.scope, nodes, self.bytes);
-        self.leaveDocument();
+        self.leaveDocuments();
         self.settled = self.plain;
         self.bytes = 0;
     }
@@ -1062,6 +1113,7 @@ pub const Slice = struct {
     pub fn chainRan(self: *Slice) void {
         self.document = 0;
         self.counts = null;
+        self.before = .{};
         self.allowed = allowed();
     }
 };
