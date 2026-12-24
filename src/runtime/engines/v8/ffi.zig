@@ -4007,9 +4007,9 @@ pub extern fn v8_Debug_HasPendingException(isolate: *Isolate) bool;
 /// configuration (the young generation's ceiling).
 pub extern fn v8_Debug_HeapSpaceCommittedBytes(isolate: *Isolate, name: [*:0]const u8) usize;
 
-/// Whether finalizers of `isolate`'s agent wait for a later slice of its safe
+/// How many finalizers of `isolate`'s agent wait for a later slice of its safe
 /// point than the one under way.
-pub extern fn v8_Isolate_FinalizersWait(isolate: *Isolate) bool;
+pub extern fn v8_Isolate_FinalizersWaiting(isolate: *Isolate) usize;
 
 /// Finalizers a collection's first pass has queued on `isolate`'s agent and
 /// its safe point has not run yet, not counting cancelled ones (tests).
