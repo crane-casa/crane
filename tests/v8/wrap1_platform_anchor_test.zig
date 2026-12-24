@@ -131,6 +131,17 @@ const Page = struct {
         ffi.v8_Isolate_RequestGarbageCollection(self.isolate());
     }
 
+    /// All that nobody holds goes, as handle_rounds.zig has it: a critical memory notice, which ends the compiles under way
+    /// and lets go of what is kept between calls, then a collection that takes no word of the stack for a reference, then the
+    /// one that a host may ask for. Two of `fullGC`'s left an array that the page had dropped, twice (GitHub #85, #1092).
+    fn collectAll(self: Page) void {
+        protocol.notifyMemoryPressure(self.agent, .critical);
+        const entered = self.enter();
+        ffi.v8_test_Isolate_CollectWithoutDrain(self.isolate());
+        self.leave(entered);
+        protocol.requestGarbageCollection(self.agent);
+    }
+
     /// V8's used heap bytes after full collections.
     fn heapUsed(self: Page) usize {
         self.fullGC();
@@ -1273,7 +1284,7 @@ test "what the instances behind live non-node wrappers hold is in the figure V8 
         try testing.expect(reported >= 128 * 1024 and reported <= base + live + dead);
         try testing.expect(base + live + dead - reported < 128 * 1024 + 4096);
         try page.run("globalThis.keep = null; 0");
-        page.fullGC();
+        page.collectAll();
         // Dropped and collected, they are out of it, and V8 holds no more than a step over the figure.
         try testing.expect(try page.counter("wrapped_instance_bytes_live") < base + 4096);
         try testing.expect(try page.counter("wrapped_instance_bytes_reported") < base + 4096 + 128 * 1024);
