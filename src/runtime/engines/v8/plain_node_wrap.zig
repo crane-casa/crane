@@ -224,7 +224,7 @@ pub fn learnConstructor(cache: *WrapperCache, instance: *runtime.Instance, info:
     // A subclass's object, another NewTarget's, one given another prototype.
     if (table.objects.isolate != isolate or !layout.sameMap(known.prepared, layout.constructed(info).?)) return;
     // What a wrap asks of an object's facts, a node's own words say.
-    storage.constructors.add(.{ .vtable = instance.vtable, .prepared = known.prepared, .cache = cache, .realm = instance.ctx, .map = layout.mapOf(layout.constructed(info).?), .facts = .{ .held = .{ .code = 0, .bytes = 0 }, .weak = false, .holds_nodes = false } });
+    storage.constructors.add(.{ .vtable = instance.vtable, .prepared = known.prepared, .cache = cache, .realm = instance.ctx, .map = layout.mapOf(layout.constructed(info).?), .facts = .{ .held = .{ .code = 0, .bytes = 0 }, .bits = 0, .weak = false, .holds_nodes = false } });
 }
 
 /// `judge` for a wrapper by itself, where V8 finds it (v8_wrapper.cpp
