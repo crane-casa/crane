@@ -52,8 +52,10 @@ const pointer_capture = dom.pointer_capture;
 const drag_and_drop = @import("drag_and_drop.zig");
 const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
+const caret_view = @import("caret_view.zig");
 const field_caret = @import("field_caret.zig");
 const field_press = @import("field_press.zig");
+const page_lines = @import("page_lines.zig");
 const page_press = @import("page_press.zig");
 const still_pointer = @import("still_pointer.zig");
 const range_control = @import("forms/range_control.zig");
@@ -1543,19 +1545,29 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     }
 }
 
+/// How far a key takes the caret of an editing host.
+const CaretStep = union(enum) {
+    /// By a granularity of Selection.modify().
+    by: []const u8,
+    /// By a page of so many pixels (GitHub #1137).
+    page: f64,
+};
+
 /// An arrow key's selection change in an editing host (see
 /// defaultKeyDownAction): Selection.modify("move" | "extend", "left" |
 /// "right", granularity) - Blink's MoveLeft / MoveRight commands run the
 /// same SelectionModifier, which collapses a range to its edge for a
-/// character move (ModifyMovingLeft / Right).
-fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, granularity: []const u8) void {
-    const document = nodeDocument(target) orelse return;
-    const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
-    if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return;
-    const starts_selection = extend and (interfaces.Selection.get_isCollapsed(selection) catch false);
+/// character move (ModifyMovingLeft / Right). The line of the caret is in view
+/// then, where it moved (caret_view.zig). Whether it did.
+fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, step: CaretStep) bool {
+    const document = nodeDocument(target) orelse return false;
+    const selection = (interfaces.Document.call_getSelection(document) catch return false) orelse return false;
+    if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return false;
+    const was_collapsed = interfaces.Selection.get_isCollapsed(selection) catch false;
     const caret_node = interfaces.Selection.get_focusNode(selection) catch null;
     const caret_offset = interfaces.Selection.get_focusOffset(selection) catch 0;
-    modifySelection(selection, extend, right, granularity);
+    const page = modifySelection(selection, extend, right, step);
+    const is_collapsed = interfaces.Selection.get_isCollapsed(selection) catch true;
     // Extending a caret into a range starts a selection: the Selection API's
     // selectstart, at the caret's container, and a cancelled one leaves the
     // caret where it was. Only when the extension moved something: Blink's
@@ -1563,23 +1575,44 @@ fn moveSelectionByKey(target: *Instance, right: bool, extend: bool, granularity:
     // it did not move, then DispatchSelectStart at the extent's container
     // (selection/onselectstart-on-key-in-contenteditable.html: no
     // selectstart at the host's start or end).
-    if (starts_selection and !(interfaces.Selection.get_isCollapsed(selection) catch true)) {
-        const node = caret_node orelse return;
-        interfaces.Selection.call_collapse(selection, node, .passed(caret_offset)) catch return;
-        if (!@import("execcommand/root.zig").fireSelectStart(node)) return;
-        if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return;
-        modifySelection(selection, extend, right, granularity);
+    if (extend and was_collapsed and !is_collapsed) {
+        const node = caret_node orelse return false;
+        interfaces.Selection.call_collapse(selection, node, .passed(caret_offset)) catch return false;
+        if (!@import("execcommand/root.zig").fireSelectStart(node)) return true;
+        if ((interfaces.Selection.get_rangeCount(selection) catch 0) == 0) return true;
+        _ = modifySelection(selection, extend, right, step);
+    } else if (is_collapsed == was_collapsed and (interfaces.Selection.get_focusNode(selection) catch null) == caret_node and (interfaces.Selection.get_focusOffset(selection) catch 0) == caret_offset) {
+        return false;
     }
+    if (!extend and page != 0) caret_view.goAlong(document, page);
+    caret_view.moved(document);
+    return true;
 }
 
-fn modifySelection(selection: *Instance, extend: bool, right: bool, granularity: []const u8) void {
+/// How far down a page took the caret.
+fn modifySelection(selection: *Instance, extend: bool, right: bool, step: CaretStep) f64 {
     const Opt = webidl.Opt(runtime.DOMString);
-    interfaces.Selection.call_modify(
-        selection,
-        Opt.passed(runtime.DOMString.initInterned(if (extend) "extend" else "move")),
-        Opt.passed(runtime.DOMString.initInterned(if (right) "right" else "left")),
-        Opt.passed(runtime.DOMString.initInterned(granularity)),
-    ) catch {};
+    switch (step) {
+        .by => |granularity| interfaces.Selection.call_modify(
+            selection,
+            Opt.passed(runtime.DOMString.initInterned(if (extend) "extend" else "move")),
+            Opt.passed(runtime.DOMString.initInterned(if (right) "right" else "left")),
+            Opt.passed(runtime.DOMString.initInterned(granularity)),
+        ) catch {},
+        .page => |by| {
+            var from = dom.selection.caretOf(selection) orelse return 0;
+            // From the end of what is selected that the key goes to, as in a text area.
+            if (!extend and !(interfaces.Selection.get_isCollapsed(selection) catch true)) {
+                const range = interfaces.Selection.call_getRangeAt(selection, 0) catch return 0;
+                const ends = dom.range_boundaries.of(range) orelse return 0;
+                from = .{ .position = if (right) .{ .node = ends.end_container, .offset = ends.end_offset } else .{ .node = ends.start_container, .offset = ends.start_offset } };
+            }
+            const to = page_lines.moved(from, .{ .page = if (right) by else -by }) orelse return 0;
+            dom.selection.takeCaret(selection, to, extend);
+            return to.page;
+        },
+    }
+    return 0;
 }
 
 /// The text control `node` is, or is inside (its own editor owns its
@@ -2643,11 +2676,11 @@ fn runEditorCommand(keyboard: *Keyboard, target: *Instance, command: EditorComma
             }
             if (!execcommand.isEditableTarget(target)) return false;
             switch (command.does) {
-                .move_character => moveSelectionByKey(target, command.forward, command.extend, "character"),
-                .move_word => moveSelectionByKey(target, command.forward, command.extend, "word"),
-                .move_line => moveSelectionByKey(target, command.forward, command.extend, "line"),
-                .move_to_line_edge => moveSelectionByKey(target, command.forward, command.extend, "lineboundary"),
-                .move_to_text_edge => moveSelectionByKey(target, command.forward, command.extend, "documentboundary"),
+                .move_character => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "character" }),
+                .move_word => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "word" }),
+                .move_line => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "line" }),
+                .move_to_line_edge => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "lineboundary" }),
+                .move_to_text_edge => _ = moveSelectionByKey(target, command.forward, command.extend, .{ .by = "documentboundary" }),
                 .delete_character => execcommand.deleteByKey(target, if (command.forward) .forward_delete else .delete),
                 .delete_word => execcommand.deleteWordByKey(target, command.forward),
                 .select_all, .undo, .redo, .copy, .cut, .paste => invariant.fail(@src(), "these returned above"),
@@ -3004,8 +3037,15 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     if (!modifiers.ctrl and !modifiers.alt and !modifiers.meta) {
         const is_end = isKey(key, "Home") or isKey(key, "End");
         if ((is_end or isKey(key, "ArrowUp") or isKey(key, "ArrowDown")) and @import("execcommand/root.zig").isEditableTarget(target)) {
-            moveSelectionByKey(target, isKey(key, "End") or isKey(key, "ArrowDown"), modifiers.shift, if (is_end) "lineboundary" else "line");
+            _ = moveSelectionByKey(target, isKey(key, "End") or isKey(key, "ArrowDown"), modifiers.shift, .{ .by = if (is_end) "lineboundary" else "line" });
             return;
+        }
+        // A page of its lines on. Where its caret goes no further the page
+        // around it scrolls, as from a text area (GitHub #1137).
+        const page_down = isKey(key, "PageDown");
+        if ((page_down or isKey(key, "PageUp")) and @import("execcommand/root.zig").isEditableTarget(target)) {
+            if (moveSelectionByKey(target, page_down, modifiers.shift, .{ .page = caret_view.pageOf(target) })) return;
+            return scrollPageByKey(target, key, modifiers);
         }
     }
     // Ctrl+Home and Ctrl+End in an editing host, Meta+ArrowUp and
@@ -3017,7 +3057,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     // "documentboundary").
     if (documentBoundaryShortcut(target, key, modifiers)) |to_end| {
         if (@import("execcommand/root.zig").isEditableTarget(target)) {
-            moveSelectionByKey(target, to_end, modifiers.shift, "documentboundary");
+            _ = moveSelectionByKey(target, to_end, modifiers.shift, .{ .by = "documentboundary" });
             return;
         }
     }
@@ -3043,7 +3083,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
                 if (!isWordModifier(platform.asSlice(), modifiers)) return;
                 granularity = "word";
             }
-            moveSelectionByKey(target, right, modifiers.shift, granularity);
+            _ = moveSelectionByKey(target, right, modifiers.shift, .{ .by = granularity });
             return;
         }
     }
@@ -3415,8 +3455,11 @@ fn moveTextControlByPage(keyboard: *Keyboard, target: *Instance, down: bool, ext
     const selection = dom.form_controls.editorSelection(target) orelse return false;
     const from_end = if (extend) !selection.backward else down;
     const caret = if (from_end) selection.end else selection.start;
-    if (field_caret.along(target, caret, if (down) .page_down else .page_up)) |to| {
-        if (to.offset == caret and (extend or selection.start == selection.end)) return false;
+    if (field_caret.along(target, caret, if (down) .page_down else .page_up)) |there| {
+        if (there.offset == caret and (extend or selection.start == selection.end)) return false;
+        var to = there;
+        // (As in Chrome and Firefox, where what is selected grows: by the least.)
+        if (extend) to.page = 0;
         moveCaretTo(target, selection, to, extend);
         return true;
     }

@@ -25,6 +25,7 @@ const Selection = interfaces.Selection;
 const dom = @import("dom");
 const boundary_points = dom.boundary_points;
 const Link = @import("dom").same_object.Link;
+const page_lines = @import("html").page_lines;
 
 const engine = @import("engine");
 
@@ -255,7 +256,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 
 /// Install the association hook once, at process startup.
 pub fn installHooks() void {
-    dom.selection.install(.{ .bind_document = &bindDocument, .range_mutated = &rangeMutated, .schedule_change = &scheduleSelectionchange, .enter_control = &enterControl });
+    dom.selection.install(.{ .bind_document = &bindDocument, .range_mutated = &rangeMutated, .schedule_change = &scheduleSelectionchange, .enter_control = &enterControl, .caret_of = &caretOf, .take_caret = &takeCaret });
 }
 
 /// dom.selection.enterControl: Blink's DOMSelection reports a selection in a
@@ -669,24 +670,37 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
 /// out: from its focus, what is selected too, as in Chrome 160 and Firefox 162 on Linux
 /// (wpt-results/lanes/str652/richtext-evidence/arrows4.txt). False: no layout shows a
 /// line there.
-fn modifyByLine(instance: *runtime.Instance, is_extend: bool, way: @import("html").page_lines.Way) !bool {
-    const internal = getInternal(instance) orelse return false;
-    var from: @import("html").page_lines.Caret = .{ .position = .{ .node = (try get_focusNode(instance)) orelse return false, .offset = try get_focusOffset(instance) } };
+fn modifyByLine(instance: *runtime.Instance, is_extend: bool, way: page_lines.Way) !bool {
+    const from = caretOf(instance) orelse return false;
+    try takeCaret(instance, page_lines.moved(from, way) orelse return false, is_extend);
+    return true;
+}
+
+/// dom.selection.caretOf: what the last move by lines left with the focus counts while the selection is still
+/// the one that it left.
+fn caretOf(instance: *runtime.Instance) ?page_lines.Caret {
+    const internal = getInternal(instance) orelse return null;
+    var caret: page_lines.Caret = .{ .position = .{ .node = (get_focusNode(instance) catch return null) orelse return null, .offset = get_focusOffset(instance) catch return null } };
     for ([_]?ModifiedFocus{ internal.modify_focus, internal.modify_start }) |maybe| {
         const kept = maybe orelse continue;
         if (!std.meta.eql(kept.selection, snapshot(internal))) continue;
-        from.upstream = kept.upstream;
-        from.column = kept.column;
+        caret.upstream = kept.upstream;
+        caret.column = kept.column;
         break;
     }
-    const to = @import("html").page_lines.moved(from, way) orelse return false;
+    return caret;
+}
+
+/// dom.selection.takeCaret.
+fn takeCaret(instance: *runtime.Instance, to: page_lines.Caret, is_extend: bool) anyerror!void {
+    const internal = getInternal(instance) orelse return;
+    const from = caretOf(instance) orelse return;
     internal.modify_start = .{ .selection = snapshot(internal), .upstream = from.upstream, .column = from.column };
     if (is_extend)
         try call_extend(instance, to.position.node, .passed(to.position.offset))
     else
         try call_collapse(instance, to.position.node, .passed(to.position.offset));
     internal.modify_focus = .{ .selection = snapshot(internal), .upstream = to.upstream, .column = to.column };
-    return true;
 }
 
 /// Result of a position calculation

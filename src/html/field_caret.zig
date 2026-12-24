@@ -23,6 +23,7 @@ const platform = @import("platform");
 const infra = @import("infra");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
+const caret_view = @import("caret_view.zig");
 const form_associated = @import("form_associated.zig");
 const layout_reads = @import("layout_reads.zig");
 const scrolling = @import("scrolling.zig");
@@ -174,12 +175,13 @@ pub fn isChosenSince(field: *Instance, count: u64) bool {
 }
 
 /// The user has moved the caret of `field`, by a letter, a paste, a deletion or a key: the field shows
-/// it before anybody is told where it is scrolled to.
+/// it before anybody is told where it is scrolled to, and so does the page around it (caret_view.zig).
 pub fn moved(field: *Instance) void {
     if (!has_layout) return;
     const carets = runtime.BrowserScope.ofInstance(field).of(Carets) catch return;
     carets.last = null;
     if (isHeard(field, "scroll") or isHeard(field, "scrollend")) bringInto(field, .nearest) else carets.note(field);
+    caret_view.moved(field);
 }
 
 /// Whether anybody may hear an event of `event_type` that is fired at `field` and does not bubble: a
@@ -259,17 +261,21 @@ pub const Motion = enum { line_start, line_end, line_up, line_down, page_up, pag
 /// A place that a caret goes to.
 pub const To = struct {
     offset: u32,
-    /// The layout was asked for its line (`along`, `nearestTo`): these two are of that line.
+    /// The layout was asked for its line (`along`, `nearestTo`): these are of that line.
     by_lines: bool = false,
     upstream: bool = false,
     column: ?f64 = null,
+    /// A page key's: how far down from the line that it came from. What the field shows goes along.
+    page: f64 = 0,
 
     /// A key has taken the caret of `field` there, and its user sees it.
     pub fn taken(self: To, field: *Instance) void {
         if (!has_layout) return;
         if (!self.by_lines) return moved(field);
         self.pressed(field);
+        if (self.page != 0) _ = scrolling.scrollElement(field, null, layout_reads.scrollPosition(field).y + self.page);
         bringInto(field, .nearest);
+        caret_view.moved(field);
     }
 
     /// A press has. The field stays as it is scrolled, also where its line is seen in half, until the next
@@ -308,7 +314,7 @@ pub fn along(field: *Instance, caret: u32, motion: Motion) ?To {
         .page_up => if (there.first == 0) 0 else there.offset,
         else => there.offset,
     };
-    return .{ .offset = offset, .by_lines = true, .upstream = there.upstream and offset == there.offset, .column = column };
+    return .{ .offset = offset, .by_lines = true, .upstream = there.upstream and offset == there.offset, .column = column, .page = if (motion == .page_up or motion == .page_down) there.line.y - here.line.y else 0 };
 }
 
 /// How many lines a page of `field` goes on by: as many as there are in what a page scrolls by, so that
@@ -316,6 +322,17 @@ pub fn along(field: *Instance, caret: u32, motion: Motion) ?To {
 fn linesOfPage(field: *Instance, line: f64) f64 {
     const box = layout_reads.boxSize(field) orelse return 1;
     return std.math.clamp(@divFloor(user_scroll.pageStep(box.client.height), @max(line, 1)), 1, 10_000);
+}
+
+/// The line of the caret of `field`, in its page's viewport, once the field shows it.
+pub fn lineOf(field: *Instance) ?scrolling.Area {
+    if (!has_layout) return null;
+    settle(field);
+    const selection = dom.form_controls.editorSelection(field) orelse return null;
+    var shown = Shown.of(field) orelse return null;
+    defer shown.deinit();
+    const caret = if (selection.backward) selection.start else selection.end;
+    return areaOf(&(shown.at(caret, isUpstream(field, caret)) orelse return null));
 }
 
 /// Where a caret stands before the code unit at `offset` of `field`'s text, in its page's viewport.

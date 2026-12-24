@@ -1236,6 +1236,10 @@ fn updateTheRendering(frames: *Frames) void {
         }
     }
 
+    // Where a caret went that its user moved is in view before anybody hears of
+    // a scroll in this update, which answers what the scroll asks for.
+    for (documents.items) |document| if (document.current()) html_mod.caret_view.settleHeard(document.document);
+
     // Step 1: frameTimestamp.
     var frame: update_the_rendering.Frame = .{ .timestamp_ns = frames.last_render_opportunity_ns };
     frames.frame_number += 1;

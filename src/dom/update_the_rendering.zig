@@ -349,7 +349,7 @@ fn observed(document: *runtime.Instance) bool {
 
 /// Whether somebody hears of a change of `document`'s boxes at a rendering
 /// opportunity and nowhere else.
-fn boxesAreWaitedFor(document: *runtime.Instance) bool {
+pub fn boxesAreWaitedFor(document: *runtime.Instance) bool {
     return frameViewportsHeard(document) or @import("lazy_load_observer.zig").hasTargets(document) or observed(document) or @import("html").still_pointer.isOver(document);
 }
 

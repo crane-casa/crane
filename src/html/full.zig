@@ -343,6 +343,7 @@ pub const page_lines = @import("page_lines.zig");
 pub const range_rects = @import("range_rects.zig");
 /// Where the caret of a field is, for its user and for the page.
 pub const field_caret = @import("field_caret.zig");
+pub const caret_view = @import("caret_view.zig");
 /// Drags, those that a client of the browser directs among them (HTML 6.11.5).
 pub const drag_and_drop = @import("drag_and_drop.zig");
 

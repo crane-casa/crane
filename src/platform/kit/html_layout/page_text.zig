@@ -486,7 +486,7 @@ pub const Asked = struct {
             return self.placeOn(leaf.box, leaf.lines, leaf.own, if (side == .start) line.first else line.last);
         }
         const box = self.tree.get(leaf.box);
-        if (box.kind == .line_break) return self.placeBeside(leaf.box, .start, .{ .x = leaf.left, .y = leaf.top, .height = leaf.bottom - leaf.top });
+        if (box.kind == .line_break) return self.placeBesideAt(leaf.box, 0);
         // At the same end of what it holds.
         const outside: Point = if (side == .start) .{ .x = leaf.left, .y = leaf.top - 1 } else .{ .x = leaf.right, .y = leaf.bottom + 1 };
         return (if (box.isChildless()) null else try self.nearest(leaf.box, outside)) orelse self.beside(leaf.box, outside.x);
@@ -503,7 +503,16 @@ pub const Asked = struct {
     }
 
     fn placeBeside(self: Asked, index: Index, side: Side, caret: Rect) TextPlace {
-        return .{ .node = self.tree.get(index).node, .offset = @backingInt(side), .caret = caret, .line = caret, .last = 1 };
+        const box = self.tree.get(index);
+        // A line break is as high as a letter, and an image is what makes its line high.
+        const leading = if (box.kind == .line_break) leadingOf(box.style) else 0;
+        return .{
+            .node = box.node,
+            .offset = @backingInt(side),
+            .caret = caret,
+            .line = .{ .x = caret.x, .y = caret.y - leading / 2, .height = caret.height + leading },
+            .last = 1,
+        };
     }
 
     /// Before the letter at `offset`, which is on `lines[own]` of the text of box `index`.
@@ -512,13 +521,14 @@ pub const Asked = struct {
         const line = &lines[own];
         const text = box_tree.textOf(self.tree, self.reader, index);
         const wraps = own + 1 < lines.len and lines[own + 1].first == line.last;
+        const leading = leadingOf(box.style);
         return .{
             .node = box.node,
             .offset = offset,
             .upstream = wraps and offset == line.last,
             .wraps = wraps,
             .caret = .{ .x = lettersOf(line, box.style, text).edgeAt(offset), .y = line.top, .height = line.height },
-            .line = .{ .x = line.left, .y = line.top, .width = line.right - line.left, .height = line.height },
+            .line = .{ .x = line.left, .y = line.top - leading / 2, .width = line.right - line.left, .height = line.height + leading },
             .first = line.first,
             .last = line.last,
         };

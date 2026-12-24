@@ -21,6 +21,7 @@ const platform = @import("platform");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
 const platform_state = @import("platform_state.zig");
+const caret_view = @import("caret_view.zig");
 const focus = @import("focus.zig");
 const field_caret = @import("field_caret.zig");
 
@@ -49,7 +50,7 @@ pub fn clientRects(element: *runtime.Instance, allocator: std.mem.Allocator) ![]
     if (platform.capabilities.layout == .unsupported) {
         return &.{};
     } else {
-        const browser, const document = laidOut(element) orelse return &.{};
+        const browser, const document = laidOut(element, .place) orelse return &.{};
         return platform.clientRects(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), allocator);
     }
 }
@@ -60,7 +61,7 @@ pub fn layoutBox(element: *runtime.Instance) ?BoxMetrics {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser, const document = laidOut(element) orelse return null;
+        const browser, const document = laidOut(element, .size) orelse return null;
         return platform.layoutBox(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
     }
 }
@@ -75,7 +76,7 @@ pub fn isShown(element: *runtime.Instance) bool {
     if (platform.capabilities.layout == .unsupported) {
         return false;
     } else {
-        const browser, const document = laidOut(element) orelse return false;
+        const browser, const document = laidOut(element, .size) orelse return false;
         return platform.isRendered(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
     }
 }
@@ -89,7 +90,7 @@ pub fn boxSize(element: *runtime.Instance) ?platform.BoxSize {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser, const document = laidOut(element) orelse return null;
+        const browser, const document = laidOut(element, .size) orelse return null;
         return platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
     }
 }
@@ -101,7 +102,7 @@ pub fn contentBox(element: *runtime.Instance) ?platform.ContentBox {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser, const document = laidOut(element) orelse return null;
+        const browser, const document = laidOut(element, .size) orelse return null;
         return platform.contentBox(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
     }
 }
@@ -113,7 +114,7 @@ pub fn usedBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) ?pl
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser, const document = laidOut(element) orelse return null;
+        const browser, const document = laidOut(element, .size) orelse return null;
         return platform.usedBox(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo));
     }
 }
@@ -140,7 +141,7 @@ pub fn readLayoutBox(element: *runtime.Instance) BoxRead {
     if (platform.capabilities.layout == .unsupported) {
         return .none;
     } else {
-        const browser, const document = laidOut(element) orelse return .none;
+        const browser, const document = laidOut(element, .size) orelse return .none;
         if (platform.layoutBox(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element))) |box| return .{ .box = box };
         const rendered = dom.style.isBeingRendered(element) catch return .unknown;
         return if (rendered) .unknown else .none;
@@ -154,21 +155,32 @@ pub fn readLayoutBox(element: *runtime.Instance) BoxRead {
 /// rendering update ask only where geometry is in play already ([ruling
 /// geo2-28]: a page that reads no geometry pays for no boxes).
 pub fn documentLaidOut(element: *runtime.Instance) bool {
-    const base = dom.instance_bridge.getNodeBase(element) orelse return false;
-    const document = (base.getNodeDocument() orelse return false).registeredInstance() orelse return false;
-    return dom.refcount.layoutWatched(document);
+    const counts = countsAround(element) orelse return false;
+    return counts.version.layout_watch;
 }
+
+/// What the document of `element` counts.
+fn countsAround(element: *runtime.Instance) ?*dom.refcount.DocumentCounts {
+    const base = dom.instance_bridge.getNodeBase(element) orelse return null;
+    return dom.refcount.documentCounts((base.getNodeDocument() orelse return null).registeredInstance() orelse return null);
+}
+
+/// What a read asks for: how large something is, or where in the window. A
+/// caret that its user moved is in view before the second is answered
+/// (caret_view.zig); the first is asked by the styles of a frame too, while they
+/// are made.
+const Asks = enum { size, place };
 
 /// The Browser and the document `node` is laid out in: a connected node of
 /// the document its Window shows.
-fn laidOut(node: *runtime.Instance) ?struct { *platform.BrowserPlatform, *runtime.Instance } {
+fn laidOut(node: *runtime.Instance, comptime asks: Asks) ?struct { *platform.BrowserPlatform, *runtime.Instance } {
     // The node's own state, not its getters (isConnected, ownerDocument): a
     // read pays these on every call (GitHub #547). A Document has no owner
     // document: it is laid out by no read of its own.
     const base = dom.instance_bridge.getNodeBase(node) orelse return null;
     if (!base.is_connected or base.node_type == dom.NodeBase.DOCUMENT_NODE) return null;
     const document = (base.getNodeDocument() orelse return null).registeredInstance() orelse return null;
-    const browser = shownDocument(document) orelse return null;
+    const browser = shownDocument(document, asks) orelse return null;
     return .{ browser, document };
 }
 
@@ -180,14 +192,15 @@ fn laidOut(node: *runtime.Instance) ?struct { *platform.BrowserPlatform, *runtim
 /// removed, or shows another) has no browsing context any more, though its
 /// Window still has it: Blink's Document::Shutdown detaches its layout tree,
 /// and Gecko's presentation shell goes with the frame.
-fn shownDocument(document: *runtime.Instance) ?*platform.BrowserPlatform {
+fn shownDocument(document: *runtime.Instance, comptime asks: Asks) ?*platform.BrowserPlatform {
     if ((dom.document_state.ofBase(dom.node_base.ofState(document.state)) orelse return null).destroyed) return null;
     const browser = platform_state.of(document.ctx) orelse return null;
     const window = dom.global_settings.liveGlobalOf(document.ctx) orelse return null;
     if (window.stateAs(interfaces.Window.State) == null) return null;
     const shown = interfaces.Window.get_document(window) catch return null;
     if (shown != document) return null;
-    dom.refcount.watchLayout(document);
+    const counts = dom.refcount.watchLayout(document) orelse return browser;
+    if (asks == .place and counts.caret_unseen) caret_view.settle(document);
     return browser;
 }
 
@@ -283,12 +296,14 @@ pub fn invalidate(element: *runtime.Instance) void {
 /// The scroll position of `document`'s viewport, the renderer's (protocol
 /// 6.9 scrollPosition for the document): null with no renderer - the
 /// Window keeps its own then - and the origin for a document no Window
-/// shows. Lays nothing out.
+/// shows. Lays nothing out, unless the user has moved a caret since anybody
+/// asked: its line is in view first (caret_view.zig).
 pub fn viewportScrollPosition(document: *runtime.Instance) ?platform.Point {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
         const browser = platform_state.of(document.ctx) orelse return .{};
+        if (dom.refcount.documentCounts(document)) |counts| if (counts.caret_unseen) caret_view.settle(document);
         return platform.scrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(document));
     }
 }
@@ -302,7 +317,7 @@ pub fn scrollViewportTo(document: *runtime.Instance, x: f64, y: f64) ?platform.P
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser = shownDocument(document) orelse return .{};
+        const browser = shownDocument(document, .place) orelse return .{};
         const id = dom.layout_source.nodeId(document);
         platform.setScrollPosition(browser, id, id, .{ .x = x, .y = y }, .instant);
         return platform.scrollPosition(browser, id, id);
@@ -312,14 +327,15 @@ pub fn scrollViewportTo(document: *runtime.Instance, x: f64, y: f64) ?platform.P
 /// The scroll position of `element`'s own scrolling box (protocol 6.9
 /// scrollPosition): the origin for one that has none, and with no renderer. A
 /// page that was never laid out has nothing scrolled: it is not laid out for
-/// this, but for a field in which the user has moved the caret (field_caret.zig).
+/// this, but where the user has moved a caret (field_caret.zig, caret_view.zig).
 pub fn scrollPosition(element: *runtime.Instance) platform.Point {
     if (platform.capabilities.layout == .unsupported) {
         return .{};
     } else {
         field_caret.settle(element);
-        if (!documentLaidOut(element)) return .{};
-        const browser, const document = laidOut(element) orelse return .{};
+        const counts = countsAround(element) orelse return .{};
+        if (!counts.version.layout_watch and !counts.caret_unseen) return .{};
+        const browser, const document = laidOut(element, .place) orelse return .{};
         return platform.scrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
     }
 }
@@ -331,7 +347,7 @@ pub fn setScrollPosition(element: *runtime.Instance, point: platform.Point) void
     if (platform.capabilities.layout == .unsupported) {
         return;
     } else {
-        const browser, const document = laidOut(element) orelse return;
+        const browser, const document = laidOut(element, .place) orelse return;
         platform.setScrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), point, .instant);
     }
 }
@@ -344,7 +360,7 @@ pub fn textPlace(node: *runtime.Instance, at: platform.TextAt) ?platform.TextPla
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser, const document = laidOut(node) orelse return null;
+        const browser, const document = laidOut(node, .place) orelse return null;
         return platform.textPlace(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(node), at);
     }
 }
@@ -355,7 +371,7 @@ pub fn textRects(text: *runtime.Instance, first: usize, last: usize, allocator: 
     if (platform.capabilities.layout == .unsupported) {
         return allocator.alloc(platform.Rect, 0);
     } else {
-        const browser, const document = laidOut(text) orelse return allocator.alloc(platform.Rect, 0);
+        const browser, const document = laidOut(text, .place) orelse return allocator.alloc(platform.Rect, 0);
         return platform.textRects(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(text), first, last, allocator);
     }
 }
@@ -369,7 +385,7 @@ pub fn clipAround(element: *runtime.Instance, within: ?*runtime.Instance) ?Clip 
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser, const document = laidOut(element) orelse return null;
+        const browser, const document = laidOut(element, .place) orelse return null;
         const clip = platform.clipAround(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), dom.layout_source.nodeId(within)) orelse return null;
         const around = dom.layout_source.nodeOf(document, clip.node) orelse return null;
         return .{ .element = around, .left = clip.left, .top = clip.top, .right = clip.right, .bottom = clip.bottom, .scroll_container = clip.scroll_container };
@@ -392,7 +408,7 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
     if (platform.capabilities.layout == .unsupported) {
         return allocator.alloc(*runtime.Instance, 0);
     } else {
-        const browser = shownDocument(document) orelse return allocator.alloc(*runtime.Instance, 0);
+        const browser = shownDocument(document, .place) orelse return allocator.alloc(*runtime.Instance, 0);
         const nodes = try platform.hitTest(browser, dom.layout_source.nodeId(document), .{ .x = x, .y = y }, targets, allocator);
         defer allocator.free(nodes);
         var out: std.ArrayList(*runtime.Instance) = .empty;

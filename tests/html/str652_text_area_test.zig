@@ -225,7 +225,9 @@ fn keys() !void {
     const Run = struct { make: []const u8, before: []const u8, steps: []const Step };
     for ([_]Run{
         .{ .make = "make('', lines)", .before = "t.focus(); t.setSelectionRange(0, 0)", .steps = &.{ .{ "ArrowDown", "20" }, .{ "ArrowDown", "20" }, .{ "ArrowDown", "20" }, .{ "ArrowDown", "40" } } },
-        .{ .make = "make('', lines)", .before = "t.focus(); t.setSelectionRange(159, 159)", .steps = &.{ .{ "ArrowUp", "340" }, .{ "ArrowUp", "340" }, .{ "ArrowUp", "320" }, .{ "ArrowUp", "300" }, .{ "PageDown", "300" }, .{ "PageDown", "340" } } },
+        .{ .make = "make('', lines)", .before = "t.focus(); t.setSelectionRange(159, 159)", .steps = &.{ .{ "ArrowUp", "340" }, .{ "ArrowUp", "340" }, .{ "ArrowUp", "320" }, .{ "ArrowUp", "300" }, .{ "PageDown", "340" }, .{ "PageDown", "340" } } },
+        // By a page of its two lines what is seen goes along with the caret (GitHub #1137).
+        .{ .make = "make('', lines)", .before = "t.focus(); t.setSelectionRange(0, 0)", .steps = &.{ .{ "PageDown", "40" }, .{ "PageDown", "80" }, .{ "ArrowUp", "60" }, .{ "PageUp", "20" }, .{ "PageUp", "0" }, .{ "ArrowDown", "0" } } },
         .{ .make = "make('', lines)", .before = "t.focus(); t.scrollTop = 0", .steps = &.{ .{ "Shift", "0" }, .{ "x", "340" }, .{ "Enter", "360" }, .{ "Enter", "380" }, .{ "x", "380" }, .{ "Backspace", "380" }, .{ "Backspace", "360" } } },
         .{ .make = "make('', lines)", .before = "t.focus(); t.scrollTop = 0", .steps = &.{.{ "ArrowLeft", "340" }} },
         .{ .make = "make('wrap=off', words)", .before = "t.focus(); t.setSelectionRange(0, 0)", .steps = &.{ .{ "End", "0,1380" }, .{ "Home", "0" }, .{ "End", "0,1380" }, .{ "x", "0,1390" } } },

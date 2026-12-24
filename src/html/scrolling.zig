@@ -107,6 +107,10 @@ pub const Area = struct {
         self.top += y;
         self.bottom += y;
     }
+
+    fn isIn(self: Area, port: Area) bool {
+        return self.left >= port.left and self.right <= port.right and self.top >= port.top and self.bottom <= port.bottom;
+    }
 };
 
 /// Scroll the scrolling boxes around `node`, the innermost first, until it is
@@ -115,25 +119,53 @@ pub const Area = struct {
 /// the same around the frame that the page is in, while that is of its origin.
 /// False for a node with no box.
 pub fn reveal(node: *Instance, how: Reveal) bool {
-    const allocator = node.ctx.allocator;
-    const rects = layout_reads.clientRects(node, allocator) catch return false;
-    defer allocator.free(rects);
-    if (rects.len == 0) return false;
     // "Let target bounding border box be the box represented by the return value
     // of invoking Element's getBoundingClientRect()", and its scroll margin
     // (CSS Scroll Snap 1 4.3 and 5.1).
-    const bounds = dom.client_rects.boundingRect(rects);
-    var area: Area = .{ .left = bounds.x, .top = bounds.y, .right = bounds.x + bounds.width, .bottom = bounds.y + bounds.height };
+    const box = boxOf(node) orelse return false;
+    var area = box;
     if (how.part) |part| {
-        area = .{ .left = bounds.x + part.x, .top = bounds.y + part.y, .right = bounds.x + part.x + part.width, .bottom = bounds.y + part.y + part.height };
+        area = .{ .left = box.left + part.x, .top = box.top + part.y, .right = box.left + part.x + part.width, .bottom = box.top + part.y + part.height };
     } else if (sidesOf(node, .margin, .{})) |margin| {
-        area = .{ .left = area.left - margin.left, .top = area.top - margin.top, .right = area.right + margin.right, .bottom = area.bottom + margin.bottom };
+        area = .{ .left = box.left - margin.left, .top = box.top - margin.top, .right = box.right + margin.right, .bottom = box.bottom + margin.bottom };
     }
+    revealArea(node, area, how);
+    return true;
+}
+
+/// Where the box of `node` is. Null where it has none.
+fn boxOf(node: *Instance) ?Area {
+    const allocator = node.ctx.allocator;
+    const rects = layout_reads.clientRects(node, allocator) catch return null;
+    defer allocator.free(rects);
+    if (rects.len == 0) return null;
+    const bounds = dom.client_rects.boundingRect(rects);
+    return .{ .left = bounds.x, .top = bounds.y, .right = bounds.x + bounds.width, .bottom = bounds.y + bounds.height };
+}
+
+/// `reveal` of `area`, a part of the page where `node`, an element or a text, is in its boxes.
+pub fn revealArea(node: *Instance, area: Area, how: Reveal) void {
+    _ = goThrough(node, area, how, .move);
+}
+
+/// Whether all of `element` is in view: in the scrolling boxes around it, in the window and in the frames that the page is in.
+pub fn isSeen(element: *Instance) bool {
+    return goThrough(element, boxOf(element) orelse return false, .{ .x = .nearest, .y = .nearest, .across_origins = true }, .ask);
+}
+
+/// `.move` moves `area` to where `how` says in each scrolling box; `.ask` moves nothing, and is told whether all of it is in what
+/// each one shows.
+fn goThrough(node: *Instance, area_: Area, how: Reveal, comptime does: enum { move, ask }) bool {
+    var area = area_;
     var at = node;
     for (0..frame_depth) |_| {
         while (layout_reads.clipAround(at, null)) |clip| : (at = clip.element) {
             if (!clip.scroll_container) continue;
             const port = lessPadding(clip.element, .{ .left = clip.left, .top = clip.top, .right = clip.right, .bottom = clip.bottom });
+            if (does == .ask) {
+                if (!area.isIn(port)) return false;
+                continue;
+            }
             const before = layout_reads.scrollPosition(clip.element);
             if (scrollElement(clip.element, before.x + distance(how.x, area.left, area.right, port.left, port.right, how.enough_across), before.y + distance(how.y, area.top, area.bottom, port.top, port.bottom, null))) {
                 const after = layout_reads.scrollPosition(clip.element);
@@ -151,7 +183,9 @@ pub fn reveal(node: *Instance, how: Reveal) bool {
         const y = before.y + distance(how.y, area.top, area.bottom, port.top, port.bottom, null);
         // (Whether the boxes around it are fixed reads the style of each, so
         // it is asked last: most of what is asked for is in view.)
-        if ((x != before.x or y != before.y) and !inFixedBox(at)) {
+        if (does == .ask) {
+            if (!area.isIn(port)) return false;
+        } else if ((x != before.x or y != before.y) and !inFixedBox(at)) {
             dom.window_globals.performScroll(window, x, y);
             const after = layout_reads.viewportScrollPosition(document) orelse return true;
             area.moveBy(before.x - after.x, before.y - after.y);

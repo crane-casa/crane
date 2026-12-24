@@ -444,6 +444,10 @@ fn round(random: std.Random) !void {
     errdefer {
         std.debug.print("{t} {t} {t} {t} in {d}\n", .{ style.white_space_collapse, style.text_wrap_mode, style.overflow_wrap, style.word_break, style.width.px });
         for (texts.items) |text| std.debug.print("{d}: \"{s}\"\n", .{ text.id, text.data });
+        for (4..20) |id| if (f.layout.clientRects(TestTree.document, .{ .id = id }, testing.allocator)) |rects| {
+            defer testing.allocator.free(rects);
+            for (rects) |rect| std.debug.print("{d} is at {d}, {d}, {d} by {d}\n", .{ id, rect.x, rect.y, rect.width, rect.height });
+        } else |_| {};
     }
     for (texts.items) |text| {
         // All of its letters are where the text is.

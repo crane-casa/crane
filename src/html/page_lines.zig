@@ -1,11 +1,13 @@
-//! The lines that a page shows, for a caret that goes over them (GitHub #1151): ArrowUp, ArrowDown, Home and End
-//! in an editing host, and Selection.modify() by "line" and "lineboundary" in any text. No specification says
-//! more than those two words; which line is under which the layout knows (platform 6.9 textPlace).
+//! The lines that a page shows, for a caret that goes over them (GitHub #1151): ArrowUp, ArrowDown, Home, End,
+//! PageUp and PageDown (#1137) in an editing host, and Selection.modify() by "line" and "lineboundary" in any text.
+//! No specification says more than those two words; which line is under which the layout knows (platform 6.9
+//! textPlace).
 //!
 //! As in Chrome 160 and Firefox 162 (wpt-results/lanes/str652/richtext-evidence/arrows3.txt):
 //!
 //! - The caret keeps the column that it came from over the lines that are shorter, until something else moves it.
-//! - From the last line it goes to the end of the text, and from the first one to the start.
+//! - From the last line it goes to the end of the text, and from the first one to the start; by a page as soon as it
+//!   comes to that line.
 //! - The end of a line that wraps is behind the space there, which is before the first letter of the next line too:
 //!   the caret is still on its line (`Caret.upstream`).
 //! - It stays in the editing host that it is in, and goes over what in it cannot be edited; and from the text of a
@@ -15,10 +17,12 @@
 //! Chrome to the next one in the order of the document, from the last line of a cell to the first of the cell
 //! beside it.)
 
+const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const infra = @import("infra");
 const dom = @import("dom");
+const invariant = @import("invariant");
 const platform = @import("platform");
 const editing = @import("execcommand/common.zig");
 const form_associated = @import("form_associated.zig");
@@ -30,7 +34,14 @@ const Position = page_text.Position;
 const TextAt = platform.TextAt;
 const TextPlace = platform.TextPlace;
 
-pub const Way = enum { down, up, line_start, line_end };
+pub const Way = union(enum) {
+    down,
+    up,
+    line_start,
+    line_end,
+    /// As many lines as there are in so many pixels, and one at least: up, where they are less than 0.
+    page: f64,
+};
 
 pub const Caret = struct {
     position: Position,
@@ -38,11 +49,14 @@ pub const Caret = struct {
     upstream: bool = false,
     /// The column that it is in as it goes from line to line, in its page's viewport; its own where none is kept.
     column: ?f64 = null,
+    /// By a page: how far down its line is from the one that it came from.
+    page: f64 = 0,
 };
 
 /// Where a caret at `from` goes. Null: no layout shows a line there.
 pub fn moved(from: Caret, way: Way) ?Caret {
     if (platform.capabilities.layout == .unsupported) return null;
+    if (way == .page) return movedByPage(from, way.page);
     const document = (interfaces.Node.get_ownerDocument(from.position.node) catch null) orelse return null;
     const host = editing.editingHostOf(from.position.node) catch return null;
     const here = startingAt(from.position, from.upstream) orelse return null;
@@ -64,6 +78,34 @@ pub fn moved(from: Caret, way: Way) ?Caret {
 }
 
 const max_lines_over = 1000;
+
+/// From line to line, as far as Blink's SelectionModifier::ModifyWithPageGranularity does.
+fn movedByPage(from: Caret, by: f64) ?Caret {
+    const start = (startingAt(from.position, from.upstream) orelse return null).place.line.y;
+    var at = from;
+    for (0..max_lines_over) |_| {
+        var next = moved(at, if (by < 0) .up else .down) orelse break;
+        if (std.meta.eql(next.position, at.position)) break;
+        next.page = (startingAt(next.position, next.upstream) orelse break).place.line.y - start;
+        if (@abs(next.page) > @abs(by) and at.page != 0) break;
+        at = next;
+    }
+    return at;
+}
+
+/// The line that a caret is on.
+pub const Line = struct {
+    /// The text that it is in, or what it is beside.
+    node: *Instance,
+    caret: platform.Rect,
+    line: platform.Rect,
+};
+
+pub fn lineOf(caret: Caret) ?Line {
+    if (platform.capabilities.layout == .unsupported) return null;
+    const start = startingAt(caret.position, caret.upstream) orelse return null;
+    return .{ .node = start.node, .caret = start.place.caret, .line = start.place.line };
+}
 
 /// A place as the layout names it: in a Text node, or beside an image, a control or a line break.
 const Start = struct {
@@ -89,6 +131,7 @@ fn ask(from: Start, way: Way, host: ?*Instance, column: f64) ?TextPlace {
             .up => .above,
             .line_start => .line_start,
             .line_end => .line_end,
+            .page => invariant.fail(@src(), "a page goes from line to line"),
         },
         .offset = from.offset,
         .upstream = from.upstream,
