@@ -209,3 +209,48 @@ test "a finger over a frame scrolls its page, and the page around it from its en
     try touch(&f, "touchMove", &.{.{ 50, 170 }});
     try testing.expectEqualStrings("15 600", try f.evaluate(at));
 }
+
+/// A range control 200 pixels long at the top of the page, and what it says of its value.
+fn slider(comptime style: []const u8, comptime more: []const u8) []const u8 {
+    return "a.innerHTML = '<input id=r type=range style=\"margin: 0; width: 200px; height: 60px; " ++ style ++ "\">'; for (const type of ['input', 'change']) r.addEventListener(type, () => said.push(type + ' ' + r.value)); " ++ more ++ "; 0";
+}
+
+const lifted = "pointerup; lostpointercapture; pointerout; ";
+
+test "a finger that slides along a range control moves its value, and one that goes across it scrolls the page (GitHub #1083)" {
+    const still: []const []const u8 = &.{ "0,0", "0,0" };
+    const along: []const Point = &.{ .{ 20, 30 }, .{ 40, 30 }, .{ 60, 30 } };
+    // Chrome 160's and Firefox 162's, but that in Firefox no finger that is on one scrolls
+    // (wpt-results/lanes/str652/720-evidence/fingerslide.txt, fingerslide2.txt).
+    try followAll(&.{
+        .{ .before = slider("", ""), .points = along, .at = still, .heard = "pointerdown; touchstart 20,30; input 7; pointermove 40,30; touchmove 40,30; input 17; pointermove 60,30; touchmove 60,30; input 28; " ++ lifted ++ "touchend 60,30; change 28" },
+        .{ .before = slider("", ""), .points = &.{ .{ 50, 50 }, .{ 50, 20 }, .{ 50, 5 } }, .at = &.{ "0,15", "0,30" }, .heard = "pointerdown; touchstart 50,50; input 23; pointermove 50,20; touchmove 50,20; " ++ taken ++ "touchmove 50,5 at last; touchend 50,5 at last; change 23" },
+        // It is the slider's from its first way on.
+        .{ .before = slider("", ""), .points = &.{ .{ 20, 50 }, .{ 40, 50 }, .{ 40, 20 }, .{ 60, 20 } }, .at = &.{ "0,0", "0,0", "0,0" }, .heard = "pointerdown; touchstart 20,50; input 7; pointermove 40,50; touchmove 40,50; input 17; pointermove 40,20; touchmove 40,20; pointermove 60,20; touchmove 60,20; input 28; " ++ lifted ++ "touchend 60,20; change 28" },
+        // From its thumb, and back to where it was.
+        .{ .before = slider("", ""), .points = &.{ .{ 100, 30 }, .{ 130, 30 }, .{ 100, 30 } }, .at = still, .heard = "pointerdown; touchstart 100,30; pointermove 130,30; touchmove 130,30; input 66; pointermove 100,30; touchmove 100,30; input 50; " ++ lifted ++ "touchend 100,30" },
+        // A tap, which makes no click.
+        .{ .before = slider("", ""), .points = &.{ .{ 150, 30 }, .{ 151, 30 } }, .at = &.{"0,0"}, .heard = "pointerdown; touchstart 150,30; input 77; pointermove 151,30; " ++ lifted ++ "touchend 151,30; change 77" },
+        .{ .before = slider("writing-mode: vertical-lr; width: 60px; height: 90px", ""), .points = &.{ .{ 30, 20 }, .{ 30, 50 }, .{ 30, 80 } }, .at = still, .heard = "pointerdown; touchstart 30,20; input 16; pointermove 30,50; touchmove 30,50; input 57; pointermove 30,80; touchmove 30,80; input 97; " ++ lifted ++ "touchend 30,80; change 97" },
+        .{ .before = slider("direction: rtl", ""), .points = &.{ .{ 20, 30 }, .{ 40, 30 } }, .at = &.{"0,0"}, .heard = "pointerdown; touchstart 20,30; input 93; pointermove 40,30; touchmove 40,30; input 83; " ++ lifted ++ "touchend 40,30; change 83" },
+        .{ .before = slider("", "r.disabled = true"), .points = along, .at = still, .heard = "pointerdown; touchstart 20,30; pointermove 40,30; touchmove 40,30; pointermove 60,30; touchmove 60,30 at last; " ++ lifted ++ "touchend 60,30 at last" },
+        // What the page cancels: all of it, one move, the end.
+        .{ .before = slider("", "r.addEventListener('touchstart', e => e.preventDefault(), { passive: false })"), .points = along, .at = still, .heard = "pointerdown; touchstart 20,30; pointermove 40,30; touchmove 40,30; pointermove 60,30; touchmove 60,30; " ++ lifted ++ "touchend 60,30" },
+        .{ .before = slider("", "r.addEventListener('touchmove', e => e.preventDefault(), { passive: false, once: true })"), .points = along, .at = still, .heard = "pointerdown; touchstart 20,30; input 7; pointermove 40,30; touchmove 40,30; pointermove 60,30; touchmove 60,30; input 28; " ++ lifted ++ "touchend 60,30; change 28" },
+        .{ .before = slider("", "r.addEventListener('touchend', e => e.preventDefault(), { passive: false })"), .points = along, .at = still, .heard = "pointerdown; touchstart 20,30; input 7; pointermove 40,30; touchmove 40,30; input 17; pointermove 60,30; touchmove 60,30; input 28; " ++ lifted ++ "touchend 60,30" },
+        .{ .before = slider("", "r.addEventListener('pointerdown', e => e.preventDefault())"), .points = &.{ .{ 20, 30 }, .{ 40, 30 } }, .at = &.{"0,0"}, .heard = "pointerdown; touchstart 20,30; input 7; pointermove 40,30; touchmove 40,30; input 17; " ++ lifted ++ "touchend 40,30; change 17" },
+    });
+}
+
+test "two fingers slide two range controls at once" {
+    var f: Fixture = .{};
+    try f.start(.{}, &pages);
+    defer f.stop();
+    try f.enable();
+    try f.navigate("/swipe");
+    _ = try f.evaluate("for (const at of [a, x]) at.innerHTML = '<input type=range style=\"margin: 0; width: 200px; height: 60px\">'; 0");
+    try touch(&f, "touchStart", &.{ .{ 20, 30 }, .{ 20, 230 } });
+    try touch(&f, "touchMove", &.{ .{ 60, 30 }, .{ 80, 230 } });
+    try touch(&f, "touchEnd", &.{});
+    try testing.expectEqualStrings("28 39", try f.evaluate("a.firstChild.value + ' ' + x.firstChild.value"));
+}
