@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../webidl/"><code>webidl/</code></a></li><li aria-current="page"><code>ecmascript-<wbr>binding/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">67.1</span><code>webidl/<wbr>ecmascript-<wbr>binding/</code></h1>
 <div class="figures" role="group" aria-label="webidl/ecmascript-binding/">
-<p class="figures-main"><span class="fg-pass">467</span><span class="fg-of"> / 482</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>15</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>43</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">468</span><span class="fg-of"> / 482</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>14</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>43</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>435</b> / 482 WPT subtests passing on the same files, <span class="blk">1 blocking</span></p>
 </header>
@@ -475,7 +475,7 @@
 </div>
 </div>
 </details>
-<details class="tf" id="window-named-properties-object.html" data-gate="partial" data-pass="10" data-of="13" data-failed="3" data-ref-pass="9" data-ref-of="13"><summary><span class="tf-name"><code>window-<wbr>named-<wbr>properties-<wbr>object.<wbr>html</code></span><span class="tf-n"><b>10</b> / 13<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>9</b> / 13</span><span class="tf-fail"><span class="fail">3</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="window-named-properties-object.html" data-gate="partial" data-pass="11" data-of="13" data-failed="2" data-ref-pass="9" data-ref-of="13"><summary><span class="tf-name"><code>window-<wbr>named-<wbr>properties-<wbr>object.<wbr>html</code></span><span class="tf-n"><b>11</b> / 13<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>9</b> / 13</span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -484,11 +484,10 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-784ee05cb175"><details><summary><span class="mark">FAIL</span><span class="sub-name">[[DefineOwnProperty]]</span></summary><pre class="msg">Cannot define property on WindowProperties object</pre></details><a class="self" href="#s-784ee05cb175" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-fb838c111d27"><details><summary><span class="mark">FAIL</span><span class="sub-name">[[Set]] (direct)</span></summary><pre class="msg">Cannot set property on WindowProperties object</pre></details><a class="self" href="#s-fb838c111d27" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-f4773bc8ad49"><details><summary><span class="mark">FAIL</span><span class="sub-name">[[Delete]]</span></summary><pre class="msg">Cannot delete property on WindowProperties object</pre></details><a class="self" href="#s-f4773bc8ad49" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-784ee05cb175"><details><summary><span class="mark">FAIL</span><span class="sub-name">[[DefineOwnProperty]]</span></summary><pre class="msg">assert_throws_js: existing symbol property name function &quot;() =&gt; { Object.defineProperty(object, key, desc); }&quot; did not throw</pre></details><a class="self" href="#s-784ee05cb175" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-f4773bc8ad49"><details><summary><span class="mark">FAIL</span><span class="sub-name">[[Delete]]</span></summary><pre class="msg">assert_throws_js: existing symbol property name function &quot;() =&gt; { delete object[key]; }&quot; did not throw</pre></details><a class="self" href="#s-f4773bc8ad49" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>10 passing subtests</summary><ol class="pass-list"><li>[[SetPrototypeOf]] and [[GetPrototypeOf]]</li><li>[[PreventExtensions]] and [[IsExtensible]]</li><li>[[GetOwnProperty]]</li><li>[[GetOwnProperty]] (named property visibility algorithm)</li><li>[[HasProperty]]</li><li>[[Get]]</li><li>[[Get]] (named property visibility algorithm)</li><li>[[Set]] (prototype chain)</li><li>[[Set]] (Reflect.set)</li><li>[[OwnPropertyKeys]]</li></ol></details>
+<details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>[[SetPrototypeOf]] and [[GetPrototypeOf]]</li><li>[[PreventExtensions]] and [[IsExtensible]]</li><li>[[GetOwnProperty]]</li><li>[[GetOwnProperty]] (named property visibility algorithm)</li><li>[[HasProperty]]</li><li>[[Get]]</li><li>[[Get]] (named property visibility algorithm)</li><li>[[Set]] (direct)</li><li>[[Set]] (prototype chain)</li><li>[[Set]] (Reflect.set)</li><li>[[OwnPropertyKeys]]</li></ol></details>
 </div>
 </div>
 </details>
@@ -519,7 +518,7 @@
 <li class="toc-suite"><a href="../../cookiestore/"><span class="secno">12</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../../core-aam/"><span class="secno">13</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../../cors/"><span class="secno">14</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,579 test files">2,579</span></a></li>
+<li class="toc-suite"><a href="../../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,580 test files">2,580</span></a></li>
 <li class="toc-suite"><a href="../../css/"><span class="secno">16</span><span class="toc-name">css/</span><span class="toc-count" title="2,414 test files">2,414</span></a></li>
 <li class="toc-suite"><a href="../../custom-elements/"><span class="secno">17</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="198 test files">198</span></a></li>
 <li class="toc-suite"><a href="../../dom/"><span class="secno">18</span><span class="toc-name">dom/</span><span class="toc-count" title="587 test files">587</span></a></li>
