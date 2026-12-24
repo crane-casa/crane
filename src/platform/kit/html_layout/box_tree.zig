@@ -1117,12 +1117,27 @@ pub const Offered = struct {
         box: Index,
         /// Its parent in the level as it was: `level`, or an anonymous box.
         parent: Index,
+        /// What its layout read of that one.
+        around: Around,
         /// How many counted boxes it was in, more than the level's own are.
         deeper: u8 = 0,
         /// Whether a box around it held the fixed boxes in it there; false in
         /// a tree that has none.
         held: bool,
         linked: bool = false,
+    };
+
+    /// What a box reads of the one that it is laid out in, besides the room it
+    /// is offered: which of its margins and insets give way, and whether it is
+    /// an item (block.establishesBfc).
+    pub const Around = struct {
+        kind: Kind,
+        inner: platform.LayoutDisplay.Inner,
+        direction: LayoutStyle.Direction,
+
+        pub fn of(box: *const Box) Around {
+            return .{ .kind = box.kind, .inner = box.style.display.inner, .direction = box.style.direction };
+        }
     };
 
     fn holds(self: *const Offered, parent: Index) bool {

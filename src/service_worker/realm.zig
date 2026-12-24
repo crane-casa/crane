@@ -1657,7 +1657,7 @@ pub fn register(container: *runtime.Instance, script_url: []const u8, options: R
     // 3. client: this's service worker client.
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
     const allocator = environment.allocator;
-    const base = realm.documentUrl();
+    const base = dom.global_settings.apiBaseUrl(realm);
     // 4. scriptURL, parsed with the API base URL (serialized; null: failure).
     const parsed_script = try scope_mod.parseAgainst(allocator, script_url, base);
     defer if (parsed_script) |s| allocator.free(s);
@@ -1722,10 +1722,21 @@ pub fn register(container: *runtime.Instance, script_url: []const u8, options: R
         .worker_type = options.worker_type,
         .update_via_cache = options.update_via_cache,
         .client = .{ .environment = environment.id, .promise = made.id, .fetch_client = try fetchClientOf(realm, environment.manager) },
-        .referrer = environment.creation_url,
+        .referrer = referrerOf(realm, environment.creation_url),
+        .origin = environment.origin,
     });
     // 8. Return p.
     return made.promise.take();
+}
+
+/// The referrer of a job of `realm`'s client: its creation URL, or for a document that has no address of its own, `srcdoc`, the one that a
+/// request of it names (Fetch "determine request's referrer": its container's). Borrowed.
+fn referrerOf(realm: runtime.Context, creation_url: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, creation_url, "about:")) return creation_url;
+    const global = globalOf(realm) orelse return creation_url;
+    const settings = dom.global_settings.of(global) orelse return creation_url;
+    const source_of = settings.referrer_source orelse return creation_url;
+    return source_of(global) orelse creation_url;
 }
 
 /// Would a request for the service worker script `url` (serialized), with
@@ -1759,7 +1770,7 @@ pub fn getRegistration(container: *runtime.Instance, client_url: []const u8) !ru
     const environment = environmentOf(realm, true) orelse return noEnvironment(realm);
     const allocator = environment.allocator;
     // 3-5. clientURL, parsed with the API base URL, its fragment null.
-    const parsed = try scope_mod.parseAgainst(allocator, client_url, realm.documentUrl()) orelse
+    const parsed = try scope_mod.parseAgainst(allocator, client_url, dom.global_settings.apiBaseUrl(realm)) orelse
         return rejected(realm, .type_error, "The client URL is not a valid URL");
     defer allocator.free(parsed);
     const url = try scope_mod.serializeExcludingFragment(allocator, parsed);
@@ -1867,7 +1878,8 @@ pub fn update(registration: *runtime.Instance, data: *const objects.Registration
         .worker_type = target.worker_type,
         .update_via_cache = target.update_via_cache,
         .client = .{ .environment = environment.id, .promise = made.id, .fetch_client = try fetchClientOf(realm, environment.manager) },
-        .referrer = environment.creation_url,
+        .referrer = referrerOf(realm, environment.creation_url),
+        .origin = environment.origin,
     });
     return made.promise.take();
 }
@@ -1998,7 +2010,7 @@ pub fn cookieSubscriptions(manager_object: *runtime.Instance, registration_id: u
         // API base URL.
         var parsed: ?[]u8 = null;
         defer if (parsed) |p| allocator.free(p);
-        if (entry.url) |given| parsed = try scope_mod.parseAgainst(allocator, given, realm.documentUrl());
+        if (entry.url) |given| parsed = try scope_mod.parseAgainst(allocator, given, dom.global_settings.apiBaseUrl(realm));
         const url: ?[]const u8 = if (entry.url == null) scope_url else parsed;
         // 4.2.5. Failure, or not under the scope url: reject p with a
         // TypeError and abort - what came before stays applied.
@@ -2252,7 +2264,7 @@ pub fn openWindow(clients: *runtime.Instance, url: []const u8) !runtime.JSValue 
     const realm = clients.ctx;
     const allocator = realm.allocator;
     // 1-3. Parse url with the API base URL; failure or about:blank: TypeError.
-    const parsed = try scope_mod.parseAgainst(allocator, url, realm.documentUrl()) orelse
+    const parsed = try scope_mod.parseAgainst(allocator, url, dom.global_settings.apiBaseUrl(realm)) orelse
         return rejected(realm, .type_error, "The URL is not valid");
     defer allocator.free(parsed);
     if (std.mem.eql(u8, parsed, "about:blank")) return rejected(realm, .type_error, "about:blank cannot be opened");
@@ -2279,7 +2291,7 @@ pub fn navigateClient(window_client: *runtime.Instance, client_id: []const u8, u
     const realm = window_client.ctx;
     const allocator = realm.allocator;
     // 1-2. Parse url with the relevant settings object's API base URL.
-    const parsed = try scope_mod.parseAgainst(allocator, url, realm.documentUrl()) orelse
+    const parsed = try scope_mod.parseAgainst(allocator, url, dom.global_settings.apiBaseUrl(realm)) orelse
         return rejected(realm, .type_error, "The URL is not valid");
     defer allocator.free(parsed);
     // 3. about:blank.

@@ -52,22 +52,27 @@ pub const ImplError = error{
 };
 
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-    /// Owned; null is the null data.
-    data: ?[]u8 = null,
-    /// Owned.
-    input_type: []u8 = &.{},
+    /// Kept by value in this interface's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
+    /// The data, or the null data.
+    has_data: bool = false,
     is_composing: bool = false,
+    data: dom.KeptText = .{},
+    input_type: dom.KeptText = .{},
     data_transfer: ?dom.same_object.Link = null,
     data_transfer_realm: ?runtime.Context = null,
     /// The target ranges, in order; each traced in its own slot.
     target_ranges: std.ArrayList(TargetRange) = .empty,
 
-    fn clear(self: *InternalState) void {
-        if (self.data) |d| self.allocator.free(d);
-        self.data = null;
-        self.allocator.free(self.input_type);
-        self.input_type = &.{};
+    /// runtime.VTable.ends_plainly: short texts are here, and it keeps no DataTransfer and no range.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "has_data", "is_composing", "data", "input_type", "data_transfer", "data_transfer_realm", "target_ranges" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return self.data.isInPlace() and self.input_type.isInPlace() and self.data_transfer == null and self.target_ranges.capacity == 0;
     }
 };
 
@@ -84,62 +89,47 @@ const TargetRange = struct {
     }
 };
 
+const Own = runtime.OwnState(State, InternalState);
+
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+    return Own.get(instance);
 }
 
-/// Initialize instance: the UIEvent part, then InputEvent's own state.
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try interfaces.UIEvent.initWithState(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-    const internal = try allocator.create(InternalState);
-    internal.* = .{ .allocator = allocator };
-    instance.getState(StateType).own._internal = internal;
-    return instance;
+/// Construction: the UIEvent part is made (the generated chain); InputEvent's own state.
+pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = allocator;
+    _ = args;
+    Own.createFor(StateType, instance).* = .{};
 }
 
-/// Deinitialize instance: its own state, then the UIEvent part.
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        // A native event can die before its wrapper exists: end the edge
-        // waiting for that wrapper (SubmitEvent's submitter likewise).
-        if (internal.data_transfer != null) engine.forgetTracedChild(instance, .{ .name = "dataTransfer" });
-        for (internal.target_ranges.items) |*range| engine.forgetTracedChild(instance, range.slot());
-        internal.target_ranges.deinit(internal.allocator);
-        internal.clear();
-        internal.allocator.destroy(internal);
-        state.own._internal = null;
-    }
-    interfaces.UIEvent.deinit(instance);
+/// What it keeps; the UIEvent part's end follows.
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const internal = getInternal(instance) orelse return;
+    const allocator = instance.ctx.allocator;
+    // A native event can die before its wrapper exists: end the edge
+    // waiting for that wrapper (SubmitEvent's submitter likewise).
+    if (internal.data_transfer != null) engine.forgetTracedChild(instance, .{ .name = "dataTransfer" });
+    for (internal.target_ranges.items) |*range| engine.forgetTracedChild(instance, range.slot());
+    internal.target_ranges.deinit(allocator);
+    internal.data.deinit(allocator);
+    internal.input_type.deinit(allocator);
+    Own.remove(instance);
 }
 
 /// Constructor: inner event creation steps, UIEventInit's members, then
 /// data, isComposing and inputType.
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.InputEventInit)) !void {
-    const dict: dictionaries.InputEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{ .base = .{} } };
-    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(dict.base.base));
-    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(dict.base));
+    const dict = event_construction.optionsOf(&eventInitDict);
+    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(&dict.base.base));
+    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(&dict.base));
 
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const allocator = internal.allocator;
-    {
-        // The copies are the steps' until `internal` holds them; from there
-        // its destructor frees them, so the errdefer ends with this block (a
-        // later failed step freed `data` twice).
-        const data: ?[]u8 = if (dict.data) |d| try allocator.dupe(u8, d.asSlice()) else null;
-        errdefer if (data) |d| allocator.free(d);
-        const input_type = try allocator.dupe(u8, if (dict.inputType) |t| t.asSlice() else "");
-        internal.clear();
-        internal.data = data;
-        internal.input_type = input_type;
+    const allocator = instance.ctx.allocator;
+    if (dict.data) |data| {
+        try internal.data.set(allocator, data.asSlice());
+        internal.has_data = true;
     }
+    if (dict.inputType) |input_type| try internal.input_type.set(allocator, input_type.asSlice());
     internal.is_composing = dict.isComposing orelse false;
     if (dict.dataTransfer) |data_transfer| {
         internal.data_transfer = dom.same_object.Link.to(data_transfer);
@@ -164,19 +154,25 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     }
 }
 
+/// `new InputEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const dom.CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(InputEvent, realm, event_type);
+}
+
 // data, isComposing and inputType: what the event was initialized to, each a direct member (codegen direct_members.zig) and
 // nothing more.
 
 pub fn direct_data(state: *const State) ?[]const u8 {
-    return if (state.own._internal) |internal| internal.data else null;
+    const internal = Own.ofState(state) orelse return null;
+    return if (internal.has_data) internal.data.slice() else null;
 }
 
 pub fn direct_isComposing(state: *const State) bool {
-    return if (state.own._internal) |internal| internal.is_composing else false;
+    return if (Own.ofState(state)) |internal| internal.is_composing else false;
 }
 
 pub fn direct_inputType(state: *const State) []const u8 {
-    return if (state.own._internal) |internal| internal.input_type else "";
+    return if (Own.ofState(state)) |internal| internal.input_type.slice() else "";
 }
 
 /// Getter for dataTransfer: the DataTransfer the event was initialized

@@ -93,7 +93,7 @@ fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
 pub fn installHooks() void {
     dom.form_controls.install(.{ .is = &isValidationControl, .validity_flags = &constraintFlags });
     // Installed before any button exists (idempotent).
-    dom.activation.install(.{ .has = &hasActivationBehavior, .run = &runActivationBehavior });
+    dom.activation.install(.{ .only_of = &interfaces.HTMLButtonElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior });
     dom.attribute_change_steps.install("button", InternalState.node_steps.attribute_changed.?);
     // The states no deinit reached - orphaned buttons' - at their Browser's
     // end.

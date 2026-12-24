@@ -127,14 +127,15 @@ const objects =
     \\const doc = new Document().implementation.createHTMLDocument("");
     \\const div = doc.createElement("div"), form = doc.createElement("form"), svg = doc.createElementNS("http://www.w3.org/2000/svg", "g");
     \\const computed = { div: getComputedStyle(div), form: getComputedStyle(form), svg: getComputedStyle(svg) };
-    \\const kept = { style: form.style, classes: form.classList, relations: form.relList, parts: form.part, attributes: form.attributes, data: form.dataset };
+    \\const kept = { style: form.style, classes: form.classList, relations: form.relList, parts: form.part, attributes: form.attributes, data: form.dataset,
+    \\  children: form.children, childNodes: form.childNodes };
     \\const held = { ...computed, ...kept, svgStyle: svg.style };
     \\const of = { div, form, svg, svgStyle: svg };
     \\for (const k in kept) of[k] = form;
     \\const others = {
     \\  plain: {}, array: [1, 2, 3], fn: () => 1, date: new Date(0), map: new Map(), url: new URL("https://bst598.test/"), event: new Event("x"),
     \\  // Interceptors, as a held object has: V8 gives each the same type.
-    \\  collection: div.children, tokens: doc.createElement("output").htmlFor, form, select: doc.createElement("select"), doc,
+    \\  collection: div.getElementsByTagName("b"), found: div.querySelectorAll("b"), tokens: doc.createElement("output").htmlFor, form, select: doc.createElement("select"), doc,
     \\  before: getComputedStyle(div, "::before"), none: getComputedStyle(div, "::nope"),
     \\  proxied: new Proxy(held.div, {}), heir: Object.create(held.div), proto: CSSStyleProperties.prototype, base: CSSStyleDeclaration.prototype,
     \\  named: Object.getPrototypeOf(Window.prototype), global: globalThis, location: globalThis.location,
@@ -151,7 +152,7 @@ test "a held object is of the node whose wrapper its field holds; every other re
     try page.expectOk(objects ++
         \\for (const k in held) if (heldOf.call(held[k]) !== of[k] || (kindOf.call(held[k]) === 0) !== k in computed) wrong.push(k + " of kind " + kindOf.call(held[k]));
         \\// Each attribute's are of a kind of their own, whichever element they are of.
-        \\if (new Set(Object.values(kept).map((o) => kindOf.call(o))).size !== 6 || kindOf.call(held.svgStyle) !== kindOf.call(kept.style)) wrong.push("the kinds");
+        \\if (new Set(Object.values(kept).map((o) => kindOf.call(o))).size !== 8 || kindOf.call(held.svgStyle) !== kindOf.call(kept.style)) wrong.push("the kinds");
         \\for (const k in others) if (heldOf.call(others[k]) !== undefined || kindOf.call(others[k]) !== -1) wrong.push(k);
         \\for (const r of [undefined, null, 1, "s", true, Symbol("y"), 10n]) if (heldOf.call(r) !== undefined) wrong.push(String(r));
         \\// Its own properties move its map on, and leave its size.

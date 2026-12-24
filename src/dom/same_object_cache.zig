@@ -65,14 +65,16 @@
 //!
 //! A NODE's childNodes list is in the same block, for any node (lane nm2:
 //! the block's word is the node's NodeBase's, and Node's State carried 8
-//! bytes for the list on every node): `nodeGet` / `nodeReserve` /
+//! bytes for the list on every node), and so are the children of a Document
+//! and of a DocumentFragment (GitHub #139): `nodeGet` / `nodeReserve` /
 //! `nodeMade` / `endNode`, which find the holder from the node's NodeBase,
 //! not through Element's hook. Its slot IS cleared when the list is freed
 //! before its node (the list holds the node, never the reverse:
-//! dom.refcount's childNodesFreed): the next read makes a new list, as
-//! Blink's and WebKit's NodeListsNodeData drop a collected child node list.
+//! `collectionFreed`, dom.refcount's childNodesFreed): the next read makes a new
+//! list, as Blink's and WebKit's NodeListsNodeData drop a collected child node
+//! list.
 //!
-//! THE TWO LISTS OF A NODE'S CHILDREN, `childNodes` and an element's `children`,
+//! THE TWO LISTS OF A NODE'S CHILDREN, `childNodes` and a parent's `children`,
 //! are tied to their node by no edge (`keepByWalk`, lane ins653): the walk of the
 //! node's tree names them to the collector (dom.wrapper_tracing), and each traces
 //! its node, as every holder of nodes does. So a young collection takes a list
@@ -187,7 +189,7 @@ pub inline fn liveChild(child: *runtime.Instance, generation: u64) bool {
 }
 
 /// The rare-data fields whose child is a LIVE COLLECTION of its owner: a
-/// node's childNodes NodeList and an element's children HTMLCollection. A
+/// node's childNodes NodeList and a parent's children HTMLCollection. A
 /// live collection holds its root - the owner - by a counted reference
 /// (dom.node_holds.MemberHold, the collection's `root_hold`), released only
 /// by the collection's own destructor.
@@ -352,14 +354,8 @@ pub const KeptCollection = struct {
 /// ~ChildNodeList -> NodeListsNodeData::removeChildNodeList). Never makes a
 /// wrapper; makes no engine call.
 pub fn collectionFreed(owner: *runtime.Instance, collection: *runtime.Instance) void {
-    // Through the accessors the getters use: a node's own holder for
-    // childNodes, the element's for children (none for a non-element).
-    if (instance_bridge.getNodeBase(owner)) |node| {
-        if (node_rare_data.get(node.rare, .child_nodes) == collection) node_rare_data.clear(&node.rare, .child_nodes);
-    }
-    if (node_rare_data.access(owner)) |element| {
-        if (node_rare_data.get(element.holder.*, .children) == collection) node_rare_data.clear(element.holder, .children);
-    }
+    const node = instance_bridge.getNodeBase(owner) orelse return;
+    inline for (.{ .child_nodes, .children }) |field| if (node_rare_data.get(node.rare, field) == collection) node_rare_data.clear(&node.rare, field);
 }
 
 /// `owner` no longer keeps the child of its [SameObject] `attribute` that

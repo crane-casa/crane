@@ -143,20 +143,20 @@ pub fn reveal(node: *Instance, how: Reveal) bool {
         }
         const document = documentOf(at) orelse return true;
         const window = (interfaces.Document.get_defaultView(document) catch null) orelse return true;
-        if (!inFixedBox(at)) {
-            var port: Area = .{ .left = 0, .top = 0, .right = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0), .bottom = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0) };
-            // CSS Scroll Snap 1 4.2: the viewport's is the root element's.
-            if (interfaces.Document.get_documentElement(document) catch null) |root| port = lessPadding(root, port);
-            const before = layout_reads.viewportScrollPosition(document) orelse return true;
-            const x = before.x + distance(how.x, area.left, area.right, port.left, port.right, how.enough_across);
-            const y = before.y + distance(how.y, area.top, area.bottom, port.top, port.bottom, null);
-            if (x != before.x or y != before.y) {
-                dom.window_globals.performScroll(window, x, y);
-                const after = layout_reads.viewportScrollPosition(document) orelse return true;
-                area.moveBy(before.x - after.x, before.y - after.y);
-            }
-            if (how.nearest_only) return true;
+        var port: Area = .{ .left = 0, .top = 0, .right = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0), .bottom = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0) };
+        // CSS Scroll Snap 1 4.2: the viewport's is the root element's.
+        if (interfaces.Document.get_documentElement(document) catch null) |root| port = lessPadding(root, port);
+        const before = layout_reads.viewportScrollPosition(document) orelse return true;
+        const x = before.x + distance(how.x, area.left, area.right, port.left, port.right, how.enough_across);
+        const y = before.y + distance(how.y, area.top, area.bottom, port.top, port.bottom, null);
+        // (Whether the boxes around it are fixed reads the style of each, so
+        // it is asked last: most of what is asked for is in view.)
+        if ((x != before.x or y != before.y) and !inFixedBox(at)) {
+            dom.window_globals.performScroll(window, x, y);
+            const after = layout_reads.viewportScrollPosition(document) orelse return true;
+            area.moveBy(before.x - after.x, before.y - after.y);
         }
+        if (how.nearest_only) return true;
         // Step 1: "if the Document associated with target is not same origin with
         // the Document associated with the element or viewport associated with
         // scrolling box, terminate" - as Blink asks it (scroll_into_view_util.cc

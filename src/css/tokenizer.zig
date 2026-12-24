@@ -654,6 +654,23 @@ pub const Decimal = struct {
     /// Its type is "integer": it has no point.
     is_integer: bool,
 
+    /// `at` of a few digits with no sign, no point and no exponent, as `10px` and `100%` have: nearly every
+    /// length that a script writes. Null says nothing about another text.
+    pub inline fn ofDigits(text: []const u8) ?Decimal {
+        var digits: u32 = 0;
+        for (text, 0..) |byte, i| {
+            const digit = byte -% '0';
+            if (digit > 9) {
+                if (i == 0 or byte == '.' or byte | 0x20 == 'e') return null;
+                return .{ .value = @floatFromInt(digits), .len = i, .is_integer = true };
+            }
+            // Eight of them are less than 2^32.
+            if (i == 8) return null;
+            digits = digits *% 10 +% digit;
+        }
+        return if (text.len == 0) null else .{ .value = @floatFromInt(digits), .len = text.len, .is_integer = true };
+    }
+
     pub fn at(text: []const u8) ?Decimal {
         if (text.len == 0) return null;
         var i: usize = @intFromBool(text[0] == '-' or text[0] == '+');

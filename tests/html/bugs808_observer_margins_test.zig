@@ -60,6 +60,8 @@ fn rootMargins() !void {
         .{ .name = "less than all", .page = "box(70)", .options = "{ root: $('s'), rootMargin: '-20px' }", .expected = "true 22,22,160,60 / 22,72,160,10 0.13" },
         // Nothing is left of it: nothing is in it.
         .{ .name = "less than nothing", .page = "box(20)", .options = "{ root: $('s'), rootMargin: '-60px' }", .expected = "false 62,62,80,-20 / 0,0,0,0 0" },
+        // Two sides that meet leave a line, whatever the last digits are.
+        .{ .name = "a line", .page = "box(40)", .options = "{ root: $('s'), rootMargin: '-59.00000000000001% 0px -41%' }", .expected = "true 2,61,200,0 / 2,61,200,0 0" },
         // The top's and the bottom's percentages are of the height (docs/deviations.md).
         .{ .name = "percentages", .page = "box(105)", .options = "{ root: $('s'), rootMargin: '10% 20%' }", .expected = "true -38,-8,280,120 / 2,107,240,5 0.1" },
         .{ .name = "four sides", .page = "box(50)", .options = "{ root: $('s'), rootMargin: '1px 2px 3px 4px' }", .expected = "true -2,1,206,104 / 2,52,202,40 0.67" },

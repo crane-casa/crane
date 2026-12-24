@@ -40,8 +40,21 @@ pub const Area = struct {
     /// size.
     pub fn grownBy(self: Area, margins: Margins) Area {
         const top, const right, const bottom, const left = dom.intersection_margin.resolve(margins, self.right - self.left, self.bottom - self.top);
-        return .{ .left = self.left - left, .top = self.top - top, .right = self.right + right, .bottom = self.bottom + bottom };
+        return self.movedOut(left, top, right, bottom);
     }
+
+    /// Two sides that meet then are at one place, whatever the last digits of
+    /// the sums are (intersection-observer/root-margin-rounding.html): a line is
+    /// left of it, and not less than nothing.
+    pub fn movedOut(self: Area, left: f64, top: f64, right: f64, bottom: f64) Area {
+        var out: Area = .{ .left = self.left - left, .top = self.top - top, .right = self.right + right, .bottom = self.bottom + bottom };
+        if (@abs(out.right - out.left) < last_digits) out.right = out.left;
+        if (@abs(out.bottom - out.top) < last_digits) out.bottom = out.top;
+        return out;
+    }
+
+    /// Far less than a browser can place a box by (1/64 px in Blink and WebKit).
+    const last_digits = 1.0 / 1024.0;
 
     /// What it has in common with `other`, an edge or a corner alone too; null
     /// where they do not touch.

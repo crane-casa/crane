@@ -1277,7 +1277,7 @@ const Pass = struct {
                 break :kept !(self.lists_moved and self.reader.parent(c.node).id == 0);
             };
             if (kept) {
-                try offered.entries.append(self.scratch, .{ .node = c.node.id, .box = child, .parent = c.parent, .deeper = @intFromBool(c.parent != index and tree.get(c.parent).isCounted()), .held = offered.has_fixed and offered.held_before.of(tree, c.parent) });
+                try offered.entries.append(self.scratch, .{ .node = c.node.id, .box = child, .parent = c.parent, .around = .of(tree.get(c.parent)), .deeper = @intFromBool(c.parent != index and tree.get(c.parent).isCounted()), .held = offered.has_fixed and offered.held_before.of(tree, c.parent) });
             } else try dropped.append(self.scratch, child);
         }
         for (wrappers.items) |wrapper| {
@@ -1333,11 +1333,13 @@ const Pass = struct {
         // now) reads another parent: laid out again, and with an inline box the
         // blocks in it, whose container is another one now. So it is for one that
         // was in an anonymous block, whatever its parent's index says: the old
-        // anonymous blocks are gone, and a new box may have the place of one.
+        // anonymous blocks are gone, and a new box may have the place of one -
+        // which any other box reads as it read that one, or it lays out again.
         for (offered.entries.items) |entry| {
             if (!entry.linked) continue;
             const linked = tree.get(entry.box);
-            const moved = linked.parent != entry.parent;
+            const moved = linked.parent != entry.parent or
+                entry.parent != index and !std.meta.eql(entry.around, box_tree.Offered.Around.of(tree.get(linked.parent)));
             if (moved) linked.flags.needs_layout = true;
             if (linked.kind == .inline_box and (moved or entry.parent != index)) self.layOutBlocksOf(entry.box);
         }

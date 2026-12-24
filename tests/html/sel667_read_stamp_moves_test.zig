@@ -239,27 +239,30 @@ test "a write to an element's state moves the stamp: focus, target, form control
     );
     defer p.close();
     try p.run("customElements.define('x-s', class extends HTMLElement { constructor() { super(); window.internals = this.attachInternals(); } })");
+    // The page is laid out: focus() and a fragment lay it out, to bring an element into view (GitHub #1019, #1020), and from then on what a state
+    // reaches is told to the layout, which `state_changes` counts.
+    try p.run("document.body.offsetHeight");
     try p.expectRows(&.{
-        .{ .id = "r1", .before = red, .write = "$('r1').focus()", .after = blue, .moves = "singletons focused focus_matches" },
-        .{ .id = "r1", .before = blue, .write = "$('r1').blur()", .after = red, .moves = "singletons focused focus_matches" },
-        .{ .id = "r2", .before = red, .write = "$('i2').focus()", .after = blue, .moves = "singletons focused focus_matches" },
-        .{ .id = "r17", .before = red, .write = "$('r17').focus({ focusVisible: true })", .after = blue, .moves = "generation singletons focused" },
+        .{ .id = "r1", .before = red, .write = "$('r1').focus()", .after = blue, .moves = "singletons focused focus_matches state_changes" },
+        .{ .id = "r1", .before = blue, .write = "$('r1').blur()", .after = red, .moves = "singletons focused focus_matches state_changes" },
+        .{ .id = "r2", .before = red, .write = "$('i2').focus()", .after = blue, .moves = "singletons focused focus_matches state_changes" },
+        .{ .id = "r17", .before = red, .write = "$('r17').focus({ focusVisible: true })", .after = blue, .moves = "generation singletons focused state_changes" },
         // The fragment's element cannot have the focus, so nothing has it from then on (GitHub #1019).
-        .{ .id = "r3", .before = red, .write = "location.hash = '#r3'", .after = blue, .moves = "singletons focused focus_matches" },
+        .{ .id = "r3", .before = red, .write = "location.hash = '#r3'", .after = blue, .moves = "singletons focused focus_matches state_changes" },
         .{ .id = "r4", .before = red, .write = "$('c4').checked = true", .after = blue, .moves = "state_changes" },
         .{ .id = "r5", .before = red, .write = "$('c5').indeterminate = true", .after = blue, .moves = "state_changes" },
         .{ .id = "r6", .before = blue, .write = "$('c6').value = 'v'", .after = red, .moves = "state_changes" },
         .{ .id = "r7", .before = blue, .write = "$('c7').value = 'v'", .after = red, .moves = "state_changes" },
         .{ .id = "r8", .before = red, .write = "internals.states.add('s')", .after = blue, .moves = "state_changes" },
         .{ .id = "r9", .before = red, .write = "customElements.define('x-d', class extends HTMLElement {})", .after = blue, .moves = "state_changes" },
-        .{ .id = "d10", .before = red, .write = "$('r17').focus(); $('d10').showModal()", .after = blue, .moves = "dom_version generation singletons focused focus_matches" },
-        .{ .id = "d10", .before = blue, .write = "$('d10').close()", .after = red, .moves = "dom_version generation singletons focused" },
-        .{ .id = "p11", .before = red, .write = "$('p11').showPopover()", .after = blue, .moves = "generation" },
-        .{ .id = "p11", .before = blue, .write = "$('p11').hidePopover()", .after = red, .moves = "generation" },
+        .{ .id = "d10", .before = red, .write = "$('r17').focus(); $('d10').showModal()", .after = blue, .moves = "dom_version generation singletons focused focus_matches state_changes" },
+        .{ .id = "d10", .before = blue, .write = "$('d10').close()", .after = red, .moves = "dom_version generation singletons focused state_changes" },
+        .{ .id = "p11", .before = red, .write = "$('p11').showPopover()", .after = blue, .moves = "generation state_changes" },
+        .{ .id = "p11", .before = blue, .write = "$('p11').hidePopover()", .after = red, .moves = "generation state_changes" },
         .{ .id = "r13", .before = red, .write = "$('v13').muted = true", .after = blue, .moves = "state_changes" },
         .{ .id = "r16", .before = red, .write = "$('s16').selectedIndex = 1", .after = blue, .moves = "state_changes" },
-        .{ .id = "r12", .before = red, .write = "document.designMode = 'on'", .after = blue, .moves = "generation" },
-        .{ .id = "r12", .before = blue, .write = "document.designMode = 'off'", .after = red, .moves = "generation" },
+        .{ .id = "r12", .before = red, .write = "document.designMode = 'on'", .after = blue, .moves = "generation state_changes" },
+        .{ .id = "r12", .before = blue, .write = "document.designMode = 'off'", .after = red, .moves = "generation state_changes" },
     });
     // :hover and :active, from the host's input. The press moves the focus
     // too, off the element that has it: none does here.
@@ -267,15 +270,15 @@ test "a write to an element's state moves the stamp: focus, target, form control
     var pointer = html.user_input.Pointer{};
     const hover = try p.prove("r14", "color", red);
     html.user_input.pointerMove(&pointer, try p.element("r14"), .{});
-    try p.expectMoved(hover, "r14", "color", blue, "singletons");
+    try p.expectMoved(hover, "r14", "color", blue, "singletons state_changes");
     html.user_input.pointerMove(&pointer, try p.element("r15"), .{});
     const active = try p.prove("r15", "color", red);
     html.user_input.pointerDown(&pointer, 0, .{});
     // The press is the last input, which :focus-visible reads.
-    try p.expectMoved(active, "r15", "color", blue, "generation singletons");
+    try p.expectMoved(active, "r15", "color", blue, "generation singletons state_changes");
     const released = try p.prove("r15", "color", blue);
     html.user_input.pointerUp(&pointer, 0, .{});
-    try p.expectMoved(released, "r15", "color", red, "singletons");
+    try p.expectMoved(released, "r15", "color", red, "singletons state_changes");
 }
 
 test "a write to a sheet moves the stamp: rules, their declarations, selectors and media, disabled, a style element's text, adopted sheets, registered properties" {

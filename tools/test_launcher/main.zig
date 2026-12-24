@@ -1038,14 +1038,14 @@ fn runVerify(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, out: *Io.
         }
     }
     const options: verify_mod.Options = .{ .batched = args.verify_batched, .alone = args.verify_alone, .jobs = jobs };
-    try out.print("test_launcher: {s}{s}: verify {d} tests from {d} files: {d} times in one process, {d} times each alone\n", .{
+    try out.print("test_launcher: {s}{s}: verify {d} tests from {d} files: each file's {d} times in one process, {d} times each alone\n", .{
         name,            if (args.sanitize_thread) " [ThreadSanitizer]" else "",
         tests.items.len, args.verify.len,
         options.batched, options.alone,
     });
     try out.flush();
     if (tests.items.len == 0) return verifyStatus(.{ .failed = 0, .verified = 0, .unmatched = unmatched, .may_miss = args.verify_may_miss });
-    var v = try verify_mod.Verify.init(gpa, io, executor.executor(), tests.items, options);
+    var v = try verify_mod.Verify.init(gpa, io, executor.executor(), tests.items, md.names, options);
     defer v.deinit();
     try v.execute();
     try v.writeReport(out, md.names);
