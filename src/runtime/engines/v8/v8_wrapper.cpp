@@ -3989,6 +3989,7 @@ struct RealmScope;
 
 
 static IsolateData* isolateData(Isolate* isolate);
+static void endScriptTraces(IsolateData* record);
 static void traceAnchorTree(IsolateData* record, void* slot, cppgc::Visitor* visitor);
 static void freeRealmScopes(IsolateData* record);
 
@@ -4413,6 +4414,65 @@ struct KeptMember {
     uint32_t word = 0;
     FieldPlace place;
     uint32_t value = 0;
+};
+
+/// The calls that led to an exception which a script made: runtime.ScriptTrace,
+/// field for field. COUNTED by the exceptions that hold it; `end` is told when the
+/// last has let go.
+struct CraneScriptTrace {
+    uint32_t holders;
+    void (*end)(CraneScriptTrace* trace);
+};
+
+/// What the texts of an exception's `stack` are (IsolateData::exception_texts):
+/// BORROWED, the exception's own. exception_stacks.zig's Texts, field for field.
+struct CraneExceptionTexts {
+    const char* name;
+    size_t name_length;
+    const char* message;
+    size_t message_length;
+    const CraneScriptTrace* trace;
+};
+
+/// The words of a stack that say what each of its frames is (readStack).
+struct StackWords {
+    /// The most frames of V8's that a known stack has, and four words for each.
+    static constexpr uint32_t kMost = 48;
+    uint32_t count;
+    uintptr_t words[kMost * 4];
+};
+
+/// The traces of an isolate's scripts ("WHERE A SCRIPT MADE AN EXCEPTION").
+struct ScriptTraces {
+    struct Trace;
+    /// A stack that was met: its hash once, and then, met again before the next
+    /// collection, all of it and its trace. The words are addresses, which a
+    /// collection changes.
+    struct Known {
+        /// IsolateData::collection_serial when it was met.
+        uint32_t collection = 0;
+        uint32_t count = 0;
+        uint64_t hash = 0;
+        /// The realm that the exception was made in, V8's address of its context,
+        /// and the Error.stackTraceLimit that its trace was made by.
+        uintptr_t context = 0;
+        KeptMember limit;
+        /// COUNTED; null while the stack was met once.
+        CraneScriptTrace* trace = nullptr;
+        std::unique_ptr<uintptr_t[]> words;
+    };
+    static constexpr size_t kKnown = 8;
+    std::unique_ptr<Known[]> known;
+    /// Every one that lives, whose handle goes with the isolate.
+    Trace* first = nullptr;
+    /// Where the interpreter's own code goes on after each call that a function's
+    /// bytecode makes: 0 until V8 has said of one frame that it is the
+    /// interpreter's (agreesWithV8).
+    uintptr_t interpreter = 0;
+    /// Exceptions that took a trace that was there, and traces that V8 made
+    /// (v8_Debug_ScriptTraces, for tests; COUNT_FOR_TESTS).
+    uint64_t shared = 0;
+    uint64_t made = 0;
 };
 
 /// Whether going over the objects of one map gives the pairs that each has ("GOING
@@ -5809,6 +5869,14 @@ struct IsolateData {
     /// (WebIDL, whatwg/webidl#1421). Set by the adapter's agent setup
     /// (v8_Isolate_SetNativeErrorInstancePredicate); null: none has.
     bool (*native_error_instance)(void* instance) = nullptr;
+    /// What the `stack` of the exception that a platform object is says before
+    /// its calls, and the trace that it holds (ErrorStackGet); false for an
+    /// object that is no exception. Set by the adapter's agent setup
+    /// (v8_Isolate_SetExceptionTexts).
+    bool (*exception_texts)(void* instance, CraneExceptionTexts* texts) = nullptr;
+    /// The traces that exceptions of this isolate's scripts hold (ScriptTraces,
+    /// "WHERE A SCRIPT MADE AN EXCEPTION"), and the stacks that are known.
+    ScriptTraces script_traces;
     /// The interfaces whose objects have no state (stateless_objects.zig): how
     /// many there are, and the instance that stands for those of the one
     /// numbered `number`, from 1 on, in the realm registered as `realm_entry`.
@@ -11841,6 +11909,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->dictionary_shapes = {};
             record->iterator_result.Reset();
             for (PropertyKey& kept : record->property_keys) kept.key.Reset();
+            endScriptTraces(record);
         }
 
         // Records that a dispose detached from their Global while V8 still had
@@ -12604,6 +12673,8 @@ enum CraneContextSlot : int {
     kUint8ArrayIndex,
     /// %Array.prototype% of the context's realm (keepArrayPrototype).
     kArrayPrototypeIndex,
+    /// %Error% of the context's realm (v8_Realm_InstallErrorStack).
+    kErrorIndex,
     /// The first of the realm's prepared objects, one slot an interface to the
     /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
     /// slots grow. Any other goes above it.
@@ -12612,8 +12683,8 @@ enum CraneContextSlot : int {
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
                   kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
                   kWasmIntrinsicsIndex == 7 && kEngineConsoleIndex == 8 && kUint8ArrayIndex == 9 &&
-                  kArrayPrototypeIndex == 10 && kPreparedObjectsIndex == 11,
-              "a context's embedder-data slots are 1..10, one user each, and the prepared objects from 11");
+                  kArrayPrototypeIndex == 10 && kErrorIndex == 11 && kPreparedObjectsIndex == 12,
+              "a context's embedder-data slots are 1..11, one user each, and the prepared objects from 12");
 
 /// The value `context` keeps in `slot`, undefined before one is set.
 ///
@@ -17625,7 +17696,7 @@ Global<Value>* v8_Exception_ErrorInContext(Global<Context>* context, Global<Stri
     return trackHandle(new Global<Value>(isolate, exception));
 }
 
-/// The `stack` of a DOMException: an own property of `wrapper` from the stack as it is now (v8::Exception::CaptureStackTrace), in
+/// The `stack` of a DOMException that the browser makes: an own property of `wrapper` from the stack as it is now (v8::Exception::CaptureStackTrace), in
 /// `context`'s realm, as Blink's V8ThrowDOMException::AttachStackProperty gives one. Reads no global property and runs no script,
 /// so it works in a realm whose WindowProxy went on to a new Window (lane v8up b3e). An exception V8 refuses one has none.
 ///
@@ -17634,11 +17705,6 @@ Global<Value>* v8_Exception_ErrorInContext(Global<Context>* context, Global<Stri
 void v8_PlatformWrapper_CaptureStack(Isolate* isolate, Global<Context>* context, Global<Object>* wrapper) {
     HandleScope handle_scope(isolate);
     (void)Exception::CaptureStackTrace(context->Get(isolate), wrapper->Get(isolate));
-}
-
-/// The same for the object that the construct call `info` makes: in the constructor's realm, whose context the call runs in.
-void v8_FunctionCallbackInfo_CaptureStack(const FunctionCallbackInfo<Value>* info) {
-    (void)Exception::CaptureStackTrace(info->GetIsolate()->GetCurrentContext(), info->This());
 }
 
 /// Get the holder object from FunctionCallbackInfo.
@@ -20367,23 +20433,29 @@ static MaybeLocal<Function> memberFunction(Isolate* isolate, Local<Context> cont
 // WebKit's forEachInIterable); WebKit and V8 skip them for Arrays, Maps and Sets in
 // their own library by the same question.
 
-/// Where `object` has the property `key`, if its value is `want`, in `member`. It
-/// neither runs nor allocates anything, and what it writes is good until something
-/// collects.
-static bool noteKept(Local<Object> object, Local<Name> key, Local<Value> want, KeptMember* member) {
+/// Where `object` has the data property `key`, and its value, in `member`; false when
+/// that is not to be read of the object. It neither runs nor allocates anything, and what
+/// it writes is good until something collects.
+static bool findKept(Local<Object> object, Local<Name> key, KeptMember* member) {
     const internal::Address at = taggedAddress(object);
     const internal::Address map = mapOf(at);
     const uint32_t name = static_cast<uint32_t>(taggedAddress(key));
-    const uint32_t value = static_cast<uint32_t>(taggedAddress(want));
-    *member = {static_cast<uint32_t>(at), static_cast<uint32_t>(map), 0, 0, {}, value};
+    *member = {static_cast<uint32_t>(at), static_cast<uint32_t>(map), 0, 0, {}, 0};
     if (!MapFacts::of(map).inDictionary()) {
         member->place = placeOf(map, name);
-        return member->place && static_cast<uint32_t>(fieldOf(at, member->place)) == value;
+        if (member->place) member->value = static_cast<uint32_t>(fieldOf(at, member->place));
+        return static_cast<bool>(member->place);
     }
     const internal::Address store = storeOf(at);
     member->store = static_cast<uint32_t>(store);
     member->word = valueWordOf(store, name);
-    return member->word != 0 && wordOf(store, member->word) == value;
+    if (member->word != 0) member->value = wordOf(store, member->word);
+    return member->word != 0;
+}
+
+/// The same, if the value is `want`.
+static bool noteKept(Local<Object> object, Local<Name> key, Local<Value> want, KeptMember* member) {
+    return findKept(object, key, member) && member->value == static_cast<uint32_t>(taggedAddress(want));
 }
 
 /// Whether the property that `member` says is what it was. `in` is any address of the
@@ -30794,6 +30866,473 @@ bool v8_Isolate_RunningScriptLocation(Isolate* isolate, char** url, size_t* url_
 
 } // extern "C"
 // ---- end lane: csp2 ----
+
+// ---- WHERE A SCRIPT MADE AN EXCEPTION (node650, GitHub #928) ----
+//
+// `new DOMException(message, name)` has a `stack`, as an Error has: the calls that led
+// to it. V8 gives an Error its own by going over the frames of the stack. Of each it
+// finds the code that runs there, and in the code's tables the functions that were
+// inlined; then it writes the list and an accessor into the object. That was 6,800 of
+// the 8,700 instructions of such an exception. (Blink gives an exception that a script
+// makes no stack at all.)
+//
+// Most are made by the same calls as the one before: by a helper of the page's, in a
+// loop, at each step of one. So the exception has no property of its own. It holds the
+// TRACE, V8's record of the calls (StackTrace: names of functions and places in
+// scripts, and no object of the page's), and any number of exceptions hold one. `stack`
+// is the accessor of Error.prototype that TC39's proposal gives every error
+// (https://tc39.es/proposal-error-stack-accessor/, ErrorStackGet), and makes the text
+// when somebody reads it.
+//
+// A stack is known again by the words of its frames (readStack): where in the code each
+// goes on, which function it is of, and in the interpreter, whose code is one for all,
+// the function's bytecode and how far it is. Where all of these are what they were, V8
+// would say what it said. That takes about ten instructions a frame.
+//
+// WHAT MAKES IT RIGHT:
+// - the words are addresses, and each is what it was until a collection moves or frees
+//   what it names: a stack is known until the next one (`collection_serial`);
+// - what a frame looks like is V8's own affair. kFramesRead says which V8 it was read
+//   of: with any other every exception asks V8. And before a stack is remembered, V8's
+//   answer for a profiler (Isolate::GetStackSample) has to be what was read here, frame
+//   by frame (agreesWithV8);
+// - a frame that is not of the kinds in kPassed - WebAssembly's, one that goes on for
+//   code that was given up, a "fast" call's - makes the stack an unknown one, and so do
+//   more than StackWords::kMost of them;
+// - Error.stackTraceLimit is looked at each time (keptStill).
+// A function that a page gives another `name` between two exceptions of the same calls
+// has the first one in both, until the next collection.
+//
+// WHAT AN ERROR'S TEXT HAS AND THIS HAS NOT, for none of it is said by the frames: the
+// class of a method's object (`at Shape.draw` is `at draw`) and the async functions
+// that wait for the one that runs (`at async load`). Nor has it V8's own functions
+// (`at Array.forEach (<anonymous>)`), which a StackTrace leaves out. An exception that
+// the browser makes has all of them: V8 writes its stack as an Error's
+// (v8_PlatformWrapper_CaptureStack).
+//
+// Blink has a StackTrace of its own for `console` and for reports
+// (core/inspector/thread_debugger.cc), and asks V8 for each; Gecko's saved frames
+// (js/src/vm/SavedStacks.cpp) are shared by all the stacks that have them, found by a
+// cache of the frames that were met last (LiveSavedFrameCache), which is the same
+// thought: what does not change need not be asked for again. WebKit's Error keeps the
+// frames, and makes the text when it is read (JSC ErrorInstance::materializeErrorInfoIfNeeded).
+
+namespace {
+
+/// The V8 whose frames readStack reads (src/execution/frames.h, frame-constants.h,
+/// x64/ and arm64/frame-constants-*.h, thread-local-top.h).
+constexpr bool kFramesRead = V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7 && V8_BUILD_NUMBER == 112 && V8_PATCH_LEVEL == 43;
+
+// What lies where in a frame, from its frame pointer: the frame pointer of the one that
+// called it (0) and where that one goes on; its kind, or for a JavaScript function's the
+// context; the function; and in the interpreter the function's bytecode, and how far it is.
+constexpr int kCallerPlace = 8;
+constexpr int kKindOrContext = -8;
+constexpr int kFunction = -16;
+constexpr int kBytecode = -32;
+constexpr int kBytecodeOffset = -40;
+// Of a frame by which C++ entered JavaScript: the frame by which JavaScript had left for
+// that C++, 0 at the bottom; and the same of a "fast" call, which has none.
+#if defined(__x86_64__)
+constexpr int kLeftBy = -64;
+constexpr int kLeftByFastCall = -72;
+#elif defined(__aarch64__)
+constexpr int kLeftBy = -24;
+constexpr int kLeftByFastCall = -40;
+#else
+#error "readStack reads no frames of this processor's: see src/execution/<it>/frame-constants-<it>.h"
+#endif
+/// ThreadLocalTop::context_, from its c_entry_fp_.
+constexpr int kCurrentContext = 16;
+
+/// The kinds of frames that are no JavaScript function's (StackFrame::Type) and that say
+/// nothing of the calls but where they are: the stubs between two functions.
+enum FrameKind : uint32_t { kEntry = 1, kConstructEntry, kExit, kStub = 8, kInternal = 13, kConstruct, kFastConstruct, kBuiltin, kBuiltinExit, kApiCallbackExit, kApiConstructExit, kApiNamedAccessorExit, kApiIndexedAccessorExit };
+constexpr uint32_t kPassed = 1u << kEntry | 1u << kConstructEntry | 1u << kExit | 1u << kStub | 1u << kInternal | 1u << kConstruct | 1u << kFastConstruct | 1u << kBuiltin | 1u << kBuiltinExit |
+                             1u << kApiCallbackExit | 1u << kApiConstructExit | 1u << kApiNamedAccessorExit | 1u << kApiIndexedAccessorExit;
+/// Those of them that V8's answer for a profiler has beside the functions' (StackFrameIteratorForProfiler::Advance).
+constexpr uint32_t kSampled = 1u << kExit | 1u << kBuiltinExit | 1u << kApiCallbackExit | 1u << kApiNamedAccessorExit | 1u << kApiIndexedAccessorExit;
+
+V8_INLINE uintptr_t wordAt(uintptr_t address, int offset) {
+    uintptr_t word;
+    memcpy(&word, reinterpret_cast<const void*>(address + static_cast<uintptr_t>(static_cast<intptr_t>(offset))), sizeof word);
+    return word;
+}
+
+/// V8's address of the context that is entered: of the function that was called, a realm's.
+V8_INLINE uintptr_t contextNow(Isolate* isolate) {
+    return wordAt(reinterpret_cast<uintptr_t>(isolate), internal::Internals::kIsolateThreadLocalTopOffset + kCurrentContext);
+}
+
+/// What agreesWithV8 is to know of each frame: `at` it is, where it goes on, and its kind,
+/// 0 for a JavaScript function's.
+struct FrameFacts {
+    uint32_t count = 0;
+    struct {
+        uintptr_t at;
+        uintptr_t place;
+        uint32_t kind;
+    } frames[StackWords::kMost];
+};
+
+/// The words that say what each frame of `isolate`'s stack is, from the call of C++ that
+/// JavaScript has just made down to the bottom, in `read`, and with `facts` what each is.
+/// False, and nothing said, for a stack that is not to be known by them.
+template <bool kWithFacts>
+V8_INLINE bool readStack(Isolate* isolate, uintptr_t interpreter, StackWords* read, FrameFacts* facts) {
+    const uintptr_t top = reinterpret_cast<uintptr_t>(isolate);
+    uintptr_t frame = wordAt(top, internal::Internals::kIsolateThreadLocalTopOffset);
+    if (frame == 0 || wordAt(top, internal::Internals::kIsolateFastCCallCallerFpOffset) != 0) return false;
+    uintptr_t place = 0;
+    uintptr_t* next = read->words;
+    for (uint32_t i = 0; i < StackWords::kMost; i++) {
+        const uintptr_t kind = wordAt(frame, kKindOrContext);
+        if constexpr (kWithFacts) facts->frames[facts->count++] = {frame, place, kind & 1 ? 0 : static_cast<uint32_t>(kind >> 1)};
+        next[0] = place;
+        if (kind & 1) {
+            // A tagged pointer: a JavaScript function's.
+            next[1] = wordAt(frame, kFunction);
+            if (place == interpreter) {
+                next[2] = wordAt(frame, kBytecode);
+                next[3] = wordAt(frame, kBytecodeOffset);
+                next += 4;
+            } else next += 2;
+        } else {
+            next += 1;
+            if (kind >= 64 || (kPassed >> (kind >> 1) & 1) == 0) return false;
+            if (kind >> 1 <= kConstructEntry) {
+                if (wordAt(frame, kLeftByFastCall) != 0) return false;
+                frame = wordAt(frame, kLeftBy);
+                if (frame == 0) {
+                    read->count = static_cast<uint32_t>(next - read->words);
+                    return true;
+                }
+                place = 0;
+                continue;
+            }
+        }
+        place = wordAt(frame, kCallerPlace);
+        frame = wordAt(frame, 0);
+    }
+    return false;
+}
+
+/// Whether V8 says of the stack, as it is now, what readStack read of it: as many
+/// functions' frames, and each at the same place, or in the interpreter at the same place
+/// of the same bytecode. The first interpreted frame that it says anything of teaches
+/// `interpreter`, and what was read without it is to be read again.
+V8_NOINLINE bool agreesWithV8(Isolate* isolate, uintptr_t* interpreter) {
+    StackWords again;
+    FrameFacts facts;
+    if (!readStack<true>(isolate, *interpreter, &again, &facts)) return false;
+    void* said[StackWords::kMost + 1];
+    SampleInfo info;
+    RegisterState state;
+    // (Below every frame of V8's: the bounds within which it reads.)
+    state.sp = state.fp = __builtin_frame_address(0);
+    isolate->GetStackSample(state, said, std::size(said), &info);
+    size_t at = 0;
+    bool right = true;
+    // The first is the call that is under way, which V8 begins after.
+    for (uint32_t i = 1; i < facts.count; i++) {
+        const auto& frame = facts.frames[i];
+        if (frame.kind != 0) {
+            if (kSampled >> frame.kind & 1) at++;
+            continue;
+        }
+        if (at == info.frames_count) return false;
+        const uintptr_t place = reinterpret_cast<uintptr_t>(said[at++]);
+        if (place == frame.place && place != *interpreter) continue;
+        const uintptr_t offset = wordAt(frame.at, kBytecodeOffset);
+        if ((offset & 1) != 0 || place != wordAt(frame.at, kBytecode) + static_cast<uintptr_t>(internal::Internals::SmiValue(offset))) return false;
+        if (*interpreter == frame.place) continue;
+        if (*interpreter != 0) return false;
+        *interpreter = frame.place;
+        right = false;
+    }
+    return right && at == info.frames_count;
+}
+
+}  // namespace
+
+/// A trace, with what is V8's of it, in its isolate's list as long as both live.
+struct ScriptTraces::Trace {
+    CraneScriptTrace held;
+    Global<StackTrace> calls;
+    Trace* next;
+    Trace** place;
+};
+
+/// The last exception let go of `trace`, or the isolate's own memory of it did. Any time
+/// after its isolate's end too.
+static void endTrace(CraneScriptTrace* held) {
+    ScriptTraces::Trace* trace = reinterpret_cast<ScriptTraces::Trace*>(held);
+    if (trace->place) {
+        *trace->place = trace->next;
+        if (trace->next) trace->next->place = trace->place;
+    }
+    trace->calls.Reset();
+    delete trace;
+}
+
+static void letGoOf(ScriptTraces::Known* known) {
+    CraneScriptTrace* trace = known->trace;
+    known->trace = nullptr;
+    if (trace && --trace->holders == 0) trace->end(trace);
+}
+
+/// The isolate ends: what an exception that outlives it holds is a trace with no calls.
+static void endScriptTraces(IsolateData* record) {
+    ScriptTraces& traces = record->script_traces;
+    if (traces.known) for (size_t i = 0; i < ScriptTraces::kKnown; i++) letGoOf(&traces.known[i]);
+    traces.known.reset();
+    while (ScriptTraces::Trace* trace = traces.first) {
+        traces.first = trace->next;
+        trace->calls.Reset();
+        trace->next = nullptr;
+        trace->place = nullptr;
+    }
+}
+
+/// How many calls the trace of an exception made in `context` has at most, which the page
+/// says by Error.stackTraceLimit as for an Error (Isolate::GetStackTraceLimit): its own
+/// data property's value, or -1 when that is no number and there is no trace. `kept` says
+/// where it is, and has no map when that is not to be known by its place.
+static int stackTraceLimit(Isolate* isolate, IsolateData* record, Local<Context> context, KeptMember* kept) {
+    kept->map = 0;
+    Local<Value> error = valueInSlot(isolate, context, kErrorIndex);
+    if (!error->IsObject()) return -1;
+    Local<Object> object = error.As<Object>();
+    Local<String> name;
+    if (!propertyKey(isolate, "stackTraceLimit", 15).ToLocal(&name)) return -1;
+    if (readsMapFacts(isolate, context, record) && findKept(object, name, kept) && (kept->value & 1) == 0) return std::max(0, static_cast<int32_t>(kept->value) >> 1);
+    kept->map = 0;
+    Local<Value> descriptor;
+    Local<Value> value;
+    Local<String> value_name = String::NewFromUtf8Literal(isolate, "value", NewStringType::kInternalized);
+    if (!object->GetOwnPropertyDescriptor(context, name).ToLocal(&descriptor) || !descriptor->IsObject()) return -1;
+    if (!descriptor.As<Object>()->Get(context, value_name).ToLocal(&value) || !value->IsNumber()) return -1;
+    const double limit = value.As<Number>()->Value();
+    return limit > 0 ? static_cast<int>(std::min(limit, 1.0e9)) : 0;
+}
+
+/// The place of the stack that `now` is.
+V8_INLINE static ScriptTraces::Known* knownAt(ScriptTraces* traces, const StackWords& now) {
+    static_assert(ScriptTraces::kKnown == 8);
+    uintptr_t some = now.count;
+    const uint32_t first = std::min<uint32_t>(now.count, 16);
+    for (uint32_t i = 0; i < first; i++) some += now.words[i];
+    return &traces->known[(static_cast<uint64_t>(some) * 0x9E3779B97F4A7C15u) >> 61];
+}
+
+/// `trace` is of the stack `now`, which nobody knows. Met for the second time since the
+/// last collection it is known from here: an exception that is made once in a while pays
+/// for no more than its hash.
+static void considerStack(Isolate* isolate, IsolateData* record, const StackWords& now, uintptr_t context, const KeptMember& limit, CraneScriptTrace* trace) {
+    ScriptTraces& traces = record->script_traces;
+    if (!traces.known) traces.known = std::make_unique<ScriptTraces::Known[]>(ScriptTraces::kKnown);
+    ScriptTraces::Known* known = knownAt(&traces, now);
+    uint64_t hash = now.count;
+    for (uint32_t i = 0; i < now.count; i++) hash = (hash ^ now.words[i]) * 0x9E3779B97F4A7C15u;
+    if (known->hash != hash || known->collection != record->collection_serial) {
+        letGoOf(known);
+        known->hash = hash;
+        known->collection = record->collection_serial;
+        return;
+    }
+    letGoOf(known);
+    if (limit.map == 0 || !agreesWithV8(isolate, &traces.interpreter)) return;
+    if (!known->words) known->words = std::make_unique<uintptr_t[]>(std::size(now.words));
+    memcpy(known->words.get(), now.words, now.count * sizeof now.words[0]);
+    known->count = now.count;
+    known->context = context;
+    known->limit = limit;
+    known->trace = trace;
+    trace->holders++;
+}
+
+/// A trace of the calls that are under way, made by V8. Null for one with none.
+V8_NOINLINE static CraneScriptTrace* makeTrace(Isolate* isolate, IsolateData* record, const StackWords* now) {
+    HandleScope scope(isolate);
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    TryCatch try_catch(isolate);
+    const uint32_t collection = record->collection_serial;
+    Local<Context> context = isolate->GetCurrentContext();
+    KeptMember kept;
+    const int limit = stackTraceLimit(isolate, record, context, &kept);
+    if (limit <= 0) return nullptr;
+    Local<StackTrace> calls = StackTrace::CurrentStackTrace(isolate, limit, StackTrace::kDetailed);
+    if (calls.IsEmpty() || calls->GetFrameCount() == 0) return nullptr;
+    COUNT_FOR_TESTS(record->script_traces.made, 1);
+    ScriptTraces::Trace** first = &record->script_traces.first;
+    ScriptTraces::Trace* trace = new ScriptTraces::Trace{{1, &endTrace}, Global<StackTrace>(isolate, calls), *first, first};
+    if (*first) (*first)->place = &trace->next;
+    *first = trace;
+    // (What was read of the stack names nothing any more if any of this collected.)
+    if (now && record->collection_serial == collection) considerStack(isolate, record, *now, contextNow(isolate), kept, &trace->held);
+    return &trace->held;
+}
+
+/// The calls that led to the construct call `info`, for the exception that it makes, whose
+/// COUNT they are given with. Null when there are none to tell of.
+extern "C" CraneScriptTrace* v8_FunctionCallbackInfo_TakeTrace(const FunctionCallbackInfo<Value>* info) {
+    Isolate* isolate = info->GetIsolate();
+    IsolateData* record = isolateData(isolate);
+    if (!record) return nullptr;
+    ScriptTraces& traces = record->script_traces;
+    StackWords now;
+    const bool read = kFramesRead && readStack<false>(isolate, traces.interpreter, &now, nullptr);
+    if (read && traces.known) [[likely]] {
+        const ScriptTraces::Known* known = knownAt(&traces, now);
+        const uintptr_t context = contextNow(isolate);
+        if (known->trace && known->collection == record->collection_serial && known->count == now.count && known->context == context &&
+            memcmp(known->words.get(), now.words, now.count * sizeof now.words[0]) == 0 && keptStill(context, known->limit)) [[likely]] {
+            COUNT_FOR_TESTS(traces.shared, 1);
+            known->trace->holders++;
+            return known->trace;
+        }
+    }
+    return makeTrace(isolate, record, read ? &now : nullptr);
+}
+
+/// The traces that V8 made for exceptions of `isolate`'s scripts (0), the exceptions that took
+/// one that was there (1; both COUNT_FOR_TESTS), and the traces that live (2).
+extern "C" uint64_t v8_Debug_ScriptTraces(Isolate* isolate, int which) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return 0;
+    const ScriptTraces& traces = record->script_traces;
+    if (which != 2) return which == 0 ? traces.made : traces.shared;
+    uint64_t alive = 0;
+    for (const ScriptTraces::Trace* trace = traces.first; trace; trace = trace->next) alive++;
+    return alive;
+}
+
+extern "C" void v8_Isolate_SetExceptionTexts(Isolate* isolate, bool (*texts)(void* instance, CraneExceptionTexts* texts)) {
+    if (IsolateData* record = isolateData(isolate)) record->exception_texts = texts;
+}
+
+/// `calls` after `text`, a line for each, as V8 writes an Error's (SerializeCallSiteInfo,
+/// src/objects/call-site-info.cc).
+static void writeCalls(Isolate* isolate, Local<StackTrace> calls, std::string* text) {
+    const auto write = [&](Local<String> string) {
+        String::Utf8Value utf8(isolate, string);
+        if (*utf8) text->append(*utf8, static_cast<size_t>(utf8.length()));
+    };
+    for (int i = 0; i < calls->GetFrameCount(); i++) {
+        Local<StackFrame> call = calls->GetFrame(isolate, static_cast<uint32_t>(i));
+        Local<String> function = call->GetFunctionName();
+        Local<String> script = call->GetScriptNameOrSourceURL();
+        const bool named = !function.IsEmpty() && function->Length() > 0;
+        text->append("\n    at ");
+        if (call->IsConstructor()) text->append("new ");
+        if (named) write(function);
+        else if (call->IsConstructor()) text->append("<anonymous>");
+        const bool parenthesized = named || call->IsConstructor();
+        if (parenthesized) text->append(" (");
+        if (!script.IsEmpty() && script->Length() > 0) write(script);
+        else text->append("<anonymous>");
+        const int line = call->GetLineNumber();
+        const int column = call->GetColumn();
+        if (line != Message::kNoLineNumberInfo) {
+            text->append(":").append(std::to_string(line));
+            if (column != Message::kNoColumnInfo) text->append(":").append(std::to_string(column));
+        }
+        if (parenthesized) text->append(")");
+    }
+}
+
+/// get Error.prototype.stack (20.5.3.1.1 of https://tc39.es/proposal-error-stack-accessor/, stage 3, May 21, 2026):
+/// 1. Let E be the this value.
+/// 2. If E is not an Object, throw a TypeError exception.
+/// 3. If E does not have an [[ErrorData]] internal slot, return undefined.
+/// 4. Return an implementation-defined string that represents the stack trace of E.
+/// (Of step 2: V8 calls no function of an embedder's on a primitive, but on the object
+/// that it converts one to, which has no such slot. The answer is undefined.)
+static void ErrorStackGet(const FunctionCallbackInfo<Value>& info) {
+    Isolate* isolate = info.GetIsolate();
+    IsolateData* record = isolateData(isolate);
+    Local<Object> self = info.This();
+    // A DOMException, which has the slot (WebIDL 2.8.1).
+    if (record && record->exception_texts && self->IsApiWrapper()) {
+        CraneExceptionTexts texts;
+        void* instance = instanceOfObject(isolate, self);
+        if (!instance || !record->exception_texts(instance, &texts)) return;
+        // The first line is what String(E) is, by its own name and message
+        // (ECMA-262 20.5.3.4).
+        std::string text(texts.name, texts.name_length);
+        if (texts.name_length != 0 && texts.message_length != 0) text.append(": ");
+        text.append(texts.message, texts.message_length);
+        if (texts.trace) {
+            Local<StackTrace> calls = reinterpret_cast<const ScriptTraces::Trace*>(texts.trace)->calls.Get(isolate);
+            if (!calls.IsEmpty()) writeCalls(isolate, calls, &text);
+        }
+        Local<String> string;
+        if (String::NewFromUtf8(isolate, text.data(), NewStringType::kNormal, static_cast<int>(std::min<size_t>(text.size(), String::kMaxLength))).ToLocal(&string)) info.GetReturnValue().Set(string);
+        return;
+    }
+    if (!self->IsNativeError()) return;
+    // An Error has a `stack` of its own, which V8 writes: this is asked for one whose own a
+    // page has taken away, or by a page that calls the getter itself.
+    Local<Context> context = isolate->GetCurrentContext();
+    Local<String> name = String::NewFromUtf8Literal(isolate, "stack", NewStringType::kInternalized);
+    bool own = false;
+    Local<Value> value;
+    info.GetReturnValue().SetEmptyString();
+    if (!self->HasOwnProperty(context, name).To(&own) || !own) return;
+    if (self->Get(context, name).ToLocal(&value) && value->IsString()) info.GetReturnValue().Set(value);
+}
+
+/// set Error.prototype.stack (20.5.3.1.2):
+/// 1. Let E be the this value.
+/// 2. If E is not an Object, throw a TypeError exception.
+/// 3. If v is not a String, throw a TypeError exception.
+/// 4. Perform ? SetterThatIgnoresPrototypeProperties(this value, %Error.prototype%, "stack", v).
+/// 5. Return undefined.
+/// Two of its errors are not thrown (docs/deviations.md): step 3's, and in step 4 the one
+/// for %Error.prototype% itself, of which nothing is done. An object that inherits from
+/// Error.prototype - pages have made their error classes so since before there were
+/// classes - had a plain assignment there, whatever the value, until there was this
+/// accessor. Firefox, which has had one for long, takes any value too.
+static void ErrorStackSet(const FunctionCallbackInfo<Value>& info) {
+    Isolate* isolate = info.GetIsolate();
+    Local<Context> context = isolate->GetCurrentContext();
+    Local<Object> self = info.This();
+    Local<String> name = String::NewFromUtf8Literal(isolate, "stack", NewStringType::kInternalized);
+    Local<Value> error = valueInSlot(isolate, context, kErrorIndex);
+    Local<Value> home;
+    if (!error->IsObject() || !error.As<Object>()->Get(context, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&home) || home == self) return;
+    bool own = false;
+    if (!self->HasOwnProperty(context, name).To(&own)) return;
+    if (own) return (void)self->Set(context, name, info[0]);
+    bool made = false;
+    if (!self->CreateDataProperty(context, name, info[0]).To(&made)) return;
+    if (!made) isolate->ThrowException(Exception::TypeError(String::NewFromUtf8Literal(isolate, "Cannot add property stack, object is not extensible")));
+}
+
+/// `context`'s Error.prototype has the accessor `stack` from here, and its Error is kept
+/// for its `stackTraceLimit`. Once a realm, before its first script.
+extern "C" void v8_Realm_InstallErrorStack(Isolate* isolate, Global<Context>* context_handle) {
+    static constexpr MemberFunction kGet = {&ErrorStackGet, "stack", nullptr, 5, 0, 0, kMemberGetter, true};
+    static constexpr MemberFunction kSet = {&ErrorStackSet, "stack", nullptr, 5, 0, 1, kMemberSetter, true};
+    HandleScope handle_scope(isolate);
+    Local<Context> context = context_handle->Get(isolate);
+    Context::Scope context_scope(context);
+    NativeStepScope native_step(isolate);
+    TryCatch try_catch(isolate);
+    // realm-global: the realm is being made: its WindowProxy is its own
+    Local<Object> global = context->Global();
+    Local<Value> error;
+    Local<Value> prototype;
+    Local<String> name;
+    Local<Function> get;
+    Local<Function> set;
+    if (!global->Get(context, String::NewFromUtf8Literal(isolate, "Error", NewStringType::kInternalized)).ToLocal(&error) || !error->IsObject() ||
+        !error.As<Object>()->Get(context, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&prototype) || !prototype->IsObject() ||
+        !memberFunction(isolate, context, &kGet, &name).ToLocal(&get) || !memberFunction(isolate, context, &kSet, &name).ToLocal(&set)) return;
+    context->SetEmbedderDataV2(kErrorIndex, error);
+    prototype.As<Object>()->SetAccessorProperty(name, get, set, DontEnum);
+}
+// ---- end WHERE A SCRIPT MADE AN EXCEPTION ----
 
 // ---- lane: loaf1 ----
 /// `value` as malloc'd UTF-8 into `*out` / `*out_len` when it is a non-empty

@@ -2437,12 +2437,15 @@ pub fn instancesAreBornWithOwnProperties(comptime Interface: type) bool {
 }
 
 /// Whether an object of `Interface` is a DOMException, which has a `stack`
-/// from the moment it is made, by the binding's constructor or by the browser
-/// (conversions.makeException): WebIDL, "DOMException custom bindings", asks
+/// from the moment it is made: WebIDL, "DOMException custom bindings", asks
 /// for one where an Error has one
 /// (webidl/ecmascript-binding/es-exceptions/DOMException-custom-bindings.any.js),
 /// and an object of an interface that inherits from it is one.
 ///
+/// One that a script makes, by the binding's constructor, keeps the calls that
+/// led there, and Error.prototype's accessor tells of them (exception_stacks.zig,
+/// GitHub #928). One that the browser makes (conversions.makeException) gets an
+/// own property from the engine:
 /// v8::Exception::CaptureStackTrace on the new wrapper - Blink's
 /// V8ThrowDOMException::AttachStackProperty. It replaced a script that set the
 /// instance as a global property through `Context::Global()` and read it back
