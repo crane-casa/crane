@@ -1,0 +1,725 @@
+//! random_pages: small random pieces of a page, laid out by Chrome and by Crane, and each one whose boxes differ made as small as
+//! it can be (GitHub #53). What the two agree on needs no test; what they do not is found here before a page finds it.
+//!
+//!     zig build random-pages
+//!     ./zig-out/bin/random_pages --chrome=<binary> --crane=<binary> --font=<Ahem.ttf> --out=<dir>
+//!                                [--seed=<n>] [--cases=<n>] [--shrink=<n>] [--batch=<n>]
+//!
+//! A piece ("case") is a few elements in a formatting context of its own, 320 px wide: floats, margins, `clear`, inline boxes and
+//! lists. Its lengths are whole 64ths of a pixel, in which Chrome counts, and its letters are Ahem's squares, so two layouts that are
+//! right agree but for a 64th; a difference of no more is none.
+//!
+//! Many cases stand on one page. The page writes the rectangles of all of their elements into itself, and the browser is started
+//! with `--dump-dom`: nothing else is asked of either. A case that differs is taken apart (`smaller`): an element, a declaration or
+//! a word less, as long as it still differs. What is left is put with those that need the same declarations - a kind.
+//!
+//! `<out>/report.txt` has the share of the cases that differ, and by kind how many, with the smallest one and both answers;
+//! `<out>/<n>.html` has that one as a page.
+//!
+//! Beside another job of the host its answers are the same: it measures no time.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const testing = std.testing;
+
+// ============================================================================
+// A case
+// ============================================================================
+
+const Where = packed struct { block: bool = false, inlines: bool = false };
+
+/// A declaration that a case may have: the values that it is drawn with, the plainest first.
+const Property = struct {
+    name: []const u8,
+    values: []const []const u8,
+    on: Where,
+    /// Drawn for one element in `of`.
+    of: u8,
+};
+
+const lengths = [_][]const u8{ "10px", "5px", "15px", "30px", "2.5px" };
+const margins = lengths ++ [_][]const u8{ "-5px", "-10px" };
+
+const properties = [_]Property{
+    .{ .name = "display", .values = &.{ "inline-block", "block", "flow-root", "inline", "list-item", "none" }, .on = .{ .block = true, .inlines = true }, .of = 6 },
+    .{ .name = "float", .values = &.{ "left", "right" }, .on = .{ .block = true, .inlines = true }, .of = 4 },
+    .{ .name = "clear", .values = &.{ "left", "both", "right" }, .on = .{ .block = true, .inlines = true }, .of = 7 },
+    .{ .name = "width", .values = &.{ "100px", "40px", "200px", "50%", "25%", "auto" }, .on = .{ .block = true, .inlines = true }, .of = 3 },
+    .{ .name = "height", .values = &.{ "20px", "10px", "50px", "0", "12.5px" }, .on = .{ .block = true, .inlines = true }, .of = 4 },
+    .{ .name = "min-height", .values = &.{ "15px", "40px" }, .on = .{ .block = true }, .of = 14 },
+    .{ .name = "max-width", .values = &.{ "60px", "50%" }, .on = .{ .block = true, .inlines = true }, .of = 16 },
+    .{ .name = "margin-top", .values = &margins, .on = .{ .block = true, .inlines = true }, .of = 3 },
+    .{ .name = "margin-bottom", .values = &margins, .on = .{ .block = true, .inlines = true }, .of = 3 },
+    .{ .name = "margin-left", .values = &(margins ++ [_][]const u8{ "auto", "10%" }), .on = .{ .block = true, .inlines = true }, .of = 6 },
+    .{ .name = "margin-right", .values = &(margins ++ [_][]const u8{ "auto", "10%" }), .on = .{ .block = true, .inlines = true }, .of = 8 },
+    .{ .name = "padding-top", .values = &lengths, .on = .{ .block = true, .inlines = true }, .of = 8 },
+    .{ .name = "padding-bottom", .values = &lengths, .on = .{ .block = true, .inlines = true }, .of = 8 },
+    .{ .name = "padding-left", .values = &lengths, .on = .{ .block = true, .inlines = true }, .of = 7 },
+    .{ .name = "border-top", .values = &.{ "1px solid", "3px solid" }, .on = .{ .block = true, .inlines = true }, .of = 10 },
+    .{ .name = "border-left", .values = &.{ "1px solid", "3px solid" }, .on = .{ .block = true, .inlines = true }, .of = 12 },
+    .{ .name = "overflow", .values = &.{"hidden"}, .on = .{ .block = true, .inlines = true }, .of = 12 },
+    .{ .name = "text-align", .values = &.{ "right", "center" }, .on = .{ .block = true }, .of = 12 },
+    .{ .name = "text-indent", .values = &.{ "20px", "-10px" }, .on = .{ .block = true }, .of = 16 },
+    .{ .name = "white-space", .values = &.{ "nowrap", "pre" }, .on = .{ .block = true, .inlines = true }, .of = 14 },
+    .{ .name = "line-height", .values = &.{ "30px", "10px", "0", "2" }, .on = .{ .block = true, .inlines = true }, .of = 9 },
+    .{ .name = "font-size", .values = &.{ "20px", "5px" }, .on = .{ .block = true, .inlines = true }, .of = 10 },
+    .{ .name = "vertical-align", .values = &.{ "top", "middle", "bottom", "5px", "-5px", "text-top", "text-bottom", "super", "sub" }, .on = .{ .inlines = true }, .of = 4 },
+    .{ .name = "list-style-type", .values = &.{ "none", "decimal" }, .on = .{ .block = true }, .of = 12 },
+};
+
+const Declaration = struct { property: u8, value: u8 };
+
+const Tag = enum {
+    div,
+    ul,
+    li,
+    span,
+    b,
+    br,
+
+    fn isInline(self: Tag) bool {
+        return self == .span or self == .b or self == .br;
+    }
+};
+
+/// An element, or a text.
+const Node = struct {
+    tag: ?Tag = null,
+    declarations: []const Declaration = &.{},
+    children: []const Node = &.{},
+    /// Of a text, how many letters each of its words has.
+    words: []const u8 = &.{},
+
+    fn count(self: Node) usize {
+        var out: usize = 1;
+        for (self.children) |child| out += child.count();
+        return out;
+    }
+
+    /// What there is to take away: nodes, declarations, their values' places and letters.
+    fn weight(self: Node) usize {
+        var out: usize = 4;
+        for (self.declarations) |d| out += 2 + @as(usize, d.value);
+        for (self.words) |letters| out += letters;
+        for (self.children) |child| out += child.weight();
+        return out;
+    }
+};
+
+const Generator = struct {
+    arena: Allocator,
+    random: std.Random,
+    /// How many nodes the case may still have.
+    left: usize,
+
+    fn oneIn(self: *Generator, n: u32) bool {
+        return self.random.uintLessThan(u32, n) == 0;
+    }
+
+    /// The nodes of a case.
+    fn case(self: *Generator) Allocator.Error![]const Node {
+        self.left = self.random.intRangeAtMost(usize, 2, 9);
+        return self.children(.div, 0);
+    }
+
+    fn children(self: *Generator, parent: Tag, depth: usize) Allocator.Error![]const Node {
+        var out: std.ArrayList(Node) = .empty;
+        const wanted = if (depth == 0) self.random.intRangeAtMost(usize, 1, 4) else self.random.uintAtMost(usize, 3);
+        for (0..wanted) |_| {
+            if (self.left == 0) break;
+            self.left -= 1;
+            const tag: ?Tag = if (parent == .ul) .li else self.tagIn(parent);
+            // Two texts side by side are one.
+            if (tag == null and out.items.len > 0 and out.items[out.items.len - 1].tag == null) continue;
+            try out.append(self.arena, try self.node(tag, depth));
+        }
+        return out.items;
+    }
+
+    fn tagIn(self: *Generator, parent: Tag) ?Tag {
+        const n = self.random.uintLessThan(u32, 100);
+        if (parent.isInline()) return if (n < 60) null else if (n < 85) .span else if (n < 93) .b else if (n < 96) .br else .div;
+        return if (n < 45) .div else if (n < 53) .ul else if (n < 78) null else if (n < 92) .span else if (n < 96) .b else .br;
+    }
+
+    fn node(self: *Generator, tag: ?Tag, depth: usize) Allocator.Error!Node {
+        const t = tag orelse return .{ .words = try self.text() };
+        if (t == .br) return .{ .tag = t };
+        var declarations: std.ArrayList(Declaration) = .empty;
+        // Half of the elements are plain ones.
+        if (self.random.boolean()) for (properties, 0..) |property, i| {
+            if (!(if (t.isInline()) property.on.inlines else property.on.block) or !self.oneIn(property.of)) continue;
+            try declarations.append(self.arena, .{ .property = @intCast(i), .value = @intCast(self.random.uintLessThan(usize, property.values.len)) });
+        };
+        return .{ .tag = t, .declarations = declarations.items, .children = if (depth < 4) try self.children(t, depth + 1) else &.{} };
+    }
+
+    fn text(self: *Generator) Allocator.Error![]const u8 {
+        const words = try self.arena.alloc(u8, self.random.intRangeAtMost(usize, 1, 5));
+        for (words) |*letters| letters.* = self.random.intRangeAtMost(u8, 1, if (self.oneIn(8)) 20 else 8);
+        return words;
+    }
+};
+
+/// The markup of `nodes`, as a parser reads it back.
+fn write(w: *Io.Writer, nodes: []const Node) Io.Writer.Error!void {
+    for (nodes) |node| {
+        const tag = node.tag orelse {
+            for (node.words, 0..) |letters, i| {
+                if (i > 0) try w.writeByte(' ');
+                try w.splatByteAll('X', letters);
+            }
+            continue;
+        };
+        try w.print("<{t}", .{tag});
+        if (node.declarations.len > 0) {
+            try w.writeAll(" style=\"");
+            for (node.declarations, 0..) |d, i| {
+                if (i > 0) try w.writeByte(';');
+                try w.print("{s}:{s}", .{ properties[d.property].name, properties[d.property].values[d.value] });
+            }
+            try w.writeByte('"');
+        }
+        try w.writeByte('>');
+        if (tag == .br) continue;
+        try write(w, node.children);
+        try w.print("</{t}>", .{tag});
+    }
+}
+
+fn markup(arena: Allocator, nodes: []const Node) Allocator.Error![]const u8 {
+    var out: Io.Writer.Allocating = .init(arena);
+    write(&out.writer, nodes) catch return error.OutOfMemory;
+    return out.written();
+}
+
+// ============================================================================
+// Smaller cases
+// ============================================================================
+
+/// Each case that is `nodes` with one thing less, the largest things first.
+fn smaller(arena: Allocator, nodes: []const Node) Allocator.Error![]const []const Node {
+    var out: std.ArrayList([]const Node) = .empty;
+    try smallerAt(arena, nodes, &out);
+    return out.items;
+}
+
+fn smallerAt(arena: Allocator, nodes: []const Node, out: *std.ArrayList([]const Node)) Allocator.Error!void {
+    // Without one of them, and with what is in it in its place.
+    for (nodes, 0..) |node, i| {
+        try out.append(arena, try joined(arena, nodes[0..i], &.{}, nodes[i + 1 ..]));
+        if (node.children.len > 0 and node.tag != .ul and node.tag != .li) try out.append(arena, try joined(arena, nodes[0..i], node.children, nodes[i + 1 ..]));
+    }
+    // With a smaller one.
+    for (nodes, 0..) |node, i| {
+        var inner: std.ArrayList(Node) = .empty;
+        if (node.tag == .ul or node.tag == .li) {
+            // A list that is no list.
+            var plain = node;
+            plain.tag = .div;
+            const items = try arena.dupe(Node, node.children);
+            if (node.tag == .ul) {
+                for (items) |*item| item.tag = .div;
+                plain.children = items;
+                try inner.append(arena, plain);
+            }
+        }
+        for (0..node.declarations.len) |d| {
+            var less = node;
+            less.declarations = try std.mem.concat(arena, Declaration, &.{ node.declarations[0..d], node.declarations[d + 1 ..] });
+            try inner.append(arena, less);
+        }
+        for (node.declarations, 0..) |declaration, d| if (declaration.value > 0) {
+            var plainer = node;
+            const declarations = try arena.dupe(Declaration, node.declarations);
+            declarations[d].value = 0;
+            plainer.declarations = declarations;
+            try inner.append(arena, plainer);
+        };
+        if (node.words.len > 1) for (0..node.words.len) |word| {
+            try inner.append(arena, .{ .words = try std.mem.concat(arena, u8, &.{ node.words[0..word], node.words[word + 1 ..] }) });
+        };
+        for (node.words, 0..) |letters, word| if (letters > 1) for ([_]u8{ 1, letters / 2, letters - 1 }) |fewer| {
+            if (fewer == 0 or fewer == letters) continue;
+            const words = try arena.dupe(u8, node.words);
+            words[word] = fewer;
+            try inner.append(arena, .{ .words = words });
+        };
+        for (inner.items) |less| try out.append(arena, try std.mem.concat(arena, Node, &.{ nodes[0..i], &.{less}, nodes[i + 1 ..] }));
+        if (node.children.len == 0) continue;
+        var below: std.ArrayList([]const Node) = .empty;
+        try smallerAt(arena, node.children, &below);
+        for (below.items) |children| {
+            // A list has items alone.
+            if (node.tag == .ul) if (for (children) |child| {
+                if (child.tag != .li) break true;
+            } else false) continue;
+            var less = node;
+            less.children = children;
+            try out.append(arena, try std.mem.concat(arena, Node, &.{ nodes[0..i], &.{less}, nodes[i + 1 ..] }));
+        }
+    }
+}
+
+/// `before`, `middle` and `after` one after the other, two texts that come together one.
+fn joined(arena: Allocator, before: []const Node, middle: []const Node, after: []const Node) Allocator.Error![]const Node {
+    var out: std.ArrayList(Node) = .empty;
+    for ([_][]const Node{ before, middle, after }) |part| for (part) |node| {
+        if (node.tag == null and out.items.len > 0 and out.items[out.items.len - 1].tag == null) {
+            const last = &out.items[out.items.len - 1];
+            last.words = try std.mem.concat(arena, u8, &.{ last.words, node.words });
+        } else try out.append(arena, node);
+    };
+    return out.items;
+}
+
+/// Which of some cases differ between the two browsers.
+const Oracle = struct {
+    context: *anyopaque,
+    differ: *const fn (context: *anyopaque, arena: Allocator, cases: []const []const Node, out: []bool) anyerror!void,
+};
+
+/// Make each of `cases` smaller as long as it differs, all of them a step in one question, `rounds` of those at most.
+fn shrink(arena: Allocator, oracle: Oracle, cases: [][]const Node, rounds: usize) !void {
+    const done = try arena.alloc(bool, cases.len);
+    @memset(done, false);
+    for (0..rounds) |_| {
+        var asked: std.ArrayList([]const Node) = .empty;
+        const from = try arena.alloc(usize, cases.len + 1);
+        for (cases, done, 0..) |case, is_done, i| {
+            from[i] = asked.items.len;
+            if (!is_done) try asked.appendSlice(arena, try smaller(arena, case));
+        }
+        from[cases.len] = asked.items.len;
+        if (asked.items.len == 0) return;
+        const differs = try arena.alloc(bool, asked.items.len);
+        try oracle.differ(oracle.context, arena, asked.items, differs);
+        for (cases, done, 0..) |*case, *is_done, i| {
+            if (is_done.*) continue;
+            is_done.* = true;
+            var best = case.*;
+            for (asked.items[from[i]..from[i + 1]], differs[from[i]..from[i + 1]]) |less, still| {
+                if (!still or weightOf(less) >= weightOf(best)) continue;
+                best = less;
+                is_done.* = false;
+            }
+            case.* = best;
+        }
+    }
+}
+
+fn weightOf(nodes: []const Node) usize {
+    var out: usize = 0;
+    for (nodes) |node| out += node.weight();
+    return out;
+}
+
+/// What a smallest case needs to differ, by which it is put with others: its declarations' names and its elements' that are no
+/// plain ones, each once, in one order.
+fn kindOf(arena: Allocator, nodes: []const Node) Allocator.Error![]const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    try namesIn(arena, nodes, &names);
+    std.mem.sort([]const u8, names.items, {}, struct {
+        fn less(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.order(u8, a, b) == .lt;
+        }
+    }.less);
+    var out: std.ArrayList(u8) = .empty;
+    for (names.items, 0..) |name, i| {
+        if (i > 0 and std.mem.eql(u8, name, names.items[i - 1])) continue;
+        if (out.items.len > 0) try out.appendSlice(arena, ", ");
+        try out.appendSlice(arena, name);
+    }
+    return if (out.items.len == 0) "nothing but text" else out.items;
+}
+
+fn namesIn(arena: Allocator, nodes: []const Node, out: *std.ArrayList([]const u8)) Allocator.Error!void {
+    for (nodes) |node| {
+        if (node.tag) |tag| if (tag != .div) try out.append(arena, try std.fmt.allocPrint(arena, "<{t}>", .{if (tag == .b) Tag.span else tag}));
+        for (node.declarations) |d| {
+            const property = properties[d.property];
+            // The two sides of a margin are one thing, and what a box is by its display is another by each.
+            const of_side = std.mem.lastIndexOfScalar(u8, property.name, '-') orelse 0;
+            const name = if (std.mem.startsWith(u8, property.name, "margin-") or std.mem.startsWith(u8, property.name, "padding-") or std.mem.startsWith(u8, property.name, "border-")) property.name[0..of_side] else property.name;
+            try out.append(arena, if (std.mem.eql(u8, name, "display") or std.mem.eql(u8, name, "clear")) try std.fmt.allocPrint(arena, "{s}: {s}", .{ name, if (name[0] == 'c') "" else property.values[d.value] }) else name);
+        }
+        try namesIn(arena, node.children, out);
+    }
+}
+
+// ============================================================================
+// The page
+// ============================================================================
+
+/// The page's own script: once the font is there, the rectangles of each element of each case, in 64ths of a pixel from the
+/// case's own corner, and the case's height. A letter of Ahem is a square: where five are not 50 px wide it says so instead.
+const script =
+    \\<script>(async () => {
+    \\  await document.fonts.load('10px Ahem'); await document.fonts.ready;
+    \\  const probe = document.body.appendChild(document.createElement('span')); probe.textContent = 'XXXXX';
+    \\  const width = probe.getBoundingClientRect().width; probe.remove();
+    \\  const of = v => Math.round(v * 64);
+    \\  const said = width !== 50 ? 'no font: ' + width : [...document.querySelectorAll('.c')].map(c => {
+    \\    const o = c.getBoundingClientRect();
+    \\    return [of(o.height), ...[...c.querySelectorAll('*')].map(e => [...e.getClientRects()].map(r => [of(r.x - o.x), of(r.y - o.y), of(r.width), of(r.height)].join()).join('+'))].join(';');
+    \\  }).join('|');
+    \\  document.body.textContent = 'boxes ' + said + ' end';
+    \\})()</script>
+;
+
+const head = "<!doctype html><meta charset=\"utf-8\"><title>random</title><style>@font-face{font-family:Ahem;src:url(data:font/ttf;base64,";
+const styles = ")}body{margin:0;font:10px/20px Ahem}.c{display:flow-root;position:relative;width:320px;margin-bottom:9px}</style><body>";
+
+fn page(arena: Allocator, font: []const u8, cases: []const []const Node) Allocator.Error![]const u8 {
+    var out: Io.Writer.Allocating = .init(arena);
+    const w = &out.writer;
+    (body: {
+        w.writeAll(head) catch |err| break :body err;
+        w.writeAll(font) catch |err| break :body err;
+        w.writeAll(styles) catch |err| break :body err;
+        for (cases) |case| {
+            w.writeAll("\n<div class=\"c\">") catch |err| break :body err;
+            write(w, case) catch |err| break :body err;
+            w.writeAll("</div>") catch |err| break :body err;
+        }
+        w.writeAll(script) catch |err| break :body err;
+        break :body;
+    }) catch return error.OutOfMemory;
+    return out.written();
+}
+
+/// What a browser says of each of `count` cases, out of the page that it printed.
+fn answers(arena: Allocator, printed: []const u8, count: usize) ![]const []const u8 {
+    const from = std.mem.indexOf(u8, printed, "boxes ") orelse return error.NoAnswer;
+    const rest = printed[from + "boxes ".len ..];
+    const said = rest[0 .. std.mem.indexOf(u8, rest, " end") orelse return error.NoAnswer];
+    if (std.mem.startsWith(u8, said, "no font")) return error.NoFont;
+    var out: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, said, '|');
+    while (it.next()) |one| try out.append(arena, one);
+    if (out.items.len != count) return error.OtherCases;
+    return out.items;
+}
+
+/// Whether two answers about one case are the same but for a 64th of a pixel.
+fn same(a: []const u8, b: []const u8) bool {
+    if (std.mem.eql(u8, a, b)) return true;
+    var one = std.mem.splitAny(u8, a, ",;+");
+    var other = std.mem.splitAny(u8, b, ",;+");
+    while (true) {
+        const x = one.next() orelse return other.next() == null and one.index == null and sameShape(a, b);
+        const y = other.next() orelse return false;
+        if (std.mem.eql(u8, x, y)) continue;
+        const v = std.fmt.parseInt(i64, x, 10) catch return false;
+        const u = std.fmt.parseInt(i64, y, 10) catch return false;
+        if (@abs(v - u) > 1) return false;
+    }
+}
+
+/// As many elements, with as many rectangles each.
+fn sameShape(a: []const u8, b: []const u8) bool {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (true) {
+        while (i < a.len and a[i] != ';' and a[i] != '+') i += 1;
+        while (j < b.len and b[j] != ';' and b[j] != '+') j += 1;
+        if (i == a.len or j == b.len) return i == a.len and j == b.len;
+        if (a[i] != b[j]) return false;
+        i += 1;
+        j += 1;
+    }
+}
+
+// ============================================================================
+// The browsers
+// ============================================================================
+
+const Options = struct {
+    chrome: []const u8 = "",
+    crane: []const u8 = "",
+    font: []const u8 = "",
+    out: []const u8 = "",
+    seed: u64 = 1,
+    cases: usize = 4000,
+    /// How many of those that differ are made smaller.
+    shrink: usize = 150,
+    /// How many cases a page has.
+    batch: usize = 400,
+};
+
+const usage =
+    \\usage: random_pages --chrome=<binary> --crane=<binary> --font=<Ahem.ttf> --out=<dir>
+    \\                    [--seed=<n>] [--cases=<n>] [--shrink=<n>] [--batch=<n>]
+    \\
+;
+
+fn parseOptions(args: []const []const u8) !Options {
+    var options: Options = .{};
+    for (args) |arg| {
+        const at = std.mem.indexOfScalar(u8, arg, '=') orelse return error.UnknownOption;
+        const value = arg[at + 1 ..];
+        inline for (@typeInfo(Options).@"struct".field_names) |name| {
+            if (std.mem.eql(u8, arg[0..at], "--" ++ name)) {
+                @field(options, name) = if (@TypeOf(@field(options, name)) == []const u8) value else try std.fmt.parseInt(@TypeOf(@field(options, name)), value, 0);
+                break;
+            }
+        } else return error.UnknownOption;
+    }
+    if (options.chrome.len == 0 or options.crane.len == 0 or options.font.len == 0 or options.out.len == 0 or options.batch == 0) return error.MissingOption;
+    return options;
+}
+
+const Browsers = struct {
+    io: Io,
+    options: Options,
+    /// The font in base64.
+    font: []const u8,
+    pages: usize = 0,
+    /// How each browser answered the cases that were asked last.
+    chrome_said: []const []const u8 = &.{},
+    crane_said: []const []const u8 = &.{},
+
+    fn oracle(self: *Browsers) Oracle {
+        return .{ .context = self, .differ = &ask };
+    }
+
+    fn ask(context: *anyopaque, arena: Allocator, cases: []const []const Node, out: []bool) anyerror!void {
+        const self: *Browsers = @ptrCast(@alignCast(context));
+        const chrome_said = try arena.alloc([]const u8, cases.len);
+        const crane_said = try arena.alloc([]const u8, cases.len);
+        var at: usize = 0;
+        while (at < cases.len) : (at += self.options.batch) {
+            const some = cases[at..@min(cases.len, at + self.options.batch)];
+            const path = try std.fmt.allocPrint(arena, "{s}/page.html", .{self.options.out});
+            try Io.Dir.cwd().writeFile(self.io, .{ .sub_path = path, .data = try page(arena, self.font, some) });
+            const real = try Io.Dir.cwd().realPathFileAlloc(self.io, path, arena);
+            const url = try std.fmt.allocPrint(arena, "file://{s}", .{real});
+            self.pages += 1;
+            const profile = try std.fmt.allocPrint(arena, "--user-data-dir={s}/profile", .{std.fs.path.dirname(real).?});
+            const by_chrome = try self.dump(arena, &.{ self.options.chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=1", "--window-size=800,600", "--virtual-time-budget=10000", profile, "--dump-dom", url });
+            const by_crane = try self.dump(arena, &.{ self.options.crane, "--viewport=800x600", "--dump-dom", url });
+            @memcpy(chrome_said[at..][0..some.len], try self.said("chrome", arena, by_chrome, some.len));
+            @memcpy(crane_said[at..][0..some.len], try self.said("crane", arena, by_crane, some.len));
+        }
+        for (chrome_said, crane_said, out) |a, b, *differs| differs.* = !same(a, b);
+        self.chrome_said = chrome_said;
+        self.crane_said = crane_said;
+    }
+
+    fn said(self: *Browsers, who: []const u8, arena: Allocator, printed: []const u8, count: usize) ![]const []const u8 {
+        return answers(arena, printed, count) catch |err| {
+            std.debug.print("random_pages: {s} gave no answer about page {d} ({t}); it printed {d} bytes, which begin: {s}\n", .{ who, self.pages, err, printed.len, printed[0..@min(printed.len, 300)] });
+            return err;
+        };
+    }
+
+    fn dump(self: *Browsers, arena: Allocator, argv: []const []const u8) ![]const u8 {
+        return (try std.process.run(arena, self.io, .{ .argv = argv })).stdout;
+    }
+};
+
+const Kind = struct { name: []const u8, count: usize, smallest: usize };
+
+pub fn main(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    const io = init.io;
+    const argv = try init.minimal.args.toSlice(arena);
+    const options = parseOptions(argv[1..]) catch |err| {
+        std.debug.print("random_pages: {t}\n{s}", .{ err, usage });
+        std.process.exit(2);
+    };
+    try Io.Dir.cwd().createDirPath(io, options.out);
+    const font = try Io.Dir.cwd().readFileAlloc(io, options.font, arena, .limited(1 << 20));
+    const encoder = std.base64.standard.Encoder;
+    const encoded = try arena.alloc(u8, encoder.calcSize(font.len));
+    var browsers: Browsers = .{ .io = io, .options = options, .font = encoder.encode(encoded, font) };
+
+    var prng = std.Random.DefaultPrng.init(options.seed);
+    const cases = try arena.alloc([]const Node, options.cases);
+    for (cases) |*case| {
+        var generator: Generator = .{ .arena = arena, .random = prng.random(), .left = 0 };
+        case.* = try generator.case();
+    }
+    const differs = try arena.alloc(bool, cases.len);
+    try Browsers.ask(&browsers, arena, cases, differs);
+    var found: std.ArrayList([]const Node) = .empty;
+    for (cases, differs) |case, yes| if (yes) try found.append(arena, case);
+    const all = found.items.len;
+    std.debug.print("random_pages: {d} of {d} cases differ, seed {d}\n", .{ all, cases.len, options.seed });
+
+    const some = found.items[0..@min(all, options.shrink)];
+    try shrink(arena, browsers.oracle(), some, 60);
+    const still = try arena.alloc(bool, some.len);
+    if (some.len > 0) try Browsers.ask(&browsers, arena, some, still);
+
+    var kinds: std.ArrayList(Kind) = .empty;
+    for (some, 0..) |case, i| {
+        const name = try kindOf(arena, case);
+        const kind = for (kinds.items) |*kind| {
+            if (std.mem.eql(u8, kind.name, name)) break kind;
+        } else added: {
+            try kinds.append(arena, .{ .name = name, .count = 0, .smallest = i });
+            break :added &kinds.items[kinds.items.len - 1];
+        };
+        kind.count += 1;
+        if (weightOf(case) < weightOf(some[kind.smallest])) kind.smallest = i;
+    }
+    std.mem.sort(Kind, kinds.items, {}, struct {
+        fn less(_: void, a: Kind, b: Kind) bool {
+            return a.count > b.count or a.count == b.count and std.mem.order(u8, a.name, b.name) == .lt;
+        }
+    }.less);
+
+    var report: Io.Writer.Allocating = .init(arena);
+    const w = &report.writer;
+    try w.print("seed {d}: {d} of {d} cases differ ({d:.2}%), {d} of them made smaller, on {d} pages\n", .{ options.seed, all, cases.len, 100 * @as(f64, @floatFromInt(all)) / @as(f64, @floatFromInt(@max(1, cases.len))), some.len, browsers.pages });
+    for (kinds.items, 1..) |kind, n| {
+        const text = try markup(arena, some[kind.smallest]);
+        try w.print("\n{d}. {s}: {d} of {d}\n   {s}\n   Chrome {s}\n   Crane  {s}\n", .{ n, kind.name, kind.count, some.len, text, try inPixels(arena, browsers.chrome_said[kind.smallest]), try inPixels(arena, browsers.crane_said[kind.smallest]) });
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/{d}.html", .{ options.out, n }), .data = try page(arena, browsers.font, &.{some[kind.smallest]}) });
+    }
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "{s}/report.txt", .{options.out}), .data = report.written() });
+    std.debug.print("{s}", .{report.written()});
+}
+
+/// An answer for a person: pixels, an element's rectangles between bars.
+fn inPixels(arena: Allocator, said: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var elements = std.mem.splitScalar(u8, said, ';');
+    var first = true;
+    while (elements.next()) |element| {
+        try out.appendSlice(arena, if (first) "high " else " | ");
+        first = false;
+        if (element.len == 0) try out.appendSlice(arena, "none");
+        var numbers = std.mem.tokenizeAny(u8, element, ",+");
+        var i: usize = 0;
+        while (numbers.next()) |number| : (i += 1) {
+            if (i > 0) try out.appendSlice(arena, if (i % 4 == 0) " + " else ",");
+            const v = std.fmt.parseInt(i64, number, 10) catch 0;
+            try out.appendSlice(arena, try std.fmt.allocPrint(arena, "{d}", .{@as(f64, @floatFromInt(v)) / 64}));
+        }
+    }
+    return out.items;
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+fn drawn(arena: Allocator, seed: u64) ![]const Node {
+    var prng = std.Random.DefaultPrng.init(seed);
+    var generator: Generator = .{ .arena = arena, .random = prng.random(), .left = 0 };
+    return generator.case();
+}
+
+test "a seed is one page, and what is drawn is what a parser reads: a list has items alone, an item is in a list" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const holds = struct {
+        fn check(nodes: []const Node, parent: ?Tag) !void {
+            var last_is_text = false;
+            for (nodes) |node| {
+                try testing.expect((node.tag == .li) == (parent == .ul));
+                try testing.expect(!(node.tag == null and last_is_text));
+                last_is_text = node.tag == null;
+                try testing.expect(node.tag == null or node.words.len == 0);
+                try testing.expect(node.tag != null or (node.words.len > 0 and node.children.len == 0));
+                try check(node.children, node.tag);
+            }
+        }
+    }.check;
+    for (0..500) |seed| {
+        const case = try drawn(arena, seed);
+        try testing.expectEqualStrings(try markup(arena, case), try markup(arena, try drawn(arena, seed)));
+        try holds(case, .div);
+        for (try smaller(arena, case)) |less| try holds(less, .div);
+    }
+}
+
+test "the markup of a case" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const float: Declaration = .{ .property = 1, .value = 1 };
+    const case = [_]Node{ .{ .words = &.{ 2, 1 } }, .{ .tag = .div, .declarations = &.{ float, .{ .property = 4, .value = 0 } }, .children = &.{ .{ .tag = .br }, .{ .tag = .span } } } };
+    try testing.expectEqualStrings("XX X<div style=\"float:right;height:20px\"><br><span></span></div>", try markup(arena, &case));
+    try testing.expectEqualStrings("<br>, <span>, float, height", try kindOf(arena, &case));
+}
+
+test "two answers are the same but for a 64th of a pixel, and are not where one has another rectangle" {
+    try testing.expect(same("1280;0,0,640,1280;", "1280;0,1,640,1279;"));
+    try testing.expect(!same("1280;0,0,640,1280;", "1280;0,2,640,1280;"));
+    try testing.expect(!same("1280;0,0,640,1280;", "1280;0,0,640,1280"));
+    try testing.expect(!same("1;0,0,1,1+2,2,2,2", "1;0,0,1,1;2,2,2,2"));
+    try testing.expect(!same("1;", "1;0,0,0,0"));
+    try testing.expect(same("1;;", "1;;"));
+}
+
+test "a browser's answer is found in the page that it printed" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const said = try answers(arena, "<html><head></head><body>boxes 64;0,0,1,1|0; end</body></html>", 2);
+    try testing.expectEqualStrings("64;0,0,1,1", said[0]);
+    try testing.expectEqualStrings("0;", said[1]);
+    try testing.expectError(error.OtherCases, answers(arena, "boxes 1|2|3 end", 2));
+    try testing.expectError(error.NoFont, answers(arena, "boxes no font: 31 end", 1));
+    try testing.expectError(error.NoAnswer, answers(arena, "<html></html>", 1));
+    try testing.expectEqualStrings("high 1 | 0,0,1.5,20 + 2,2,2,2 | none", try inPixels(arena, "64;0,0,96,1280+128,128,128,128;"));
+}
+
+test "a case that differs is made as small as it can be, and stays one that does" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    // It differs where a float comes before a text of three letters or more.
+    const Fake = struct {
+        asked: usize = 0,
+
+        fn has(nodes: []const Node, float_seen: *bool) bool {
+            for (nodes) |node| {
+                for (node.declarations) |d| if (d.property == 1) {
+                    float_seen.* = true;
+                };
+                if (float_seen.*) for (node.words) |letters| if (letters >= 3) return true;
+                if (has(node.children, float_seen)) return true;
+            }
+            return false;
+        }
+
+        fn differ(context: *anyopaque, _: Allocator, cases: []const []const Node, out: []bool) anyerror!void {
+            const self: *@This() = @ptrCast(@alignCast(context));
+            self.asked += 1;
+            for (cases, out) |case, *differs| {
+                var seen = false;
+                differs.* = has(case, &seen);
+            }
+        }
+    };
+    var fake: Fake = .{};
+    var found: std.ArrayList([]const Node) = .empty;
+    for (0..300) |seed| {
+        const case = try drawn(arena, seed);
+        var seen = false;
+        if (Fake.has(case, &seen)) try found.append(arena, case);
+    }
+    try testing.expect(found.items.len > 10);
+    try shrink(arena, .{ .context = &fake, .differ = &Fake.differ }, found.items, 60);
+    for (found.items) |case| {
+        const text = try markup(arena, case);
+        const kind = try kindOf(arena, case);
+        try testing.expect(std.mem.eql(u8, kind, "float") or std.mem.eql(u8, kind, "<span>, float") or std.mem.eql(u8, kind, "<ul>, float") or std.mem.eql(u8, kind, "<li>, <ul>, float"));
+        try testing.expect(std.mem.indexOf(u8, text, "XXX") != null and std.mem.indexOf(u8, text, "XXXX") == null);
+    }
+    try testing.expect(fake.asked < 60);
+}
+
+test "options" {
+    const options = try parseOptions(&.{ "--chrome=c", "--crane=d", "--font=f", "--out=o", "--seed=0x10", "--cases=5" });
+    try testing.expectEqual(@as(u64, 16), options.seed);
+    try testing.expectEqual(@as(usize, 5), options.cases);
+    try testing.expectError(error.UnknownOption, parseOptions(&.{"--sede=1"}));
+    try testing.expectError(error.MissingOption, parseOptions(&.{"--chrome=c"}));
+}
