@@ -7698,22 +7698,31 @@ fn viewportRules(active: *Active) bool {
     return found;
 }
 
-/// Whether CSS text mentions a transition or an animation: one scan, ASCII
-/// case-insensitive. A mention in a URL or a string opens the gate too,
-/// which costs only the update.
+/// Whether CSS text mentions a transition or an animation, or declares `all`,
+/// which stands for their properties too: one scan, ASCII case-insensitive. A
+/// mention in a URL or a string opens the gate too, which costs only the update.
 fn textMentionsAnimation(text: []const u8) bool {
     const transition = "transition";
     const animation = "animation";
-    if (text.len < animation.len) return false;
     var i: usize = 0;
+    // (The shortest there is: `all:unset`, as long as the shorter word.)
     while (i + animation.len <= text.len) : (i += 1) {
         switch (text[i] | 0x20) {
             't' => if (i + transition.len <= text.len and std.ascii.eqlIgnoreCase(text[i..][0..transition.len], transition)) return true,
-            'a' => if (std.ascii.eqlIgnoreCase(text[i..][0..animation.len], animation)) return true,
+            'a' => if (std.ascii.eqlIgnoreCase(text[i..][0..animation.len], animation) or declaresAll(text, i)) return true,
             else => {},
         }
     }
     return false;
+}
+
+/// Whether the declaration of `all` begins at `start` of `text`.
+fn declaresAll(text: []const u8, start: usize) bool {
+    if (!std.ascii.startsWithIgnoreCase(text[start..], "all")) return false;
+    // (`x-all:` and `.all:hover` are other names.)
+    if (start != 0 and (std.ascii.isAlphanumeric(text[start - 1]) or std.mem.indexOfScalar(u8, "-_.#:\\", text[start - 1]) != null)) return false;
+    const behind = std.mem.trimStart(u8, text[start + "all".len ..], " \t\n\r\x0c");
+    return behind.len != 0 and behind[0] == ':';
 }
 
 /// Whether `block` has a declaration of transition-* or animation-*.
