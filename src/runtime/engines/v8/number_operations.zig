@@ -23,8 +23,8 @@
 //! ## What is the generic callback's
 //!
 //! False from `answer`, with nothing done and nothing that a page could have seen: `this` or an argument has an instance, an argument is to
-//! be converted (a string, null, an object whose reading runs a script), a page changed a getter, the result is no few numbers (a matrix in
-//! three dimensions), or the realm has made none of the result's interface before.
+//! be converted (a string, null, an object whose reading runs a script), a page changed a getter, or the result is no few numbers (a matrix
+//! in three dimensions).
 
 const std = @import("std");
 const invariant = @import("invariant");

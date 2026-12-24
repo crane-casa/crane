@@ -50,6 +50,7 @@ const layout = @import("v8_layout.zig");
 const context_manager = @import("context_manager.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
+const plain_object_wrap = @import("plain_object_wrap.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const string_caches = @import("string_caches.zig");
 const stateless_objects = @import("stateless_objects.zig");
@@ -327,7 +328,7 @@ pub inline fn construct(comptime Interface: type, info: *const ffi.FunctionCallb
     const isolate = layout.isolateOf(info);
     const object = layout.constructed(info) orelse return false;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
-    const known = storage.constructors.find(&Interface.vtable, object) orelse return false;
+    const known = storage.constructors.find(&Interface.vtable, object) orelse unknown(Interface, isolate, info) orelse return false;
     // One more than it takes: ignored (WebIDL 3.7.1 step 1.6), but by the generic callback.
     const given = layout.argumentCount(info);
     if (comptime !takesItsNumbers(Interface)) {
@@ -350,6 +351,30 @@ pub inline fn construct(comptime Interface: type, info: *const ffi.FunctionCallb
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     dom_algorithm.payAtReturn(isolate);
     return true;
+}
+
+/// The constructor of `Interface` that the construct call `info` is of, for one that is not known by the object that V8 made: its realm has
+/// made none of the interface yet, or a full collection moved the map. Learned now, not of the object that the generic callback would
+/// make: that one has an instance for good, and so every call on it is the generic callback's - and a page that keeps one matrix or one
+/// point keeps its first. Null for what is the generic callback's: a subclass's object, another NewTarget's, one of an isolated world.
+noinline fn unknown(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) ?*const plain_object_wrap.Constructor {
+    // V8 calls in the constructor's own context.
+    const realm = context_manager.currentRealm(isolate) orelse return null;
+    const cache: *WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage() orelse return null));
+    if (!isKnownIn(Interface, isolate, realm, cache)) return null;
+    plain_object_wrap.addConstructor(cache, &Interface.vtable, realm, info, isolate);
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    return storage.constructors.find(&Interface.vtable, layout.constructed(info) orelse return null);
+}
+
+/// Whether `realm`, whose cache `cache` is, can make objects of `Interface` by a copy, as the generic callback leaves it when it has made
+/// one: what that takes is learned here of an instance that nobody ever sees. May collect.
+noinline fn isKnownIn(comptime Interface: type, isolate: *ffi.Isolate, realm: runtime.Context, cache: *WrapperCache) bool {
+    if (cache.plain_objects.knows(&Interface.vtable)) return true;
+    if (!plain_object_wrap.learns(cache) or !realm.hasEngine()) return false;
+    const unseen = Interface.init(realm.allocator, realm) catch return false;
+    defer runtime.gc.releaseFailedConstruction(unseen);
+    return plain_object_wrap.prepare(cache, unseen, isolate);
 }
 
 /// Whether `Interface`'s constructor takes the numbers that its objects are, one after another.
@@ -378,12 +403,15 @@ pub inline fn setReceiverNumber(info: *const ffi.FunctionCallbackInfo, comptime 
 }
 
 /// The return value of the call `info`, of a member of an object of `realm`, is a new object of `Interface` there, with `numbers`. False with
-/// nothing done while the realm has no prepared object of the interface, which the first one that the generic callback makes leaves.
+/// nothing done for a realm that makes none by a copy (`isKnownIn`).
 pub inline fn give(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, realm: runtime.Context, numbers: *const [Interface.numbers.len]f64) bool {
     const cache: *WrapperCache = @ptrCast(@alignCast(realm.getV8WrapperCacheStorage() orelse return false));
-    // (A realm that has ended, or is detached, has no open table.)
-    if (cache.plain_objects.isolate != isolate) return false;
-    const known = cache.plain_objects.find(&Interface.vtable) orelse return false;
+    const known = known: {
+        // (Only an open table may be asked: a realm that has ended, or is detached, has none.)
+        if (cache.plain_objects.isolate == isolate) if (cache.plain_objects.find(&Interface.vtable)) |known| break :known known;
+        if (!isKnownIn(Interface, isolate, realm, cache) or cache.plain_objects.isolate != isolate) return false;
+        break :known cache.plain_objects.find(&Interface.vtable) orelse return false;
+    };
     ffi.v8_FunctionCallbackInfo_ReturnCopy(info, known.prepared);
     layout.setReturnedField(info, 0, comptime @intCast(ffi.stateless_mark + kindOf(Interface)));
     // (A HeapNumber's allocation may move the object: it is where the call's result is.)
