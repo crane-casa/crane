@@ -50,6 +50,9 @@ const loops_after_reload = "data:text/html,<p>loops on reload<script>onload = ()
 /// answers says whether that task ran first.
 const marks_after_reload = "data:text/html,<p>marks on reload<script>onload = () => { if (performance.getEntriesByType('navigation')[0].type !== 'reload') return; onmessage = () => { let sum = 0; for (let i = 0; i < 3e8; i++) sum += i; globalThis.sum = sum; history.replaceState(null, '', '%23ran'); }; postMessage('work', '*'); };</script>";
 
+/// The same, only when Back loads it again.
+const loops_after_back = "data:text/html,<p>loops on back<script>onload = () => { if (performance.getEntriesByType('navigation')[0].type !== 'back_forward') return; onmessage = () => { for (;;) {} }; postMessage('loop', '*'); };</script>";
+
 fn readThread(tid: u64) ?BrowserHost.TestThreadState {
     const state = give_up.threadState(tid) orelse return null;
     return .{ .cpu_ns = state.cpu_ns, .runnable = state.runnable };
@@ -69,18 +72,22 @@ const Command = struct {
     host: *BrowserHost,
     allocator: std.mem.Allocator,
     tab: Browser.TabId,
-    kind: enum { navigate, reload },
+    kind: enum { navigate, reload, back },
     url: []const u8 = "",
+    /// What makes this command's thread late, if anything does.
+    late: ?*Late = null,
     done: std.atomic.Value(bool) = .init(false),
-    /// The URL the command answered, OWNED.
+    /// The URL the command answered, OWNED; a step back answers "back".
     result: anyerror![]u8 = error.NotRun,
 
     fn run(self: *Command) void {
         defer self.done.store(true, .release);
+        if (self.late) |late| late.thread.store(@intCast(std.Thread.getCurrentId()), .release);
         const options: BrowserHost.NavigateOptions = .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) };
         self.result = switch (self.kind) {
             .navigate => self.host.navigate(self.allocator, self.tab, self.url, options),
             .reload => self.host.reload(self.allocator, self.tab, options),
+            .back => if (self.host.traverseHistoryAndWait(self.tab, -1, options)) |went| self.allocator.dupe(u8, if (went) "back" else "nowhere") else |err| err,
         };
     }
 
@@ -173,4 +180,68 @@ test "reload answers before the task its reloaded page's load event queued, not 
     const later = try host.tabUrl(allocator, tab);
     defer allocator.free(later);
     try testing.expect(std.mem.endsWith(u8, later, "#ran"));
+}
+
+/// An allocator that makes one thread late, as a busy host does: it sleeps before each
+/// of its allocations, long enough for a page to load. A command's own thread allocates
+/// between its steps, so whatever it did only after the navigation had begun comes after
+/// the page's load, and after the script that the load has queued.
+const Late = struct {
+    child: std.mem.Allocator,
+    thread: std.atomic.Value(u64) = .init(0),
+
+    fn allocator(self: *Late) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn of(context: *anyopaque) *Late {
+        return @ptrCast(@alignCast(context));
+    }
+
+    fn alloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        const self = of(context);
+        if (self.thread.load(.acquire) == @as(u64, @intCast(std.Thread.getCurrentId()))) sleepMs(300);
+        return self.child.rawAlloc(len, alignment, ret_addr);
+    }
+
+    fn resize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        return of(context).child.rawResize(memory, alignment, new_len, ret_addr);
+    }
+
+    fn remap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        return of(context).child.rawRemap(memory, alignment, new_len, ret_addr);
+    }
+
+    fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        of(context).child.rawFree(memory, alignment, ret_addr);
+    }
+};
+
+test "navigate, reload and a step back answer once the page has loaded, though their caller's thread comes late (GH #1037)" {
+    if (readThread(@intCast(std.Thread.getCurrentId())) == null) return error.SkipZigTest;
+    const Case = struct { kind: @FieldType(Command, "kind"), first: ?[]const u8, second: ?[]const u8 = null, url: []const u8 = "", answers: []const u8 };
+    for ([_]Case{
+        .{ .kind = .navigate, .first = null, .url = loops_after_load, .answers = loops_after_load },
+        .{ .kind = .reload, .first = loops_after_reload, .answers = loops_after_reload },
+        .{ .kind = .back, .first = loops_after_back, .second = "data:text/html,<p>after it", .answers = "back" },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{@tagName(case.kind)});
+        var gpa: LeakChecked = .init;
+        defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+        const allocator = gpa.allocator();
+        var late: Late = .{ .child = allocator };
+        const host = try BrowserHost.start(late.allocator(), .{});
+        defer host.stop();
+        // Its page's script holds the Browser's thread from the load on.
+        host.test_give_up = .{ .read = readThread, .quiet_ms = give_up.floor_ms, .limit_ms = give_up.floor_ms };
+        const tab = try host.createTab(.{});
+        for ([_]?[]const u8{ case.first, case.second }) |before| {
+            allocator.free(try host.navigate(allocator, tab, before orelse continue, .{ .wait = .complete, .timeout_ms = give_up.hostCall(give_up.default_ms) }));
+        }
+        var command: Command = .{ .host = host, .allocator = allocator, .tab = tab, .kind = case.kind, .url = case.url, .late = &late };
+        const landed = try command.answer();
+        defer allocator.free(landed);
+        try testing.expectEqualStrings(case.answers, landed);
+        host.endPages();
+    }
 }

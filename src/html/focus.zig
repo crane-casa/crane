@@ -504,8 +504,11 @@ pub fn setFocusEmulation(traversable: *dom.browser_state.BrowsingContext, enable
 fn systemFocusMayHaveChanged(traversable: *dom.browser_state.BrowsingContext, tab: *dom.browser_state.TabScope) void {
     const document: *Instance = @ptrCast(@alignCast(traversable.getActiveDocument() orelse return));
     // :focus and :focus-within read the currently focused area, which the
-    // answer decides: every cached style of the tab is stale.
+    // answer decides: every cached style of the tab is stale, and a layout is
+    // told of the elements that have them by it.
     focusVisibleInputsChanged(document);
+    const area = designatedFocusedArea(document);
+    if (isElement(area)) if (nodeDocument(area)) |its| dom.style.designations.focused(its, area, null);
     if (tab.hasSystemFocus() == tab.focus_reported or tab.focus_task_queued) return;
     const loop = document.ctx.getOptionalEventLoop() orelse {
         tab.focus_reported = tab.hasSystemFocus();
@@ -900,14 +903,6 @@ fn imageShowsArea(area: *Instance, image: *Instance, map: *Instance) bool {
 /// HTML "get the focusable area" for `focus_target`, an element that is not
 /// a focusable area.
 pub fn getFocusableArea(focus_target: *Instance, trigger: Trigger) ?*Instance {
-    // HTML 4.10.4's platform label behavior, used by focusing step 1:
-    // WebKit HTMLLabelElement::focus forwards only when the label itself
-    // is not focusable. All three browsers pass forward-focus-to-associated-
-    // element.html (6/6, wpt.fyi 23b0b89b1a), including a hidden label.
-    if (focus_target.stateAs(interfaces.HTMLLabelElement.State) != null) {
-        const control = (interfaces.HTMLLabelElement.get_control(focus_target) catch null) orelse return null;
-        return if (isFocusableArea(control)) control else getFocusableArea(control, trigger);
-    }
     // "If focus target is the document element of its Document": its viewport.
     if (nodeDocument(focus_target)) |document| {
         if ((interfaces.Document.get_documentElement(document) catch null) == focus_target) return document;
@@ -1087,8 +1082,21 @@ pub fn focusForUserGesture(element: *Instance) void {
     focusMethodSteps(element, document, null);
 }
 
+/// Whom focus() on `element` focuses: for a label that cannot have the focus, its
+/// labeled control. HTML 4.10.4 leaves what a label does to the platform; Blink's and
+/// WebKit's HTMLLabelElement::focus do this, and all three browsers pass
+/// forward-focus-to-associated-element.html (6/6, wpt.fyi 23b0b89b1a), a hidden label
+/// among its cases. It is a rule of focus() and of nothing else: a press, autofocus and
+/// a host that delegates its focus take a label for any element that cannot have it
+/// (GitHub #998; Chrome 160 and Firefox 162).
+fn focusedInPlaceOf(element: *Instance) *Instance {
+    if (element.stateAs(interfaces.HTMLLabelElement.State) == null or isFocusableArea(element)) return element;
+    return (interfaces.HTMLLabelElement.get_control(element) catch null) orelse element;
+}
+
 /// The focus() method steps after step 1.
-fn focusMethodSteps(element: *Instance, document: *Instance, focus_visible: ?bool) void {
+fn focusMethodSteps(this: *Instance, document: *Instance, focus_visible: ?bool) void {
+    const element = focusedInPlaceOf(this);
     // The browsers' selection side of focus(), BEFORE the focus events: a
     // root editable element about to take the focus gets the caret at its
     // start unless the selection is already in it, so its focus listeners
@@ -1112,7 +1120,7 @@ fn focusMethodSteps(element: *Instance, document: *Instance, focus_visible: ?boo
     // focusVisible.html). Step 4 (scroll into view): nothing is laid out.
     if (traversableOf(document)) |traversable| {
         const decided: @TypeOf(traversable.focus_visible) = if (focus_visible) |visible| .{ .element = element, .generation = runtime.SlabAllocator.generationOf(element), .visible = visible } else null;
-        if (!sameDecision(traversable.focus_visible, decided)) traversable.focus_visible_revision +%= 1;
+        if (!sameDecision(traversable.focus_visible, decided)) focusVisibleMoved(document, traversable);
         traversable.focus_visible = decided;
     }
 }
@@ -1135,8 +1143,17 @@ pub fn focusVisibleRevision(document: *Instance) u64 {
 /// `document` (its designMode: an editing host takes text input,
 /// `takesTextInput`): cached styles that read :focus-visible are stale.
 pub fn focusVisibleInputsChanged(document: *Instance) void {
-    const traversable = traversableOf(topLevelDocumentOf(document)) orelse return;
+    focusVisibleMoved(document, traversableOf(topLevelDocumentOf(document)) orelse return);
+}
+
+/// Who matches :focus-visible may be another now in `traversable`, which `document` is in:
+/// the cached styles that read it are stale by the revision, and a layout is told of the
+/// element that has the focus, the only one that can match (GitHub #1053).
+fn focusVisibleMoved(document: *Instance, traversable: *dom.browser_state.BrowsingContext) void {
     traversable.focus_visible_revision +%= 1;
+    const area = designatedFocusedArea(document);
+    if (!isElement(area)) return;
+    dom.style.designations.focusVisibleMoved(nodeDocument(area) orelse return, area);
 }
 
 /// HTML "allow focus steps". The focus-without-user-activation feature's
@@ -1322,7 +1339,7 @@ pub fn noteInputModality(document: *Instance, pointer: bool) void {
     // Only a change moves the revision: a key press after a key press keeps
     // every cached style.
     const same = if (traversable.input_modality) |old| old.document == modality.document and old.generation == modality.generation and old.pointer == modality.pointer else false;
-    if (!same or traversable.focus_visible != null) traversable.focus_visible_revision +%= 1;
+    if (!same or traversable.focus_visible != null) focusVisibleMoved(document, traversable);
     traversable.input_modality = modality;
     // User input ends what a focus() call's focusVisible decided.
     traversable.focus_visible = null;
