@@ -701,7 +701,7 @@ pub const StyleEngine = struct {
     /// from here on is a new one. What the pointer moved is reported first. `tree` is
     /// the revision's part of that name.
     pub fn layoutAsks(self: *StyleEngine, document: *runtime.Instance, tree: u64) void {
-        const rare = self.rare orelse return;
+        const rare = self.ensureRare() catch return;
         designations.layoutAsks(document, self, &rare.invalidation.unheard, tree);
         rare.invalidation.layout_told = null;
     }
