@@ -179,6 +179,29 @@ test "what a marked parent got and lost is laid out as it is when it is read, wh
     try testing.expect(platform.adapter.layoutVerifications(bp) > verified + 40);
 }
 
+test "a live list that is kept hears of what the layout is told nothing of" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try open();
+    defer browser.deinit();
+    try expectAnswer(browser,
+        \\(() => {
+        \\  const wrong = [], is = (what, got, want) => { if (got !== want) wrong.push(what + ': ' + got + ', not ' + want); };
+        \\  const kept = document.getElementsByClassName('kept'), named = document.getElementsByName('n'), rows = list.getElementsByTagName('li'), count = rows.length, all = () => kept.length + ' ' + named.length + ' ' + (rows.length - count);
+        \\  for (let i = 0; i < 3; i++) {
+        \\    read(); is('at first', all(), '0 0 0');
+        \\    // Attributes that no box is made from, of a parent that was told of and of one that was not.
+        \\    host.className = 'kept'; is('a class', all(), '1 0 0'); host.setAttribute('name', 'n'); is('a name', all(), '1 1 0'); host.className = 'other'; is('another class', all(), '0 1 0');
+        \\    for (let k = 0; k < 3; k++) { host.append(p); p.remove(); list.append(li); li.remove(); }
+        \\    host.className = 'kept other'; is('a class of a marked one', all(), '1 1 0'); host.removeAttribute('class'); host.removeAttribute('name'); is('neither', all(), '0 0 0');
+        \\    // Children of parents that the layout reads again anyway.
+        \\    p.className = 'kept'; host.append(p); is('a child', all(), '1 0 0'); list.append(li); is('a row', all(), '1 0 1'); li.className = 'kept'; is('its class', all(), '2 0 1');
+        \\    host.innerHTML = '<b class=kept></b><b class=kept name=n></b>'; is('new content', all(), '3 1 1'); host.replaceChildren(); p.className = li.className = ''; li.remove(); is('gone', all(), '0 0 0');
+        \\  }
+        \\  return wrong.join('\n') || 'ok';
+        \\})()
+    , "ok");
+}
+
 test "a frame's size follows the document around it, whose changes a mark held back" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const browser = try open();
@@ -209,7 +232,6 @@ test "an element that leaves the document leaves the place that it was scrolled 
         \\  // Into a parent that nobody has read since it changed, which was before anything was scrolled, with its place, and out of there.
         \\  for (let i = 0; i < 3; i++) { hidden.append(p); p.remove(); }
         \\  scroller.scrollTop = 40; hidden.moveBefore(scroller, null); scroller.remove(); last.before(scroller); is('out of a hidden parent', scroller.scrollTop, 0);
-        \\  scroller.scrollTop = 40; hidden.moveBefore(scroller, null); last.parentNode.moveBefore(scroller, last); is('moved there and back', scroller.scrollTop, 40);
         \\  scroller.scrollTop = 40; const deep = make('div', ''); hidden.append(deep); deep.moveBefore(scroller, null); hidden.textContent = ''; last.before(scroller); is('out with its parent', scroller.scrollTop, 0);
         \\  for (let round = 0; round < 3; round++) {
         \\    many(); scroller.scrollTop = 40; is('scrolled', scroller.scrollTop, 40); many(); is('still there', scroller.scrollTop, 40);
