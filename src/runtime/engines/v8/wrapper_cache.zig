@@ -1608,6 +1608,8 @@ const Run = struct {
     before: usize = 0,
     /// What the row's objects have in common.
     kind: Kind = .none,
+    /// Those that a look at a row has read of (`row`).
+    objects: [row_most]*runtime.Instance = undefined,
 
     const Which = enum { any, fresh };
 
@@ -1628,9 +1630,18 @@ const Run = struct {
         if (self.kind.ends_row != null) askForRecords(words[1..]) else askAhead(words[1..], &self.kind);
         var ended: usize = 1;
         while (ended < words.len) {
-            if (self.left.room != 0) if (self.kind.ends_row) |ends_row| {
-                ended += self.row(ends_row, words[ended..], which, innermost);
-                if (ended == words.len) break;
+            if (self.left.room != 0) if (self.kind.ends_row) |ends_row| if (self.isLikeLast(words[ended])) {
+                const reach = &self.left.torn_down.reach;
+                const looked_at = @min(words.len - ended, self.left.room, reach.*);
+                const took = self.row(ends_row, words[ended..][0..looked_at], which, innermost);
+                ended += took;
+                if (took != looked_at) {
+                    reach.* = @intCast(@max(took, TornDown.least_reach));
+                } else {
+                    reach.* = @intCast(@min(@max(reach.*, 2 * took), row_most));
+                    // All of them were like it, and so may the next ones be.
+                    continue;
+                }
             };
             if (!self.one(words, ended, which, innermost)) break;
             ended += 1;
@@ -1638,11 +1649,19 @@ const Run = struct {
         return ended;
     }
 
+    /// Whether the object of the record `word` is of the interface of the one that ended last. A page drops objects of two kinds in
+    /// turn as well as many of one - a controller and its signal, a request and its headers - and has no rows then: a look at one, up to
+    /// 64 records before the first of the objects, was 850 of the 3,200 instructions of each (GitHub #927).
+    inline fn isLikeLast(self: *const Run, word: usize) bool {
+        return !isWeakArm(word) and @as(*const Cell, @ptrFromInt(word)).instance.vtable == self.kind.vtable;
+    }
+
     /// How many objects a row has at the most: as many as a run.
     const row_most = 64;
 
     /// End the first of `words`, objects like the one that ended before them, while their realm has room for what they leave
     /// (`VTable.ends_row`): how many. Fewer than there are when one is not like them, or has something to end: `one` looks at it.
+    /// There are `row_most` of `words` at the most, no more than there is room for.
     ///
     /// Everything that `endsPlainly` asks of an object is asked here, of each before the first of them ends: the records first, then
     /// the objects, each of which was asked for while the one before it was looked at.
@@ -1650,14 +1669,12 @@ const Run = struct {
         const kind = self.kind;
         if (kind.worlds) return 0;
         const cache = self.cache.?;
-        const most = @min(words.len, self.left.room, row_most);
-        const entries: []const *Cell = @ptrCast(words[0..most]);
-        if (isWeakArm(words[0])) return 0;
+        const entries: []const *Cell = @ptrCast(words);
+        const objects = &self.objects;
         // One Browser's, all of them: which of its generations are of the callback under way is asked once.
         const made_since = if (which == .fresh) (if (self.left.queue) |queue| queue.madeSince(entries[0].instance) else null) orelse std.math.maxInt(u64) else 0;
-        var objects: [row_most]*runtime.Instance = undefined;
         var count: usize = 0;
-        for (words[0..most], entries) |word, *of| {
+        for (words, entries) |word, *of| {
             if (isWeakArm(word)) break;
             const entry = of.*;
             if (entry.cache() != cache or !entry.waitsForItsEnd() or entry.wrapper != null) break;
@@ -1680,7 +1697,7 @@ const Run = struct {
         const ended = ends_row(all, @ptrCast(entries[0..alike]), &self.left.keeper, self.left.queue);
         self.left.room -= @intCast(ended);
         cache.giveBackRow(entries[0..ended]);
-        if (comptime builtin.mode == .debug) countRow(cache, @min(count + 1, most), ended);
+        if (comptime builtin.mode == .debug) countRow(cache, @min(count + 1, words.len), ended);
         return ended;
     }
 
@@ -1907,8 +1924,13 @@ const Left = struct {
 pub const TornDown = struct {
     objects: [64]*runtime.Instance = undefined,
     count: u8 = 0,
+    /// How many records the next look at a row of like objects goes over at the most (`Run.endSome`): what the last one took, or
+    /// twice that if it took all that it looked at. A page goes on as it did, from one run and one collection to the next.
+    reach: u8 = least_reach,
     /// How many ended so since `drained` last said.
     ended: u64 = 0,
+
+    const least_reach = 4;
 
     inline fn add(self: *TornDown, instance: *runtime.Instance) void {
         self.objects[self.count] = instance;
