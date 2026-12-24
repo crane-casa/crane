@@ -58,6 +58,7 @@ const control_labels = @import("control_labels.zig");
 const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
+const top_layer = @import("top_layer.zig");
 
 const Instance = runtime.Instance;
 pub const LayoutNode = platform.LayoutNode;
@@ -68,7 +69,7 @@ const ComputedStyle = css.computed_style.ComputedStyle;
 const Value = css.style_values.Value;
 
 /// Which box of a node an id names.
-pub const Pseudo = enum(u2) { none = 0, before = 1, after = 2, marker = 3 };
+pub const Pseudo = enum(u3) { none = 0, before = 1, after = 2, marker = 3, backdrop = 4 };
 
 const Heap = runtime.BrowserScope.Heap;
 const slot_shift = std.math.log2_int(usize, runtime.heap.classes.natural_alignment);
@@ -76,7 +77,7 @@ comptime {
     if (Heap.profile != .pointer32 and (Heap.layout.cage.end() - 1) >> slot_shift > std.math.maxInt(u32)) @compileError("a node's place in the window does not fit its layout id");
 }
 const address_mask: u64 = (@as(u64, 1) << 56) - 1;
-const generation_bits = 30;
+const generation_bits = 32 - @bitSizeOf(Pseudo);
 const generation_mask: u64 = (@as(u64, 1) << generation_bits) - 1;
 
 /// The window a Browser heap's slots are in (heap.heapOf's masking); 0 for
@@ -128,7 +129,7 @@ fn resolveIn(base: u64, id: LayoutNode) ?Resolved {
     const generation = runtime.SlabAllocator.generationOf(node);
     if (generation == runtime.SlabAllocator.dead_generation) return null;
     if ((generation & generation_mask) != (id.id & generation_mask)) return null;
-    const pseudo: Pseudo = @fromBackingInt(@as(u2, @truncate(id.id >> generation_bits)));
+    const pseudo: Pseudo = @fromBackingInt(@as(@typeInfo(Pseudo).@"enum".tag_type, @truncate(id.id >> generation_bits)));
     return .{ .node = node, .pseudo = pseudo };
 }
 
@@ -294,9 +295,32 @@ pub const Source = struct {
             .styleChanged = styleChanged,
             .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
+            .topLayer = topLayer,
         };
     }
 };
+
+/// The elements of the document's top layer, the lowest first (protocol 6.9
+/// LayoutSource.topLayer), those that wait to leave it among them (CSS Position 4
+/// 3.3): they are rendered there while their `overlay` is auto. One that is in
+/// it twice - a popover that is made fullscreen - is where it came last.
+fn topLayer(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
+    const resolved = sourceOf(context).resolveRead(id) orelse return 0;
+    const layer = (top_layer.ofDocument(resolved.node, false) catch null) orelse return 0;
+    const entries = layer.entries.items;
+    var count: u32 = 0;
+    for (entries, 0..) |entry, i| {
+        const node = entry.node() orelse continue;
+        if (!entry.isTopLayerMember()) continue;
+        const again = for (entries[i + 1 ..]) |later| {
+            if (later.isTopLayerMember() and later.node() == node) break true;
+        } else false;
+        if (again) continue;
+        if (count < capacity) out[count] = idOf(node, .none);
+        count += 1;
+    }
+    return count;
+}
 
 /// The most passes `Source` keeps a reader for at once: a document's, and
 /// the few another document's may nest (none does today).
@@ -608,8 +632,9 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
             pseudos = found;
             // A pseudo-element with no box has nothing more for the layout to
             // read (`styleChanged`): it was told so now.
-            if (element_style.existingOf(node)) |state| state.layout.listed(pseudos.before, pseudos.after, pseudos.marker);
+            if (element_style.existingOf(node)) |state| state.layout.listed(pseudos.before, pseudos.after, pseudos.marker, pseudos.backdrop);
         } else |_| noteOutOfMemory(source);
+        if (pseudos.backdrop) list.add(idOf(node, .backdrop));
         if (pseudos.marker) list.add(idOf(node, .marker));
         if (pseudos.before) list.add(idOf(node, .before));
         if (shadows.rootForHost(node)) |shadow| {
@@ -657,6 +682,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .before => return .before,
         .after => return .after,
         .marker => return .marker,
+        .backdrop => return .backdrop,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -676,7 +702,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const resolved = source.resolveRead(id) orelse return .empty;
     switch (resolved.pseudo) {
         .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse buttonLabel(resolved.node)),
-        .marker => return .empty,
+        .marker, .backdrop => return .empty,
         .before, .after => {},
     }
     openPassScope(source);
@@ -718,6 +744,7 @@ fn pseudoName(pseudo: Pseudo) []const u8 {
         .before => "before",
         .after => "after",
         .marker => "marker",
+        .backdrop => "backdrop",
         .none => "",
     };
 }
@@ -760,6 +787,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         return false;
     };
     const state = element_style.existingOf(resolved.node);
+    if (resolved.pseudo == .backdrop) out.top_layer = true;
     if (resolved.pseudo == .none) {
         const now = source.stateOf(id, resolved.node, held.style);
         out.line_if_empty = now.line_if_empty;
@@ -827,7 +855,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
     const state = element_style.existingOf(element) orelse return true;
     switch (resolved.pseudo) {
         .none => {
-            inline for (.{ "before", "after", "marker" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
+            inline for (.{ "before", "after", "marker", "backdrop" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
                 const pseudo = (style_engine.computedStyle(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
@@ -1149,7 +1177,7 @@ pub const layout_longhands = [_]Longhand{
     .writing_mode,             .baseline_shift,       .alignment_baseline, .list_style_position,
     .aspect_ratio,             .content_visibility,   .contain,            .contain_intrinsic_width,
     .contain_intrinsic_height, .margin_trim,          .appearance,         .content,
-    .container_type,           .overflow_clip_margin,
+    .container_type,           .overflow_clip_margin, .overlay,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1325,6 +1353,9 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         else => .visible,
     };
     out.pointer_events_none = computed.keyword(.pointer_events) == .none;
+    // CSS Position 4 3.4: `overlay: auto` is what an element in the top layer has,
+    // the user agent's to set alone.
+    out.top_layer = computed.keyword(.overlay) == .auto and (out.position == .absolute or out.position == .fixed);
     const z = computed.get(.z_index);
     out.z_index_auto = z != .integer;
     out.z_index = if (z == .integer) z.integer else 0;

@@ -113,6 +113,9 @@ pub const OutOfFlow = enum(u8) {
     absolute,
     fixed,
     fixed_held,
+    /// In the top layer, `position: absolute`: its containing block is the
+    /// initial one (CSS Position 4 3.1), whatever is around it.
+    page,
 
     /// Absolutely positioned (CSS 2 9.6), a fixed box too.
     pub fn isPositioned(self: OutOfFlow) bool {
@@ -456,6 +459,10 @@ pub const Tree = struct {
     /// A `fixed_held` one was: few pages have one, and the extents look for
     /// one between it and what holds it only then.
     has_fixed_held: bool = false,
+    /// A box in the top layer was made in this tree.
+    has_top_layer: bool = false,
+    /// Those there are, in the order that `paint_order` has them.
+    top_order: std.ArrayList(LayoutNode) = .empty,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
     /// Each node's box.
@@ -511,6 +518,7 @@ pub const Tree = struct {
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
         self.styles.deinit(allocator);
+        self.top_order.deinit(allocator);
         if (self.paint_order) |order| allocator.free(order);
         self.* = .{};
     }
@@ -531,6 +539,7 @@ pub const Tree = struct {
         self.has_rtl = false;
         self.has_fixed = false;
         self.has_fixed_held = false;
+        self.has_top_layer = false;
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
         self.fragments.clearRetainingCapacity();
@@ -620,6 +629,7 @@ pub const Tree = struct {
     pub fn invalidatePaintOrder(self: *Tree, allocator: Allocator) void {
         if (self.paint_order) |order| allocator.free(order);
         self.paint_order = null;
+        self.top_order.clearRetainingCapacity();
     }
 
     /// Append `child` (unlinked) as `parent`'s last child.
@@ -792,7 +802,7 @@ pub const Tree = struct {
         const box = self.get(index);
         switch (box.out_of_flow) {
             .no, .float_left, .float_right => return box.parent,
-            .fixed => return none,
+            .fixed, .page => return none,
             .absolute => {
                 var at = box.parent;
                 while (at != none and !self.get(at).holdsPositioned()) at = self.get(at).parent;
@@ -1300,7 +1310,7 @@ pub const Builder = struct {
     /// 'inline-block'" where it is inline (HTML 15.5.3).
     pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, what: enum { other, line_break, button }) struct { Kind, OutOfFlow } {
         const out_of_flow: OutOfFlow = switch (style.position) {
-            .absolute => .absolute,
+            .absolute => if (style.top_layer) .page else .absolute,
             .fixed => .fixed,
             else => switch (style.float) {
                 .left => .float_left,
@@ -1357,9 +1367,10 @@ pub const Builder = struct {
         const replaced: Replaced = if (base_select) .no else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
         if (is_input and replaced == .no and role == .other) role = .input_button;
         const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other);
+        if (style.top_layer) self.tree.has_top_layer = true;
         if (out_of_flow == .fixed) {
             self.tree.has_fixed = true;
-            if (self.tree.holderOfFixed(parent) != none) {
+            if (!style.top_layer and self.tree.holderOfFixed(parent) != none) {
                 out_of_flow = .fixed_held;
                 self.tree.has_fixed_held = true;
             }
@@ -1506,7 +1517,7 @@ pub const Builder = struct {
         // ::marker and ::before stand first, ::after last (LayoutSource.children).
         var first: usize = 0;
         while (first < children.len) : (first += 1) switch (self.reader.kind(children[first])) {
-            .marker, .before => parts[first] = children[first],
+            .backdrop, .marker, .before => parts[first] = children[first],
             else => break,
         };
         const last = if (children.len > first and self.reader.kind(children[children.len - 1]) == .after) children.len - 1 else children.len;
@@ -1580,7 +1591,7 @@ pub const Builder = struct {
                 const index = try self.append(parent, .{ .node = child, .node_kind = .text, .kind = .text, .style = parent_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
             },
-            .element, .before, .after, .marker => |kind| {
+            .element, .backdrop, .before, .after, .marker => |kind| {
                 if (self.depth >= max_depth) {
                     self.noBox(child);
                     return null;

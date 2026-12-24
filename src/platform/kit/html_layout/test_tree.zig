@@ -58,6 +58,8 @@ pub const TestTree = struct {
     in_pass: bool = false,
     /// How often a layout moved a scroll position (LayoutSource.scrolled).
     scrolled_by_layout: u64 = 0,
+    /// The elements in the top layer, the lowest first (LayoutSource.topLayer).
+    top_layer: std.ArrayList(u64) = .empty,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -74,6 +76,7 @@ pub const TestTree = struct {
         }
         self.nodes.deinit(self.allocator);
         self.numbered.deinit(self.allocator);
+        self.top_layer.deinit(self.allocator);
     }
 
     fn add(self: *TestTree, parent: u64, node: Node) !u64 {
@@ -177,7 +180,14 @@ pub const TestTree = struct {
             .styleChanged = styleChangedOf,
             .styleNumber = if (self.numbers) styleNumberOf else null,
             .scrolled = scrolledOf,
+            .topLayer = topLayerOf,
         };
+    }
+
+    fn topLayerOf(context: ?*anyopaque, _: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
+        const list = of(context).top_layer.items;
+        for (list[0..@min(list.len, capacity)], 0..) |id, i| out[i] = .{ .id = id };
+        return @intCast(list.len);
     }
 
     fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode) callconv(.c) void {
@@ -298,7 +308,7 @@ pub const TestTree = struct {
         if (n.kind == .element) for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
-                .before, .after, .marker => {
+                .backdrop, .before, .after, .marker => {
                     hasher.update(std.mem.asBytes(&child));
                     mix(&hasher, c);
                 },

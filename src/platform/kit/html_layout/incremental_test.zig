@@ -22,6 +22,8 @@ pub const Fixture = struct {
     layout: root.Layout,
     /// The fuzz's record of what it did, printed when a layout differs.
     log: std.ArrayList(u8) = .empty,
+    /// Where `expectWhole` asks both layouts what is there.
+    points: [3]platform.Point = @splat(.{ .x = -1, .y = -1 }),
 
     pub fn init() !Fixture {
         var f: Fixture = .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator) };
@@ -156,6 +158,18 @@ pub const Fixture = struct {
             std.debug.print("WHOLE BOXES\n", .{});
             dumpBoxes(&fresh.tree, fresh.tree.root, 0);
             std.debug.print("after: {s}\nincremental layout differs: {s}\n", .{ self.log.items, difference });
+            return error.TestUnexpectedResult;
+        }
+        for (self.points) |point| {
+            if (point.x < 0) continue;
+            const kept = try self.layout.hitTest(TestTree.document, point, .all, testing.allocator);
+            defer testing.allocator.free(kept);
+            const anew = try whole.hitTest(TestTree.document, point, .all, testing.allocator);
+            defer testing.allocator.free(anew);
+            if (kept.len == anew.len and for (kept, anew) |a, b| {
+                if (a.id != b.id) break false;
+            } else true) continue;
+            std.debug.print("after: {s}\nat {d},{d} is another order of nodes: {any}, the whole layout {any}, the top layer {any}\n", .{ self.log.items, point.x, point.y, kept, anew, self.tree.top_layer.items });
             return error.TestUnexpectedResult;
         }
         // Neither an end kept for a box that holds its content now or is gone,
@@ -1909,7 +1923,9 @@ const Fuzz = struct {
     /// of the elements are buttons and fields, on lines and higher than what is
     /// in them, some boxes are inline-blocks, flex or grid containers, and a
     /// positioned one knows whether it was inline; 16: and some lengths are
-    /// calculations, whose steps are at one place or another).
+    /// calculations, whose steps are at one place or another; 17: and half of
+    /// the positioned ones are in the top layer, some with a ::backdrop, in an
+    /// order that changes; what is at a point is compared too).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2107,6 +2123,8 @@ const Fuzz = struct {
             if (r.uintLessThan(u8, 3) == 0) s.inset[r.uintLessThan(usize, 4)] = most;
             if (r.uintLessThan(u8, 3) == 0) s.text_indent = least;
         }
+        if (self.version < 17) return s;
+        if ((s.position == .absolute or s.position == .fixed) and r.boolean()) s.top_layer = true;
         return s;
     }
 
@@ -2122,14 +2140,24 @@ const Fuzz = struct {
     /// them) under a random element now and then.
     fn addPseudo(self: *Fuzz, parent: u64) !void {
         const r = self.rand;
-        const kind: platform.LayoutNodeKind = if (r.boolean()) .before else .after;
+        const kind: platform.LayoutNodeKind = if (self.version >= 17 and r.uintLessThan(u8, 3) == 0) .backdrop else if (r.boolean()) .before else .after;
         // One of each kind at most, as an element has.
         for (self.f.tree.at(parent).children.items) |child| if (self.f.tree.at(child).kind == kind) return;
         var pseudo_style = if (r.boolean()) test_tree.inlineBox() else test_tree.inlineBlock();
         if (r.uintLessThan(u8, 4) == 0) pseudo_style.width = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 30)));
-        const id = try self.f.tree.create(.{ .kind = kind, .text = self.word(), .style = pseudo_style });
+        if (kind == .backdrop) {
+            pseudo_style = test_tree.block();
+            pseudo_style.position = if (r.boolean()) .fixed else .absolute;
+            pseudo_style.inset = @splat(LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 300))));
+            pseudo_style.top_layer = true;
+        }
+        const id = try self.f.tree.create(.{ .kind = kind, .text = if (kind == .backdrop) "" else self.word(), .style = pseudo_style });
         const children = self.f.tree.at(parent).children.items;
-        const before: u64 = if (kind == .before and children.len > 0) children[0] else 0;
+        // A ::backdrop stands before a ::before.
+        const first = for (children) |child| {
+            if (kind != .before or self.f.tree.at(child).kind != .backdrop) break child;
+        } else 0;
+        const before: u64 = if (kind != .after) first else 0;
         try self.f.tree.insertBefore(parent, id, before);
         try self.pseudos.append(testing.allocator, id);
     }
@@ -2144,7 +2172,7 @@ const Fuzz = struct {
         var at = before;
         if (at != 0) {
             var i = std.mem.indexOfScalar(u64, children, at).?;
-            while (i < children.len and tree.at(children[i]).kind == .before) i += 1;
+            while (i < children.len and (tree.at(children[i]).kind == .before or tree.at(children[i]).kind == .backdrop)) i += 1;
             at = if (i < children.len) children[i] else 0;
         }
         if (at == 0 and children.len > 0 and tree.at(children[children.len - 1]).kind == .after) at = children[children.len - 1];
@@ -2388,6 +2416,15 @@ fn fuzzRoundModel(seed: u64, version: u8, inserted_style: bool) !void {
         for (0..1 + rand.uintLessThan(usize, 3)) |_| try fuzz.mutate();
         try fuzz.read();
         f.note("read | ", .{});
+        if (version >= 17) {
+            for (&f.points) |*point| point.* = .{ .x = @floatFromInt(rand.uintLessThan(u32, 800)), .y = @floatFromInt(rand.uintLessThan(u32, 200)) };
+            // The top layer in another order: reported by nobody.
+            f.tree.top_layer.clearRetainingCapacity();
+            for (0..rand.uintLessThan(usize, 6)) |_| if (fuzz.elements.items.len > 0) {
+                const node = fuzz.elements.items[rand.uintLessThan(usize, fuzz.elements.items.len)];
+                if (std.mem.indexOfScalar(u64, f.tree.top_layer.items, node) == null) try f.tree.top_layer.append(testing.allocator, node);
+            };
+        }
         f.expectWhole() catch |err| {
             std.debug.print("fuzz round seed 0x{x}, version {d}{s}\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "" });
             return err;
@@ -2480,6 +2517,11 @@ test "fuzz (version 15): buttons and fields, inline-blocks, flex and grid contai
 test "fuzz (version 16): the same boxes with sizes, margins, paddings, insets and indents that are calculations, each style with its steps (GitHub #1047)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1047);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 16);
+}
+
+test "fuzz (version 17): boxes in the top layer and their backdrops, in and around boxes that clip, scroll, hold and are fixed, in one order and another: they are where a whole layout has them, and above what it has them above (GitHub #1048)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1048);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 17);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

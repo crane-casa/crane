@@ -942,7 +942,7 @@ fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *
                     // Where its first box would be, had it not been positioned
                     // (CSS 2 10.3.7, 10.6.4): an inline one here on the line, a
                     // block's under what the line has before it, at the left.
-                    .absolute, .fixed, .fixed_held => if (o.style.display.was_inline) {
+                    .absolute, .fixed, .fixed_held, .page => if (o.style.display.was_inline) {
                         // What the line has before it is at its right in a
                         // right-to-left one.
                         const x = if (rtl) line.left + line.width + 2 * shift - p.x else p.x;

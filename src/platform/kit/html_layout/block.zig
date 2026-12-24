@@ -1021,7 +1021,7 @@ pub fn layoutOutOfFlow(ctx: *Context, child: Index, parent: Index, available: Av
     switch (c.out_of_flow) {
         .no => {},
         .float_left, .float_right => try placeFloat(ctx, child, available, static_y),
-        .absolute, .fixed, .fixed_held => {
+        .absolute, .fixed, .fixed_held, .page => {
             // An inline box's place is the one of a line with nothing else on
             // it, but that a flex or grid container has none (APPROXIMATION:
             // nor does it align its positioned children: CSS Flexbox 4.1).
@@ -1219,7 +1219,7 @@ pub const Room = struct { x: f64, y: f64, width: f64, height: f64, direction: La
 
 pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
     const placed_as = tree.get(index).out_of_flow;
-    if (placed_as != .fixed) {
+    if (placed_as != .fixed and placed_as != .page) {
         var at = tree.get(index).parent;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             const a = tree.get(at);
@@ -1266,11 +1266,18 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const down = inset_top != null and inset_bottom != null;
     // The static position: where it was met in its parent's flow. (A copy: its
     // own layout records the positioned boxes in it, which may move the list.)
-    const static = tree.positioned.get(index).?;
+    // The top layer's are zero from its containing block (CSS Position 4 3.1).
+    const static: box_tree.Static = if (!style.top_layer) tree.positioned.get(index).? else .{
+        .origin_box = box_tree.none,
+        .x = startSide(tree.get(tree.root).style, cb.width),
+        .y = 0,
+        .from_right = tree.get(tree.root).style.direction == .rtl,
+        .room = tree.positioned.get(index).?.room,
+    };
     const origin_x, const origin_y = tree.contentOrigin(static.origin_box);
     // Moved with the relatively positioned inline boxes it was met in.
     var moved_with: platform.Point = .{};
-    _ = tree.moveInFrame(index, &moved_with);
+    if (!style.top_layer) _ = tree.moveInFrame(index, &moved_with);
     const static_x = origin_x + moved_with.x + static.x;
     const static_y = origin_y + moved_with.y + static.y;
 

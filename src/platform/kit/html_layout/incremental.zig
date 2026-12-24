@@ -627,7 +627,7 @@ const Pass = struct {
         for (children) |child| try self.restyled.put(self.scratch, child.id, {});
         for (children) |child| {
             switch (self.reader.kind(child)) {
-                .element, .before, .after, .marker => try self.recheck(child),
+                .element, .backdrop, .before, .after, .marker => try self.recheck(child),
                 else => {},
             }
         }
@@ -710,10 +710,11 @@ const Pass = struct {
             .element => {
                 if (self.skipsContents(index)) return;
                 const children = try self.reader.children(node);
-                var wanted: [3]LayoutNode = .{ .none, .none, .none };
-                for (children[0..@min(children.len, 2)]) |child| switch (self.reader.kind(child)) {
+                var wanted: [4]LayoutNode = @splat(.none);
+                for (children[0..@min(children.len, 3)]) |child| switch (self.reader.kind(child)) {
                     .marker => wanted[0] = child,
                     .before => wanted[1] = child,
+                    .backdrop => wanted[3] = child,
                     else => {},
                 };
                 if (children.len > 0) {
@@ -738,7 +739,7 @@ const Pass = struct {
                     try self.verifyUnchanged(boxed);
                 }
             },
-            .before, .after, .marker => {
+            .backdrop, .before, .after, .marker => {
                 const box = tree.get(index);
                 const has_text = box.first_child != none;
                 const content = self.reader.text(node);
@@ -769,7 +770,8 @@ const Pass = struct {
         const kind: platform.LayoutNodeKind = switch (slot) {
             0 => .marker,
             1 => .before,
-            else => .after,
+            2 => .after,
+            else => .backdrop,
         };
         const tree = self.tree;
         const element = tree.get(index).node;
@@ -813,11 +815,12 @@ const Pass = struct {
         const tree = self.tree;
         const node = tree.get(index).node;
         const children = try self.reader.children(node);
-        // The source lists ::marker and ::before first and ::after last.
-        var wanted: [3]LayoutNode = .{ .none, .none, .none };
-        for (children[0..@min(children.len, 2)]) |child| switch (self.reader.kind(child)) {
+        // The source lists ::backdrop, ::marker and ::before first and ::after last.
+        var wanted: [4]LayoutNode = @splat(.none);
+        for (children[0..@min(children.len, 3)]) |child| switch (self.reader.kind(child)) {
             .marker => wanted[0] = child,
             .before => wanted[1] = child,
+            .backdrop => wanted[3] = child,
             else => {},
         };
         if (children.len > 0) {
@@ -852,12 +855,13 @@ const Pass = struct {
     }
 
     /// Whether the element box `index` has a box for its ::marker (slot 0),
-    /// ::before (1) or ::after (2) among its level's boxes.
+    /// ::before (1), ::after (2) or ::backdrop (3) among its level's boxes.
     fn hasPseudoBox(self: *Pass, index: Index, slot: usize) bool {
         const kind: platform.LayoutNodeKind = switch (slot) {
             0 => .marker,
             1 => .before,
-            else => .after,
+            2 => .after,
+            else => .backdrop,
         };
         const tree = self.tree;
         var it = tree.children(index);
@@ -1023,7 +1027,7 @@ const Pass = struct {
     fn structural(box: *const Box, old: *const LayoutStyle, new: *const LayoutStyle) bool {
         _ = box;
         if (!std.meta.eql(old.display, new.display)) return true;
-        if (old.position != new.position or old.float != new.float) return true;
+        if (old.position != new.position or old.float != new.float or old.top_layer != new.top_layer) return true;
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;
         // What the fixed boxes in it are placed in (box_tree.OutOfFlow).
         if (old.layout_containment != new.layout_containment or old.paint_containment != new.paint_containment) return true;

@@ -320,21 +320,23 @@ pub const ElementStyle = struct {
 
     /// Whether a value the platform's layout reads of the element may have
     /// moved since its LayoutSource last answered it (GitHub #637): the
-    /// element's own style, each of its ::before, ::after and ::marker
-    /// boxes', and the HTML state its box takes (dom.layout_source
+    /// element's own style, each of its ::before, ::after, ::marker and
+    /// ::backdrop boxes', and the HTML state its box takes (dom.layout_source
     /// `elementState`). A resolution moves a bit when its values differ
     /// where the layout reads (dom.layout_source.layoutValuesDiffer) - Blink
     /// decides the same at its style recalc (ComputedStyle::
     /// VisualInvalidationDiff), Gecko (ComputedStyle::CalcStyleDifference)
     /// and WebKit (Style::difference) too; the layout source's answers
     /// clear them. Every bit starts set: unknown is changed.
-    pub const LayoutRead = packed struct(u8) {
+    pub const LayoutRead = packed struct(u16) {
         own: bool = true,
         before: bool = true,
         after: bool = true,
         marker: bool = true,
+        backdrop: bool = true,
         /// HTML's state `style` last answered.
         state: State = .{},
+        _: u7 = 0,
 
         pub const State = packed struct(u4) {
             line_if_empty: bool = false,
@@ -356,10 +358,11 @@ pub const ElementStyle = struct {
 
         /// The element's children were answered with these pseudo-elements'
         /// boxes: one listed with none has nothing more to answer.
-        pub fn listed(self: *LayoutRead, before: bool, after: bool, marker: bool) void {
+        pub fn listed(self: *LayoutRead, before: bool, after: bool, marker: bool, backdrop: bool) void {
             if (!before) self.before = false;
             if (!after) self.after = false;
             if (!marker) self.marker = false;
+            if (!backdrop) self.backdrop = false;
         }
 
         /// A resolution of pseudo-element `name` that may have moved a value.
@@ -368,13 +371,14 @@ pub const ElementStyle = struct {
         }
 
         pub fn anyChanged(self: LayoutRead) bool {
-            return self.own or self.before or self.after or self.marker;
+            return self.own or self.before or self.after or self.marker or self.backdrop;
         }
 
         pub fn pseudoChanged(self: LayoutRead, name: []const u8) bool {
             if (std.mem.eql(u8, name, "before")) return self.before;
             if (std.mem.eql(u8, name, "after")) return self.after;
             if (std.mem.eql(u8, name, "marker")) return self.marker;
+            if (std.mem.eql(u8, name, "backdrop")) return self.backdrop;
             return true;
         }
 
@@ -384,7 +388,7 @@ pub const ElementStyle = struct {
         }
 
         fn setPseudo(self: *LayoutRead, name: []const u8, value: bool) void {
-            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value;
+            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value else if (std.mem.eql(u8, name, "backdrop")) self.backdrop = value;
         }
     };
 

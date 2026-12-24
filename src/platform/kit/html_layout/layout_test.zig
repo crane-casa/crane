@@ -2686,3 +2686,45 @@ test "an absolutely positioned box without insets stands from the right in a rig
         try expectRect(.{ .x = if (ltr) 130 else 100, .y = 100, .width = 20, .height = 5 }, try f.rect(alone));
     }
 }
+
+test "the boxes of the top layer are above the page, in the order that the source has their elements in, each on its backdrop (CSS Position 4 3; GitHub #1048)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = sized(test_tree.block(), 100, 100);
+    style.position = .absolute;
+    style.z_index_auto = false;
+    style.z_index = 9;
+    const page = try f.tree.element(body, "div", style);
+    // A box that clips, holds what is absolute in it and is moved.
+    var holder = sized(test_tree.block(), 10, 10);
+    holder.position = .fixed;
+    holder.inset[3] = LayoutLength.fixed(300);
+    holder.overflow_x = .hidden;
+    holder.overflow_y = .hidden;
+    const around = try f.tree.element(body, "div", holder);
+    var top = sized(test_tree.block(), 50, 50);
+    top.position = .fixed;
+    top.top_layer = true;
+    top.inset[3] = LayoutLength.fixed(20);
+    const one = try f.tree.element(around, "div", top);
+    top.position = .absolute;
+    const two = try f.tree.element(around, "div", top);
+    var behind = sized(test_tree.block(), 90, 90);
+    behind.position = .fixed;
+    behind.top_layer = true;
+    try f.tree.insertBefore(two, try f.tree.create(.{ .kind = .backdrop, .style = behind }), 0);
+    // The first of them has no insets down: zero, not where it was met.
+    try f.tree.top_layer.appendSlice(testing.allocator, &.{ one, two });
+    f.start();
+    try expectRect(.{ .x = 20, .y = 0, .width = 50, .height = 50 }, try f.rect(one));
+    try expectRect(.{ .x = 20, .y = 0, .width = 50, .height = 50 }, try f.rect(two));
+    try testing.expectEqual(@as(?u64, two), try f.hit(25, 5));
+    // Beside both, on the second one's backdrop.
+    try testing.expectEqual(@as(?u64, two), try f.hit(5, 5));
+    try testing.expectEqual(@as(?u64, page), try f.hit(95, 95));
+    // Another order, which nothing reports.
+    std.mem.swap(u64, &f.tree.top_layer.items[0], &f.tree.top_layer.items[1]);
+    try testing.expectEqual(@as(?u64, one), try f.hit(25, 5));
+    try testing.expectEqual(@as(?u64, two), try f.hit(5, 5));
+}

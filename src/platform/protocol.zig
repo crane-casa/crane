@@ -1829,7 +1829,7 @@ pub const HitTargets = enum(u8) { pointer = 0, all = 1 };
 /// a box generated from a pseudo-element of an element (CSS Pseudo 4).
 /// `none`: a node that generates no box whatever its style (a comment, a
 /// processing instruction, a doctype), or an id that names nothing now.
-pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6 };
+pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text = 3, before = 4, after = 5, marker = 6, backdrop = 7 };
 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };
@@ -2054,6 +2054,15 @@ pub const LayoutStyle = extern struct {
     /// `container-type`). An `html` or `body` box with one keeps the body's
     /// overflow on the body: it does not propagate to the viewport.
     contained: bool = false,
+    /// The box is rendered in the top layer (CSS Position 4 3.1): of an element
+    /// there (a popover that shows, a modal dialog, a fullscreen element) or
+    /// its ::backdrop. It is absolutely positioned: in the viewport when
+    /// `position` is fixed, else in the initial containing block, whatever is
+    /// around it in the tree, and its static position is their top left
+    /// corner. Nothing around it clips it, moves it or is above it: it is
+    /// painted after the page, as a stacking context, in the order of the top
+    /// layer (LayoutSource.topLayer), a backdrop right below its element.
+    top_layer: bool = false,
     /// The steps of its lengths that are calculations (`LayoutLength`), the
     /// source's, until it is asked for the next style: a layout that keeps the
     /// style copies them.
@@ -2138,8 +2147,8 @@ pub const LayoutSource = extern struct {
     context: ?*anyopaque = null,
     /// The FLAT tree's children of `node` (DOM 4.2.2.3, CSS Scoping 3:
     /// slots assigned, a host's shadow root in) in order, with the boxes an
-    /// element's pseudo-elements generate (::marker, ::before first, ::after
-    /// last): the count, of which the first `capacity` are written to `out`.
+    /// element's pseudo-elements generate (::backdrop, ::marker, ::before
+    /// first, ::after last): the count, of which the first `capacity` are written to `out`.
     /// A caller whose buffer was short asks again with a larger one. The
     /// document's children: its root element (and the nodes beside it).
     children: *const fn (context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32,
@@ -2253,6 +2262,14 @@ pub const LayoutSource = extern struct {
     /// since. Optional: a renderer compares the revision at every read when
     /// null.
     pulledInputs: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) u64 = null,
+    /// The elements in `document`'s top layer (CSS Position 4 3), the lowest
+    /// first: the count, of which the first `capacity` are written to `out`. A
+    /// renderer asks for their order alone, once it has the boxes of more than
+    /// one (`LayoutStyle.top_layer`), and asks again at each read of it: a
+    /// change of the order moves no box, and nothing reports it. An element
+    /// that is no box's, or whose box is in the page, may be among them.
+    /// Optional: a renderer has them in the tree's order when null.
+    topLayer: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;
