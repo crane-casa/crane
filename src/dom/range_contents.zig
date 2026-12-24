@@ -154,10 +154,8 @@ pub fn clonePlain(part: Part, document: *runtime.Instance) error{AskGeneric}!*No
         destination.settle();
         links.end(fragment);
     }
-    if (in_one_text) {
-        links.append(try copies.make(common), fragment);
-        return fragment;
-    }
+    // (Nothing begins between two points in one text.)
+    if (in_one_text) links.append(try copies.make(common), fragment);
     if (part.start != common) {
         copies.copy = try copies.make(part.start);
         copies.source = part.start;

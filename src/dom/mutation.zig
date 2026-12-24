@@ -2768,7 +2768,9 @@ pub fn splitTextDirectly(node: *NodeBase, offset: u32) error{AskGeneric}!*NodeBa
     var coming: Coming = undefined;
     try coming.ask(text, parent, node.next_sibling, children, &around, null);
     try setDataDirectly(node, kept);
-    coming.do(&around);
+    // The parent's steps for the data, which told nobody, may have given the document a fact that those of the insertion ask for.
+    const now: Around = .of(node);
+    coming.do(&now);
     return text;
 }
 
