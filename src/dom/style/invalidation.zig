@@ -472,8 +472,11 @@ const Designated = struct {
     /// Most rules for :hover, :active and :focus set colours, a shadow or an outline.
     /// Null until the state first moves (`movesBoxes`): a rule's declarations are read
     /// when somebody asks for them (sheet.zig RuleData.declarations), and most of a
-    /// page's states never move.
+    /// page's states never move. False stands for the declarations there were at
+    /// `asked_at`: script writes others into a rule, of which nothing here hears.
     moves_boxes: ?bool = null,
+    /// The sheets' version then (StyleEngine.sheets_version).
+    asked_at: u64 = 0,
     /// The rules that read it, of the sheets there are and of some that there were.
     rules: std.ArrayList(RuleOf) = .empty,
     /// How the compounds that read it relate to their selector's subject, merged.
@@ -491,13 +494,15 @@ const Designated = struct {
     /// `Features.descendant_sets`.
     subjects: Subjects = .{},
 
-    fn movesBoxes(self: *Designated) bool {
-        if (self.moves_boxes) |known| return known;
+    /// `version`: the sheets' now.
+    fn movesBoxes(self: *Designated, version: u64) bool {
+        if (self.moves_boxes) |known| if (known or self.asked_at == version) return known;
         const moves = for (self.rules.items) |of| {
             const block = (of.rule.block() catch return true) orelse continue;
             if (!painted.isAllOf(block)) break true;
         } else false;
         self.moves_boxes = moves;
+        self.asked_at = version;
         return moves;
     }
 };
@@ -2505,7 +2510,7 @@ fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) bool
 /// Who tells it, and when: dom/style/designations.zig.
 pub const StateReads = struct {
     /// Null where that is not modelled, as for `stateChanged`: whatever asks for the state may be anywhere.
-    known: ?struct { features: *Features, place: *Designated },
+    known: ?struct { features: *Features, place: *Designated, sheets_version: u64 },
 
     /// Null where no selector asks for `state`.
     pub fn of(engine: *engine_mod.StyleEngine, state: Designation) ?StateReads {
@@ -2515,14 +2520,14 @@ pub const StateReads = struct {
         if (features.opaque_selector) return .{ .known = null };
         const place = &features.designated[@backingInt(state)];
         if (!place.read) return null;
-        return .{ .known = .{ .features = features, .place = place } };
+        return .{ .known = .{ .features = features, .place = place, .sheets_version = engine.sheets_version } };
     }
 
     /// Whether a layout has anything to hear of it: a rule that asks for the state sets more than
     /// what is painted (`Designated.moves_boxes`), or a container is asked for its style.
     pub fn movesBoxes(self: StateReads) bool {
         const known = self.known orelse return true;
-        return known.features.asks_styles or known.place.movesBoxes();
+        return known.features.asks_styles or known.place.movesBoxes(known.sheets_version);
     }
 
     /// Whether some selector may ask for the state of `node`.
