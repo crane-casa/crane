@@ -120,24 +120,36 @@ pub fn expectedSanitizer(library: []const u8, as_shipped: bool) ?std.zig.Sanitiz
 /// `RunnerModes.linkTimeOptimization`) gets there - or null: not at all. A
 /// list of the targets it works on: any other gets none until it is tried.
 ///
-/// - x86_64 Linux: as one program, by a step of its own (`optimizeAtLink`).
-/// - arm64 Linux: null. LLVM's loop vectorizer stops the toolchain on an
-///   assertion of its own while it optimizes the linked program (LLVM 22,
-///   llvm/lib/Transforms/Vectorize/LoopVectorize.cpp, computeBestVF: "VPlan
-///   cost model and legacy cost model disagreed"): two of its cost models
-///   name different widths for one loop. GitHub #746 has the reduced case.
+/// - Linux, x86_64 and arm64: as one program, by a step of its own
+///   (`optimizeAtLink`). On arm64 the link leaves the loops as the compile made
+///   them (`vectorizesAtLink`).
 /// - macOS: null. The toolchain optimizes at link time only through LLD
 ///   ("LTO requires using LLD"), and does not link Mach-O with it ("using LLD
-///   to link macho files is unsupported").
-///
-/// Both to look at again when the pinned toolchain changes: remove the target
-/// from the test below, build the release crane for it, and run it.
+///   to link macho files is unsupported"). To look at again when the pinned
+///   toolchain changes: remove the target from the test below, build the
+///   release crane for it, and run it.
 pub fn linkTimeOptimization(target: std.Target) ?std.zig.LtoMode {
     if (target.ofmt != .elf) return null;
     return switch (target.cpu.arch) {
-        .x86_64 => .full,
+        .x86_64, .aarch64 => .full,
         else => null,
     };
+}
+
+/// Whether the optimizer that makes a program for `target` one at its link
+/// vectorizes its loops as well, as it does where a compile step's `lto` asks
+/// for it: the compile leaves them to it then.
+///
+/// Not on arm64. LLVM's loop vectorizer stops the toolchain there on an
+/// assertion of its own (LLVM 22, llvm/lib/Transforms/Vectorize/
+/// LoopVectorize.cpp, computeBestVF: "VPlan cost model and legacy cost model
+/// disagreed"): two of its cost models name different widths for one loop.
+/// GitHub #746 has the reduced case. So the compile's own -O3 vectorizes them,
+/// as in a program without an optimization at its link, and the link does all
+/// the rest. To look at again when the pinned toolchain changes: remove the
+/// test's line, and build the release crane for arm64 Linux.
+pub fn vectorizesAtLink(target: std.Target) bool {
+    return target.cpu.arch != .aarch64;
 }
 
 /// How many parts `optimizeAtLink` makes a program's machine code in. Eight is
@@ -151,7 +163,8 @@ pub const LinkedCode = struct {
     name: []const u8,
     target: std.Target,
     /// Its LLVM code: the engine adapter's own C++, and Crane's Zig as the
-    /// compiler's -O3 leaves it for a link (`lto`).
+    /// compiler's -O3 leaves it for a link (`lto`), or where the link does not
+    /// vectorize (`vectorizesAtLink`) as it leaves it for a program.
     code: []const std.Build.LazyPath,
     /// Every archive of machine code it is linked with. What they use of the
     /// code, or define as well (a function of a C++ header), stays a symbol the
@@ -230,6 +243,7 @@ pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) Optimized {
     run.addArg(b.fmt("--lto-partitions={d}", .{link_time_parts}));
     // What the compiler itself tells the linker about the target.
     if (linked.target.cpu.arch == .x86_64) run.addArgs(&.{ "-mllvm", "-float-abi=hard" });
+    if (!vectorizesAtLink(linked.target)) run.addArgs(&.{ "-mllvm", "-vectorize-loops=false" });
     run.addArgs(&.{ "--entry=main", "--unresolved-symbols=ignore-all", "-o", "/dev/null" });
     // The linker writes one object a part: "<name>.o", "<name>.o1", "<name>.o2".
     const first = run.addPrefixedOutputFileArg("--lto-obj-path=", b.fmt("{s}.o", .{linked.name}));
@@ -755,16 +769,17 @@ test "libcurl keeps its own C sanitizer, off in every mode; zlib none as shipped
     try testing.expectEqual(@as(?std.zig.SanitizeC, null), expectedSanitizer("z", false));
 }
 
-test "the targets that are optimized at link time: x86_64 Linux, and no other the release is built for" {
-    const Expected = struct { target: []const u8, lto: ?std.zig.LtoMode };
+test "the targets that are optimized at link time: Linux, on arm64 but for its loops, and no other the release is built for" {
+    const Expected = struct { target: []const u8, lto: ?std.zig.LtoMode, vectorizes: bool = true };
     for ([_]Expected{
         .{ .target = "x86_64-linux-gnu.2.31", .lto = .full },
-        .{ .target = "aarch64-linux-gnu.2.31", .lto = null },
-        .{ .target = "aarch64-macos.13.0", .lto = null },
+        .{ .target = "aarch64-linux-gnu.2.31", .lto = .full, .vectorizes = false },
+        .{ .target = "aarch64-macos.13.0", .lto = null, .vectorizes = false },
         .{ .target = "x86_64-macos.13.0", .lto = null },
     }) |expected| {
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.lto, linkTimeOptimization(target));
+        try testing.expectEqual(expected.vectorizes, vectorizesAtLink(target));
     }
 }
 

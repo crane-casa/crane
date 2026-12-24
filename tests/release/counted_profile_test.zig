@@ -1,0 +1,91 @@
+//! The counted profile's whole way with the pinned toolchain (GitHub #790;
+//! tools/release/counted_profile.zig): build.zig makes the program that counts
+//! itself from counted_program.zig, runs it, makes the profile of its counters
+//! and the program that is optimized with that - as it makes the release's.
+//! The tool's own tests hold it to files that they write; these hold it to what
+//! LLVM writes and reads.
+
+const std = @import("std");
+const testing = std.testing;
+const fixtures = @import("release_fixtures");
+
+/// Paths of files that build.zig made. "": this build's target has no program
+/// that is optimized as one at its link, or runs elsewhere.
+const profile = fixtures.counted_profile;
+const report = fixtures.counted_report;
+const edited_report = fixtures.counted_edited_report;
+const program = fixtures.counted_program;
+
+fn read(arena: std.mem.Allocator, path: []const u8) ![]const u8 {
+    if (path.len == 0) return error.SkipZigTest;
+    return std.Io.Dir.cwd().readFileAlloc(testing.io, path, arena, .limited(16 << 20));
+}
+
+/// The counts of the function `name` in a profile's text.
+fn countsOf(arena: std.mem.Allocator, text: []const u8, name: []const u8) ![]const u64 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        var parts = std.mem.splitScalar(u8, line, '\t');
+        if (!std.mem.eql(u8, parts.first(), name)) continue;
+        _ = parts.next();
+        _ = parts.next();
+        var counts: std.ArrayList(u64) = .empty;
+        var each = std.mem.splitScalar(u8, parts.next().?, ' ');
+        while (each.next()) |count| try counts.append(arena, try std.fmt.parseInt(u64, count, 10));
+        return counts.items;
+    }
+    return error.NotInTheProfile;
+}
+
+test "a profile says how often each block of a program ran" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const text = try read(arena, profile);
+    try testing.expect(std.mem.startsWith(u8, text, "crane counted profile 1\n"));
+    // The loop's body ran 1,000 times for each time that the function did, and
+    // what is seldom twice: a profile keeps the shares, not the numbers. The
+    // refused index is there with a count of nought.
+    const counts = try countsOf(arena, text, "counted_program.sumOf");
+    const most: f64 = @floatFromInt(std.mem.max(u64, counts));
+    var least: f64 = most;
+    for (counts) |count| {
+        if (count > 0) least = @min(least, @as(f64, @floatFromInt(count)));
+    }
+    try testing.expectApproxEqRel(1000, most / least, 0.01);
+    const seldom = try countsOf(arena, text, "counted_program.seldom");
+    try testing.expectApproxEqRel(500, most / @as(f64, @floatFromInt(std.mem.max(u64, seldom))), 0.01);
+}
+
+test "the program that is optimized with its own profile has all of it, and an edited one says what is gone" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const own = try read(arena, report);
+    testing.expect(std.mem.startsWith(u8, own, "100.0 percent of the counts ")) catch |err| {
+        std.debug.print("{s}", .{own});
+        return err;
+    };
+    // The loop that did nearly everything is another one now.
+    const after = try read(arena, edited_report);
+    const percent = try std.fmt.parseFloat(f64, after[0..std.mem.indexOfScalar(u8, after, ' ').?]);
+    testing.expect(percent < 10) catch |err| {
+        std.debug.print("{s}", .{after});
+        return err;
+    };
+}
+
+test "a program that is optimized with a profile computes what it did, and its checks still end it" {
+    if (program.len == 0) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const right = try std.process.run(arena, testing.io, .{ .argv = &.{program} });
+    try testing.expectEqual(std.process.Child.Term{ .exited = 0 }, right.term);
+    // 2,000 rounds of 0 + 1 + ... + 999, and twice each even round's number.
+    try testing.expectEqualStrings("1000998000\n", right.stdout);
+    const refused = try std.process.run(arena, testing.io, .{ .argv = &.{ program, "refuse" } });
+    try testing.expect(refused.term == .signal);
+    try testing.expectEqualStrings("", refused.stdout);
+    try testing.expect(std.mem.indexOf(u8, refused.stderr, "index out of bounds: index 1000, len 1000") != null);
+}

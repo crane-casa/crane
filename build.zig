@@ -3400,7 +3400,7 @@ pub fn build(b: *std.Build) void {
         }) }},
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
-    const release_counts = releaseCounts(b, counted_profile_tool, target.result, production_build.modes, b.option(
+    const release_counts, const why_uncounted = releaseCounts(b, counted_profile_tool, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
         "How often each block of Crane runs, for the optimizer of the release crane and the production WPT runner: 'pinned' (the default), 'none' - what a comparison of two builds takes, for both - or a file (docs/releasing.md, \"The counted profile\")",
@@ -3879,16 +3879,24 @@ pub fn build(b: *std.Build) void {
             // release asset ships, held to build.zig.zon's packages and to
             // the JavaScript engine's license manifest (its build script's
             // `licenses` step; GitHub #493) by tests/release/notices_test.zig.
-            .{ .name = "release_fixtures", .module = release_fixtures: {
-                const options = b.addOptions();
-                options.addOptionPath("install_script", b.path("install"));
-                options.addOptionPath("notices", b.path("THIRD_PARTY_NOTICES.md"));
-                options.addOptionPath("zon", b.path("build.zig.zon"));
-                options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
-                options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
-                options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
-                break :release_fixtures options.createModule();
-            } },
+            .{
+                .name = "release_fixtures",
+                .module = release_fixtures: {
+                    const options = b.addOptions();
+                    options.addOptionPath("install_script", b.path("install"));
+                    options.addOptionPath("notices", b.path("THIRD_PARTY_NOTICES.md"));
+                    options.addOptionPath("zon", b.path("build.zig.zon"));
+                    options.addOptionPath("nightly_unit", b.path("tools/release/systemd/crane-nightly.service"));
+                    options.addOptionPath("entitlements", b.path("tools/release/crane.entitlements"));
+                    options.addOptionPath("engine_licenses", b.path("tools/release/engine_licenses.txt"));
+                    // A small program through the whole way of a counted profile.
+                    const counted = countedFixture(b, counted_profile_tool, target);
+                    inline for (@typeInfo(CountedFixture).@"struct".field_names) |name| {
+                        if (counted) |made| options.addOptionPath(name, @field(made, name)) else options.addOption([]const u8, name, "");
+                    }
+                    break :release_fixtures options.createModule();
+                },
+            },
         };
         addTestFilesFromDir(b, test_step, "tests/release", target, &release_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add release test files: {}\n", .{err});
@@ -5852,20 +5860,20 @@ pub fn build(b: *std.Build) void {
 
     const crane_release_step = b.step("crane-release", "Build Crane release CLI (ReleaseSafe, debug symbols preserved, static libs, CDP+MCP enabled; zig-out/bin/crane and crane.modes)");
     crane_release_step.dependOn(&install_crane_release.step);
-    // How much of the counted profile the program still has: each release build
-    // says it, and the named step fails when it is too little.
+    // How much of the counted profile the program still has, or that it has
+    // none: each release build says it, and the named step fails when it is too
+    // little.
     const check_counted_step = b.step("check-counted-profile", "Fail when too much of Crane has changed since the counted profile was recorded (docs/releasing.md, \"The counted profile\")");
-    if (crane_release.counted) |report| {
-        for ([_]struct { *std.Build.Step, []const u8 }{ .{ crane_release_step, "--least=0" }, .{ check_counted_step, b.fmt("--least={d}", .{least_counted_percent}) } }) |asked| {
-            const step, const least = asked;
-            const check = b.addRunArtifact(counted_profile_tool);
-            check.addArg("check");
-            check.addFileArg(report);
-            check.addArg(least);
-            check.has_side_effects = true;
-            step.dependOn(&check.step);
-        }
-    } else check_counted_step.dependOn(&b.addFail("check-counted-profile: this build's release crane has no counted profile (-Dcounted-profile=none, or a target that has none yet)").step);
+    const counted_report = crane_release.counted orelse b.addWriteFiles().add("crane.counted", b.fmt("no counted profile: {s}\n", .{if (why_uncounted.len > 0) why_uncounted else "a counting console has none"}));
+    for ([_]struct { *std.Build.Step, []const u8 }{ .{ crane_release_step, "--least=0" }, .{ check_counted_step, b.fmt("--least={d}", .{least_counted_percent}) } }) |asked| {
+        const step, const least = asked;
+        const check = b.addRunArtifact(counted_profile_tool);
+        check.addArg("check");
+        check.addFileArg(counted_report);
+        check.addArg(least);
+        check.has_side_effects = true;
+        step.dependOn(&check.step);
+    }
 
     // What the release binary loads at run time, read from the file itself
     // (tools/release/linkage.zig): the system's C library and frameworks
@@ -9214,15 +9222,24 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
 /// than this, in percent (`check-counted-profile`).
 const least_counted_percent = 90;
 
+/// The targets that build.zig.zon's package `counted_profile` has a profile of:
+/// `<target>.profile`, recorded on that target.
+const counted_targets = [_][]const u8{};
+
 /// What the optimizer of the release programs is told, as -Dcounted-profile
-/// says (`said`).
-fn releaseCounts(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Target, modes: runner_build_mode.RunnerModes, said: []const u8) kit_build.Counts {
-    if (!modes.counted_profile or std.mem.eql(u8, said, "none")) return .none;
-    // Only a program that is optimized as one can be told.
-    if (modes.linkTimeOptimization(kit_build.linkTimeOptimization(target)) == null) return .none;
-    _ = b; // TODO before it lands: the pinned one, build.zig.zon's
-    if (std.mem.eql(u8, said, "pinned")) return .none;
-    return .{ .profile = .{ .file = .{ .cwd_relative = said }, .tool = tool } };
+/// says (`said`); where that is nothing, why.
+fn releaseCounts(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Target, modes: runner_build_mode.RunnerModes, said: []const u8) struct { kit_build.Counts, []const u8 } {
+    if (std.mem.eql(u8, said, "none")) return .{ .none, "-Dcounted-profile=none" };
+    if (!modes.counted_profile or modes.linkTimeOptimization(kit_build.linkTimeOptimization(target)) == null)
+        return .{ .none, "only a program that is optimized as one at its link can have one" };
+    if (!std.mem.eql(u8, said, "pinned")) return .{ .{ .profile = .{ .file = .{ .cwd_relative = said }, .tool = tool } }, "" };
+    const name = b.fmt("{t}-{t}", .{ target.cpu.arch, target.os.tag });
+    for (counted_targets) |counted| if (std.mem.eql(u8, counted, name)) {
+        // Null once: the package is fetched, and the build configured again.
+        const package = b.lazyDependency("counted_profile", .{}) orelse return .{ .none, "its package has yet to be fetched" };
+        return .{ .{ .profile = .{ .file = package.path(b.fmt("{s}.profile", .{name})), .tool = tool } }, "" };
+    };
+    return .{ .none, b.fmt("none has been recorded for {s} yet (GitHub #790)", .{name}) };
 }
 
 /// A program that links the engine, as `addProgram` made it.
@@ -9294,25 +9311,96 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     };
 
     const compiled = b.addExecutable(.{ .name = request.name, .root_module = program });
-    compiled.lto = lto;
+    if (kit_build.vectorizesAtLink(program.resolved_target.?.result)) compiled.lto = lto;
 
     const exe, const optimized = linkWhole(b, engine, request, compiled, request.name, request.counts);
     var made: Program = .{ .exe = exe, .program = program, .lto = lto, .counted = optimized.report };
     if (request.recording) |tool| {
         const recording, const of_it = linkWhole(b, engine, request, compiled, b.fmt("{s}-recording", .{request.name}), .{ .record = .{ .tool = tool } });
-        // What keeps its counters.
-        recording.root_module.addObject(b.addObject(.{
-            .name = "counted_runtime",
-            .root_module = b.createModule(.{
-                .root_source_file = b.path("tools/release/counted_runtime.zig"),
-                .target = program.resolved_target,
-                .optimize = .ReleaseSmall,
-                .link_libc = true,
-            }),
-        }));
+        recording.root_module.addObject(countedRuntime(b, program.resolved_target.?));
         made.recording = .{ .exe = recording, .functions = of_it.functions.? };
     }
     return made;
+}
+
+/// What keeps the counters of a program that a counted profile is recorded in.
+fn countedRuntime(b: *std.Build, target: std.Build.ResolvedTarget) *std.Build.Step.Compile {
+    return b.addObject(.{
+        .name = "counted_runtime",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/release/counted_runtime.zig"),
+            .target = target,
+            .optimize = .ReleaseSmall,
+            .link_libc = true,
+        }),
+    });
+}
+
+/// What tests/release/counted_profile_test.zig reads and runs.
+const CountedFixture = struct {
+    counted_profile: std.Build.LazyPath,
+    counted_report: std.Build.LazyPath,
+    counted_edited_report: std.Build.LazyPath,
+    counted_program: std.Build.LazyPath,
+};
+
+/// A small program through the whole way of a counted profile, each step as the
+/// release crane's (`addProgram`): recorded in a run of itself, optimized with
+/// what that counted, and once more after an edit. Null where no program is
+/// optimized as one at its link, and where the target's programs run elsewhere.
+fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Build.ResolvedTarget) ?CountedFixture {
+    const host = b.graph.host.result;
+    if (kit_build.linkTimeOptimization(target.result) == null) return null;
+    if (target.result.cpu.arch != host.cpu.arch or target.result.os.tag != host.os.tag) return null;
+
+    const Made = struct { exe: *std.Build.Step.Compile, optimized: kit_build.Optimized };
+    const make = struct {
+        fn compile(owner: *std.Build, for_target: std.Build.ResolvedTarget, edited: bool) *std.Build.Step.Compile {
+            const options = owner.addOptions();
+            options.addOption(bool, "edited", edited);
+            const compiled = owner.addExecutable(.{ .name = "counted_program", .root_module = owner.createModule(.{
+                .root_source_file = owner.path("tests/release/counted_program.zig"),
+                .target = for_target,
+                .optimize = .ReleaseSafe,
+                .link_libc = true,
+                .imports = &.{.{ .name = "options", .module = options.createModule() }},
+            }) });
+            if (kit_build.vectorizesAtLink(for_target.result)) compiled.lto = kit_build.linkTimeOptimization(for_target.result);
+            return compiled;
+        }
+        fn program(owner: *std.Build, compiled: *std.Build.Step.Compile, name: []const u8, counts: kit_build.Counts) Made {
+            const module = compiled.root_module;
+            const optimized = kit_build.optimizeAtLink(owner, .{ .name = name, .target = module.resolved_target.?.result, .code = &.{compiled.getEmittedLlvmBc()}, .archives = &.{}, .counts = counts });
+            const exe = owner.addExecutable(.{ .name = name, .root_module = owner.createModule(.{ .target = module.resolved_target, .optimize = module.optimize, .link_libc = true }) });
+            for (optimized.objects) |object| exe.root_module.addObjectFile(object);
+            return .{ .exe = exe, .optimized = optimized };
+        }
+    };
+
+    const compiled = make.compile(b, target, false);
+    const recording = make.program(b, compiled, "counted_recording", .{ .record = .{ .tool = tool } });
+    recording.exe.root_module.addObject(countedRuntime(b, target));
+    const run = b.addRunArtifact(recording.exe);
+    run.addArg("record");
+    const counters = run.addOutputDirectoryArg("counters");
+    const merge = b.addRunArtifact(tool);
+    merge.addArg("merge");
+    merge.addPrefixedArtifactArg("--program=", recording.exe);
+    merge.addPrefixedFileArg("--functions=", recording.optimized.functions.?);
+    merge.addArgs(&.{ "--target=test", "--commit=none" });
+    const profile = merge.addPrefixedOutputFileArg("--out=", "counted.profile");
+    merge.addDirectoryArg(counters);
+    // What it says of its work.
+    _ = merge.captureStdErr(.{});
+    const counts: kit_build.Counts = .{ .profile = .{ .file = profile, .tool = tool } };
+    const counted = make.program(b, compiled, "counted", counts);
+    const edited = make.program(b, make.compile(b, target, true), "counted_edited", counts);
+    return .{
+        .counted_profile = profile,
+        .counted_report = counted.optimized.report.?,
+        .counted_edited_report = edited.optimized.report.?,
+        .counted_program = counted.exe.getEmittedBin(),
+    };
 }
 
 /// The second and the third step of `addProgram` for `compiled`, the LLVM code

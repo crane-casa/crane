@@ -876,11 +876,9 @@ fn runCheck(arena: Allocator, io: Io, args: []const []const u8) !u8 {
     if (args.len == 0) fail("check: name the report", .{});
     const report = read(arena, io, args[0]);
     const least = std.fmt.parseFloat(f64, need(args, "least")) catch fail("--least=: a number", .{});
-    const percent = reportedPercent(report) orelse {
-        std.debug.print("counted_profile: {s}: no report of a counted profile\n", .{args[0]});
-        return 1;
-    };
     std.debug.print("counted_profile: {s}", .{report});
+    // Without a profile the build writes why there is none (build.zig).
+    const percent = reportedPercent(report) orelse return if (least == 0) 0 else 1;
     if (percent >= least) return 0;
     std.debug.print("counted_profile: less than {d} percent: too much of Crane has changed since the profile was recorded. Record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
     return 1;
