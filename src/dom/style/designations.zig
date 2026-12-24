@@ -303,14 +303,8 @@ pub fn focused(document: *Instance, was: ?*Instance, is: ?*Instance) void {
         move(document, base, .focus_visible, was, is, &hostOf);
         move(document, base, .focus_within, was, is, &aboveFocused);
     }
-    if (was) |container| if (inner(container)) |its| crossed(its, its.area, null);
-    if (is) |container| if (inner(container)) |its| crossed(its, null, its.area);
-}
-
-/// The focus has left the frame that shows the document of `its`, or has come to it.
-fn crossed(its: Inner, was: ?*Instance, is: ?*Instance) void {
-    if (invalidation.engineOfNode(documentNode(its.document) orelse return)) |engine| engine.focusCrossed(its.document);
-    focused(its.document, was, is);
+    if (was) |container| if (inner(container)) |its| focused(its.document, its.area, null);
+    if (is) |container| if (inner(container)) |its| focused(its.document, null, its.area);
 }
 
 /// html.focus: the focused area of `document` was in a subtree that has left `parent`. What is above
