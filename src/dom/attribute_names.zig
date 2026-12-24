@@ -756,6 +756,8 @@ pub const Table = struct {
     resting: usize = 0,
     /// How many records nothing names now: each of them rests.
     unnamed: usize = 0,
+    /// How often the module's `intern` looked for a name by its characters (a Debug build's count, for tests).
+    asked: if (debug_checks) u64 else u0 = 0,
 
     const Map = std.HashMapUnmanaged(*const QualifiedName, void, RecordContext, 80);
 
@@ -989,6 +991,9 @@ fn copyInto(tail: *[]u8, bytes: []const u8) []const u8 {
 /// static table has the name, else a COUNTED reference to `scope`'s
 /// interned record, which the caller keeps until its `release`.
 pub fn intern(scope: *runtime.BrowserScope, namespace_uri: ?[]const u8, prefix: ?[]const u8, local_name: []const u8) error{OutOfMemory}!NameId {
+    if (debug_checks) if (scope.existingTable(.attribute_names, Table)) |table| {
+        table.asked += 1;
+    };
     if (staticId(namespace_uri, prefix, local_name)) |id| return id;
     element_name.checkOwnerThread(scope);
     const table = try scope.table(.attribute_names, Table);
