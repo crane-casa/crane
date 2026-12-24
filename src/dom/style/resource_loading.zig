@@ -807,7 +807,7 @@ pub fn sheetMayHaveResources(record: *@import("sheet.zig").SheetRecord) bool {
     return false;
 }
 
-fn ruleMayHaveResources(rule: *@import("rules.zig").Rule) bool {
+pub fn ruleMayHaveResources(rule: *@import("rules.zig").Rule) bool {
     if (rule.data == .font_face) return true;
     if (rule.data == .import) if (rule.data.import.child) |child| {
         if (sheetMayHaveResources(child)) return true;
@@ -847,7 +847,7 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
         state.touchAll();
         if (state.css_interested) return state.invalidate();
     }
-    if (!sheetMayHaveResources(record)) return;
+    if (!record.mayLoad()) return;
     const state = engine.ensureResourceState(document) catch return;
     state.noteInterest();
 }
