@@ -139,6 +139,15 @@ pub const Source = struct {
     /// Whether this declaration may use Values 5 tree-counting inputs.
     tree_count_allowed: bool = true,
     tree_scope: TreeScopeRef = .{},
+
+    /// Whether a block that is matched with either cascades alike, but for what
+    /// is found from its tree (`Dependencies.tree_scope`): all but the tree.
+    pub fn standsFor(a: *const Source, b: *const Source) bool {
+        inline for (@typeInfo(Source).@"struct".field_names) |name| {
+            if (comptime !std.mem.eql(u8, name, "tree_scope")) if (!std.meta.eql(@field(a, name), @field(b, name))) return false;
+        }
+        return true;
+    }
 };
 
 pub const Specificity = struct {
@@ -257,6 +266,12 @@ pub const Context = struct {
     /// (the style engine's tree-scoped lookup), borrowed for the call. Null:
     /// none is defined, every call is the guaranteed-invalid value.
     custom_functions: ?substitution.FunctionLookup = null,
+    /// Whether a font family's name is kept with the tree of its declaration
+    /// (CSS Scoping 1 3.5). Not by the style engine: the faces of every tree are
+    /// in the document's one set ([ruling load119-27]), so the name finds the
+    /// same from any, and with its tree the instances of a component would share
+    /// no style below the element that names it.
+    families_keep_trees: bool = true,
 };
 
 /// What one cascade read beyond its matched declarations, its parent's
@@ -302,6 +317,12 @@ pub const Dependencies = struct {
     /// non-inherited values too (Blink HasExplicitInheritance +
     /// NonInheritedEqual, WebKit hasExplicitlyInheritedProperties).
     parent_non_inherited: bool = false,
+    /// A name that is found from the tree of its declaration (CSS Scoping 1
+    /// 3.5): a value that keeps the tree, an animation's name or a counter
+    /// style's, or a custom function. Cacheable, but the style stands for no
+    /// element whose rules are of other trees, as another instance's of a
+    /// component are.
+    tree_scope: bool = false,
     /// `adjust` gave a longhand another value than its declarations did: what
     /// they gave cannot be read from the style any more. Not an input.
     adjusted: bool = false,
@@ -2297,6 +2318,8 @@ const Builder = struct {
     /// the element's own).
     fn findFunctionCallback(context: *anyopaque, allocator: Allocator, tree_scope: u64, name: []const u8) Allocator.Error!?@import("custom_functions.zig").Function {
         const self: *Builder = @ptrCast(@alignCast(context));
+        // (One that is not found, too.)
+        self.record("tree_scope");
         const lookup = self.ctx.custom_functions.?;
         const found = (try lookup.find(lookup.context, allocator, tree_scope, name)) orelse return null;
         if (found.container) self.record("container");
@@ -2929,6 +2952,7 @@ const Builder = struct {
             // the declared list, which an unchanged list computes to (one
             // block can be matched from two trees: lane style1 b2).
             const scope: TreeScopeRef = if (l == .animation_name) source.tree_scope else .{};
+            if (l == .animation_name) self.record("tree_scope");
             return .{ .animation_list = try v.animation_list.compute(self.ctx.allocator, self.computationContext(l, v, source), scope) };
         }
         if (v == .transform) return .{ .transform = try v.transform.compute(self.ctx.allocator, self.computationContext(l, v, source)) };
@@ -3073,8 +3097,10 @@ const Builder = struct {
             // named it (list_values.ScopedName). The document's scope (0)
             // stays the plain name: no allocation for the common case, and
             // a plain name never equals a scoped one.
-            .list_style_type => if (v == .text and source.tree_scope.serial != 0 and @import("list_values.zig").namesCounterStyle(v.text.bytes))
-                return .{ .scoped_name = try @import("list_values.zig").ScopedName.create(self.ctx.allocator, v.text, source.tree_scope) },
+            .list_style_type => if (v == .text and @import("list_values.zig").namesCounterStyle(v.text.bytes)) {
+                self.record("tree_scope");
+                if (source.tree_scope.serial != 0) return .{ .scoped_name = try @import("list_values.zig").ScopedName.create(self.ctx.allocator, v.text, source.tree_scope) };
+            },
             // SVG 2 §13.5.6: "numbers converted to absolute lengths first".
             .stroke_dasharray => if (v == .number) return Value.px(v.number),
             // Borders 4 §3.7: "the corresponding superellipse() value".
@@ -3168,7 +3194,7 @@ const Builder = struct {
             .image_axis => |value| return .{ .image_axis = try value.compute(self.ctx.allocator, if (l == .background_position_x) 0 else 1, ComponentContext.init(self, source)) },
             .font_oblique => |value| return value.compute(self.ctx.allocator, self.computationContext(l, v, source)),
             .font_settings => |value| return .{ .font_settings = try value.compute(self.ctx.allocator, self.computationContext(l, v, source)) },
-            .font_family => |family| return .{ .font_family = try family.capture(self.ctx.allocator, source.tree_scope) },
+            .font_family => |family| return .{ .font_family = try family.capture(self.ctx.allocator, if (self.ctx.families_keep_trees) source.tree_scope else .{}) },
             .font_size_adjust => |font_adjust| return switch (try font_adjust.compute(self.ctx.allocator, self.computationContext(l, v, source), self.metricRatios(font_adjust), @import("font_request.zig").fromComputed(self.style))) {
                 .value => |computed| computed,
                 // The single unavailable decision skips real unavailable
