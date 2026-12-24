@@ -1,5 +1,6 @@
 //! CSS Conditional 5 sections 5.4, 6 and 9.1: owned, serialized conditions.
-//! This module parses queries; it does not answer layout or container state.
+//! This module parses queries; the container's style and its layout answer them
+//! (`Compiled.evaluate`; the size features: container_sizes.zig).
 //! Recognized productions serialize without simplifying their boolean tree;
 //! general-enclosed keeps its source, following WebKit's separate node kind
 //! (GenericMediaQuerySerialization.cpp, 3ef14dfb5202ec892329ebc5e1667dd9d9b88c4c).
@@ -11,6 +12,7 @@ const properties = @import("properties.zig");
 const numeric = @import("numeric_values.zig");
 const substitution = @import("substitution.zig");
 const container_values = @import("container_values.zig");
+const container_sizes = @import("container_sizes.zig");
 const Allocator = std.mem.Allocator;
 const Out = std.ArrayList(u8);
 
@@ -467,9 +469,9 @@ pub const Truth = @import("if_function.zig").Truth;
 /// established as a valid query container for all the container features in
 /// the <container-query>").
 pub const Needs = struct {
-    /// A size feature: a size container (container-type size or
-    /// inline-size, 5.1).
-    size: bool = false,
+    /// Its size features' axes: a container with a size on each of them
+    /// (container-type size, or inline-size on its inline axis, 5.1).
+    size: container_sizes.Axes = .{},
     /// A scroll-state() query: a scroll-state container.
     scroll_state: bool = false,
     /// An unknown or unsupported feature, <general-enclosed> included: "no
@@ -522,28 +524,32 @@ fn collectNeeds(a: Allocator, text: []const u8, items: []const Component, needs:
         }
         var scratch: Out = .empty;
         defer scratch.deinit(a);
-        if (try feature(a, body, nested, .size, &scratch)) {
-            needs.size = true;
+        const question = if (try feature(a, body, nested, .size, &scratch)) container_sizes.parse(body) else null;
+        if (question) |q| {
+            needs.size = needs.size.with(q.axes());
         } else needs.unknown = true;
     }
 }
 
 /// `( <container-query> )` rather than `( <size-feature> )` or
-/// <general-enclosed>: its first component is `not` or a parenthesized or
-/// functional block.
+/// <general-enclosed>: its first component is `not`, or a parenthesized or
+/// functional block that is all there is or has `and` or `or` after it - a range
+/// may begin with a function too (`calc(1em + 1px) < width`).
 fn isNestedQuery(items: []const Component) bool {
     if (items.len == 0) return false;
     if (items[0].is("not")) return true;
-    return items[0].token.token_type == .left_paren or items[0].token.token_type == .function;
+    if (items[0].token.token_type != .left_paren and items[0].token.token_type != .function) return false;
+    return items.len == 1 or items[1].is("and") or items[1].is("or");
 }
 
 /// A <container-query> as a tree, parsed once from `parse`'s serialization
 /// (Compiled): its style() leaves are parsed style queries (6.2) the query
-/// container answers; a size feature and a scroll-state() query are unknown
-/// - their answers are the container's layout and scroll state, which no
-/// renderer gives Crane yet (6.1, 6.3) - and so is <general-enclosed> (5.4).
+/// container answers, and its size features (6.1) questions of its content box;
+/// a scroll-state() query is unknown - its answer is the container's scroll
+/// state, which nothing gives yet (6.3) - and so is <general-enclosed> (5.4).
 pub const Node = union(enum) {
     unknown,
+    size: container_sizes.Question,
     not: *const Node,
     all: []const *const Node,
     any: []const *const Node,
@@ -593,11 +599,12 @@ pub const Compiled = struct {
 
     /// A compiled query against `context`'s query container:
     /// `context.styleQuery(*const StyleQuery) !Truth` answers its style()
-    /// leaves.
+    /// leaves, `context.sizeQuery(*const Question) !Truth` its size features.
     pub fn evaluate(node: *const Node, context: anytype) anyerror!Truth {
         return switch (node.*) {
             .unknown => .unknown,
             .style => |style_query| try context.styleQuery(style_query),
+            .size => |*question| try context.sizeQuery(question),
             .not => |operand| negate(try evaluate(operand, context)),
             .all => |operands| blk: {
                 var result: Truth = .true;
@@ -632,9 +639,9 @@ pub fn compile(allocator: Allocator, list: *const List) Allocator.Error!Compiled
         out.* = .{ .name = condition.name, .needs = .{}, .query = null };
         if (condition.query.len == 0) continue;
         out.needs = try needsOf(allocator, condition.query);
-        const queries = builder.style_queries.items.len;
         out.query = try builder.parseQuery(condition.query, 0);
-        if (builder.style_queries.items.len != queries) try customNames(arena, condition.query, &asked, &every);
+        // A style() query's, and those in the var() of a size feature.
+        try customNames(arena, condition.query, &asked, &every);
     }
     const style_queries = try arena.dupe(*@import("if_function.zig").StyleQuery, builder.style_queries.items);
     builder.style_queries.deinit(allocator);
@@ -643,8 +650,8 @@ pub fn compile(allocator: Allocator, list: *const List) Allocator.Error!Compiled
     return .{ .allocator = allocator, .arena = builder.arena, .conditions = conditions, .style_queries = style_queries, .asked = .{ .names = names, .every = every } };
 }
 
-/// The custom property names in `text`, a <container-query> with a style() in it:
-/// no other part of one has such a name.
+/// The custom property names in `text`, a <container-query>: in a style(), and in
+/// a var().
 fn customNames(arena: Allocator, text: []const u8, names: *std.ArrayList(u32), every: *bool) Allocator.Error!void {
     var tokens = tokenizer.Tokenizer.init(text);
     while (true) {
@@ -721,7 +728,7 @@ const Builder = struct {
         const nested = try components(self.allocator, body) orelse return self.make(.unknown);
         defer self.allocator.free(nested);
         if (isNestedQuery(nested)) return self.queryItems(body, nested, depth + 1);
-        return self.make(.unknown);
+        return self.make(if (container_sizes.parse(body)) |question| .{ .size = question } else .unknown);
     }
 };
 
@@ -751,6 +758,14 @@ const EvaluationTest = struct {
         return style_query.evaluate(Feature{});
     }
 
+    fn sizeQuery(_: *const EvaluationTest, question: *const container_sizes.Question) anyerror!Truth {
+        return switch (question.feature) {
+            .width => .true,
+            .height => .false,
+            else => .unknown,
+        };
+    }
+
     const Feature = struct {
         pub fn evaluate(self: Feature, leaf: @import("if_function.zig").StyleFeature) anyerror!Truth {
             _ = self;
@@ -775,12 +790,14 @@ fn expectCompiled(text: []const u8, expected: Truth) !void {
     try std.testing.expectEqual(expected, try Compiled.evaluate(compiled.conditions[0].query.?, &context));
 }
 
-test "a compiled container query's style() leaves are the query container's; size features and general-enclosed are unknown" {
+test "a compiled container query's leaves are the query container's; general-enclosed is unknown" {
     try expectCompiled("style(--yes)", .true);
     try expectCompiled("not style(--yes)", .false);
     try expectCompiled("(style(--no)) or (not (style(--no)))", .true);
     try expectCompiled("style(--yes) and style(--no)", .false);
-    try expectCompiled("(width > 100px)", .unknown);
+    try expectCompiled("(width > 100px)", .true);
+    try expectCompiled("(calc(1em + 1px) < width) and (not (min-height: 5px))", .true);
+    try expectCompiled("scroll-state(stuck: top)", .unknown);
     try expectCompiled("(foo(bar)) or (not (foo(bar)))", .unknown);
     try expectCompiled("style(--yes) or (width > 100px)", .true);
     try expectCompiled("card style(--yes)", .true);
@@ -789,7 +806,8 @@ test "a compiled container query's style() leaves are the query container's; siz
 test "what a container query needs of its container" {
     const a = std.testing.allocator;
     try std.testing.expectEqual(Needs{}, try needsOf(a, "style(--x: y)"));
-    try std.testing.expectEqual(Needs{ .size = true }, try needsOf(a, "(width > 100px) and style(--x)"));
+    try std.testing.expectEqual(Needs{ .size = .{ .width = true } }, try needsOf(a, "(width > 100px) and style(--x)"));
+    try std.testing.expectEqual(Needs{ .size = .{ .width = true, .height = true, .block_size = true } }, try needsOf(a, "(orientation: portrait) or (not ((calc(1px) < block-size) and (width)))"));
     try std.testing.expectEqual(Needs{ .scroll_state = true }, try needsOf(a, "scroll-state(stuck: top)"));
     try std.testing.expectEqual(Needs{ .unknown = true }, try needsOf(a, "(foo(bar)) or (not (foo(bar)))"));
     try std.testing.expectEqual(Needs{}, try needsOf(a, "not ((style(--a)) or (style(--b)))"));

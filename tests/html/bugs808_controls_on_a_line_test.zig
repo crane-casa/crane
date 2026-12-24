@@ -90,8 +90,8 @@ fn fields() !void {
         .{ "at('<input id=c style=\"height:100px;overflow:hidden\">')", "100,55.5,100" },
         .{ "at('<select id=c style=\"height:100px\"><option>a</select>')", "100,55.5,100" },
         .{ "at('<select id=c style=\"height:100px\"></select>')", "100,55.5,100" },
-        // A file's text is at its top; a text area, a slider and a picture stand on their bottom edge.
-        .{ "at('<input type=file id=c style=\"height:100px\">')", "100,15.5,100" },
+        // A file's text is at its top, in a button that has its own edge; a text area, a slider and a picture stand on their bottom edge.
+        .{ "at('<input type=file id=c style=\"height:100px\">')", "100,18,100" },
         .{ "at('<textarea id=c style=\"height:100px;margin-bottom:9px\">a</textarea>')", "100,109,113.5" },
         .{ "at('<input type=range id=c style=\"height:100px\">')", "100,100,104.5" },
         // A box to tick stands on its own edge, whatever its margins are.
