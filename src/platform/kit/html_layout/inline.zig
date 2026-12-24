@@ -772,12 +772,6 @@ const Breaker = struct {
     /// `child` has its place: its line.
     noinline fn blockPlaced(self: *Breaker, child: Index, at: usize) Allocator.Error!void {
         const c = self.ctx.tree.get(child);
-        // A line before it with nothing on it is where the block is, whose
-        // margin it does not hold.
-        if (self.lines.items.len > 0) {
-            const last = &self.lines.items[self.lines.items.len - 1];
-            if (!last.visible) last.top = c.y;
-        }
         const asked = self.available.baseline;
         if ((self.result.baseline == null or asked != .first) and !(asked == .last_line and block.isOfTable(c.style))) if (c.baselineOrNull()) |b| {
             self.result.baseline = c.y + b;
@@ -1229,12 +1223,11 @@ noinline fn widthsOf(collector: *const Collector, index: Index) block.Intrinsic 
                 }
             },
             .word, .atomic, .open, .close => {
-                if (p.kind == .word or p.kind == .atomic or p.width != 0) {
-                    line += indent;
-                    run += indent;
-                    indent = 0;
-                }
-                line += p.width;
+                // (An inline box with nothing in it is on the line too: Safari alone
+                // has one with no edges before the indent. GitHub #1157.)
+                line += indent + p.width;
+                run += indent;
+                indent = 0;
                 run += if (p.kind == .atomic) p.x else p.width;
                 if (p.kind == .word or p.kind == .atomic) {
                     at_line_start = false;

@@ -841,7 +841,7 @@ const Midway = struct {
         level.own_floats = .{};
         level.result = .{ .top = Strut.of(box.margin[top]), .bottom = Strut.of(box.margin[bottom]) };
         const top_separated = bfc or border[top] > 0 or box.padding[top] > 0 or box.replaced != .no;
-        const bottom_separated = bfc or border[bottom] > 0 or box.padding[bottom] > 0 or specified_height != null or box.replaced != .no or style_mod.resolveOr(style, style.min_height, available.height, 0) > 0;
+        const bottom_separated = bfc or border[bottom] > 0 or box.padding[bottom] > 0 or specified_height != null or box.replaced != .no;
         // CSS 2 8.3.1: a box collapses through - its own top and bottom margins
         // adjoin - when it establishes no formatting context, has zero
         // min-height, a zero or auto height, no border or padding and no in-flow
@@ -883,12 +883,13 @@ const Midway = struct {
         if (lines.flow) |flow| {
             level.content_height = endFlow(flow, level.bottom_separated, level.may_collapse_through, &level.result);
             level.lines_end = lines.lines_end;
-        } else if (!lines.has_lines and (style.line_if_empty or box.html_role == .input_button)) {
+        } else if (!lines.has_lines and (style.line_if_empty or box.html_role == .input_button or hasMarker(style))) {
             // An empty editing host keeps one line, the strut's (its
             // out-of-flow children are no content): Blink's
             // LayoutBlock::HasLineIfEmpty; Gecko and WebKit give an empty
             // editable block a line too, for the caret. So does a button made
-            // with <input> that says nothing.
+            // with <input> that says nothing, and a list item, whose marker is on
+            // that line.
             const font = text_metrics.Font.of(style);
             const line_height = style_mod.lineHeight(style, font);
             level.content_height = line_height;
@@ -919,6 +920,14 @@ const Midway = struct {
             const flow = &level.flow;
             content_height = endFlow(flow.*, level.bottom_separated, level.may_collapse_through, result);
             box.baseline = if (flow.baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
+            // A list item that has blocks and none of them a line: its marker
+            // stands at the top of its content box, and the box holds it, as in
+            // Chrome (Blink's UnpositionedListMarker::AddToBoxWithoutLineBoxes) -
+            // the padding below too, which is why that counts here. In Firefox and
+            // Safari the box has no height for it, and what is next in the list is
+            // on the same line as the marker.
+            if (flow.baseline == null and hasMarker(style) and style.list_style_position == .outside)
+                content_height = @max(content_height, style_mod.lineHeight(style, text_metrics.Font.of(style)) - box.padding[bottom] - border[bottom]);
         }
         // Where the content ends in the flow, whatever height the box gets.
         const content_end = content_height;
@@ -934,6 +943,7 @@ const Midway = struct {
         if (style_mod.holdsHeight(style) and box.replaced == .no) {
             content_height = @max(0, style.contain_intrinsic_height);
         }
+        const contained_height = content_height;
         // 3.3: a box with layout containment has no baseline for anything outside
         // it; size containment alone leaves it one (WPT css/css-contain/
         // contain-layout-baseline-001.html, contain-size-baseline-001.html).
@@ -944,6 +954,14 @@ const Midway = struct {
         // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
         // root - each at least its normal size.
         if (quirkFill(ctx, index, available)) |high| content_height = @max(content_height, high - frame_v);
+        // The margins that end what is in it are below it where it is as high as
+        // that. One that min-height makes higher has them in the room which that
+        // gives, and those of one that max-height cuts, or that has its height from
+        // its width, are nowhere: Chrome and Firefox, for each ("The block-size
+        // differs from the intrinsic size", Blink's BlockLayoutAlgorithm::
+        // FinishLayout); Safari with min-height alone. (CSS 2 10.7 has them no part
+        // in which margins adjoin: docs/deviations.md. GitHub #1155.)
+        if (!level.bottom_separated and (content_height != contained_height or level.ratio_height != null)) result.bottom = .of(box.margin[bottom]);
         // Button layout (HTML 15.5.3), of which the text says that the contents are
         // in a box of their own, and nothing of where that is: in the middle of the
         // button where it leaves them room, in Chrome, Firefox and Safari, all of
@@ -976,6 +994,11 @@ const Midway = struct {
         return result.*;
     }
 };
+
+/// Whether a box of `style` has a ::marker, inside it or beside it (CSS Lists 3 3).
+fn hasMarker(style: *const LayoutStyle) bool {
+    return style.display.list_item and !style.list_style_none;
+}
 
 /// The baseline that what is in `box` is asked for, where `box` is asked for
 /// `asked`. One on a line is asked for none: `baseline-source` says it (CSS

@@ -2012,6 +2012,10 @@ pub const LayoutStyle = extern struct {
     writing_mode: WritingMode = .horizontal_tb,
     vertical_align: LayoutVerticalAlign = .{},
     list_style_position: ListStylePosition = .outside,
+    /// `list-style-type` and `list-style-image` are both `none`: a list item with
+    /// them has no ::marker (CSS Lists 3 3.4), and with nothing on a line no height
+    /// for one. (APPROXIMATION: one whose ::marker has a `content` has it still.)
+    list_style_none: bool = false,
     /// `aspect-ratio`: `auto` (a replaced element's natural ratio) and/or a
     /// ratio; 0 is none.
     aspect_ratio_auto: bool = true,
