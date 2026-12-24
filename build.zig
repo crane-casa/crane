@@ -2463,6 +2463,24 @@ fn linkCheck(exe: *std.Build.Step.Compile) void {
     _ = exe.getEmittedBin();
 }
 
+/// The tests of `root`, which link no engine, compiled and never linked, for
+/// crane-check: the executable of the suite `name` as `addTestRoot` makes it,
+/// but nothing asks for its binary, so the compiler analyses it and writes
+/// nothing (`addCompileCheck`).
+fn addTestCompileCheck(
+    builder: *std.Build,
+    launch: *const TestLaunch,
+    root: std.Build.LazyPath,
+    name: []const u8,
+    target: std.Build.ResolvedTarget,
+    modules: []const std.Build.Module.Import,
+) *std.Build.Step {
+    const exe = makeTestExe(builder, root, builder.fmt("{s}-check", .{name}), target, modules, false, launch, .{ .engine = launch.engine });
+    const config = suiteConfig(launch.engine, name);
+    _ = useCraneTestRunner(builder, exe, launch.engine, name, config.state_checks, config.standalone_runtime, &.{}, false, launch.log_level);
+    return &exe.step;
+}
+
 /// A test executable rooted at `root`, with `modules`, the shared fixtures'
 /// modules and - for a directory that runs the engine - the engine linked,
 /// the busy Browser's module and the engine's counters' import: what a
@@ -3745,6 +3763,7 @@ pub fn build(b: *std.Build) void {
     // adapter's cross-target check runs it for its targets
     // (platform_build.cross_checks); `crane-check` is the host's crane compile.
     const check_target_step = b.step("check-target", "Build what -Dtarget can build (codecs, platform tests); compile crane and wpt_runner without linking");
+    const crane_check_step = b.step("crane-check", "Compile the crane CLI (tools/crane.zig) and crane-webdriver (src/webdriver) for the target, with its platform's graph, and the runtime tier's tests against each adapter with no engine, without linking");
     // The platform tests check-target compiles without linking, for a target
     // with no sysroot here (targetCheckOf).
     var target_compile_only: std.ArrayList(*std.Build.Step.Compile) = .empty;
@@ -4656,18 +4675,18 @@ pub fn build(b: *std.Build) void {
         // adapter is what checks it against the protocol.
         for (engine_build.engineless) |adapter| {
             const adapter_tier = runtimeTier(b, target, testing_graph.runtime, b.path(adapter.module_root));
+            const name = b.fmt("engine_protocol_{s}", .{adapter.name});
+            const root = b.path("tests/runtime/engine_protocol_test.zig");
+            const imports = [_]std.Build.Module.Import{
+                .{ .name = "runtime", .module = adapter_tier.runtime },
+                .{ .name = "engine", .module = adapter_tier.engine },
+            };
             const conformance = b.addTest(.{
-                .name = b.fmt("engine_protocol_{s}", .{adapter.name}),
-                .root_module = b.createModule(.{
-                    .root_source_file = b.path("tests/runtime/engine_protocol_test.zig"),
-                    .target = target,
-                    .imports = &.{
-                        .{ .name = "runtime", .module = adapter_tier.runtime },
-                        .{ .name = "engine", .module = adapter_tier.engine },
-                    },
-                }),
+                .name = name,
+                .root_module = b.createModule(.{ .root_source_file = root, .target = target, .imports = &imports }),
             });
-            test_step.dependOn(&addSuiteRun(b, launch, conformance, conformance.name, null).step);
+            test_step.dependOn(&addSuiteRun(b, launch, conformance, name, null).step);
+            crane_check_step.dependOn(addTestCompileCheck(b, launch, root, name, target, &imports));
         }
         const runtime_imports = [_]std.Build.Module.Import{
             .{ .name = "clock", .module = testing_graph.clock },
@@ -4679,6 +4698,13 @@ pub fn build(b: *std.Build) void {
         addTestFilesFromDir(b, test_step, "tests/runtime", target, &runtime_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add runtime test files: {}\n", .{err});
         };
+        // An operation of the protocol that an adapter with no engine lacks is
+        // an error of the tier's own test executables alone. crane-check
+        // compiles them too: seconds, where the first step that builds one
+        // stands ten minutes into the lints. The directory's root is written
+        // with its suite, so with -Dtest-file there is none.
+        crane_check_step.dependOn(&b.addTest(.{ .name = "src-runtime-check", .root_module = runtime_tier_mod }).step);
+        if (test_selection.file == null) crane_check_step.dependOn(addTestCompileCheck(b, launch, b.path("tests/runtime/" ++ test_root_name), "tests-runtime", target, &runtime_imports));
     }
 
     // The engine adapter's own tests (its build file's `facts.tests`): the one
@@ -5424,7 +5450,6 @@ pub fn build(b: *std.Build) void {
     // machine - every test binds `testing` - which is how src/webdriver sat
     // out the Zig 0.16 migration.
     const crane_check = addCompileCheck(b, "crane_check", "src/webdriver/main.zig", target, optimize, &crane_webdriver_imports, &engine);
-    const crane_check_step = b.step("crane-check", "Compile the crane CLI (tools/crane.zig) and crane-webdriver (src/webdriver) for the target, with its platform's graph, without linking");
     crane_check_step.dependOn(&crane_check.step);
     check_target_step.dependOn(&crane_check.step);
     // Part of the whole test run (the integrator, 2026-10-23: about 78 s and
