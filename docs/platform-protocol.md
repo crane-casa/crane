@@ -622,7 +622,24 @@ layout: Crane never keeps a reported node alive for its report, so by the read a
 freed and its id name nothing (the id's generation: never a node a reused slot holds). A renderer that
 keeps boxes finds a removed node's boxes by the id it kept for them, never through the source, and
 when it cannot tell what a removed child made (freed, with no box of its own) it reads the report as
-`.tree` on the parent. The page picks how deep it is, so a renderer that goes one call deeper for each
+`.tree` on the parent.
+
+**What a renderer reads again anyway it is not told again** (GitHub #1125). `invalidateLayout` answers,
+for a change of a child list or of a Text's data, whether the renderer reads that list or that text
+from the source again before it answers anything from it, however often it changes until then. Crane
+then marks the node and tells nobody of its next changes, and ends the mark where the source reads the
+list or the text (`LayoutSource.children`, `text`): nothing has to be walked to end it, and a node that
+the renderer does not read - it is not displayed, or its slot has other nodes - has no boxes made from
+its list either. The HTML headless renderer answers so from a list's second change on, which it reads
+whole, and for a text at once; it answers no while an element of the document has a scroll position,
+which ends when the element leaves. An attribute is told where the renderer has read what an attribute
+decides of an element of the same name in the document. Blink returns at the bits of a parent that is
+marked (LayoutObject::SetChildNeedsLayout), as Gecko and WebKit do; each marks up to the root and walks
+down the marks, where here the source's read ends them. In Debug builds the HTML headless renderer asks
+after each incremental layout, through the optional `heldBack`, that no node whose boxes it keeps is
+marked still.
+
+The page picks how deep it is, so a renderer that goes one call deeper for each
 level of boxes makes none past a depth of its own - html_layout's is 1,024 (GitHub #830) - and an
 element past it answers as one with no box.
 
@@ -705,7 +722,7 @@ answers. Decision 19b's stopgap, which sized an img's box from facts Crane hande
 | `isRendered` | `(browser, document, node) bool` | agent | "being rendered" (HTML), innerText's rendered-text steps; false with no layout. |
 | `renderedText` | `(browser, document, node, allocator) Error!?[]u8` | agent | innerText's rendered text; null: Crane uses the spec's not-rendered steps (textContent). |
 | `viewport` | `(browser, tab) Viewport` | agent | width, height, devicePixelRatio, visual viewport - CSSOM View, media queries. Default: today's constants. |
-| `invalidateLayout` | `(browser, document, node, reason: .tree / .style / .attribute / .text / .inherited / .inserted / .removed, child: LayoutNode) void` | agent | Crane reports each change of a laid-out document as it happens: `.inserted` / `.removed` the node `child` was inserted into or removed from (`child` `.none` when it makes no box: neither an element nor a Text node; a renderer may read either as `.tree` on `node`), `.tree` the node's flat-tree children otherwise (a move, a slot's assignment, a shadow root, an adoption), `.style` the element's (and its pseudo-elements') computed style may have changed - every element the style invalidation reaches, and every element inserted or moved under a connected parent, whose new place may restyle it (the elements under it get no report of their own), `.attribute` an attribute or what is read of it besides its style (a natural size), `.text` a Text node's data, `.inherited` the values its children inherit moved (read each child's style again). `child` is `.none` for every reason but `.inserted` and `.removed`. The implementation lays out what the reports reach, lazily (the HTML headless renderer: kit/html_layout incremental.zig, which attaches or detaches the one child's boxes and generates the parent's level again only when the anonymous blocks around it change). |
+| `invalidateLayout` | `(browser, document, node, reason: .tree / .style / .attribute / .text / .inherited / .inserted / .removed, child: LayoutNode) bool` | agent | Crane reports each change of a laid-out document as it happens: `.inserted` / `.removed` the node `child` was inserted into or removed from (`child` `.none` when it makes no box: neither an element nor a Text node; a renderer may read either as `.tree` on `node`), `.tree` the node's flat-tree children otherwise (a move, a slot's assignment, a shadow root, an adoption), `.style` the element's (and its pseudo-elements') computed style may have changed - every element the style invalidation reaches, and every element inserted or moved under a connected parent that a style was read of before, whose new place may restyle it (one without has no box; the elements under it get no report of their own), `.attribute` an attribute or what is read of it besides its style (a natural size), of an element whose attributes the renderer reads, `.text` a Text node's data, `.inherited` the values its children inherit moved (read each child's style again). `child` is `.none` for every reason but `.inserted` and `.removed`. The answer: whether the node's child list, or the Text's data, is read from the source again anyway, so that no other change of it need be told until it is (GitHub #1125; false is always right). The implementation lays out what the reports reach, lazily (the HTML headless renderer: kit/html_layout incremental.zig, which attaches or detaches the one child's boxes and generates the parent's level again only when the anonymous blocks around it change). |
 | `forceLayout` | `(browser, document) void` | agent | Before a layout-dependent query that must be current. |
 | `setLayoutSource` | `(browser, source: LayoutSource) void` | agent | Once, as the Browser starts, before any other 6.9 call; the source's context outlives every 6.9 call. |
 | `discardLayout` | `(browser, document) void` | agent | The document is gone (its unloading cleanup): the implementation frees what it keeps for it. |

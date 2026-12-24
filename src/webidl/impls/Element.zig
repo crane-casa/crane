@@ -1716,7 +1716,7 @@ inline fn attributeChanges(
     const as_it_was = !own.style and change.old != no_value and change.old == new_id;
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    if (!as_it_was) dom.refcount.attributeChanged(instance, document, id, name, if (change.old == no_value) null else change.old);
+    if (!as_it_was) dom.refcount.attributeChanged(instance, document, internal.data.name, id, name, if (change.old == no_value) null else change.old);
     // Used style resources are reconsidered at the next rendering turn, by a
     // name that can bring one. Names are filtered before values; no style
     // resolution occurs here.
@@ -2424,7 +2424,7 @@ inline fn styleSetOf(write: *const dom.element_attributes.StyleWrite, plain: boo
     audit.ran(.resource, null);
     audit.ran(.style, null);
     if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, key.own(), data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
-    dom.refcount.attributeChanged(instance, document, name, dom.attribute_names.staticRecord(name), if (old == no_value) null else old);
+    dom.refcount.attributeChanged(instance, document, data.name, name, dom.attribute_names.staticRecord(name), if (old == no_value) null else old);
     dom.style.engine.inlineStyleChanged(write, plain, old);
     if (node.is_connected and document.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, "style", null);
     // A value CSP blocked: its block is CSSOM's from here.

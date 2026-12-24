@@ -22,6 +22,13 @@ pub const Fixture = struct {
     layout: root.Layout,
     /// The fuzz's record of what it did, printed when a layout differs.
     log: std.ArrayList(u8) = .empty,
+    /// The layout is told as Crane tells it (dom.layout_source `tell`): of a
+    /// child list, or a text, that it said it reads again anyway, no more until
+    /// it has (GitHub #1125). Off, of every change.
+    marks: bool = false,
+    /// How many changes it was told of none of, and of all that were made.
+    held_back: usize = 0,
+    changed: usize = 0,
 
     pub fn init() !Fixture {
         var f: Fixture = .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator) };
@@ -67,25 +74,40 @@ pub const Fixture = struct {
     /// A DOM change: its report, and the tree part of the revision moved.
     pub fn mutated(self: *Fixture, node: u64, reason: platform.InvalidationReason) void {
         self.note("{s} {d}; ", .{ @tagName(reason), node });
+        self.tell(node, reason, 0);
+    }
+
+    /// `node` changed (`reason`, `child`): the layout is told, unless it said
+    /// that it reads what changed anyway. A change that nobody is told of moves
+    /// no revision (refcount.DocumentCounts.outside).
+    fn tell(self: *Fixture, node: u64, reason: platform.InvalidationReason, child: u64) void {
+        const n = self.tree.at(node);
+        const of_node = switch (reason) {
+            .tree, .inserted, .removed => n.kind != .text and n.kind != .document,
+            .text => n.kind == .text,
+            .style, .attribute, .inherited => false,
+        };
+        self.changed += 1;
+        if (self.marks and of_node and n.told) {
+            self.note("(held back) ", .{});
+            self.held_back += 1;
+            return;
+        }
         self.tree.touch();
-        self.layout.invalidate(TestTree.document, .{ .id = node }, reason, .none);
+        if (self.layout.invalidate(TestTree.document, .{ .id = node }, reason, .{ .id = child }) and self.marks and of_node) n.told = true;
     }
 
     /// `child` inserted into `parent` (DOM insert): its report names both,
     /// `child` none for a node that makes no box (a comment).
     pub fn inserted(self: *Fixture, parent: u64, child: u64) void {
         self.note("inserted {d} {d}; ", .{ parent, child });
-        self.tree.touch();
-        const named: u64 = if (self.tree.at(child).kind == .none) 0 else child;
-        self.layout.invalidate(TestTree.document, .{ .id = parent }, .inserted, .{ .id = named });
+        self.tell(parent, .inserted, if (self.tree.at(child).kind == .none) 0 else child);
     }
 
     /// `child` removed from `parent` (DOM remove).
     pub fn removed(self: *Fixture, parent: u64, child: u64) void {
         self.note("removed {d} {d}; ", .{ parent, child });
-        self.tree.touch();
-        const named: u64 = if (self.tree.at(child).kind == .none) 0 else child;
-        self.layout.invalidate(TestTree.document, .{ .id = parent }, .removed, .{ .id = named });
+        self.tell(parent, .removed, if (self.tree.at(child).kind == .none) 0 else child);
     }
 
     /// From here on the source reports each node whose style it resolves when
@@ -94,7 +116,7 @@ pub const Fixture = struct {
         self.tree.resolves = .{ .context = &self.layout, .tell = struct {
             fn tell(context: *anyopaque, node: platform.LayoutNode) void {
                 const layout: *root.Layout = @ptrCast(@alignCast(context));
-                layout.invalidate(TestTree.document, node, .inherited, .none);
+                _ = layout.invalidate(TestTree.document, node, .inherited, .none);
             }
         }.tell };
     }
@@ -107,7 +129,7 @@ pub const Fixture = struct {
     /// A style change narrowed to an element: its report alone.
     pub fn restyled(self: *Fixture, node: u64) void {
         self.note("style {d}; ", .{node});
-        self.layout.invalidate(TestTree.document, .{ .id = node }, .style, .none);
+        _ = self.layout.invalidate(TestTree.document, .{ .id = node }, .style, .none);
     }
 
     pub fn rect(self: *Fixture, node: u64) !Rect {
@@ -130,8 +152,15 @@ pub const Fixture = struct {
     /// Lay out what was reported (a read), then compare with a whole-
     /// document layout of the same tree, which reads every style itself.
     pub fn expectWhole(self: *Fixture) !void {
-        _ = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
+        const kept = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
         try self.expectStylesHeld();
+        if (kept.heldBack(self.tree.source(), TestTree.document)) |node| {
+            self.dump(TestTree.document.id, 0);
+            std.debug.print("after: {s}\nboxes of what node {d} has are kept, and its next change would not be told\n", .{ self.log.items, node.id });
+            return error.TestUnexpectedResult;
+        }
+        self.tree.keeps_marks = true;
+        defer self.tree.keeps_marks = false;
         var whole: root.Layout = .init(testing.allocator);
         defer whole.deinit();
         {
@@ -920,7 +949,7 @@ test "a value the rows inherit that makes other boxes of them, and attributes th
     // One report: the children's styles read a value the list has.
     var visits = f.visits();
     for (f.tree.at(list).children.items) |row| f.tree.at(row).style.white_space_collapse = .preserve;
-    f.layout.invalidate(TestTree.document, .{ .id = list }, .inherited, .none);
+    _ = f.layout.invalidate(TestTree.document, .{ .id = list }, .inherited, .none);
     try f.expectWhole();
     // Each row, and the text of each other one.
     try testing.expectEqual(visits + many_rows + many_rows / 2, f.visits());
@@ -1912,6 +1941,10 @@ const Fuzz = struct {
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
+    /// `chooseFew`; none in a round of few changes, whose random numbers stay
+    /// what they were.
+    few_nodes: [3]u64 = undefined,
+    few_count: usize = 0,
     /// An element inserted or moved under a connected parent is also
     /// reported `.style` (`insertedStyle`), whatever the version: the random
     /// rounds of version 2 since GitHub #606 (version 4 always). Off for a
@@ -2137,8 +2170,23 @@ const Fuzz = struct {
         return words[self.rand.uintLessThan(usize, words.len)];
     }
 
+    /// A few elements that most of the changes before the next read are of.
+    fn chooseFew(self: *Fuzz) void {
+        self.few_count = 0;
+        for (&self.few_nodes) |*node| {
+            if (self.elements.items.len == 0) return;
+            node.* = self.elements.items[self.rand.uintLessThan(usize, self.elements.items.len)];
+            self.few_count += 1;
+        }
+    }
+
     /// A container element for a new child: the body or a live element.
     fn container(self: *Fuzz) u64 {
+        if (self.few_count != 0 and self.rand.uintLessThan(u8, 4) != 0) {
+            const node = self.few_nodes[self.rand.uintLessThan(usize, self.few_count)];
+            // It may have been freed since.
+            if (std.mem.indexOfScalar(u64, self.elements.items, node) != null) return node;
+        }
         if (self.elements.items.len == 0 or self.rand.uintLessThan(u8, 4) == 0) return self.body;
         return self.elements.items[self.rand.uintLessThan(usize, self.elements.items.len)];
     }
@@ -2232,7 +2280,7 @@ const Fuzz = struct {
                         if (r.boolean()) f.tree.at(child).style.font_size = f.tree.at(element).style.font_size;
                     }
                     f.note("inherited {d}; ", .{element});
-                    f.layout.invalidate(TestTree.document, .{ .id = element }, .inherited, .none);
+                    _ = f.layout.invalidate(TestTree.document, .{ .id = element }, .inherited, .none);
                 }
             },
             // An element or a text inserted.
@@ -2347,10 +2395,30 @@ fn fuzzRound(seed: u64, version: u8) !void {
 /// `fuzzRound`, with an inserted or moved element reported `.style` too
 /// (`Fuzz.inserted_style`) when `inserted_style`.
 fn fuzzRoundModel(seed: u64, version: u8, inserted_style: bool) !void {
+    return fuzzRoundWith(seed, version, .{ .inserted_style = inserted_style });
+}
+
+const Model = struct {
+    inserted_style: bool = false,
+    /// `Fixture.marks`.
+    marks: bool = false,
+    /// The most changes between two reads, three where nothing says more:
+    /// with more, most are made to a few nodes (`Fuzz.few_nodes`).
+    changes: usize = 3,
+    /// Where the round adds what its layout was told of.
+    held_back: ?*usize = null,
+};
+
+fn fuzzRoundWith(seed: u64, version: u8, model: Model) !void {
+    const inserted_style = model.inserted_style;
     var prng = std.Random.DefaultPrng.init(seed);
     const rand = prng.random();
     var f = try Fixture.init();
     defer f.deinit();
+    f.marks = model.marks;
+    defer if (model.held_back) |count| {
+        count.* += f.held_back;
+    };
     if (version >= 2 and rand.uintLessThan(u8, 4) == 0) f.tree.quirks = .quirks;
     _, const body = try test_tree.page(&f.tree);
     var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .inserted_style = inserted_style };
@@ -2367,14 +2435,35 @@ fn fuzzRoundModel(seed: u64, version: u8, inserted_style: bool) !void {
     f.doc().tree.compact_at = 1;
     for (0..30) |_| {
         if (version == 7) f.doc().report_limit = 1 + rand.uintLessThan(usize, 12);
-        for (0..1 + rand.uintLessThan(usize, 3)) |_| try fuzz.mutate();
+        if (model.changes > 3) fuzz.chooseFew();
+        for (0..1 + rand.uintLessThan(usize, model.changes)) |_| try fuzz.mutate();
         try fuzz.read();
         f.note("read | ", .{});
         f.expectWhole() catch |err| {
-            std.debug.print("fuzz round seed 0x{x}, version {d}{s}\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "" });
+            std.debug.print("fuzz round seed 0x{x}, version {d}{s}{s}, at most {d} changes between two reads\n", .{ seed, version, if (inserted_style and version < 4) " (an inserted element restyled)" else "", if (model.marks) ", told as Crane tells" else "", model.changes });
             return err;
         };
     }
+}
+
+test "fuzz: the layout is told as Crane tells it, of no change of a list or a text that it reads again anyway: every incremental layout equals the whole document's (GitHub #1125)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1125);
+    var held_back: usize = 0;
+    for ([_]u8{ 4, 6, 7, 8, 9, 10, 12, 13, 14, 15 }) |version| {
+        for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .marks = true, .held_back = &held_back });
+    }
+    try testing.expect(held_back > 0);
+}
+
+test "fuzz: many changes between two reads, most of them of a few nodes, told as Crane tells them (GitHub #1125)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x51125);
+    var held_back: usize = 0;
+    for ([_]u8{ 4, 6, 7, 8, 9, 10, 12, 13, 14, 15 }) |version| {
+        for (0..8) |_| try fuzzRoundWith(prng.random().int(u64), version, .{ .marks = true, .changes = 40, .held_back = &held_back });
+    }
+    // Most rounds hold back dozens.
+    errdefer std.debug.print("{d} changes were held back\n", .{held_back});
+    try testing.expect(held_back > 2000);
 }
 
 test "fuzz: random mutations, each reported, then reads: every incremental layout equals the whole document's" {

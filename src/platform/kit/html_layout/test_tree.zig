@@ -31,6 +31,10 @@ pub const Node = struct {
     answered: ?u64 = null,
     /// The style `TestTree.resolves` was last told of, as a fingerprint.
     resolved: ?u64 = null,
+    /// The layout said that it reads the node's children, or its text, again
+    /// anyway (protocol 6.9 invalidateLayout), and it has not since: as Crane,
+    /// the test tells it of no other change there (`Fixture.tell`).
+    told: bool = false,
 };
 
 /// Node 1 is the document; ids are indexes + 1.
@@ -56,6 +60,9 @@ pub const TestTree = struct {
     /// The styles the open pass gave one, by what each hashes to.
     numbered: std.ArrayList(u64) = .empty,
     in_pass: bool = false,
+    /// A read ends no mark (`Node.told`): that of the whole layout that an
+    /// incremental one is compared with, which Crane's page never makes.
+    keeps_marks: bool = false,
     /// How often a layout moved a scroll position (LayoutSource.scrolled).
     scrolled_by_layout: u64 = 0,
 
@@ -177,7 +184,13 @@ pub const TestTree = struct {
             .styleChanged = styleChangedOf,
             .styleNumber = if (self.numbers) styleNumberOf else null,
             .scrolled = scrolledOf,
+            .heldBack = heldBackOf,
         };
+    }
+
+    fn heldBackOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) bool {
+        const n = of(context).nodeOf(node) orelse return false;
+        return n.told;
     }
 
     fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode) callconv(.c) void {
@@ -198,6 +211,7 @@ pub const TestTree = struct {
     fn childrenOf(context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
         const self = of(context);
         const n = self.nodeOf(node) orelse return 0;
+        if (!self.keeps_marks) n.told = false;
         for (n.children.items, 0..) |child, i| {
             if (i < capacity) out[i] = .{ .id = child };
         }
@@ -210,7 +224,9 @@ pub const TestTree = struct {
     }
 
     fn textOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.Str {
-        const n = of(context).nodeOf(node) orelse return .empty;
+        const self = of(context);
+        const n = self.nodeOf(node) orelse return .empty;
+        if (!self.keeps_marks and n.kind == .text) n.told = false;
         return platform.Str.from(n.text);
     }
 

@@ -306,6 +306,11 @@ const Pass = struct {
     /// report names. Read once, before the first report - the boxes as the
     /// last layout left them and the source as it is now (no report read in
     /// the pass changes the source, and none it adds is a child-list one).
+    ///
+    /// A list that changed more than once is one report, which names no child
+    /// (`Layout.invalidate`; GitHub #1125). So a child that went from here and
+    /// came to such a list is asked for where it is now: its removal read alone
+    /// would take the box that the other list's report has made for it.
     fn planChildChanges(self: *Pass) Error!void {
         const reports = self.doc.reports.items;
         var any = false;
@@ -337,10 +342,18 @@ const Pass = struct {
         }
         const alone = try self.scratch.alloc(bool, reports.len);
         for (reports, levels, alone) |report, level, *one| one.* = switch (report.reason) {
-            .inserted, .removed => report.child.id != 0 and (changes.get(level) orelse 0) == 1 and (named.get(report.child.id) orelse 0) == 1,
+            .inserted, .removed => report.child.id != 0 and (changes.get(level) orelse 0) == 1 and (named.get(report.child.id) orelse 0) == 1 and
+                (report.reason == .inserted or !self.isListed(report.child)),
             else => false,
         };
         self.alone = alone;
+    }
+
+    /// Whether `node` is in the document's flat tree now.
+    fn isListed(self: *const Pass, node: LayoutNode) bool {
+        var at = self.reader.parent(node);
+        while (at.id != 0 and at.id != self.document.id) at = self.reader.parent(at);
+        return at.id != 0;
     }
 
     /// The level an inserted child's boxes go into: its flat parent's (the

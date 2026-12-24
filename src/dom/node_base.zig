@@ -321,7 +321,12 @@ pub const NodeBase = extern struct {
         /// children or the data of a node that no range ever did moves no
         /// boundary point, and asks none of its document's ranges.
         range_point: bool = false,
-        _unused: u1 = 0,
+        /// The layout of this node's document reads this node's child list, or this Text's data, before it answers anything from it again
+        /// (protocol 6.9 invalidateLayout), so nobody tells it of another change there. Set by what the layout answered to a report, and
+        /// ended where it reads (dom.layout_source `tell`, `readNow`). The first change of a page's parent costs the report, and the ones
+        /// after it this bit (GitHub #1125): Blink returns at the bit of a parent that is marked (LayoutObject::SetChildNeedsLayout,
+        /// Node::SetNeedsReattachLayoutTree), as Gecko (NS_FRAME_HAS_DIRTY_CHILDREN) and WebKit (childNeedsStyleRecalc, needsLayout) do.
+        layout_told: bool = false,
 
         inline fn childrenChanged(self: *ChildFacts) void {
             self.names_known = false;

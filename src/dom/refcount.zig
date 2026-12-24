@@ -581,6 +581,9 @@ pub const DocumentCounts = struct {
     boxes_asked: bool = false,
     /// ... as this layout of it had them (platform.currentLayout), 0 where no layout could be named.
     boxes_layout: u32 = 0,
+    /// The kinds of element, by the places of their names (dom.element_name ElementName.place), of whose attributes the layout read one:
+    /// a box may be another one for an attribute of such an element, and for no other's (`attributeChanged`; dom.layout_source).
+    boxed_kinds: u64 = 0,
 
     pub const Version = packed struct(u64) {
         rendering_watch: bool = false,
@@ -611,6 +614,13 @@ pub const DocumentCounts = struct {
         /// Nobody watches: one question at every mutation, whoever may.
         inline fn unwatched(self: Version) bool {
             return !(self.rendering_watch or self.layout_watch or self.query_watch or self.forms_watch);
+        }
+
+        /// In a document that somebody watches: whether the layout is the only one.
+        inline fn layoutAlone(self: Version) bool {
+            var others = self;
+            others.layout_watch = false;
+            return others.unwatched();
         }
 
         inline fn nameBit(name: NameId) u16 {
@@ -645,6 +655,23 @@ pub const DocumentCounts = struct {
         self.forms_ids = 0;
     }
 
+    /// A child of `parent` came or went, and the layout reads the list anyway (NodeBase.ChildFacts.layout_told): the version has moved, and
+    /// nobody is told.
+    inline fn layoutKnows(self: *DocumentCounts, parent: *const NodeBase, change: LayoutChange) void {
+        self.outside +%= 1;
+        if (change == .removed) self.left = self.left or parent.is_connected;
+    }
+
+    /// The layout reads an attribute of an element named `name` for a box (`boxed_kinds`).
+    pub fn boxReads(self: *DocumentCounts, name: *const ElementName) void {
+        self.boxed_kinds |= kindBit(name);
+    }
+
+    inline fn kindBit(name: *const ElementName) u64 {
+        comptime std.debug.assert(@import("element_name.zig").places == 64);
+        return @as(u64, 1) << name.place();
+    }
+
     /// The query index has a list of the attribute `name`: its changes are reported from here on.
     pub fn listsName(self: *DocumentCounts, name: NameId) void {
         self.version.query_names |= Version.nameBit(name);
@@ -656,6 +683,7 @@ const QueryChange = @import("query_index.zig").Change;
 const NameId = @import("attribute_names.zig").NameId;
 const QualifiedName = @import("attribute_names.zig").QualifiedName;
 const ValueId = @import("attribute_values.zig").ValueId;
+const ElementName = @import("element_name.zig").ElementName;
 
 /// What moved a document's tree version: the node, whose document a
 /// rendering watch asks a frame of - `own`'s caller has the document's node.
@@ -665,6 +693,8 @@ const Mutated = union(enum) { instance: *runtime.Instance, node: *NodeBase, own:
 const Told = union(enum) {
     /// Why, of the node that moved it.
     report: LayoutChange,
+    /// The same, and the layout reads what changed anyway (NodeBase.ChildFacts.layout_told).
+    already: LayoutChange,
     /// Its caller's to say.
     by_caller,
     /// Nothing that a layout reads (`DocumentCounts.outside`).
@@ -676,7 +706,11 @@ const Told = union(enum) {
     /// cannot keep it lays out whole (GitHub #918). But what left the document has its
     /// boxes until the layout is made again, and may come back to them before.
     inline fn of(counts: *const DocumentCounts, node: *const NodeBase, reason: LayoutChange) Told {
-        return if (node.is_connected or node.node_type == NodeBase.DOCUMENT_NODE or counts.left) .{ .report = reason } else .outside;
+        if (!node.is_connected and node.node_type != NodeBase.DOCUMENT_NODE and !counts.left) return .outside;
+        return switch (reason) {
+            .tree, .inserted, .removed, .text => if (node.child_facts.layout_told) .{ .already = reason } else .{ .report = reason },
+            .style, .attribute, .inherited => .{ .report = reason },
+        };
     }
 };
 
@@ -688,6 +722,10 @@ inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Tol
         .report => |reason| {
             if (reason == .tree) counts.left = true;
             layoutChanged(mutated, reason);
+        },
+        .already => |reason| {
+            if (reason == .tree) counts.left = true;
+            counts.outside +%= 1;
         },
         .by_caller => {},
         .outside => counts.outside +%= 1,
@@ -701,6 +739,11 @@ inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Tol
 inline fn bumpTreeVersionChild(counts: *DocumentCounts, parent: *NodeBase, child: *NodeBase, layout: LayoutChange) void {
     // In a document that nobody watches the version moves, and that is all.
     if (counts.version.unwatched()) return counts.version.move();
+    // So it does where the layout alone watches, and reads the children of `parent` anyway (GitHub #1125).
+    if (parent.child_facts.layout_told and counts.version.layoutAlone()) {
+        counts.version.move();
+        return counts.layoutKnows(parent, layout);
+    }
     watchedChildChanged(counts, parent, child, layout);
 }
 
@@ -708,11 +751,13 @@ noinline fn watchedChildChanged(counts: *DocumentCounts, parent: *NodeBase, chil
     counts.version.move();
     if (counts.version.forms_watch) counts.formsChanged(form_watch.linkMatters(parent, child, counts.formsWatch()));
     if (counts.version.query_watch and parent.isConnected()) queryChanged(counts, .{ .node = parent }, .{ .child = .{ .parent = parent, .node = child, .came = layout == .inserted } });
-    if (counts.version.layout_watch) if (Told.of(counts, parent, layout) == .report) {
-        if (layout == .removed) counts.left = true;
-        layoutChildChanged(parent, child, layout);
-    } else {
-        counts.outside +%= 1;
+    if (counts.version.layout_watch) switch (Told.of(counts, parent, layout)) {
+        .report => {
+            if (layout == .removed) counts.left = true;
+            layoutChildChanged(parent, child, layout);
+        },
+        .already => counts.layoutKnows(parent, layout),
+        .outside, .by_caller => counts.outside +%= 1,
     };
     if (counts.version.rendering_watch) renderingWatchFired(counts, .{ .node = parent });
 }
@@ -886,21 +931,31 @@ pub fn layoutAsks(document: *runtime.Instance) ?u64 {
 /// attribute changes"): its node document's tree version moves. `document`
 /// is that document's own node, null when it was freed under the element.
 /// `name` is the attribute's, `record` what it names, and `old` the value it
-/// had, held by the caller; null when it had none.
+/// had, held by the caller; null when it had none. `kind` is the element's name.
 ///
 /// A layout is told of it here, but for what no box reads: the style attribute, a class,
-/// an ID, and the names that only rules read (attribute_names.isReadByRulesAlone). What
+/// an ID, the names that only rules read (attribute_names.isReadByRulesAlone), and any
+/// name on an element of a kind that no box was made from an attribute of
+/// (`DocumentCounts.boxed_kinds`): the x of an SVG shape, the title of a div. What
 /// one of those does to a style is the style invalidation's to say, or it leaves every
 /// style of the document stale (dom.style.engine.inlineStyleChanged, attributeChanged).
-pub inline fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: NameId, record: *const QualifiedName, old: ?ValueId) void {
+pub inline fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, kind: *const ElementName, name: NameId, record: *const QualifiedName, old: ?ValueId) void {
     const its = document orelse return;
     const counts = countsOfDocumentNode(its) orelse return;
     // In a document that nobody watches the version moves, and that is all.
     if (counts.version.unwatched()) return counts.version.move();
-    watchedAttributeChanged(element, its, counts, name, record, old);
+    // So it does where the layout alone watches, and has nothing to read of such an element's attributes (GitHub #1125).
+    if (counts.version.layoutAlone() and name != style_attribute and counts.boxed_kinds & DocumentCounts.kindBit(kind) == 0) {
+        counts.version.move();
+        counts.outside +%= 1;
+        return;
+    }
+    watchedAttributeChanged(element, its, counts, kind, name, record, old);
 }
 
-noinline fn watchedAttributeChanged(element: *runtime.Instance, its: *NodeBase, counts: *DocumentCounts, name: NameId, record: *const QualifiedName, old: ?ValueId) void {
+const style_attribute = @import("attribute_names.zig").comptimeLocalId("style");
+
+noinline fn watchedAttributeChanged(element: *runtime.Instance, its: *NodeBase, counts: *DocumentCounts, kind: *const ElementName, name: NameId, record: *const QualifiedName, old: ?ValueId) void {
     const node = @import("node_base.zig").ofState(element.state);
     if (counts.version.forms_watch) counts.formsChanged(form_watch.attributeMatters(node, name, old, counts.formsWatch()));
     const change: QueryChange = if (!counts.version.mayList(name)) .none else change: {
@@ -911,9 +966,9 @@ noinline fn watchedAttributeChanged(element: *runtime.Instance, its: *NodeBase, 
         }
         break :change .{ .attribute = .{ .element = node, .name = name, .old = old } };
     };
-    const style = comptime @import("attribute_names.zig").comptimeLocalId("style");
-    const told: Told = if (@import("attribute_names.zig").isReadByRulesAlone(name, record)) .outside else .of(counts, node, .attribute);
-    bumpTreeVersion(counts, .{ .own = .{ .instance = element, .document = its } }, if (name == style and told == .report) .by_caller else told, change);
+    const read_by_none = @import("attribute_names.zig").isReadByRulesAlone(name, record) or (name != style_attribute and counts.boxed_kinds & DocumentCounts.kindBit(kind) == 0);
+    const told: Told = if (read_by_none) .outside else .of(counts, node, .attribute);
+    bumpTreeVersion(counts, .{ .own = .{ .instance = element, .document = its } }, if (name == style_attribute and told == .report) .by_caller else told, change);
 }
 
 /// The class that selectors match on `element` is another, and no attribute

@@ -290,6 +290,7 @@ pub const Source = struct {
             .styleChanged = styleChanged,
             .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
+            .heldBack = heldBack,
         };
     }
 };
@@ -519,17 +520,40 @@ pub fn changed(node: *Instance, reason: platform.InvalidationReason) void {
     const document_base = if (base.node_type == NodeBase.DOCUMENT_NODE) base else base.getNodeDocument() orelse return;
     const document = document_base.registeredInstance() orelse return;
     if (!refcount.layoutWatched(document)) return;
-    const send = style_hooks.layoutChanged() orelse return;
-    send(document, node, reason, null);
+    tell(document, base, node, reason, null);
 }
 
 /// `changed` for a caller that has the node's document, which is laid out: its
 /// counts say so.
 pub fn changedIn(document_base: *NodeBase, node: *Instance, reason: platform.InvalidationReason) void {
-    const send = style_hooks.layoutChanged() orelse return;
     const document = document_base.registeredInstance() orelse return;
-    if (builtin.mode == .debug) if (bridge.getNodeBase(node)) |base| if (base != document_base and base.getNodeDocument() != document_base) invariant.fail(@src(), "a layout is told of a node of another document");
-    send(document, node, reason, null);
+    const base = bridge.getNodeBase(node) orelse return;
+    if (builtin.mode == .debug) if (base != document_base and base.getNodeDocument() != document_base) invariant.fail(@src(), "a layout is told of a node of another document");
+    tell(document, base, node, reason, null);
+}
+
+/// Tell the platform's layout, through html's hook, of a change of `node`, whose base is `base`, and note what it answers: a child list, or a
+/// Text's data, that it reads again anyway is told no more until it has (NodeBase.ChildFacts.layout_told; GitHub #1125).
+///
+/// The mark rests on this: a layout that was told keeps boxes made from the list only until its next pass, and that pass reads the list. Where it
+/// does not read it - the node is not displayed, or out of the document, its contents are skipped, its slot has other nodes - it has no box made
+/// from it either, and the pass that makes one reads it then. So the mark of such a node may stand for as long as it has none.
+fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.InvalidationReason, child: ?*Instance) void {
+    const send = style_hooks.layoutChanged() orelse return;
+    if (!send(document, node, reason, child)) return;
+    switch (reason) {
+        // (A Document's children change seldom, and one that leaves may be all there is: `refcount.DocumentCounts.left` asks whether the parent
+        // is connected.)
+        .tree, .inserted, .removed => if (base.child_facts.leaf or base.node_type == NodeBase.DOCUMENT_NODE) return,
+        .text => if (!base.child_facts.leaf) return,
+        .style, .attribute, .inherited => return,
+    }
+    base.child_facts.layout_told = true;
+}
+
+/// The layout has read the child list of `base`, or its data if it is a Text: it is told of the next change there again.
+inline fn readNow(base: *NodeBase) void {
+    base.child_facts.layout_told = false;
 }
 
 /// A value the children of `element` inherit or read moved, and `element` has
@@ -557,12 +581,11 @@ pub fn childChanged(parent: *NodeBase, child: *NodeBase, reason: platform.Invali
     const document = document_base.registeredInstance() orelse return;
     if (!refcount.layoutWatched(document)) return;
     const instance = parent.registeredInstance() orelse return;
-    const send = style_hooks.layoutChanged() orelse return;
     const boxed = switch (child.node_type) {
         NodeBase.ELEMENT_NODE, NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE => child.registeredInstance(),
         else => null,
     };
-    send(document, instance, reason, boxed);
+    tell(document, parent, instance, reason, boxed);
 }
 
 /// `changed` for a node the caller has as a NodeBase.
@@ -570,9 +593,7 @@ pub fn changedNode(node: *NodeBase, reason: platform.InvalidationReason) void {
     const document_base = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.getNodeDocument() orelse return;
     const document = document_base.registeredInstance() orelse return;
     if (!refcount.layoutWatched(document)) return;
-    const instance = node.registeredInstance() orelse return;
-    const send = style_hooks.layoutChanged() orelse return;
-    send(document, instance, reason, null);
+    tell(document, node, node.registeredInstance() orelse return, reason, null);
 }
 
 fn sourceOf(context: ?*anyopaque) *Source {
@@ -608,18 +629,38 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         } else |_| noteOutOfMemory(source);
         if (pseudos.marker) list.add(idOf(node, .marker));
         if (pseudos.before) list.add(idOf(node, .before));
-        if (shadows.rootForHost(node)) |shadow| {
-            if (bridge.getNodeBase(shadow)) |shadow_base| list.childNodes(shadow_base);
-        } else if (slotted(base)) |slot| {
-            for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| if (a11y.instance(assigned)) |n| list.add(idOf(n, .none));
-        } else {
-            list.childNodes(base);
+        switch (listOf(node, base)) {
+            .children_of => |parent| list.childNodes(parent),
+            .assigned_to => |slot| for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| if (a11y.instance(assigned)) |n| list.add(idOf(n, .none)),
+            .nothing => {},
         }
         if (pseudos.after) list.add(idOf(node, .after));
     } else if (base.node_type == NodeBase.DOCUMENT_NODE or base.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE) {
         list.childNodes(base);
     }
     return list.count;
+}
+
+/// What the flat tree has under an element: a host's shadow tree, a slot's
+/// assigned nodes, the children of any other.
+const List = union(enum) { children_of: *NodeBase, assigned_to: *slots.SlotState, nothing };
+
+fn listOf(node: *Instance, base: *NodeBase) List {
+    if (shadows.rootForHost(node)) |shadow| return if (bridge.getNodeBase(shadow)) |of_shadow| .{ .children_of = of_shadow } else .nothing;
+    return if (slotted(base)) |slot| .{ .assigned_to = slot } else .{ .children_of = base };
+}
+
+/// Protocol 6.9 LayoutSource.heldBack: whether the next change of the child list that `children` reads for `id`, or of a Text's data, would be
+/// told nobody (`tell`).
+fn heldBack(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
+    const resolved = sourceOf(context).resolveRead(id) orelse return false;
+    if (resolved.pseudo != .none) return false;
+    const base = resolved.nodeBase() orelse return false;
+    if (base.node_type != NodeBase.ELEMENT_NODE) return base.child_facts.layout_told;
+    return switch (listOf(resolved.node, base)) {
+        .children_of => |parent| parent.child_facts.layout_told,
+        .assigned_to, .nothing => false,
+    };
 }
 
 /// A slot with assigned nodes: its flat-tree children are those (CSS
@@ -640,6 +681,7 @@ const Collector = struct {
     }
 
     fn childNodes(self: *Collector, base: *NodeBase) void {
+        readNow(base);
         var at = base.firstChild();
         while (at) |current| : (at = current.next_sibling) {
             if (a11y.instance(current)) |n| self.add(idOf(n, .none));
@@ -671,7 +713,14 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return .empty;
     switch (resolved.pseudo) {
-        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse buttonLabel(resolved.node)),
+        .none => {
+            if (character_data.dataOf(resolved.node)) |data| {
+                if (resolved.nodeBase()) |base| readNow(base);
+                return platform.Str.from(data);
+            }
+            noteAttributesRead(resolved);
+            return platform.Str.from(buttonLabel(resolved.node));
+        },
         .marker => return .empty,
         .before, .after => {},
     }
@@ -736,9 +785,19 @@ fn attribute(context: ?*anyopaque, id: LayoutNode, attribute_name: platform.Str,
     present.* = false;
     const resolved = sourceOf(context).resolveRead(id) orelse return .empty;
     if (resolved.pseudo != .none) return .empty;
+    noteAttributesRead(resolved);
     const value = a11y.attribute(resolved.node, attribute_name.slice()) orelse return .empty;
     present.* = true;
     return platform.Str.from(value);
+}
+
+/// The layout reads an attribute of the element, or what one decides, there or not: it hears of a change of an attribute of any element of the
+/// name from here on (refcount.DocumentCounts.boxed_kinds).
+fn noteAttributesRead(resolved: Resolved) void {
+    const base = resolved.nodeBase() orelse return;
+    const data = element_data.ofNode(base) orelse return;
+    const counts = refcount.countsOfDocumentNode(base.documentBase() orelse return) orelse return;
+    counts.boxReads(data.name);
 }
 
 fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) bool {
@@ -752,6 +811,9 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     defer held.release();
     fill(held.style, out);
     const state = element_style.existingOf(resolved.node);
+    // The layout is told of an element that comes to the document by its style only if it has a style state (invalidation.markInserted):
+    // any other has no box yet.
+    if (builtin.mode == .debug and resolved.pseudo == .none) invariant.assert(state != null, @src());
     if (resolved.pseudo == .none) {
         const now = source.stateOf(id, resolved.node, held.style);
         out.line_if_empty = now.line_if_empty;
@@ -790,8 +852,10 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
         };
         entry.key_ptr.* = .{ .held = kept, .state = now };
     }
-    // The layout has it by its number (`styleChanged`).
-    if (element_style.existingOf(element)) |state| state.layout.answered(now.bits());
+    // The layout has it by its number (`styleChanged`), and so it has a style state (as in `style`).
+    const state = element_style.existingOf(element);
+    if (builtin.mode == .debug) invariant.assert(state != null, @src());
+    if (state) |s| s.layout.answered(now.bits());
     return @intCast(entry.index + 1);
 }
 
@@ -943,6 +1007,7 @@ fn editingRoot(element: *runtime.Instance) bool {
 fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.NaturalSize {
     const resolved = sourceOf(context).resolveRead(id) orelse return .{};
     if (resolved.pseudo != .none) return .{};
+    noteAttributesRead(resolved);
     const data = element_data.of(resolved.node) orelse return .{};
     if (std.mem.eql(u8, data.localName(), "object")) return .{ .nested_content = embedded_rendering.representsNestedContent(resolved.node) };
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
