@@ -158,6 +158,12 @@ fn KeptList(comptime name: []const u8) type {
             return @intCast(set.ids.len);
         }
 
+        pub fn kept_direct_item(element: *const dom.NodeBase, index: u32) error{AskGeneric}!?[]const u8 {
+            var set: TokenSet = .{};
+            try read(element, &set);
+            return if (index < set.ids.len) set.bytesAt(index) else null;
+        }
+
         /// As `direct_value`: BORROWED from the element's attribute.
         pub fn kept_direct_value(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
             const attributes = dom.element_data.ofElement(element);
@@ -380,6 +386,13 @@ pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
     var set: TokenSet = .{};
     try readForDirect(state, &set);
     return @intCast(set.ids.len);
+}
+
+/// `call_item`, a direct member: BORROWED from the token's record.
+pub fn direct_item(state: *const State, index: u32) error{AskGeneric}!?[]const u8 {
+    var set: TokenSet = .{};
+    try readForDirect(state, &set);
+    return if (index < set.ids.len) set.bytesAt(index) else null;
 }
 
 /// `call_contains`, a direct member.

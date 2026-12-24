@@ -17,6 +17,20 @@ const platform = @import("platform");
 /// A client rect in CSS pixels, as the platform's renderer reports it.
 pub const Rect = platform.Rect;
 
+/// What a direct member answers that makes a DOMRect of `rect` for each call: the numbers, of which the binding makes the
+/// JavaScript object (engines/v8 number_objects.zig `give`).
+pub const NewRect = struct {
+    /// The interface of the object.
+    pub const object_of_numbers = "DOMRect";
+
+    rect: Rect,
+
+    /// In the order that the interface's constructor takes them.
+    pub fn numbers(self: NewRect) [4]f64 {
+        return .{ self.rect.x, self.rect.y, self.rect.width, self.rect.height };
+    }
+};
+
 /// Steps 2-4 of Range.getBoundingClientRect() (and of Element's "get the
 /// bounding box") over `list`, the getClientRects() result of step 1.
 pub fn boundingRect(list: []const Rect) Rect {
