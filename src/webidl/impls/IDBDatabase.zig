@@ -49,6 +49,9 @@ pub const InternalState = struct {
     upgrade_transaction: ?*runtime.Instance = null,
     factory: ?*runtime.Instance = null,
     factory_generation: u64 = 0,
+    /// The server closed the connection by force: close is fired once what
+    /// ran in it has told its end (`closeEventWhenDone`).
+    owes_close_event: bool = false,
 
     /// Event handlers (EventHandler = ?*const fn, so null = no handler)
     onabort: typedefs.EventHandler,
@@ -258,9 +261,11 @@ pub fn installHooks() void {
 }
 
 /// An upgrade transaction of this connection finished: its factory's open
-/// request may take its final step. (Every other wake is the server's.)
+/// request may take its final step. (Every other wake is the server's.) A
+/// connection that was closed by force may have come to its end by it.
 fn transactionFinished(instance: *runtime.Instance) void {
     const internal = instance.getState(State).own._internal orelse return;
+    closeEventWhenDone(instance, internal);
     const factory = internal.factory orelse return;
     if (runtime.SlabAllocator.generationOf(factory) == internal.factory_generation)
         dom.indexeddb.wakeFactoryTransactions(factory);
@@ -310,6 +315,84 @@ const VersionChange = struct {
     }
 };
 
+/// ED 5.2 "close a database connection" with the forced flag, for this
+/// connection (server `Note.forced_close`: its database was cleared): "1.
+/// Set connection's close pending flag to true. 2. If the forced flag is
+/// true, then for each transaction created using connection run abort a
+/// transaction with transaction and newly created "AbortError" DOMException.
+/// 3. Wait for all transactions created using connection to complete. (...)
+/// 4. If the forced flag is true, then fire an event named close at
+/// connection."
+///
+/// On its thread, but wherever that was, below script that waits for the
+/// response that cleared the storage too: from here on nothing begins in the
+/// connection, and what script hears of it are tasks of its realm. Those of a
+/// page that the back/forward cache keeps wait until it is shown again: unlike
+/// versionchange nobody waits for an answer, so the page may stay.
+fn forcedCloseHook(context: *anyopaque) void {
+    const instance: *runtime.Instance = @ptrCast(@alignCast(context));
+    const internal = instance.getState(State).own._internal orelse return;
+    // A page that closed it itself hears no close (ED 2.1.1).
+    internal.owes_close_event = !internal.database.closed;
+    internal.database.closed = true;
+    if (internal.database.version_change_transaction) |upgrade| upgrade.abortByForce();
+    for (internal.database.transactions.items) |transaction| transaction.abortByForce();
+    closeEventWhenDone(instance, internal);
+}
+
+/// Step 4 above, once no transaction of the connection has something to tell:
+/// a task, behind the one that fires the last transaction's own event.
+fn closeEventWhenDone(instance: *runtime.Instance, internal: *InternalState) void {
+    if (!internal.owes_close_event or !runsNothing(internal.database)) return;
+    internal.owes_close_event = false;
+    const allocator = instance.ctx.allocator;
+    const event = allocator.create(CloseEvent) catch return;
+    event.* = .{ .allocator = allocator, .instance = instance, .generation = runtime.SlabAllocator.generationOf(instance), .realm = instance.ctx };
+    _ = dom.indexeddb.queueDatabaseTask(instance.ctx, .{ .callback = CloseEvent.run, .context = event, .drop = CloseEvent.drop, .source = .database_access }) catch return CloseEvent.drop(event);
+}
+
+/// Whether no transaction of `database` has a task left (impls/IDBTransaction
+/// TransactionTask, which its `wake_hook` names).
+fn runsNothing(database: *const BackendDatabase) bool {
+    if (database.version_change_transaction) |upgrade| if (upgrade.wake_hook != null) return false;
+    for (database.transactions.items) |transaction| if (transaction.wake_hook != null) return false;
+    return true;
+}
+
+const CloseEvent = struct {
+    allocator: std.mem.Allocator,
+    /// Nothing holds it for the event: a connection that was collected has no
+    /// listener to hear it.
+    instance: *runtime.Instance,
+    generation: u64,
+    realm: runtime.Context,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *CloseEvent = @ptrCast(@alignCast(data.?));
+        defer drop(self);
+        if (!self.realm.hasEngine()) return;
+        engine.runTaskInRealm(self.realm, steps, self) catch {};
+    }
+
+    fn steps(data: ?*anyopaque) void {
+        const self: *CloseEvent = @ptrCast(@alignCast(data.?));
+        self.fire() catch {};
+    }
+
+    fn fire(self: *CloseEvent) !void {
+        if (runtime.SlabAllocator.generationOf(self.instance) != self.generation) return;
+        const event = try interfaces.Event.call_constructor(self.realm, runtime.DOMString.initInterned("close"), webidl.Opt(dictionaries.EventInit).passed(.{}));
+        const root = try engine.retainValue(self.realm, .{ .instance = event });
+        defer root.release();
+        _ = try dom.fire_event.dispatchTrusted(self.instance, event);
+    }
+
+    fn drop(data: ?*anyopaque) void {
+        const self: *CloseEvent = @ptrCast(@alignCast(data.?));
+        self.allocator.destroy(self);
+    }
+};
+
 /// The Window of `realm` when it belongs to a page the back/forward cache
 /// keeps. Asked on `realm`'s own thread: a worker's global is never cached,
 /// and the cache is read only on its window thread.
@@ -328,7 +411,7 @@ fn attachDatabase(instance: *runtime.Instance, database: *BackendDatabase) !void
     if (database.owned_name) |old| database.allocator.free(old);
     database.owned_name = name;
     database.name = name;
-    database.version_change_hook = .{ .context = instance, .call = versionChangeHook };
+    database.version_change_hook = .{ .context = instance, .call = versionChangeHook, .forced_close = forcedCloseHook };
     internal.database = database;
 }
 fn beginUpgrade(instance: *runtime.Instance) !*runtime.Instance {

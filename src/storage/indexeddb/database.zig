@@ -114,6 +114,14 @@ pub const IDBDatabase = struct {
     /// A durable database's: its server's lock, which guards the schema map
     /// (server.zig, THE LOCK). Null for a standalone database.
     schema_mutex: ?*std.Io.Mutex = null,
+    /// A durable database's id in its backing store, never another's again
+    /// (a standalone database's store holds it alone: 1).
+    store_id: u64 = 1,
+    /// A durable database's: it was cleared while connections were open
+    /// (IDBServer.clear). What their transactions still write is refused
+    /// (`BackingStore.apply`): it would be there under an id that nobody
+    /// deletes, or bring the database back.
+    revoked: std.atomic.Value(bool) = .init(false),
     /// A connection's: the server record of its database, held until this
     /// connection's end, and its connection record's id. Null for a
     /// standalone database, whose transactions schedule among themselves.
@@ -164,6 +172,9 @@ pub const IDBDatabase = struct {
         /// `posted`: told by a task of its own (enter the realm); otherwise
         /// within the requester's database task on this thread.
         call: *const fn (context: *anyopaque, old_version: u64, new_version: ?u64, posted: bool) void,
+        /// The server closed the connection by force (`Note.forced_close`):
+        /// told wherever its thread was, so it runs no script itself.
+        forced_close: ?*const fn (context: *anyopaque) void = null,
     };
 
     /// The server's note for this connection (its record's client).
@@ -171,6 +182,7 @@ pub const IDBDatabase = struct {
         const self: *Self = @ptrCast(@alignCast(context));
         switch (note) {
             .versionchange => |change| if (self.version_change_hook) |hook| hook.call(hook.context, change.old_version, change.new_version, change.posted),
+            .forced_close => if (self.version_change_hook) |hook| if (hook.forced_close) |call| call(hook.context),
             else => {},
         }
     }
@@ -202,12 +214,16 @@ pub const IDBDatabase = struct {
         return &private.backing;
     }
 
-    /// The database's id in its backing store (a standalone database's
-    /// store holds it alone: 1).
+    /// The database's id in its backing store: the one it was opened with,
+    /// whatever became of the name since.
     pub fn databaseId(self: *const Self) u64 {
-        if (self.server_database) |database| return database.id;
-        if (self.backing) |durable| return durable.databaseId();
-        return 1;
+        return if (self.backing) |durable| durable.databaseId() else self.store_id;
+    }
+
+    /// Whether its database was cleared under it (`revoked`).
+    pub fn isRevoked(self: *const Self) bool {
+        const durable = self.backing orelse return false;
+        return durable.revoked.load(.acquire);
     }
 
     /// The server this connection's database belongs to.
