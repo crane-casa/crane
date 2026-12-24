@@ -64,7 +64,7 @@ test "a program that ships must die of a failed check in a hot function, and say
     const dir = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
     defer testing.allocator.free(dir);
     for ([_]struct { script: []const u8, passes: bool }{
-        .{ .script = "[ \"$1\" = --smoke-crash=hot-check ] || exit 0; echo 'Cause:      panic: index out of bounds: index 9, len 4'; kill -ABRT $$", .passes = true },
+        .{ .script = "[ \"$1 $CRANE_CRASH_REPORTS\" = \"--smoke-crash=hot-check 0\" ] || exit 0; echo 'Cause:      panic: index out of bounds: index 9, len 4'; kill -ABRT $$", .passes = true },
         // The check is gone, and what it guarded runs on.
         .{ .script = "exit 0", .passes = false },
         // It died of what came after the check.

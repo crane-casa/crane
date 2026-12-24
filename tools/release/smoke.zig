@@ -134,10 +134,12 @@ pub const Crash = struct {
 /// longer than they are.
 pub const failed_check = "panic: index out of bounds";
 
-/// Runs the deliberate crash. Its log is left as `log_path`.
+/// Runs the deliberate crash. Its log is left as `log_path`. It is reported to
+/// nobody, whatever the settings of who builds the release say.
 pub fn runHotCheck(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !Crash {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, &.{ "/usr/bin/env", "CRANE_CRASH_REPORTS=0" });
     try argv.appendSlice(gpa, prefix);
     try argv.appendSlice(gpa, &.{ binary, "--smoke-crash=hot-check" });
     var log = try Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true, .read = true });
