@@ -224,7 +224,7 @@ fn scripts() !void {
         // The page writes the value between two digits, and takes a key for itself.
         .{ "date", "", "03 !d.value='2020-02-03' 09", "2020-02-09, input 2020-02-09, change 2020-02-09" },
         .{ "date", "", "0102 !d.value=''", "" },
-        .{ "date", "", "!d.onkeydown=e=>e.key==='5'&&e.preventDefault() 0510522021", "2021-01-02, input 2021-01-02, change 2021-01-02" },
+        .{ "date", "", "!d.onkeydown=e=>{if(e.key==='5')e.preventDefault()} 0510522021", "2021-01-02, input 2021-01-02, change 2021-01-02" },
         // The focus begins at the first part again.
         .{ "date", "", "03 !after.focus() !d.focus() 04052021", "2021-04-05, input 2021-04-05, change 2021-04-05" },
         .{ "date", "value=2021-05-06", "0 !form.reset()", "2021-05-06" },
