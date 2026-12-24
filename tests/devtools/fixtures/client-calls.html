@@ -1,0 +1,60 @@
+<!doctype html>
+<title>client calls</title>
+<style>
+  * { margin: 0 }
+  #all > * { position: absolute; box-sizing: border-box }
+  button, a, input, textarea, select, .box { width: 120px; height: 30px; padding: 0; border: 0; font: 14px monospace }
+  #menu:hover + #sub { display: block }
+  #sub { display: none }
+  #scroller { overflow: auto; height: 60px }
+  #far { position: absolute; top: 2500px; left: 10px }
+  #pad { touch-action: none }
+</style>
+<div id=all>
+  <button id=button style="left: 10px; top: 10px">button</button>
+  <input id=text style="left: 140px; top: 10px">
+  <textarea id=area style="left: 270px; top: 10px"></textarea>
+  <div id=edit class=box contenteditable style="left: 400px; top: 10px"></div>
+  <input type=checkbox id=check style="left: 10px; top: 50px">
+  <select id=select style="left: 140px; top: 50px"><option>one<option>two<option>three</select>
+  <a id=link href="#there" style="left: 270px; top: 50px">link</a>
+  <input type=file id=file style="left: 400px; top: 50px">
+  <div id=source class=box draggable=true style="left: 10px; top: 90px">drag me</div>
+  <div id=target class=box style="left: 140px; top: 90px">drop here</div>
+  <div id=menu class=box style="left: 270px; top: 90px">menu</div>
+  <div id=sub class=box style="left: 270px; top: 120px">sub</div>
+  <div id=scroller class=box style="left: 400px; top: 90px"><div id=long style="height: 400px">long</div></div>
+  <input type=range id=range min=0 max=100 value=0 style="left: 10px; top: 160px">
+  <details id=details style="left: 140px; top: 160px; width: 120px"><summary id=summary>more</summary>less</details>
+  <button id=asks style="left: 270px; top: 160px">asks</button>
+  <button id=touch style="left: 400px; top: 160px">touch</button>
+  <label id=label for=check style="left: 10px; top: 200px; width: 120px; height: 30px">label</label>
+  <form id=form style="left: 140px; top: 200px"><input id=sends><button id=send>send</button></form>
+  <div id=pad class=box style="left: 400px; top: 200px">pad</div>
+</div>
+<div id=tall style="height: 3000px"></div>
+<button id=far>far</button>
+<script>
+  // Every event that the page hears, in order, a line each, for the test to take.
+  said = [];
+  const nameOf = target => target === window ? 'window' : target === document ? 'document' : target.id || target.nodeName;
+  function says(e) {
+    let s = e.type + ' ' + nameOf(e.target);
+    if (e instanceof MouseEvent) s += ' ' + e.clientX + ',' + e.clientY + ' b' + e.button + '/' + e.buttons + (e.detail ? ' d' + e.detail : '');
+    if (e instanceof KeyboardEvent) s += ' ' + (e.key === ' ' ? 'Space' : e.key) + ' ' + e.code + (e.shiftKey ? ' shift' : '') + (e.ctrlKey || e.metaKey ? ' control' : '');
+    if (e instanceof InputEvent) s += ' ' + e.inputType + ' ' + e.data;
+    if (e.touches) s += ' ' + [...e.changedTouches].map(t => t.identifier + '@' + Math.round(t.clientX) + ',' + Math.round(t.clientY)).join('+') + ' of ' + e.touches.length + (e.cancelable ? '' : ' uncancelable');
+    if (e.dataTransfer) s += ' [' + [...e.dataTransfer.types] + '] ' + e.dataTransfer.dropEffect;
+    if (!e.isTrusted) s += ' untrusted';
+    said.push(s);
+  }
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'mousemove', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu',
+    'keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'change', 'focus', 'blur', 'dragstart', 'drag', 'dragenter', 'dragover', 'dragleave',
+    'drop', 'dragend', 'touchstart', 'touchmove', 'touchend', 'touchcancel', 'wheel', 'scroll', 'toggle', 'selectionchange', 'mouseover', 'mouseout', 'submit',
+    'invalid', 'select', 'cut', 'copy', 'paste']) addEventListener(type, says, { capture: true, passive: false });
+  document.getElementById('asks').onclick = () => { said.push('confirm() is ' + confirm('sure?')) };
+  document.getElementById('form').onsubmit = e => e.preventDefault();
+  document.getElementById('target').addEventListener('dragover', e => e.preventDefault());
+  document.getElementById('target').addEventListener('drop', e => { e.preventDefault(); said.push('dropped ' + e.dataTransfer.getData('text/plain') + [...e.dataTransfer.files].map(file => file.name + ' ' + file.size)) });
+  document.getElementById('source').addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', 'dragged'));
+</script>
