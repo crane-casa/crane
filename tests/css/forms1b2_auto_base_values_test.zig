@@ -122,14 +122,17 @@ const Case = struct {
 };
 
 const cases = [_]Case{
-    .{ .name = "a native select", .support = .select, .author = "appearance: auto", .parent_select = "", .base = false },
-    .{ .name = "a base-select select", .support = .select, .author = "appearance: base-select", .parent_select = "", .base = true },
+    .{ .name = "a native drop-down select", .support = .drop_down, .author = "appearance: auto", .parent_select = "", .base = false },
+    .{ .name = "a native list box", .support = .list_box, .author = "appearance: auto", .parent_select = "", .base = false },
+    .{ .name = "a base-select drop-down select", .support = .drop_down, .author = "appearance: base-select", .parent_select = "", .base = true },
+    .{ .name = "a base-select list box", .support = .list_box, .author = "appearance: base-select", .parent_select = "", .base = true },
     .{ .name = "an option of a native select", .support = .none, .author = "", .parent_select = "appearance: auto", .base = false },
     .{ .name = "an option of a base-select select", .support = .none, .author = "", .parent_select = "appearance: base-select", .base = true },
     .{ .name = "a base-select picker of a native select", .support = .picker, .author = "appearance: base-select", .parent_select = "appearance: auto", .base = false },
     .{ .name = "a base-select picker of a base-select select", .support = .picker, .author = "appearance: base-select", .parent_select = "appearance: base-select", .base = true },
     .{ .name = "an auto picker of a base-select select", .support = .picker, .author = "appearance: auto", .parent_select = "appearance: base-select", .base = false },
-    .{ .name = "a root select with base-select", .support = .select, .author = "appearance: base-select", .parent_select = null, .base = true },
+    .{ .name = "a root drop-down select with base-select", .support = .drop_down, .author = "appearance: base-select", .parent_select = null, .base = true },
+    .{ .name = "a root list box with base-select", .support = .list_box, .author = "appearance: base-select", .parent_select = null, .base = true },
 };
 
 /// The parent of a case's element: a styled grandparent (inherited values
