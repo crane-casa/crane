@@ -4,9 +4,9 @@
 //! each of them leaves what it counted.
 //!
 //! CRANE_COUNTERS names the directory; without it nothing is kept. The file is
-//! `<process>-<n>.counters`, and the counters stand in it where they stand in
-//! memory, counted from the start of their `Program.page`: the recorder finds
-//! them by the program's own headers.
+//! `<process>-<n>.counters`: the pages of memory that the counters stand in,
+//! from the first on. A loader moves a program by whole pages, so the recorder
+//! finds them by the program's own headers.
 //!
 //! LLVM's runtime for instrumented programs is not in the toolchain. It would
 //! write the same counters when a program exits, and not when one is killed.
@@ -14,10 +14,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const c = std.c;
-
-/// The page that a counter's place in the file is counted from
-/// (counted_profile.zig `Program.page`, whose test holds the two together).
-const file_page = 64 * 1024;
 
 /// The first counter, and the end of the last: names that the linker makes for
 /// a section of this name.
@@ -58,7 +54,6 @@ fn keepCounters() callconv(.c) void {
     const page = std.heap.pageSize();
     const from = std.mem.alignBackward(usize, bounds.first(), page);
     const to = std.mem.alignForward(usize, bounds.end(), page);
-    const offset = from % file_page;
     var path: [1024]u8 = undefined;
     var n: u32 = 0;
     const file = while (n < 100) : (n += 1) {
@@ -72,9 +67,9 @@ fn keepCounters() callconv(.c) void {
     // the file stands in their place.
     var at = from;
     while (at < to) {
-        const wrote = c.pwrite(file, @ptrFromInt(at), to - at, @intCast(offset + (at - from)));
+        const wrote = c.pwrite(file, @ptrFromInt(at), to - at, @intCast(at - from));
         if (wrote <= 0) return;
         at += @intCast(wrote);
     }
-    _ = c.mmap(@ptrFromInt(from), to - from, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED, .FIXED = true }, file, @intCast(offset));
+    _ = c.mmap(@ptrFromInt(from), to - from, .{ .READ = true, .WRITE = true }, .{ .TYPE = .SHARED, .FIXED = true }, file, 0);
 }

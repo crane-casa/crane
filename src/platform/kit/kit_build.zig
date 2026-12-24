@@ -204,6 +204,15 @@ pub const Counts = union(enum) {
     record,
 };
 
+/// Has the link of a program that a counted profile is recorded in
+/// (`Counts.record`) keep the records that say which counters are whose. The
+/// recorder reads them from the program's file, and nothing in the program
+/// names them. LLVM marks them as needed wherever their function is, which
+/// an ELF link heeds; Zig's Mach-O link drops them with what is not used.
+pub fn keepRecords(exe: *std.Build.Step.Compile) void {
+    if (exe.root_module.resolved_target.?.result.ofmt == .macho) exe.link_gc_sections = false;
+}
+
 /// The name of `target` among the counted profiles: `<architecture>-<system>`.
 /// The programs of two targets with one name have the same functions, but for
 /// what the compiler makes of them on another processor of the kind.

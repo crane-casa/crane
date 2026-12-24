@@ -9331,6 +9331,7 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     if (request.recording) {
         const recording, const of_it = linkWhole(b, engine, request, compiled, b.fmt("{s}-recording", .{request.name}), .record);
         recording.root_module.addObject(countedRuntime(b, program.resolved_target.?));
+        kit_build.keepRecords(recording);
         made.recording = .{ .exe = recording, .functions = of_it.functions.? };
     }
     return made;
@@ -9392,6 +9393,7 @@ fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Buil
     const compiled = make.compile(b, target, false);
     const recording = make.program(b, tool, compiled, "counted_recording", .record);
     recording.exe.root_module.addObject(countedRuntime(b, target));
+    kit_build.keepRecords(recording.exe);
     const run = b.addRunArtifact(recording.exe);
     run.addArg("record");
     const counters = run.addOutputDirectoryArg("counters");

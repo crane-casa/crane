@@ -145,8 +145,31 @@ const string_table_block = 23;
 const string_table_blob = 1;
 const module_function = 8;
 
+/// What LLVM writes before its code for Mach-O: where the code begins in the
+/// file, and how long it is (llvm/lib/Bitcode/Writer/BitcodeWriter.cpp
+/// `emitDarwinBCHeaderAndTrailer`).
+const CodeWrapper = extern struct {
+    magic: u32,
+    version: u32,
+    offset: u32,
+    size: u32,
+    cpu: u32,
+
+    const its_magic = 0x0b17c0de;
+};
+
 /// Adds the functions that one file of LLVM code defines.
-pub fn addDefined(gpa: Allocator, arena: Allocator, reader: *Io.Reader, functions: *Functions) !void {
+pub fn addDefined(gpa: Allocator, arena: Allocator, file: *Io.Reader, functions: *Functions) !void {
+    var inside_buffer: [4096]u8 = undefined;
+    var inside: Io.Reader.Limited = undefined;
+    var reader = file;
+    if (try file.peekInt(u32, .little) == CodeWrapper.its_magic) {
+        const wrapper = try file.takeStruct(CodeWrapper, .little);
+        if (wrapper.offset < @sizeOf(CodeWrapper)) return error.NotAWrapper;
+        try file.discardAll(wrapper.offset - @sizeOf(CodeWrapper));
+        inside = .init(file, .limited(wrapper.size), &inside_buffer);
+        reader = &inside.interface;
+    }
     var code: BitcodeReader = .init(gpa, .{ .reader = reader });
     defer code.deinit();
     try code.checkMagic("BC\xc0\xde");
@@ -535,10 +558,6 @@ pub const Program = struct {
         first: usize,
         len: usize,
     };
-
-    /// The page that `into_page` counts in: the largest of any system that a
-    /// release is made for, so that one rule serves all.
-    pub const page = 64 * 1024;
 };
 
 /// LLVM's record of an instrumented function (`__llvm_profile_data`,
@@ -563,7 +582,9 @@ comptime {
 pub const ProgramError = error{ NotAProgram, NoCounters } || Allocator.Error;
 
 /// Reads `file`, a recording program (ELF).
-pub fn readProgram(arena: Allocator, file: []const u8) ProgramError!Program {
+/// `page` is the page of memory of the system that its processes ran on, this
+/// one's: wherever the loader puts a program, it moves it by whole pages.
+pub fn readProgram(arena: Allocator, file: []const u8, page: usize) ProgramError!Program {
     const counters = try sectionOf(file, "__llvm_prf_cnts") orelse return error.NoCounters;
     const data = try sectionOf(file, "__llvm_prf_data") orelse return error.NoCounters;
     if (data.bytes.len % @sizeOf(FunctionData) != 0) return error.NotAProgram;
@@ -582,7 +603,7 @@ pub fn readProgram(arena: Allocator, file: []const u8) ProgramError!Program {
             .len = record.counters_len,
         });
     }
-    return .{ .into_page = @intCast(counters.address % Program.page), .bytes = @intCast(counters.len), .functions = functions.items };
+    return .{ .into_page = @intCast(counters.address % page), .bytes = @intCast(counters.len), .functions = functions.items };
 }
 
 const Section = struct { address: u64, len: u64, bytes: []const u8 };
@@ -754,15 +775,13 @@ const with_counts = [_][]const u8{
     // ("extended TSP", Newell and Pupyrev, 2020).
     "-mllvm",
     "-enable-ext-tsp-block-placement=1",
-    // What never ran of a function that did stands apart from it. Without the
-    // second LLVM also moves what ran seldom beside all the rest of the program,
-    // which is most of what a page uses that is not in a loop: the parts of one
-    // short function would lie in two places.
-    "-mllvm",
-    "-enable-split-machine-functions",
-    "-mllvm",
-    "-mfs-psi-cutoff=0",
 };
+/// And for an ELF program: what never ran of a function that did stands apart
+/// from it. (LLVM has no place for that in a Mach-O program: "Cannot switch to
+/// a null section!".) Without the second option it also moves what ran seldom
+/// beside all the rest of the program, which is most of what a page uses that
+/// is not in a loop: the parts of one short function would lie in two places.
+const apart_with_counts = [_][]const u8{ "-mllvm", "-enable-split-machine-functions", "-mllvm", "-mfs-psi-cutoff=0" };
 const for_recording = [_][]const u8{ "--lto-newpm-passes=pgo-instr-gen,instrprof,lto<O3>", "-mllvm", "-disable-vp=true" };
 
 fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8) !u8 {
@@ -812,6 +831,7 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
         try writeIndexed(gpa, fitted.records, &bytes.writer);
         write(io, indexed_path, bytes.written());
         try command.appendSlice(arena, &with_counts);
+        if (option(args, "taken") == null) try command.appendSlice(arena, &apart_with_counts);
         try command.appendSlice(arena, &.{ "-mllvm", try std.fmt.allocPrint(arena, "-pgo-test-profile-file={s}", .{indexed_path}) });
     }
 
@@ -916,7 +936,7 @@ fn runRecord(init: std.process.Init, args: []const []const u8) !u8 {
 /// Writes the profile of what `directories` hold, each `<path>[:<weight>]`.
 fn merge(arena: Allocator, io: Io, args: []const []const u8, directories: []const []const u8) !u8 {
     const program_path = need(args, "program");
-    const program = readProgram(arena, read(arena, io, program_path)) catch |err| fail("{s}: no recording program ({t})", .{ program_path, err });
+    const program = readProgram(arena, read(arena, io, program_path), std.heap.pageSize()) catch |err| fail("{s}: no recording program ({t})", .{ program_path, err });
     const functions = try parseFunctions(arena, read(arena, io, need(args, "functions")));
     var tally: Tally = try .init(arena, program);
     for (directories) |arg| {
@@ -1256,15 +1276,18 @@ test "the counters of two processes are added up, each counting for as much as t
         record.counters_len = len;
         record.counters = @as(i64, @intCast(address + first * 8)) - @as(i64, @intCast(address + 5 * 8 + i * @sizeOf(FunctionData)));
     }
-    const program = try readProgram(arena, try programFile(arena, .elf, address, 5, &records));
+    const page_len = 16 * 1024;
+    const program = try readProgram(arena, try programFile(arena, .elf, address, 5, &records), page_len);
     try testing.expectEqual(0x2340, program.into_page);
     try testing.expectEqual(5 * 8, program.bytes);
     try testing.expectEqual(3, program.functions.len);
     // A Mach-O program says the same.
-    try testing.expectEqualDeep(program, try readProgram(arena, try programFile(arena, .macho, address, 5, &records)));
+    try testing.expectEqualDeep(program, try readProgram(arena, try programFile(arena, .macho, address, 5, &records), page_len));
+    // The same program where a page is a quarter as large.
+    try testing.expectEqual(0x340, (try readProgram(arena, try programFile(arena, .elf, address, 5, &records), 4096)).into_page);
 
     var tally: Tally = try .init(arena, program);
-    const page = try arena.alloc(u8, Program.page);
+    const page = try arena.alloc(u8, page_len);
     for ([_][5]u64{ .{ 3_000_000, 0, 1_000_000, 0, 0 }, .{ 0, 0, 0, 500_000_000, 0 } }) |counters| {
         @memset(page, 0xaa);
         for (counters, 0..) |c, i| std.mem.writeInt(u64, page[program.into_page + i * 8 ..][0..8], c, .little);
@@ -1291,16 +1314,16 @@ test "a file that is no recording program is refused" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
-    try testing.expectError(error.NotAProgram, readProgram(arena, "#!/bin/sh\n"));
-    try testing.expectError(error.NotAProgram, readProgram(arena, "\x7fELF"));
+    try testing.expectError(error.NotAProgram, readProgram(arena, "#!/bin/sh\n", 4096));
+    try testing.expectError(error.NotAProgram, readProgram(arena, "\x7fELF", 4096));
     // A record whose counters lie outside the counters.
     var record = std.mem.zeroes(FunctionData);
     record.counters_len = 9;
     record.counters = -8;
-    for ([_]Format{ .elf, .macho }) |format| try testing.expectError(error.NotAProgram, readProgram(arena, try programFile(arena, format, 0x1000, 1, &.{record})));
+    for ([_]Format{ .elf, .macho }) |format| try testing.expectError(error.NotAProgram, readProgram(arena, try programFile(arena, format, 0x1000, 1, &.{record}), 4096));
     const whole = try programFile(arena, .macho, 0x1000, 1, &.{std.mem.zeroes(FunctionData)});
-    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0 .. whole.len - 1]));
-    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0..100]));
+    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0 .. whole.len - 1], 4096));
+    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0..100], 4096));
 }
 
 test "a link that wrote Mach-O objects ends with one error of its own, and any other is a failure" {
@@ -1324,9 +1347,4 @@ test "a report says its share, and another text says none" {
     try testing.expectEqual(98.7, reportedPercent(text).?);
     try testing.expect(std.mem.endsWith(u8, text, "\nthe most of the others, in percent of all counts:\n  1.30  gone\n"));
     try testing.expectEqual(null, reportedPercent("no such report\n"));
-}
-
-test "the recorder reads the counters where the recording program's runtime puts them" {
-    try testing.expect(std.mem.indexOf(u8, @embedFile("counted_runtime.zig"), "\nconst file_page = 64 * 1024;\n") != null);
-    try testing.expectEqual(64 * 1024, Program.page);
 }
