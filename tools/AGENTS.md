@@ -72,6 +72,9 @@ names who installs the hook; the tool does not parse it. The generated layers
 (interfaces, mixins, namespaces, codegen) are skipped: delegating to impls is
 their job.
 
+It also refuses `hasEngine()` in a `deinit` or `deinitOwn` of src/, with no
+baseline: [src/AGENTS.md](../src/AGENTS.md), "Zig side".
+
 ## lint-engine: the check of the engine boundary
 
 The rule itself: [src/runtime/AGENTS.md](../src/runtime/AGENTS.md), "The engine boundary".
