@@ -271,10 +271,12 @@ pub const ReadPathCounts = struct {
     /// Objects of numbers that became the wrapper of an instance (number_objects.zig `become`).
     number_objects_bound: DebugCount = debug_zero,
     /// GitHub #766: the CSS properties set through a kept object with a String
-    /// the argument table had or took (interface.keptCssPropertySetter).
+    /// the argument table had or took (interface.setKeptCssProperty).
     kept_property_writes: DebugCount = debug_zero,
     /// GitHub #918: of those, the Numbers whose text was not made.
     kept_property_numbers: DebugCount = debug_zero,
+    /// GitHub #918: of `kept_property_writes`, those with no bracket around them.
+    direct_property_writes: DebugCount = debug_zero,
     /// GitHub #621: String arguments read from, and results answered with,
     /// what an earlier call kept (string_caches.zig).
     argument_string_hits: DebugCount = debug_zero,

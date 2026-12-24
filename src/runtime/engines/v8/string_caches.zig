@@ -373,6 +373,19 @@ pub inline fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo,
     return readText(isolate, info, index);
 }
 
+/// `textArgument` of a String whose text is in the table already. Null says nothing about any other value.
+pub inline fn textInTable(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?*CallText {
+    const object = layout.heapObjectArgument(info, index) orelse return null;
+    const caches = existing(isolate) orelse return null;
+    const key: u32 = @truncate(object);
+    const slot = Arguments.slotOf(key);
+    if (caches.arguments.keys.keys[slot] != key) return null;
+    const text = caches.arguments.texts[slot];
+    if (comptime layout.compared) compareArgument(info, index, text.bytes());
+    protocol_agents.countReadPath(isolate, "argument_string_hits");
+    return text;
+}
+
 /// Argument `index` when it is a Number, for a member that can do without its text. Null for any other value; a String, which
 /// most are, is told by its type.
 pub inline fn numberArgument(info: *const FunctionCallbackInfo, index: c_int) ?f64 {
