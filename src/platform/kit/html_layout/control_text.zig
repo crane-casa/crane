@@ -25,6 +25,7 @@ const scroll = @import("scroll.zig");
 const source_mod = @import("source.zig");
 const style_mod = @import("style.zig");
 const text_metrics = @import("text_metrics.zig");
+const Letters = @import("letters.zig").Letters;
 const DocumentLayout = @import("root.zig").DocumentLayout;
 
 const Box = box_tree.Box;
@@ -173,7 +174,7 @@ pub const Asked = struct {
                 if (y < lines[0].top) break :found .{ .line = 0, .offset = lines[0].first };
                 if (y >= lines[last].top + lines[last].height) break :found .{ .line = last, .offset = lines[last].last };
                 const own = std.sort.partitionPoint(Line, lines, y, isAbove);
-                break :found .{ .line = own, .offset = offsetAt(&lines[own], &style, text, at.point.x - origin.x) };
+                break :found .{ .line = own, .offset = @intCast(lettersOf(&lines[own], &style, text).nearestTo(at.point.x - origin.x)) };
             },
             _ => return null,
         };
@@ -181,11 +182,12 @@ pub const Asked = struct {
         const font = Font.of(&style);
         const wraps = found.line + 1 < lines.len and lines[found.line + 1].first == on.last;
         return .{
+            .node = self.boxOf().node,
             .offset = found.offset,
             .upstream = wraps and found.offset == on.last,
             .wraps = wraps,
             .caret = .{
-                .x = origin.x + edgeAt(on, &style, text, found.offset),
+                .x = origin.x + lettersOf(on, &style, text).edgeAt(found.offset),
                 .y = origin.y + on.top + on.baseline - font.ascent(),
                 .height = font.ascent() + font.descent(),
             },
@@ -243,86 +245,9 @@ fn isAbove(y: f64, line: Line) bool {
     return line.top + line.height <= y;
 }
 
-/// The letters of a line, one after the other, with the edges between them.
-const Letters = struct {
-    font: Font,
-    transform: platform.LayoutStyle.TextTransform,
-    collapses: bool,
-    text: []const u8,
-    at: usize,
-    end: usize,
-    /// Where the next one begins.
-    x: f64,
-    /// Where the line has no more room: the spaces that hang there have none
-    /// (inline.zig `hang`).
-    most: f64,
-
-    fn of(line: *const Line, style: *const platform.LayoutStyle, text: []const u8) Letters {
-        return .{
-            .font = .of(style),
-            .transform = style.text_transform,
-            .collapses = style.white_space_collapse == .collapse or style.white_space_collapse == .preserve_breaks,
-            .text = text,
-            .at = line.first,
-            .end = line.last,
-            .x = line.left,
-            .most = line.right,
-        };
-    }
-
-    const Letter = struct { from: usize, left: f64, right: f64 };
-
-    fn next(self: *Letters) ?Letter {
-        if (self.at >= self.end) return null;
-        const from = self.at;
-        const len = text_metrics.letterLength(self.text[from..self.end]);
-        self.at += len;
-        const before = self.x;
-        self.x = @min(@max(self.most, before), before + self.widthOf(from, len));
-        return .{ .from = from, .left = before, .right = self.x };
-    }
-
-    /// As inline.zig's `Collector.text` has it.
-    fn widthOf(self: *const Letters, from: usize, len: usize) f64 {
-        const letter = self.text[from..][0..len];
-        const is_space = isSpace(letter[0]);
-        if (is_space) {
-            // Of several that collapse, the first one stands there.
-            if (self.collapses and (from == 0 or isSpace(self.text[from - 1]))) return 0;
-            return if (letter[0] == '\t' and !self.collapses) 8 * self.font.width(" ") else self.font.width(" ");
-        }
-        var changed: [1]u8 = undefined;
-        if (len == 1 and self.transform != .none) {
-            changed[0] = switch (self.transform) {
-                .uppercase => std.ascii.toUpper(letter[0]),
-                .lowercase => std.ascii.toLower(letter[0]),
-                .capitalize => if (from == 0 or isSpace(self.text[from - 1])) std.ascii.toUpper(letter[0]) else letter[0],
-                .none => letter[0],
-            };
-            return self.font.width(&changed);
-        }
-        return self.font.width(letter);
-    }
-
-    fn isSpace(byte: u8) bool {
-        return switch (byte) {
-            ' ', '\t', '\n', '\r', 0x0c => true,
-            else => false,
-        };
-    }
-};
-
-/// Where the edge before the letter at `offset` is on `line`, from the content box's
-/// left.
-fn edgeAt(line: *const Line, style: *const platform.LayoutStyle, text: []const u8, offset: u32) f64 {
-    var letters: Letters = .of(line, style, text);
-    while (letters.next()) |letter| if (letter.from >= offset) return letter.left;
-    return letters.x;
-}
-
-/// The edge of a letter on `line` that is nearest to `x`.
-fn offsetAt(line: *const Line, style: *const platform.LayoutStyle, text: []const u8, x: f64) u32 {
-    var letters: Letters = .of(line, style, text);
-    while (letters.next()) |letter| if (x < (letter.left + letter.right) / 2) return @intCast(letter.from);
-    return line.last;
+/// The letters of `line`, from the content box's left.
+fn lettersOf(line: *const Line, style: *const platform.LayoutStyle, text: []const u8) Letters {
+    var letters: Letters = .of(style, text, line.first, line.last, line.left);
+    letters.most = line.right;
+    return letters;
 }

@@ -1802,6 +1802,7 @@ pub const TextAt = extern struct {
         upstream = 1,
         /// The edge of a character that is nearest to `point`, on the line that it is
         /// level with; the start of the text above its first line, the end below its last.
+        /// Of an element: in whatever is in its box.
         point = 2,
         _,
     };
@@ -1810,19 +1811,22 @@ pub const TextAt = extern struct {
 /// A place between two characters of a text, where a caret stands (`textPlace`;
 /// GitHub #1067), and the line that it is on.
 pub const TextPlace = extern struct {
-    /// In bytes, as `TextAt.offset`.
+    /// Whose text it is in: of the control that was asked, of a Text node, or none, and then
+    /// what it is beside: an image, a control, a line break.
+    node: LayoutNode = .none,
+    /// In bytes, as `TextAt.offset`. Beside `node`: 0 before it, 1 behind it.
     offset: usize,
     /// It is at the end of its line, and the next one starts at the same offset.
-    upstream: bool,
+    upstream: bool = false,
     /// The line is one that the text wraps: the next one starts at `last`.
-    wraps: bool,
+    wraps: bool = false,
     /// Where a caret stands, as high as the letters there and of no width; in viewport
     /// coordinates, as every rectangle here.
     caret: Rect,
     /// The line: as far across as its text goes, as high as the line.
     line: Rect,
     /// Which bytes are on it. A line break that ends it is none of them.
-    first: usize,
+    first: usize = 0,
     last: usize,
 };
 
@@ -2537,8 +2541,10 @@ pub inline fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: 
 
 /// Where in the text that `node` shows the place `at` is, and which line it is on
 /// (GitHub #1067): the caret of a text area and of a field, a press in one, a key that
-/// goes a line on. Null: no layout box, or no text of its own. (Of a Text node, for
-/// a Range's rectangles and caretPositionFromPoint(), it is asked with GitHub #514.)
+/// goes a line on. Of a Text node the same, for the rectangles of a Range. Of an element
+/// with a `.point`: in the text that is nearest to it of all that is in the element's box,
+/// for a press on the page and caretPositionFromPoint() (GitHub #1143, #514). Null: no
+/// layout box, or nothing in it that a caret could be in or beside.
 pub inline fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, at: TextAt) ?TextPlace {
     comptime gate(.layout, "textPlace");
     return impl.textPlace(browser, document, node, at);

@@ -48,6 +48,7 @@ pub const source = @import("source.zig");
 pub const style = @import("style.zig");
 pub const incremental = @import("incremental.zig");
 pub const control_text = @import("control_text.zig");
+const page_text = @import("page_text.zig");
 pub const verify = @import("verify.zig");
 
 const LayoutNode = platform.LayoutNode;
@@ -633,13 +634,18 @@ pub const Layout = struct {
         asked.measure() catch {};
     }
 
-    /// Protocol 6.9 textPlace: of a text area and a field, whose text is their own.
-    /// TODO(#514): of a Text node, whose lines are those of the block that it is in.
+    /// Protocol 6.9 textPlace: of a text area and a field, whose text is their own, of a Text
+    /// node, and of what is in an element's box.
     pub fn textPlace(self: *Layout, document: LayoutNode, node: LayoutNode, at: platform.TextAt) ?platform.TextPlace {
         const doc, const index = self.boxOf(document, node) orelse return null;
-        if (!control_text.isControl(doc.tree.get(index))) return null;
         const src = self.source orelse return null;
         const frame = self.frameOf(document, doc);
+        if (!control_text.isControl(doc.tree.get(index))) {
+            defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+            const page: page_text.Asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
+            if (at.kind == .point) return page.nearest(index, at.point) catch null;
+            return if (doc.tree.get(index).node_kind == .text) page.placeIn(index, at) catch null else null;
+        }
         if (doc.positions.count() != 0) self.clampText(document, doc, index);
         const asked: control_text.Asked = .{ .doc = doc, .allocator = self.allocator, .src = src, .index = index };
         return asked.place(frame, at) catch null;
@@ -999,6 +1005,8 @@ test {
     _ = @import("depth_test.zig");
     _ = @import("scroll_test.zig");
     _ = @import("control_text_test.zig");
+    _ = @import("page_text.zig");
+    _ = @import("page_text_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");
     _ = @import("lazy635_oom_pass_test.zig");
 }
