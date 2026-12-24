@@ -223,6 +223,14 @@ pub fn validateGeneration(bits: u32, exponent: []const u8) !void {
     }
 }
 
+/// Whether the library generates a key of `bits` with `exponent`, which `validateGeneration` passed: from 1,024 to 4,096 bits, whole bytes, and
+/// an exponent that is an int of C (psa_generate_key_custom).
+pub fn generates(bits: u32, exponent: []const u8) bool {
+    if (!mbed.available) return false;
+    if (bits % 8 != 0 or bits < c.PSA_VENDOR_RSA_GENERATE_MIN_KEY_BITS or bits > c.PSA_VENDOR_RSA_MAX_KEY_BITS) return false;
+    return (bitLength(exponent) catch return false) <= 31;
+}
+
 pub fn bitLength(bytes: []const u8) !u32 {
     const significant = std.mem.trimStart(u8, bytes, &.{0});
     if (significant.len == 0) return 0;

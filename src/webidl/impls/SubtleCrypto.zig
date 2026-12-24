@@ -97,12 +97,18 @@ pub fn call_deriveBits(instance: *runtime.Instance, algorithm: typedefs.Algorith
     return submit(instance.ctx, &request);
 }
 
-/// Operation: getPublicKey
+/// Modern Algorithms in the Web Cryptography API 3.2.5 getPublicKey(key, keyUsages): the public key of a private one.
 pub fn call_getPublicKey(instance: *runtime.Instance, key: *runtime.Instance, keyUsages: []const enums.KeyUsage) anyerror!runtime.JSValue {
-    _ = instance;
-    _ = key;
-    _ = keyUsages;
-    return error.NotSupportedError;
+    // Steps 1-2.
+    var request = newRequest(.get_public_key);
+    defer request.deinit(instance.ctx.allocator);
+    request.usages = webcrypto.inputs.usages(keyUsages);
+    request.key = try copyKey(instance.ctx.allocator, key);
+    // 3. "If the cryptographic algorithm identified by algorithm does not support deriving a public key from a private key, then return a
+    // Promise rejected with a NotSupportedError."
+    if (!webcrypto.asymmetric_keys.isAsymmetric(request.key.?.algorithm.id)) return error.NotSupportedError;
+    // Steps 4-18.
+    return submit(instance.ctx, &request);
 }
 
 /// Operation: deriveKey
@@ -131,13 +137,15 @@ pub fn call_verify(instance: *runtime.Instance, algorithm: typedefs.AlgorithmIde
     return submit(instance.ctx, &request);
 }
 
-/// Operation: supports
+/// Modern Algorithms in the Web Cryptography API 3.2.6 supports(operation, algorithm, length): whether that operation would take the
+/// algorithm, with `length` the number of bits of "deriveBits" (webcrypto.support).
 pub fn call_static_supports(instance: *runtime.Instance, operation: runtime.DOMString, algorithm: typedefs.AlgorithmIdentifier, length: webidl.Opt(?u32)) anyerror!bool {
-    _ = instance;
-    _ = operation;
-    _ = algorithm;
-    _ = length;
-    return false;
+    return webcrypto.support.supports(instance.ctx, operation.asSlice(), algorithmInput(algorithm), .{ .length = if (length.was_passed) length.value else null });
+}
+
+/// supports(operation, algorithm, additionalAlgorithm): with the algorithm of the key that the operation derives, exports or imports.
+pub fn call_static_supports__1(instance: *runtime.Instance, operation: runtime.DOMString, algorithm: typedefs.AlgorithmIdentifier, additionalAlgorithm: typedefs.AlgorithmIdentifier) anyerror!bool {
+    return webcrypto.support.supports(instance.ctx, operation.asSlice(), algorithmInput(algorithm), .{ .algorithm = algorithmInput(additionalAlgorithm) });
 }
 
 /// Operation: digest
@@ -388,6 +396,8 @@ fn copyTypedBufferSource(realm: runtime.Context, source: typedefs.BufferSource) 
 fn keyFormat(format: enums.KeyFormat) webcrypto.operations.Format {
     return switch (format) {
         ._raw_ => .raw,
+        ._raw_secret_ => .raw_secret,
+        ._raw_public_ => .raw_public,
         ._spki_ => .spki,
         ._pkcs8_ => .pkcs8,
         ._jwk_ => .jwk,
@@ -395,27 +405,7 @@ fn keyFormat(format: enums.KeyFormat) webcrypto.operations.Format {
     };
 }
 
+/// §§14.3.11/12 step 3: `first`, or where that ends in an error, whatever it was, `fallback`.
 fn normalizeWrap(realm: runtime.Context, input: webcrypto.normalize.Input, first: webcrypto.registry.Operation, fallback: webcrypto.registry.Operation) !webcrypto.normalize.Algorithm {
-    const Attempt = struct {
-        realm: runtime.Context,
-        input: webcrypto.normalize.Input,
-        operation: webcrypto.registry.Operation,
-        result: ?webcrypto.normalize.Algorithm = null,
-
-        fn steps(data: ?*anyopaque) engine.Error!void {
-            const self: *@This() = @ptrCast(@alignCast(data.?));
-            self.result = webcrypto.normalize.algorithm(self.realm, self.input, self.operation) catch |err| switch (err) {
-                error.ExceptionPending => return error.ExceptionPending,
-                error.TypeError => return error.TypeError,
-                else => return,
-            };
-        }
-    };
-    var attempt: Attempt = .{ .realm = realm, .input = input, .operation = first };
-    // §§14.3.11/12 step 3 consumes the FIRST abrupt completion. Clear and
-    // release its thrown value before invoking any getter a second time.
-    const thrown = try engine.completionOf(realm, Attempt.steps, &attempt);
-    if (thrown) |reason| reason.release();
-    if (attempt.result) |result| return result;
-    return webcrypto.normalize.algorithm(realm, input, fallback);
+    return (try webcrypto.normalize.attempt(realm, input, first)) orelse webcrypto.normalize.algorithm(realm, input, fallback);
 }
