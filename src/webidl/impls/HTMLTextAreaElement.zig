@@ -509,12 +509,13 @@ fn setEditorSelection(instance: *runtime.Instance, selection: dom.form_controls.
     if (!std.meta.eql(previous, next)) dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
 }
 
-/// "Set the selection range": changes queue selectionchange and select.
+/// "Set the selection range": changes queue select and selectionchange, in the
+/// order in which Chrome 160 and Firefox 162 fire them (no text orders the two).
 fn setSelectionRange(instance: *runtime.Instance, start: ?u32, end: ?u32, direction: ?[]const u8) !void {
     const internal = try ownState(instance);
     if (internal.selection.setRange(start, end, direction, apiValueLength(instance))) {
-        dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
         form_associated.queueSelectEvent(instance, &pendingSelectTasks);
+        dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
     }
 }
 
