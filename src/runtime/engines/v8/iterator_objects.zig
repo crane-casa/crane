@@ -127,7 +127,7 @@ pub const Pair = struct {
 /// The iterator objects of the interface `name`, over what `Source` reads.
 pub fn IteratorObjects(comptime name: []const u8, comptime parent: ffi.IteratorInterface.Parent, comptime Source: type) type {
     return struct {
-        const objects = describe(name, parent, next);
+        pub const objects = describe(name, parent, next);
 
         /// A new one of `kind` over `this`, an object of the interface, as the call's result.
         pub fn begin(info: *const FunctionCallbackInfo, kind: Kind) void {

@@ -350,55 +350,56 @@ pub const HeaderList = struct {
     /// Special handling for Set-Cookie: values are NOT combined.
     /// Returns a new header list. Caller owns returned memory.
     pub fn sortAndCombine(self: *const HeaderList, allocator: Allocator) !HeaderList {
-        // Step 1: Let headers be a new header list
+        // 1. Let headers be an empty list of headers with the key being the name and value the value.
         var headers = HeaderList.init(allocator);
         errdefer headers.deinit();
-
-        // Step 2: Get sorted lowercase names
-        var names_set = std.StringHashMap(void).init(allocator);
-        defer names_set.deinit();
-
-        var lowercase_names: std.ArrayListUnmanaged([]const u8) = .empty;
-        defer {
-            for (lowercase_names.items) |n| allocator.free(n);
-            lowercase_names.deinit(allocator);
-        }
-
-        for (self.entries.items) |header| {
-            const lower = try std.ascii.allocLowerString(allocator, header.name);
-            if (!names_set.contains(lower)) {
-                try names_set.put(lower, {});
-                try lowercase_names.append(allocator, lower);
-            } else {
-                allocator.free(lower);
+        // 2. Let names be the result of convert header names to a sorted-lowercase set with all the names of the headers in list. (The
+        //    headers themselves, by the lowercased bytes of their names; those of one name side by side, in the order of the list.)
+        const all = self.entries.items;
+        var few: [32]*const Header = undefined;
+        const by_name = if (all.len <= few.len) few[0..all.len] else try allocator.alloc(*const Header, all.len);
+        defer if (all.len > few.len) allocator.free(by_name);
+        for (by_name, all) |*place, *header| place.* = header;
+        sorting.stable(*const Header, by_name, {}, struct {
+            fn isBefore(_: void, a: *const Header, b: *const Header) bool {
+                return std.ascii.lessThanIgnoreCase(a.name, b.name);
             }
-        }
-
-        // Sort names
-        sorting.stable([]const u8, lowercase_names.items, {}, struct {
-            fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-                return std.mem.order(u8, a, b) == .lt;
+        }.isBefore);
+        // 3. For each name of names:
+        try headers.entries.ensureTotalCapacityPrecise(allocator, all.len);
+        var at: usize = 0;
+        while (at < by_name.len) {
+            var end = at + 1;
+            // 3.1. If name is `set-cookie`, then each value of it is a header of its own.
+            if (!std.ascii.eqlIgnoreCase(by_name[at].name, "set-cookie")) {
+                // 3.2. Otherwise, let value be the result of getting name from list.
+                while (end < by_name.len and std.ascii.eqlIgnoreCase(by_name[end].name, by_name[at].name)) end += 1;
             }
-        }.lessThan);
-
-        // Step 3: For each name
-        for (lowercase_names.items) |name| {
-            if (std.ascii.eqlIgnoreCase(name, "set-cookie")) {
-                // Step 3.1: Set-Cookie - don't combine
-                for (self.entries.items) |header| {
-                    if (std.ascii.eqlIgnoreCase(header.name, "set-cookie")) {
-                        try headers.append(name, header.value);
-                    }
-                }
-            } else {
-                // Step 3.2: Other headers - combine
-                const combined = try self.get(allocator, name) orelse continue;
-                defer allocator.free(combined);
-                try headers.append(name, combined);
-            }
+            // Append (name, value) to headers.
+            headers.entries.appendAssumeCapacity(try joined(allocator, by_name[at..end]));
+            at = end;
         }
-
+        // 4. Return headers.
         return headers;
+    }
+
+    /// One header of `same`, headers of one name: the name lowercased, and their values, `, ` before each but the first.
+    fn joined(allocator: Allocator, same: []const *const Header) Allocator.Error!Header {
+        const name_len = same[0].name.len;
+        var size = name_len + 2 * (same.len - 1);
+        for (same) |header| size += header.value.len;
+        const bytes = try allocator.alloc(u8, size);
+        _ = std.ascii.lowerString(bytes[0..name_len], same[0].name);
+        var at = name_len;
+        for (same, 0..) |header, i| {
+            if (i != 0) {
+                bytes[at..][0..2].* = ", ".*;
+                at += 2;
+            }
+            @memcpy(bytes[at..][0..header.value.len], header.value);
+            at += header.value.len;
+        }
+        return .{ .name = bytes[0..name_len], .value = bytes[name_len..] };
     }
 
     /// Create a deep copy of this header list.

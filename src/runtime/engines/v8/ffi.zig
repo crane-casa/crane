@@ -2163,6 +2163,12 @@ pub extern fn v8_FunctionCallbackInfo_ReadPairs(info: *const FunctionCallbackInf
 pub extern fn v8_Value_ReadPairs(isolate: *Isolate, value: *const Value, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
 /// How many objects and arrays `isolate` read so (tests).
 pub extern fn v8_Debug_PlainPairsRead(isolate: *Isolate) u64;
+/// Whether a page that goes over argument `index` of the call `info` is given the pairs that the object has whose wrapper it is: `entries` is its
+/// interface's member of that name, and `iterators` are the objects that it gives (v8_wrapper.cpp "GOING OVER A PLATFORM OBJECT"). Nothing of a
+/// page's runs, and no handle is left; it may collect.
+pub extern fn v8_FunctionCallbackInfo_ArgumentIteratesAsMade(info: *const FunctionCallbackInfo, index: c_int, entries: *const MemberFunction, iterators: *const IteratorInterface) bool;
+/// The same of `value`, BORROWED.
+pub extern fn v8_Value_IteratesAsMade(isolate: *Isolate, value: *const Value, entries: *const MemberFunction, iterators: *const IteratorInterface) bool;
 /// The reads `isolate` made (v8_Dictionary_Read and
 /// v8_FunctionCallbackInfo_ReadDictionary; tests: one for a whole dictionary).
 pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;

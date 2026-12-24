@@ -3494,7 +3494,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 // (CreateDataPropertyOrThrow) - one function object.
                 if (v8.v8_Symbol_GetIterator(isolate)) |symbol| {
                     defer v8.v8_Symbol_Dispose(symbol);
-                    defineIterationStart(isolate, context, proto, symbol, v8.MemberFunction.of(.{ .kind = .operation, .name = "entries", .callback = entriesCallback }));
+                    defineIterationStart(isolate, context, proto, symbol, entries_member);
                 }
                 // Steps 2.2-2.4: keys, values and forEach, each named for
                 // itself; forEach's length is 1.
@@ -7891,6 +7891,16 @@ pub fn V8Interface(comptime Interface: type) type {
         /// entries(), and %Symbol.iterator% (WebIDL 3.7.9 step 2.1).
         fn entriesCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             beginPairs(info, .entries);
+        }
+        const entries_member = v8.MemberFunction.of(.{ .kind = .operation, .name = "entries", .callback = entriesCallback });
+
+        /// Whether a page that goes over `source`, the wrapper of an object of this interface, is given what `getEntriesForIterable` has:
+        /// the members above and the iterators' `next` are the ones that the binding made. Nothing of the page's runs.
+        pub fn iteratesAsMade(isolate: *v8.Isolate, source: conv.PairsSource) bool {
+            return switch (source) {
+                .argument => |argument| v8.v8_FunctionCallbackInfo_ArgumentIteratesAsMade(argument.info, argument.index, entries_member, &PairIterators.objects),
+                .value => |value| v8.v8_Value_IteratesAsMade(isolate, value, entries_member, &PairIterators.objects),
+            };
         }
 
         /// keys() (step 2.2).
