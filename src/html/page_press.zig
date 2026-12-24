@@ -230,8 +230,7 @@ fn wordIn(arena: std.mem.Allocator, text: *const find_in_page.Shown, paragraph: 
         try bytes.appendSlice(arena, buffer[0..try std.unicode.wtf8Encode(char, &buffer)]);
     }
     starts[chars.len] = bytes.items.len;
-    const place = paragraph.at - paragraph.span[0];
-    const word = @import("word_navigation.zig").wordAt(bytes.items, starts[if (is_behind and place > 0) place - 1 else place]);
+    const word = @import("word_navigation.zig").wordAt(bytes.items, starts[paragraph.at - paragraph.span[0]], is_behind);
     if (word[0] == word[1]) return null;
     const first = std.sort.lowerBound(usize, starts, word[0], std.math.order);
     const last = std.sort.lowerBound(usize, starts, word[1], std.math.order);

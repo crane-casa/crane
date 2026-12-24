@@ -172,6 +172,8 @@ const selected_rows = [_]Pressed{
     .{ .{ "text", 63, 10 }, 2, null, "\"some words\" 5 to \"some words\" 10", "words" },
     // The space that is there (Chrome; Firefox takes the word before it).
     .{ .{ "text", 42, 10 }, 2, null, "\"some words\" 4 to \"some words\" 5", " " },
+    // Behind a line that wraps the last word of it (Firefox; Chrome the space there).
+    .{ .{ "wraps", 296, 10 }, 2, null, "\"aaaa bbbb \" 25 to \"aaaa bbbb \" 29", "ffff" },
     // A word goes on in the next element.
     .{ .{ "pieces", 33, 10 }, 2, null, "\"be\" 0 to \"use \" 3", "because" },
     .{ .{ "pieces", 83, 10 }, 2, null, "\"it\" 0 to \"'s so\" 2", "it's" },
