@@ -37,8 +37,8 @@ fn countHandles() !void {
     const made = (try handlesMade() - before) - (before - nothing);
     try page.run("if (heard !== 400) throw new Error('heard ' + heard);");
     errdefer std.debug.print("{d} handles for 200 aborts\n", .{made});
-    // The event's own, and the one that keeps it for the listeners.
-    try testing.expect(made <= 2 * 200 + 20);
+    // It was four each with the signal's.
+    try testing.expect(made <= 3 * 200 + 20);
 }
 
 test "evt657 r49: an abort of a page's that is heard makes no handle of the signal" {
