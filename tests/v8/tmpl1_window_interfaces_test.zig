@@ -232,8 +232,25 @@ fn workerInterfaceCheck(comptime secure: bool) []const u8 {
     ;
 }
 
-/// The checks in every kind of Window realm of `agent`.
-fn checkEveryRealmKind(agent: *protocol.Agent, from_snapshot: bool) !void {
+/// The interface objects of a secure context's realm, and of one that is none.
+const interface_checks: [2][]const u8 = .{ interfaceCheck(true), interfaceCheck(false) };
+
+/// The prototype chain of a window's global (WebIDL 3.7.3, 3.7.4, 3.8; HTML 7.3.3): the global, Window.prototype, the named properties
+/// object, whose own key is its @@toStringTag alone, EventTarget.prototype - none of which takes another prototype, as another interface's
+/// prototype object does (GitHub #1099).
+const chain_check =
+    \\(() => {
+    \\  const wrong = [], say = (what, holds) => { if (!holds) wrong.push(what); }, up = Object.getPrototypeOf, named = up(Window.prototype), event = up(Event.prototype);
+    \\  say('the global is no instance of Window', up(globalThis) === Window.prototype); say('no named properties object', String(named) === '[object WindowProperties]' && up(named) === EventTarget.prototype);
+    \\  say('its keys', Reflect.ownKeys(named).every(key => key === Symbol.toStringTag));
+    \\  for (const [name, object] of Object.entries({ global: globalThis, Window: Window.prototype, named, EventTarget: EventTarget.prototype })) say(`${name} takes another prototype`, !Reflect.setPrototypeOf(object, {}));
+    \\  say('Event.prototype takes none', Reflect.setPrototypeOf(Event.prototype, Object.create(event)) && Reflect.setPrototypeOf(Event.prototype, event));
+    \\  return wrong.join(', ') || 'ok';
+    \\})()
+;
+
+/// The check in every kind of Window realm of `agent`: `checks[0]`, and `checks[1]` in the one that is no secure context.
+fn checkEveryRealmKind(agent: *protocol.Agent, from_snapshot: bool, checks: [2][]const u8) !void {
     const page = try protocol.createWindowRealm(&.{
         .agent_cluster_cross_origin_isolated = true,
         .agent = agent,
@@ -244,38 +261,38 @@ fn checkEveryRealmKind(agent: *protocol.Agent, from_snapshot: bool) !void {
         .create_global_object = WindowHost.createGlobalObject,
     });
     defer protocol.destroyWindowRealm(page, .global_detached);
-    try expectEval(page, interfaceCheck(true), "ok");
+    try expectEval(page, checks[0], "ok");
 
     // A frame's realm, made inside its parent's script as HTML makes a
     // navigable's.
     var frame_maker: Frame = .{ .agent = agent, .parent = page, .from_snapshot = from_snapshot };
     const frame = try frame_maker.make();
-    try expectEval(frame, interfaceCheck(true), "ok");
+    try expectEval(frame, checks[0], "ok");
 
     // The frame navigated: a new realm behind its WindowProxy.
     var navigated_maker: Frame = .{ .agent = agent, .parent = page, .from_snapshot = from_snapshot, .global_this = .{ .window_proxy_of = frame } };
     const navigated = try navigated_maker.make();
     defer protocol.destroyWindowRealm(navigated, .global_detached);
     protocol.destroyWindowRealm(frame, .global_detached);
-    try expectEval(navigated, interfaceCheck(true), "ok");
+    try expectEval(navigated, checks[0], "ok");
 
     // A sandboxed frame's document has an opaque origin.
     var sandboxed_maker: Frame = .{ .agent = agent, .parent = page, .from_snapshot = from_snapshot, .origin = "null" };
     const sandboxed = try sandboxed_maker.make();
     defer protocol.destroyWindowRealm(sandboxed, .global_detached);
-    try expectEval(sandboxed, interfaceCheck(true), "ok");
+    try expectEval(sandboxed, checks[0], "ok");
 
     // A popup (an auxiliary realm: its creator as parent, no child of it).
     var popup_maker: Frame = .{ .agent = agent, .parent = page, .from_snapshot = from_snapshot, .auxiliary = true };
     const popup = try popup_maker.make();
     defer protocol.destroyWindowRealm(popup, .global_detached);
-    try expectEval(popup, interfaceCheck(true), "ok");
+    try expectEval(popup, checks[0], "ok");
 
     // A frame that is not a secure context (an http: document).
     var insecure_maker: Frame = .{ .agent = agent, .parent = page, .from_snapshot = from_snapshot, .origin = "http://tmpl1.test", .secure_context = false };
     const insecure = try insecure_maker.make();
     defer protocol.destroyWindowRealm(insecure, .global_detached);
-    try expectEval(insecure, interfaceCheck(false), "ok");
+    try expectEval(insecure, checks[1], "ok");
 }
 
 /// A frame's (or popup's) Window realm, made inside its parent's script
@@ -355,7 +372,13 @@ const SnapshotAgent = struct {
 test "every kind of Window realm restored from the snapshot has the interface objects Window exposes, and only those" {
     const restored = (try SnapshotAgent.open()) orelse return error.SkipZigTest;
     defer restored.close();
-    try checkEveryRealmKind(restored.agent, true);
+    try checkEveryRealmKind(restored.agent, true, interface_checks);
+}
+
+test "every kind of Window realm restored from the snapshot has a window's prototype chain, of which no object takes another prototype (GitHub #1099)" {
+    const restored = (try SnapshotAgent.open()) orelse return error.SkipZigTest;
+    defer restored.close();
+    try checkEveryRealmKind(restored.agent, true, .{ chain_check, chain_check });
 }
 
 test "every kind of Window realm made without the snapshot has the interface objects Window exposes, and only those" {
@@ -363,7 +386,15 @@ test "every kind of Window realm made without the snapshot has the interface obj
     dom.style.ua_sheet.build();
     const agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &no_hooks, .host = null, .allocator = std.heap.c_allocator });
     defer protocol.destroyAgent(agent);
-    try checkEveryRealmKind(agent, false);
+    try checkEveryRealmKind(agent, false, interface_checks);
+}
+
+test "every kind of Window realm made without the snapshot has a window's prototype chain, of which no object takes another prototype (GitHub #1099)" {
+    test_process.start();
+    dom.style.ua_sheet.build();
+    const agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &no_hooks, .host = null, .allocator = std.heap.c_allocator });
+    defer protocol.destroyAgent(agent);
+    try checkEveryRealmKind(agent, false, .{ chain_check, chain_check });
 }
 
 // A wrap asks its realm whether the interface's object is built yet

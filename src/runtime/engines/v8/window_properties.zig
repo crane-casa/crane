@@ -19,11 +19,19 @@
 //! The WindowProperties object also has @@toStringTag = "WindowProperties" so that
 //! Object.prototype.toString.call(windowProperties) returns "[object WindowProperties]".
 //!
-//! ## Implementation Strategy
+//! ## Where it comes from
 //!
-//! We implement WindowProperties as a native V8 object with property interceptors.
-//! This ensures spec compliance with HTML §7.3.3 and §7.3.4 and resolves Proxy-related
-//! issues like cross-realm access failures.
+//! It is the prototype object of a function template of its own (`templateFor`),
+//! from which Window's inherits and which inherits from EventTarget's, so that V8
+//! makes the whole chain, each object with the next one behind it. An object made
+//! apart had to be put in between when the realm was there already, and
+//! Window.prototype had to let that happen: V8 makes an object refuse another
+//! prototype only as it makes it of a template (ObjectTemplate::SetImmutableProto).
+//! So a page could do the same to the prototype object of its Window, which is one
+//! of the chain that Web IDL makes immutable (3.7.3; GitHub #1099).
+//!
+//! Native property interceptors, not a Proxy, answer for it: HTML 7.3.3 and 7.3.4
+//! from any realm.
 //!
 //! ## Named Property Lookup (HTML §7.4.3.3)
 //!
@@ -41,71 +49,39 @@ const Window = @import("interfaces").Window;
 const context_manager = @import("context_manager.zig");
 const conv = @import("conversions.zig");
 
-const protocol_agents = @import("protocol_agents.zig");
+/// The name that the template is registered by: no interface's.
+pub const template_name = "WindowProperties";
 
-/// The WindowProperties template for `isolate`, and whether the caller owns
-/// the handle.
-const Template = struct {
-    template: *v8.FunctionTemplate,
-    /// Not cached: an isolate createAgent did not make (a test's own, the
-    /// snapshot generator's) has no agent record, so its caller disposes it.
-    owned: bool,
-};
-
-/// `isolate`'s WindowProperties template: its agent's (AgentRecord, Blink's
-/// V8PerIsolateData shape), made by the isolate's first window realm. It was
-/// one process-wide cache keyed by the last isolate that made one, read and
-/// written unlocked: two Browsers making window realms on two threads at
-/// once could hand one isolate the other's template.
-fn templateFor(isolate: *v8.Isolate) Template {
-    // Only window realm creation reaches this, which calls V8: the record
-    // with no lock on the agent's thread (protocol_agents.callbackRecordOf).
-    const record = protocol_agents.callbackRecordOf(isolate);
-    if (record) |r| {
-        if (r.window_properties_template) |cached| return .{ .template = cached, .owned = false };
-    }
-    const made = makeTemplate(isolate);
-    const r = record orelse return .{ .template = made, .owned = true };
-    r.window_properties_template = made;
-    return .{ .template = made, .owned = false };
+/// `isolate`'s template whose prototype object is a realm's named properties object
+/// (template_registry.zig, as an interface's): made with Window's, of which it is
+/// the parent, or taken back from the snapshot with that
+/// (interface_bindings.snapshot_templates). `event_target` is the template it
+/// inherits from.
+pub fn templateFor(isolate: *v8.Isolate, event_target: *v8.FunctionTemplate) *v8.FunctionTemplate {
+    const template_registry = @import("template_registry.zig");
+    if (template_registry.getTemplateForIsolate(template_name, isolate)) |made| return made;
+    const made = makeTemplate(isolate, event_target);
+    template_registry.register(template_name, made, isolate);
+    return made;
 }
 
-/// A new FunctionTemplate for WindowProperties.
-fn makeTemplate(isolate: *v8.Isolate) *v8.FunctionTemplate {
+fn makeTemplate(isolate: *v8.Isolate, event_target: *v8.FunctionTemplate) *v8.FunctionTemplate {
     const tpl = v8.v8_FunctionTemplate_New(isolate, null, null).?;
-    // The template keeps its class name; the handle is ours. (Made once per
-    // process before, its leak went unseen; made per realm for an isolate
-    // with no agent record, it was a handle a realm.)
-    const name = v8.v8_String_NewFromUtf8(isolate, "WindowProperties", 16).?;
+    // The template keeps its class name; the handle is ours.
+    const name = v8.v8_String_NewFromUtf8(isolate, template_name, template_name.len).?;
     defer v8.v8_String_Dispose(name);
     v8.v8_FunctionTemplate_SetClassName(tpl, name);
 
     // WebIDL 3.7.4 "create a named properties object", step 2: "Let proto be
     // ... the interface prototype object for the inherited interface" -
-    // EventTarget.prototype - and the object is made with proto as its
-    // [[Prototype]], which is immutable from then on. V8's prototype provider
-    // gives that at creation (FunctionTemplate::SetPrototypeProviderTemplate:
-    // an instance's [[Prototype]] is the provider's prototype object in the
-    // instance's context, here the realm's EventTarget.prototype, which
-    // materializeInterfaceObject builds from this same registered template).
-    // Without it the instance's [[Prototype]] was this template's own
-    // prototype object, one more object on every global's chain:
-    // window -> Window.prototype -> WindowProperties -> (that object) ->
-    // EventTarget.prototype (window-prototype-chain.html, cross-global-npo.html
-    // and window-named-properties-object.html's [[SetPrototypeOf]] read it;
-    // Chrome, Firefox and Safari have none). No Inherit(): that would make
-    // this template's prototype object inherit EventTarget's, still one
-    // object too many. A template made where no EventTarget template is
-    // registered keeps the old link, made in insertIntoPrototypeChain.
-    if (@import("template_registry.zig").getTemplateForIsolate("EventTarget", isolate)) |event_target| {
-        v8.v8_FunctionTemplate_SetPrototypeProviderTemplate(tpl, event_target);
-    }
+    // EventTarget.prototype.
+    v8.v8_FunctionTemplate_Inherit(tpl, event_target);
 
-    const instance_tpl = v8.v8_FunctionTemplate_InstanceTemplate(tpl);
-    defer v8.v8_ObjectTemplate_Dispose(instance_tpl);
+    const object_tpl = v8.v8_FunctionTemplate_PrototypeTemplate(tpl);
+    defer v8.v8_ObjectTemplate_Dispose(object_tpl);
 
     // No internal field: the object is wrapped with its realm's GlobalAnchor
-    // (insertIntoPrototypeChain), which names its Window - Blink's
+    // (`attach`), which names its Window - Blink's
     // SetupWindowPrototypeChain gives WindowProperties the window's native
     // info the same way (local_window_proxy.cc 434-437). Every API object
     // carries the CppHeap pointer Object::Wrap sets (V8 js-objects.tq,
@@ -119,7 +95,7 @@ fn makeTemplate(isolate: *v8.Isolate) *v8.FunctionTemplate {
     // IMPORTANT: Use kNonMasking so named properties don't shadow built-in Window properties
     // This matches Chromium's WindowProperties configuration
     v8.v8_ObjectTemplate_SetNamedPropertyHandlerWithDefiner(
-        instance_tpl,
+        object_tpl,
         namedPropertyGetter,
         namedPropertySetter,
         namedPropertyQuery,
@@ -136,7 +112,7 @@ fn makeTemplate(isolate: *v8.Isolate) *v8.FunctionTemplate {
     // callbacks below). No enumerator: [[OwnPropertyKeys]] lists no named
     // property.
     v8.v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
-        instance_tpl,
+        object_tpl,
         indexedPropertyGetter,
         indexedPropertySetter,
         indexedPropertyQuery,
@@ -146,180 +122,57 @@ fn makeTemplate(isolate: *v8.Isolate) *v8.FunctionTemplate {
         indexedPropertyDescriptor,
     );
 
-    // Mark WindowProperties instances as having immutable [[Prototype]]
-    // Per WebIDL §3.7.4, the named properties object's prototype is immutable
-    v8.v8_ObjectTemplate_SetImmutableProto(instance_tpl);
+    // Its @@toStringTag, "WindowProperties": { [[Writable]]: false,
+    // [[Enumerable]]: false, [[Configurable]]: true }. The template gives it:
+    // an object that is there refuses one more (`refuse`).
+    if (v8.v8_Symbol_GetToStringTag(isolate)) |tag| {
+        defer v8.v8_Value_Dispose(@ptrCast(tag));
+        v8.v8_ObjectTemplate_SetWithAttributes(object_tpl, @ptrCast(tag), @ptrCast(name), 1 | 2); // ReadOnly, DontEnum
+    }
 
-    // With no prototype provider (no EventTarget template registered), the
-    // template's own prototype object stands behind the instance; it is NOT
-    // made immutable, so insertIntoPrototypeChain can still point it at
-    // EventTarget.prototype - with both immutable, that step was refused
-    // silently and `window instanceof EventTarget` was never true.
+    // 3.7.4: its [[SetPrototypeOf]] is SetImmutablePrototype's.
+    v8.v8_ObjectTemplate_SetImmutableProto(object_tpl);
 
     return tpl;
 }
 
-/// Create the WindowProperties exotic object, wrapped with `context`'s realm's
-/// GlobalAnchor (realm_global.attach made it), which names the realm's Window.
-pub fn create(
-    isolate: *v8.Isolate,
-    context: *v8.Context,
-    event_target_prototype: *v8.Object,
-) ?*v8.Object {
-    _ = event_target_prototype;
+/// Give the named properties object of `context`, a Window's realm that is being
+/// made, its Window: it is wrapped with the realm's GlobalAnchor, so the realm's
+/// global must be attached first (realm_global.attach). The global has it on its
+/// chain since it was made, of Window's instance template or of the snapshot's
+/// context that was (protocol_realms.createWindowRealm, protocol_worlds.makeWorldRealm).
+pub fn attach(isolate: *v8.Isolate, context: *v8.Context) void {
+    // Every handle below is owned and released on the way out: each points into
+    // `context`, and one leaked per context kept every page and frame alive.
+    // realm-global: the realm is being made: its WindowProxy is its own
+    const global = v8.v8_Context_Global(context) orelse return;
+    defer v8.v8_Object_Dispose(global);
+    // Reading `Window` builds its interface object, and with it what the
+    // template does not carry of Window.prototype, which a script reaches
+    // without reading `Window` (interface.zig materializeInterfaceObject).
+    const window_key = v8.v8_String_NewFromUtf8(isolate, "Window", 6) orelse return;
+    defer v8.v8_String_Dispose(window_key);
+    const window_ctor_val = v8.v8_Object_Get(global, context, @ptrCast(window_key)) orelse return;
+    defer v8.v8_Value_Dispose(window_ctor_val);
+    const window_ctor: *v8.Object = helpers.asObject(window_ctor_val) orelse return;
+    const proto_key = v8.v8_String_NewFromUtf8(isolate, "prototype", 9) orelse return;
+    defer v8.v8_String_Dispose(proto_key);
+    const window_proto_val = v8.v8_Object_Get(window_ctor, context, @ptrCast(proto_key)) orelse return;
+    defer v8.v8_Value_Dispose(window_proto_val);
+    const window_proto = helpers.asObject(window_proto_val) orelse return;
+    const wp_val = v8.v8_Object_GetPrototypeV2(window_proto) orelse return;
+    defer v8.v8_Value_Dispose(wp_val);
+    const wp = helpers.asObject(wp_val) orelse return;
 
-    const made = templateFor(isolate);
-    defer if (made.owned) v8.v8_FunctionTemplate_Dispose(made.template);
-    const instance_tpl = v8.v8_FunctionTemplate_InstanceTemplate(made.template);
-    defer v8.v8_ObjectTemplate_Dispose(instance_tpl);
-    const instance = v8.v8_ObjectTemplate_NewInstance(instance_tpl, context) orelse return null;
+    // V8 gives the prototype object of every function template its `constructor`
+    // (api-natives.cc CreateApiFunction). This one is no interface's, and has
+    // @@toStringTag alone beside its names (WebIDL 3.7.4).
+    const constructor_key = v8.v8_String_NewFromUtf8(isolate, "constructor", 11) orelse return;
+    defer v8.v8_String_Dispose(constructor_key);
+    _ = v8.v8_Object_Delete(wp, context, @ptrCast(constructor_key));
 
     // Its Window: the realm's anchor (Blink: SetNativeInfo on WindowProperties).
-    if (@import("context_manager.zig").globalAnchorOf(context)) |anchor| {
-        v8.v8_GlobalAnchor_WrapObject(anchor, instance);
-    }
-
-    // Set Symbol.toStringTag per WebIDL §3.7.4
-    if (v8.v8_Symbol_GetToStringTag(isolate)) |tag_symbol| {
-        defer v8.v8_Value_Dispose(@ptrCast(tag_symbol));
-        const tag_val = v8.v8_String_NewFromUtf8(isolate, "WindowProperties", 16);
-        defer if (tag_val) |t| v8.v8_String_Dispose(t);
-        _ = v8.v8_Object_DefineProperty(instance, context, @ptrCast(tag_symbol), @ptrCast(tag_val), false, false, true);
-    }
-
-    return instance;
-}
-
-/// Insert WindowProperties into the prototype chain for a global Window
-///
-/// Per WebIDL spec, for interfaces with [Global] extended attribute that support
-/// named properties, the prototype chain must be:
-///   global → Window.prototype → WindowProperties → EventTarget.prototype → Object.prototype
-///
-/// This function manually inserts a WindowProperties instance into the chain
-/// since SetPrototypeProviderTemplate may not work as expected for all cases.
-///
-/// Its Window is the realm's: the object is wrapped with the realm's
-/// GlobalAnchor, so the realm's global must be attached first
-/// (realm_global.attach).
-pub fn insertIntoPrototypeChain(
-    isolate: *v8.Isolate,
-    context: *v8.Context,
-) bool {
-    // Get Window.prototype from the chain. Every handle below is owned and
-    // released on the way out: each points into `context`, and one leaked per
-    // context kept every page and frame alive.
-    // realm-global: the realm is being made: its WindowProxy is its own
-    const global = v8.v8_Context_Global(context) orelse return false;
-    defer v8.v8_Object_Dispose(global);
-    const window_key = v8.v8_String_NewFromUtf8(isolate, "Window", 6) orelse return false;
-    defer v8.v8_String_Dispose(window_key);
-    const window_ctor_val = v8.v8_Object_Get(global, context, @ptrCast(window_key)) orelse return false;
-    defer v8.v8_Value_Dispose(window_ctor_val);
-    const window_ctor: *v8.Object = helpers.asObject(window_ctor_val) orelse return false;
-
-    const proto_key = v8.v8_String_NewFromUtf8(isolate, "prototype", 9) orelse return false;
-    defer v8.v8_String_Dispose(proto_key);
-    const window_proto_val = v8.v8_Object_Get(window_ctor, context, @ptrCast(proto_key)) orelse return false;
-    defer v8.v8_Value_Dispose(window_proto_val);
-    const window_proto = helpers.asObject(window_proto_val) orelse return false;
-
-    // WindowProperties' [[Prototype]] is EventTarget.prototype (HTML 7.3.3) - the
-    // one the global exposes, which is what `instanceof EventTarget` checks.
-    // After a snapshot restore, Window.prototype's own [[Prototype]] is a
-    // placeholder object rather than it, so it is only the fallback.
-    const et_key = v8.v8_String_NewFromUtf8(isolate, "EventTarget", 11) orelse return false;
-    defer v8.v8_String_Dispose(et_key);
-    // The prototype handle is taken inside the block and used after it, so its
-    // release is recorded here rather than deferred in there.
-    var event_target_proto_owned: ?*v8.Value = null;
-    defer if (event_target_proto_owned) |v| v8.v8_Value_Dispose(v);
-    const event_target_proto: *v8.Object = blk: {
-        if (v8.v8_Object_Get(global, context, @ptrCast(et_key))) |et_ctor_val| {
-            defer v8.v8_Value_Dispose(et_ctor_val);
-            if (helpers.asObject(et_ctor_val)) |et_ctor| {
-                if (v8.v8_Object_Get(et_ctor, context, @ptrCast(proto_key))) |et_proto_val| {
-                    event_target_proto_owned = et_proto_val;
-                    if (helpers.asObject(et_proto_val)) |et_proto| break :blk et_proto;
-                }
-            }
-        }
-        if (event_target_proto_owned) |v| v8.v8_Value_Dispose(v);
-        event_target_proto_owned = null;
-        const current_proto_val = v8.v8_Object_GetPrototype(window_proto) orelse return false;
-        event_target_proto_owned = current_proto_val;
-        break :blk helpers.asObject(current_proto_val) orelse return false;
-    };
-
-    // A new WindowProperties instance, wrapped with the realm's anchor.
-    const wp = create(isolate, context, event_target_proto) orelse return false;
-    defer v8.v8_Object_Dispose(wp);
-
-    // WindowProperties -> EventTarget.prototype: the instance's own
-    // [[Prototype]], immutable (WebIDL), given at creation by the template's
-    // prototype provider (makeTemplate). Only a template made with no
-    // EventTarget template registered has its own prototype object there
-    // instead; the link then goes on that object: wp -> wp_proto ->
-    // EventTarget.prototype.
-    if (v8.v8_Object_GetPrototypeV2(wp)) |wp_proto_val| {
-        defer v8.v8_Value_Dispose(wp_proto_val);
-        if (!v8.v8_Value_StrictEquals(wp_proto_val, @ptrCast(event_target_proto))) {
-            if (helpers.asObject(wp_proto_val)) |wp_proto| {
-                _ = v8.v8_Object_SetPrototypeV2(wp_proto, context, @ptrCast(event_target_proto));
-            }
-        }
-    }
-
-    // Insert WindowProperties between Window.prototype and EventTarget.prototype
-    // Window.prototype.__proto__ = WindowProperties
-    _ = v8.v8_Object_SetPrototype(window_proto, context, @ptrCast(wp));
-
-    linkGlobalToWindowProperties(context, global, window_proto, wp);
-
-    return true;
-}
-
-/// Make the global's prototype chain reach WindowProperties, so named access on
-/// the Window object (HTML 7.3.3) works: `window.<id>`, a bare `<id>`
-/// identifier, `'<id>' in window`, `window.<iframe name>`.
-///
-/// A [Global] object has an immutable prototype (WebIDL: an immutable
-/// prototype exotic object), so its [[Prototype]] is fixed when the context is
-/// created. Every context here is restored from a snapshot whose context was
-/// made by a plain `Context::New(isolate)` (v8_SnapshotCreator_CreateAndAddContext),
-/// so that prototype is V8's placeholder for a template without a constructor:
-/// an object holding only `constructor`, directly on Object.prototype. Setting
-/// the global's prototype afterwards is refused without an exception
-/// (SetPrototypeImpl uses kDontThrow), which is how the SetPrototypeV2 calls in
-/// Context.zig and context_manager.createChildContext came to do nothing: the
-/// WindowProperties object inserted above was never on the global's chain, in
-/// top-level pages or iframes.
-///
-/// The placeholder is an ordinary object, so it is what gets linked:
-///   window -> placeholder -> WindowProperties -> EventTarget.prototype
-/// Window.prototype is deliberately NOT spliced in. After a snapshot restore
-/// its accessors are mis-wired: setting `self` on the global walked to
-/// Window.prototype's `self` accessor, whose setter dispatched to
-/// `MethodCallback("call_pauseTransformFeedback")` and threw
-/// NotEnoughArguments - every page errored before its first script. The global
-/// already carries Window's members as own properties
-/// (registerPropertiesAsOwnOnObject / registerMethodsAsOwnOnObject), so nothing
-/// is lost by skipping it. Left over: `Object.getPrototypeOf(window) !==
-/// Window.prototype`; creating the snapshot's global from Window's
-/// InstanceTemplate, once its accessors are sound, is the fix for both.
-///
-/// Only SetPrototypeV2 and GetPrototypeV2 on the global: the V1 calls are V8's
-/// from_javascript=false path, which on a global proxy reaches the hidden
-/// JSGlobalObject rather than the [[Prototype]] script sees - and SetPrototypeV2
-/// on a JSGlobalObject is a CHECK failure.
-fn linkGlobalToWindowProperties(context: *v8.Context, global: *v8.Object, window_proto: *v8.Object, wp: *v8.Object) void {
-    // A global created mutable takes Window.prototype directly.
-    if (v8.v8_Object_SetPrototypeV2(global, context, @ptrCast(window_proto))) return;
-    const placeholder_val = v8.v8_Object_GetPrototypeV2(global) orelse return;
-    defer v8.v8_Value_Dispose(placeholder_val);
-    if (v8.v8_Value_StrictEquals(placeholder_val, @ptrCast(window_proto))) return;
-    const placeholder = helpers.asObject(placeholder_val) orelse return;
-    _ = v8.v8_Object_SetPrototypeV2(placeholder, context, @ptrCast(wp));
+    if (context_manager.globalAnchorOf(context)) |anchor| v8.v8_GlobalAnchor_WrapObject(anchor, wp);
 }
 
 // ============================================================================
@@ -328,7 +181,7 @@ fn linkGlobalToWindowProperties(context: *v8.Context, global: *v8.Object, window
 
 /// The Window whose named properties these are: the instance of the
 /// GlobalAnchor the holder - this WindowProperties object, an interceptor's
-/// holder is the object it is installed on - is wrapped with (`create`).
+/// holder is the object it is installed on - is wrapped with (`attach`).
 /// Null once the realm's end cleared the anchor: answer nothing. Never the
 /// CURRENT context's Window, which would answer `iframe.contentWindow.x`
 /// from the parent's document - nor, for a realm whose WindowProxy went on,
