@@ -1336,7 +1336,7 @@ test "a file that is no recording program is refused" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
     const arena = state.allocator();
-    try testing.expectError(error.NotAProgram, readProgram(arena, "#!/bin/sh\n", 4096));
+    try testing.expectError(error.NotAProgram, readProgram(arena, "#!/bin/sh\n"));
     try testing.expectError(error.NotAProgram, readProgram(arena, "\x7fELF", 4096));
     // A record whose counters lie outside the counters.
     var record = std.mem.zeroes(FunctionData);
