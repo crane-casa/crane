@@ -383,7 +383,7 @@ const Active = struct {
             if (fact) |wanted| if (!@field(factsOf(scope.sheets.items), @tagName(wanted))) continue;
             try out.append(allocator, scope);
         }
-        std.mem.sort(*const Scope, out.items, {}, Scope.precedes);
+        sorting.stable(*const Scope, out.items, {}, Scope.precedes);
         return out;
     }
 
@@ -2546,7 +2546,7 @@ pub const StyleEngine = struct {
             if (owner.connected() != null) try out.append(self.allocator, owner);
         }
         if (alone != null) return;
-        std.mem.sortUnstable(SheetOwner, out.items, {}, struct {
+        sorting.unstable(SheetOwner, out.items, {}, struct {
             fn lessThan(_: void, a: SheetOwner, b: SheetOwner) bool {
                 return if (a.root == b.root) a.rank < b.rank else @intFromPtr(a.root) < @intFromPtr(b.root);
             }
