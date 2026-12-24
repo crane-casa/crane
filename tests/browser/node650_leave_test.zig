@@ -10,7 +10,8 @@
 //!   directory, made while the Browser still stands, is what the program's next run would find;
 //! - what the page wants sent whatever becomes of it has left by then, to its last byte: a beacon, a fetch with keepalive, one that waits
 //!   for its preflight, and a fetchLater(), which a page's end sends; and a request that cannot leave keeps nobody for long;
-//! - it took nothing apart: the page is there, and so are its nodes.
+//! - it took nothing apart: the page is there, and so are its nodes;
+//! - what another thread asked of the Browser is answered, also what its loop had taken and not come to: a host waits for it.
 //!
 //! The Browsers here are ended afterwards as any test's.
 const std = @import("std");
@@ -229,4 +230,52 @@ fn whatCannotLeave() !void {
 
 test "node650: a request that cannot leave does not keep a Browser that does" {
     try onThread(whatCannotLeave, .{});
+}
+
+/// What another thread posts to a Browser's loop. The first of two kills the agent, as a host does that ends (BrowserHost.endPages).
+const Asked = struct {
+    kills: ?*std.atomic.Value(bool) = null,
+    ran: u32 = 0,
+    dropped: u32 = 0,
+
+    fn post(self: *Asked, browser: *Browser) !void {
+        const loop = browser.event_loop orelse return error.NoLoop;
+        if (!loop.taskSink().post(.{ .run = run, .drop = drop, .data = self, .source = .internal })) return error.BrowserGone;
+    }
+
+    fn run(data: ?*anyopaque) void {
+        const self: *Asked = @ptrCast(@alignCast(data.?));
+        self.ran += 1;
+        if (self.kills) |killed| killed.store(true, .release);
+    }
+
+    fn drop(data: ?*anyopaque) void {
+        const self: *Asked = @ptrCast(@alignCast(data.?));
+        self.dropped += 1;
+    }
+};
+
+fn whatAHostAsks() !void {
+    var last: Asked = .{};
+    var waiting: Asked = .{};
+    {
+        const browser = try openPage(.{ .snapshot_path = "" });
+        defer browser.deinit();
+        last.kills = &browser.agent_host.killed;
+        try last.post(browser);
+        try waiting.post(browser);
+        // One turn takes both, and runs nothing more once the agent is killed.
+        _ = try browser.runEventLoopBlocking(0);
+        try testing.expectEqual(1, last.ran);
+        try testing.expectEqual(0, waiting.ran + waiting.dropped);
+        browser.leave();
+        try testing.expectEqual(1, waiting.dropped);
+    }
+    // The end that a build which looks for leaks goes on to drops it no second time.
+    try testing.expectEqual(1, waiting.dropped);
+    try testing.expectEqual(0, waiting.ran + last.dropped);
+}
+
+test "node650: what a host asked of a Browser that leaves is answered, though its loop had taken it and not come to it" {
+    try onThread(whatAHostAsks, .{});
 }
