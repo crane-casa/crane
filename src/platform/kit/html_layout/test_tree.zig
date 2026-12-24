@@ -56,6 +56,8 @@ pub const TestTree = struct {
     /// The styles the open pass gave one, by what each hashes to.
     numbered: std.ArrayList(u64) = .empty,
     in_pass: bool = false,
+    /// How often a layout moved a scroll position (LayoutSource.scrolled).
+    scrolled_by_layout: u64 = 0,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -174,7 +176,12 @@ pub const TestTree = struct {
             .endPass = if (self.numbers) endPass else null,
             .styleChanged = styleChangedOf,
             .styleNumber = if (self.numbers) styleNumberOf else null,
+            .scrolled = scrolledOf,
         };
+    }
+
+    fn scrolledOf(context: ?*anyopaque, _: LayoutNode, _: LayoutNode) callconv(.c) void {
+        of(context).scrolled_by_layout += 1;
     }
 
     fn of(context: ?*anyopaque) *TestTree {

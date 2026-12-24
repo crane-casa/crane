@@ -41,7 +41,9 @@ const right = style_mod.right;
 const bottom = style_mod.bottom;
 const left = style_mod.left;
 
-const PieceKind = enum(u8) { word, space, open, close, atomic, forced_break, out_of_flow };
+/// `block`: an in-flow block-level box in an inline box, which has a line of its
+/// own (CSS 2 9.2.1.1).
+const PieceKind = enum(u8) { word, space, open, close, atomic, forced_break, out_of_flow, block };
 
 const Piece = struct {
     kind: PieceKind,
@@ -65,8 +67,14 @@ pub const Lines = struct {
     height: f64 = 0,
     first_baseline: ?f64 = null,
     /// A line box that is not zero-height (9.4.2): text, an atomic inline,
-    /// a forced break, or an inline box with margins, borders or padding.
+    /// a forced break, or an inline box with margins, borders or padding at its
+    /// start or end.
     has_lines: bool = false,
+    /// Where the last of those ends.
+    lines_end: f64 = 0,
+    /// The blocks in its inline boxes, and the lines around them, as the blocks
+    /// of a box; null where there is none.
+    flow: ?block.FlowResult = null,
 };
 
 const Collector = struct {
@@ -80,6 +88,8 @@ const Collector = struct {
     after_space: bool = true,
     available: block.Available,
     container_width: f64,
+    /// There is a `block` piece.
+    has_block: bool = false,
 
     fn emit(self: *Collector, piece: Piece) Allocator.Error!void {
         try self.pieces.append(self.allocator, piece);
@@ -105,12 +115,12 @@ const Collector = struct {
                     c.y = 0;
                     c.width = 0;
                     c.height = 0;
-                    // A block an earlier layout made of it (block-in-inline)
-                    // left its own; an inline box sets its sides below.
+                    // An inline box sets its sides below.
                     c.margin = @splat(0);
                     c.padding = @splat(0);
                     c.baseline = std.math.nan(f64);
                     c.flags.overflow_valid = false;
+                    if (c.flags.block_line) try tree.setLineArea(self.ctx.allocator, child, null);
                 },
                 else => {},
             }
@@ -131,7 +141,13 @@ const Collector = struct {
                     try self.collect(child);
                     try self.emit(.{ .kind = .close, .box = child, .width = c.margin[right] + border[right] + c.padding[right] });
                 },
-                .atomic_inline, .block, .anonymous_block => {
+                // Laid out where the lines before it end (`Breaker`).
+                .block, .anonymous_block => {
+                    try self.emit(.{ .kind = .block, .box = child });
+                    self.has_block = true;
+                    self.after_space = true;
+                },
+                .atomic_inline => {
                     _ = try block.layoutBlockLevel(self.ctx, child, .{ .width = self.container_width, .height = self.available.height }, .shrink);
                     const a = tree.get(child);
                     try self.emit(.{ .kind = .atomic, .box = child, .width = a.width + a.margin[left] + a.margin[right], .break_after = true });
@@ -252,14 +268,21 @@ const Line = struct {
     height: f64 = 0,
     baseline: f64 = 0,
     visible: bool = false,
+    /// A block's own line: as wide as the container, and as high as the block.
+    block: bool = false,
 };
 
 /// Lay out block container `index`'s inline content in `width`: its line
 /// boxes, the positions of its atomic inlines and the fragments of its
 /// inline boxes and text, relative to its content box.
-pub fn layout(ctx: *block.Context, index: Index, width: f64, available: block.Available) Allocator.Error!Lines {
-    const tree = ctx.tree;
-    const container = tree.get(index);
+///
+/// A block in one of its inline boxes stands between two lines, as in the
+/// anonymous blocks that CSS 2 9.2.1.1 has around those; the inline boxes that
+/// are open there have a fragment on its line (Blink's block-in-inline, which
+/// took the place of its split inline boxes: InlineLayoutAlgorithm::
+/// PlaceBlockInInline). Its margins collapse as any block's (`block.
+/// placeChild`): `top_separated` and `parent_top` are for those at the top.
+pub fn layout(ctx: *block.Context, index: Index, width: f64, available: block.Available, top_separated: bool, parent_top: *box_tree.Strut) Allocator.Error!Lines {
     // The pieces, lines and spans are this formatting context's working
     // lists, in the arena of its depth until it is laid out ([rulings
     // geo2-21, geo2-23]); an inline-block inside it takes the next depth.
@@ -271,24 +294,36 @@ pub fn layout(ctx: *block.Context, index: Index, width: f64, available: block.Av
     // grows is an allocation and a copy each time it doubles.
     try collector.pieces.ensureTotalCapacity(scratch, 32);
     try collector.collect(index);
-    const pieces = collector.pieces.items;
-    if (pieces.len == 0) return .{};
+    if (collector.pieces.items.len == 0) return .{};
+    return inLines(&collector, index, top_separated, parent_top);
+}
 
+/// `index`'s pieces, all collected, in its lines. Not in `layout`, whose frame
+/// is on the stack once for each inline-block in another while they are
+/// collected (box_tree.max_depth).
+noinline fn inLines(collector: *const Collector, index: Index, top_separated: bool, parent_top: *box_tree.Strut) Allocator.Error!Lines {
+    const ctx = collector.ctx;
+    const scratch = collector.allocator;
+    const pieces = collector.pieces.items;
+    const container = ctx.tree.get(index);
     var lines: std.ArrayList(Line) = .empty;
     try lines.ensureTotalCapacity(scratch, 4);
     const strut_height = style_mod.lineHeight(container.style, Font.of(container.style));
     var breaker: Breaker = .{
         .ctx = ctx,
         .allocator = scratch,
-        .available = available,
-        .width = width,
+        .available = collector.available,
+        .width = collector.container_width,
         .line_estimate = strut_height,
         .strut = metricsOf(container.style, Font.of(container.style)),
         .wraps = container.style.text_wrap_mode == .wrap,
+        .stack = .{ .at_top = !top_separated },
+        .parent_top = parent_top,
     };
-    try breaker.breakLines(pieces, &lines, style_mod.resolveOr(container.style.text_indent, width, 0));
+    try breaker.breakLines(pieces, &lines, style_mod.resolveOr(container.style.text_indent, breaker.width, 0));
     for (lines.items) |*line| try place(ctx, index, pieces, line);
     try collectFragments(ctx, scratch, index, pieces, lines.items);
+    if (collector.has_block) breaker.result.flow = breaker.stack.finish();
     return breaker.result;
 }
 
@@ -406,6 +441,10 @@ const Breaker = struct {
     open: std.ArrayList(Index) = .empty,
     /// What the lines so far come to.
     result: Lines = .{},
+    /// The same with the blocks among them, and the container's own top margin,
+    /// which the first one's may be a part of.
+    stack: block.Stack,
+    parent_top: *box_tree.Strut,
 
     /// The band of a line whose top is `y` below the container's content
     /// box's top: its left edge and right edge, from that content box.
@@ -460,7 +499,7 @@ const Breaker = struct {
                 width += p.width;
             },
             .open, .close => width += p.width,
-            .atomic, .forced_break => break,
+            .atomic, .forced_break, .block => break,
             .out_of_flow => {},
         };
         return width;
@@ -494,6 +533,12 @@ const Breaker = struct {
         var start: usize = 0;
         var y: f64 = 0;
         while (start < pieces.len) {
+            if (pieces[start].kind == .block) {
+                try self.placeBlock(pieces[start].box, start, lines);
+                y = self.stack.next();
+                start += 1;
+                continue;
+            }
             const begin = if (start == 0) indent else 0;
             var band_left: f64 = undefined;
             var band_right: f64 = undefined;
@@ -523,6 +568,10 @@ const Breaker = struct {
                         .forced_break => {
                             p.x = x;
                             end = i + 1;
+                            break;
+                        },
+                        .block => {
+                            end = i;
                             break;
                         },
                         .space => {
@@ -636,9 +685,33 @@ const Breaker = struct {
             // the next line starts there, and a last one makes the container
             // contain them.
             y = @max(y, self.cleared(last));
+            if (line.visible or y > self.stack.next()) {
+                self.stack.cursor = y;
+                self.stack.pending = .{};
+                self.stack.at_top = false;
+                self.stack.collapses_through = false;
+            }
             start = end;
         }
         self.result.height = y;
+    }
+
+    /// Block-level `child` of an inline box, piece `at`, has the next line.
+    fn placeBlock(self: *Breaker, child: Index, at: usize, lines: *std.ArrayList(Line)) Allocator.Error!void {
+        var available = self.available;
+        available.width = self.width;
+        self.stack = try block.placeChild(self.ctx, child, available, self.parent_top, self.stack);
+        const c = self.ctx.tree.get(child);
+        // A line before it with nothing on it is where the block is, whose
+        // margin it does not hold.
+        if (lines.items.len > 0) {
+            const last = &lines.items[lines.items.len - 1];
+            if (!last.visible) last.top = c.y;
+        }
+        if (self.result.first_baseline == null) if (c.baselineOrNull()) |b| {
+            self.result.first_baseline = c.y + b;
+        };
+        try lines.append(self.allocator, .{ .start = at, .end = at + 1, .width = self.width, .room = self.width, .top = c.y, .height = c.height, .visible = true, .block = true });
     }
 
     /// Where the line that breaks before piece `at` ends: after the inline boxes
@@ -728,14 +801,17 @@ const Breaker = struct {
                     visible = true;
                 },
                 .forced_break => visible = true,
+                // One with an edge at its start or its end makes a line, as in
+                // the three browsers and CSS Inline 3 2.1 ("inline-axis
+                // margins, padding, or borders"); one with an edge above or
+                // below alone makes none.
                 .open => {
                     const b = tree.get(p.box);
                     const m = metricsOf(b.style, Font.of(b.style));
                     extent.add(alignOf(tree, p.box, m.above, m.below), m.above, m.below);
-                    const border = b.border();
-                    if (p.width > 0 or border[top] + border[bottom] + b.padding[top] + b.padding[bottom] > 0) visible = true;
+                    if (hasEdge(b, left)) visible = true;
                 },
-                .close => if (p.width > 0) {
+                .close => if (hasEdge(tree.get(p.box), right)) {
                     visible = true;
                 },
                 .atomic => {
@@ -745,7 +821,8 @@ const Breaker = struct {
                     const base = atomicBaseline(a);
                     extent.add(alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
                 },
-                .out_of_flow => {},
+                // A block has a line of its own (`placeBlock`).
+                .out_of_flow, .block => {},
             }
         }
         if (!visible) return;
@@ -757,13 +834,21 @@ const Breaker = struct {
         line.height = @max(0, extent.above + extent.below);
         line.baseline = extent.above;
         self.result.has_lines = true;
+        self.result.lines_end = line.top + line.height;
         if (self.result.first_baseline == null) self.result.first_baseline = line.top + line.baseline;
     }
 };
 
+/// Whether inline box `b` has a margin, a border or a padding on `side`.
+fn hasEdge(b: *const Box, side: usize) bool {
+    return b.margin[side] != 0 or b.border()[side] != 0 or b.padding[side] != 0;
+}
+
 /// Positions on `line`: x by text-align, each piece's line, atomic boxes'
 /// positions.
 fn place(ctx: *block.Context, index: Index, pieces: []Piece, line: *const Line) Allocator.Error!void {
+    // `Breaker.placeBlock` put the block there: `text-align` does not move it.
+    if (line.block) return;
     const tree = ctx.tree;
     const container = tree.get(index);
     const slack = line.room - (line.width - line.left);
@@ -821,6 +906,15 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
             try spans.append(scratch, .{ .box = b, .line = li, .x0 = std.math.inf(f64), .x1 = -std.math.inf(f64), .starts = false, .ends = false });
             try open.append(scratch, spans.items.len - 1);
         }
+        // A block's line is each open box's, from side to side, as in Chrome
+        // and Safari (in Firefox as far as the block goes).
+        if (line.block) {
+            for (open.items) |si| {
+                spans.items[si].x0 = line.left;
+                spans.items[si].x1 = line.left + line.room;
+            }
+            continue;
+        }
         var text_span: ?usize = null;
         for (pieces[line.start..line.end]) |p| {
             switch (p.kind) {
@@ -875,7 +969,7 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
                         text_span = null;
                     }
                 },
-                .out_of_flow => {},
+                .out_of_flow, .block => {},
             }
         }
     }
@@ -896,9 +990,20 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
         first = end;
         const b = tree.get(box_index);
         rects.clearRetainingCapacity();
+        // Its rectangle without the lines of the blocks in it.
+        var area: ?platform.Rect = null;
+        var on_block_line = false;
         for (own) |sp| {
             const line = lines[sp.line];
             if (!line.visible and b.kind == .text) continue;
+            if (b.kind == .inline_box and (line.block or !line.visible)) {
+                // A line with nothing on it has no height, nor has what is on
+                // it.
+                const from = if (std.math.isInf(sp.x0)) line.left else sp.x0;
+                try rects.append(scratch, .{ .x = from, .y = line.top, .width = if (line.block) sp.x1 - from else 0, .height = line.height });
+                if (line.block) on_block_line = true;
+                continue;
+            }
             const font = Font.of(b.style);
             const ascent = font.ascent();
             const descent = font.descent();
@@ -915,7 +1020,9 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
                 rect.height += b.padding[top] + b.padding[bottom] + border[top] + border[bottom];
             }
             try rects.append(scratch, rect);
+            area = if (area) |a| around(a, rect) else rect;
         }
+        if (on_block_line) try tree.setLineArea(ctx.allocator, box_index, area orelse .{});
         // In the box's own slots while they are enough (Tree.reserveFragments).
         const slots = try tree.reserveFragments(ctx.allocator, box_index, @intCast(rects.items.len));
         @memcpy(slots, rects.items);
@@ -923,23 +1030,22 @@ fn collectFragments(ctx: *block.Context, scratch: Allocator, index: Index, piece
         // union of its fragments.
         if (b.fragment_count > 0) {
             const frags = tree.fragmentsOf(b);
-            var x0 = frags[0].x;
-            var y0 = frags[0].y;
-            var x1 = frags[0].x + frags[0].width;
-            var y1 = frags[0].y + frags[0].height;
-            for (frags[1..]) |r| {
-                x0 = @min(x0, r.x);
-                y0 = @min(y0, r.y);
-                x1 = @max(x1, r.x + r.width);
-                y1 = @max(y1, r.y + r.height);
-            }
-            b.x = x0;
-            b.y = y0;
-            b.width = x1 - x0;
-            b.height = y1 - y0;
+            var whole = frags[0];
+            for (frags[1..]) |r| whole = around(whole, r);
+            b.x = whole.x;
+            b.y = whole.y;
+            b.width = whole.width;
+            b.height = whole.height;
         }
     }
     _ = index;
+}
+
+/// The rectangle around two.
+fn around(a: platform.Rect, b: platform.Rect) platform.Rect {
+    const x = @min(a.x, b.x);
+    const y = @min(a.y, b.y);
+    return .{ .x = x, .y = y, .width = @max(a.x + a.width, b.x + b.width) - x, .height = @max(a.y + a.height, b.y + b.height) - y };
 }
 
 /// The min-content and max-content widths of `index`'s inline content
@@ -960,13 +1066,17 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
     var trailing_space: f64 = 0;
     for (flat.items) |p| {
         switch (p.kind) {
-            .forced_break => {
+            .forced_break, .block => {
                 out.max = @max(out.max, line - trailing_space);
                 line = 0;
                 trailing_space = 0;
                 out.min = @max(out.min, run);
                 run = 0;
                 at_line_start = true;
+                if (p.kind == .block) {
+                    out.max = @max(out.max, p.width);
+                    out.min = @max(out.min, p.x);
+                }
             },
             .space => {
                 if (p.collapsible and at_line_start) continue;
@@ -1037,7 +1147,13 @@ fn flattenInto(collector: *Collector, parent: Index) Allocator.Error!void {
                 try flattenInto(collector, child);
                 try collector.emit(.{ .kind = .close, .box = child, .width = (margins[right] orelse 0) + c.style.border[right] + pad[right] });
             },
-            else => {
+            .block, .anonymous_block => {
+                const outer = try block.intrinsicOuter(collector.ctx, child);
+                // Its least width in `x`, which is no place here.
+                try collector.emit(.{ .kind = .block, .box = child, .width = outer.max, .x = outer.min });
+                collector.after_space = true;
+            },
+            .atomic_inline => {
                 const outer = try block.intrinsicOuter(collector.ctx, child);
                 try collector.emit(.{ .kind = .atomic, .box = child, .width = outer.max, .break_after = true });
                 collector.after_space = false;
