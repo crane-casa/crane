@@ -37,7 +37,7 @@ const body =
     \\<div id=under></div><div id=away class=row style="top: 200px">away</div><div id=pop popover style="inset: auto; left: 0; top: 230px">pop <i id=inner>inner</i></div>
 ;
 
-const Action = enum { hover_button, hover_label, hover_away, press_button, press_label, remove_label, let_go, focus_field, blur, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
+const Action = enum { hover_button, hover_label, hover_away, press_button, press_label, remove_label, let_go, focus_field, blur, focus_deep, remove_deep, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
 
 const Hand = struct {
     page: helpers.Page,
@@ -75,6 +75,8 @@ const Hand = struct {
                 user_input.keyUp(&self.keyboard, documentOf(self.page), key, .{});
             },
             .focus_field => try self.page.run("field.focus()"),
+            .focus_deep => try self.page.run("sub.previousElementSibling.insertAdjacentHTML('beforebegin', '<span id=box><input id=deep></span>'); deep.focus()"),
+            .remove_deep => try self.page.run("deep.remove()"),
             .focus_inner => try self.page.run("inner.tabIndex = -1; inner.focus()"),
             .blur => try self.page.run("document.activeElement.blur()"),
             .target => try self.page.run("location.hash = 'target'"),
@@ -133,6 +135,10 @@ test "what the focus shows is at its place at once" {
     try inPages(&.{ "#field:focus ~ #sub", "#outer:focus-within #sub", "#outer:has(:focus) #sub" }, &.{ .{ .focus_field, true }, .{ .blur, false }, .{ .focus_field, true }, .{ .key, true }, .{ .blur, false } });
     // A field shows that it has the focus however it came to it, a button after a key alone.
     try inPages(&.{"#outer:focus-visible #sub, #outer:has(:focus-visible) #sub"}, &.{ .{ .press_field, true }, .{ .blur, false }, .{ .focus_field, true }, .{ .blur, false } });
+}
+
+test "what is above a focused element that leaves the page is under the focus no more" {
+    try inPages(&.{ "#outer:focus-within #sub", "#box:focus-within ~ #sub", "#outer:has(:focus) #sub" }, &.{ .{ .focus_deep, true }, .{ .remove_deep, false }, .{ .hover_away, false } });
 }
 
 test "what an address's target shows is at its place at once" {
