@@ -13,4 +13,6 @@
 3. Ask both the same, a new pair for each question, and compare what they say, what they throw, and what a form sends, a selector matches and a copy says. Count the questions, and fail when there are too few (tests/html/ins653_made_on_demand_test.zig asks more than 3,000).
 4. In the code have one reader that gives the state or its defaults, and one that makes it, so that no reader has a branch of its own for "none".
 
+5. Count the reads as well, before the state is made and after. An answer that is right can come the long way: a form without its state said nothing of its names in the quick path, so each member read of a new form ran the generic one, 531 instructions more, until a benchmark of `form.action` showed it (GitHub #1044; found the same evening).
+
 **Takeaway**: **An object without its state yet is a new case for every reader there is: let the interface list the readers, and compare the two answers.**

@@ -265,8 +265,16 @@ pub fn isWrapperCollected(instance: *const Instance) bool {
 /// holder makes another, as Blink's weak processing clears a WeakMember in
 /// the very pause that found its object dead (lane nl687, GitHub #687).
 pub fn isCleanedUpOrCollected(instance: *const Instance) bool {
+    checkSaysSo(instance);
     const flags = read(instance);
     return flags.cleanup_complete or flags.wrapper_collected;
+}
+
+/// Debug builds: nobody asks one that is its wrapper's alone whether that is gone (`VTable.lone`, dead_objects.lone). It says so at its
+/// end, and until then it reads as if its wrapper stood.
+fn checkSaysSo(instance: *const Instance) void {
+    if (@import("builtin").mode != .debug or SlabAllocator.isDead(instance)) return;
+    if (instance.vtable.lone) std.debug.panic("instance_lifecycle: a {s} is asked whether its wrapper is gone, and dead_objects.lone says that nobody asks one that", .{instance.vtable.name});
 }
 
 /// `generationOf(instance) == generation` and not `isCleanupStarted`, in one read of the slot's stamp: a node its holder
@@ -277,6 +285,7 @@ pub inline fn isStillLive(instance: *const Instance, generation: u64) bool {
 
 /// `generationOf(instance) == generation` and not `isCleanedUpOrCollected`, in one read of the slot's stamp.
 pub inline fn isStillOffered(instance: *const Instance, generation: u64) bool {
+    checkSaysSo(instance);
     return SlabAllocator.isStill(instance, generation, comptime @bitCast(LifecycleFlags{ .cleanup_complete = true, .wrapper_collected = true }));
 }
 

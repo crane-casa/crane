@@ -430,6 +430,67 @@ test "bst598 first write: a style written again and again allocates nothing whil
     try helpers.onFreshThread(aWriteNobodyReadsAllocatesNothing);
 }
 
+fn aWholeTextTakesNoMemory() !void {
+    var counting: Counting = .{};
+    const page = try Page.open(counting.allocator(), markup);
+    defer page.close();
+    const text = "e.style.cssText = i % 2 ? 'left: 10px; color: red; margin: 1px' : 'left: 20px; color: rgb(1, 2, 3)';";
+    // The block's own list has room for all of them from the first few writes on.
+    try page.run("globalThis.e = made(red); for (let i = 0; i < 40; i++) { " ++ text ++ " }");
+    const before = counting.allocations.load(.acquire);
+    try page.run("for (let i = 0; i < 1000; i++) { " ++ text ++ " }");
+    const written = counting.allocations.load(.acquire) - before;
+    const again = counting.allocations.load(.acquire);
+    try page.run("for (let i = 0; i < 1000; i++) { i % 2 ? 'left: 10px' : 'left: 20px'; }");
+    const other = counting.allocations.load(.acquire) - again;
+    errdefer std.debug.print("1,000 style texts: {d} allocations; a loop that writes nothing: {d}\n", .{ written, other });
+    try testing.expect(written <= other + 20);
+    try page.expectText("e.getAttribute('style')", "left: 10px; color: red; margin: 1px;");
+}
+
+test "bst598 first write: a whole style text whose values are plain takes no memory, written again and again" {
+    try helpers.onFreshThread(aWholeTextTakesNoMemory);
+}
+
+test "bst598 first write: a style text is what its declarations say, however it is written" {
+    const page = try Page.open(testing.allocator, markup);
+    defer page.close();
+    // Each as cssText and as the attribute, on an element that had a style and on one that had none. A Debug build compares each that is
+    // read at one look with what its tokens declare.
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "left: 1px; color: red", "left: 1px; color: red;" },
+        .{ "COLOR : RED ;; Left:1PX", "color: red; left: 1px;" },
+        .{ "color: rgb(1, 2, 3); transform: translate(1px, 2px) scale(2)", "color: rgb(1, 2, 3); transform: translate(1px, 2px) scale(2);" },
+        .{ "left: 1px !important; left: 2px; top: 3px", "left: 1px !important; top: 3px;" },
+        .{ "left: 1px; left: 2px !important", "left: 2px !important;" },
+        .{ "margin: 1px 2px; margin-left: 3px", "margin: 1px 2px 1px 3px;" },
+        .{ "color red; left: 1px; : 3px; top", "left: 1px;" },
+        // A `;` in a block ends nothing, and one that is not closed takes the rest.
+        .{ "left: 1px; (a; color: red", "left: 1px;" },
+        .{ "left: 1px; (a; b) c; color: red", "left: 1px; color: red;" },
+        .{ "left: calc(1px; color: red", "" },
+        .{ "left: 1px); color: red", "color: red;" },
+        .{ "left: 1px; ) color: red; top: 2px", "left: 1px; top: 2px;" },
+        .{ "color: rgb(1, 2, 3; left: 1px", "" },
+        .{ "left: 5; color: nonsense; top: 1px", "top: 1px;" },
+        .{ "--x: 1; left: 1px", "--x: 1; left: 1px;" },
+        .{ "left: 1px /* a; b */; color: red", "left: 1px; color: red;" },
+        .{ "font-family: \"a;b\", serif; left: 1px", "font-family: \"a;b\", serif; left: 1px;" },
+        .{ "border: 1px solid red; border-radius: 2px", "border: 1px solid red; border-radius: 2px;" },
+        .{ "left: 1px; top: 2px; width: 3px; height: 4px; color: red; opacity: 0.5; z-index: 7", "left: 1px; top: 2px; width: 3px; height: 4px; color: red; opacity: 0.5; z-index: 7;" },
+        .{ "transition: left 1s; animation-name: a", "transition: left 1s; animation-name: a;" },
+        .{ "", "" },
+        .{ " ; ", "" },
+    }) |of| {
+        var source: [512]u8 = undefined;
+        try page.expectText(try std.fmt.bufPrint(&source,
+            \\const text = '{s}', e = made(red), n = made(() => {{}}), a = made(red), b = made(() => {{}});
+            \\e.style.cssText = text; n.style.cssText = text; a.setAttribute('style', text); b.setAttribute('style', text);
+            \\const all = [e, n, a, b].map((x) => x.style.cssText); all.every((x) => x === all[0]) ? all[0] : JSON.stringify(all)
+        , .{of[0]}), of[1]);
+    }
+}
+
 /// How many allocations the end of 200 elements takes that `script` made and let go of.
 fn allocationsOfTheEnd(page: Page, counting: *Counting, comptime script: []const u8) !usize {
     try page.run("(() => { for (let i = 0; i < 200; i++) { " ++ script ++ " } })(); main.textContent = '';");

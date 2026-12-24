@@ -62,8 +62,9 @@ inline fn blockIn(element: *runtime.Instance, state: *element_style.ElementStyle
         .blocked => {},
         .unparsed => {
             const data = element_data.of(element) orelse return null;
-            if (data.findAttribute(null, "style")) |entry| {
-                try engine.reparseInline(element, state, entry.value, quirksOf(element));
+            if (data.indexOfLocal("style")) |index| {
+                const value = data.valueAt(index).?;
+                if (!try engine.reparsePlain(element, state, value)) try engine.reparseInline(element, state, value, quirksOf(element));
             } else {
                 // No attribute, as every element that script makes begins.
                 state.inline_state = .parsed;
@@ -212,16 +213,65 @@ pub fn setSupportedProperty(element: *runtime.Instance, property: css.properties
     if (changed) try edit.end();
 }
 
+/// The block of the element whose style state is at `slot`, for a write that is no script's to see until it is done (`writePlain`): as
+/// it stands, or parsed and made now. Null for an instance with no style state.
+pub inline fn blockToWrite(element: *runtime.Instance, slot: *?*element_style.ElementStyle) Allocator.Error!?*DeclarationBlock {
+    if (slot.*) |state| if (state.inline_state == .parsed) if (state.inline_block) |*block| return block;
+    return firstBlock(element);
+}
+
+noinline fn firstBlock(element: *runtime.Instance) Allocator.Error!?*DeclarationBlock {
+    const state = element_style.ofWritten(element) orelse return null;
+    // An element that script made and gives its first style: nothing is there to parse, and the block is as it was made.
+    if (state.inline_state == .unparsed and !element_style.hasStyleAttribute(element)) if (state.inline_block) |*block| if (block.entries.items.len == 0) {
+        state.inline_state = .parsed;
+        return block;
+    };
+    return blockIn(element, state);
+}
+
+/// `property` set to `given` in `block`, an element's own, when that is read at one look (css.plain_values) or takes the property out: whether
+/// it changed the block. Null, and nothing is done, for a text that the grammar is to read. What a script's `element.style.left = '10px'` does
+/// to the declarations (CSSOM 6.6.2: setProperty() of the property with the value, and no priority).
+pub inline fn writePlain(block: *DeclarationBlock, property: css.properties.Property, given: *const element_attributes.StyleGiven) Allocator.Error!?bool {
+    switch (given.*) {
+        .text => |text| {
+            // setProperty step 3: "If value is the empty string, invoke removeProperty() with property as argument and return."
+            if (text.len == 0) return block.removeSupportedProperty(property);
+            return switch (property) {
+                .longhand => |l| block.setPlainText(l, text),
+                .shorthand => |s| writePlainSet(block, s, text),
+            };
+        },
+        .number => |number| {
+            if (property != .longhand) return null;
+            const value = css.plain_values.ofNumber(property.longhand, number) orelse return null;
+            checkNumber(property.longhand, number, value);
+            return try block.setPlain(property.longhand, value);
+        },
+    }
+}
+
+noinline fn writePlainSet(block: *DeclarationBlock, s: css.properties.Shorthand, text: []const u8) Allocator.Error!?bool {
+    const set = try css.plain_values.readSet(block.allocator, s, text) orelse return null;
+    defer set.release();
+    return try block.setPlainSet(s, &set, false);
+}
+
+/// Debug: `value` is what the text of `number` gives `l`.
+inline fn checkNumber(l: css.properties.Longhand, number: f64, value: css.style_values.Value) void {
+    if (builtin.mode != .debug) return;
+    var room: [32]u8 = undefined;
+    css.properties.checkPlain(l, @import("infra").number.numberToString(&room, number), value);
+}
+
 /// `setSupportedProperty` with the text of the script Number `number`, when that
 /// needs none (css.plain_values.ofNumber). False, and nothing is done, where the
 /// text has to say.
 pub fn setSupportedNumber(element: *runtime.Instance, property: css.properties.Property, number: f64) (Allocator.Error || element_attributes.Error)!bool {
     if (property != .longhand) return false;
     const value = css.plain_values.ofNumber(property.longhand, number) orelse return false;
-    if (builtin.mode == .debug) {
-        var room: [32]u8 = undefined;
-        css.properties.checkPlain(property.longhand, @import("infra").number.numberToString(&room, number), value);
-    }
+    checkNumber(property.longhand, number, value);
     const edit = try Edit.begin(element) orelse return true;
     if (try edit.block.setPlain(property.longhand, value)) try edit.endOf(true);
     return true;
@@ -231,6 +281,8 @@ pub fn setSupportedNumber(element: *runtime.Instance, property: css.properties.P
 /// setter, after its readonly check).
 pub fn setCssText(element: *runtime.Instance, text: []const u8) (Allocator.Error || element_attributes.Error)!void {
     const edit = try Edit.begin(element) orelse return;
+    // A text whose every value is read at one look names no resource.
+    if (try edit.block.setPlainCssText(text)) return edit.endOf(true);
     var context = try edit.parseContext(text);
     defer context.deinit();
     try edit.block.setCssText(context.options(), text);

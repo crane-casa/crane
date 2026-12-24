@@ -186,6 +186,7 @@ pub const custom_functions = @import("custom_functions.zig");
 pub const pending_values = @import("pending_values.zig");
 /// CSS Variables 1: custom property values, specified and computed.
 pub const custom_properties = @import("custom_properties.zig");
+pub const custom_reads = @import("custom_reads.zig");
 /// GH #426: custom property records reused across elements with the same
 /// inputs (Ladybird's StoreCache design).
 pub const custom_store_cache = @import("custom_store_cache.zig");

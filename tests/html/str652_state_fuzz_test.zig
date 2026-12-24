@@ -104,9 +104,10 @@ fn walk() !void {
                 user_input.keyUp(&keyboard, documentOf(page), key, .{});
             }
             // Two steps in the layout as it was kept through the one before, and the third
-            // beside one made anew.
+            // beside one made anew. In every other page nobody asks for the layout after the
+            // two, and what the pointer moved in all three is told together.
             if (step % 3 != 0) {
-                try page.run("boxes()");
+                if (round % 2 == 0) try page.run("boxes()");
                 continue;
             }
             const wrong = try page.evaluate("differs()");

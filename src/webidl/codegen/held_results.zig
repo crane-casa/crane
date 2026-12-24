@@ -155,6 +155,22 @@ pub const kept = [_]Kept{
     relList("HTMLFormElement"),
     relList("SVGAElement"),
     .{
+        .definer = "Node",
+        .attribute = "childNodes",
+        .view = "child_nodes",
+        .field = "child_nodes_object",
+        .chain = &.{"NodeList"},
+        .spec = "DOM 4.4: \"The childNodes getter steps are to return a NodeList rooted at this matching only children.\" Its nodes are the node's children at each read.",
+    },
+    .{
+        .definer = "ParentNode",
+        .attribute = "children",
+        .view = "children",
+        .field = "children_object",
+        .chain = &.{"HTMLCollection"},
+        .spec = "DOM 4.2.6: \"The children getter steps are to return an HTMLCollection collection rooted at this matching only element children.\" Its elements are the node's children at each read.",
+    },
+    .{
         .definer = "Element",
         .attribute = "part",
         .view = "part",

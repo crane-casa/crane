@@ -3392,4 +3392,13 @@ pub const Document = struct {
             return error.NotImplemented;
         }
     }
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_children", "HTMLCollection", "children_object", "children", 7 },
+    };
 };

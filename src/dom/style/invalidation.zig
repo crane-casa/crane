@@ -193,7 +193,8 @@ pub const Relation = packed struct(u8) {
 /// local name; or, when it names none, one of each argument's of an :is()
 /// or :where() in it whose every argument's subject compound has one
 /// (Blink's ExtractInvalidationSetFeaturesFromSelectorList: NarrowToFeatures
-/// when all_sub_selectors_have_features) - or `whole` when there are none.
+/// when all_sub_selectors_have_features); or, for a :link, the names of the
+/// elements that can be one - or `whole` when there are none.
 const Subject = union(enum) { whole, keys: SubjectKeys };
 
 const SubjectKeys = struct {
@@ -1184,6 +1185,15 @@ pub const Features = struct {
                     if (all) return true;
                     keys.len = mark;
                 },
+                // A hyperlink is an a or an area (element_data.isHyperlink). The browser's
+                // own sheet asks whether one is pressed, and no other element is.
+                .Link, .AnyLink, .Visited => {
+                    const mark = keys.len;
+                    for ([_][]const u8{ "a", "area" }) |tag| {
+                        if (!keys.add(try self.internSubjectKey(.tag, tag) orelse break)) break;
+                    } else return true;
+                    keys.len = mark;
+                },
                 else => {},
             },
             else => {},
@@ -1886,10 +1896,27 @@ inline fn invalidateIn(node: *NodeBase, document_base: ?*NodeBase, subject_only:
     // (GitHub #547). One bit test on a document never laid out.
     if (document_base) |document| layoutHears(node, document);
     const state = styleOf(node) orelse return true;
-    return invalidateState(node, state, subject_only);
+    return invalidateState(node, state, subject_only, null);
 }
 
-fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_only: bool) bool {
+/// `node`, an element below `above` in the flat tree, reads a custom property that
+/// has another value there (custom_carry.zig): its next read resolves it again, as
+/// after a change of its own that no other element's rules name, and the next update
+/// walks it. The ancestors are marked for that up to `above`, whose own mark leads
+/// there, or whose update is the one under way. False when one cannot be.
+pub fn markReader(node: *NodeBase, state: *element_style.ElementStyle, document: *NodeBase, above: *NodeBase) bool {
+    layoutHears(node, document);
+    // The rules that match it are the ones that did: none matches by a custom
+    // property but in a container's style query, and where one asks for a name that
+    // changed, everything below is resolved (engine.carryCustoms).
+    const rules_moved = state.known.rules_moved;
+    defer state.known.rules_moved = rules_moved;
+    return invalidateState(node, state, true, above);
+}
+
+/// `invalidate` of the element `state` is of. `above`: an ancestor that needs no
+/// mark, nor what is above it.
+fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_only: bool, above: ?*NodeBase) bool {
     // Nothing cached: the next read resolves it anyway, and no update since
     // the last one that resolved everything has (see engine.recalculateStyles).
     const cached = if (state.cached) |*c| c else return true;
@@ -1905,6 +1932,7 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
     state.walk.subtree = true;
     var at = node;
     while (shadowIncludingParentElement(at)) |parent| {
+        if (parent == above) break;
         if (parent.registeredInstance() == null) return false;
         const parent_state = styleOf(parent) orelse return false;
         if (parent_state.walk.descendants) break;
@@ -1923,6 +1951,14 @@ inline fn styleOf(node: *NodeBase) ?*element_style.ElementStyle {
         return null;
     }
     return element_style.existingOfNode(node);
+}
+
+/// Whether no style of `node` or of a pseudo-element of it is there: an attribute of its own that no other element's style asks
+/// for makes none another, and the first style that it gets is made from what it has then. A page gives a new element its
+/// classes and its data after it put it in the document as often as before.
+inline fn hasNoStyle(node: *NodeBase) bool {
+    const state = styleOf(node) orelse return true;
+    return state.cached == null;
 }
 
 /// The layout of `document`, `node`'s, if it was laid out, reads its style again.
@@ -2074,7 +2110,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
         if (audits and !changeAsBefore(features, which, &of).eql(&.{})) invariant.fail(@src(), "a change of names and values that no selector mentions reaches something by their texts");
         if (which == .style) {
             if (invalidateOwn(node, document_base, engine, styleOf(node))) handled(engine);
-        } else if (features.isUnread(&of, which)) {
+        } else if (hasNoStyle(node) or features.isUnread(&of, which)) {
             engine.domChangesUnread(1);
             return false;
         } else if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
@@ -2084,7 +2120,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     features.noteSerial(node);
     var change = changeOf(features, numbers, which, &of);
     // A class more or less beside one that is mentioned, and no rule for it.
-    if (change.relation == Relation{} and reads.isNobodyElse() and features.isUnread(&of, which)) {
+    if (change.relation == Relation{} and reads.isNobodyElse() and (hasNoStyle(node) or features.isUnread(&of, which))) {
         engine.domChangesUnread(1);
         return false;
     }
@@ -2252,92 +2288,126 @@ fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) bool
     return invalidateSiblings(node, relation);
 }
 
-/// A state (`Designation`) moves in the document whose own node is `document`, from some
-/// elements to others: `reach` for each of them, then `end`. Their styles, and those
-/// that the sheets reach from them for the state, are invalidated, and the document's
-/// layout hears of each. A style that read the state is found stale by its key without
-/// this, whenever it is read (element_style.Key.singletons, StyleEngine.observeTopLayer,
-/// observeFocusVisible) - but the layout keeps what it has read, so a menu that
-/// `.menu:hover > ul` shows had no box until something else changed (GitHub #1053).
-pub const Moving = struct {
-    document: *NodeBase,
-    engine: *engine_mod.StyleEngine,
-    /// Null when every style of the document is told to be stale at the end.
-    reached: ?struct { features: *Features, place: *Designated },
-    /// Some style may have been marked stale.
-    marked: bool = false,
+/// What the sheets of a document ask of a state that something designates an element to
+/// (`Designation`), for its layout. A style that asked for the state is found stale by its
+/// key whenever it is read (element_style.Key.singletons, StyleEngine.observeTopLayer,
+/// observeFocusVisible), and no mark is put on it: a mark would say that a style may be
+/// another where only the pointer has been there and gone (GitHub #1090). The layout keeps
+/// what it has read, and has to hear of each element that may be styled otherwise: a menu
+/// that `.menu:hover > ul` shows had no box until something else changed (GitHub #1053).
+/// Who tells it, and when: dom/style/designations.zig.
+pub const StateReads = struct {
+    /// Null where that is not modelled, as for `stateChanged`: whatever asks for the state may be anywhere.
+    known: ?struct { features: *Features, place: *const Designated },
 
-    /// Null when nobody has to hear: no layout of the document is kept, or no
-    /// selector reads the state.
-    pub fn begin(document: *NodeBase, state: Designation) ?Moving {
-        const counts = refcount.countsOfDocumentNode(document) orelse return null;
-        if (!counts.version.layout_watch) return null;
-        const engine = engineOfNode(document) orelse return null;
+    /// Null where no selector asks for `state`.
+    pub fn of(engine: *engine_mod.StyleEngine, state: Designation) ?StateReads {
         if (!engine.hasActiveSheets()) return null;
-        const whole: Moving = .{ .document = document, .engine = engine, .reached = null };
-        // As for `stateChanged`: what this does not model.
-        if (engine.resolving or !countsSerials(engine, document)) return whole;
-        const features = featuresOf(engine) orelse return whole;
-        if (features.opaque_selector) return whole;
+        if (engine.resolving) return .{ .known = null };
+        const features = featuresOf(engine) orelse return .{ .known = null };
+        if (features.opaque_selector) return .{ .known = null };
         const place = &features.designated[@backingInt(state)];
         if (!place.read) return null;
-        return .{ .document = document, .engine = engine, .reached = .{ .features = features, .place = place } };
+        return .{ .known = .{ .features = features, .place = place } };
     }
 
-    /// `node` has come to the state or lost it. One of another document, or of none, has
-    /// no box here.
-    pub fn reach(self: *Moving, node: *NodeBase) void {
-        const reached = self.reached orelse return;
-        if (!node.is_connected or node.getNodeDocument() != self.document) return;
-        if (!reached.place.readers.whole) {
-            const readers: Probe = .of(&.{&reached.place.readers});
-            if (!readers.carriedBy(node)) return;
+    /// Whether some selector may ask for the state of `node`.
+    pub fn mayAsk(self: StateReads, node: *NodeBase) bool {
+        const known = self.known orelse return true;
+        if (known.place.readers.whole) return true;
+        const probe: Probe = .of(&.{&known.place.readers});
+        return probe.carriedBy(node);
+    }
+
+    /// `node`, an element of the document whose own node is `document`, has come to the state
+    /// or lost it: the document's layout, which is kept, hears of it and of each element that
+    /// the sheets reach from it. False where that is not modelled.
+    pub fn tell(self: StateReads, document: *NodeBase, node: *NodeBase) bool {
+        const known = self.known orelse return false;
+        const reports: Reports = .{ .features = known.features, .document = document };
+        if (inUseShadowTreeOf(node, document)) {
+            // As for `invalidateUseTree`: the use element, with the whole of its instance tree.
+            var root = node;
+            while (root.parent_node) |parent| root = parent;
+            const host = shadowHostOf(root) orelse return false;
+            if (host.is_connected) reports.all(host);
+            return true;
         }
-        self.marked = true;
-        if (inUseShadowTreeOf(node, self.document)) {
-            if (!invalidateUseTree(node)) self.reached = null;
-            return;
+        const relation = known.place.relation;
+        if (relation.document) return false;
+        if (relation.in_has) {
+            if (known.features.has_opaque) return false;
+            const parent = node.parent_node orelse return false;
+            if (!eachHasAnchor(reports, parent, elementSibling(node, false), Reports.anchor)) return false;
         }
-        reached.features.noteSerial(node);
-        if (!designationReaches(reached.features, reached.place, node)) self.reached = null;
-    }
-
-    /// What moved cannot be told element by element: every style of the document may be another.
-    pub fn everything(self: *Moving) void {
-        self.reached = null;
-    }
-
-    /// The marks are counted, as those of any state are: a read that was proven before
-    /// them is not after (engine.ReadProof). What is designated does not say so by itself,
-    /// for it may be again what it was then.
-    pub fn end(self: *Moving) void {
-        const document = self.document.registeredInstance() orelse return;
-        if (self.reached == null) self.engine.notifyDynamicStateChanged(document) else if (self.marked) self.engine.stateChangeHandled(document);
+        reports.from(node, relation, &known.place.subjects);
+        return true;
     }
 };
 
-/// The styles that `node`'s coming to the state of `place`, or losing it, reaches,
-/// invalidated: its own, and what the relations of the compounds that read it reach from
-/// it, as `attributeChanged` does for a name. False when that is not modelled.
-fn designationReaches(features: *Features, place: *Designated, node: *NodeBase) bool {
-    const relation = place.relation;
-    if (relation.document) return false;
-    if (relation.in_has) {
-        if (features.has_opaque) return false;
-        const parent = node.parent_node orelse return false;
-        if (!walkHasAnchors(features, parent, elementSibling(node, false))) return false;
+/// The layout of the document whose own node is `document` hears of elements that a state
+/// reaches: the ones whose styles `invalidate` and its walks mark for a change of a name.
+const Reports = struct {
+    features: *const Features,
+    document: *NodeBase,
+
+    /// `element`, whose own style may be another. What inherits from it hears of that when
+    /// the style is made again (engine.resolvedStyle).
+    fn own(self: Reports, element: *NodeBase) void {
+        // `host:hover::part(name)` is a rule of the host's for an element in its shadow tree.
+        if (element.is_shadow_host and self.features.uses_part) return self.all(element);
+        layoutIsTold(element, self.document);
     }
-    const by_sets = relation.ancestor and !node.is_shadow_host and !place.subjects.whole;
-    var own = relation;
-    if (by_sets) own.ancestor = false;
-    if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return false;
-    if (by_sets) {
-        var sets: SetList = .{};
-        _ = sets.add(&place.subjects);
-        if (!invalidateDescendantsOnce(features, node, &sets)) return false;
+
+    /// `root`, and every element in it.
+    fn all(self: Reports, root: *NodeBase) void {
+        var at: ?*NodeBase = root;
+        while (at) |node| : (at = nextInSubtree(node, root, true)) if (node.node_type == NodeBase.ELEMENT_NODE) layoutIsTold(node, self.document);
     }
-    return invalidateSiblings(node, relation);
-}
+
+    /// `element`, and what `relation` reaches from it: of what is in it, the elements that
+    /// carry a key of `subjects` - all of them, in a shadow host's, where a rule may name a
+    /// slot and style what is slotted.
+    fn from(self: Reports, element: *NodeBase, relation: Relation, subjects: *const Subjects) void {
+        if (relation.ancestor and (subjects.whole or element.is_shadow_host)) {
+            self.all(element);
+        } else {
+            self.own(element);
+            if (relation.ancestor) {
+                const probe: Probe = .of(&.{subjects});
+                var at = nextInSubtree(element, element, true);
+                while (at) |node| : (at = nextInSubtree(node, element, true)) {
+                    if (node.node_type == NodeBase.ELEMENT_NODE and probe.carriedBy(node)) self.own(node);
+                }
+            }
+        }
+        // As `invalidateSiblings`.
+        if (relation.any_siblings) {
+            var at = elementSibling(element, false);
+            while (at) |node| : (at = elementSibling(node, false)) self.sibling(node, relation);
+        }
+        if (relation.any_siblings or relation.following_siblings) {
+            var at = elementSibling(element, true);
+            while (at) |node| : (at = elementSibling(node, true)) self.sibling(node, relation);
+        } else if (relation.next_sibling) {
+            if (elementSibling(element, true)) |node| self.sibling(node, relation);
+        }
+    }
+
+    fn sibling(self: Reports, node: *NodeBase, relation: Relation) void {
+        if (relation.sibling_subtree) self.all(node) else self.own(node);
+    }
+
+    /// As `invalidateHasAnchor`: an element whose :has() may match otherwise.
+    fn anchor(self: Reports, element: *NodeBase, structure: element_style.ElementStyle.Structure) bool {
+        if (structure.has_non_subject_anchor) {
+            self.from(element, self.features.has_outer, &self.features.has_subjects);
+        } else if (structure.has_anchor) {
+            self.own(element);
+        }
+        return true;
+    }
+};
 
 /// The engine's Features for the active sheets (`invalidationFeatures`),
 /// writable: the engine keeps it as `StyleEngine.Rare.invalidation.features`
@@ -2448,7 +2518,7 @@ inline fn invalidateOwn(node: *NodeBase, document_base: *NodeBase, engine: *engi
     const its = state orelse return true;
     const rules_moved = its.known.rules_moved;
     defer its.known.rules_moved = rules_moved;
-    return invalidateState(node, its, !node.is_shadow_host);
+    return invalidateState(node, its, !node.is_shadow_host, null);
 }
 
 /// A change handled (StyleEngine.domChangeHandled).
@@ -3382,6 +3452,11 @@ fn attributesAreArgumentsByText(features: *const Features, data: element_data.Vi
 /// False to leave the change to the document: an anchor `invalidate`
 /// cannot mark.
 fn walkHasAnchors(features: *Features, from: *NodeBase, before: ?*NodeBase) bool {
+    return eachHasAnchor(features, from, before, invalidateHasAnchor);
+}
+
+/// The walk of `walkHasAnchors`: `reached` is given `whom`, and each anchor with its structure.
+fn eachHasAnchor(whom: anytype, from: *NodeBase, before: ?*NodeBase, comptime reached: fn (@TypeOf(whom), *NodeBase, element_style.ElementStyle.Structure) bool) bool {
     var parent = from;
     var scan = before;
     while (true) {
@@ -3395,10 +3470,10 @@ fn walkHasAnchors(features: *Features, from: *NodeBase, before: ?*NodeBase) bool
                 while (at) |sibling| : (at = elementSibling(sibling, false)) {
                     if (sibling.registeredInstance() == null) return false;
                     const sibling_state = styleOf(sibling) orelse continue;
-                    if (!invalidateHasAnchor(features, sibling, sibling_state.structure)) return false;
+                    if (!reached(whom, sibling, sibling_state.structure)) return false;
                 }
             };
-            if (!invalidateHasAnchor(features, holder, holder_state.structure)) return false;
+            if (!reached(whom, holder, holder_state.structure)) return false;
         }
         if (host != null) return true;
         scan = elementSibling(parent, false);
