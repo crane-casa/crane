@@ -245,6 +245,30 @@ test "an element that leaves the document leaves the place that it was scrolled 
     , "ok");
 }
 
+test "a change that leaves every style of the document stale is seen at the next read, though the layout is told nothing of it" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try open();
+    defer browser.deinit();
+    try expectAnswer(browser,
+        \\(() => {
+        \\  const wrong = [], is = (what, want) => { const got = last.offsetHeight; if (got !== want) wrong.push(what + ': ' + got + ', not ' + want); }, many = (e) => { for (let k = 0; k < 5; k++) { e.append(p); p.remove(); } last.offsetHeight; };
+        \\  // The argument of each :has() can match above its anchor, so whatever changes may change any element's style.
+        \\  const sheet = document.head.appendChild(document.createElement('style')); last.style.display = 'block';
+        \\  sheet.textContent = '#last { height: 10px } body:has(:is(html i)) #last { height: 40px } body:has(:is(html .on)) #last { height: 50px } body:has(:is(html [data-k])) #last { height: 60px }';
+        \\  const italic = document.createElement('i'); is('at first', 10);
+        \\  for (let round = 0; round < 3; round++) {
+        \\    // In a parent with no box, whose list no pass reads.
+        \\    many(hidden); hidden.append(italic); is('in a hidden parent', 40); italic.remove(); is('out of it', 10);
+        \\    many(host); host.append(italic); is('in a parent with a box', 40); italic.remove(); is('out of that', 10);
+        \\    // What no box is made from.
+        \\    words.className = 'on'; is('a class', 50); words.className = ''; is('no class', 10); rect.setAttribute('data-k', round); is('data', 60); rect.removeAttribute('data-k'); is('no data', 10);
+        \\    hidden.className = 'no on'; is('the class of one with no box', 50); hidden.className = 'no'; is('and gone', 10);
+        \\  }
+        \\  sheet.remove(); last.removeAttribute('style'); return wrong.join('\n') || 'ok';
+        \\})()
+    , "ok");
+}
+
 /// The page of the random rounds: `seed` chooses each step. Many changes between two reads, most of them of a few parents.
 const rounds =
     \\(() => {
