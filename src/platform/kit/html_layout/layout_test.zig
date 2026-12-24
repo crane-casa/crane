@@ -2600,6 +2600,33 @@ test "a button made with <input> is as large as what it says (HTML 15.5.12; GitH
     try testing.expectEqual(@as(?u64, button), try f.hit(25, 5));
 }
 
+test "the root of a drawing has a box, and nothing in it has; its client box is the viewport's (SVG 2 7.2, CSSOM View 6; GitHub #1118)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const root_node = try f.tree.element(TestTree.document.id, "svg", sized(test_tree.block(), 200, 100));
+    f.tree.at(root_node).namespace = .svg;
+    var shapes: [2]u64 = undefined;
+    for (&shapes) |*shape| {
+        shape.* = try f.tree.element(root_node, "g", test_tree.inlineBox());
+        f.tree.at(shape.*).namespace = .svg;
+        _ = try f.tree.text(shape.*, "XXXX");
+    }
+    f.start();
+    try expectRect(.{ .x = 0, .y = 0, .width = 200, .height = 100 }, try f.rect(root_node));
+    for (shapes) |shape| try testing.expectError(error.NoBox, f.rect(shape));
+    try testing.expectEqual(@as(usize, 1), f.layout.documents.get(TestTree.document.id).?.tree.liveCount());
+    const box = f.layout.layoutBox(TestTree.document, .{ .id = root_node }).?;
+    try testing.expectEqual(f.tree.viewport.width, box.client.width);
+    try testing.expectEqual(f.tree.viewport.height, box.client.height);
+    // A shape that comes, and one that goes, make no box either.
+    const more = try f.tree.element(root_node, "rect", test_tree.block());
+    f.layout.invalidate(TestTree.document, .{ .id = root_node }, .inserted, .{ .id = more });
+    f.tree.remove(shapes[0]);
+    f.layout.invalidate(TestTree.document, .{ .id = root_node }, .removed, .{ .id = shapes[0] });
+    try expectRect(.{ .x = 0, .y = 0, .width = 200, .height = 100 }, try f.rect(root_node));
+    try testing.expectEqual(@as(usize, 1), f.layout.documents.get(TestTree.document.id).?.tree.liveCount());
+}
+
 test "boxes that white-space keeps on one line are on one line, and count as one in the width of what is around them (CSS Text 3 5.1, CSS Sizing 3 5.1)" {
     for ([_]bool{ false, true }) |wraps| {
         var f = try Fixture.init();
