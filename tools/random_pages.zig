@@ -365,6 +365,7 @@ const script =
     \\    return [of(o.height), ...[...c.querySelectorAll('*')].map(e => [...e.getClientRects()].map(r => [of(r.x - o.x), of(r.y - o.y), of(r.width), of(r.height)].join()).join('+'))].join(';');
     \\  }).join('|');
     \\  document.body.textContent = 'boxes ' + said + ' end';
+    \\  document.body.id = 'said';
     \\})()</script>
 ;
 
@@ -498,7 +499,7 @@ const Browsers = struct {
             self.pages += 1;
             const profile = try std.fmt.allocPrint(arena, "--user-data-dir={s}/profile", .{std.fs.path.dirname(real).?});
             const by_chrome = try self.dump(arena, &.{ self.options.chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run", "--hide-scrollbars", "--force-device-scale-factor=1", "--window-size=800,600", "--virtual-time-budget=10000", profile, "--dump-dom", url });
-            const by_crane = try self.dump(arena, &.{ self.options.crane, "--viewport=800x600", "--dump-dom", url });
+            const by_crane = try self.dump(arena, &.{ self.options.crane, "--viewport=800x600", "--wait-selector=#said", "--dump-dom", url });
             @memcpy(chrome_said[at..][0..some.len], try self.said("chrome", arena, by_chrome, some.len));
             @memcpy(crane_said[at..][0..some.len], try self.said("crane", arena, by_crane, some.len));
         }
