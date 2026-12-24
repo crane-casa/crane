@@ -46,8 +46,9 @@ pub const InternalState = struct {
     /// The state of the root's document that `elements` were found in.
     seen: live_collections.Seen = .{},
     /// By link: what was found stands across reads (`Link.get`). None of a node's `children`, which the node finds by itself
-    /// (`Elements`).
+    /// (`Elements`). All of them, or the first ones, up to the one that script asked for last (`elementsTo`).
     elements: live_collections.LinkList = .{},
+    complete: bool = false,
     /// Where script's names were found among `elements`; of a node's `children`, the node has that (`childNames`).
     answers: name_answers.NameAnswers = .{},
     /// Which of its document's numbers the elements stand by, and that script asks for them by their names, so that they stand no longer
@@ -71,7 +72,7 @@ pub const InternalState = struct {
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{"length"});
-            runtime.endKnowsFields(InternalState, &.{ "collection", "root", "what", "seen", "elements", "answers", "by", "by_name", "checked_at" });
+            runtime.endKnowsFields(InternalState, &.{ "collection", "root", "what", "seen", "elements", "complete", "answers", "by", "by_name", "checked_at" });
         }
         const self: *const InternalState = &state._embedded;
         return self.what != .children and self.what.outsideBytes() == 0 and self.elements.outsideBytes() == 0 and self.answers.table == null and
@@ -164,6 +165,14 @@ const What = union(enum) {
     };
 
     const Named = struct { name: []const u8, kind: live_collections.NamedKind };
+
+    /// Whether it is found by one walk of the elements below its root, in tree order, which can stop and go on.
+    fn isWalked(self: *const What) bool {
+        return switch (self.*) {
+            .every, .qualified_name, .html_qualified_name, .in_namespace, .class_names, .document => true,
+            .nothing, .children, .named, .controls, .options, .table => false,
+        };
+    }
 
     fn deinit(self: *What, allocator: std.mem.Allocator) void {
         switch (self.*) {
@@ -355,6 +364,9 @@ const Taken = struct {
     elements: *live_collections.LinkList,
     batch: [32]Link = undefined,
     waiting: usize = 0,
+    /// How many it takes before it stops, and how many of those the batch has room for.
+    left: usize = std.math.maxInt(usize),
+    room: usize = 32,
     failed: bool = false,
     /// A Debug build's comparison (`checkFound`), which is no filling to a test's counts.
     checks: bool = false,
@@ -364,19 +376,27 @@ const Taken = struct {
         if (comptime builtin.is_test) if (!self.checks) dom.work_counts.add(.list_elements);
     }
 
+    /// No more than `most` elements.
+    fn stopAfter(self: *Taken, most: usize) void {
+        self.left = most;
+        self.room = @min(self.batch.len, most);
+    }
+
     inline fn take(self: *Taken, node: *NodeBase) bool {
         self.batch[self.waiting] = .to(node.instance());
         self.waiting += 1;
-        return self.waiting < self.batch.len or self.flush();
+        return self.waiting < self.room or self.flush();
     }
 
+    /// Whether it takes more.
     noinline fn flush(self: *Taken) bool {
         self.elements.append(self.allocator, self.batch[0..self.waiting]) catch {
             self.failed = true;
             return false;
         };
+        self.stopAfter(self.left - self.waiting);
         self.waiting = 0;
-        return true;
+        return self.left != 0;
     }
 
     /// `take` for a walk that hands out each element's object.
@@ -386,13 +406,21 @@ const Taken = struct {
 
     /// Whether the list has all that was taken.
     fn end(self: *Taken) bool {
-        return !self.failed and self.flush();
+        if (!self.failed) _ = self.flush();
+        return !self.failed;
+    }
+
+    /// Whether the walk came to its end, and was not stopped.
+    fn isAll(self: *const Taken) bool {
+        return self.left != 0;
     }
 };
 
-/// Fill `internal`'s collection, which is empty, from the tree of `node`, its root. False: it has not all of them, which is no answer to
-/// keep.
-fn fill(internal: *InternalState, node: *NodeBase) bool {
+/// Fill `internal`'s collection from the tree of `node`, its root: with the elements after `from`, the last one that it has, or all of
+/// them where that is `node`, but with no more than it takes to have one at `index`. False: there was no memory for one, and what it has is
+/// no answer to keep.
+fn fill(internal: *InternalState, node: *NodeBase, from: *NodeBase, index: u32) bool {
+    internal.complete = true;
     // Most elements that are asked for a list have nothing below them, or a text.
     switch (internal.what) {
         .nothing, .children => return true,
@@ -400,13 +428,17 @@ fn fill(internal: *InternalState, node: *NodeBase) bool {
         else => if (node.firstChild() == null) return true,
     }
     var taken: Taken = .{ .allocator = runtime.allocatorOf(internal.collection), .elements = &internal.elements };
-    return fillInto(&taken, internal, node);
+    // Twice as many as it has: who asks for one after another goes on walking a few times, and not once an element.
+    if (internal.what.isWalked()) taken.stopAfter(@max(@as(usize, index) + 1 - internal.elements.len, internal.elements.len));
+    const filled = fillInto(&taken, internal, node, from);
+    internal.complete = taken.isAll();
+    return filled;
 }
 
-fn fillInto(taken: *Taken, internal: *const InternalState, node: *NodeBase) bool {
+fn fillInto(taken: *Taken, internal: *const InternalState, node: *NodeBase, from: *NodeBase) bool {
     switch (internal.what) {
         .nothing, .children => {},
-        .every => dom.descendant_elements.forEach(node, &struct {
+        .every => dom.descendant_elements.forEachAfter(from, node, &struct {
             taken: *Taken,
 
             pub inline fn visit(self: *const @This(), one: *NodeBase) bool {
@@ -416,14 +448,14 @@ fn fillInto(taken: *Taken, internal: *const InternalState, node: *NodeBase) bool
         }{ .taken = taken }),
         .qualified_name, .html_qualified_name => |*name| {
             var room: KeptName.Room = undefined;
-            takeNamed(taken, node, ByQualifiedName{ .name = name.bytes(&room), .html = internal.what == .html_qualified_name });
+            takeNamed(taken, node, from, ByQualifiedName{ .name = name.bytes(&room), .html = internal.what == .html_qualified_name });
         },
-        .in_namespace => |of| takeNamed(taken, node, of.*),
+        .in_namespace => |of| takeNamed(taken, node, from, of.*),
         .class_names => |*names| {
             var room: KeptName.Room = undefined;
-            takeClasses(taken, node, names.bytes(&room));
+            takeClasses(taken, node, from, names.bytes(&room));
         },
-        .document => |filter| takeOfDocument(taken, node, filter),
+        .document => |filter| takeOfDocument(taken, node, from, filter),
         .named => |of| dom.tree_ordered_map.collectNamed(node.instance(), of.kind, of.name, taken, Taken.add) catch return false,
         .controls => |of| {
             const ids = takeControls(taken, node.instance(), of == .of_fieldset, false);
@@ -439,9 +471,9 @@ fn takeOne(taken: *Taken, element: *runtime.Instance) anyerror!void {
     try taken.add(element);
 }
 
-/// The elements below `node` whose name `filter` matches (dom.descendant_elements): each name is compared once, at the first element with
-/// it.
-fn takeNamed(taken: *Taken, node: *NodeBase, filter: anytype) void {
+/// The elements below `node`, after `from`, whose name `filter` matches (dom.descendant_elements): each name is compared once, at the first
+/// element with it.
+fn takeNamed(taken: *Taken, node: *NodeBase, from: *NodeBase, filter: anytype) void {
     const Names = struct {
         reader: dom.element_data.NodeReader,
         judged: dom.descendant_elements.Judged(@TypeOf(filter)),
@@ -458,7 +490,7 @@ fn takeNamed(taken: *Taken, node: *NodeBase, filter: anytype) void {
         .judged = .{ .filter = &filter },
         .taken = taken,
     };
-    dom.descendant_elements.forEach(node, &names);
+    dom.descendant_elements.forEachAfter(from, node, &names);
     if (!taken.checks) noteNames(node, &names.judged);
 }
 
@@ -492,7 +524,7 @@ fn isLowercaseOf(text: []const u8, name: []const u8) bool {
 /// The walk reads each element's classes in place, as the class selector does: the wanted classes are numbers of the Browser's attribute
 /// values, read once, and each element's class value's token list - split once for a value - is compared by number
 /// (dom.element_data.ClassSet; lane nd2 batch 3).
-fn takeClasses(taken: *Taken, node: *NodeBase, names: []const u8) void {
+fn takeClasses(taken: *Taken, node: *NodeBase, from: *NodeBase, names: []const u8) void {
     const scope = runtime.BrowserScope.ofInstance(node.instance());
     const document = live_collections.nodeDocument(node.instance());
     const quirks = if (document) |one| dom.document_internals.getMode(one) == .quirks else false;
@@ -513,11 +545,11 @@ fn takeClasses(taken: *Taken, node: *NodeBase, names: []const u8) void {
         .wanted = .init(scope, names, quirks),
         .taken = taken,
     };
-    dom.descendant_elements.forEach(node, &classes);
+    dom.descendant_elements.forEachAfter(from, node, &classes);
 }
 
 /// HTML 3.1.5: a document's own collections.
-fn takeOfDocument(taken: *Taken, node: *NodeBase, filter: live_collections.DocumentFilter) void {
+fn takeOfDocument(taken: *Taken, node: *NodeBase, from: *NodeBase, filter: live_collections.DocumentFilter) void {
     const Listed = struct {
         reader: dom.element_data.NodeReader,
         judged: dom.descendant_elements.Judged(DocumentNames),
@@ -544,7 +576,7 @@ fn takeOfDocument(taken: *Taken, node: *NodeBase, filter: live_collections.Docum
         .filter = filter,
         .taken = taken,
     };
-    dom.descendant_elements.forEach(node, &listed);
+    dom.descendant_elements.forEachAfter(from, node, &listed);
     if (!taken.checks) noteNames(node, &listed.judged);
 }
 
@@ -691,18 +723,26 @@ const Elements = union(enum) {
     };
 };
 
-/// The elements the collection has now: filled again where the tree has changed since it was. Filling reaches nothing of V8's, but a number
-/// for what the collection keeps (engine.instanceStorageChanged), so a direct member does it.
+/// The elements the collection has now, all of them: filled again where the tree has changed since it was. Filling reaches nothing of V8's,
+/// but a number for what the collection keeps (engine.instanceStorageChanged), so a direct member does it.
 inline fn elementsNow(internal: *InternalState) Elements {
+    return elementsTo(internal, std.math.maxInt(u32));
+}
+
+/// `elementsNow` for who asks for the element at `index` alone: the first ones, that one among them, or all where there is none. What most
+/// pages ask a list by a name for is its first element, `document.getElementsByTagName('script')[0]`, which a walk has found when it comes
+/// to it. (So does Gecko's nsContentList::PopulateSelf. Blink's CollectionIndexCache::NodeAt stops there for `item(0)`, but `list[0]` asks
+/// for the length first: 187,000 instructions of Chrome 160's after an element came to a page of 2,200.)
+inline fn elementsTo(internal: *InternalState, index: u32) Elements {
     if (internal.what != .nothing) {
         const node = internal.root.treeNode() orelse return .{ .found = &.{} };
         if (internal.what == .children) return .{ .children = node };
-        if (!isUnchanged(internal, node)) fillAgain(internal, node);
+        if (!isUnchanged(internal, node)) fillAgain(internal, node, index) else if (!internal.complete and index >= internal.elements.len) fillOn(internal, node, index);
     }
     return .{ .found = internal.elements.slice() };
 }
 
-noinline fn fillAgain(internal: *InternalState, node: *NodeBase) void {
+noinline fn fillAgain(internal: *InternalState, node: *NodeBase, index: u32) void {
     dom.work_counts.add(.lists_filled);
     internal.elements.clear();
     internal.answers.end();
@@ -712,13 +752,23 @@ noinline fn fillAgain(internal: *InternalState, node: *NodeBase) void {
         .options => |which| which == .all and Stands.begin(internal, node),
         else => Stands.begin(internal, node),
     };
-    const kept = internal.elements.outsideBytes();
-    const filled = fill(internal, node);
-    // The array that the elements are in grew (it stays from one filling to the next): the engine counts what this collection's wrapper
-    // keeps alive again (GitHub #321).
-    if (internal.elements.outsideBytes() != kept) engine.instanceStorageChanged(internal.collection);
     // What is not all of them is no answer to keep.
-    if (!filled or !lasts) internal.seen.end(internal.by);
+    if (!fillFrom(internal, node, node, index) or !lasts) internal.seen.end(internal.by);
+}
+
+/// The elements behind the last one that it has, up to the one at `index`. Nothing changed since that was found.
+noinline fn fillOn(internal: *InternalState, node: *NodeBase, index: u32) void {
+    const has = internal.elements.slice();
+    const last = has[has.len - 1].get() orelse invariant.fail(@src(), "an element of a list that stands is gone");
+    if (!fillFrom(internal, node, dom.node_base.ofState(last.state), index)) internal.seen.end(internal.by);
+}
+
+fn fillFrom(internal: *InternalState, node: *NodeBase, from: *NodeBase, index: u32) bool {
+    const kept = internal.elements.outsideBytes();
+    // The array that the elements are in may grow (it stays from one filling to the next): the engine counts what this collection's
+    // wrapper keeps alive again (GitHub #321).
+    defer if (internal.elements.outsideBytes() != kept) engine.instanceStorageChanged(internal.collection);
+    return fill(internal, node, from, index);
 }
 
 /// Debug: a list that says it is unchanged is what a walk finds now, asked again whenever the page changed since (HTMLFormElement's
@@ -736,11 +786,11 @@ fn checkFound(internal: *InternalState, node: *NodeBase) void {
     if (internal.what == .controls) {
         _ = takeControls(&taken, node.instance(), internal.what.controls == .of_fieldset, true);
         if (!taken.end()) return;
-    } else if (!fillInto(&taken, internal, node)) return;
+    } else if (!fillInto(&taken, internal, node, node)) return;
     const now = elements.slice();
     const kept = internal.elements.slice();
-    invariant.assert(now.len == kept.len, @src());
-    for (now, kept) |a, b| invariant.assert(a.instance == b.instance, @src());
+    invariant.assert(if (internal.complete) now.len == kept.len else now.len >= kept.len, @src());
+    for (now[0..kept.len], kept) |a, b| invariant.assert(a.instance == b.instance, @src());
 }
 
 // ============================================================================
@@ -754,7 +804,7 @@ pub fn get_length(collection: *runtime.Instance) anyerror!u32 {
 
 /// `item(index)`: "the indexth element in the collection", or null.
 pub fn call_item(collection: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
-    const element = elementsNow(Own.get(collection) orelse return null).at(index) catch return null;
+    const element = elementsTo(Own.get(collection) orelse return null, index).at(index) catch return null;
     return (element orelse return null).instance();
 }
 
@@ -925,7 +975,7 @@ pub inline fn direct_length(collection: dom.WithState(State)) u32 {
 
 pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const NodeBase {
     dom.work_counts.add(.list_items);
-    return elementsNow(try internalOf(state)).at(index) catch error.AskGeneric;
+    return elementsTo(try internalOf(state), index).at(index) catch error.AskGeneric;
 }
 
 /// NodeList.direct_item_run's of a collection.
