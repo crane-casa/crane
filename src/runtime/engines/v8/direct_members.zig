@@ -82,6 +82,7 @@
 //!
 //!     fn (node: *const NodeBase) AskGeneric!*runtime.Instance
 //!     fn (node: *const NodeBase, text: *dom.CallText) AskGeneric!*NodeBase
+//!     fn (node: *const NodeBase, namespace: dom.element_name.Namespace, text: *dom.CallText) AskGeneric!*NodeBase
 //!     fn (window: *const runtime.Instance, text: *dom.CallText) AskGeneric!*runtime.Instance
 //!     fn (node: *const NodeBase, other: *NodeBase, number: ?u32, filter: dom.Omitted) AskGeneric!*runtime.Instance
 //!
@@ -408,9 +409,10 @@ inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, com
     const made = try switch (comptime takes.len) {
         1 => make(receiver),
         2 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0)),
+        3 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0), try madeFrom(takes[2].?, isolate, info, 1)),
         4 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0), try madeFrom(takes[2].?, isolate, info, 1), try madeFrom(takes[3].?, isolate, info, 2)),
         6 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0), try madeFrom(takes[2].?, isolate, info, 1), try madeFrom(takes[3].?, isolate, info, 2), try madeFrom(takes[4].?, isolate, info, 3), try madeFrom(takes[5].?, isolate, info, 4)),
-        else => @compileError("a maker takes none, one, three or five arguments"),
+        else => @compileError("a maker takes none, one, two, three or five arguments"),
     };
     if (comptime isOfNumbers(@TypeOf(made))) {
         // The realm's first is the generic callback's, with an instance: it leaves what the next ones are copies of.
@@ -474,7 +476,7 @@ fn tryOfList(comptime Item: type, comptime make: anytype, info: *const ffi.Funct
 fn required(comptime takes: []const ?type) c_int {
     comptime {
         var count: c_int = 0;
-        for (takes[1..]) |Takes| if (Takes.? == *dom.CallText or Takes.? == *NodeBase) {
+        for (takes[1..]) |Takes| if (Takes.? == *dom.CallText or Takes.? == *NodeBase or Takes.? == dom.element_name.Namespace) {
             count += 1;
         };
         return count;
@@ -484,6 +486,7 @@ fn required(comptime takes: []const ?type) c_int {
 /// Argument `index` of a maker's call as its parameter takes it. One that script would have to convert, or that the member does not
 /// take, is the generic callback's.
 inline fn madeFrom(comptime Takes: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!Takes {
+    if (comptime Takes == dom.element_name.Namespace) return namespaceArgument(isolate, info, index);
     // (dom.NumberOr)
     if (comptime @typeInfo(Takes) == .@"enum" and Takes != dom.Omitted) return if (try optionalNumber(isolate, info, index)) |given| @fromBackingInt(given) else .given_none;
     return switch (Takes) {
@@ -493,6 +496,17 @@ inline fn madeFrom(comptime Takes: type, isolate: *ffi.Isolate, info: *const ffi
         dom.Omitted => if (layout.nullishArgument(isolate, info, index) == .other) error.AskGeneric else .omitted,
         else => @compileError("a maker takes no " ++ @typeName(Takes)),
     };
+}
+
+/// Argument `index` of the call `info` is, a `DOMString?` that names a namespace, by which it is: null, which undefined is for such a type, and
+/// the empty string (DOM 1.4 "validate and extract" step 1) are none. One of a page's own is the generic callback's. Nothing is kept of its
+/// text, so the text that is read next may stand in its place.
+inline fn namespaceArgument(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!dom.element_name.Namespace {
+    if (layout.nullishArgument(isolate, info, index) != .other) return .none;
+    const text = string_caches.textArgument(isolate, info, index) orelse return error.AskGeneric;
+    if (text.len == 0) return .none;
+    const namespace = dom.element_name.namespaceOf(text.bytes());
+    return if (namespace == .other) error.AskGeneric else namespace;
 }
 
 /// Whether a direct member makes the node it answers: it is given a tag, or the place of a name in its namespace.

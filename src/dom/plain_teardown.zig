@@ -80,6 +80,8 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const node_base = @import("node_base.zig");
 const NodeBase = node_base.NodeBase;
+const attribute_names = @import("attribute_names.zig");
+const attribute_values = @import("attribute_values.zig");
 const character_data = @import("character_data.zig");
 const custom_elements = @import("custom_elements.zig");
 const ElementData = @import("element_data.zig").ElementData;
@@ -123,6 +125,8 @@ pub const Level = union(enum) {
     /// DocumentFragment's: nothing. A template's contents are not freed so while their template has them: their flags say
     /// that they are hosted.
     fragment,
+    /// Attr's: its name and its value go, while it is no element's. One that is says so by a word of its state.
+    attribute: AttributeFields,
     /// ShadowRoot's: its tree scope's maps and its slots' index go, and nothing else while it holds nothing else
     /// (`ShadowFields`). It is freed so with its host alone (`Slice.freeShadowRoot`): its flags are no node's (`Plain.flags`).
     shadow_root: ShadowFields,
@@ -174,6 +178,11 @@ pub const Level = union(enum) {
                     .text => content = .text,
                     .element => |fields| content = .{ .element = fields },
                     .fragment => content = .fragment,
+                    .attribute => |fields| {
+                        const at = shape.states[i] orelse return null;
+                        content = .{ .attribute = fields.from(at - node_base.offset_in_state) };
+                        asked = asked ++ [_]usize{at + fields.element};
+                    },
                     .shadow_root => |fields| content = .{ .shadow_root = fields.from((shape.states[i] orelse return null) - node_base.offset_in_state) },
                 }
                 const above = i - (node_level orelse continue);
@@ -224,6 +233,29 @@ pub const ElementFields = struct {
     data: usize,
     /// Its `?*ElementStyle`.
     style: usize,
+};
+
+/// Where an Attr keeps what its teardown lets go of, both counted in its Browser's tables, and what says that it is an element's: in
+/// bytes from its level's state, as its impl declares them, and from its NodeBase in a `Plain`.
+pub const AttributeFields = struct {
+    /// Its attribute_names.NameId.
+    name: usize,
+    /// Its attribute_values.ValueId.
+    value: usize,
+    /// Its `?*runtime.Instance`, null while it is no element's.
+    element: usize,
+
+    fn from(comptime self: AttributeFields, comptime state: usize) AttributeFields {
+        return .{ .name = state + self.name, .value = state + self.value, .element = state + self.element };
+    }
+
+    pub inline fn nameOf(self: *const AttributeFields, node: *const NodeBase) *attribute_names.NameId {
+        return @ptrFromInt(@intFromPtr(node) + self.name);
+    }
+
+    pub inline fn valueOf(self: *const AttributeFields, node: *const NodeBase) *attribute_values.ValueId {
+        return @ptrFromInt(@intFromPtr(node) + self.value);
+    }
 };
 
 /// Where a shadow root keeps what its own teardown ends: in bytes from its level's state, as its impl declares them, and from its
@@ -287,7 +319,7 @@ pub const Plain = struct {
     /// (`hostedPlainOf`).
     flags: u64,
 
-    pub const Content = union(enum) { text, element: ElementFields, fragment, shadow_root: ShadowFields };
+    pub const Content = union(enum) { text, element: ElementFields, fragment, attribute: AttributeFields, shadow_root: ShadowFields };
 
     /// `instance`'s type's, or null.
     pub inline fn of(instance: *const runtime.Instance) ?*const Plain {
@@ -546,12 +578,19 @@ pub fn isNewFragment(node: *const NodeBase) bool {
     return plain.content == .fragment and node.rare.isEmpty();
 }
 
+/// Whether `node` is an attribute as `createAttribute` leaves it: nothing of it is anywhere but in its State and, by its name's number, in
+/// its Browser's table of names.
+pub fn isNewAttribute(node: *const NodeBase) bool {
+    const plain = plainOfNew(node, 0) orelse return false;
+    return plain.content == .attribute and node.rare.isEmpty() and plain.content.attribute.valueOf(node).* == .empty;
+}
+
 /// The name of `node` when it is a new element, whose flags are its type's but for `apart`, and has nothing beside its rare data.
 fn nameOfNew(node: *const NodeBase, apart: u64) ?*const element_name.ElementName {
     const plain = plainOfNew(node, apart) orelse return null;
     const fields = switch (plain.content) {
         .element => |fields| fields,
-        .text, .fragment, .shadow_root => return null,
+        .text, .fragment, .attribute, .shadow_root => return null,
     };
     const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
     const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
@@ -905,7 +944,7 @@ pub const Slice = struct {
         fn of(plain: *const Plain, state_bytes: usize) ?Places {
             const fields = switch (plain.content) {
                 .element => |fields| fields,
-                .text, .fragment, .shadow_root => return null,
+                .text, .fragment, .attribute, .shadow_root => return null,
             };
             // The loop reads one word.
             if (plain.second != 0) return null;
@@ -1020,7 +1059,7 @@ pub const Slice = struct {
     inline fn besideStorage(self: *Slice, node: *const NodeBase, plain: *const Plain) Beside {
         const fields = switch (plain.content) {
             .element => |fields| fields,
-            .text, .fragment, .shadow_root => return .more,
+            .text, .fragment, .attribute, .shadow_root => return .more,
         };
         const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
@@ -1180,6 +1219,16 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
             if (audits) text.reset();
         },
         .fragment => {},
+        .attribute => |fields| {
+            const name = fields.nameOf(node);
+            const value = fields.valueOf(node);
+            attribute_names.release(scope, name.*);
+            attribute_values.release(scope, value.*);
+            if (audits) {
+                name.* = attribute_names.uncounted;
+                value.* = .empty;
+            }
+        },
         .shadow_root => |fields| {
             // A tree that had lost its last child before keeps its maps for the next one, with their memory.
             const maps = fields.at(node, tree_ordered_map.Maps, "maps");

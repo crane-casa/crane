@@ -311,6 +311,8 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "createTextNode", .makes = true },
     .{ .definer = "Document", .member = "createComment", .makes = true },
     .{ .definer = "Document", .member = "createDocumentFragment", .makes = true },
+    .{ .definer = "Document", .member = "createAttribute", .makes = true },
+    .{ .definer = "Document", .member = "createAttributeNS", .makes = true },
     .{ .definer = "Document", .member = "createRange", .makes = true },
     .{ .definer = "Document", .member = "createNodeIterator", .makes = true },
     .{ .definer = "Document", .member = "createTreeWalker", .makes = true },
@@ -873,11 +875,11 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event", "DOMRect", "DOMRectList" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Attr", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event", "DOMRect", "DOMRectList" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
-/// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - for a namespace and a name,
-/// its two required arguments, or after a node, its object or its one required argument, with an optional `boolean` last; or - a walker -
+/// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node, an attribute - for a
+/// namespace and a name, its two required arguments, or after a node, its object or its one required argument, with an optional `boolean` last; or - a walker -
 /// for a node, its one required argument, with an optional `unsigned long` next; or - an XPathResult - for a text and a node, its two
 /// required ones.
 pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
@@ -928,13 +930,14 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         for (op.arguments[1..]) |argument| if (!argument.optional) return "it takes more than one required argument";
         return null;
     }
-    if (!node) return "its first argument is no required `DOMString`";
+    if (!node and !std.mem.eql(u8, op.idlType.type, "Attr")) return "its first argument is no required `DOMString`";
     if (first.idlType.nullable and std.mem.eql(u8, first.idlType.type, "DOMString") and op.arguments.len > 1 and takesPlain(op.arguments[1], "DOMString")) {
-        // `createElementNS(DOMString? namespace, DOMString qualifiedName, ...)`.
+        // `createElementNS(DOMString? namespace, DOMString qualifiedName, ...)`, `createAttributeNS()`.
         for (op.arguments[0..2]) |argument| if (argument.optional or argument.variadic or argument.extAttrs.len != 0) return "its namespace and its name are not both required";
         for (op.arguments[2..]) |argument| if (!argument.optional) return "it takes more than two required arguments";
         return null;
     }
+    if (!node) return "its arguments are not a namespace and a name";
     const flag = switch (op.arguments.len) {
         1 => first,
         2 => if (takesNode(first) and !first.idlType.nullable and !first.optional) op.arguments[1] else return "its first argument is no required `DOMString` or `Node`",
@@ -1211,6 +1214,11 @@ test "an operation that makes a node can be a direct member when it takes an opt
     const element: types.IDLType = .{ .type = "Element" };
     try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &named }, 1));
     try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = named[0..2] }, 1));
+    // An attribute is made of a name, or of the two; and of no `boolean`.
+    const attribute: types.IDLType = .{ .type = "Attr" };
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = attribute, .extAttrs = &made, .arguments = named[0..2] }, 1));
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = attribute, .extAttrs = &made, .arguments = named[1..2] }, 1));
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = attribute, .extAttrs = &made, .arguments = &flag }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = named[0..1] }, 1) != null);
     named[2].optional = false;
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &named }, 1) != null);

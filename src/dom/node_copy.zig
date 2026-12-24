@@ -170,9 +170,10 @@ pub const NewNode = struct {
     }
 };
 
-/// A new node of `Interface` - a Text or a Comment, whose data is `given.data`, or a DocumentFragment - in `document`, a live
-/// Document's node, and nobody's child: what `createTextNode`, `createComment` and `createDocumentFragment` answer. Null, and
-/// nothing made, where the caller has to take its steps one by one.
+/// A new node of `Interface` - a Text or a Comment, whose data is `given.data`, a DocumentFragment, or an Attr, whose name is
+/// `given.named` with the caller's reference on it - in `document`, a live Document's node, and nobody's child: what
+/// `createTextNode`, `createComment`, `createDocumentFragment` and `createAttribute` answer. Null, and nothing made, where the caller
+/// has to take its steps one by one.
 pub fn newIn(comptime Interface: type, document: *NodeBase, given: anytype) ?*NodeBase {
     work_counts.add(.built_by_steps);
     const node = newUnplaced(Interface, document, document.instance().ctx, given) orelse return null;
@@ -187,6 +188,8 @@ pub fn newUnplaced(comptime Interface: type, document: *NodeBase, ctx: runtime.C
     var in = NewNode.in(document, counts, &Interface.vtable) orelse return null;
     const made = (if (comptime @hasField(@TypeOf(given), "data"))
         Interface.initWith(ctx.allocator, ctx, .{ .scanned = in.birth(), .data = given.data })
+    else if (comptime @hasField(@TypeOf(given), "named"))
+        Interface.initWith(ctx.allocator, ctx, .{ .scanned = in.birth(), .named = given.named })
     else
         Interface.initWith(ctx.allocator, ctx, .{ .scanned = in.birth() })) catch return null;
     return node_base.ofState(made.state);

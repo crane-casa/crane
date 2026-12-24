@@ -214,14 +214,14 @@ test "the types that are plain, and the ones that are not" {
         "HTMLPreElement",          "HTMLQuoteElement",     "HTMLSpanElement",         "HTMLTableElement",     "HTMLTableRowElement",
         "HTMLTableColElement",     "HTMLTableCellElement", "HTMLTableSectionElement", "HTMLTimeElement",      "HTMLUListElement",
         "HTMLTableCaptionElement", "HTMLButtonElement",    "HTMLSelectElement",       "HTMLSlotElement",      "DocumentFragment",
-        "ShadowRoot",              "SVGElement",           "MathMLElement",
+        "ShadowRoot",              "SVGElement",           "MathMLElement",           "Attr",
         // What these have of their own is made with the first thing that is written to them (GitHub #963): a value, a load, a sheet,
         // contents, the names of a form.
-                  "HTMLInputElement",     "HTMLTextAreaElement",
-        "HTMLOptionElement",       "HTMLOptGroupElement",  "HTMLFormElement",         "HTMLFieldSetElement",  "HTMLOutputElement",
-        "HTMLMeterElement",        "HTMLProgressElement",  "HTMLImageElement",        "HTMLSourceElement",    "HTMLCanvasElement",
-        "HTMLTemplateElement",     "HTMLStyleElement",     "HTMLMetaElement",         "HTMLBaseElement",      "HTMLDetailsElement",
-        "HTMLDialogElement",       "HTMLAreaElement",
+                        "HTMLInputElement",
+        "HTMLTextAreaElement",     "HTMLOptionElement",    "HTMLOptGroupElement",     "HTMLFormElement",      "HTMLFieldSetElement",
+        "HTMLOutputElement",       "HTMLMeterElement",     "HTMLProgressElement",     "HTMLImageElement",     "HTMLSourceElement",
+        "HTMLCanvasElement",       "HTMLTemplateElement",  "HTMLStyleElement",        "HTMLMetaElement",      "HTMLBaseElement",
+        "HTMLDetailsElement",      "HTMLDialogElement",    "HTMLAreaElement",
     };
     inline for (plain) |name| {
         if (@field(interfaces, name).vtable.plain_teardown == null) {
@@ -232,9 +232,10 @@ test "the types that are plain, and the ones that are not" {
     // Each owns something of its own, or nobody has said that it does not. The last is no node at all, though its level is
     // one of a node's.
     const chained = .{
-        "Document",          "Attr",             "DocumentType",      "CDATASection",     "ProcessingInstruction",
-        "HTMLScriptElement", "HTMLLinkElement",  "HTMLIFrameElement", "HTMLVideoElement", "HTMLAudioElement",
-        "HTMLObjectElement", "HTMLEmbedElement", "HTMLTrackElement",  "EventTarget",
+        "Document",          "DocumentType",      "CDATASection",      "ProcessingInstruction",
+        "HTMLScriptElement", "HTMLLinkElement",   "HTMLIFrameElement", "HTMLVideoElement",
+        "HTMLAudioElement",  "HTMLObjectElement", "HTMLEmbedElement",  "HTMLTrackElement",
+        "EventTarget",
     };
     inline for (chained) |name| {
         if (@field(interfaces, name).vtable.plain_teardown != null) {

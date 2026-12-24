@@ -2106,29 +2106,19 @@ fn cloneSingleNode(scope: *CloneScope, node: *runtime.Instance, node_base: *Node
         },
         NodeType.ATTRIBUTE_NODE => {
             // "Attr: set copy's namespace, namespace prefix, local name, and
-            // value to those of node." Field for field through the Attr hook:
-            // createAttributeNS would validate, and reject a name an attribute
-            // made by setAttribute legitimately holds ("a:b" as a local name).
+            // value to those of node." The three names are one number
+            // (dom.attribute_names): createAttributeNS would validate, and
+            // reject a name an attribute made by setAttribute legitimately
+            // holds ("a:b" as a local name).
             const owner = document orelse node_base.documentInstance() orelse
                 return error.InvalidStateError;
-            const instance_allocator = node.ctx.allocator;
-            var namespace = try interfaces.Attr.get_namespaceURI(node);
-            defer if (namespace) |*n| n.deinit(instance_allocator);
-            var prefix = try interfaces.Attr.get_prefix(node);
-            defer if (prefix) |*pfx| pfx.deinit(instance_allocator);
-            var local_name = try interfaces.Attr.get_localName(node);
-            defer local_name.deinit(instance_allocator);
+            const owner_node = instance_bridge.getNodeBase(owner) orelse return error.InvalidStateError;
             var value = try interfaces.Attr.get_value(node);
-            defer value.deinit(instance_allocator);
-            const copy = try interfaces.Attr.init(allocator, owner.ctx);
+            defer value.deinit(node.ctx.allocator);
+            const name = dom_module.attr_nodes.nameOf(node) orelse return error.InvalidStateError;
+            dom_module.attribute_names.retain(runtime.BrowserScope.ofInstance(node), name);
+            const copy = (try dom_module.attr_nodes.make(owner_node, owner.ctx, name)).instance();
             errdefer interfaces.Attr.deinit(copy);
-            try setOwnerDocument(copy, owner);
-            try dom_module.attr_nodes.name(
-                copy,
-                if (namespace) |n| n.asSlice() else null,
-                if (prefix) |pfx| pfx.asSlice() else null,
-                local_name.asSlice(),
-            );
             try interfaces.Attr.set_value(copy, value);
             return copy;
         },

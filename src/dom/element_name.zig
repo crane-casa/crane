@@ -119,6 +119,20 @@ pub const Namespace = enum(u8) {
     xml,
     xmlns,
     other,
+
+    /// The namespace's name, null for none. Not asked of `other`, which says that it has one of its own.
+    pub fn uri(self: Namespace) ?[]const u8 {
+        return switch (self) {
+            .none => null,
+            .html => infra.namespaces.HTML_NAMESPACE,
+            .svg => infra.namespaces.SVG_NAMESPACE,
+            .mathml => infra.namespaces.MATHML_NAMESPACE,
+            .xlink => infra.namespaces.XLINK_NAMESPACE,
+            .xml => infra.namespaces.XML_NAMESPACE,
+            .xmlns => infra.namespaces.XMLNS_NAMESPACE,
+            .other => invariant.fail(@src(), "a namespace that is no constant has a name of its own"),
+        };
+    }
 };
 
 /// The Namespace of `uri` (null: none).
