@@ -199,6 +199,10 @@ pub const Options = struct {
     /// one panic call - what `crane_release panic-sites` takes apart, shown
     /// end to end through a crash report.
     smoke_crash_merged: bool = false,
+    /// `--smoke-crash=script` (GitHub #1102): a panic below a page's script,
+    /// so that the trace goes from Crane's code through the engine, its C++
+    /// and what it compiled, and Crane's code again down to `main`.
+    smoke_crash_script: bool = false,
     /// `--send-crash-report`: this process is the crash reporter (GitHub
     /// #129) - it sends the pending crash-log entries and exits. Started by
     /// the crash handler, or by a start that finds entries still pending;

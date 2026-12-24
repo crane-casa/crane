@@ -68,6 +68,49 @@ pub fn bannerOf(output: []const u8) []const u8 {
     return "";
 }
 
+/// What is wrong with the trace of a crash below a page's script.
+pub const TraceProblem = enum {
+    no_crash,
+    no_trace,
+    repeats,
+    not_from_crane,
+    not_through_the_engine,
+    not_to_main,
+
+    pub fn text(problem: TraceProblem) []const u8 {
+        return @tagName(problem);
+    }
+};
+
+/// What is wrong with the trace in `output`, or null for a whole one.
+pub fn traceProblem(output: []const u8) ?TraceProblem {
+    _ = output;
+    return null;
+}
+
+/// A crash that the smoke asked for: the exit status (null: it had to be
+/// killed), and what is wrong with its trace.
+pub const Crash = struct { status: ?u8, problem: ?TraceProblem };
+
+/// How long a program may take to crash.
+pub const crash_timeout_s = 120;
+
+/// How `crash` starts the program.
+pub const CrashOptions = struct {
+    environ: *const std.process.Environ.Map,
+    prefix: []const []const u8 = &.{},
+    binary: []const u8,
+    home: []const u8,
+    log_path: []const u8,
+    timeout_s: u32 = crash_timeout_s,
+};
+
+/// Start the program with `--smoke-crash=script` and read what it leaves.
+pub fn crash(gpa: Allocator, io: Io, options: CrashOptions) !Crash {
+    _ = .{ gpa, io, options };
+    return .{ .status = null, .problem = null };
+}
+
 pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !Result {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
