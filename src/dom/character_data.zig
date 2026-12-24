@@ -81,6 +81,17 @@ pub inline fn setLeafData(node: *node_base.NodeBase, given: anytype) error{OutOf
     return setData(node.instance(), data);
 }
 
+/// `setLeafData` of a String's text for a leaf that was just made, which has none yet (dom.prepared_elements makeLeaf).
+pub inline fn setNewLeafData(node: *node_base.NodeBase, text: *CallText) error{OutOfMemory}!void {
+    const kept: Data = .ofLeaf(node);
+    if (builtin.mode == .debug) invariant.assert(kept.getData().len == 0 and kept.storage() == .in_word, @src());
+    const data = text.bytes();
+    if (data.len <= Data.inline_capacity) return kept.putInWord(data);
+    // (In the figure since it was made, by the one who made it.)
+    if (text.block) |block| return kept.takeBlock(block, text.len, text.units);
+    return setText(node, kept, text);
+}
+
 /// `setLeafData` of a String's text that is not all in words.
 noinline fn setText(node: *node_base.NodeBase, kept: Data, text: *CallText) error{OutOfMemory}!void {
     const scope = runtime.BrowserScope.ofInstance(node.instance());
@@ -285,11 +296,16 @@ pub const Data = struct {
 
     /// Make the `len` bytes of `block`, `units` code units, the data, whatever it was: one more has them.
     fn haveBlock(self: Data, allocator: std.mem.Allocator, block: [*]const u8, len: u32, units: u32) void {
-        holdersOf(block).* += 1;
         const old = self.stored();
+        self.takeBlock(block, len, units);
+        old.free(allocator);
+    }
+
+    /// `haveBlock` of data that has no block.
+    inline fn takeBlock(self: Data, block: [*]const u8, len: u32, units: u32) void {
+        holdersOf(block).* += 1;
         self.word.* = .{ .ptr = block };
         self.head.* = .{ .size = .{ .bytes = @intCast(len), .shared = false }, .units = units };
-        old.free(allocator);
     }
 
     /// Every call below that can allocate or free takes the allocator the

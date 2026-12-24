@@ -421,7 +421,8 @@ fn makesNameless(comptime Interface: type, comptime Read: type) bool {
 }
 
 /// `tryAnswerNew` for such a node: what the frame of the call says of the document, its realm and that one's table is found as it is for
-/// an element (`tryAnswerMade`), beside which a page makes most of its texts.
+/// an element (`tryAnswerMade`), beside which a page makes most of its texts. Its maker counts it as one that is as young as its wrapper (GitHub
+/// #837), as an element's does.
 inline fn tryAnswerNameless(comptime Interface: type, comptime checked: Receiver, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     const takes = @typeInfo(@TypeOf(make)).@"fn".param_types;
     const isolate = layout.isolateOf(info);
@@ -442,8 +443,6 @@ inline fn tryAnswerNameless(comptime Interface: type, comptime checked: Receiver
     const instance = node.instance();
     // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
     if (plain_node_wrap.wrapIn(table, isolate, node, instance, .in_a_callback) != null) {
-        // As young as its wrapper (GitHub #837, plain_node_wrap.wrap).
-        dom.instance_bridge.youngFromHere(instance);
         invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
     } else if (!binding_plumbing.returnNewWrapper(info, instance)) {
         dom.node_creation.destroyUninserted(instance);

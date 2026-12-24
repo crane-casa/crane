@@ -497,23 +497,23 @@ pub fn learn(document: *runtime.Instance, place: Place, comptime Interface: type
 /// Another fragment, as `createDocumentFragment` makes it in `document`, a live Document's node: the root of a detached tree, held by its
 /// creator's reference, in every figure. Null, with nothing done, before the document's first (`learnFragment`), and without memory.
 ///
-/// Counted as one that may live long: its wrapper says that it is as young (instance_bridge.youngFromHere).
+/// For who gives it its wrapper before script goes on: it is counted as one that is as young (instance_bridge.registerMade).
 pub inline fn makeFragment(document: *const NodeBase) ?*NodeBase {
     const elements = of(document) orelse return null;
     const prepared = elements.fragment orelse return null;
     const node = another(interfaces.DocumentFragment.State, prepared, elements, document) orelse return null;
-    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    instance_bridge.registerMade(elements.bridge, elements.scope, prepared.bytes);
     refcount.detachedNodeMade(elements.counts);
     return node;
 }
 
 /// Another Text or Comment, an `Interface`, as `createTextNode` and `createComment` make it in `document`, but with no data yet
-/// (dom.character_data setLeafData): as `makeFragment` in all else.
+/// (dom.character_data setNewLeafData): as `makeFragment` in all else.
 pub inline fn makeLeaf(comptime Interface: type, document: *const NodeBase) ?*NodeBase {
     const elements = of(document) orelse return null;
     const prepared = @field(elements, leafField(Interface)) orelse return null;
     const node = another(Interface.State, prepared, elements, document) orelse return null;
-    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    instance_bridge.registerMade(elements.bridge, elements.scope, prepared.bytes);
     refcount.detachedNodeMade(elements.counts);
     return node;
 }

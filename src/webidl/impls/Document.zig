@@ -4087,7 +4087,7 @@ pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").Cal
 inline fn newLeaf(comptime Interface: type, document: *const NodeBase, data: *@import("dom").CallText) ?*NodeBase {
     const prepared_elements = @import("dom").prepared_elements;
     if (prepared_elements.makeLeaf(Interface, document)) |leaf| {
-        @import("dom").character_data.setLeafData(leaf, data) catch {
+        @import("dom").character_data.setNewLeafData(leaf, data) catch {
             Interface.deinit(leaf.instance());
             return null;
         };
@@ -4095,6 +4095,7 @@ inline fn newLeaf(comptime Interface: type, document: *const NodeBase, data: *@i
     }
     const leaf = node_copy.newIn(Interface, @constCast(document), .{ .data = data }) orelse return null;
     prepared_elements.learnLeaf(Interface, document, leaf);
+    @import("dom").instance_bridge.youngFromHere(leaf.instance());
     return leaf;
 }
 
@@ -4103,6 +4104,7 @@ pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric
     if (prepared_elements.makeFragment(document)) |fragment| return fragment;
     if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| {
         prepared_elements.learnFragment(document, fragment);
+        @import("dom").instance_bridge.youngFromHere(fragment.instance());
         return fragment;
     }
     return madeNode(call_createDocumentFragment(@constCast(document.instance())));
