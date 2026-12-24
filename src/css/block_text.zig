@@ -1,0 +1,295 @@
+//! What stands between the braces of a style rule, one thing after the other, found by its marks where it stands in the text (GitHub #1042).
+//!
+//! A sheet's text was made tokens, a declaration's tokens a list, the list a text of its value, and that text was read again by the property's
+//! grammar, which takes a text: four fifths of what a page's sheet cost. A declaration is a name, a `:` and what comes up to the `;` or the `}`
+//! that ends it, the strings and brackets in it stepped over: that much its bytes say, each looked at once, and its value is the text as the page
+//! wrote it.
+//!
+//! Where only the tokens say what a text is, the answer is `unknown`, and css.rules (`Tokens`) reads it from there: a comment or an escape in a
+//! value, a bracket that another's mark closes, a string that the end of its line cuts off, a {}-block in a value, a name that is not ASCII, the end
+//! of the text in the middle of something.
+//!
+//! Blink consumes tokens as it goes and gives the property's parser its stream of them (CSSParserImpl::ConsumeBlockContents,
+//! core/css/parser/css_parser_impl.cc), and cssparser, Gecko's, a parser that stops at the `;` (Parser::parse_until_before). WebKit makes the
+//! tokens of a whole sheet first (CSSTokenizer) and gives ranges of them. Here the values' readers take a text, and each looks at most of them once
+//! (plain_values.zig), so what they need is where it ends.
+//!
+//! Spec: https://drafts.csswg.org/css-syntax-3/#consume-block-contents
+//! Spec: https://drafts.csswg.org/css-syntax-3/#consume-declaration
+
+const std = @import("std");
+const tokenizer = @import("tokenizer.zig");
+
+pub const BlockText = struct {
+    text: []const u8,
+    /// Where the next thing is looked for.
+    at: usize = 0,
+
+    /// As the text has it, borrowed from there.
+    pub const Declaration = struct {
+        /// In any case, with no escape in it.
+        name: []const u8,
+        /// With no white space around it, and no `!important`.
+        value: []const u8,
+        important: bool,
+    };
+
+    pub const Item = union(enum) {
+        declaration: Declaration,
+        /// A rule begins at `at`: no declaration stands there, and a `{` comes before the `;`.
+        rule,
+        /// An at-rule begins at `at`, or a lone `@`.
+        at_rule,
+        /// The `}` that ends the block is at `at`.
+        end,
+        /// The tokens have to say what is at `at` (or, behind white space, right after it).
+        unknown,
+    };
+
+    pub fn next(self: *BlockText) Item {
+        const text = self.text;
+        while (true) {
+            // White space and `;` between the things of a block are discarded, and comments everywhere.
+            const start = afterSpace(text, self.at, true) orelse return .unknown;
+            self.at = start;
+            if (start == text.len) return .unknown;
+            switch (marks[text[start]]) {
+                .name => {
+                    var at = start + 1;
+                    while (at < text.len and marks[text[at]] == .name) at += 1;
+                    const name = text[start..at];
+                    if (tokenizer.startsPlainIdent(name)) {
+                        // The name goes on with a letter that is not ASCII, and with an escape.
+                        if (at < text.len and (text[at] >= 0x80 or text[at] == '\\')) return .unknown;
+                        while (at < text.len and marks[text[at]] == .space) at += 1;
+                        if (at < text.len) switch (text[at]) {
+                            ':' => return self.declarationOf(name, at + 1),
+                            '/' => return .unknown,
+                            else => {},
+                        };
+                    }
+                },
+                .close_brace => return .end,
+                .at => return .at_rule,
+                else => {},
+            }
+            // "Consume a qualified rule", which a `;` ends as well here: nothing then.
+            const found = find(text, start, .prelude) orelse return .unknown;
+            if (found.mark == .open_brace) return .rule;
+            self.at = found.at;
+        }
+    }
+
+    fn declarationOf(self: *BlockText, name: []const u8, from: usize) Item {
+        const found = find(self.text, from, .value) orelse return .unknown;
+        var value = withoutSpace(self.text, from, found.at);
+        // `a:hover {` is a rule's. A block alone is a value, and a custom property's may have one beside others.
+        if (found.mark == .open_brace) return if (value.len == 0 or std.mem.startsWith(u8, name, "--")) .unknown else .rule;
+        const important = found.bang and importantOf(&value);
+        // (`red !ie`, and an `important` with something in it.)
+        if (found.bang and !important) return .unknown;
+        self.at = found.at;
+        return .{ .declaration = .{ .name = name, .value = value, .important = important } };
+    }
+};
+
+/// Where the `{` is of the rule that begins at `start`, at a sheet's top level or in another's block. Null where the tokens have to say: a `;` or a
+/// `}` comes first, or its text begins as a custom property does ("consume a qualified rule", CSS Syntax 3 5.5.3).
+pub fn blockOf(text: []const u8, start: usize) ?usize {
+    if (start < text.len and text[start] == '\\' or std.mem.startsWith(u8, text[start..], "--") or std.mem.startsWith(u8, text[start..], "-\\")) return null;
+    const found = find(text, start, .prelude) orelse return null;
+    return if (found.mark == .open_brace) found.at else null;
+}
+
+/// Behind the white space and the comments at `from`, and in a block behind each `;` too. Null where a comment has no end.
+pub fn afterSpace(text: []const u8, from: usize, comptime in_block: bool) ?usize {
+    var at = from;
+    while (at < text.len) switch (marks[text[at]]) {
+        .space => at += 1,
+        .semicolon => if (in_block) {
+            at += 1;
+        } else break,
+        .slash => at = afterComment(text, at) orelse break,
+        else => break,
+    };
+    if (at + 1 < text.len and text[at] == '/' and text[at + 1] == '*') return null;
+    return at;
+}
+
+/// `text[from..to]` with no white space at either end.
+inline fn withoutSpace(text: []const u8, from: usize, to: usize) []const u8 {
+    var start = from;
+    var end = to;
+    while (start < end and marks[text[start]] == .space) start += 1;
+    while (end > start and marks[text[end - 1]] == .space) end -= 1;
+    return text[start..end];
+}
+
+/// The last two tokens "!" and "important" make a declaration important,
+/// and leave its value.
+pub fn importantOf(value: *[]const u8) bool {
+    const word = "important";
+    if (!std.ascii.endsWithIgnoreCase(value.*, word)) return false;
+    const before = std.mem.trimEnd(u8, value.*[0 .. value.len - word.len], white_space);
+    if (before.len == 0 or before[before.len - 1] != '!') return false;
+    value.* = std.mem.trimEnd(u8, before[0 .. before.len - 1], white_space);
+    return true;
+}
+
+pub const white_space = " \t\n\r\x0c";
+
+const Mark = enum(u8) {
+    // Nothing in a value or a selector.
+    none,
+    space,
+    name,
+    at,
+    // The rest are.
+    semicolon,
+    open_brace,
+    close_brace,
+    open_paren,
+    open_square,
+    close_paren,
+    close_square,
+    quote,
+    bang,
+    slash,
+    escape,
+    /// No text that is no token's.
+    nul,
+
+    inline fn isQuiet(self: Mark) bool {
+        return @backingInt(self) <= @backingInt(Mark.at);
+    }
+};
+
+const marks: [256]Mark = blk: {
+    var out: [256]Mark = @splat(.none);
+    for (0..256) |c| if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_') {
+        out[c] = .name;
+    };
+    for (white_space) |c| out[c] = .space;
+    out['@'] = .at;
+    out[';'] = .semicolon;
+    out['{'] = .open_brace;
+    out['}'] = .close_brace;
+    out['('] = .open_paren;
+    out['['] = .open_square;
+    out[')'] = .close_paren;
+    out[']'] = .close_square;
+    out['"'] = .quote;
+    out['\''] = .quote;
+    out['!'] = .bang;
+    out['/'] = .slash;
+    out['\\'] = .escape;
+    out[0] = .nul;
+    break :blk out;
+};
+
+/// The `;`, `{` or `}` that `at` is the place of, and whether a `!` stands before it.
+const Found = struct { at: usize, mark: Mark, bang: bool };
+
+/// The first `;`, `{` or `}` behind `from` that is in no string and no bracket. Null where the tokens have to say.
+fn find(text: []const u8, from: usize, comptime of: enum { value, prelude }) ?Found {
+    var at = from;
+    var bang = false;
+    // The brackets that are open, and which of them are `[`.
+    var depth: usize = 0;
+    var squares: u64 = 0;
+    while (true) {
+        while (at < text.len and marks[text[at]].isQuiet()) at += 1;
+        if (at == text.len) return null;
+        const mark = marks[text[at]];
+        switch (mark) {
+            .semicolon => if (depth == 0) return .{ .at = at, .mark = mark, .bang = bang },
+            .open_brace, .close_brace => return if (depth == 0) .{ .at = at, .mark = mark, .bang = bang } else null,
+            .open_paren, .open_square => {
+                if (depth == 64) return null;
+                if (mark == .open_square) {
+                    squares |= @as(u64, 1) << @intCast(depth);
+                } else switch (urlAt(text, at)) {
+                    .no => {},
+                    .unknown => return null,
+                    // One token, to its `)`.
+                    .ends => |end| {
+                        at = end;
+                        continue;
+                    },
+                }
+                depth += 1;
+            },
+            .close_paren, .close_square => {
+                if (depth == 0) return null;
+                depth -= 1;
+                const bit = @as(u64, 1) << @intCast(depth);
+                if ((squares & bit != 0) != (mark == .close_square)) return null;
+                squares &= ~bit;
+            },
+            .quote => {
+                at = afterString(text, at) orelse return null;
+                continue;
+            },
+            .bang => bang = true,
+            .slash => if (at + 1 < text.len and text[at + 1] == '*') {
+                // (A value is kept as it is written, or read again: the text of its tokens.)
+                if (of == .value) return null;
+                at = afterComment(text, at) orelse return null;
+                continue;
+            },
+            .escape => {
+                if (of == .value or at + 1 == text.len or marks[text[at + 1]] == .nul or isNewline(text[at + 1])) return null;
+                at += 1;
+            },
+            else => return null,
+        }
+        at += 1;
+    }
+}
+
+/// Whether the `(` at `paren` opens a url that is one token ("consume a url token"), and where that ends. (`url("a")` is a function with a string.)
+fn urlAt(text: []const u8, paren: usize) union(enum) { no, unknown, ends: usize } {
+    if (paren < 3 or !std.ascii.eqlIgnoreCase(text[paren - 3 .. paren], "url")) return .no;
+    if (paren > 3) {
+        // `myurl(` is another function; `é`, an escape, `#` and `@` begin names too.
+        const before = text[paren - 4];
+        if (marks[before] == .name) return .no;
+        if (before >= 0x80 or before == '#' or before == '@' or marks[before] == .escape) return .unknown;
+    }
+    var at = paren + 1;
+    while (at < text.len and marks[text[at]] == .space) at += 1;
+    if (at < text.len and marks[text[at]] == .quote) return .no;
+    while (at < text.len) : (at += 1) switch (text[at]) {
+        ')' => return .{ .ends = at + 1 },
+        ' ', '\t', '\n', '\r', 0x0c => {
+            while (at < text.len and marks[text[at]] == .space) at += 1;
+            return if (at < text.len and text[at] == ')') .{ .ends = at + 1 } else .unknown;
+        },
+        // A bad one, or one with an escape.
+        '"', '\'', '(', '\\', 0...8, 0x0b, 0x0e...0x1f, 0x7f => return .unknown,
+        else => {},
+    };
+    return .unknown;
+}
+
+/// Behind the string that the quote at `start` opens; null for one that is cut off.
+fn afterString(text: []const u8, start: usize) ?usize {
+    const quote = text[start];
+    var at = start + 1;
+    while (at < text.len) : (at += 1) {
+        const c = text[at];
+        if (c == quote) return at + 1;
+        if (c == '\\') at += 1 else if (isNewline(c) or c == 0) return null;
+    }
+    return null;
+}
+
+/// Behind the comment at `start`; null where none begins, and for one with no end.
+fn afterComment(text: []const u8, start: usize) ?usize {
+    if (start + 1 >= text.len or text[start + 1] != '*') return null;
+    return (std.mem.indexOfPos(u8, text, start + 2, "*/") orelse return null) + 2;
+}
+
+inline fn isNewline(c: u8) bool {
+    return c == '\n' or c == '\r' or c == 0x0c;
+}

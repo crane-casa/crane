@@ -344,12 +344,18 @@ pub const SheetRecord = struct {
         return .{ .allocator = self.allocator, .quirks = self.mode.quirks, .url_resolver = context.resolver() };
     }
 
+    /// A rule's text, or a small sheet's, is looked at for what in it may name a resource.
+    const one_look = 512;
+
     /// CSS Values 4 §4.5.4: the declaring sheet supplies referrer metadata.
     /// Capture it at the parse, after a fetched sheet's response policy has
     /// arrived. This owned reference lives through the synchronous parse;
     /// each resulting URL keeps its own reference independently of the sheet.
     pub fn resourceSource(self: *const SheetRecord, text: []const u8) Allocator.Error!?*css.style_values.ResourceSource {
-        if (!@import("resource_loading.zig").mayHaveResources(text)) return null;
+        // Of a whole sheet only its functions are asked for: what they are costs its tokens, many times what one source does (GitHub #1042).
+        if (text.len > one_look) {
+            if (std.mem.indexOfScalar(u8, text, '(') == null) return null;
+        } else if (!@import("resource_loading.zig").mayHaveResources(text)) return null;
         return try css.style_values.ResourceSource.create(self.allocator, .{
             .base_url = self.base_url,
             .referrer = self.location,

@@ -556,8 +556,16 @@ fn abortDocument(document: *runtime.Instance) void {
 /// function names go through the existing tokenizer's name comparison.
 /// Ordinary color/length declarations have neither '(' nor '@' nor '\\'.
 pub fn mayHaveResources(text: []const u8) bool {
-    if (std.mem.indexOfAny(u8, text, "(@\\") == null) return false;
+    if (!opensAny(text)) return false;
     return lookMayHaveResources(&.at(text));
+}
+
+/// Whether `text` has a '(', a '@' or a '\\'.
+fn opensAny(text: []const u8) bool {
+    // (Sixteen bytes and more are looked at together.)
+    if (text.len >= 32) return std.mem.indexOfScalar(u8, text, '(') != null or std.mem.indexOfScalar(u8, text, '@') != null or std.mem.indexOfScalar(u8, text, '\\') != null;
+    for (text) |c| if (c == '(' or c == '@' or c == '\\') return true;
+    return false;
 }
 
 /// `mayHaveResources` of the text that `look` is of.
@@ -568,7 +576,7 @@ fn lookMayHaveResources(look: *const css.value_text.Look) bool {
         if (builtin.mode == .debug) invariant.assert(may == tokensMayHaveResources(look.text), @src());
         return may;
     }
-    return std.mem.indexOfAny(u8, look.text, "(@\\") != null and tokensMayHaveResources(look.text);
+    return opensAny(look.text) and tokensMayHaveResources(look.text);
 }
 
 fn tokensMayHaveResources(text: []const u8) bool {

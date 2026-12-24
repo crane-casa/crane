@@ -205,6 +205,8 @@ inline fn checked(l: Longhand, text: []const u8, was: ?Value, over: Over) Over {
 
 /// `readOver` for a declaration that is not there yet. One reference, the caller's.
 pub fn readIn(allocator: std.mem.Allocator, l: Longhand, text: []const u8) std.mem.Allocator.Error!?Value {
+    // (Most texts are a word or a number, whichever property they are of.)
+    if (read(l, text)) |value| return value;
     const over = try readOver(allocator, l, text, null) orelse return null;
     return over.new;
 }

@@ -28,6 +28,7 @@ const Tokenizer = tokenizer.Tokenizer;
 const Token = tokenizer.Token;
 const TokenType = tokenizer.TokenType;
 const substitution = @import("substitution.zig");
+const block_text = @import("block_text.zig");
 
 /// CSS Syntax byte decoding, before the Unicode rule parser runs.
 pub const stylesheet_encoding = @import("stylesheet_encoding.zig");
@@ -175,6 +176,14 @@ fn isGroupRule(name: []const u8) bool {
     return false;
 }
 
+/// Those of them in whose block a style rule stands as it does outside of it.
+fn isConditionalGroup(name: []const u8) bool {
+    for ([_][]const u8{ "media", "supports", "layer", "container", "starting-style" }) |group| {
+        if (std.mem.eql(u8, name, group)) return true;
+    }
+    return false;
+}
+
 /// CSS Syntax 3 section 5.4.5 "parse a list of declarations" of `text`: a
 /// style attribute's value, CSSOM's cssText - "parse a CSS declaration
 /// block" is this algorithm again since w3c/csswg-drafts 5823c7a7c3
@@ -233,7 +242,7 @@ pub const PlainDeclarations = struct {
             while (stop < end and std.mem.indexOfScalar(u8, white_space, text[stop]) != null) stop += 1;
             if (stop == end or text[stop] != ':') continue;
             var value = std.mem.trim(u8, text[stop + 1 .. end], white_space);
-            const important = importantOf(&value);
+            const important = block_text.importantOf(&value);
             return .{ .name = self.lowerCased(name) orelse continue, .value = value, .important = important };
         }
     }
@@ -249,103 +258,17 @@ pub const PlainDeclarations = struct {
         return std.ascii.lowerString(&self.lowered, name);
     }
 
-    /// The last two tokens "!" and "important" make a declaration important,
-    /// and leave its value.
-    fn importantOf(value: *[]const u8) bool {
-        const word = "important";
-        if (!std.ascii.endsWithIgnoreCase(value.*, word)) return false;
-        const before = std.mem.trimEnd(u8, value.*[0 .. value.len - word.len], white_space);
-        if (before.len == 0 or before[before.len - 1] != '!') return false;
-        value.* = std.mem.trimEnd(u8, before[0 .. before.len - 1], white_space);
-        return true;
-    }
-
     fn isNameByte(c: u8) bool {
         return std.ascii.isAlphanumeric(c) or c == '-' or c == '_';
     }
 
-    const white_space = " \t\n\r\x0c";
+    const white_space = block_text.white_space;
     const plain_bytes: [256]bool = blk: {
         var out: [256]bool = @splat(false);
         for (0..out.len) |c| out[c] = isNameByte(c);
         for (white_space ++ ".,#%+/!:;") |c| out[c] = true;
         break :blk out;
     };
-};
-
-/// The block of a style rule whose declarations are plain, and behind them perhaps rules, each to be read by itself (CSS Nesting 1): what most
-/// rules have that a script inserts. No byte in it is a string's, a bracket's, a comment's or an escape's, so its `;`s and braces are where they
-/// stand (CSS Syntax 3 5.5.4 "consume a block's contents").
-pub const PlainBlock = struct {
-    declarations: PlainDeclarations,
-    /// How many declarations it has, at most: the pieces between its `;`s.
-    most: u32,
-    /// From the first rule in it to its end.
-    rules: []const u8,
-
-    const Use = enum(u8) {
-        none,
-        declaration,
-        /// `&`, `>`, `*`, `~`: of a selector alone.
-        selector,
-        semicolon,
-        open,
-    };
-
-    const uses: [256]Use = blk: {
-        var out: [256]Use = @splat(.none);
-        for (0..256) |c| if (PlainDeclarations.plain_bytes[c]) {
-            out[c] = .declaration;
-        };
-        for ("&>*~") |c| out[c] = .selector;
-        out[';'] = .semicolon;
-        out['{'] = .open;
-        break :blk out;
-    };
-
-    /// `text` is what stands between the rule's braces. Null where there is anything else.
-    pub fn of(text: []const u8) ?PlainBlock {
-        var most: u32 = 0;
-        // Of the piece behind the last `;`: where it begins, and whether it can be a declaration.
-        var piece: usize = 0;
-        var declares = true;
-        for (text, 0..) |c, at| switch (uses[c]) {
-            .declaration => {},
-            .selector => declares = false,
-            .semicolon => {
-                if (!declares) return null;
-                most += 1;
-                piece = at + 1;
-            },
-            // The piece is a rule's selector, and whatever it is read as, it is no declaration: that has no block in it. (`--x: {}` is one; its
-            // name is no plain selector's.)
-            .open => return .{ .declarations = .{ .text = text[0..piece] }, .most = most, .rules = std.mem.trimStart(u8, text[piece..], PlainDeclarations.white_space) },
-            .none => return null,
-        };
-        if (!declares) return null;
-        if (std.mem.trimStart(u8, text[piece..], PlainDeclarations.white_space).len != 0) most += 1;
-        return .{ .declarations = .{ .text = text }, .most = most, .rules = "" };
-    }
-
-    /// The first rule of `rules`, to its `}`; what is behind it is in `rules` then. Null where a declaration comes next: behind a rule it is one of
-    /// another kind (CSSNestedDeclarations). Every byte of the answer is still to be asked whether it is plain.
-    pub fn nextRule(rules: *[]const u8) ?[]const u8 {
-        var depth: usize = 0;
-        for (rules.*, 0..) |c, at| switch (c) {
-            ';' => if (depth == 0) return null,
-            '{' => depth += 1,
-            '}' => {
-                if (depth == 0) return null;
-                depth -= 1;
-                if (depth != 0) continue;
-                const rule = rules.*[0 .. at + 1];
-                rules.* = std.mem.trimStart(u8, rules.*[at + 1 ..], PlainDeclarations.white_space ++ ";");
-                return rule;
-            },
-            else => {},
-        };
-        return null;
-    }
 };
 
 pub fn freeDeclarationList(allocator: Allocator, declarations: []Declaration) void {
@@ -528,29 +451,88 @@ fn consumeStyleSheetContents(parser: *Parser) Allocator.Error!Rules {
     }
     // "Consume a stylesheet's contents": consume a list of rules, with
     // nested false.
-    while (true) {
-        const token = parser.peek();
-        switch (token.token_type) {
-            .eof => break,
-            // Whitespace, and at the top level <CDO-token> and <CDC-token>,
-            // are discarded.
-            .whitespace, .cdo, .cdc => _ = parser.next(),
-            .at_keyword => if (try parser.consumeAtRule(false)) |parsed| {
-                var rule = parsed;
-                errdefer rule.deinit(allocator);
-                try rules.append(allocator, rule);
-            },
-            else => {
-                if (try parser.consumeQualifiedRule()) |rule| {
-                    var owned = rule;
-                    errdefer owned.deinit(allocator);
-                    try rules.append(allocator, owned);
-                }
-            },
-        }
-    }
+    while (true) switch (try parser.consumeSheetItem()) {
+        .nothing => {},
+        .end => break,
+        .declaration => unreachable,
+        .rule => |parsed| {
+            var rule = parsed;
+            errdefer rule.deinit(allocator);
+            try rules.append(allocator, rule);
+        },
+    };
     return .{ .allocator = allocator, .items = try rules.toOwnedSlice(allocator) };
 }
+
+/// What stands at one place of a style sheet's text or another, as its tokens say it: for who reads most of the text by its marks alone
+/// (block_text.zig) and asks here for the rest (GitHub #1042).
+pub const Tokens = struct {
+    parser: Parser,
+
+    pub const Item = union(enum) {
+        /// Owned: `free`.
+        declaration: Declaration,
+        /// Owned: `free`. One whose block is a list of rules may have been left at the first thing in that block, which is no part of it
+        /// then (`left_open`).
+        rule: Rule,
+        /// Something that CSS Syntax drops.
+        nothing,
+        /// The `}` of the block, or the end of the text.
+        end,
+
+        pub fn free(self: *Item, allocator: Allocator) void {
+            switch (self.*) {
+                .declaration => |declaration| {
+                    allocator.free(declaration.name);
+                    allocator.free(declaration.value);
+                },
+                .rule => |*rule| rule.deinit(allocator),
+                .nothing, .end => {},
+            }
+        }
+    };
+
+    pub fn init(allocator: Allocator, text: []const u8) Tokens {
+        return .{ .parser = .{ .allocator = allocator, .tokens = .init(text), .leave_groups = true } };
+    }
+
+    /// The next thing at a sheet's top level, `at` or behind it.
+    pub fn sheetItem(self: *Tokens, at: usize) Allocator.Error!Item {
+        self.seek(at, 0);
+        return self.parser.consumeSheetItem();
+    }
+
+    /// The next thing of a block's contents, `at` or behind it; `depth` rules' blocks are open there.
+    pub fn blockItem(self: *Tokens, at: usize, depth: usize) Allocator.Error!Item {
+        self.seek(at, depth);
+        return self.parser.consumeBlockItem();
+    }
+
+    /// Where the last thing ends that was asked for, or, `left_open`, where the first thing in it stands or behind that.
+    pub fn end(self: *const Tokens) usize {
+        return self.parser.consumedEnd();
+    }
+
+    /// Whether the last rule was left at the start of its block.
+    pub fn leftOpen(self: *const Tokens) bool {
+        return self.parser.left_open;
+    }
+
+    /// Where the block ends whose contents begin at `at`, `depth` blocks open in it: nothing in it is kept.
+    pub fn skipContents(self: *Tokens, at: usize, depth: usize) Allocator.Error!usize {
+        self.seek(at, depth);
+        const contents = try self.parser.consumeBlockContents(false);
+        freeRules(self.parser.allocator, contents.children);
+        return self.end();
+    }
+
+    fn seek(self: *Tokens, at: usize, depth: usize) void {
+        self.parser.tokens.pos = at;
+        self.parser.peeked = null;
+        self.parser.depth = depth;
+        self.parser.left_open = false;
+    }
+};
 
 /// Byte offsets of the prelude's top-level selectors, as they are
 /// consumed (`Parser.observe`).
@@ -637,6 +619,9 @@ const Parser = struct {
     observe: bool = false,
     /// Where those parses record the comments the tokenizer skips.
     comments: ?*CommentLog = null,
+    /// An at-rule whose block is a list of rules ends, for who asked for it, at the `{` (`Tokens`): `left_open` then.
+    leave_groups: bool = false,
+    left_open: bool = false,
 
     /// `token`'s offset in the input (the end of the input for EOF). A
     /// token's value is a slice of the input, after the "@" of an
@@ -789,6 +774,8 @@ const Parser = struct {
                         const body = try self.consumeFontFeatureBody();
                         declarations = body.declarations;
                         children = body.children;
+                    } else if (self.leave_groups and isConditionalGroup(name)) {
+                        self.left_open = true;
                     } else if (isGroupRule(name)) {
                         children = (try self.consumeBlockContents(false)).children;
                     } else if (isDeclarationBlockRule(name)) {
@@ -954,6 +941,41 @@ const Parser = struct {
         children: []Rule = &.{},
     };
 
+    /// One thing of a block's contents (`Tokens.Item`), CSS Syntax 3 section 5.5.4's loop up to the first that is none of its white space.
+    fn consumeBlockItem(self: *Parser) Allocator.Error!Tokens.Item {
+        while (true) {
+            const token = self.peek();
+            switch (token.token_type) {
+                .whitespace, .semicolon => _ = self.next(),
+                .eof => return .end,
+                .right_brace => {
+                    _ = self.next();
+                    return .end;
+                },
+                // At-rules always terminate the preceding run, even
+                // when their grammar is unsupported by the CSSOM model -
+                // but one dropped at `max_nested_blocks` is no rule: its
+                // contents continue the run (Firefox 159).
+                .at_keyword => return if (try self.consumeAtRule(true)) |rule| .{ .rule = rule } else .nothing,
+                else => {
+                    const mark = self.markStream();
+                    if (token.token_type == .ident) {
+                        const start = if (self.observe) self.offsetOf(token) else 0;
+                        if (try self.consumeDeclaration()) |parsed| {
+                            var declaration = parsed;
+                            if (self.observe) declaration.source = self.declarationSource(start);
+                            return .{ .declaration = declaration };
+                        }
+                        self.restoreStream(mark);
+                    }
+                    // A complete qualified block is a boundary even
+                    // if the selector parser later reports it invalid.
+                    return if (try self.consumeQualified(true, true)) |rule| .{ .rule = rule } else .nothing;
+                },
+            }
+        }
+    }
+
     /// CSS Syntax 3 sections 5.5.4–5.5.5. The opening brace is consumed;
     /// preserve declaration runs and rules, including invalid-rule boundaries.
     fn consumeBlockContents(self: *Parser, style: bool) Allocator.Error!BlockContents {
@@ -970,52 +992,28 @@ const Parser = struct {
             self.allocator.free(d.name);
             self.allocator.free(d.value);
         };
-        while (true) {
-            const token = self.peek();
-            switch (token.token_type) {
-                .whitespace, .semicolon => _ = self.next(),
-                .eof, .right_brace => {
-                    try self.flushDeclarations(&declarations, &children, &first, style);
-                    if (token.token_type == .right_brace) _ = self.next();
-                    break;
-                },
-                .at_keyword => {
-                    // At-rules always terminate the preceding run, even
-                    // when their grammar is unsupported by the CSSOM model -
-                    // but one dropped at `max_nested_blocks` is no rule: its
-                    // contents continue the run (Firefox 159).
-                    if (try self.consumeAtRule(true)) |parsed| {
-                        var rule = parsed;
-                        errdefer rule.deinit(self.allocator);
-                        try self.flushDeclarations(&declarations, &children, &first, style);
-                        try children.append(self.allocator, rule);
-                    }
-                },
-                else => {
-                    const mark = self.markStream();
-                    if (token.token_type == .ident) {
-                        const start = if (self.observe) self.offsetOf(token) else 0;
-                        if (try self.consumeDeclaration()) |parsed| {
-                            var declaration = parsed;
-                            errdefer self.allocator.free(declaration.name);
-                            errdefer self.allocator.free(declaration.value);
-                            if (self.observe) declaration.source = self.declarationSource(start);
-                            try declarations.append(self.allocator, declaration);
-                            continue;
-                        }
-                        self.restoreStream(mark);
-                    }
-                    if (try self.consumeQualified(true, true)) |parsed| {
-                        var rule = parsed;
-                        errdefer rule.deinit(self.allocator);
-                        // A complete qualified block is a boundary even
-                        // if the selector parser later reports it invalid.
-                        try self.flushDeclarations(&declarations, &children, &first, style);
-                        try children.append(self.allocator, rule);
-                    }
-                },
-            }
-        }
+        // (A list of rules in here is read here.)
+        const leave_groups = self.leave_groups;
+        self.leave_groups = false;
+        defer self.leave_groups = leave_groups;
+        while (true) switch (try self.consumeBlockItem()) {
+            .nothing => {},
+            .end => {
+                try self.flushDeclarations(&declarations, &children, &first, style);
+                break;
+            },
+            .rule => |parsed| {
+                var rule = parsed;
+                errdefer rule.deinit(self.allocator);
+                try self.flushDeclarations(&declarations, &children, &first, style);
+                try children.append(self.allocator, rule);
+            },
+            .declaration => |declaration| {
+                errdefer self.allocator.free(declaration.name);
+                errdefer self.allocator.free(declaration.value);
+                try declarations.append(self.allocator, declaration);
+            },
+        };
         return .{ .declarations = first, .children = try children.toOwnedSlice(self.allocator) };
     }
 
@@ -1044,6 +1042,18 @@ const Parser = struct {
 
     fn consumeQualifiedRule(self: *Parser) Allocator.Error!?Rule {
         return self.consumeQualified(false, false);
+    }
+
+    /// One thing of a sheet's contents: "consume a stylesheet's contents", up to the first rule.
+    fn consumeSheetItem(self: *Parser) Allocator.Error!Tokens.Item {
+        while (true) switch (self.peek().token_type) {
+            .eof => return .end,
+            // Whitespace, and at the top level <CDO-token> and <CDC-token>,
+            // are discarded.
+            .whitespace, .cdo, .cdc => _ = self.next(),
+            .at_keyword => return if (try self.consumeAtRule(false)) |rule| .{ .rule = rule } else .nothing,
+            else => return if (try self.consumeQualifiedRule()) |rule| .{ .rule = rule } else .nothing,
+        };
     }
 
     /// CSS Syntax 3 section 5.5.3, including the custom-property ambiguity

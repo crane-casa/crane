@@ -25,6 +25,7 @@ const custom_properties = @import("custom_properties.zig");
 const computed_style = @import("computed_style.zig");
 const pending_values = @import("pending_values.zig");
 const plain_values = @import("plain_values.zig");
+const BlockText = @import("block_text.zig").BlockText;
 
 const Longhand = properties.Longhand;
 const Shorthand = properties.Shorthand;
@@ -127,7 +128,7 @@ pub const DeclarationBlock = struct {
     /// directly (page descriptors, font faces, font requests, animation
     /// effect blocks) never writes an element's own block, the only blocks
     /// whose hash is read; Debug builds recompute every cached hash read.
-    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "setProperty", "setSupportedProperty", "setPlain", "setPlainText", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
+    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "addWritten", "moveTo", "setProperty", "setSupportedProperty", "setPlain", "setPlainText", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
 
     pub const Kind = packed struct(u8) {
         /// Anchor Position 1 §6.4 limits position-try descriptors at every
@@ -227,10 +228,18 @@ pub const DeclarationBlock = struct {
     }
 
     fn append(self: *DeclarationBlock, entry: Entry) Allocator.Error!void {
-        try self.makeRoom(1);
+        if (self.entries.items.len == self.entries.capacity) try self.makeRoom(1);
         self.entries.appendAssumeCapacity(entry);
-        if (entry.animates()) self.kind.animated = true;
-        if (entry == .typed and logical_longhands[@backingInt(entry.typed.longhand)]) self.kind.logical = true;
+        switch (entry) {
+            .typed => |d| {
+                const l = @backingInt(d.longhand);
+                if (animation_longhands[l]) self.kind.animated = true;
+                if (logical_longhands[l]) self.kind.logical = true;
+            },
+            else => if (entry.animates()) {
+                self.kind.animated = true;
+            },
+        }
     }
 
     /// The list's memory, its entries freed or another's by now.
@@ -315,17 +324,6 @@ pub const DeclarationBlock = struct {
         return true;
     }
 
-    /// The block of a style rule whose body is `plain`, its first declarations in
-    /// `room` (`initIn`): what `fromDeclarations` makes of its tokens. Null for
-    /// one whose text is the token stream's to write (`declarePlain`).
-    pub fn ofPlain(options: properties.ParseOptions, plain: rules.PlainDeclarations, room: []Entry) Allocator.Error!?DeclarationBlock {
-        var block = DeclarationBlock.initIn(options.allocator, room);
-        errdefer block.deinit();
-        if (try block.declarePlain(options, plain)) return block;
-        block.deinit();
-        return null;
-    }
-
     /// Whether a plain text declares what its token stream does: the same
     /// names, values and importance, in the same order. In memory of its own
     /// where that is enough, so that what a page allocates for its styles is
@@ -340,7 +338,7 @@ pub const DeclarationBlock = struct {
     }
 
     /// Whether a plain text declares `parsed`, and nothing else.
-    pub fn declaresAll(plain: rules.PlainDeclarations, parsed: []const rules.Declaration) bool {
+    fn declaresAll(plain: rules.PlainDeclarations, parsed: []const rules.Declaration) bool {
         var declarations = plain;
         for (parsed) |want| {
             const got = declarations.next() orelse return false;
@@ -412,10 +410,48 @@ pub const DeclarationBlock = struct {
         return self.addSupported(options, property, value_text, important);
     }
 
+    /// `addParsed` of a declaration that stands in a sheet's text as `written`
+    /// (block_text.zig): its name in any case, its value as the page wrote it. The
+    /// readers of values take either text; what is kept for read-back alone is kept
+    /// as its tokens are written.
+    pub fn addWritten(self: *DeclarationBlock, options: properties.ParseOptions, written: BlockText.Declaration) Allocator.Error!void {
+        const name = written.name;
+        if (std.mem.startsWith(u8, name, "--") or self.kind.context == .function) return self.addParsed(options, name, written.value, written.important);
+        if (properties.lookup(name)) |property| {
+            self.contentChanged();
+            return self.addSupported(options, property, written.value, written.important);
+        }
+        // (A name longer than any of theirs is none.)
+        if (!isSpecDeclarationName(name)) return;
+        var lowered: [spec_name_length]u8 = undefined;
+        const text = try rules.serializeComponentValues(options.allocator, written.value);
+        defer options.allocator.free(text);
+        return self.addParsed(options, std.ascii.lowerString(&lowered, name), text, written.important);
+    }
+
+    /// This block with its declarations in `room`, which is as long as they are many and good for as long as the block is (`initIn`). This one has
+    /// none then, and its memory for the next.
+    pub fn moveTo(self: *DeclarationBlock, room: []Entry) DeclarationBlock {
+        invariant.assert(room.len == self.entries.items.len, @src());
+        @memcpy(room, self.entries.items);
+        var moved = self.*;
+        moved.entries = .initBuffer(room);
+        moved.entries.items.len = room.len;
+        moved.kind.in_place = true;
+        moved.contentChanged();
+        // (They are the other's: nothing is written over them.)
+        self.entries.items.len = 0;
+        self.custom_count = 0;
+        self.kind.animated = false;
+        self.kind.logical = false;
+        self.contentChanged();
+        return moved;
+    }
+
     /// `addParsed` of a supported property's declaration, the block's content
     /// said to change.
     fn addSupported(self: *DeclarationBlock, options: properties.ParseOptions, property: properties.Property, value_text: []const u8, important: bool) Allocator.Error!void {
-        if (!self.kind.context.allows(property, important)) return;
+        if (self.kind.context != .style and !self.kind.context.allows(property, important)) return;
         // A longhand's is one declaration, with no list of them.
         if (property == .longhand) {
             const value = try properties.parseLonghandDeclaration(options, property.longhand, value_text) orelse return;
@@ -1373,10 +1409,13 @@ const spec_declaration_names = blk: {
     break :blk std.StaticStringMap(void).initComptime(entries);
 };
 
+/// None of them is longer.
+const spec_name_length = 64;
+
 /// Whether `name`, ASCII case-insensitively, is a property or descriptor
 /// some CSS specification defines (`spec_declaration_names`).
 fn isSpecDeclarationName(name: []const u8) bool {
-    var buffer: [64]u8 = undefined;
+    var buffer: [spec_name_length]u8 = undefined;
     if (name.len > buffer.len) return false;
     return spec_declaration_names.has(std.ascii.lowerString(&buffer, name));
 }

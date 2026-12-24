@@ -38,7 +38,6 @@
 //! Spec: https://drafts.csswg.org/css-cascade-5/#at-import
 
 const std = @import("std");
-const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const css = @import("css");
@@ -258,7 +257,7 @@ pub const Data = union(Kind) {
 pub const Rule = struct {
     allocator: Allocator,
     refs: u32 = 1,
-    /// How many bytes behind this one, in the same block of the heap, are its selectors and its first declarations (`buildPlain`).
+    /// How many bytes behind this one, in the same block of the heap, are its selectors and its first declarations (sheet_text.zig).
     behind: u32 = 0,
     /// A style rule's selector text, or an at-rule's prelude, its component
     /// values serialized (css.rules). A style rule's parsed selectors
@@ -380,7 +379,8 @@ pub const Rule = struct {
         }
         a.free(self.prelude);
         const bytes: [*]align(@alignOf(Rule)) u8 = @ptrCast(self);
-        a.free(bytes[0 .. @sizeOf(Rule) + self.behind]);
+        // (Allocator.free writes over it first. The heap clears what it gets back.)
+        a.rawFree(bytes[0 .. @sizeOf(Rule) + self.behind], .of(Rule), @returnAddress());
     }
 
     /// A group rule's child CSS rules; null for every other kind.
@@ -736,7 +736,7 @@ fn freeResolved(_: Allocator, maybe: ?*selector.SelectorList) void {
     list.releaseBoxed();
 }
 
-fn resolveIfNeeded(a: Allocator, source: *const selector.SelectorList, context: ?NestingContext, parent_slot: bool) Allocator.Error!?*selector.SelectorList {
+pub fn resolveIfNeeded(a: Allocator, source: *const selector.SelectorList, context: ?NestingContext, parent_slot: bool) Allocator.Error!?*selector.SelectorList {
     if (!parent_slot and !selector.nesting.contains(source)) return null;
     const parent_list = if (context) |c| c.selectors else null;
     const parent = if (parent_list) |list| list.shared_owner else null;
@@ -745,7 +745,7 @@ fn resolveIfNeeded(a: Allocator, source: *const selector.SelectorList, context: 
     return node.actualList();
 }
 
-fn declarationSelectors(a: Allocator, context: ?NestingContext) Allocator.Error!selector.SelectorList {
+pub fn declarationSelectors(a: Allocator, context: ?NestingContext) Allocator.Error!selector.SelectorList {
     const nesting = context orelse return .{ .allocator = a, .selectors = &.{} };
     if (nesting.selectors) |parent| return selector.nesting.clone(a, parent);
     // Scoped declarations address the root; scope evaluation itself is
@@ -1090,126 +1090,7 @@ pub const SourceSink = struct {
     joined: *const fn (context: *anyopaque, rule: *Rule, parsed: *const css.rules.Rule) Allocator.Error!void,
 };
 
-/// `build` of the one style rule in `text`, read where it stands (GitHub #1011): its selector is names and marks (selector/plain.zig), its
-/// declarations are plain, and so are the rules in it (css.rules.PlainBlock); selector and declarations stand in the rule's own block, and no
-/// other of the heap's is asked for but its selector's text. A rule was six blocks, and three more for each part of a selector; what they were read from, tokens and texts of tokens,
-/// some twenty. Null for a rule that is written in any other way, or that CSS drops: css.rules.parseRule says which.
-///
-/// Blink's StyleRule has its selectors behind it in its block (core/css/style_rule.h, AdditionalBytesForSelectors), and its declarations in one of
-/// their own (CSSPropertyValueSet), which other rules of the same text share.
-pub fn buildPlain(options: BuildOptions, text: []const u8) Allocator.Error!?*Rule {
-    // A UA sheet's own words, a namespace that every selector is in: the parser's.
-    if (options.parse.user_agent or options.in_function) return null;
-    if (options.parse.namespaces) |map| if (map.default != null) return null;
-    return buildPlainAt(options, text, 0);
-}
-
-/// How deep plain rules are read in one another; a page's are two or three. (css.rules.max_nested_blocks is the parser's.)
-const most_plain_rules = 8;
-
-fn buildPlainAt(options: BuildOptions, text: []const u8, depth: usize) Allocator.Error!?*Rule {
-    // `&` as @scope takes it is the parser's too.
-    const nested = if (options.nesting) |around| nested: {
-        if (around.kind != .style) return null;
-        break :nested true;
-    } else false;
-    const written = std.mem.trimEnd(u8, text, " \t\n\r\x0c");
-    if (written.len == 0 or written[written.len - 1] != '}') return null;
-    const counts = selector.plain.Counts.of(written, nested) orelse return null;
-    // (No list ends at the `}`, which is none of a selector's.)
-    const block = css.rules.PlainBlock.of(written[counts.end + 1 .. written.len - 1]) orelse return null;
-    if (block.rules.len != 0 and depth == most_plain_rules) return null;
-    const a = options.parse.allocator;
-    const rule = try plainRule(options, written[0..counts.end], counts, block) orelse return null;
-    if (comptime builtin.mode == .debug) if (block.rules.len == 0) checkPlain(a, written, block);
-    if (block.rules.len == 0) return rule;
-    errdefer rule.unref();
-    var inside = options;
-    inside.nesting = contextInside(rule, options.nesting);
-    inside.in_style = true;
-    var rest = block.rules;
-    while (rest.len != 0) {
-        const child = (if (css.rules.PlainBlock.nextRule(&rest)) |one| try buildPlainAt(inside, one, depth + 1) else null) orelse {
-            rule.unref();
-            return null;
-        };
-        child.parent_rule = rule;
-        rule.data.style.children.append(a, child) catch |err| {
-            child.unref();
-            return err;
-        };
-    }
-    if (comptime builtin.mode == .debug) checkPlain(a, written, block);
-    return rule;
-}
-
-/// The rule of the selector `prelude`, `counts` of it, and of the declarations of `block`, whose rules come into it next.
-fn plainRule(options: BuildOptions, prelude: []const u8, counts: selector.plain.Counts, block: css.rules.PlainBlock) Allocator.Error!?*Rule {
-    const a = options.parse.allocator;
-    const nested = options.nesting != null;
-    const behind: Behind = .of(counts, block.most);
-    const bytes = try a.alignedAlloc(u8, .of(Rule), behind.end);
-    errdefer a.free(bytes);
-    const text = try a.alloc(u8, counts.text);
-    errdefer a.free(text);
-    const selectors = selector.plain.write(prelude, nested, .{
-        .text = text,
-        .complexes = @as([*]selector.ComplexSelector, @ptrCast(@alignCast(bytes.ptr + behind.complexes)))[0..counts.complexes],
-        .pairs = @as([*]selector.parser.CombinatorPair, @ptrCast(@alignCast(bytes.ptr + behind.pairs)))[0..counts.pairs],
-        .simples = @as([*]selector.SimpleSelector, @ptrCast(@alignCast(bytes.ptr + behind.simples)))[0..counts.simples],
-    }) orelse {
-        a.free(text);
-        a.free(bytes);
-        return null;
-    };
-    if (comptime builtin.mode == .debug) selector.plain.check(a, prelude, nested, &selectors, text);
-    const entries = @as([*]css.declarations.Entry, @ptrCast(@alignCast(bytes.ptr + behind.entries)))[0..block.most];
-    var declared = try DeclarationBlock.ofPlain(options.parse, block.declarations, entries) orelse {
-        a.free(text);
-        a.free(bytes);
-        return null;
-    };
-    errdefer declared.deinit();
-    const has_children = block.rules.len != 0;
-    const resolved = if (nested or has_children) try resolveIfNeeded(a, &selectors, options.nesting, has_children) else null;
-    const rule: *Rule = @ptrCast(bytes.ptr);
-    rule.* = .{ .allocator = a, .behind = @intCast(behind.end - @sizeOf(Rule)), .prelude = text, .data = .{ .style = .{ .selectors = selectors, .block = declared, .resolved = resolved } } };
-    return rule;
-}
-
-/// Where a plain rule's selectors and declarations stand in its block, in bytes from its start.
-const Behind = struct {
-    complexes: usize,
-    pairs: usize,
-    simples: usize,
-    entries: usize,
-    end: usize,
-
-    fn of(counts: selector.plain.Counts, entries: usize) Behind {
-        const complexes = comptime std.mem.alignForward(usize, @sizeOf(Rule), @alignOf(selector.ComplexSelector));
-        const pairs = std.mem.alignForward(usize, complexes + @sizeOf(selector.ComplexSelector) * counts.complexes, @alignOf(selector.parser.CombinatorPair));
-        const simples = std.mem.alignForward(usize, pairs + @sizeOf(selector.parser.CombinatorPair) * counts.pairs, @alignOf(selector.SimpleSelector));
-        const declared = std.mem.alignForward(usize, simples + @sizeOf(selector.SimpleSelector) * counts.simples, @alignOf(css.declarations.Entry));
-        return .{ .complexes = complexes, .pairs = pairs, .simples = simples, .entries = declared, .end = declared + @sizeOf(css.declarations.Entry) * entries };
-    }
-};
-
-/// Debug: `text` is one rule to the token stream too, with the declarations and as many rules in it as `block` has. In memory of its own where that
-/// is enough, so that a page's rules cost the heap the same in every build. (Its selector: selector.plain.check.)
-fn checkPlain(general: Allocator, text: []const u8, block: css.rules.PlainBlock) void {
-    var rest = block.rules;
-    var children: usize = 0;
-    while (rest.len != 0) : (children += 1) _ = css.rules.PlainBlock.nextRule(&rest).?;
-    var room: [16 * 1024]u8 = undefined;
-    var room_first: std.heap.BufferFirstAllocator = .init(&room, general);
-    const a = room_first.allocator();
-    var read = css.rules.parseRule(a, text) catch return;
-    defer if (read) |*parsed| parsed.deinitOwned(a);
-    const same = if (read) |*parsed| parsed.kind == .qualified and parsed.children.len == children and DeclarationBlock.declaresAll(block.declarations, parsed.declarations) else false;
-    if (!same) std.debug.panic("a plain rule is not what its tokens are: {s}", .{text});
-}
-
-fn freeSelector(a: Allocator, parsed: selector.CssomSelector) void {
+pub fn freeSelector(a: Allocator, parsed: selector.CssomSelector) void {
     a.free(parsed.text);
     var selectors = parsed.selectors;
     selectors.deinit();
@@ -1518,45 +1399,79 @@ fn make(a: Allocator, prelude: []u8, data: Data) Allocator.Error!*Rule {
 }
 
 fn buildChildren(options: BuildOptions, parent: *Rule, items: []const css.rules.Rule) Allocator.Error!void {
-    const list = parent.children().?;
-    var child_options = options;
+    const inside = optionsInside(options, parent);
+    if (inside.in_function) return buildFunctionBody(inside, parent, items);
+    for (items) |*item| try addChild(inside, parent, item);
+}
+
+/// What the rules in `parent` are built with, itself built with `options`.
+pub fn optionsInside(options: BuildOptions, parent: *const Rule) BuildOptions {
+    var inside = options;
     // Cascade 6 section 3.5.6: scope declarations persist through groups.
     // Firefox/Safari parse; all three allow CSSOM insertion (Q38 probe,
     // 2026-10-27). Chrome's text parser currently drops these declarations.
-    child_options.nesting = contextInside(parent, options.nesting);
-    child_options.in_style = options.in_style or parent.kind() == .style;
-    child_options.in_function = options.in_function or parent.kind() == .function;
-    if (child_options.in_function) return buildFunctionBody(child_options, parent, items);
-    for (items) |*item| {
-        // Syntax 3 section 5.5.5's at-keyword/invalid-rule branches flush
-        // raw runs before CSSOM validation. Dropped rules do not split the
-        // resulting blocks: Chrome/Firefox/Safari pass 6/6 at-rule-in-
-        // declaration-list and 14/14 var-with-blocks (wpt.fyi, ffc4686d11).
-        // Blink ConsumeBlockContents (97f9cf6fa75f, :3174-3307) likewise
-        // advances wrappers only for retained children. Nesting 1 section
-        // 6.1 also coalesces adjacent declaration rules on reparsing.
-        if (item.kind == .declarations) {
-            const previous = if (list.items.len == 0) parent else list.items[list.items.len - 1];
-            if (previous.kind() == .nested_declarations or
-                (list.items.len == 0 and parent.kind() == .style))
-            {
-                try previous.block().?.appendDeclarations(child_options.parse, item.declarations);
-                if (options.source_sink) |sink| try sink.joined(sink.context, previous, item);
-                continue;
-            }
-        }
-        const child = (try build(child_options, item, .nested)) orelse continue;
-        if (child_options.in_style and !allowedNestedKind(child.kind())) {
-            child.unref();
-            continue;
-        }
-        child.parent_rule = parent;
-        list.append(options.parse.allocator, child) catch |err| {
-            child.unref();
-            return err;
-        };
-        if (options.source_sink) |sink| try sink.kept(sink.context, child, item);
+    inside.nesting = contextInside(parent, options.nesting);
+    inside.in_style = options.in_style or parent.kind() == .style;
+    inside.in_function = options.in_function or parent.kind() == .function;
+    return inside;
+}
+
+/// The rule whose block a declaration goes on that comes next in `parent`; null where it begins a run.
+///
+/// Syntax 3 section 5.5.5's at-keyword/invalid-rule branches flush
+/// raw runs before CSSOM validation. Dropped rules do not split the
+/// resulting blocks: Chrome/Firefox/Safari pass 6/6 at-rule-in-
+/// declaration-list and 14/14 var-with-blocks (wpt.fyi, ffc4686d11).
+/// Blink ConsumeBlockContents (97f9cf6fa75f, :3174-3307) likewise
+/// advances wrappers only for retained children. Nesting 1 section
+/// 6.1 also coalesces adjacent declaration rules on reparsing.
+pub fn runThatGoesOn(parent: *Rule) ?*Rule {
+    const items = parent.children().?.items;
+    const previous = if (items.len == 0) parent else items[items.len - 1];
+    return if (previous.kind() == .nested_declarations or (items.len == 0 and parent.kind() == .style)) previous else null;
+}
+
+/// `item` into `parent`, after what is in it, where CSS takes it. `options` are those inside of the parent (`optionsInside`).
+pub fn addChild(options: BuildOptions, parent: *Rule, item: *const css.rules.Rule) Allocator.Error!void {
+    if (item.kind == .declarations) if (runThatGoesOn(parent)) |previous| {
+        try previous.block().?.appendDeclarations(options.parse, item.declarations);
+        if (options.source_sink) |sink| try sink.joined(sink.context, previous, item);
+        return;
+    };
+    const child = (try build(options, item, .nested)) orelse return;
+    const kept = try keepChild(&options, parent, child);
+    if (kept) if (options.source_sink) |sink| try sink.kept(sink.context, child, item);
+}
+
+/// `child`, the last of `parent`'s from now on. False, and it is freed, where CSS has none of its kind there.
+pub fn keepChild(options: *const BuildOptions, parent: *Rule, child: *Rule) Allocator.Error!bool {
+    if (options.in_style and !allowedNestedKind(child.kind())) {
+        child.unref();
+        return false;
     }
+    child.parent_rule = parent;
+    parent.children().?.append(options.parse.allocator, child) catch |err| {
+        child.unref();
+        return err;
+    };
+    return true;
+}
+
+/// Whether two rules say the same, and those in them: what Debug builds and tests ask of one rule that was read two ways.
+pub fn same(a: *Rule, b: *Rule) bool {
+    if (a.kind() != b.kind() or !std.mem.eql(u8, a.prelude, b.prelude)) return false;
+    if (a.data == .style and a.data.style.selectors.selectors.len != b.data.style.selectors.selectors.len) return false;
+    if (a.block()) |block| {
+        const other = b.block().?;
+        if (block.entries.items.len != other.entries.items.len or block.kind.animated != other.kind.animated or block.kind.logical != other.kind.logical) return false;
+        if (!block.interchangeable(other)) return false;
+        for (block.entries.items, other.entries.items) |*x, *y| if (x.* == .unparsed and (!std.mem.eql(u8, x.unparsed.name, y.unparsed.name) or !std.mem.eql(u8, x.unparsed.value, y.unparsed.value))) return false;
+    }
+    const mine = a.children() orelse return true;
+    const its = b.children().?;
+    if (mine.items.len != its.items.len) return false;
+    for (mine.items, its.items) |x, y| if (x.parent_rule != a or y.parent_rule != b or !same(x, y)) return false;
+    return true;
 }
 
 /// CSS Mixins 1 §2.1: an @function rule - its prelude's definition, then
@@ -1866,7 +1781,7 @@ pub fn parseCssomSelectorIn(allocator: Allocator, text: []u8, map: ?*const css.n
 
 /// parseCssomSelectorIn for a sheet's style rule: a UA sheet's (`user_agent`)
 /// may use the UA-only pseudo-classes (selector.parser.ParseOptions).
-fn parseSheetSelector(allocator: Allocator, text: []u8, map: ?*const css.namespace_map.NamespaceMap, nesting: ?selector.parser.NestingContext, user_agent: bool) selector.ParserError!selector.CssomSelector {
+pub fn parseSheetSelector(allocator: Allocator, text: []u8, map: ?*const css.namespace_map.NamespaceMap, nesting: ?selector.parser.NestingContext, user_agent: bool) selector.ParserError!selector.CssomSelector {
     var parse_options = selectorOptions(map);
     parse_options.nesting = nesting;
     parse_options.user_agent = user_agent;
@@ -1884,9 +1799,9 @@ pub fn selectorSupported(allocator: Allocator, text: []const u8, map: ?*const cs
 /// delivers by, the @import rule there (a hold of its own), or null where
 /// CSS dropped the rule the loader still fetches.
 pub fn parseSheet(options: BuildOptions, text: []const u8, out: *std.ArrayList(*Rule), imports: ?*std.ArrayList(?*Rule)) Allocator.Error!void {
-    var parsed = try css.rules.parseStyleSheetContents(options.parse.allocator, text);
-    defer parsed.deinit();
-    try buildSheet(options, &parsed, out, imports);
+    var builder: SheetBuilder = .init(options, out, imports);
+    defer builder.deinit();
+    return @import("sheet_text.zig").sheet(&builder, text);
 }
 
 /// `parseSheet` with source ranges: the syntax rules each kept rule was
@@ -1897,39 +1812,58 @@ pub fn parseSheet(options: BuildOptions, text: []const u8, out: *std.ArrayList(*
 pub fn parseSheetSource(options: BuildOptions, text: []const u8, out: *std.ArrayList(*Rule)) Allocator.Error![]css.rules.SourceRange {
     var parsed = try css.rules.parseStyleSheetSource(options.parse.allocator, text);
     defer parsed.deinit();
-    try buildSheet(options, &parsed, out, null);
+    var builder: SheetBuilder = .init(options, out, null);
+    defer builder.deinit();
+    for (parsed.items) |*item| try builder.add(item);
     const comments = parsed.comments;
     parsed.comments = &.{};
     return comments;
 }
 
-fn buildSheet(options: BuildOptions, parsed: *const css.rules.Rules, out: *std.ArrayList(*Rule), imports: ?*std.ArrayList(?*Rule)) Allocator.Error!void {
-    const a = options.parse.allocator;
-    var position: Position = .imports_allowed;
-    // A complete sheet supplies its OWN bindings, including on replaceSync.
-    // A single-rule CSSOM edit instead receives the current map in build().
-    var scoped = options;
-    scoped.parse.namespaces = null;
-    var map: ?*css.namespace_map.NamespaceMap = null;
-    defer if (map) |m| m.release();
-    var namespaces_done = false;
-    var import_count: u16 = 0;
-    for (parsed.items) |*item| {
-        if (item.kind == .at_rule and std.mem.eql(u8, item.name, "charset")) continue;
+/// A sheet's top-level rules, as they come: each where CSS keeps one at its place in the text.
+pub const SheetBuilder = struct {
+    /// What a rule is built with: with the sheet's own namespaces, from the first rule on that no @namespace may stand behind.
+    options: BuildOptions,
+    out: *std.ArrayList(*Rule),
+    imports: ?*std.ArrayList(?*Rule),
+    position: Position = .imports_allowed,
+    import_count: u16 = 0,
+
+    pub fn init(options: BuildOptions, out: *std.ArrayList(*Rule), imports: ?*std.ArrayList(?*Rule)) SheetBuilder {
+        // A complete sheet supplies its OWN bindings, including on replaceSync.
+        // A single-rule CSSOM edit instead receives the current map in build().
+        var own = options;
+        own.parse.namespaces = null;
+        return .{ .options = own, .out = out, .imports = imports };
+    }
+
+    pub fn deinit(self: *SheetBuilder) void {
+        if (self.options.parse.namespaces) |map| map.release();
+    }
+
+    /// A rule comes behind which no @import and no @namespace may stand.
+    pub fn leavePreamble(self: *SheetBuilder) Allocator.Error!void {
+        if (self.position == .top) return;
+        self.options.parse.namespaces = try namespaceMap(self.options.parse.allocator, self.out.items);
+        self.position = .top;
+    }
+
+    /// The rule that `item` is, unless CSS drops it.
+    pub fn add(self: *SheetBuilder, item: *const css.rules.Rule) Allocator.Error!void {
+        const a = self.options.parse.allocator;
+        if (item.kind == .at_rule and std.mem.eql(u8, item.name, "charset")) return;
+        const position = self.position;
         const is_import = item.kind == .at_rule and std.mem.eql(u8, item.name, "import");
         // The loader (css.import_rules) fetches every @import standing where
         // one may, with no block - even one CSS then drops for its layer() or
         // supports() - and delivers it by that count: the indices agree.
-        const index: ?u16 = if (is_import and position == .imports_allowed and !item.has_block) import_count else null;
-        if (index != null) import_count +|= 1;
-        if (!namespaces_done and advance(position, item) == .top) {
-            map = try namespaceMap(a, out.items);
-            scoped.parse.namespaces = map;
-            namespaces_done = true;
-        }
-        const built = try build(scoped, item, position);
-        position = advance(position, item);
-        if (index != null) if (imports) |list| {
+        const index: ?u16 = if (is_import and position == .imports_allowed and !item.has_block) self.import_count else null;
+        if (index != null) self.import_count +|= 1;
+        const next = advance(position, item);
+        if (next == .top) try self.leavePreamble();
+        self.position = next;
+        const built = try build(self.options, item, position);
+        if (index != null) if (self.imports) |list| {
             const held: ?*Rule = if (built) |r| (if (r.data == .import) r else null) else null;
             if (held) |r| r.ref();
             list.append(a, held) catch |err| {
@@ -1938,15 +1872,20 @@ fn buildSheet(options: BuildOptions, parsed: *const css.rules.Rules, out: *std.A
                 return err;
             };
         };
-        const rule = built orelse continue;
+        const rule = built orelse return;
         if (rule.data == .import) rule.data.import.index = index;
-        out.append(a, rule) catch |err| {
+        try self.keep(rule);
+        if (self.options.source_sink) |sink| try sink.kept(sink.context, rule, item);
+    }
+
+    /// `rule`, the last of the sheet's from now on.
+    pub fn keep(self: *SheetBuilder, rule: *Rule) Allocator.Error!void {
+        self.out.append(self.options.parse.allocator, rule) catch |err| {
             rule.unref();
             return err;
         };
-        if (options.source_sink) |sink| try sink.kept(sink.context, rule, item);
     }
-}
+};
 
 /// Whether a sheet's top-level `rules` begin with an @namespace, which only @import and @layer statements may stand before (`namespaceMap`).
 pub fn declaresNamespace(rules: []const *Rule) bool {
