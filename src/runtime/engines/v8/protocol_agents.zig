@@ -453,6 +453,10 @@ pub const AgentRecord = struct {
     /// regExpBuiltinExecCaptures; v8_wrapper.cpp, PatternMatcher): made on
     /// first use, on the agent's thread; deleted by its end.
     pattern_matcher: ?*ffi.PatternMatcher = null,
+    /// [system_time_zone] The zones of the agent's tabs that a client gave one
+    /// (system_time_zone.zig). The agent's own thread only; ended as the
+    /// agent's end begins (forgetAgent).
+    tab_time_zones: @import("system_time_zone.zig").TabZones = .{},
     /// [repl_mode]: the agent's console session (protocol_repl.Session) - an
     /// inspector of this isolate and one session of it, through which
     /// engine.evaluateReplScript evaluates console input. Made on the
@@ -1676,18 +1680,18 @@ pub fn endAgent(agent: *Agent) void {
 const isolate_templates = @import("isolate_templates.zig");
 const memory_limit = @import("memory_limit.zig");
 
-const EnteredIsolate = struct {
+pub const EnteredIsolate = struct {
     isolate: *ffi.Isolate,
     entered: bool,
 
-    fn of(agent: *Agent) EnteredIsolate {
+    pub fn of(agent: *Agent) EnteredIsolate {
         const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
         const entered = ffi.v8_Isolate_GetCurrent() != isolate;
         if (entered) ffi.v8_Isolate_Enter(isolate);
         return .{ .isolate = isolate, .entered = entered };
     }
 
-    fn leave(self: EnteredIsolate) void {
+    pub fn leave(self: EnteredIsolate) void {
         if (self.entered) ffi.v8_Isolate_Exit(self.isolate);
     }
 };
@@ -2821,6 +2825,9 @@ pub fn forgetAgent(agent: *Agent) void {
         // through the storage's record, which is gone now - released with the
         // isolate still alive.
         record.traced_keys.deinit(record.allocator);
+        // No realm is asked for its tab's time zone from here on: the realms'
+        // entries are freed before the agent's last calls into script.
+        record.tab_time_zones.end(isolate);
     }
     // This isolate's tracker alone: the dispatcher is every agent's. Its
     // listener for promise jobs' exceptions too, before the collections of
