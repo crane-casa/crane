@@ -2248,7 +2248,9 @@ pub fn nodesChangedDocument(node: *NodeBase, nodes: u32, old: ?*DocumentCounts, 
         addTo(&counts.referencing_nodes, nodes, "referencing_nodes");
         if (old != null) {
             if (connected or counts.version.forms_elsewhere) counts.formsMoved(forms);
-            bumpTreeVersion(counts, .{ .node = node }, .of(counts, node, .tree), lists);
+            // The layout has no box of it, or was told when it left, so its place is all that is new, which its insertion says. New content that
+            // was parsed in a document of its own was told of each time, as a node that nobody asks for (GitHub #1125).
+            bumpTreeVersion(counts, .{ .node = node }, if (connected) .of(counts, node, .tree) else .outside, lists);
         }
     }
 }
