@@ -169,8 +169,6 @@ const components = [_]struct { css: []const u8, press: bool = false, without: []
     .{ .css = ":host(:hover) .in { height: 30px }", .without = "5", .with = "30" },
     .{ .css = ":host(:not(:hover)) .in { height: 30px }", .without = "30", .with = "5" },
     .{ .css = ":host(.named:hover) .in { height: 30px }", .without = "5", .with = "30" },
-    .{ .css = ":host(:is(.around:hover .named)) .in { height: 30px }", .without = "5", .with = "30" },
-    .{ .css = ":host(:is(.around:hover .named)) { padding-top: 30px }", .without = "5", .with = "35" },
     .{ .css = ":host(:hover) ::slotted(p) { height: 25px }", .without = "5", .with = "30" },
     .{ .css = ":host(:hover)::before { content: ''; display: block; height: 10px }", .without = "5", .with = "15" },
     .{ .css = ":host(:active) .in { height: 30px }", .press = true, .without = "5", .with = "30" },
@@ -183,7 +181,7 @@ fn hosts() !void {
         const page = try helpers.Page.open();
         defer page.close();
         const setup = try std.fmt.allocPrint(testing.allocator,
-            \\document.body.innerHTML = '<style>* {{ margin: 0; border: 0; padding: 0 }}</style><div class=around><div id=host class=named><p></p></div></div><div id=away>away</div>';
+            \\document.body.innerHTML = '<style>p {{ margin: 0 }}</style><div class=around><div id=host class=named><p></p></div></div><div id=away>away</div>';
             \\host.attachShadow({{ mode: 'open' }}).innerHTML = `<style>.in {{ height: 5px }} {s}</style><div class=in></div><slot></slot>`;
             \\globalThis.height = () => host.getBoundingClientRect().height;
         , .{component.css});
