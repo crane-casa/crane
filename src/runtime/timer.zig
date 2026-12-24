@@ -49,6 +49,52 @@ pub const TimerCallback = *const fn (user_data: ?*anyopaque) void;
 /// timer).
 pub const TimerDrop = *const fn (user_data: ?*anyopaque) void;
 
+/// One timer: what its manager keeps of it, in a block of the manager's own or in the caller's
+/// (`TimerInterface.setTimeoutIn`), whose owner reads none of it.
+pub const TimerMemory = struct {
+    callback: TimerCallback,
+    user_data: ?*anyopaque,
+    /// For a timer armed with `setTimeoutOwned` or `setTimeoutIn`: frees
+    /// `user_data` when the manager ends with the timer unfired.
+    drop: ?TimerDrop = null,
+    /// Greater than that of every timer armed before.
+    id: TimerId,
+    /// Absolute monotonic deadline in nanoseconds. Monotonic, NOT wall clock: a
+    /// wall-clock deadline moves under an NTP step and the timer fires early or
+    /// never. i128 to match the monotonic clock's nanoseconds.
+    deadline_ns: i128,
+    /// Its place in its heap (native_timer.zig `NativeTimerManager.heap`,
+    /// `.background` for a background timer, `.unreferenced` for an
+    /// unreferenced one), kept by every move there - what WebKit's
+    /// ThreadTimerHeapItem keeps as heapIndex, so that clearTimeout finds it
+    /// without a search.
+    heap_index: usize,
+    /// A background timer (`setBackgroundTimeout`): in `background`, not
+    /// `heap`.
+    background: bool = false,
+    /// An unreferenced timer (`setUnreferencedTimeout`): in `unreferenced`,
+    /// not `heap`.
+    unreferenced: bool = false,
+    /// The memory is the caller's.
+    callers: bool = false,
+
+    /// Set in the id of a timer in the caller's memory, whose other bits are
+    /// where that is; clear in every number a manager gives and in every
+    /// address of a process.
+    const in_place: TimerId = 1 << 63;
+
+    /// What `clearTimeout` and `remainingMs` know a timer in the caller's
+    /// memory by.
+    pub inline fn name(self: *const TimerMemory) TimerId {
+        return @intFromPtr(self) | in_place;
+    }
+
+    /// The timer that `id` is the `name` of; null for a number.
+    pub inline fn named(id: TimerId) ?*TimerMemory {
+        return if (id & in_place != 0) @ptrFromInt(@as(usize, @intCast(id & ~in_place))) else null;
+    }
+};
+
 /// VTable for timer operations.
 /// Host implementations provide these function pointers.
 pub const TimerVTable = struct {
@@ -63,6 +109,15 @@ pub const TimerVTable = struct {
     /// implementation that cannot promise the drop:
     /// `TimerInterface.setTimeoutOwned` then arms nothing (returns 0).
     setTimeoutOwned: ?*const fn (ctx: *anyopaque, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId = null,
+
+    /// `setTimeoutOwned`, with the timer itself in `memory`, a part of what it
+    /// is for: one block for both, and no number to look it up by (a page's
+    /// AbortSignal.timeout() for each of its requests; GitHub #947). The memory
+    /// stays where it is until `callback` or `drop` is called, which may give it
+    /// back, or `clearTimeout` answered: the id given here is asked about only
+    /// while the timer is armed. Null for an implementation that keeps all its
+    /// timers itself: `TimerInterface.setTimeoutIn` goes by `setTimeoutOwned`.
+    setTimeoutIn: ?*const fn (ctx: *anyopaque, memory: *TimerMemory, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId = null,
 
     /// Schedule a one-shot BACKGROUND timer, which owns `user_data` as
     /// `setTimeoutOwned`'s does: the engine's own housekeeping - a cache
@@ -156,6 +211,13 @@ pub const TimerInterface = struct {
     pub fn setTimeoutOwned(self: Self, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
         const owned = self.vtable.setTimeoutOwned orelse return 0;
         return owned(self.ctx, ms, callback, user_data, drop);
+    }
+
+    /// `setTimeoutOwned`, with the timer in `memory` (TimerVTable.setTimeoutIn):
+    /// its owner asks about the id only while the timer is armed.
+    pub fn setTimeoutIn(self: Self, memory: *TimerMemory, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
+        const in = self.vtable.setTimeoutIn orelse return self.setTimeoutOwned(ms, callback, user_data, drop);
+        return in(self.ctx, memory, ms, callback, user_data, drop);
     }
 
     /// Schedule a one-shot background timer that owns `user_data`

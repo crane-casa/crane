@@ -123,6 +123,8 @@ pub const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
 /// The storage of dead objects of one type, for the next ones of it (GitHub #650).
 pub const DeadStorage = @import("dead_storage.zig").DeadStorage;
 pub const DeadObjectStorage = @import("dead_storage.zig").DeadObjectStorage;
+pub const DeadBlocks = @import("dead_storage.zig").DeadBlocks;
+pub const DeadOfNodes = @import("dead_storage.zig").DeadOfNodes;
 /// A realm's, for its objects that are no nodes.
 pub const DeadObjects = @import("dead_objects.zig").DeadObjects;
 /// The interfaces whose dead objects leave their storage there.
@@ -328,6 +330,8 @@ pub const TimerError = timer.TimerError;
 /// A timer's destructor for its user_data: run when the timer will never
 /// fire (`TimerInterface.setTimeoutOwned`).
 pub const TimerDrop = timer.TimerDrop;
+/// One timer, in the memory of what it is for (`TimerInterface.setTimeoutIn`).
+pub const TimerMemory = timer.TimerMemory;
 
 /// A loop's inbox for tasks posted from other threads (a worker's messages,
 /// a port's "has messages", a worker's end): engine-neutral, reference

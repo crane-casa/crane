@@ -40,7 +40,7 @@ pub const InternalState = struct {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Installed before any label exists (idempotent).
-    dom.activation.install(.{ .has = &hasActivationBehavior, .run = &runActivationBehavior });
+    dom.activation.install(.{ .only_of = &interfaces.HTMLLabelElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior });
 }
 
 /// Deinitialize instance

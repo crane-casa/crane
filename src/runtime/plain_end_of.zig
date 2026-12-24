@@ -31,7 +31,8 @@
 //!     pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void
 //!
 //! which takes a last reference over, to end it with the others of the same run (`takeLastHold`; GitHub #947): an event's
-//! target (dom.event_dispatch). Null is an end by itself, which gives the reference back.
+//! target (dom.event_dispatch). Null is an end by itself, which gives the reference back. And one whose hold is counted in its
+//! Browser's tables - a MutationRecord's of an attribute's name - is told whose State it is, `instance: *Instance`, after that.
 //!
 //! Such a block is written once more as it goes back, long after the object was used, and the one that ends a run of objects asks the
 //! processor for it some objects ahead (`VTable.ends_ahead`), where the level says which it is:
@@ -110,7 +111,7 @@ pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance, ?*DeferredTear
         fn ends(instance: *Instance, queue: ?*DeferredTeardown) bool {
             const state: *State = @ptrCast(@alignCast(instance.state));
             if (!levelsEnd(State, state)) return false;
-            levelsLetGo(State, state, queue);
+            levelsLetGo(State, state, queue, instance);
             return true;
         }
     }.ends;
@@ -150,13 +151,17 @@ inline fn levelsEnd(comptime State: type, state: *const State) bool {
 }
 
 /// The derived level's first, as the destruction chain goes.
-inline fn levelsLetGo(comptime State: type, state: *State, queue: ?*DeferredTeardown) void {
+inline fn levelsLetGo(comptime State: type, state: *State, queue: ?*DeferredTeardown, instance: *Instance) void {
     const Internal = State.internal_state.?;
     // hasdecl: a level's impl InternalState (CustomEvent's) - one that holds something of the engine's, or a node, declares letGo pub, every other one has none
     if (comptime @hasDecl(Internal, "letGo")) {
-        if (comptime @typeInfo(@TypeOf(Internal.letGo)).@"fn".param_types.len == 2) Internal.letGo(state, queue) else Internal.letGo(state);
+        switch (comptime @typeInfo(@TypeOf(Internal.letGo)).@"fn".param_types.len) {
+            1 => Internal.letGo(state),
+            2 => Internal.letGo(state, queue),
+            else => Internal.letGo(state, queue, instance),
+        }
     }
-    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base, queue);
+    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base, queue, instance);
 }
 
 fn everyLevelAnswers(comptime State: type) bool {
