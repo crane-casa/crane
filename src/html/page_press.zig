@@ -61,9 +61,11 @@ pub const Hold = struct {
         const document = self.document.get() orelse return;
         const host = if (self.host) |weak| weak.get() orelse return else null;
         const to = placeAt(document, host, point) orelse return;
+        const selection = selectionOf(document) orelse return;
+        // From where it begins now: a page may have moved that since (an editor does).
+        if (self.by == .letters) return interfaces.Selection.call_extend(selection, to.position.node, .passed(to.position.offset)) catch {};
         const taken: Span = .{ .start = self.start.get() orelse return, .end = self.end.get() orelse return };
         const span = spanAt(to, self.by) orelse Span{ .start = to.position, .end = to.position };
-        const selection = selectionOf(document) orelse return;
         // Before what the press took the selection goes back from its end, and after it on from its start.
         if (isBefore(span.start, taken.start))
             select(selection, taken.end, span.start)
@@ -73,10 +75,23 @@ pub const Hold = struct {
 
     /// The button is up, and the page has heard its mouseup and left it to the user agent.
     pub fn released(self: *const Hold) void {
-        if (!self.waits) return;
-        const document = self.document.get() orelse return;
-        const to = self.start.get() orelse return;
-        select(selectionOf(document) orelse return, to, to);
+        if (self.waits) _ = self.selects(self.start, self.start);
+    }
+
+    /// Something is selected from `anchor` on to `focus`, or the caret put there, unless the page keeps the
+    /// selection as it is. Selection API 3.1: `selectstart` is fired "prior to changing the selection if the
+    /// selection was previously empty or the previously associated range was collapsed", at the node where the
+    /// new range begins.
+    fn selects(self: *const Hold, anchor: Mark, focus: Mark) bool {
+        if (interfaces.Selection.get_isCollapsed(self.selectionNow() orelse return false) catch true) {
+            if (!@import("execcommand/root.zig").fireSelectStart((anchor.get() orelse return false).node)) return false;
+        }
+        select(self.selectionNow() orelse return false, anchor.get() orelse return false, focus.get() orelse return false);
+        return true;
+    }
+
+    fn selectionNow(self: *const Hold) ?*Instance {
+        return selectionOf(self.document.get() orelse return null);
     }
 };
 
@@ -127,20 +142,15 @@ pub fn pressed(hit: *Instance, point: ?pointer_point.Point, how: Press) ?Hold {
     var hold: Hold = .{ .document = .of(document), .host = if (host) |element| .of(element) else null, .by = by, .start = .of(to.position), .end = .of(to.position), .at = point };
     if (by != .letters) {
         const span = spanAt(to, by) orelse return hold;
-        if (!begins(selection, span.start)) return null;
         hold.start = .of(span.start);
         hold.end = .of(span.end);
-        select(selection, hold.start.get() orelse return null, hold.end.get() orelse return null);
-        return hold;
+        return if (hold.selects(hold.start, hold.end)) hold else null;
     }
     if (how.extends) if (interfaces.Selection.get_anchorNode(selection) catch null) |anchor| {
-        const from: Position = .{ .node = anchor, .offset = interfaces.Selection.get_anchorOffset(selection) catch 0 };
         // Not out of an editing host, nor into one.
-        if ((editing.editingHostOf(anchor) catch null) == host and begins(selection, from)) {
-            hold.start = .of(from);
-            hold.end = .of(from);
-            select(selection, hold.start.get() orelse return null, to.position);
-            return hold;
+        if ((editing.editingHostOf(anchor) catch null) == host) {
+            const from: Mark = .of(.{ .node = anchor, .offset = interfaces.Selection.get_anchorOffset(selection) catch 0 });
+            return if (hold.selects(from, hold.start)) hold else null;
         }
     };
     if (holds(selection, to.position)) {
@@ -148,10 +158,7 @@ pub fn pressed(hit: *Instance, point: ?pointer_point.Point, how: Press) ?Hold {
         hold.waits = true;
         return hold;
     }
-    if (!begins(selection, to.position)) return null;
-    const caret = hold.start.get() orelse return null;
-    select(selection, caret, caret);
-    return hold;
+    return if (hold.selects(hold.start, hold.start)) hold else null;
 }
 
 /// The second button, which opens a menu, takes the caret with it, but not out of what is selected.
@@ -235,14 +242,6 @@ fn wordIn(arena: std.mem.Allocator, text: *const find_in_page.Shown, paragraph: 
     const first = std.sort.lowerBound(usize, starts, word[0], std.math.order);
     const last = std.sort.lowerBound(usize, starts, word[1], std.math.order);
     return .{ paragraph.span[0] + first, paragraph.span[0] + last };
-}
-
-/// Selection API 3.1: "prior to changing the selection if the selection was previously empty or the
-/// previously associated range was collapsed", at the node where the new range begins. Whether the page lets
-/// it be changed.
-fn begins(selection: *Instance, at: Position) bool {
-    if (!(interfaces.Selection.get_isCollapsed(selection) catch true)) return true;
-    return @import("execcommand/root.zig").fireSelectStart(at.node);
 }
 
 fn select(selection: *Instance, anchor: Position, focus: Position) void {

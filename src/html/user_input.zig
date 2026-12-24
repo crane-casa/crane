@@ -1471,7 +1471,7 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
                     }
                 }
             };
-        } else if (comptime @import("platform").capabilities.layout == .unsupported) {
+        } else if (@import("platform").capabilities.layout == .unsupported or device.point == null) {
             if (button == 0) @import("selection_focus.zig").caretAtHit(hit);
         } else if (button == 2) {
             page_press.pressedForMenu(hit, device.point);
