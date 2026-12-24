@@ -43,11 +43,29 @@ fn counter(name: []const u8) !i64 {
     return error.CounterMissing;
 }
 
-/// Whether this build's adapter has young objects: -Dv8-young-objects, and the V8 it was read from. With none, every wrapper has all that
-/// stands beside one from the start, and the rest of this file holds as it is.
+/// Whether this build's adapter has young objects: -Dv8-young-objects. With none, every wrapper has all that stands beside one from the
+/// start, and the rest of this file holds as it is.
 fn haveYoung() bool {
     // hasdecl: the adapter's own name for it, which the commit before this file's fix has not
     return if (@hasDecl(v8, "young_objects")) v8.young_objects.enabled else true;
+}
+
+test "node650: this is the V8 that the young objects were read from, by V8's own name for it" {
+    if (!haveYoung()) return error.SkipZigTest;
+    // An archive's own name has more ("15.7.112.43-3", the third build of that V8): V8's has not, and it is V8's that decides.
+    const named = std.mem.span(ffi.v8_V8_GetVersion());
+    errdefer std.debug.print("V8 is {s}\n", .{named});
+    var numbers: [4]u64 = undefined;
+    var at: usize = 0;
+    for (&numbers, 0..) |*number, i| {
+        const from = at;
+        while (at < named.len and std.ascii.isDigit(named[at])) at += 1;
+        number.* = try std.fmt.parseInt(u64, named[from..at], 10);
+        if (i < 3) try testing.expectEqual('.', named[at]);
+        at += 1;
+    }
+    try testing.expectEqual([4]u64{ 15, 7, 112, 43 }, numbers);
+    try testing.expectEqual(v8.v8_layout.versionNumber(numbers[0], numbers[1], numbers[2], numbers[3]), v8.v8_layout.v8_version);
 }
 
 /// How many wrappers have pointed at an anchor so far, a new one or a spare one.

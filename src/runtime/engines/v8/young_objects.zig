@@ -47,8 +47,9 @@
 //!
 //! `judge` reads two words that no public header of V8's describes: a page's flags, and the map word of an object that a young
 //! collection copied (v8_layout_reads.zig `afterYoungCollection`). So:
-//! - it is all off for any V8 but the one these were read from (`read_from`), and in a build that says -Dv8-young-objects=false; then
-//!   every object has all three from the start, as before December 2026, and every test passes that way too;
+//! - it does not compile for any V8 but the one these were read from (`read_from`). It is off in a build that says
+//!   -Dv8-young-objects=false, and in no other: then every object has all three from the start, as before December 2026, and every test
+//!   passes that way too;
 //! - every build whose adapter is Debug - the unit tests, the bug-finding WPT run - has a weak handle of V8's beside each young object,
 //!   and at every young collection what V8 said of it must be what was read here;
 //! - tests/v8/node650_young_objects_test.zig walks at random over all that a page can do to such an object, in several agents at once.
@@ -77,12 +78,18 @@ const WrapperCache = wrapper_cache.WrapperCache;
 const Cell = wrapper_cache.Cell;
 const Chunk = wrapper_cache.Chunk;
 
-/// The V8 whose young collections `judge` reads. Moving the pin turns the whole of this file off until somebody has read the new
-/// version's (v8_layout_reads.zig `afterYoungCollection` names the files, v8_wrapper.cpp "YOUNG OBJECTS" the order of the steps), run
-/// this lane's tests on it with this number changed, and only then changed it here.
+/// The V8 whose young collections `judge` reads, by the four numbers of its own v8-version.h. What Crane's archives of it have behind them
+/// ("15.7.112.43-3": which build of it, build/archives.zig) is no part of that, and of no weight here.
 const read_from = layout.versionNumber(15, 7, 112, 43);
 
-pub const enabled = adapter_options.young_objects and layout.v8_version == read_from;
+/// In every build but one that was told not to: nobody loses this without hearing of it. Whoever moves the pin makes the build option's
+/// default `false` with it (engine_build.zig), reads the new version's collections (v8_layout_reads.zig `afterYoungCollection` names the
+/// files, v8_wrapper.cpp "YOUNG OBJECTS" the order of the steps), runs this file's tests with `read_from` changed, and only then turns
+/// it on again.
+pub const enabled = adapter_options.young_objects;
+comptime {
+    if (enabled and layout.v8_version != read_from) @compileError("young_objects.zig reads two words of V8's heap as V8 15.7.112.43 has them, and this is another V8: see `enabled`. Until its collections are read, build with -Dv8-young-objects=false, which costs a page about 1,000 instructions for every object that it makes and drops");
+}
 
 /// Whether V8 has a weak handle beside each young object, which says what `judge` must have read (builds whose adapter is Debug).
 pub const compared = enabled and layout.compared;
