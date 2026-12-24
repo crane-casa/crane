@@ -35,6 +35,8 @@ pub const Counts = struct {
     /// Children that a `childNodes` or a `children` list came to on its way to what it was asked for, or that a place among the siblings
     /// was counted by (child_index.zig, NodeBase.index).
     children_walked: u64 = 0,
+    /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).
+    languages_read: u64 = 0,
 };
 
 const test_build = if (builtin.is_test) struct {

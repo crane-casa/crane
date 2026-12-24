@@ -5478,6 +5478,7 @@ pub fn languageOf(start: *NodeBase) []const u8 {
     while (current) |node| {
         if (node.node_type == ELEMENT_NODE) {
             if (dataOf(node)) |data| {
+                work_counts.add(.languages_read);
                 if (element_data.getAttributeByNamespaceAndLocalName(data, xml_namespace, "lang")) |attr| return attr.value;
                 if (isHtml(data) or namespaceIs(data, svg_namespace)) {
                     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "lang")) |attr| return attr.value;
