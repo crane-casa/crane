@@ -1093,6 +1093,8 @@ fn moveOver(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
     var new_buffer: [frame_depth]*Instance = undefined;
     const old = pointer.elementsOver(&old_buffer);
     const new = elementsAround(target, &new_buffer);
+    // As the boxes are now: what its own `:hover` makes of them comes after it was looked at.
+    still_pointer.placed(pointer, target);
     // How many pages, from the outermost, it was in and stays in.
     var same: usize = 0;
     while (same < old.len and same < new.len and nodeDocument(old[same]) == nodeDocument(new[same])) same += 1;
@@ -1112,7 +1114,6 @@ fn moveOver(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
         if (nodeDocument(element)) |document| dom.pointer_states.set(document, .hovered, element);
     };
     pointer.setOver(new);
-    still_pointer.placed(pointer, target);
     if (resumes) firePointerBoundaries(pointer, null, target, modifiers, false);
     var i = old.len;
     while (i > same) {
