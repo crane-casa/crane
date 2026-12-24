@@ -121,15 +121,15 @@ pub const CallText = extern struct {
     units: u16 = 0,
     /// Whose the text is for longer than the call: the table of an agent that has a place for its String. Null for one read for a
     /// call alone, whose place the next String's takes.
-    keeper: ?*const Keeper = null,
+    keeper: ?*Keeper = null,
     /// The bytes as a Text or a Comment made of them has them: its block, which the next one made of the String has with it
     /// (dom.character_data Data.Holders). One of those that have it is this text; null for none, before the first.
     block: ?[*]const u8 = null,
     /// The bytes of a text of `Words.most` or fewer again; zero for a longer one.
     words: Words = .{},
 
-    /// The heap that the blocks of its Browser's texts come from, and the figure they are in.
-    pub const Keeper = struct { allocator: std.mem.Allocator, memory: *runtime.gc.ExternalMemory };
+    /// The heap that the blocks of its Browser's texts come from, the figure they are in, and how many of them its texts have.
+    pub const Keeper = struct { allocator: std.mem.Allocator, memory: *runtime.gc.ExternalMemory, held: u32 = 0 };
 
     pub const Found = extern union { selector: *SelectorQueryCache.Entry, place: usize };
 

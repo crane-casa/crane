@@ -113,6 +113,17 @@ pub const StringCaches = struct {
         allocator.destroy(self);
     }
 
+    /// A collection is over, at a safe point after it (external_memory.zig `collectionOver`): no String finds the texts it emptied the
+    /// table of any more, and none holds the bytes of a page's nodes from here on.
+    pub fn letGoOfForgotten(self: *StringCaches) void {
+        if (self.keeper.held == 0) return;
+        const arguments = &self.arguments;
+        for (&arguments.short, 0..) |*one, slot| if (!arguments.names(@intCast(slot), &one.text)) dom.character_data.letGoOfBlock(&one.text);
+        if (arguments.long) |long| for (&long.texts, long.slots) |*one, slot| {
+            if (slot == null or !arguments.names(slot.?, &one.text)) dom.character_data.letGoOfBlock(&one.text);
+        };
+    }
+
     /// Memory pressure: let go of the Strings.
     pub fn forgetResults(self: *StringCaches) void {
         ffi.v8_ResultStrings_Clear(self.results.strings);
@@ -154,8 +165,8 @@ pub const Arguments = struct {
     /// The texts longer than `longest`: none before the first.
     long: ?*LongTexts = null,
     /// A text with a place of its own holds the block of the nodes made of it by this; null where none does. The block goes when the
-    /// place is written over: what a collection emptied holds its blocks until then, no more than one a place.
-    keeper: ?*const CallText.Keeper = null,
+    /// place is written over, or once a collection has emptied it (`letGoOfForgotten`).
+    keeper: ?*CallText.Keeper = null,
     /// Where a short String's text is read the first time it is asked for, for each of a call's first two arguments. It gets a
     /// place of its own the second time: a String made for one call - `getElementById('row-' + i)` - then takes no other's
     /// place, and its text is written where the last one's was, in memory the processor has at hand, where the table's
@@ -188,6 +199,12 @@ pub const Arguments = struct {
         kept.text = .about(kept.room[0..length]);
         kept.text.keeper = self.keeper;
         return self.name(slot, key, &kept.text);
+    }
+
+    /// Whether a String finds `text` in `slot`.
+    fn names(self: *const Arguments, slot: Index, text: *const CallText) bool {
+        const key = self.keys.keys[slot];
+        return key != 0 and key & asked_once == 0 and self.texts[slot] == text;
     }
 
     /// `text` is the String `key`'s from here on, in its slot.

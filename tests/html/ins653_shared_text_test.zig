@@ -159,10 +159,10 @@ fn countedOnce() !void {
     for (0..4) |_| try page.run(round);
     try settle(page);
     try testing.expectEqual(nodes, dom.instance_bridge.entryCount(scope));
-    // Of a String that a collection moved, the table's block for it where it was before stands until another String takes the place.
+    // The table's texts let go of theirs with the collection that empties it.
     const now = scope.dom_memory.held();
     errdefer std.debug.print("held {d} before four rounds and {d} after\n", .{ held, now });
-    try testing.expect(now <= held + 1024 and now + 1024 >= held);
+    try testing.expectEqual(held, now);
 }
 
 test "the bytes that texts have together are counted once, and gone with the last of them" {

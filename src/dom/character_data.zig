@@ -98,13 +98,16 @@ noinline fn setText(node: *node_base.NodeBase, kept: Data, text: *CallText) erro
     if (builtin.mode == .debug) invariant.assert(keeper.allocator.ptr == scope.allocator.ptr, @src());
     text.block = kept.shareBlock();
     text.units = @intCast(kept.getLength());
+    keeper.held += 1;
 }
 
-/// The text of a String lets go of the block it has (`CallText.block`), as its table does before it writes another's there.
+/// The text of a String lets go of the block it has (`CallText.block`): before its table writes another's there, and after a
+/// collection, whose Strings the table finds no more.
 pub fn letGoOfBlock(text: *CallText) void {
     const block = text.block orelse return;
     text.block = null;
     const keeper = text.keeper.?;
+    keeper.held -= 1;
     if (Data.letGo(keeper.allocator, block[0..text.len])) keeper.memory.sub(Data.figureOf(text.len));
 }
 

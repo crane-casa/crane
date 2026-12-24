@@ -200,7 +200,7 @@ pub fn releasesDone(isolate: *ffi.Isolate) void {
 /// run. What script made before that collection and still stands is told like any other from now on (ExternalMemory.
 /// collected). What the realms keep of dead objects for their next ones waits no longer when the collection brought none
 /// (runtime.DeadObjects), and what the documents keep of dead nodes when nobody used it for several collections
-/// (runtime.DeadStorage). Once a collection.
+/// (runtime.DeadStorage). And the texts of Strings that it forgot let go of what nodes have (string_caches.zig). Once a collection.
 pub fn collectionOver(isolate: *ffi.Isolate, registry: *@import("node_wrappers.zig").Registry) void {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
     const collection = ffi.v8_Isolate_CollectionSerial(isolate);
@@ -222,6 +222,7 @@ pub fn collectionOver(isolate: *ffi.Isolate, registry: *@import("node_wrappers.z
         }
     }
     registry.dropped_in_place = 0;
+    if (storage.strings) |strings| strings.letGoOfForgotten();
     const memory = storage.external_memory orelse return;
     memory.collected();
 }
