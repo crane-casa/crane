@@ -351,6 +351,11 @@ pub const NodeMemberHold = struct {
             other.hold.node = null;
             return refcount.holderDerefBesides(node, 2);
         };
+        self.letEachGo(other, queue);
+    }
+
+    /// Out of line: the end of nearly every walker, iterator and range is the one above.
+    noinline fn letEachGo(self: *NodeMemberHold, other: *NodeMemberHold, queue: ?*runtime.gc.DeferredTeardown) void {
         self.letGo(queue);
         other.letGo(queue);
     }
@@ -479,7 +484,12 @@ pub const RefHold = struct {
     /// `release` by the plain end of the object this is a part of
     /// (runtime.VTable.ends_plainly, a level's `letGo`): the last reference to
     /// a node is `queue`'s to end with the others of the run.
-    pub fn leave(self: *RefHold, queue: ?*runtime.gc.DeferredTeardown) void {
+    pub inline fn leave(self: *RefHold, queue: ?*runtime.gc.DeferredTeardown) void {
+        if (self.hold.node != null) self.leaveNode(queue);
+    }
+
+    /// Out of line: most events were dispatched at no node, and the end of each of those made room for this.
+    noinline fn leaveNode(self: *RefHold, queue: ?*runtime.gc.DeferredTeardown) void {
         self.hold.leave(queue);
     }
 };

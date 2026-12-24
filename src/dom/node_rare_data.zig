@@ -100,6 +100,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const builtin = @import("builtin");
 const NodeBase = @import("node_base.zig").NodeBase;
+const ObserverRegistration = @import("node_base.zig").ObserverRegistration;
 
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -245,9 +246,10 @@ pub const Field = enum(u6) {
     // fields of this block). Any node may have them; an element's teardown
     // part leaves them to its NodeBase's (`releaseElementFields`).
     /// DOM 4.3: the node's registered observer list (Blink's
-    /// kMutationObserverData). The list's head is a block of its own: the
-    /// entries link to each other and the head is taken by address, so
-    /// neither may move when this block grows. Written only by NodeBase.
+    /// kMutationObserverData), by its first entry: the entries link to each
+    /// other, and the first names the last. An entry is a block of its own or
+    /// its observer's, and stays where it is. Written only by NodeBase
+    /// (`NodeBase.linkRegisteredObserver`).
     registered_observers,
     /// NodeBase's node name brand (`NodeBase.nodeName`), on the few nodes
     /// that have one. A block of its own. Written only by NodeBase.
@@ -337,7 +339,7 @@ pub fn Value(comptime field: Field) type {
         .is_value, .nonce => *Bytes,
         .references => *element_references.State,
         .slottable => *slot_helpers.SlottableState,
-        .registered_observers => *std.DoublyLinkedList,
+        .registered_observers => *ObserverRegistration,
         .child_names => *NameAnswers,
         .hyperlink_url_origin => *origin_record.OriginRecord,
         .node_name => *NodeName,
@@ -417,7 +419,8 @@ pub fn blockBytesFor(n: u32) usize {
 /// with no block, what the one field that most nodes ever get would have in
 /// it, while the node has nothing else rare: one of `lone_holds`, of an
 /// element whose `classList`, `style` or other such attribute script read; the
-/// block of `event_listeners`, of a node that is listened to; or the
+/// block of `event_listeners`, of a node that is listened to; the first of
+/// `registered_observers`, of a node that is observed; or the
 /// `custom_element_definition` of a custom element. Readers take the holder by
 /// value; writers pass its address, and a write that makes or moves the block
 /// updates it.
@@ -436,9 +439,11 @@ pub const Holder = extern struct {
     const lone: usize = 1 << (@bitSizeOf(usize) - 1);
     /// Beside an address that is no hold's.
     const no_hold: usize = 1;
-    /// With `no_hold`: it is a definition's, and with it clear a listener list's. Both are clear in an
-    /// address of either, which is aligned to a word at the least.
+    /// With `no_hold`: it is a definition's, or the first registered observer's; with both clear a listener list's. All
+    /// three are clear in an address of any of them, which is aligned to a word at the least.
     const is_definition: usize = 2;
+    const is_observer: usize = 4;
+    const kind: usize = no_hold | is_definition | is_observer;
     /// Without `no_hold`: whose of `lone_holds` the hold is. Clear in its address, for a hold is a cell of
     /// two words (engines/v8 HoldCell), one after another from a place that is aligned to more
     /// (`setWord` asserts it).
@@ -446,7 +451,7 @@ pub const Holder = extern struct {
 
     comptime {
         std.debug.assert(lone_holds.len <= (whose >> 1) + 1);
-        for (.{ custom_elements.Definition, event_listener_list.Header }) |T| std.debug.assert(@alignOf(T) > no_hold | is_definition);
+        for (.{ custom_elements.Definition, event_listener_list.Header, ObserverRegistration }) |T| std.debug.assert(@alignOf(T) > kind);
     }
 
     /// What the word is beside the address of a value that stands alone in it, and the bits that say so.
@@ -456,8 +461,9 @@ pub const Holder = extern struct {
     fn markOf(comptime field: Field) ?Mark {
         if (holdNumber(field)) |number| return .{ .bits = lone | no_hold | whose, .is = lone | @as(usize, number) << 1 };
         return switch (field) {
-            .event_listeners => .{ .bits = lone | no_hold | is_definition, .is = lone | no_hold },
-            .custom_element_definition => .{ .bits = lone | no_hold | is_definition, .is = lone | no_hold | is_definition },
+            .event_listeners => .{ .bits = lone | kind, .is = lone | no_hold },
+            .registered_observers => .{ .bits = lone | kind, .is = lone | no_hold | is_observer },
+            .custom_element_definition => .{ .bits = lone | kind, .is = lone | no_hold | is_definition },
             else => null,
         };
     }
@@ -513,6 +519,11 @@ pub const Holder = extern struct {
         return @ptrFromInt(self.loneOf(.event_listeners) orelse return null);
     }
 
+    /// Whether a list - of listeners, or of registered observers - is all that there is.
+    inline fn isList(self: Holder) bool {
+        return self.address() & (lone | no_hold | is_definition) == lone | no_hold;
+    }
+
     /// The word of a holder whose element has `definition` and nothing else.
     pub inline fn ofDefinition(definition: *custom_elements.Definition) Holder {
         return .{ .word = @ptrFromInt(@intFromPtr(definition) | comptime markOf(.custom_element_definition).?.is) };
@@ -525,7 +536,7 @@ pub const Holder = extern struct {
     fn alone(self: Holder) Alone {
         const word = self.address();
         if (self.loneHold()) |hold| return .{ .present = hold_present[(word & whose) >> 1], .value = @intFromPtr(hold) };
-        inline for (.{ .event_listeners, .custom_element_definition }) |field| {
+        inline for (.{ .event_listeners, .registered_observers, .custom_element_definition }) |field| {
             if (self.loneOf(field)) |value| return .{ .present = comptime bit(field), .value = value };
         }
         return .{};
@@ -661,7 +672,8 @@ pub fn get(holder: Holder, comptime field: Field) ?Value(field) {
 }
 
 /// Whether the block has `field` - which stays once it was put, removed (null) or not: one bit of
-/// the block, no slot found (dom.node_steps asks it of every node a mutation reaches).
+/// the block, no slot found (dom.node_steps asks it of every node a mutation reaches) - or the
+/// holder's word is its value.
 pub inline fn has(holder: Holder, comptime field: Field) bool {
     comptime std.debug.assert(holdNumber(field) == null);
     if (comptime Holder.markOf(field) != null) if (holder.loneOf(field) != null) return true;
@@ -823,7 +835,7 @@ pub fn ensureWith(
 /// freed by `destroy`.
 fn isOwnBlock(comptime field: Field) bool {
     return switch (field) {
-        .attr_nodes, .custom_element_registry, .references, .slottable, .registered_observers, .node_name, .child_names, .found_list, .found_more => true,
+        .attr_nodes, .custom_element_registry, .references, .slottable, .node_name, .child_names, .found_list, .found_more => true,
         else => false,
     };
 }
@@ -1060,7 +1072,7 @@ const element_fields_mask: Present = blk: {
 /// Whether the block has a bit for any field but the node's own: whether an
 /// element's teardown part has anything to do (`releaseElementFields`).
 pub fn hasElementFields(holder: Holder) bool {
-    const b = holder.block() orelse return !holder.isEmpty() and holder.loneList() == null;
+    const b = holder.block() orelse return !holder.isEmpty() and !holder.isList();
     return b.head.present & element_fields_mask != 0;
 }
 
@@ -1078,12 +1090,9 @@ fn releaseField(ctx: Context, holder: *Holder, comptime field: Field) void {
         .is_value, .nonce => value.destroy(ctx.allocator),
         // The element's own reference (dom.hyperlink_url_origin.setTheUrl).
         .hyperlink_url_origin => value.release(),
-        .registered_observers => {
-            // The node's teardown released every entry first
-            // (dom.observer_registrations.releaseList).
-            invariant.assert(value.first == null, @src());
-            destroyOwn(ctx, field, value);
-        },
+        // The node's teardown released every entry first
+        // (dom.observer_registrations.releaseList).
+        .registered_observers => invariant.assert(false, @src()),
         .node_name => {
             if (value.allocated) ctx.allocator.free(value.name);
             destroyOwn(ctx, field, value);
@@ -1174,6 +1183,7 @@ pub fn releaseElementFields(ctx: Context, holder: *Holder) void {
 pub fn destroy(ctx: Context, holder: *Holder) void {
     const b = holder.block() orelse {
         releaseField(ctx, holder, .event_listeners);
+        releaseField(ctx, holder, .registered_observers);
         return releaseLone(ctx, holder);
     };
     inline for (comptime @typeInfo(Field).@"enum".field_names) |name| releaseField(ctx, holder, comptime @field(Field, name));
@@ -1197,10 +1207,15 @@ pub inline fn hasListenersAlone(holder: Holder) bool {
     return holder.loneList() != null;
 }
 
+/// Whether a node's listeners, or its registered observers, are all that `holder` has.
+pub inline fn hasListAlone(holder: Holder) bool {
+    return holder.isList();
+}
+
 /// Whether a node with `holder` is freed the plain way, by its rare data (dom.plain_teardown): nothing is to end with it, or its
-/// listeners alone, which that free releases.
+/// listeners alone or its registered observers alone, which that free releases.
 pub inline fn endsPlainly(holder: Holder) bool {
-    return hasListenersAlone(holder) or isSpent(holder);
+    return hasListAlone(holder) or isSpent(holder);
 }
 
 /// The block of an element that has a shadow root and nothing else beside it.
@@ -1251,13 +1266,12 @@ pub fn dropListsBlock(ctx: Context, holder: *Holder) void {
 }
 
 /// What the node-level fields hold of their Browser's DOM memory in blocks
-/// of their own (the registered observer list's head, the node name's
-/// record) - dom.tree_teardown's sum for a dying tree. The sparse block
+/// of their own (the node name's record) - dom.tree_teardown's sum for a
+/// dying tree. The sparse block
 /// itself is not in it: an element's fields share it, and that sum has
 /// never counted an element's rare block (it is a floor).
 pub fn nodeFieldsOwnBytes(holder: Holder) usize {
     var bytes: usize = 0;
-    if (get(holder, .registered_observers) != null) bytes += @sizeOf(std.DoublyLinkedList);
     if (get(holder, .node_name) != null) bytes += @sizeOf(NodeName);
     if (get(holder, .child_names) != null) bytes += @sizeOf(NameAnswers);
     return bytes;

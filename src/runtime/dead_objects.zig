@@ -35,9 +35,10 @@ const VTable = @import("instance.zig").VTable;
 
 /// The interfaces whose dead objects leave their storage with their realm.
 pub const interfaces = [_][]const u8{
-    "Event",           "CustomEvent", "MutationObserver", "ResizeObserver", "URL",
-    "AbortController", "AbortSignal", "Headers",          "Response",       "NodeList",
-    "HTMLCollection",  "TreeWalker",  "NodeIterator",     "Range",          "XPathResult",
+    "Event",           "CustomEvent",  "MutationObserver", "ResizeObserver", "URL",
+    "AbortController", "AbortSignal",  "Headers",          "Response",       "NodeList",
+    "HTMLCollection",  "TreeWalker",   "NodeIterator",     "Range",          "XPathResult",
+    "MouseEvent",      "PointerEvent", "MutationRecord",
 };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
@@ -50,6 +51,25 @@ pub fn placeOf(comptime name: []const u8, comptime State: type) u8 {
             return place;
         }
         return 0;
+    }
+}
+
+/// The interfaces whose objects are their wrapper's alone (`VTable.lone`; GitHub #973). Script has one through its wrapper or not at
+/// all, whatever native code knows of it: a document knows its iterators and ranges, for the steps of a removal, and hands none to
+/// script. Not here are those that something keeps weakly and would hand out again, or asks whether their wrapper is gone, which their
+/// slot has to say from the collection on: a live collection (its document, dom.live_collections), an observer (the nodes it watches), a
+/// signal (those that depend on it), a FormData (the control whose value it is), a record or an entry (the delivery that hands it over,
+/// dom.callback_sequences). A Debug build fails where one of these is asked. A list that a search found is its wrapper's alone too, where
+/// other lists are not: the list says it itself (the engine adapter's `StateBlock.outside`).
+///
+/// What it saves is two lines of memory and 50 instructions for each that a page drops (an XPathResult 4,290 to 4,235, a URL 3,237 to
+/// 3,188, the list of a small search 2,316 to 2,264, linux): the collection writes in the engine's record of the wrapper alone.
+pub const lone = [_][]const u8{ "Event", "CustomEvent", "MouseEvent", "PointerEvent", "URL", "TreeWalker", "NodeIterator", "Range", "XPathResult" };
+
+pub fn isLone(comptime name: []const u8) bool {
+    comptime {
+        for (lone) |one| if (std.mem.eql(u8, one, name)) return true;
+        return false;
     }
 }
 
@@ -121,7 +141,7 @@ pub const DeadObjects = struct {
             if (vtable.keeps_storage == 0) return null;
             if (collection != self.collection) {
                 self.collection = collection;
-                self.busy.giveBack();
+                self.busy.giveBackOld();
             }
             const objects = realm.dead_objects orelse self.create(allocator, realm) orelse return null;
             const place = vtable.keeps_storage - 1;

@@ -339,7 +339,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
     var waits = false;
     // They, and what is in the trees they held, leave their storage with their document, for its next ones.
     const prepared_elements = @import("prepared_elements.zig");
-    if (frees) prepared_elements.openStorage(slice.scope, step, step.of +| @min(if (paced) std.math.maxInt(usize) else plain_teardown.Slice.most_below, step.of *| plain_teardown.Slice.most_of_a_tree));
+    if (frees) prepared_elements.openStorage(slice.scope, step, step.of +| step.still_to_end +| @min(if (paced) std.math.maxInt(usize) else plain_teardown.Slice.most_below, step.of *| plain_teardown.Slice.most_of_a_tree));
     var left = dead.len;
     while (left != 0) : (left -= 1) {
         if (frees and slice.alike) {
@@ -373,7 +373,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
             if (!slice.freeTree(root)) refcount.treeHeldNoMore(root);
         }
     }
-    if (frees) prepared_elements.closeStorage(slice.scope, step.leaves_some or left != 0);
+    if (frees) prepared_elements.closeStorage(slice.scope, step.leaves_some or step.still_to_end != 0 or left != 0);
     if (frees and slice.plain != 0) {
         const books = &step.queue.?.books;
         books.freed_trees += slice.trees;

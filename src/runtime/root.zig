@@ -189,6 +189,8 @@ pub const PlainTeardownShape = @import("plain_teardown_of.zig").Shape;
 pub const plainTeardownLevels = @import("plain_teardown_of.zig").declaringLevels;
 /// What a level's `endsPlainly` begins with (VTable.ends_plainly, GitHub #650).
 pub const endKnowsFields = @import("plain_end_of.zig").knowsFields;
+/// Debug builds: that a plain end leaves the destruction chain nothing to give back.
+pub const auditPlainEnd = @import("plain_end_of.zig").auditPlainEnd;
 pub const FlattenedState = @import("field_merger.zig").FlattenedState;
 
 // GC integration
@@ -326,6 +328,8 @@ pub const TimerError = timer.TimerError;
 /// A timer's destructor for its user_data: run when the timer will never
 /// fire (`TimerInterface.setTimeoutOwned`).
 pub const TimerDrop = timer.TimerDrop;
+/// One timer, in the memory of what it is for (`TimerInterface.setTimeoutIn`).
+pub const TimerMemory = timer.TimerMemory;
 
 /// A loop's inbox for tasks posted from other threads (a worker's messages,
 /// a port's "has messages", a worker's end): engine-neutral, reference

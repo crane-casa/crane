@@ -29,7 +29,8 @@
 //!     pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void
 //!
 //! which takes a last reference over, to end it with the others of the same run (`takeLastHold`; GitHub #947): an event's
-//! target (dom.event_dispatch). Null is an end by itself, which gives the reference back.
+//! target (dom.event_dispatch). Null is an end by itself, which gives the reference back. And one whose hold is counted in its
+//! Browser's tables - a MutationRecord's of an attribute's name - is told whose State it is, `instance: *Instance`, after that.
 //!
 //! Such a block is written once more as it goes back, long after the object was used, and the one that ends a run of objects asks the
 //! processor for it some objects ahead (`VTable.ends_ahead`), where the level says which it is:
@@ -42,6 +43,7 @@
 const std = @import("std");
 const Instance = @import("instance.zig").Instance;
 const DeferredTeardown = @import("gc_integration.zig").DeferredTeardown;
+const DeadObjectStorage = @import("dead_storage.zig").DeadObjectStorage;
 
 /// `T` has the fields `names` and no other: what an `endsPlainly` was written for. One added to `T` does not compile until
 /// it is either asked about there or named as holding nothing.
@@ -64,10 +66,47 @@ pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance, ?*DeferredTear
         fn ends(instance: *Instance, queue: ?*DeferredTeardown) bool {
             const state: *State = @ptrCast(@alignCast(instance.state));
             if (!levelsEnd(State, state)) return false;
-            levelsLetGo(State, state, queue);
+            levelsLetGo(State, state, queue, instance);
             return true;
         }
     }.ends;
+}
+
+/// The VTable's `ends_row` for an interface whose generated State is `State`, null when its objects do not end so. What the
+/// levels say stands in the loop itself, and the State's size with it: a TreeWalker that a page makes and drops takes 1,676
+/// instructions with it for 1,774 with a call through a pointer for each, an Event 2,021 for 2,094, an XPathResult 4,290 for 4,448
+/// (linux, release cranes, in a timer; GitHub #973).
+pub fn endsRowOf(comptime State: type) ?*const fn ([]const *Instance, []const *const anyopaque, *DeadObjectStorage.Keeper, ?*DeferredTeardown) usize {
+    if (comptime !everyLevelAnswers(State)) return null;
+    return &struct {
+        fn end(instances: []const *Instance, named: []const *const anyopaque, keeper: *DeadObjectStorage.Keeper, queue: ?*DeferredTeardown) usize {
+            // (Its own, which nothing that the levels call can reach.)
+            var own = keeper.*;
+            defer keeper.* = own;
+            for (instances, named, 0..) |instance, name, ended| {
+                const state: *State = @ptrCast(@alignCast(instance.state));
+                // (`Instance.engineWord`, which asks whether it is a node.)
+                const word = (@as([*]align(1) const ?*anyopaque, @ptrCast(state)) - 1)[0];
+                if (word != null and word != name) return ended;
+                if (!levelsEnd(State, state)) return ended;
+                levelsLetGo(State, state, queue, instance);
+                if (comptime @import("builtin").mode == .debug) auditPlainEnd(instance);
+                own.keepObjectOf(State, instance, state);
+            }
+            return instances.len;
+        }
+    }.end;
+}
+
+/// Debug builds: the destruction chain of `instance`, about to be freed without it, gives no block back. (A level that is given a
+/// field to end is told so by the compiler: `knowsFields`.)
+pub fn auditPlainEnd(instance: *Instance) void {
+    const deinit = instance.vtable.deinit orelse return;
+    const heap = @import("browser_scope.zig").BrowserScope.ofInstance(instance).existingHeapEngine() orelse return deinit(instance);
+    heap.watchFrees();
+    deinit(instance);
+    const freed = heap.endFreeWatch();
+    if (freed != 0) std.debug.panic("plain_end_of: a {s} was to be freed with no teardown, and its own gave back {d} block(s): a level of its State chain owns something its endsPlainly does not ask about", .{ instance.vtable.name, freed });
 }
 
 /// The VTable's `ends_ahead` for an interface whose generated State is `State`: null when its objects do not end so, or no level says
@@ -104,14 +143,18 @@ inline fn levelsEnd(comptime State: type, state: *const State) bool {
 }
 
 /// The derived level's first, as the destruction chain goes.
-inline fn levelsLetGo(comptime State: type, state: *State, queue: ?*DeferredTeardown) void {
+inline fn levelsLetGo(comptime State: type, state: *State, queue: ?*DeferredTeardown, instance: *Instance) void {
     const Internal = State.internal_state.?;
     // hasdecl: a level's impl InternalState (CustomEvent's) - one that holds something of the engine's, or a node, declares letGo pub, every other one has none
     if (comptime @hasDecl(Internal, "letGo")) {
         // In line: a call of its own for each level was a quarter of what an event's two answers take.
-        if (comptime @typeInfo(@TypeOf(Internal.letGo)).@"fn".param_types.len == 2) @call(.always_inline, Internal.letGo, .{ state, queue }) else @call(.always_inline, Internal.letGo, .{state});
+        switch (comptime @typeInfo(@TypeOf(Internal.letGo)).@"fn".param_types.len) {
+            1 => @call(.always_inline, Internal.letGo, .{state}),
+            2 => @call(.always_inline, Internal.letGo, .{ state, queue }),
+            else => @call(.always_inline, Internal.letGo, .{ state, queue, instance }),
+        }
     }
-    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base, queue);
+    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base, queue, instance);
 }
 
 fn everyLevelAnswers(comptime State: type) bool {

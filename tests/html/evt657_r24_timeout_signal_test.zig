@@ -29,7 +29,7 @@ fn liveSignals(browser: *browser_mod.Browser) usize {
 
 /// The timers that wait in the page's window for a signal's time.
 fn waiting(browser: *browser_mod.Browser) !usize {
-    return engine.mainRealmOf(browser.getRealm() orelse return error.NoRealm).objects(.timeout_steps).items.len;
+    return engine.mainRealmOf(browser.getRealm() orelse return error.NoRealm).timeout_steps.len();
 }
 
 /// What script let go of is found dead, and gone.

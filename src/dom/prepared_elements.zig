@@ -697,11 +697,12 @@ pub fn openStorage(scope: *runtime.BrowserScope, step: *const runtime.lifetime.R
     // Whose storage it is that the end of each collection is told of from here.
     if (step.queue) |queue| queue.dead_nodes = &bridge.busy_storages;
     if (step.goes_on) return bridge.busy_storages.openMore();
+    if (step.queue) |queue| queue.nodes_opened = true;
     if (comptime builtin.mode == .debug) {
         var at = bridge.busy_storages.first;
         while (at) |one| : (at = one.next_busy) bridge.storages_opened += 1;
     }
-    bridge.busy_storages.openFor(step.of, most);
+    bridge.busy_storages.openFor(step.of +| step.still_to_end, most);
 }
 
 /// `goes_on`: some of the dead that `openStorage` was told of go in a later step.

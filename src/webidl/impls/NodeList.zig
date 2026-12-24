@@ -61,6 +61,12 @@ pub const InternalState = struct {
     pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
         state._embedded.items.fixed.letGo(queue);
     }
+
+    /// Whether the list is its wrapper's alone (the engine adapter's interface_bindings `Outside.lone`): nobody keeps a list of what a
+    /// search found and gives it out again, or asks whether its wrapper is gone, as a document and an element ask their live lists.
+    pub fn isLone(self: *const InternalState) bool {
+        return self.items == .fixed;
+    }
 };
 
 /// What a list's items are.

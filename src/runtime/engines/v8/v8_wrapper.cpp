@@ -6024,8 +6024,17 @@ struct IsolateData {
     /// are gone.
     size_t (*platform_wrappers_died)(void* data, const uintptr_t* words, size_t n) = nullptr;
     /// Those of the young collection under way (waitsForTheOthers), until its
-    /// end: BORROWED, and none between two collections.
-    std::vector<CraneWrapperCell*> dropped_cells;
+    /// end: BORROWED, and none between two collections. They lie in one block
+    /// from its start to before `dropped_next`, with room up to `dropped_end`;
+    /// both are null while no collection has dropped one, or nobody hears its
+    /// end. A vector's push_back was 66 of the 2,000 instructions of a walker.
+    std::unique_ptr<CraneWrapperCell*[]> dropped_cells;
+    CraneWrapperCell** dropped_next = nullptr;
+    CraneWrapperCell** dropped_end = nullptr;
+    /// How many the block has room for, and how many the last collection
+    /// dropped that let go of its block.
+    size_t dropped_room = 0;
+    size_t dropped_last = 0;
     /// A collection is at its end, a full one or not: the caches look for the
     /// records of the weak-handle kind it emptied, a young one among those it
     /// can have emptied, and hand them to v8_Isolate_QueueResetWrappers.
@@ -6384,7 +6393,7 @@ static void installUseCounter(Isolate* isolate) {
 
 extern "C" {
 
-/// GitHub #659, WebIDL 3.2.21 "create a sequence from an iterable": whether
+/// GitHub #659, #948, WebIDL 3.2.21 "create a sequence from an iterable": whether
 /// `value` is an Array whose iteration is the default one, so that reading
 /// it by index - its length read before each step, one [[Get]] per index -
 /// is exactly what GetMethod(V, @@iterator), the iterator and its `next` do:
@@ -6417,32 +6426,37 @@ uint32_t v8_Sequence_ArrayLength(Global<Value>* array) {
     return local->IsArray() ? local.As<Array>()->Length() : 0;
 }
 
-/// [[Get]](array, index) under a TryCatch, as %ArrayIteratorPrototype%.next
-/// reads it (a hole reads through the prototype chain; an accessor runs):
-/// the value with `*threw` false, or the thrown value with `*threw` true -
-/// v8_Object_GetCatching's contract. Every non-null result is a new Global
-/// the caller owns.
-Global<Value>* v8_Sequence_ArrayItemCatching(Global<Context>* context, Global<Value>* array, uint32_t index, bool* threw) {
+/// What a step of an Array's iterator came to. ffi.zig's ArrayStep mirrors it.
+enum class ArrayStep : uint8_t { item, over, threw };
+
+/// The step at `index` of the iterator of `array`, an Array that iterates by
+/// default, as %ArrayIteratorPrototype%.next takes it: the length, and the end
+/// there, or [[Get]](array, index) - a hole reads through the prototype chain,
+/// an accessor runs - under a TryCatch. The item, or what was thrown, as a new
+/// Global the caller owns; null at the end, and where there is nothing to
+/// report. `context` is the one that is current, or is entered for the read.
+Global<Value>* v8_Sequence_ArrayStepCatching(Global<Context>* context, Global<Value>* array, uint32_t index, ArrayStep* step) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
-    *threw = true;
+    *step = ArrayStep::threw;
     if (!context || !array || array->IsEmpty()) return nullptr;
     Local<Value> local = array->Get(isolate);
-    if (!local->IsObject()) return nullptr;
-    Local<Context> ctx = context->Get(isolate);
-    Context::Scope context_scope(ctx);
+    if (!local->IsArray()) return nullptr;
+    if (index >= local.As<Array>()->Length()) {
+        *step = ArrayStep::over;
+        return nullptr;
+    }
     TryCatch try_catch(isolate);
-    MaybeLocal<Value> maybe_value = local.As<Object>()->Get(ctx, index);
-    if (try_catch.HasCaught()) {
-        if (!try_catch.CanContinue()) return nullptr;
+    Local<Value> item;
+    if (!local.As<Object>()->Get(context->Get(isolate), index).ToLocal(&item)) {
+        if (!try_catch.HasCaught() || !try_catch.CanContinue()) return nullptr;
         return trackHandle(new Global<Value>(isolate, try_catch.Exception()));
     }
-    if (maybe_value.IsEmpty()) return nullptr;
-    *threw = false;
-    return trackHandle(new Global<Value>(isolate, maybe_value.ToLocalChecked()));
+    *step = ArrayStep::item;
+    return trackHandle(new Global<Value>(isolate, item));
 }
 
-/// Debug builds' cross-check of the by-index read (webidl_conversions.zig):
+/// Debug builds' cross-check of the by-index read (protocol_conversions.zig):
 /// whether every index below the length is an own data property of `array`
 /// - no hole, no accessor - so that walking the protocol once more reads
 /// nothing a page can see (no getter runs twice).
@@ -6597,7 +6611,7 @@ static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
             record->node_wrappers_dropped += static_cast<size_t>(open->next - open->first);
             record->dropped_slots_judge(record->node_wrappers);
         }
-        if (!record->dropped_cells.empty()) droppedCellsDied(record);
+        if (record->dropped_next) droppedCellsDied(record);
     }
     // After them: they join the queue behind those.
     if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
@@ -7719,6 +7733,13 @@ extern "C" void v8_Isolate_SetFinalizersOwed(Isolate* isolate, uint8_t* word, ui
     if (!record->unjudged_finalizers.empty() || !record->awaited_finalizers.empty()) oweFinalizers(record, record->finalizers_owed_mask | record->fresh_owed_mask);
 }
 
+/// How many finalizers of `isolate`'s agent wait for a later slice of its safe
+/// point than the one under way.
+extern "C" size_t v8_Isolate_FinalizersWaiting(Isolate* isolate) {
+    const IsolateData* record = isolateData(isolate);
+    return record ? record->queued_finalizers.size() + record->unjudged_finalizers.size() : 0;
+}
+
 /// Finalizers on `isolate`'s queue that their owners have not cancelled: a
 /// collection's first pass has run and the agent's safe point has not
 /// (tests). 0 for an isolate with no record.
@@ -8288,14 +8309,33 @@ V8_INLINE static void setKeptField(Local<Object> made, uint32_t cell, uint32_t k
 #endif
 }
 
+/// There is room for another record in `dropped_cells`: for the first one of a
+/// collection as much as the last one needed. False when nobody hears the end
+/// of the collection under way.
+V8_NOINLINE static bool makeRoomForDropped(IsolateData* record) {
+    if (!record->open_slots || !record->platform_wrappers_died) return false;
+    const size_t have = record->dropped_next ? record->dropped_room : 0;
+    if (have == record->dropped_room) {
+        const size_t room = have != 0 ? have * 2 : std::max<size_t>(256, record->dropped_last);
+        std::unique_ptr<CraneWrapperCell*[]> cells(new CraneWrapperCell*[room]);
+        std::copy_n(record->dropped_cells.get(), have, cells.get());
+        record->dropped_cells = std::move(cells);
+        record->dropped_room = room;
+    }
+    record->dropped_next = record->dropped_cells.get() + have;
+    record->dropped_end = record->dropped_cells.get() + record->dropped_room;
+    return true;
+}
+
 /// `cell`, whose wrapper the young collection under way dropped, waits for the
 /// others, and the caches are told of all of them at the collection's end
 /// (droppedCellsDied), where they go on the agent's queue: each was a call
 /// through a pointer, and its lines came from memory while V8 waited. False
 /// when nobody hears that end: the caller tells its cache of this one alone.
 V8_INLINE static bool waitsForTheOthers(IsolateData* record, CraneWrapperCell* cell) {
-    if (!record->open_slots || !record->platform_wrappers_died) [[unlikely]] return false;
-    record->dropped_cells.push_back(cell);
+    if (record->dropped_next == record->dropped_end && !makeRoomForDropped(record)) [[unlikely]] return false;
+    *record->dropped_next = cell;
+    record->dropped_next += 1;
     return true;
 }
 
@@ -8324,14 +8364,8 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         // of either (Blink's ToAnyScriptWrappable, the same read; the dying
         // wrapper's CppHeap pointer still reads it), and the anchor says which.
         CraneWrappable* found = Object::Unwrap<CraneWrappable>(isolate_, traced, crane_tags::kDroppableAnchorRange);
-        if (!found) {
-            resetKeptObject(traced);
-            return;
-        }
-        if (namesCell(found)) {
-            resetPlatformRoot(static_cast<PlatformAnchor*>(found), traced);
-            return;
-        }
+        if (!found) [[unlikely]] return resetKeptObject(traced);
+        if (namesCell(found)) return resetPlatformRoot(static_cast<PlatformAnchor*>(found), traced);
         NodeAnchor* anchor = static_cast<NodeAnchor*>(found);
         void* slot = anchor ? anchor->slot_ : nullptr;
         TracedReference<Object>* reference = static_cast<TracedReference<Object>*>(slot);
@@ -8446,18 +8480,28 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
     /// the cache
     /// keeps (pending activity, a window's Location) is held by a strong
     /// handle beside the reference, so V8 never offers it here.
-    void resetPlatformRoot(PlatformAnchor* anchor, const TracedReference<Object>& traced) {
+    ///
+    /// In line: two functions saved the same registers one after the other,
+    /// once for each object that a page dropped.
+    V8_INLINE void resetPlatformRoot(PlatformAnchor* anchor, const TracedReference<Object>& traced) {
         CraneWrapperCell* cell = anchor->cell();
-        if (!cell || !(cell->wrapper == traced)) {
-            fprintf(stderr, "v8_wrapper: ResetRoot for a platform object's wrapper whose cache record does not hold it\n");
-            abort();
-        }
+        // (V8's handle is the record's: its node, which `==` would read to ask whose object it is.)
+        if (!cell || !sameHandle(cell->wrapper, traced)) [[unlikely]] heldByNoRecord();
         cell->wrapper.Reset();
         IsolateData* record = isolateData(isolate_);
-        if (!record) return anchor->sever();
+        if (!record) [[unlikely]] return anchor->sever();
         // Which severs it.
         record->spare_anchors.add(anchor);
-        if (waitsForTheOthers(record, cell)) [[likely]] return;
+        if (!waitsForTheOthers(record, cell)) [[unlikely]] droppedAlone(record, cell);
+    }
+
+    [[noreturn]] V8_NOINLINE static void heldByNoRecord() {
+        fprintf(stderr, "v8_wrapper: ResetRoot for a platform object's wrapper whose cache record does not hold it\n");
+        abort();
+    }
+
+    /// `cell`'s wrapper was dropped in a collection whose end nobody hears.
+    V8_NOINLINE static void droppedAlone(IsolateData* record, CraneWrapperCell* cell) {
         record->node_wrappers_dropped += 1;
         platformWrapperDied(record, cell);
         oweDrain(record);
@@ -8829,14 +8873,19 @@ static inline void platformWrapperDied(IsolateData* record, CraneWrapperCell* ce
 /// its object, and what the objects held the figure, once for all of them. In
 /// the collection's epilogue callback, as `platformWrapperDied`.
 static void droppedCellsDied(IsolateData* record) {
-    std::vector<CraneWrapperCell*>& cells = record->dropped_cells;
-    record->node_wrappers_dropped += cells.size();
+    CraneWrapperCell* const* const cells = record->dropped_cells.get();
+    const size_t count = static_cast<size_t>(record->dropped_next - cells);
+    record->node_wrappers_dropped += count;
     static_assert(sizeof(CraneWrapperCell*) == sizeof(uintptr_t), "a record's word is its address");
-    const size_t held = record->platform_wrappers_died(record->platform_wrappers, reinterpret_cast<const uintptr_t*>(cells.data()), cells.size());
-    record->unjudged_finalizers.push_cells(cells.data(), cells.size(), record->collection_serial);
-    // A page's burst leaves no room behind; its next one makes it again.
-    if (cells.capacity() > 4096) std::vector<CraneWrapperCell*>().swap(cells);
-    else cells.clear();
+    const size_t held = record->platform_wrappers_died(record->platform_wrappers, reinterpret_cast<const uintptr_t*>(cells), count);
+    record->unjudged_finalizers.push_cells(cells, count, record->collection_serial);
+    record->dropped_next = record->dropped_end = nullptr;
+    // A page's burst leaves no block behind; its next one makes it again, as long as this one needed it.
+    if (record->dropped_room > 4096) {
+        record->dropped_cells.reset();
+        record->dropped_room = 0;
+        record->dropped_last = count;
+    }
     if (held != 0) noteWrapperDead(record, held);
     noteQueued(record);
 }

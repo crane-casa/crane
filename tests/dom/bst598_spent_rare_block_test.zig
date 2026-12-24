@@ -19,10 +19,10 @@ fn isHold(comptime field: Field) bool {
     return comptime std.mem.findScalar(Field, &rare_data.lone_holds, field) != null;
 }
 
-/// Whether `field` is another whose value is the holder's word while it is alone: a listener list, or a custom element's definition
-/// (evt657_r19_lone_list_test.zig, bind621_lone_definition_test.zig).
+/// Whether `field` is another whose value is the holder's word while it is alone: a listener list, a list of registered observers or a
+/// custom element's definition (evt657_r19_lone_list_test.zig, evt657_r33_lone_observers_test.zig, bind621_lone_definition_test.zig).
 fn isAlone(comptime field: Field) bool {
-    return comptime field == .event_listeners or field == .custom_element_definition;
+    return comptime field == .event_listeners or field == .registered_observers or field == .custom_element_definition;
 }
 
 /// `holder` has `field`: the hold of `object`, or any other field's place.

@@ -129,6 +129,8 @@ pub const ReleaseStep = struct {
     /// Script goes on after it, outside any callback: no more go than what the page makes next has use for, which is written where
     /// they were while that is still in the processor's cache (GitHub #758; `LetGo.waits`). False: all of them.
     in_script: bool = false,
+    /// How many dead objects of other kinds still end after it, each of which may be the last to have a node that is as dead.
+    still_to_end: usize = 0,
 };
 
 /// What `releaseDead` did.

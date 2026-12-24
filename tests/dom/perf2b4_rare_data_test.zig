@@ -2,9 +2,10 @@
 //! batch 4, R6 part 1; tmp/plans/perf2b4-design.md).
 //!
 //! - A node that never needs rare data has none, and costs no allocation.
-//! - What a caller holds never moves: a registered observer's record and the
-//!   list's head are blocks of their own (Blink 601c5205e1d5: rare data that
-//!   reallocated left a caller holding a stale pointer into it). The rare
+//! - What a caller holds never moves: a registered observer's record is a
+//!   block of its own (Blink 601c5205e1d5: rare data that
+//!   reallocated left a caller holding a stale pointer into it), and the list
+//!   is the records alone since lane evt657's round 33. The rare
 //!   block itself is the node's one sparse block since lane nm2 and MAY move
 //!   when a field is added (tests/dom/nm2_one_rare_block_test.zig).
 //! - DOM 4.3's registered observer list is a list: entries come back in the
@@ -62,7 +63,7 @@ test "a node that never needs rare data has none" {
     try testing.expect(node.rare.block() == null);
 }
 
-test "the list's head is made once and never moves; the list keeps registration order" {
+test "a record never moves; the list keeps registration order" {
     var observers: Observers = .{};
     var nodes: real_nodes.Nodes = undefined;
     try nodes.open(testing.allocator);
@@ -71,10 +72,9 @@ test "the list's head is made once and never moves; the list keeps registration 
     const node = try nodes.bare(.element);
 
     const first = try node.appendRegisteredObserver(observers.registration(0, false));
-    const rare = dom.node_rare_data.get(node.rare, .registered_observers).?;
     const second = try node.appendRegisteredObserver(observers.registration(1, true));
     const third = try node.appendRegisteredObserver(observers.registration(2, false));
-    try testing.expectEqual(rare, dom.node_rare_data.get(node.rare, .registered_observers).?);
+    try testing.expectEqual(first, &dom.node_rare_data.get(node.rare, .registered_observers).?.registered);
     try observers.expectOrder(node, &.{ 0, 1, 2 });
 
     // observe() step 7.2: the entry is updated where it is.
@@ -88,10 +88,9 @@ test "the list's head is made once and never moves; the list keeps registration 
     _ = try node.appendRegisteredObserver(transient);
     try observers.expectOrder(node, &.{ 0, 1, 2, 0 });
 
-    // Removing from the middle leaves the rest in order; the head stays.
+    // Removing from the middle leaves the rest in order.
     node.removeRegisteredObserver(second);
     try observers.expectOrder(node, &.{ 0, 2, 0 });
-    try testing.expectEqual(rare, dom.node_rare_data.get(node.rare, .registered_observers).?);
 
     // A walk may remove the entry it was just given (disconnect(), the
     // transient removal of notify step 6.3, the node's teardown).
@@ -103,7 +102,7 @@ test "the list's head is made once and never moves; the list keeps registration 
     node.removeRegisteredObserver(third);
     node.removeRegisteredObserver(first);
     try testing.expect(!node.hasRegisteredObservers());
-    try testing.expectEqual(rare, dom.node_rare_data.get(node.rare, .registered_observers).?);
+    try testing.expect(node.rare.isEmpty());
 }
 
 test "the node name lives in rare data, and an owned one is freed with it" {

@@ -45,7 +45,9 @@
 //!
 //! WHEN IT GOES. What the maker did not take by its next such safe point goes back to the heap there (`open`), and all of
 //! it when the maker lets go (`letGo`), after which only what it makes from there leaves any. A safe point that frees what
-//! one collection found dead in slices, with script between them, is one: each slice's join the first's (`openMore`).
+//! one collection found dead in slices, with script between them, is one: each slice's join the first's (`openMore`). What the
+//! slices had no time for ends right before the first of the next collection's dead, at one safe point: it came just now, nobody
+//! had a chance to take it, and it stays (`openWithRest`; GitHub #947).
 //!
 //! A document's nodes go by two more rules (`openFor`; GitHub #758). A collection that found few, beside what waits, came while
 //! the page makes the next of what it dropped, or right after the one that found them all: those few join the others, and what
@@ -184,6 +186,12 @@ fn StorageOf(comptime Kind: type) type {
         /// How many objects the maker made since the last one, or since this was let go of, or as many as the runs begun since
         /// then have: they are counted by the run. While there is any, it is on the list below.
         made: u32 = 0,
+        /// How many waited when a slice began to leave some here, and what `made` was: while that stands no object was made, and
+        /// those that wait beside them came at this safe point (`restCame`).
+        stood: u32 = 0,
+        stood_at: u32 = 0,
+        /// `Busy.giveBackOld` passed it over since.
+        spared: bool = false,
         /// What waits reads zero (heap.Engine.freesToZero), which its heap was asked when it began to wait.
         reads_zero: bool = false,
         /// How many safe points since one put them in order, and whether the one under way may.
@@ -232,14 +240,17 @@ fn StorageOf(comptime Kind: type) type {
                 while (at) |one| : (at = one.next_busy) one.openMore();
             }
 
-            /// One that keeps nothing is asked no more until its maker makes another: not at the idle turn either, so the memory
-            /// of its list, eight bytes for each it once kept, goes here.
+            /// One that keeps nothing, and whose maker made none since the last opening, is asked no more until it makes another:
+            /// not at the idle turn either, so the memory of its list, eight bytes for each it once kept, goes here. (A slice that
+            /// ended what an older collection found had each storage forget what its maker had made by then: at the next opening
+            /// that was too few to keep any for, and so at every one after it. A page that sent each of its new elements an
+            /// event asked the heap for all of them; GitHub #947.)
             pub fn close(self: *Busy) void {
                 var at = self.first;
                 while (at) |one| {
                     at = one.next_busy;
                     one.close();
-                    if (one.waiting() == 0) one.letGo();
+                    if (one.waiting() == 0 and one.made == 0) one.letGo();
                 }
             }
 
@@ -249,7 +260,7 @@ fn StorageOf(comptime Kind: type) type {
                 while (at) |one| {
                     at = one.next_busy;
                     one.close();
-                    if (one.waiting() == 0 and one.room_after == 0) one.letGo();
+                    if (one.waiting() == 0 and one.made == 0 and one.room_after == 0) one.letGo();
                 }
             }
 
@@ -257,12 +268,26 @@ fn StorageOf(comptime Kind: type) type {
                 while (self.first) |one| one.letGo();
             }
 
-            /// What was not taken since the last safe point goes back to the heap, whoever's it is: for one that opens each of
-            /// them when the first of its dead comes, which it may not.
+            /// What was not taken since the last safe point goes back to the heap, whoever's it is.
             pub fn giveBack(self: *Busy) void {
                 var at = self.first;
                 while (at) |one| {
                     at = one.next_busy;
+                    one.giveBack();
+                    if (one.made == 0) one.letGo();
+                }
+            }
+
+            /// `giveBack` for one that opens each of them when the first of its dead comes, which it may not: what came at the
+            /// safe point under way waits for that (`restCame`), once.
+            pub fn giveBackOld(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| {
+                    at = one.next_busy;
+                    if (!one.spared and one.restCame()) {
+                        one.spared = true;
+                        continue;
+                    }
                     one.giveBack();
                     if (one.made == 0) one.letGo();
                 }
@@ -398,11 +423,12 @@ fn StorageOf(comptime Kind: type) type {
         /// `count` objects are about to be freed, some of this type and this maker: what was not taken since the last time goes
         /// back to the heap, and up to as many as the maker made since then may stay (`keep`), until `close`.
         pub fn open(self: *Self, count: usize) void {
+            if (self.openWithRest(count)) return;
             self.giveBack();
             self.since_ordered +|= 1;
             self.may_order = self.since_ordered >= order_every;
             const room: u32 = @intCast(@min(self.made, count));
-            self.made = 0;
+            self.begin();
             // All of so few would be too young to issue before the next time.
             if (room <= self.leastAge()) return;
             // Nobody would find again what it kept.
@@ -417,19 +443,72 @@ fn StorageOf(comptime Kind: type) type {
         /// others, as far as that one's room goes.
         pub fn openMore(self: *Self) void {
             self.room = self.room_after;
+            if (self.made == self.stood_at) return;
+            self.stood_at = self.made;
+            self.stood = @intCast(self.waiting());
+            self.spared = false;
+        }
+
+        /// Another period of the maker's begins: it made none yet, and what waits was there before it.
+        inline fn begin(self: *Self) void {
+            self.made = 0;
+            self.stood_at = 0;
+            self.stood = 0;
+            self.spared = false;
+        }
+
+        /// Whether most of what waits came at the safe point under way, and is no more than what the maker made since the last
+        /// opening, but for the few that the two may be apart.
+        fn restCame(self: *const Self) bool {
+            const waits = self.waiting();
+            return self.made != 0 and self.made == self.stood_at and (waits -| self.stood) * 2 > waits and waits <= @as(usize, self.made) + self.made / few + self.leastAge();
+        }
+
+        /// `open` or `openFor` where the rest of the collection before has just ended (`restCame`): it stays, and up to `count`
+        /// more, as many in all as the maker made since the last opening. False, and nothing done, elsewhere.
+        fn openWithRest(self: *Self, count: usize) bool {
+            if (!self.restCame()) return false;
+            const room: u32 = @intCast(@min(self.made -| self.waiting(), count));
+            if (!self.gather(room)) return false;
+            self.since_ordered +|= 1;
+            self.may_order = self.since_ordered >= order_every;
+            self.begin();
+            self.room = room;
+            self.room_after = 0;
+            self.reads_zero = self.slab.standingHeap().freesToZero();
+            return true;
+        }
+
+        /// All that wait lie one after another, the newest last, in a list with room for `room` more: which of them may be issued
+        /// `close` says. False, and nothing changed, without memory for the list.
+        fn gather(self: *Self, room: u32) bool {
+            var all: std.ArrayListUnmanaged(Stored) = .empty;
+            all.ensureTotalCapacityPrecise(self.allocator, self.waiting() + room) catch return false;
+            for (self.runs.items) |run| all.appendSliceAssumeCapacity(self.dead.items[run * run_length ..][0..run_length]);
+            if (self.has_next) all.appendSliceAssumeCapacity(self.next[0..run_length]);
+            all.appendSliceAssumeCapacity(self.now[0..self.left]);
+            all.appendSliceAssumeCapacity(self.dead.items[self.newest..]);
+            self.dead.deinit(self.allocator);
+            self.dead = all;
+            self.newest = 0;
+            self.runs.clearRetainingCapacity();
+            self.has_next = false;
+            self.left = 0;
+            return true;
         }
 
         /// `open` of a document's nodes: `dead` died that script held, and with what hung from them no more than `most`. The
         /// maker is the page, which may be in the middle of its next ones (the file's comment, "WHEN IT GOES").
         pub fn openFor(self: *Self, dead: usize, most: usize) void {
             if (dead *| few < self.waiting()) return self.openMore();
+            if (self.openWithRest(most)) return;
             const made = self.made;
             const carried = if (made > self.leastAge() and self.issuable() * few <= made) self.carryNewest() else 0;
             if (carried == 0) self.giveBack();
             self.since_ordered +|= 1;
             self.may_order = self.since_ordered >= order_every;
             const room: u32 = @intCast(@min(made, most));
-            self.made = 0;
+            self.begin();
             if (room + carried <= self.leastAge()) return self.giveBack();
             // Without memory for more, those carried wait on.
             self.dead.ensureTotalCapacity(self.allocator, room + carried) catch return;
@@ -486,6 +565,11 @@ fn StorageOf(comptime Kind: type) type {
             pub inline fn keepOf(self: *Keeper, comptime state_size: usize, node: *align(16) Instance, state: *align(8) [state_size]u8) void {
                 SlabAllocator.restZero(node, self.engine, state_size, state);
                 self.put(node);
+            }
+
+            /// `keep` of an object that is no node, whose State's type is known when Crane is compiled. `state`: its State.
+            pub inline fn keepObjectOf(self: *Keeper, comptime StateType: type, inst: *Instance, state: *StateType) void {
+                self.put(.{ .instance = inst, .block = SlabAllocator.restObjectOf(StateType, inst, self.engine, state) });
             }
 
             /// There is room: the caller takes no more turns than that (`room`).
@@ -590,7 +674,7 @@ fn StorageOf(comptime Kind: type) type {
             self.giveBack();
             self.dead.clearAndFree(self.allocator);
             self.room = 0;
-            self.made = 0;
+            self.begin();
             if (self.is_busy) self.busy.?.leave(self);
             self.runs.clearAndFree(self.allocator);
         }
