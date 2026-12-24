@@ -454,6 +454,8 @@ pub fn installHooks() void {
     // the removing steps that pass them on when their element leaves.
     @import("dom").pointer_states.install(.{ .get = &pointerState, .set = &setPointerState, .get_all = &pointerStates });
     @import("dom").node_steps.registerRemoving(.{ .run = &@import("dom").pointer_states.removingSteps, .filter = .{ .elements = true, .connected = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });
+    // The place that an element was scrolled to, which ends as it leaves.
+    @import("dom").node_steps.registerRemoving(.{ .run = &@import("dom").layout_source.removingSteps, .filter = .{ .elements = true, .connected = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind, .tells_nobody = true });
     // A moved element under the pointer loses :hover as the browsers' next
     // hit test makes it (dom.pointer_states.movingSteps).
     @import("dom").node_steps.registerMoving(.{ .run = &@import("dom").pointer_states.movingSteps, .filter = .{ .elements = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind });

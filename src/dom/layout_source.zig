@@ -56,6 +56,7 @@ const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
 const control_labels = @import("control_labels.zig");
 const option_list = @import("option_list.zig");
+const pointer_states = @import("pointer_states.zig");
 const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
@@ -662,14 +663,32 @@ pub fn childChanged(parent: *NodeBase, child: *NodeBase, reason: platform.Invali
     tell(document, parent, instance, reason, boxed);
 }
 
-/// DOM "remove", for a subtree with an element in it that something had named (NodeBase.ChildFacts.designated), as a place that it was scrolled
-/// to does (html.layout_reads setScrollPosition): that ends when it leaves the document (GitHub #640), so the layout hears of it, though the
-/// children of `old_parent` are ones that it reads again anyway (`tell`).
+/// `element`, of `document`, is scrolled (html.layout_reads setScrollPosition): its removal has a place to end.
+pub fn markScrolled(document: *Instance, element: *Instance) void {
+    pointer_states.markDesignation(document, element);
+    const base = bridge.getNodeBase(document) orelse return;
+    if (base.node_type == NodeBase.DOCUMENT_NODE) base.documentBits().scrolled_seen = true;
+}
+
+/// DOM "remove", for a subtree with an element in it that was scrolled: its place ends when it leaves the document (GitHub #640), so the layout
+/// hears of it, though the children of `old_parent` are ones that it reads again anyway (`tell`). Document registers it with the steps of the
+/// other states that name an element (NodeBase.ChildFacts.designated).
 pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
+    // The removal's root alone, and from a document (the step's filter, dom.node_steps).
+    if (node.parent_node != null or node.node_type != NodeBase.ELEMENT_NODE) return false;
     const parent = old_parent orelse return false;
-    if (!parent.child_facts.layout_told) return false;
+    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
+    const document = parent.getNodeDocument() orelse return false;
+    if (!document.documentBitsConst().scrolled_seen or !parent.child_facts.layout_told or !holdsDesignated(node)) return false;
     childChanged(parent, node, .removed);
     return true;
+}
+
+/// Whether an element of `root`'s subtree, or of a shadow tree in it, was ever scrolled, or named otherwise.
+fn holdsDesignated(root: *NodeBase) bool {
+    var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| if (node.child_facts.designated) return true;
+    return false;
 }
 
 /// `node`, a root, went from `document_base`, which is laid out, to another document, with everything in it (`.adopted`).

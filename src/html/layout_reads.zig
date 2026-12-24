@@ -330,8 +330,7 @@ pub fn setScrollPosition(element: *runtime.Instance, point: platform.Point) void
         return;
     } else {
         const browser, const document = laidOut(element) orelse return;
-        // Its removal has something to end from here on (dom.layout_source removingSteps).
-        if (point.x != 0 or point.y != 0) dom.pointer_states.markDesignation(document, element);
+        if (point.x != 0 or point.y != 0) dom.layout_source.markScrolled(document, element);
         platform.setScrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), point, .instant);
     }
 }

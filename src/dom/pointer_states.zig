@@ -90,7 +90,7 @@ pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instanc
 }
 
 /// `element` is named by a designation of `document`, or by a pointer capture, or was scrolled: what dom.focused_area,
-/// dom.pointer_capture and html.layout_reads say too. NodeBase.DocumentBits.designations_seen on the document and
+/// dom.pointer_capture and dom.layout_source say too. NodeBase.DocumentBits.designations_seen on the document and
 /// NodeBase.ChildFacts.designated on the element, neither ever cleared: the removal of a node with
 /// neither bit, that holds no other, ends no designation (dom.node_steps).
 pub fn markDesignation(document: *runtime.Instance, element: *runtime.Instance) void {

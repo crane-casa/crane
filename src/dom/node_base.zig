@@ -509,8 +509,11 @@ pub const NodeBase = extern struct {
         /// Whether one counted on a tree that was in no document when the list was made. No other is of such a tree now: what
         /// leaves the document's own tree has each list hold its nodes.
         detached_tree_lists: bool = false,
+        /// Whether script scrolled an element of the document (dom.layout_source `markScrolled`): what leaves may have a place that ends with it.
+        /// Its layout has the places, so not carried on adopt.
+        scrolled_seen: bool = false,
 
-        _unused: u48 = 0,
+        _unused: u47 = 0,
 
         /// The generic steps' six facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u6;
