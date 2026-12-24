@@ -104,7 +104,7 @@ pub const Verify = struct {
 
     /// The file of a test named "<path>.test.<name>".
     fn fileOf(name: []const u8) []const u8 {
-        return name[0..0]; // one file, as before
+        return name[0 .. std.mem.indexOf(u8, name, ".test.") orelse name.len];
     }
 
     pub fn deinit(v: *Verify) void {
