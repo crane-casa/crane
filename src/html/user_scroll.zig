@@ -42,7 +42,18 @@ const Way = union(enum) {
 /// over `target`, an element of `document`, scrolls: its `wheel` event was not
 /// cancelled. No target: the page alone.
 pub fn wheel(document: *Instance, target: ?*Instance, x: f64, y: f64, mode: u32) void {
-    scroll(document, target, .{ .turn = .{ .x = x, .y = y, .mode = mode } });
+    _ = scroll(document, target, .{ .turn = .{ .x = x, .y = y, .mode = mode } });
+}
+
+/// Scroll by (`x`, `y`) pixels what a finger scrolls that went down on `target`, an element of
+/// `document` (touch_pan.zig): `box`, which this gave for its first move - a scroll container, or a
+/// document for its page - at its end too, as Chrome latches it. The first move's is found as a
+/// turn's is, and where nothing goes that way it is the outermost page.
+pub fn pan(document: *Instance, target: *Instance, box: ?*Instance, x: f64, y: f64) *Instance {
+    const way: Way = .{ .turn = .{ .x = x, .y = y, .mode = 0 } };
+    const held = box orelse return scroll(document, target, way);
+    _ = if (held.stateAs(interfaces.Document.State) != null) scrollPage(held, way) else scrollElement(held, way);
+    return held;
 }
 
 /// Scroll what the key `key` scrolls in `document`, from `from` on - the element
@@ -55,7 +66,7 @@ pub fn byKey(document: *Instance, from: ?*Instance, key: []const u8, ctrl: bool,
     const Named = enum { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, @" " };
     const named = std.meta.stringToEnum(Named, key) orelse return;
     if (alt or meta or (shift and named != .@" ") or (ctrl and named != .Home and named != .End)) return;
-    scroll(document, from, switch (named) {
+    _ = scroll(document, from, switch (named) {
         .ArrowUp => .{ .lines = .{ .y = -1 } },
         .ArrowDown => .{ .lines = .{ .y = 1 } },
         .ArrowLeft => .{ .lines = .{ .x = -1 } },
@@ -75,23 +86,26 @@ fn pageStep(size: f64) f64 {
     return @floor(@max(size * 0.875, size - 40, 1));
 }
 
-fn scroll(document: *Instance, from: ?*Instance, way: Way) void {
+/// What took the scroll: a scroll container, or a document for its page; the
+/// outermost page where nothing could.
+fn scroll(document: *Instance, from: ?*Instance, way: Way) *Instance {
     var current = document;
     var start = from;
     for (0..frame_depth) |_| {
-        if (start) |element| if (isDone(scrollElement(element, way))) return;
+        if (start) |element| if (isDone(scrollElement(element, way))) return element;
         var at = start;
         while (at) |element| {
             const clip = layout_reads.clipAround(element, null) orelse break;
-            if (clip.scroll_container) if (isDone(scrollElement(clip.element, way))) return;
+            if (clip.scroll_container) if (isDone(scrollElement(clip.element, way))) return clip.element;
             at = clip.element;
         }
-        if (isDone(scrollPage(current, way))) return;
-        const container = focus.containerOf(current) orelse return;
-        const base = dom.instance_bridge.getNodeBase(container) orelse return;
-        current = (if (base.documentIsLive()) base.documentInstance() else null) orelse return;
+        if (isDone(scrollPage(current, way))) return current;
+        const container = focus.containerOf(current) orelse return current;
+        const base = dom.instance_bridge.getNodeBase(container) orelse return current;
+        current = (if (base.documentIsLive()) base.documentInstance() else null) orelse return current;
         start = container;
     }
+    return current;
 }
 
 /// What a scroll came to in one scrolling box.

@@ -1,0 +1,225 @@
+//! A finger that moves scrolls what is under it, unless the page keeps the gesture (GitHub #1028).
+//!
+//! Pointer Events 4, 9 "Declaring direct manipulation behavior": the user agent takes a touch for
+//! a pan where `touch-action` lets it, and then "must" end the pointer's events (3.1.3.3, "suppress
+//! a pointer event stream"); Touch Events, 7.2: a canceled touchstart or first touchmove keeps the
+//! gesture the page's. When it is taken, by how much and in which direction is no text's, and is
+//! Chrome 160's here, asked over CDP for 76 swipes (wpt-results/lanes/str652/720-evidence/
+//! touchpan.txt to touchpan4.txt):
+//!
+//! - Until the finger is more than 15 pixels from where it went down it may be a tap still, and the
+//!   page hears no touchmove (ui/events/gesture_detection's touch slop).
+//! - The touchmove after that is the page's to cancel. Each one that it cancels puts the decision
+//!   off; the first that it does not cancel decides, and no later one can be canceled.
+//! - The way that it has gone by then, less the slop, is the first scroll; the box that takes it is
+//!   scrolled until the finger lifts, at its end too.
+//! - A finger that goes nearly straight scrolls straight.
+//!
+//! Stated deviation: nothing goes on by itself when the finger has lifted. In Chrome a page flies on
+//! by the speed that the last events had, which for a client is how fast it sent them.
+
+const std = @import("std");
+const runtime = @import("runtime");
+const css = @import("css");
+const dom = @import("dom");
+const layout_reads = @import("layout_reads.zig");
+const pointer_point = @import("pointer_point.zig");
+const user_scroll = @import("user_scroll.zig");
+const Weak = @import("user_input.zig").Weak;
+
+const Instance = runtime.Instance;
+const Point = pointer_point.Point;
+
+/// How far from where it went down a finger may go and still be a tap, in CSS pixels: Chrome's touch
+/// slop region (max_touch_move_in_pixels_for_click).
+pub const slop = 15;
+
+/// What becomes of the way of one contact.
+pub const Pan = struct {
+    state: State = .open,
+    /// Where its way is measured from: where it went down, or where the page canceled a move last.
+    from: ?Point = null,
+    /// It has been out of the slop region.
+    is_out: bool = false,
+    /// The page has canceled a move since: the slop is no part of the way any more.
+    was_canceled: bool = false,
+    ways: Ways = .{},
+    rail: Rail = .{},
+    /// What scrolls: a scroll container, or a document for its page.
+    box: ?Weak = null,
+
+    pub const State = enum {
+        /// Not decided yet.
+        open,
+        /// The page's: it canceled touchstart, or there is another finger.
+        the_pages,
+        /// `touch-action` keeps it from scrolling: its pointer events go on.
+        kept,
+        /// The user agent's: it scrolls, and has no pointer events any more.
+        scrolls,
+    };
+
+    /// The page has the gesture, if nobody has it yet.
+    pub fn leaveToThePage(self: *Pan) void {
+        if (self.state == .open) self.state = .the_pages;
+    }
+
+    /// Whether the page is told of a move to `at` by a touchmove.
+    pub fn tellsOf(self: *Pan, at: ?Point) bool {
+        if (self.state != .open or self.is_out) return true;
+        const way = (at orelse return true).minus(self.from orelse return true);
+        self.is_out = std.math.hypot(way.x, way.y) > slop;
+        return self.is_out;
+    }
+
+    /// Whether the page can keep the gesture still, by canceling the event that it hears.
+    pub fn isCancelable(self: *const Pan) bool {
+        return self.state == .open or self.state == .the_pages;
+    }
+
+    /// The page canceled the touchmove to `at`: the next one is asked again, from there.
+    pub fn canceled(self: *Pan, at: ?Point) void {
+        if (self.state != .open) return;
+        self.from = at;
+        self.was_canceled = true;
+    }
+
+    /// The page has heard of a move to `at` of the contact that went down on `target`, and did not
+    /// cancel it. True where the user agent takes the gesture now: the caller ends the pointer's
+    /// events, and then asks for the scroll (`scroll`).
+    pub fn takes(self: *Pan, target: *Instance, at: Point) bool {
+        if (self.state != .open or !self.is_out) return false;
+        const way = at.minus(self.from orelse return false);
+        // It was canceled.
+        if (way.x == 0 and way.y == 0) return false;
+        self.ways = .of(target);
+        const across = @abs(way.x) > @abs(way.y);
+        self.state = if (if (across) self.ways.x else self.ways.y) .scrolls else .kept;
+        self.rail = .of(way);
+        return self.state == .scrolls;
+    }
+
+    /// The finger, which went down on `target` in `document`, is at `at`: what it has gone since the
+    /// last scroll scrolls.
+    pub fn scroll(self: *Pan, document: *Instance, target: *Instance, at: Point) void {
+        var way = at.minus(self.from orelse return);
+        self.from = at;
+        if (self.box == null) {
+            const length = std.math.hypot(way.x, way.y);
+            if (!self.was_canceled) way = .{ .x = way.x * (length - slop) / length, .y = way.y * (length - slop) / length };
+            way = self.rail.only(way);
+        } else way = self.rail.straighten(way);
+        if (!self.ways.x) way.x = 0;
+        if (!self.ways.y) way.y = 0;
+        const held = if (self.box) |box| box.get() orelse return else null;
+        // What is under a finger that goes up comes up with it.
+        self.box = .of(user_scroll.pan(document, target, held, -way.x, -way.y));
+    }
+};
+
+/// The directions in which the user agent may pan (Pointer Events 4, 9.1).
+const Ways = struct {
+    x: bool = true,
+    y: bool = true,
+
+    /// Those that `touch-action` leaves for a contact on `target`: "each element between the hit
+    /// tested element and its nearest ancestor with the default touch behavior", which for a pan is
+    /// the scroll container.
+    fn of(target: *Instance) Ways {
+        var ways: Ways = .{};
+        var at: ?*Instance = target;
+        while (at) |element| : (at = dom.style.engine.flatTreeParentElement(element)) {
+            const held = (dom.style.computedStyle(element, null) catch null) orelse continue;
+            defer held.release();
+            const box = layout_reads.layoutBox(element);
+            // "Applies to: all elements except non-replaced inline elements, table rows, row groups,
+            // table columns, and column groups."
+            const display = held.style.display();
+            const applies = !(if (box) |b| b.flags.inline_box else false) and (display.box != .internal or switch (display.internal) {
+                .table_row, .table_row_group, .table_header_group, .table_footer_group, .table_column, .table_column_group => false,
+                else => true,
+            });
+            if (applies) ways.lessen(held.style.at(.touch_action));
+            if (if (box) |b| b.flags.scroll_container else false) break;
+        }
+        return ways;
+    }
+
+    fn lessen(self: *Ways, value: *const css.style_values.Value) void {
+        switch (value.*) {
+            .keyword => |keyword| switch (keyword) {
+                .auto, .manipulation => {},
+                .pan_x => self.y = false,
+                .pan_y => self.x = false,
+                else => self.* = .{ .x = false, .y = false },
+            },
+            .text => |text| {
+                if (std.mem.indexOf(u8, text.bytes, "pan-x") == null) self.x = false;
+                if (std.mem.indexOf(u8, text.bytes, "pan-y") == null) self.y = false;
+            },
+            else => {},
+        }
+    }
+};
+
+/// A finger that goes nearly along an axis scrolls along it, until it has gone well off it: what
+/// Chrome does so that a list does not slide sideways under a thumb.
+const Rail = struct {
+    way: enum { none, across, down } = .none,
+    /// How far the finger is from where it last was on the rail.
+    gone: Point = .{},
+
+    /// How many times as far along the axis as beside it.
+    const steep = 1.25;
+    /// How far beside the rail the finger leaves it, and how far along it that is forgotten.
+    const width = 48;
+
+    fn of(way: Point) Rail {
+        const x, const y = .{ @abs(way.x), @abs(way.y) };
+        return .{ .way = if (x > y * steep) .across else if (y > x * steep) .down else .none };
+    }
+
+    fn only(self: Rail, by: Point) Point {
+        return switch (self.way) {
+            .none => by,
+            .across => .{ .x = by.x },
+            .down => .{ .y = by.y },
+        };
+    }
+
+    fn straighten(self: *Rail, by: Point) Point {
+        if (self.way == .none) return by;
+        self.gone = self.gone.plus(by);
+        const x, const y = .{ @abs(self.gone.x), @abs(self.gone.y) };
+        const along, const beside = if (self.way == .across) .{ x, y } else .{ y, x };
+        if (beside > width) self.way = .none else if (along > width) self.gone = .{};
+        return self.only(by);
+    }
+};
+
+test "Rail: a finger that goes nearly straight scrolls straight until it has gone well beside its way" {
+    // Chrome 160, touchpan3.txt: up by 40, and then left by 40 twice.
+    var rail: Rail = .of(.{ .y = -40 });
+    try std.testing.expectEqual(Point{}, rail.straighten(.{ .x = -40 }));
+    try std.testing.expectEqual(Point{ .x = -40 }, rail.straighten(.{ .x = -40 }));
+    // Up by 40, and then aslant by 30 three times.
+    rail = .of(.{ .y = -40 });
+    for ([_]Point{ .{ .y = -30 }, .{ .y = -30 }, .{ .x = -30, .y = -30 } }) |scrolled| try std.testing.expectEqual(scrolled, rail.straighten(.{ .x = -30, .y = -30 }));
+    for ([_]struct { f64, f64, @FieldType(Rail, "way") }{ .{ -20, -30, .down }, .{ -25, -30, .none }, .{ -30, -30, .none }, .{ -30, -25, .none }, .{ -30, -20, .across } }) |row| {
+        try std.testing.expectEqual(row[2], Rail.of(.{ .x = row[0], .y = row[1] }).way);
+    }
+}
+
+test "Pan: the page hears of a move once the finger is out of the slop, and may cancel until one is taken" {
+    var pan: Pan = .{ .from = .{ .x = 50, .y = 350 } };
+    try std.testing.expect(!pan.tellsOf(.{ .x = 50, .y = 335 }));
+    try std.testing.expect(pan.tellsOf(.{ .x = 50, .y = 334 }));
+    // Back in it is no tap again.
+    try std.testing.expect(pan.tellsOf(.{ .x = 50, .y = 350 }));
+    try std.testing.expect(pan.isCancelable());
+    pan.leaveToThePage();
+    try std.testing.expect(pan.isCancelable());
+    pan = .{ .from = .{}, .state = .kept };
+    pan.leaveToThePage();
+    try std.testing.expect(!pan.isCancelable() and pan.tellsOf(.{ .x = 1 }));
+}
