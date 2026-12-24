@@ -293,40 +293,50 @@ pub fn fireMouseEvent(target: *Instance, comptime event_type: []const u8, modifi
     return dispatch(target, event);
 }
 
+/// Whether `event_type` is one of the three that Pointer Events 4, 3.3.12 adds to
+/// Mouse Events' own: of a PointerEvent, but not of the pointer event stream.
+fn isOfAnActivation(comptime event_type: []const u8) bool {
+    return comptime std.mem.eql(u8, event_type, "click") or std.mem.eql(u8, event_type, "auxclick") or std.mem.eql(u8, event_type, "contextmenu");
+}
+
 /// Fire a PointerEvent named `event_type` at `target` for `pointer`; whether
 /// it was not cancelled. Every pointer event but the capture events, click,
 /// auxclick and contextmenu first runs "process pending pointer capture"
 /// (Pointer Events 3.1.3).
 fn firePointerEvent(target: *Instance, comptime event_type: []const u8, pointer: *Pointer, modifiers: Modifiers, button: i16, detail: i32, related: ?*Instance) bool {
-    const processes_capture = comptime !(std.mem.eql(u8, event_type, "gotpointercapture") or std.mem.eql(u8, event_type, "lostpointercapture") or
-        std.mem.eql(u8, event_type, "click") or std.mem.eql(u8, event_type, "auxclick") or std.mem.eql(u8, event_type, "contextmenu"));
+    const processes_capture = comptime !(std.mem.eql(u8, event_type, "gotpointercapture") or std.mem.eql(u8, event_type, "lostpointercapture") or isOfAnActivation(event_type));
     if (processes_capture) processPendingPointerCapture(pointer, target, modifiers);
     return firePointerEventOnly(target, event_type, pointer, modifiers, button, detail, related);
 }
 
 /// firePointerEvent without the capture processing.
 fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, pointer: *const Pointer, modifiers: Modifiers, button: i16, detail: i32, related: ?*Instance) bool {
-    const tilt = pointer.tilt();
-    const init: dictionaries.PointerEventInit = .{
+    var init: dictionaries.PointerEventInit = .{
         .base = mouseInit(target, flagsOf(event_type), modifiers, button, pointer, detail, related),
         .pointerId = pointer.pointer_id,
-        .width = pointer.width,
-        .height = pointer.height,
+        .pointerType = runtime.DOMString.initInterned(pointer.pointer_type.name()),
+    };
+    // Pointer Events 4, 3.3.12.1: a click, an auxclick or a contextmenu has "the same" two
+    // "as the PointerEvents that caused" it, and of all the rest "their default values",
+    // isPrimary among them.
+    if (comptime !isOfAnActivation(event_type)) {
+        const tilt = pointer.tilt();
+        init.width = pointer.width;
+        init.height = pointer.height;
         // Pointer Events 3.1: "For hardware and platforms that do not
         // support pressure, the value MUST be 0.5 when in the active buttons
         // state and 0 otherwise." 0 otherwise too for those that do: what does
         // not press has no pressure, a pointerup's among it (Blink's
         // GetPointerEventPressure).
-        .pressure = if (pointer.buttons == 0) 0 else pointer.pressure orelse 0.5,
-        .tangentialPressure = pointer.tangential_pressure,
-        .tiltX = tilt.x,
-        .tiltY = tilt.y,
-        .twist = pointer.twist,
-        .altitudeAngle = tilt.altitude,
-        .azimuthAngle = tilt.azimuth,
-        .pointerType = runtime.DOMString.initInterned(pointer.pointer_type.name()),
-        .isPrimary = pointer.is_primary,
-    };
+        init.pressure = if (pointer.buttons == 0) 0 else pointer.pressure orelse 0.5;
+        init.tangentialPressure = pointer.tangential_pressure;
+        init.tiltX = tilt.x;
+        init.tiltY = tilt.y;
+        init.twist = pointer.twist;
+        init.altitudeAngle = tilt.altitude;
+        init.azimuthAngle = tilt.azimuth;
+        init.isPrimary = pointer.is_primary;
+    }
     const event = interfaces.PointerEvent.call_constructor(target.ctx, runtime.DOMString.initInterned(event_type), webidl.Opt(dictionaries.PointerEventInit).passed(init)) catch |err| {
         log.debug("{s} not fired: {}", .{ event_type, err });
         return true;
@@ -337,10 +347,16 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
     const generation = runtime.SlabAllocator.generationOf(event);
     defer event.releaseIfUnwrapped(generation);
     const result = dom.fire_event.dispatchTrusted(target, event) catch true;
-    if (comptime std.mem.eql(u8, event_type, "pointerdown") or std.mem.eql(u8, event_type, "pointerup")) {
+    // HTML 6.12.2 and 4.11.5, "run light dismiss activities", for a press of the first button,
+    // a touch's and a pen's contact among them. HTML has them for every pointerdown and
+    // pointerup, so the release of the button that asked for a menu takes away the popover
+    // that its contextmenu listener has shown (whatwg/html#10905), as in Firefox 162. In
+    // Chrome 160 a click alone dismisses anything, which whatwg/html#11536 proposes, and the
+    // other buttons make none. docs/deviations.md.
+    if (comptime std.mem.eql(u8, event_type, "pointerdown") or std.mem.eql(u8, event_type, "pointerup")) if (button == 0) {
         @import("popover.zig").lightDismiss(target, comptime std.mem.eql(u8, event_type, "pointerdown"));
         @import("dialog.zig").lightDismiss(target, comptime std.mem.eql(u8, event_type, "pointerdown"));
-    }
+    };
     return result;
 }
 
@@ -1273,12 +1289,14 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
         // A chorded button press is a pointermove (Pointer Events 4.1.3).
         _ = firePointerEventOnly(target, "pointermove", pointer, modifiers, @intCast(button), 0, null);
         if (!pointer.compatibility_suppressed) _ = fireMouseEvent(capturedOr(pointer, target), "mousedown", modifiers, @intCast(button), pointer, detail, null);
+        if (asksForMenu(button, modifiers)) askForMenu(pointer, button, modifiers);
         return;
     }
     if (!firePointerEventOnly(target, "pointerdown", pointer, modifiers, @intCast(button), 0, null)) {
         // A cancelled pointerdown: no compatibility mouse events until the
-        // buttons are up; the click still comes.
+        // buttons are up; the click still comes, and so does contextmenu.
         pointer.compatibility_suppressed = true;
+        if (asksForMenu(button, modifiers)) askForMenu(pointer, button, modifiers);
         return;
     }
     // Compatibility mouse events go where the pointer's events go: its
@@ -1286,11 +1304,96 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // events for a particular pointer (including any compatibility mouse
     // events)").
     const down_target = capturedOr(pointer, pointer.currentTarget() orelse return);
-    if (!fireMouseEvent(down_target, "mousedown", modifiers, @intCast(button), pointer, detail, null)) return;
-    mousedownDefaults(pointer, down_target, button, modifiers, pointer);
+    const goes_on = fireMouseEvent(down_target, "mousedown", modifiers, @intCast(button), pointer, detail, null);
+    if (goes_on) mousedownDefaults(pointer, down_target, button, modifiers, pointer);
+    // What asks for a menu begins no drag (Blink's EventHandler::SendContextMenuEvent
+    // "Clear mouse press state to avoid initiating a drag while context menu is up").
+    if (asksForMenu(button, modifiers)) return askForMenu(pointer, button, modifiers);
+    if (!goes_on) return;
     // HTML 6.11.5: a primary press neither pointerdown nor mousedown
     // canceled may begin a drag of what it went down on.
     if (button == 0 and pointer.pointer_type != .touch and pointer.slider == null) drag_and_drop.pressed(pointer, drag_candidate);
+}
+
+/// Whether a press of `button` asks for a context menu: of the second button, and on a Mac
+/// of the first with Control, which makes no click then (Blink's WebFrameWidgetImpl::
+/// HandleMouseDown and MouseEventManager's context_menu_event; Chrome 160 and Firefox 162 on
+/// a Mac, wpt-results/lanes/str652/996-evidence/labels-macos.txt). On Windows the release
+/// asks: that is for its platform to say, when Crane has one (GitHub #133).
+fn asksForMenu(button: u3, modifiers: Modifiers) bool {
+    return button == 2 or (button == 0 and modifiers.ctrl and isMac(@import("platform").identity.navigator_platform.slice()));
+}
+
+fn isMac(platform: []const u8) bool {
+    return std.mem.indexOf(u8, platform, "Mac") != null;
+}
+
+/// The press of `button` asks for a context menu: contextmenu (Pointer Events 4, 11.4.3),
+/// "after the mousedown event" and what that does, whether the page has canceled either
+/// (10: "Calling preventDefault during a pointer event MUST NOT have an effect on whether
+/// click, auxclick, or contextmenu are fired or not"). Crane has no menu of its own to
+/// show, so there is nothing for its cancel to stop.
+fn askForMenu(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
+    // 3.3.12.3 step 3: "If event is a contextmenu event ... then let target be the target of
+    // userEvent", the pointerdown, though another element captures the pointer by now
+    // (Firefox 162; Chrome 160 sends it to that one). Where a listener has taken it out of
+    // the document, to what is under the pointer then, as both do.
+    const pressed = liveTarget(pointer.down_targets[button]);
+    const target = if (pressed != null and isReachable(pressed.?)) pressed.? else pointer.currentTarget() orelse return;
+    _ = firePointerEventOnly(target, "contextmenu", pointer, modifiers, @intCast(button), 0, null);
+}
+
+/// Whether `key` asks for the context menu of what has the focus: the key that is for it,
+/// alone, and Shift with F10, but on a Mac (Blink's WebFrameWidgetImpl::HandleKeyEvent;
+/// Chrome 160 on Linux and on a Mac).
+fn keyAsksForMenu(platform: []const u8, key: Key, modifiers: Modifiers) bool {
+    if (modifiers.ctrl or modifiers.alt or modifiers.meta) return false;
+    return if (modifiers.shift) isKey(key, "F10") and !isMac(platform) else isKey(key, "ContextMenu");
+}
+
+test "keyAsksForMenu: the key for it alone, and Shift and F10 off a Mac" {
+    const menu: Key = .{ .key = "ContextMenu" };
+    const f10: Key = .{ .key = "F10" };
+    for ([_][]const u8{ "MacIntel", "Linux x86_64", "Win32" }) |platform| {
+        const mac = isMac(platform);
+        try std.testing.expect(keyAsksForMenu(platform, menu, .{}));
+        try std.testing.expect(!keyAsksForMenu(platform, menu, .{ .shift = true }));
+        try std.testing.expect(!keyAsksForMenu(platform, menu, .{ .ctrl = true }));
+        try std.testing.expect(!keyAsksForMenu(platform, f10, .{}));
+        try std.testing.expectEqual(!mac, keyAsksForMenu(platform, f10, .{ .shift = true }));
+        try std.testing.expect(!keyAsksForMenu(platform, f10, .{ .shift = true, .alt = true }));
+    }
+}
+
+/// A key whose keydown went to `key_target` asks for a context menu: contextmenu at the
+/// element that has the focus, at its middle, and with none at what is at the corner of the
+/// page (1,1; Blink's EventHandler::ShowNonLocatedContextMenu), where a page then puts its
+/// menu. "If the events are generated by a non-pointing device (such as ... a keyboard
+/// interaction), pointerId MUST be -1 and pointerType MUST be an empty string" (Pointer
+/// Events 4, 3.3.12.1), where Blink gives it the mouse's. No button is part of it: `button`
+/// is -1, as in Blink. The keys that asked are not in it, as in Blink: pages leave a
+/// contextmenu with Shift to the browser's own menu.
+fn askForMenuByKey(key_target: *Instance) void {
+    const document = nodeDocument(key_target) orelse return;
+    var target = key_target;
+    var at: Pointer = .{};
+    if (isElement(focus.designatedFocusedArea(document))) {
+        at.place(.{ .origin = Weak.of(target), .x = 0, .y = 0 });
+    } else {
+        const corner = pointer_point.viewportOrigin(document).plus(.{ .x = 1, .y = 1 });
+        target = pointer_point.elementAt(focus.topLevelDocumentOf(document), corner) orelse key_target;
+        at.place(.{ .origin = Weak.of(target), .x = corner.x, .y = corner.y, .from_viewport = true });
+    }
+    const init: dictionaries.PointerEventInit = .{
+        .base = mouseInit(target, flagsOf("contextmenu"), .{}, -1, &at, 0, null),
+        .pointerId = -1,
+        .pointerType = runtime.DOMString.initInterned(""),
+    };
+    const event = interfaces.PointerEvent.call_constructor(target.ctx, runtime.DOMString.initInterned("contextmenu"), webidl.Opt(dictionaries.PointerEventInit).passed(init)) catch |err| {
+        log.debug("contextmenu not fired: {}", .{err});
+        return;
+    };
+    _ = dispatch(target, event);
 }
 
 /// The element a mouse event of `pointer` goes to now: its capture target,
@@ -1514,6 +1617,8 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // (its default 0; content/browser/devtools/protocol/input_handler.cc
     // "click_count = click_count.value_or(0)").
     if (click_count == 0) return;
+    // On a Mac the first button asked for a menu with Control, and that is no click.
+    if (button == 0 and asksForMenu(button, modifiers)) return;
     // The click is a PointerEvent (UI Events 3.5.1.1, Pointer Events 4.2.3),
     // its detail the current click count (Pointer Events 4 11.4.2).
     if (button == 0) {
@@ -2511,6 +2616,7 @@ fn isMutable(element: *Instance) bool {
 }
 
 fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifiers: Modifiers) void {
+    if (keyAsksForMenu(@import("platform").identity.navigator_platform.slice(), key, modifiers)) return askForMenuByKey(target);
     // Tab and Shift+Tab: sequential focus navigation (HTML 6.6.5).
     if (isKey(key, "Tab")) {
         const document = nodeDocument(target) orelse return;
@@ -3031,7 +3137,7 @@ fn caretBinding(platform: []const u8, key: Key, modifiers: Modifiers) ?CaretMoti
         return null;
     }
     if (modifiers.ctrl and modifiers.meta) return null;
-    if (std.mem.indexOf(u8, platform, "Mac") != null) {
+    if (isMac(platform)) {
         if (!modifiers.meta) return null;
         if (isKey(key, "ArrowUp")) return .text_start;
         if (isKey(key, "ArrowDown")) return .text_end;
@@ -3213,7 +3319,7 @@ fn historyShortcut(target: *Instance, key: Key, modifiers: Modifiers) ?bool {
 }
 
 fn historyBinding(platform: []const u8, letter: u8, modifiers: Modifiers) ?bool {
-    const mac = std.mem.indexOf(u8, platform, "Mac") != null;
+    const mac = isMac(platform);
     if (mac) {
         if (!modifiers.meta or letter != 'z') return null;
         return modifiers.shift;
@@ -3240,7 +3346,7 @@ fn documentBoundaryShortcut(target: *Instance, key: Key, modifiers: Modifiers) ?
 /// standard bindings give Cmd+Up and Cmd+Down the same two commands.
 fn documentBoundaryBinding(platform: []const u8, key: Key, modifiers: Modifiers) ?bool {
     if (modifiers.alt or (modifiers.ctrl and modifiers.meta)) return null;
-    const mac = std.mem.indexOf(u8, platform, "Mac") != null;
+    const mac = isMac(platform);
     if (if (mac) !modifiers.meta else !modifiers.ctrl) return null;
     if (if (mac) isKey(key, "ArrowUp") else isKey(key, "Home")) return false;
     if (if (mac) isKey(key, "ArrowDown") else isKey(key, "End")) return true;
@@ -3284,7 +3390,7 @@ test "undo and redo bindings follow navigator platform" {
 /// not both).
 fn isCommandModifier(platform: []const u8, modifiers: Modifiers) bool {
     if (modifiers.alt or modifiers.shift or (modifiers.ctrl and modifiers.meta)) return false;
-    return if (std.mem.indexOf(u8, platform, "Mac") != null) modifiers.meta else modifiers.ctrl;
+    return if (isMac(platform)) modifiers.meta else modifiers.ctrl;
 }
 
 test "the command modifier follows navigator platform" {
@@ -3308,12 +3414,12 @@ fn hasWordModifier(target: *Instance, modifiers: Modifiers) bool {
 
 fn isWordModifier(platform: []const u8, modifiers: Modifiers) bool {
     if (modifiers.meta or (modifiers.alt and modifiers.ctrl)) return false;
-    return if (std.mem.indexOf(u8, platform, "Mac") != null) modifiers.alt else modifiers.ctrl;
+    return if (isMac(platform)) modifiers.alt else modifiers.ctrl;
 }
 
 test "word modifier follows navigator platform and rejects combined shortcuts" {
     for ([_][]const u8{ "MacIntel", "Linux x86_64", "Win32", "Unknown" }) |platform| {
-        const is_mac = std.mem.indexOf(u8, platform, "Mac") != null;
+        const is_mac = isMac(platform);
         try std.testing.expectEqual(is_mac, isWordModifier(platform, .{ .alt = true }));
         try std.testing.expectEqual(!is_mac, isWordModifier(platform, .{ .ctrl = true }));
         try std.testing.expectEqual(is_mac, isWordModifier(platform, .{ .alt = true, .shift = true }));

@@ -282,7 +282,7 @@ test "a page in a frame is asked for its own menu, at the place as it sees it" {
     try helpers.onFreshThread(inAFrame);
 }
 
-/// HTML's light dismiss runs for each pointerup (6.12.2, 4.11.4.5), and would take away the
+/// HTML's light dismiss runs for each pointerup (6.12.2, 4.11.5), and would take away the
 /// menu that contextmenu has opened, as it does in Firefox 162. In Chrome 160 a press of the
 /// first button alone dismisses anything (docs/deviations.md).
 fn theMenuStays() !void {
