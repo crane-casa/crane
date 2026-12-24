@@ -295,6 +295,16 @@ test "a line break that comes behind spaces which collapse ends the line of what
     // The line break is at the end of the first line, and no empty line is there beside its letters.
     try testing.expectEqual(end, (try of(&f, behind, 2)).caret);
     try testing.expectEqual(Found{ before, 0 }, try at(&f, box, 0, end.y + 5));
+    // And at the end of a text: what comes next is on the next line, also behind an empty one.
+    const other = try f.tree.element(3, "div", style);
+    const upper = try f.tree.text(other, "ab \n \n ");
+    const lower = try f.tree.text(other, "cd");
+    try f.start();
+    const top = (try of(&f, upper, 0)).caret.y;
+    try testing.expectEqual(top + 40, (try of(&f, lower, 0)).caret.y);
+    try testing.expectEqual(Found{ upper, 2 }, try at(&f, other, 200, top + 5));
+    try testing.expectEqual(Found{ upper, 5 }, try at(&f, other, 200, top + 25));
+    try testing.expectEqual(Found{ lower, 2 }, try at(&f, other, 200, top + 45));
 }
 
 test "a line that begins farther to the right than the one before it ends is a line of its own" {

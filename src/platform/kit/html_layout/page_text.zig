@@ -170,13 +170,13 @@ pub const Asked = struct {
     }
 
     /// How many of `leaves` are on the line of the first one. What is on a line stands to the
-    /// right of what comes before it there, and what is on its baseline is level with the rest
-    /// that is. (The next line begins farther to the right where it is at the right or in the
-    /// middle, and what floats leaves it more room.)
+    /// right of what comes before it there. (The next line begins farther to the right where it
+    /// is at the right or in the middle, and what floats leaves it more room.) And what stands
+    /// on its baseline and has a height begins over it, where nothing else that does has ended.
     fn lineLength(leaves: []const Leaf) usize {
         for (leaves[1..], leaves[0 .. leaves.len - 1], 1..) |leaf, before, i| {
             if (before.ends_line or leaf.box == before.box or leaf.left < before.right - slack) return i;
-            if (leaf.on_baseline and before.on_baseline and leaf.top > before.bottom + slack) return i;
+            if (leaf.on_baseline and before.on_baseline and leaf.bottom > leaf.top + slack and leaf.top > before.bottom - slack) return i;
         }
         return leaves.len;
     }
@@ -212,7 +212,7 @@ pub const Asked = struct {
                         try out.append(scratch, leaf);
                     }
                     const text = box_tree.textOf(self.tree, self.reader, child);
-                    out.items[out.items.len - 1].ends_line = keepsLineBreaks(box.style) and isLineBreak(text[text.len - 1]);
+                    out.items[out.items.len - 1].ends_line = hasBreakBeyond(text, box.style, .end);
                 },
                 .line_break => {
                     const origin = self.originOf(child);
@@ -304,7 +304,7 @@ pub const Asked = struct {
             .height = style_mod.lineHeight(box.style, .of(box.style)),
             .empty_x = origin.x + start_of_lines,
         };
-        if (beginsWithBreak(made.text, box.style)) {
+        if (hasBreakBeyond(made.text, box.style, .start)) {
             made.before = self.endBefore(index);
             made.text = box_tree.textOf(self.tree, self.reader, index);
         }
@@ -324,7 +324,7 @@ pub const Asked = struct {
         switch (box.kind) {
             .text => {
                 const text = box_tree.textOf(self.tree, self.reader, before);
-                if (keepsLineBreaks(box.style) and isLineBreak(text[text.len - 1])) return null;
+                if (hasBreakBeyond(text, box.style, .end)) return null;
                 const origin = self.originOf(before);
                 const rects = self.tree.fragmentsOf(box);
                 const last = rects[rects.len - 1];
@@ -413,12 +413,13 @@ pub const Asked = struct {
     }
 };
 
-/// Whether a line break that is kept comes before the first letter of `text`. (The spaces around one collapse where
-/// spaces do.)
-fn beginsWithBreak(text: []const u8, style: *const LayoutStyle) bool {
+/// Whether a line break that is kept comes before the first letter of `text`, or behind its last one. (The spaces around
+/// one collapse where spaces do.)
+fn hasBreakBeyond(text: []const u8, style: *const LayoutStyle, side: enum { start, end }) bool {
     if (!keepsLineBreaks(style)) return false;
     const collapses = letters_mod.collapsesSpaces(style);
-    for (text) |byte| {
+    for (0..text.len) |i| {
+        const byte = text[if (side == .start) i else text.len - 1 - i];
         if (isLineBreak(byte)) return true;
         if (!collapses or !isSpace(byte)) return false;
     }
