@@ -37,6 +37,9 @@ const invariant = @import("invariant");
 /// content codings; why it sits beside this one: zlib.zig's comment).
 pub const zlib_inflate = @import("zlib.zig");
 
+/// The checksum of PNG's chunks.
+pub const crc32 = @import("crc32.zig").crc32;
+
 /// Why `zlib` stopped.
 pub const End = enum {
     /// `out` is full.
@@ -639,4 +642,5 @@ test "zlibWhole: exactly out.len bytes, the stream ended, the Adler-32 matching"
 
 test {
     _ = zlib_inflate;
+    _ = @import("crc32.zig");
 }
