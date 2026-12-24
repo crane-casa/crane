@@ -7,6 +7,7 @@
 //! standard's steps written out in script; the third names what stays the generic callback's, with what it gives; the last two are
 //! splitText()'s, with ranges, an observer and a text that nothing holds a place for.
 const std = @import("std");
+const dom = @import("dom");
 const bind621_page = @import("bind621_page.zig");
 const Fixture = bind621_page.Fixture;
 
@@ -183,6 +184,45 @@ test "a range with a node that a clone has a step for, one that throws and one t
     try std.testing.expect(!failed);
 }
 
+/// Ranges with nodes that a clone has a step for, and how many copies stand in the tree of each: the fragment's are linked by the one
+/// pass, those below a node that is cloned with its steps by that clone.
+const mixed = [_]struct { set: []const u8, html: []const u8, links: u64 }{
+    .{ .set = "set(steep, 4, steep, 8)", .html = "p<input value=\"q\">r<img alt=\"s\">", .links = 4 },
+    .{ .set = "set(steep, 0, steep, 3)", .html = "k<x-told>l</x-told>m", .links = 4 },
+    .{ .set = "set(steep.firstChild, 0, steep.lastChild, 1)", .html = "k<x-told>l</x-told>m<template>n<b>o</b></template>p<input value=\"q\">r<img alt=\"s\">t<p style=\"color: red\">u</p>v", .links = 16 },
+    // Under a copy of an ancestor that began before the range, and before one that the range ends in.
+    .{ .set = "set(form.firstChild.firstChild, 1, form.lastChild.firstChild, 1)", .html = "<label>b<input name=\"c\"></label><p><img></p><select><option>d</option></select><p>e</p>", .links = 10 },
+};
+
+test "a control, an image or a custom element in a range is cloned with its steps, and the rest of the range is copied as before" {
+    if (!bind621_page.counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(page);
+    try fixture.expectOk("globalThis.form = document.createElement('div'); form.innerHTML = '<label>ab<input name=c></label><p><img></p><select><option>d</option></select><p>ef</p>'; 'ok'");
+    var failed = false;
+    inline for (mixed) |case| {
+        try fixture.expectOk(case.set ++ "; globalThis.made = r.cloneContents(); 'ok'");
+        var links: u64 = 0;
+        {
+            const counting = dom.mutation.cloned_appends.overrideForTest(&links);
+            defer counting.restore();
+            try fixture.expectOk(case.set ++ "; globalThis.made = r.cloneContents(); 'ok'");
+        }
+        if (links != case.links) {
+            std.debug.print("{d} copies were linked by a clone, not {d}: {s}\n", .{ links, case.links, case.set });
+            failed = true;
+        }
+        fixture.expectOk("written(made) === \"" ++ comptime escaped(case.html) ++ "\" && made.isEqualNode(steps(r.startContainer, r.startOffset, r.endContainer, r.endOffset)) ? 'ok' : written(made)") catch {
+            std.debug.print("  of: {s}\n", .{case.set});
+            failed = true;
+        };
+    }
+    try std.testing.expect(!failed);
+    // A step that acts: the copy of a control has its own value, that of an option its select, and the custom element's is made anew.
+    try fixture.expectOk("(() => { steep.childNodes[5].value = 'typed'; steep.childNodes[5].checked = true; set(steep, 1, steep, 6); globalThis.told = 0; const made = r.cloneContents(); return told === 1 && made.lastChild.value === 'typed' && made.firstChild !== steep.childNodes[1] ? 'ok' : told + made.lastChild.value; })()");
+}
+
 test "a text is split by a direct member, and what a range says and where its points meet are one's answers" {
     if (!bind621_page.counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
@@ -267,7 +307,6 @@ test "an observer hears of a split as it did, and a text's part that nothing hol
     // The new text of one that has no parent is nobody's but script's.
     try fixture.expectOk("for (let i = 0; i < 200; i++) { new Text('in two').splitText(2); set(p.firstChild, 1, p.lastChild.firstChild, 2); r.cloneContents(); } 'ok'");
     const runtime = @import("runtime");
-    const dom = @import("dom");
     for (0..4) |_| try fixture.collect();
     const scope = runtime.BrowserScope.ofInstance(fixture.browser.current_context.?.document_instance.?);
     const nodes = dom.instance_bridge.entryCount(scope);
