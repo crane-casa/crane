@@ -795,29 +795,19 @@ pub fn getNavigationHistory(session: *PageSession, params: P.getNavigationHistor
 }
 
 /// Chrome's PageHandler::NavigateToHistoryEntry: the entry with that id,
-/// gone to as NavigationController::GoToIndex goes - the browser's own
-/// back/forward, HTML "traverse the history by a delta" by the difference
-/// of the two indexes (Browser.traverseHistoryByDelta); InvalidParams "No
-/// entry with passed id" when the tab has none.
+/// gone to as NavigationController::GoToIndex goes, in place of whatever is
+/// on its way (Browser.traverseHistoryToEntry); the page that is shown stays,
+/// and stops loading (NavigateToExistingPendingEntry drops a navigation to the
+/// last committed entry). InvalidParams "No entry with passed id" when the tab
+/// has none.
 pub fn navigateToHistoryEntry(session: *PageSession, params: P.navigateToHistoryEntry.Params) !P.navigateToHistoryEntry.Result {
     const browser = session.browser orelse return session.fail("Not attached to an active page");
-    const arena = session.arena.?;
-    const history = browser.navigationHistory(session.tab, arena) catch |err| switch (err) {
+    const entry = std.math.cast(u64, params.entryId) orelse return session.failWithCode(.invalid_params, "No entry with passed id");
+    const known = browser.traverseHistoryToEntry(session.tab, entry) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => return session.fail("Not attached to an active page"),
     };
-    for (history.entries, 0..) |e, index| {
-        if (@as(i64, @intCast(e.id)) != params.entryId) continue;
-        const delta: i32 = @intCast(@as(i64, @intCast(index)) - @as(i64, @intCast(history.current)));
-        // The current entry: Chrome's NavigateToExistingPendingEntry drops
-        // a back/forward navigation to the last committed entry (and stops
-        // loading - Crane has no browser-UI stop yet: TODO(mcp1) when one
-        // lands); the answer is success.
-        if (delta == 0) return .{};
-        _ = browser.traverseHistoryByDelta(session.tab, delta) catch return session.fail("Not attached to an active page");
-        return .{};
-    }
-    return session.failWithCode(.invalid_params, "No entry with passed id");
+    return if (known) .{} else session.failWithCode(.invalid_params, "No entry with passed id");
 }
 
 /// Chrome's PageHandler::ResetNavigationHistory: every entry but the
@@ -907,8 +897,10 @@ pub fn setFontSizes(session: *PageSession, params: P.setFontSizes.Params) !P.set
 }
 
 /// The viewports, from the tab's viewport (life1's browser/viewport.zig -
-/// the platform's window or an Emulation override). With no layout, the
-/// content is the viewport.
+/// the platform's window or an Emulation override), where the page is scrolled
+/// to; and the size of what can be scrolled, which is never smaller than the
+/// viewport (Blink's InspectorPageAgent::getLayoutMetrics). With no layout, the
+/// page is at its start and no larger than the viewport.
 pub fn getLayoutMetrics(session: *PageSession, params: P.getLayoutMetrics.Params) !P.getLayoutMetrics.Result {
     _ = params;
     const bc = frames.navigable(session, session.tab) orelse return session.fail("No frame for given id found");
@@ -917,9 +909,23 @@ pub fn getLayoutMetrics(session: *PageSession, params: P.getLayoutMetrics.Params
     const height: i64 = @intCast(size.height);
     const w: f64 = @floatFromInt(size.width);
     const h: f64 = @floatFromInt(size.height);
-    const layout: P.LayoutViewport = .{ .pageX = 0, .pageY = 0, .clientWidth = width, .clientHeight = height };
-    const visual: P.VisualViewport = .{ .offsetX = 0, .offsetY = 0, .pageX = 0, .pageY = 0, .clientWidth = w, .clientHeight = h, .scale = 1, .zoom = 1 };
-    const content: protocol.DOM.Rect = .{ .x = 0, .y = 0, .width = w, .height = h };
+    var x: f64 = 0;
+    var y: f64 = 0;
+    var content: protocol.DOM.Rect = .{ .x = 0, .y = 0, .width = w, .height = h };
+    if (@import("dom.zig").topDocument(session)) |document| {
+        const layout_reads = @import("html").layout_reads;
+        // The root element's scrolling area is the viewport's (CSSOM View 6).
+        if (interfaces.Document.get_documentElement(document) catch null) |root| if (layout_reads.layoutBox(root)) |area| {
+            content.width = @max(w, @round(area.scroll_width));
+            content.height = @max(h, @round(area.scroll_height));
+        };
+        if (layout_reads.viewportScrollPosition(document)) |at| {
+            x = at.x;
+            y = at.y;
+        }
+    }
+    const layout: P.LayoutViewport = .{ .pageX = std.math.lossyCast(i64, @round(x)), .pageY = std.math.lossyCast(i64, @round(y)), .clientWidth = width, .clientHeight = height };
+    const visual: P.VisualViewport = .{ .offsetX = 0, .offsetY = 0, .pageX = x, .pageY = y, .clientWidth = w, .clientHeight = h, .scale = 1, .zoom = 1 };
     return .{ .layoutViewport = layout, .visualViewport = visual, .contentSize = content, .cssLayoutViewport = layout, .cssVisualViewport = visual, .cssContentSize = content };
 }
 

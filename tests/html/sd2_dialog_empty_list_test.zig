@@ -63,7 +63,7 @@ fn emptyPointerdownPreservesTarget() !void {
 
     // Invoke the exact production algorithm with the closed-list state.
     // This pins step 3 independently of the preceding pointerup case.
-    html.dialog.lightDismiss(outside, true);
+    html.dialog.lightDismiss(outside, null, true);
     try std.testing.expect(state.dialog_pointerdown_target.get() == dialog);
     // Removal releases the node; the separate removed marker preserves the
     // gesture mismatch without retaining a detached subtree.

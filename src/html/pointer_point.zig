@@ -88,13 +88,18 @@ pub fn centreOf(element: *Instance) ?Point {
 /// The topmost element at `point` of the page whose top-level document is `document`, going on into the frame that is there: null with no
 /// renderer, and where there is nothing.
 pub fn elementAt(document: *Instance, point: Point) ?*Instance {
+    return elementOf(document, point, .pointer);
+}
+
+/// `elementAt` among `targets`.
+pub fn elementOf(document: *Instance, point: Point, targets: platform.HitTargets) ?*Instance {
     if (platform.capabilities.layout == .unsupported) return null;
     var current = document;
     var at = point;
     var found: ?*Instance = null;
     for (0..frame_depth) |_| {
         const allocator = current.ctx.allocator;
-        const hits = layout_reads.hitTest(current, at.x, at.y, allocator) catch return found;
+        const hits = layout_reads.hitTestOf(current, at.x, at.y, targets, allocator) catch return found;
         defer allocator.free(hits);
         // A frame's root is under its whole viewport.
         const hit = if (hits.len != 0) hits[0] else (if (found == null) null else interfaces.Document.get_documentElement(current) catch null) orelse return found;
@@ -112,6 +117,14 @@ pub fn elementAt(document: *Instance, point: Point) ?*Instance {
 
 fn isFrame(element: *Instance) bool {
     return form_associated.isElementNamed(element, "iframe") or form_associated.isElementNamed(element, "frame") or form_associated.isElementNamed(element, "object");
+}
+
+/// Whether `point` of the page's viewport is outside the border box of `element`: false for one that has none.
+pub fn isOutside(element: *Instance, point: Point) bool {
+    if (platform.capabilities.layout == .unsupported) return false;
+    const box = borderBox(element) orelse return false;
+    const at = point.minus(viewportOrigin(ownerDocument(element) orelse return false));
+    return at.x < box.x or at.y < box.y or at.x >= box.x + box.width or at.y >= box.y + box.height;
 }
 
 /// A point of its document's viewport as `target` sees it.
@@ -162,7 +175,7 @@ fn isPositioned(element: *Instance) bool {
 }
 
 /// Where the content box of `container` starts in its document's viewport.
-fn contentBoxOrigin(container: *Instance) ?Point {
+pub fn contentBoxOrigin(container: *Instance) ?Point {
     const box = borderBox(container) orelse return null;
     const size = layout_reads.boxSize(container) orelse return null;
     const inner = layout_reads.contentBox(container) orelse return null;

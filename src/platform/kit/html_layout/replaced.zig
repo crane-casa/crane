@@ -57,8 +57,9 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: f64, c
         w = 300;
         h = 150;
     }
-    w = style_mod.clamp(w, style.min_width, style.max_width, cb_width, extra_h);
-    h = style_mod.clamp(h, style.min_height, style.max_height, cb_height, extra_v);
+    // A ratio, and a natural size, has no end.
+    w = style_mod.clamp(style_mod.bounded(w), style.min_width, style.max_width, cb_width, extra_h);
+    h = style_mod.clamp(style_mod.bounded(h), style.min_height, style.max_height, cb_height, extra_v);
     return .{ @max(0, w), @max(0, h) };
 }
 

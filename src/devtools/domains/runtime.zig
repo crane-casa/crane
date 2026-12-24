@@ -28,6 +28,7 @@ const engine = @import("engine");
 const PageSession = @import("../page_session.zig").PageSession;
 const protocol = @import("../protocol/root.zig");
 const dispatch = @import("../dispatch.zig");
+const json_rpc = @import("../json_rpc.zig");
 const SessionLink = @import("../outbound.zig").SessionLink;
 const frames = @import("../frames.zig");
 const contexts = @import("../contexts.zig");
@@ -298,8 +299,14 @@ fn noteWaiting(session: *PageSession, raw: []const u8) void {
     const Head = struct { id: i64 };
     var buffer: [512]u8 = undefined;
     var fixed = std.heap.FixedBufferAllocator.init(&buffer);
-    const head = std.json.parseFromSliceLeaky(Head, fixed.allocator(), raw, .{ .ignore_unknown_fields = true }) catch return;
-    session.states.Runtime.waiting.append(session.allocator, head.id) catch {};
+    const id = if (std.json.parseFromSliceLeaky(Head, fixed.allocator(), raw, .{ .ignore_unknown_fields = true })) |head| head.id else |_| id: {
+        // One that std.json does not read (json_rpc.parseValue).
+        var arena = std.heap.ArenaAllocator.init(session.allocator);
+        defer arena.deinit();
+        const parsed = json_rpc.parse(arena.allocator(), raw) catch return;
+        break :id if (parsed == .command) parsed.command.id else return;
+    };
+    session.states.Runtime.waiting.append(session.allocator, id) catch {};
 }
 
 pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) void {

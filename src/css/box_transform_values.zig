@@ -118,6 +118,11 @@ pub const List = struct {
         return false;
     }
     pub fn compute(self: *const List, allocator: Allocator, context: math.Context) Allocator.Error!*List {
+        return self.computeIn(allocator, context, null);
+    }
+    /// `compute`, its percentages of the reference box `box`, across and down,
+    /// where one is given (CSS Transforms 1 5).
+    fn computeIn(self: *const List, allocator: Allocator, context: math.Context, box: ?[2]f64) Allocator.Error!*List {
         var arguments: usize = 0;
         for (self.items) |function| arguments += function.arguments.len;
         const list, const numbers = try create(allocator, self.items.len, arguments);
@@ -128,8 +133,12 @@ pub const List = struct {
         }
         for (self.items, list.items) |function, *destination| {
             const own = numbers[made..][0..function.arguments.len];
-            for (function.arguments, own) |argument, *number| {
-                number.* = try functions.computeArgument(argument, allocator, context);
+            for (function.arguments, own, 0..) |argument, *number, i| {
+                number.* = if (box) |size| of_box: {
+                    var of_argument = context;
+                    of_argument.percentage_basis = if (axisOf(function.kind, i)) |axis| size[axis] else null;
+                    break :of_box try argument.compute(allocator, of_argument);
+                } else try functions.computeArgument(argument, allocator, context);
                 made += 1;
             }
             destination.* = .{ .allocator = allocator, .kind = function.kind, .arguments = own, .computed = true };
@@ -145,7 +154,20 @@ pub const List = struct {
     pub fn serializeResolved(self: *const List, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         // Transforms 1 §3.2 steps 1–3 / Transforms 2 §2.1: post-multiply
         // in list order. An unresolved reference-box percentage stays typed.
-        const result = matrixOf(self.items) orelse return self.serialize(out, allocator);
+        return serializeMatrix(matrixOf(self.items) orelse return self.serialize(out, allocator), out, allocator);
+    }
+    /// Whether its matrix is of the box: it has a percentage.
+    pub fn needsBox(self: *const List) bool {
+        return matrixOf(self.items) == null;
+    }
+    /// `serializeResolved` for an element whose reference box is `box`, across
+    /// and down.
+    pub fn serializeUsed(self: *const List, box: [2]f64, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        const used = try self.computeIn(allocator, .{}, box);
+        defer used.unref();
+        return used.serializeResolved(out, allocator);
+    }
+    fn serializeMatrix(result: Matrix, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         const two_dimensional = result[2] == 0 and result[3] == 0 and result[6] == 0 and result[7] == 0 and
             result[8] == 0 and result[9] == 0 and result[10] == 1 and result[11] == 0 and result[14] == 0 and result[15] == 1;
         try out.appendSlice(allocator, if (two_dimensional) "matrix(" else "matrix3d(");
@@ -158,6 +180,17 @@ pub const List = struct {
         try out.append(allocator, ')');
     }
 };
+
+/// The side of the reference box that a percentage is of, as argument `i` of a
+/// function of `kind`: 0 its width, 1 its height.
+fn axisOf(kind: functions.Kind, i: usize) ?u1 {
+    return switch (kind) {
+        .translate, .translate3d => if (i < 2) @intCast(i) else null,
+        .translateX => 0,
+        .translateY => 1,
+        else => null,
+    };
+}
 
 pub fn consumeList(options: properties.ParseOptions, stream: *Stream, legacy: bool) Allocator.Error!?Value {
     if (stream.peek().isIdent("none")) {
@@ -390,6 +423,22 @@ pub const Origin = struct {
     pub fn serializeResolved(self: *const Origin, has_box: bool, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         return self.serializeComponents(true, has_box, out, allocator);
     }
+    /// Whether its resolved value is of the box: a part of it is no length.
+    pub fn needsBox(self: *const Origin) bool {
+        for (self.xy) |part| if (part != .number or part.number != .literal or part.number.literal.unit != .px) return true;
+        return false;
+    }
+    /// `serializeResolved` for an element whose reference box is `box`, across
+    /// and down.
+    pub fn serializeUsed(self: *const Origin, box: [2]f64, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        for (self.xy, box, 0..) |part, size, i| {
+            if (i != 0) try out.append(allocator, ' ');
+            const used = try part.compute(allocator, .{ .percentage_basis = size });
+            defer used.unref();
+            try used.serialize(out, allocator);
+        }
+        try self.serializeDepth(true, out, allocator);
+    }
     fn serializeComponents(self: *const Origin, resolved: bool, has_box: bool, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         for (self.xy, 0..) |part, i| {
             if (i != 0) try out.append(allocator, ' ');
@@ -403,6 +452,9 @@ pub const Origin = struct {
             }
             try part.serialize(out, allocator);
         }
+        try self.serializeDepth(resolved, out, allocator);
+    }
+    fn serializeDepth(self: *const Origin, resolved: bool, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         if (self.z) |number| {
             // Q14 / Transforms 1 §4: authored zero Z is retained; the
             // resolved value omits a computed zero length.
@@ -456,6 +508,40 @@ pub fn serializePerspectiveOrigin(position: *const Position, has_box: bool, out:
         if (!offset.complement and offset.value == .calculation and
             try serializeZeroPercentMath(offset.value.calculation, out, allocator)) continue;
         try offset.serialize(out, allocator);
+    }
+}
+
+/// Whether the resolved perspective origin is of the box: an offset of it is no
+/// length from the start.
+pub fn perspectiveNeedsBox(position: *const Position) bool {
+    if (position.data != .computed) return false;
+    for (position.data.computed) |offset| if (offset.complement or offset.value != .length or offset.value.length.unit != .px) return true;
+    return false;
+}
+
+/// `serializePerspectiveOrigin` for an element whose reference box is `box`,
+/// across and down.
+pub fn serializePerspectiveUsed(position: *const Position, box: [2]f64, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+    for (position.data.computed, box, 0..) |offset, size, i| {
+        if (i != 0) try out.append(allocator, ' ');
+        const from_edge = switch (offset.value) {
+            .length => |length| if (length.unit == .percent) length.value * size / 100 else length.value,
+            .calculation => |expression| used: {
+                const used = try expression.compute(allocator, .{ .percentage_basis = size });
+                defer used.unref();
+                const number = used.computedNumber() orelse {
+                    try offset.serialize(out, allocator);
+                    continue;
+                };
+                break :used number.value;
+            },
+            else => {
+                try offset.serialize(out, allocator);
+                continue;
+            },
+        };
+        try values.appendNumber(if (offset.complement) size - from_edge else from_edge, out, allocator);
+        try out.appendSlice(allocator, "px");
     }
 }
 

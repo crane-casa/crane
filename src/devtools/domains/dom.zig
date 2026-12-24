@@ -461,7 +461,7 @@ fn collectShadowRoots(allocator: Allocator, top: *runtime.Instance, roots: *std.
     defer pending.deinit(allocator);
     try pending.append(allocator, top);
     while (pending.pop()) |node| {
-        var child = interfaces.Node.get_lastChild(try @import("dom").template_contents.insertionTarget(node)) catch null;
+        var child = if (@import("dom").template_contents.readTarget(node)) |target| interfaces.Node.get_lastChild(target) catch null else null;
         while (child) |c| : (child = interfaces.Node.get_previousSibling(c) catch null) try pending.append(allocator, c);
         if (!node.implements(interfaces.Element.State)) continue;
         // A host's shadow tree comes before its children.
@@ -2407,67 +2407,201 @@ pub fn getFrameOwner(session: *PageSession, params: D.getFrameOwner.Params) !D.g
     return .{ .backendNodeId = try ids.idOf(element) };
 }
 
-/// The node's layout box from the platform (docs/platform-protocol.md 6.9),
-/// read as every geometry consumer reads it (html.layout_reads: style
-/// updated first, the node's LayoutNode id with its slab generation); empty
-/// with none - always, without a renderer.
-fn clientRectsOf(node: *runtime.Instance, arena: Allocator) ![]const platform.Rect {
-    return @import("html").layout_reads.clientRects(node, arena);
+// ----------------------------------------------------------------------------
+// Where a node is (GitHub #719): html.layout_reads' boxes, which bring the style
+// and the layout up to date first. Each is where the page's viewport has it, as
+// in Blink (FrameQuadToViewport): a node of a frame from the page's corner.
+// ----------------------------------------------------------------------------
+
+const layout_reads = @import("html").layout_reads;
+const pointer_point = @import("html").pointer_point;
+const containerOf = @import("html").focus.containerOf;
+
+/// The rectangles of the node's own box, one for each of its fragments, where
+/// the page's viewport has them; empty with no box - always, without a
+/// renderer. The document's is the viewport of its frame (Blink's LayoutView).
+fn boxesOf(node: *runtime.Instance, arena: Allocator) ![]const platform.Rect {
+    const document = nodeDocumentOf(node) orelse return &.{};
+    const origin = pointer_point.viewportOrigin(document);
+    if (node == document) {
+        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return &.{};
+        const out = try arena.alloc(platform.Rect, 1);
+        out[0] = .{
+            .x = origin.x,
+            .y = origin.y,
+            .width = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0),
+            .height = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0),
+        };
+        return out;
+    }
+    const rects = try layout_reads.clientRects(node, arena);
+    const out = try arena.dupe(platform.Rect, rects);
+    for (out) |*rect| {
+        rect.x += origin.x;
+        rect.y += origin.y;
+    }
+    return out;
 }
 
-/// The node's border-box quads from the platform's layout; with no layout
-/// box Chrome's "Could not compute content quads." (Playwright then reads
-/// the element as not visible).
+fn quadOf(arena: Allocator, r: platform.Rect) Allocator.Error!D.Quad {
+    const points = try arena.alloc(f64, 8);
+    points[0..8].* = .{ r.x, r.y, r.x + r.width, r.y, r.x + r.width, r.y + r.height, r.x, r.y + r.height };
+    return points;
+}
+
+/// `r` with each side moved out by `by` (top, right, bottom, left), never of a
+/// negative size.
+fn expanded(r: platform.Rect, by: [4]f64) platform.Rect {
+    return .{ .x = r.x - by[3], .y = r.y - by[0], .width = @max(0, r.width + by[1] + by[3]), .height = @max(0, r.height + by[0] + by[2]) };
+}
+
+fn inward(sides: [4]f64) [4]f64 {
+    return .{ -sides[0], -sides[1], -sides[2], -sides[3] };
+}
+
+/// InspectorHighlight::GetContentQuads: the quads of what the node shows; none
+/// where it shows nothing.
 pub fn getContentQuads(session: *PageSession, params: D.getContentQuads.Params, reply: Reply(D.getContentQuads)) !void {
     const node = try nodeNamed(session, params.nodeId, params.backendNodeId, params.objectId);
     var arena_state = std.heap.ArenaAllocator.init(session.allocator);
     defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    const rects = try clientRectsOf(node, arena);
-    if (rects.len == 0) return session.fail("Could not compute content quads.");
-    const quads = try arena.alloc(D.Quad, rects.len);
-    for (rects, quads) |r, *q| {
-        const points = try arena.alloc(f64, 8);
-        points[0..8].* = .{ r.x, r.y, r.x + r.width, r.y, r.x + r.width, r.y + r.height, r.x, r.y + r.height };
-        q.* = points;
-    }
-    reply.ok(.{ .quads = quads });
+    var quads: std.ArrayList(D.Quad) = .empty;
+    try collectQuads(node, arena_state.allocator(), &quads, 0);
+    reply.ok(.{ .quads = quads.items });
 }
 
-/// The node's box model; with no layout box Chrome's "Could not compute box
-/// model."
+/// CollectQuads: an inline box's, and those of an element with no box of its
+/// own (`display: contents`), are its children's.
+fn collectQuads(node: *runtime.Instance, arena: Allocator, out: *std.ArrayList(D.Quad), depth: usize) Allocator.Error!void {
+    const is_element = (interfaces.Node.get_nodeType(node) catch 0) == 1;
+    if (is_element and depth < max_quad_depth) {
+        const passes = if (layout_reads.usedBox(node, .none)) |used| used.inline_box else showsContentsAlone(node);
+        if (passes) {
+            var children: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
+            try @import("dom_snapshot.zig").flatChildren(arena, node, &children);
+            for (children.items) |child| try collectQuads(child, arena, out, depth + 1);
+            if (children.items.len != 0) return;
+        }
+    }
+    for (boxesOf(node, arena) catch return error.OutOfMemory) |rect| try out.append(arena, try quadOf(arena, rect));
+}
+
+/// How deep an element's contents are looked for: a box of the layout is in no
+/// more than 1,023 others (GitHub #830), and one that is deeper shows nothing.
+const max_quad_depth = 1024;
+
+fn showsContentsAlone(element: *runtime.Instance) bool {
+    const held = (dom.style.engine.computedStyle(element, null) catch return false) orelse return false;
+    defer held.release();
+    return held.style.display().box == .contents;
+}
+
+/// InspectorHighlight::GetBoxModel: the node's box from edge to edge. A text has
+/// one rectangle for all four; an inline box has no margin above and below.
 pub fn getBoxModel(session: *PageSession, params: D.getBoxModel.Params, reply: Reply(D.getBoxModel)) !void {
     const node = try nodeNamed(session, params.nodeId, params.backendNodeId, params.objectId);
     var arena_state = std.heap.ArenaAllocator.init(session.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const rects = try clientRectsOf(node, arena);
+    const rects = try boxesOf(node, arena);
     if (rects.len == 0) return session.fail("Could not compute box model.");
-    const r = rects[0];
-    const quad = try arena.alloc(f64, 8);
-    quad[0..8].* = .{ r.x, r.y, r.x + r.width, r.y, r.x + r.width, r.y + r.height, r.x, r.y + r.height };
+    const border = dom.client_rects.boundingRect(rects);
+    const box: platform.Rect = .{ .x = border.x, .y = border.y, .width = border.width, .height = border.height };
+    var padding = box;
+    var content = box;
+    var margin = box;
+    // A text's box has none of these: they are its element's.
+    const used = if ((interfaces.Node.get_nodeType(node) catch 0) == 1) layout_reads.usedBox(node, .none) else null;
+    if (used) |u| {
+        padding = expanded(box, inward(u.border));
+        content = expanded(padding, inward(u.padding));
+        margin = expanded(box, if (u.inline_box) .{ 0, u.margin[1], 0, u.margin[3] } else u.margin);
+    }
+    // An element's offset size; the pixels that anything else covers.
+    const width = if (used != null) box.width else @ceil(box.x + box.width) - @floor(box.x);
+    const height = if (used != null) box.height else @ceil(box.y + box.height) - @floor(box.y);
     reply.ok(.{ .model = .{
-        .content = quad,
-        .padding = quad,
-        .border = quad,
-        .margin = quad,
-        .width = @intFromFloat(@round(r.width)),
-        .height = @intFromFloat(@round(r.height)),
+        .content = try quadOf(arena, content),
+        .padding = try quadOf(arena, padding),
+        .border = try quadOf(arena, box),
+        .margin = try quadOf(arena, margin),
+        .width = std.math.lossyCast(i64, @round(width)),
+        .height = std.math.lossyCast(i64, @round(height)),
     } });
 }
 
-/// Scroll the node into view through the platform's layout; with no layout
-/// box Chrome's "Node does not have a layout object" (Puppeteer falls back to
-/// element.scrollIntoView()).
+/// InspectorDOMAgent::getNodeForLocation: the element at a point of the page, in
+/// the document's coordinates, and into the frames; what `ignorePointerEvents
+/// None` asks for as well. (No element has a user-agent shadow tree here, so
+/// `includeUserAgentShadowDOM` finds nothing more.)
+pub fn getNodeForLocation(session: *PageSession, params: D.getNodeForLocation.Params) !D.getNodeForLocation.Result {
+    const nothing = "No node found at given location";
+    const document = topDocument(session) orelse return session.fail(nothing);
+    const scroll = layout_reads.viewportScrollPosition(document) orelse platform.Point{};
+    const at: pointer_point.Point = .{ .x = @as(f64, @floatFromInt(params.x)) - scroll.x, .y = @as(f64, @floatFromInt(params.y)) - scroll.y };
+    const node = pointer_point.elementOf(document, at, if (params.ignorePointerEventsNone orelse false) .all else .pointer) orelse return session.fail(nothing);
+    const owner = nodeDocumentOf(node) orelse return session.fail(nothing);
+    const frame = frameOfDocument(session, owner) orelse return session.fail(nothing);
+    const ids = nodeIds(session) orelse return error.OutOfMemory;
+    const requested = session.states.DOM.enabled and if (session.states.DOM.map) |map| map.boundId(document) != 0 else false;
+    return .{
+        .backendNodeId = try ids.idOf(node),
+        .frameId = try session.arena.?.dupe(u8, session.frameId(frame.id).slice()),
+        .nodeId = if (requested) try pushNodePath(session, node) else null,
+    };
+}
+
+/// InspectorDOMAgent::scrollIntoViewIfNeeded: the node's rectangle, or `rect` of
+/// it, scrolled into the viewport of its frame, and of each frame around that
+/// (scroll_into_view_util::ScrollRectToVisible). (Element scroll containers do
+/// not scroll yet, GitHub #640.)
 pub fn scrollIntoViewIfNeeded(session: *PageSession, params: D.scrollIntoViewIfNeeded.Params) !D.scrollIntoViewIfNeeded.Result {
     const node = try nodeNamed(session, params.nodeId, params.backendNodeId, params.objectId);
+    if (!(interfaces.Node.get_isConnected(node) catch false)) return session.fail("Node is detached from document");
     var arena_state = std.heap.ArenaAllocator.init(session.allocator);
     defer arena_state.deinit();
-    const rects = try clientRectsOf(node, arena_state.allocator());
+    const rects = try layout_reads.clientRects(node, arena_state.allocator());
     if (rects.len == 0) return session.fail("Node does not have a layout object");
-    // TODO(renderer): platform.setScrollPosition for the node's scrolling
-    // ancestors (Blink's ScrollRectToVisible) once a renderer lays out.
-    return .{};
+    const bounds = dom.client_rects.boundingRect(rects);
+    var rect: platform.Rect = .{ .x = bounds.x, .y = bounds.y, .width = bounds.width, .height = bounds.height };
+    if (params.rect) |part| rect = .{ .x = rect.x + part.x, .y = rect.y + part.y, .width = part.width, .height = part.height };
+    var document = nodeDocumentOf(node) orelse return .{};
+    while (true) {
+        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .{};
+        const before = layout_reads.viewportScrollPosition(document) orelse return .{};
+        const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0);
+        const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
+        // Across, 32 px of it in view are enough (kMinIntersectForReveal).
+        const x = before.x + revealBy(rect.x, rect.width, width, 32);
+        const y = before.y + revealBy(rect.y, rect.height, height, null);
+        if (x != before.x or y != before.y) {
+            dom.window_globals.performScroll(window, x, y);
+            const after = layout_reads.viewportScrollPosition(document) orelse return .{};
+            rect.x -= after.x - before.x;
+            rect.y -= after.y - before.y;
+        }
+        // The frame's viewport is somewhere in the one around it.
+        const container = containerOf(document) orelse return .{};
+        const origin = pointer_point.contentBoxOrigin(container) orelse return .{};
+        rect.x += origin.x;
+        rect.y += origin.y;
+        document = nodeDocumentOf(container) orelse return .{};
+    }
+}
+
+/// How far a viewport of `size` scrolls along one axis to show `length` pixels
+/// that begin at `start` of it, "centre if needed" (scroll_into_view_util.cc
+/// CalculateScrollAlignment and GetScrollOffsetToExpose): not at all where they
+/// are in view or fill it, to the nearest edge where a part of them is in view,
+/// else to its middle. `enough`: how much of them counts as all.
+fn revealBy(start: f64, length: f64, size: f64, enough: ?f64) f64 {
+    const end = start + length;
+    if (start >= 0 and end <= size) return 0;
+    const shown = @min(end, size) - @max(start, 0);
+    if (shown >= size) return 0;
+    if (enough) |least| if (shown >= least) return 0;
+    if (shown <= 0) return (start + end - size) / 2;
+    return if ((end > size) == (length < size)) end - size else start;
 }
 
 // ============================================================================

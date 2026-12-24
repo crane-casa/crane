@@ -55,7 +55,7 @@ const answers = [_]struct { []const u8, []const u8 }{
         \\let e; loud.addEventListener('click', (x) => { e = x; }, { once: true }); loud.click();
         \\const own = new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: window });
         \\const differs = [...attributes(PointerEvent), 'type', 'bubbles', 'cancelable', 'composed', 'defaultPrevented', 'returnValue', 'cancelBubble', 'isTrusted', 'eventPhase'].filter((k) => !Object.is(e[k], own[k]) && k !== 'offsetX' && k !== 'offsetY' && k !== 'layerX' && k !== 'layerY');
-        \\[Object.getPrototypeOf(e) === PointerEvent.prototype, differs.join('+'), attributes(PointerEvent).length > 30, e.view === window, e.target === loud, e.getModifierState('Shift'), e.timeStamp <= performance.now()].join()
+        \\[Object.getPrototypeOf(e) === PointerEvent.prototype, differs.join('+'), attributes(PointerEvent).length > 30, e.view === window, e.target === loud, e.getModifierState('Shift'), e.timeStamp > 0 && e.timeStamp <= own.timeStamp].join()
         ,
         "true,,true,true,true,false,true",
     },

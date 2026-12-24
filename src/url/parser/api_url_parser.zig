@@ -15,8 +15,8 @@ const infra = @import("infra");
 /// A parsed URL: what a caller keeps to parse against it again
 /// (`encodingParseAndSerializeAgainstRecord`).
 pub const URLRecord = @import("url_record").URLRecord;
-/// A parsed URL, serialized, with its parts' places in the text: what a getter reads.
-pub const URLText = @import("url_serializer").Text;
+/// A part of a url that script reads.
+pub const URLPart = @import("url_serializer").Part;
 const basic_parser = @import("basic_parser");
 
 /// Parse a URL string

@@ -100,9 +100,13 @@ test "Document's state keeps none of what few Documents set: that is its rare da
 // out of its tree's maps into the caches a page makes when it first asks
 // (tree_ordered_map.QueryCaches): 1,608 -> 1,576 bytes.
 //
+// Lane parse2 (GitHub #59) keeps which layout of the document its observers
+// of boxes were asked by (refcount.DocumentCounts.boxes_asked, boxes_layout):
+// 1,576 -> 1,584 bytes, the same 1,584-byte block: no byte more per Document.
+//
 // The pin has one line of its own, and what moved it is told above, not in
 // the test's name: two lanes that move it meet in that line alone.
-const pinned = 1576;
+const pinned = 1584;
 
 test "Document's state has the size pinned here in a safe build" {
     const T = document_state.InternalState;

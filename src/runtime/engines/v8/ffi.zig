@@ -5154,6 +5154,17 @@ pub extern fn v8_Isolate_GetArgumentUtf8Writes(isolate: *Isolate) u64;
 /// integer indices as Strings - in order (a Proxy's ownKeys trap, unfiltered).
 pub extern fn v8_Object_OwnPropertyKeysCatching(context: *Context, object: *Value, threw: *bool) ?*Value;
 
+/// The names that EnumerableOwnProperties(O, key) lists, an Array of Strings in order,
+/// for an object whose steps nobody can hear; null for any other, whose steps are the
+/// two functions beside this one (GitHub #968).
+pub extern fn v8_Object_EnumerableOwnNames(context: *Context, object: *Value) ?*Value;
+
+/// The same names of an object that a page wrote, from what is known of its shape: how many, their texts, all ASCII, one behind
+/// the other in `text` and where each ends in `ends`. -1 for any other object, and for more than there is room for.
+pub extern fn v8_Object_NamesByMap(context: *Context, object: *Value, text: [*]u8, room: usize, ends: [*]u16, most: usize) c_int;
+/// How often it had to ask V8 for the names of a shape (tests).
+pub extern fn v8_Debug_NamesLearned(isolate: *Isolate) u64;
+
 /// O.[[GetOwnProperty]](key): `enumerable.*` is whether the property exists
 /// and is enumerable. Returns the thrown value when script threw, else null.
 pub extern fn v8_Object_IsOwnEnumerableCatching(context: *Context, object: *Value, key: *Value, enumerable: *bool, threw: *bool) ?*Value;

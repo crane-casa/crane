@@ -37,25 +37,18 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// The element's own state, kept by value in this interface's own State
-/// (runtime.OwnState): it owns nothing beyond its bytes, so the State block
-/// takes it back whichever exit the element leaves by - its deinit, or its
-/// Browser's final sweep for an orphan no deinit reached, which once left a
-/// block of the arena behind (GH #411).
+/// The element keeps nothing: what it shows is its attributes' and its tree's.
 pub const InternalState = struct {
     /// The details element's insertion steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
     pub const node_steps: dom_module.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
-    allocator: std.mem.Allocator,
-
-    pub const embedded_in_state = true;
+    /// Nothing to end: a toggle task still queued finds its hold emptied (node_holds) and does nothing (dom.plain_teardown).
+    pub const plain_teardown: dom_module.plain_teardown.Level = .nothing;
 };
 
-const Own = runtime.OwnState(State, InternalState);
-
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Own.get(instance);
+fn isDetails(instance: *const runtime.Instance) bool {
+    return instance.stateAs(State) != null;
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -80,7 +73,7 @@ fn runSummaryActivation(summary: *runtime.Instance, event: *runtime.Instance, _:
     // before that summary do not matter. Chrome/Firefox agree (Safari
     // still misses two nested activation cases).
     const parent = (interfaces.Node.get_parentNode(summary) catch null) orelse return;
-    if (getInternal(parent) == null) return;
+    if (!isDetails(parent)) return;
     var child = interfaces.Node.get_firstChild(parent) catch null;
     while (child) |node| : (child = interfaces.Node.get_nextSibling(node) catch null) {
         if (hasSummaryActivation(node)) {
@@ -131,23 +124,6 @@ fn runSummaryActivation(summary: *runtime.Instance, event: *runtime.Instance, _:
     }
 }
 
-/// HTMLDetailsElement's own construction steps: the generated chain runs HTMLElement's first.
-pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
-    _ = args;
-    // In the element's own State (runtime.OwnState): nothing to allocate,
-    // and nothing left when teardown does not run `deinit`.
-    const internal = try Own.create(instance);
-    internal.* = .{ .allocator = allocator };
-}
-
-/// HTMLDetailsElement's own teardown: the generated chain runs HTMLElement's after it.
-/// A toggle task still queued finds its hold emptied (node_holds) and does
-/// nothing.
-pub fn deinitOwn(instance: *runtime.Instance) void {
-    Own.remove(instance);
-}
-
 /// Constructor implementation
 pub fn call_constructor(instance: *runtime.Instance) !void {
     _ = instance;
@@ -165,7 +141,7 @@ const Stepped = enum { name, open };
 fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     // 1. If namespace is not null, then return: the names of `Stepped` are in none.
     // An SVG or other element named "details" is not this element.
-    if (getInternal(element) == null) return;
+    if (!isDetails(element)) return;
 
     // 2. If localName is name, then ensure details exclusivity by closing the
     // given element if needed given element.
@@ -205,7 +181,7 @@ fn insertionStepsCallback(node: *NodeBase) bool {
     // brand check). `node.node_name` cannot say: it is "" for every element
     // whose impl does not set it, and setting it (NodeImpl.setLocalName)
     // allocates a name some teardown paths never free.
-    if (getInternal(instance) == null) return false;
+    if (!isDetails(instance)) return false;
     ensureExclusivityClosingGiven(instance);
     return true;
 }
@@ -256,7 +232,7 @@ fn openGroupMember(element: *runtime.Instance, name: []const u8) ?*runtime.Insta
     var node: ?*runtime.Instance = root;
     while (node) |current| : (node = nextInTree(current, root)) {
         if (current == element) continue;
-        if (getInternal(current) == null) continue;
+        if (!isDetails(current)) continue;
         const other_name = groupName(current) orelse continue;
         if (!std.mem.eql(u8, other_name, name)) continue;
         if (hasOpen(current)) return current;

@@ -31,9 +31,10 @@ const Kind = enum {
     }
 };
 
-/// The fragment `element` has beside its children.
+/// The fragment `element` has beside its children: a template's contents are made when they are asked for.
 fn inside(element: Node) !Node {
-    return dom.template_contents.contentOf(element) orelse (try interfaces.Element.get_shadowRoot(element)) orelse error.NoFragment;
+    if (element.stateAs(interfaces.HTMLTemplateElement.State) != null) return interfaces.HTMLTemplateElement.get_content(element);
+    return (try interfaces.Element.get_shadowRoot(element)) orelse error.NoFragment;
 }
 
 fn cloned(node: Node) !Node {
