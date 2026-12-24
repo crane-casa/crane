@@ -231,14 +231,17 @@ fn StorageOf(comptime Kind: type) type {
                 while (at) |one| : (at = one.next_busy) one.openMore();
             }
 
-            /// One that keeps nothing is asked no more until its maker makes another: not at the idle turn either, so the memory
-            /// of its list, eight bytes for each it once kept, goes here.
+            /// One that keeps nothing, and whose maker made none since the last opening, is asked no more until it makes another:
+            /// not at the idle turn either, so the memory of its list, eight bytes for each it once kept, goes here. (A slice that
+            /// ended what an older collection found had each storage forget what its maker had made by then: at the next opening
+            /// that was too few to keep any for, and so at every one after it. A page that sent each of its new elements an
+            /// event asked the heap for all of them; GitHub #947.)
             pub fn close(self: *Busy) void {
                 var at = self.first;
                 while (at) |one| {
                     at = one.next_busy;
                     one.close();
-                    if (one.waiting() == 0) one.letGo();
+                    if (one.waiting() == 0 and one.made == 0) one.letGo();
                 }
             }
 
@@ -248,7 +251,7 @@ fn StorageOf(comptime Kind: type) type {
                 while (at) |one| {
                     at = one.next_busy;
                     one.close();
-                    if (one.waiting() == 0 and one.room_after == 0) one.letGo();
+                    if (one.waiting() == 0 and one.made == 0 and one.room_after == 0) one.letGo();
                 }
             }
 
