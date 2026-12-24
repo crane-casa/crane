@@ -442,6 +442,27 @@ const Lists = struct {
     }
 };
 
+const group_of_durations = css.computed_style.groups.location[@backingInt(Longhand.transition_duration)].group;
+const group_of_delays = css.computed_style.groups.location[@backingInt(Longhand.transition_delay)].group;
+
+/// Whether a change of a custom property's value alone can start a transition in a
+/// style: a property of it that takes time is one, or every property is and one can
+/// be moved - a registered one, or any where the style allows a discrete step.
+pub fn coversCustom(style: *const ComputedStyle) bool {
+    // Most styles have both at `0s`, in no group of theirs.
+    if (comptime group_of_durations == group_of_delays) if (!style.held.isSet(group_of_durations)) return false;
+    const lists = Lists.of(style);
+    for (0..lists.propertyCount()) |i| {
+        if (lists.duration(i) + lists.delay(i) <= 0) continue;
+        switch (lists.propertyItem(i) orelse continue) {
+            .keyword => |k| if (k == .all and (style.registered != null or lists.allowDiscrete(i))) return true,
+            .name => |n| if (std.mem.startsWith(u8, n, "--")) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
 /// Whether the transition-property identifier `name` names `property`
 /// (CSS Transitions 1 2.1: a shorthand stands for its longhands; a logical
 /// longhand for the physical one this element maps it to).

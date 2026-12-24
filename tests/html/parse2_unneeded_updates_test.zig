@@ -291,6 +291,57 @@ test "parse2 unneeded: what a task changed is looked at once, when it is over" {
     try helpers.onFreshThread(oneTaskOfMany);
 }
 
+/// A class, an ID and an attribute that nothing names, given to `line` and taken away, and the selector that names it.
+const names_later = [_]struct { on: []const u8, off: []const u8, selector: []const u8, other: []const u8 }{
+    .{ .on = "line.className = 'later'", .off = "line.className = ''", .selector = ".later", .other = ".never" },
+    .{ .on = "line.classList.add('later')", .off = "line.classList.remove('later')", .selector = "p.later", .other = "p.never" },
+    .{ .on = "line.id = 'later'", .off = "line.id = 'text'", .selector = "#later", .other = "#never" },
+    .{ .on = "line.dataset.later = 1", .off = "delete line.dataset.later", .selector = "[data-later]", .other = "[data-never]" },
+};
+
+/// What was said of a name is said of it anew when the rules are others (GitHub #1040).
+fn rulesThatComeAndGo() !void {
+    const page = try Page.open();
+    defer page.close();
+    try page.run(markup ++ "field.focus(); globalThis.late = document.head.appendChild(Object.assign(document.createElement('style'), { textContent: '#nobody { color: red }' })).sheet; globalThis.color = () => getComputedStyle(line).color;");
+    try page.settle();
+    inline for (names_later) |name| {
+        errdefer std.debug.print("{s}\n", .{name.selector});
+        const turn = "[" ++ name.on ++ ", color(), " ++ name.off ++ ", color()].filter((x, i) => i % 2).join(' ')";
+        const plain = "rgb(0, 0, 0) rgb(0, 0, 0)";
+        const styled = "rgb(7, 0, 0) rgb(0, 0, 0)";
+        // Asked more than once, with nothing that names it.
+        for (0..3) |_| try expect(page, turn, plain);
+        // A rule comes.
+        try page.run("late.insertRule('" ++ name.selector ++ " { color: rgb(7, 0, 0) }', 0);");
+        for (0..3) |_| try expect(page, turn, styled);
+        // It names another, and this one again.
+        try page.run("late.cssRules[0].selectorText = '" ++ name.other ++ "';");
+        for (0..3) |_| try expect(page, turn, plain);
+        try page.run("late.cssRules[0].selectorText = '" ++ name.selector ++ "';");
+        for (0..3) |_| try expect(page, turn, styled);
+        // It goes.
+        try page.run("late.deleteRule(0);");
+        for (0..3) |_| try expect(page, turn, plain);
+        // So does a whole sheet, with an element that has the name while it does.
+        try page.run(name.on ++ "; document.head.append(Object.assign(document.createElement('style'), { id: 'sheet', textContent: '" ++ name.selector ++ " { color: rgb(7, 0, 0) }' }));");
+        try expect(page, "color()", "rgb(7, 0, 0)");
+        for (0..3) |_| try expect(page, turn, styled);
+        try page.run(name.on ++ "; document.getElementById('sheet').remove();");
+        try expect(page, "color()", "rgb(0, 0, 0)");
+        for (0..3) |_| try expect(page, turn, plain);
+        try page.settle();
+        const before = try updates(page);
+        try page.run("setTimeout(() => { " ++ name.on ++ "; " ++ name.off ++ "; }, 0);");
+        try page.settle();
+        try testing.expectEqual(before, try updates(page));
+    }
+}
+
+test "parse2 unneeded: a rule that comes, goes or names another class is heard of by the next change of a class" {
+    try helpers.onFreshThread(rulesThatComeAndGo);
+}
+
 /// What a frame's document waits for: the focus of one of its elements, or a transition that it declares.
 const waiting = [_][]const u8{
     "inside.getElementById('host').focus();",

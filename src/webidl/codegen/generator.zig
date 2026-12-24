@@ -1808,6 +1808,9 @@ fn generateInterfaceFile(
     const impl_name = try std.fmt.allocPrint(allocator, "{s}Impl", .{interface.name});
     defer allocator.free(impl_name);
     try writer.writeDirectConstructor(w, impl_name, interface.name, own_constructors.items, &@import("direct_members.zig").constructors);
+    try writer.writeConstructsPlainly(w, interface.name, own_constructors.items, &@import("direct_members.zig").plain_constructors);
+    try writer.writeStateless(w, interface.name, own_constructors.items, own_attrs.items, interface.inheritance != null, &@import("direct_members.zig").stateless);
+    try writer.writeNumbers(w, interface.name, own_constructors.items, &@import("direct_members.zig").of_numbers);
 
     // Generate State struct from OWN attributes only (preserving WebIDL casing and types)
     // State includes only this interface's own attributes

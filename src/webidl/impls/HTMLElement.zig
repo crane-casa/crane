@@ -639,24 +639,23 @@ pub fn direct_click(node: *dom.NodeBase, script: anytype) error{AskGeneric}!void
 /// Operation: click
 /// Spec: https://html.spec.whatwg.org/multipage/interaction.html#dom-click
 pub fn call_click(instance: *runtime.Instance) anyerror!void {
-    _ = getInternalState(instance) orelse return;
     // Step 1: "If this element is a form control that is disabled, then
     // return."
-    if (isDisabledFormControl(instance)) return;
-    const a = accessOf(instance) orelse return;
+    if (@import("html").form_associated.isDisabledControl(instance)) return;
+    const node = dom.node_base.ofLiveNode(instance) orelse return;
     // Step 2: "If this element's click in progress flag is set, then return."
-    if (a.click_in_progress.*) return;
+    if (node.element.click_in_progress) return;
     // Step 3: "Set this element's click in progress flag." A bit of the
     // element's NodeBase, no rare block (lanes rare1, nm1).
-    a.click_in_progress.* = true;
+    node.element.click_in_progress = true;
     // Step 5, however the dispatch leaves. Looked up again: the handlers can
     // run anything, its element's teardown included.
-    defer if (getInternalState(instance) != null) if (accessOf(instance)) |after| {
-        after.click_in_progress.* = false;
+    defer if (dom.node_base.ofLiveNode(instance)) |after| {
+        after.element.click_in_progress = false;
     };
     // Step 4: "Fire a synthetic pointer event named click at this element,
     // with the not trusted flag set."
-    fireSyntheticPointerEvent(instance, "click");
+    fireSyntheticPointerEvent(node, instance, "click");
 }
 
 /// HTML "fire a synthetic pointer event named `event_type` at target, with
@@ -664,9 +663,12 @@ pub fn call_click(instance: *runtime.Instance) anyerror!void {
 /// composed, whose view is the target's node document's Window, with no
 /// modifier keys - dispatched, so a click runs the activation behaviour of
 /// its target or an ancestor (dom.activation).
-fn fireSyntheticPointerEvent(target: *runtime.Instance, comptime event_type: []const u8) void {
+///
+/// `node`: the target's, for its node document.
+fn fireSyntheticPointerEvent(node: *const dom.NodeBase, target: *runtime.Instance, comptime event_type: []const u8) void {
     const view: ?*runtime.Instance = blk: {
-        const document = (interfaces.Node.get_ownerDocument(target) catch null) orelse break :blk null;
+        const document = node.documentInstance() orelse break :blk null;
+        if (!node.documentIsLive()) break :blk null;
         break :blk interfaces.Document.get_defaultView(document) catch null;
     };
     // Steps 1 to 8.
@@ -676,14 +678,6 @@ fn fireSyntheticPointerEvent(target: *runtime.Instance, comptime event_type: []c
     defer event.releaseIfUnwrapped(generation);
     // Step 5: isTrusted stays false (the not trusted flag). Step 9: dispatch.
     _ = interfaces.EventTarget.call_dispatchEvent(target, event) catch {};
-}
-
-/// Whether `instance` is a form control that is disabled (HTML 4.10.18.5): by
-/// its own attribute, or by a disabled fieldset around it (GitHub #931).
-fn isDisabledFormControl(instance: *runtime.Instance) bool {
-    const forms = @import("html").form_associated;
-    const is_control = forms.isButton(instance) or forms.isInput(instance) or forms.isSelect(instance) or forms.isTextArea(instance) or forms.isFormAssociatedCustom(instance);
-    return is_control and forms.isDisabled(instance);
 }
 
 /// Operation: showPopover
