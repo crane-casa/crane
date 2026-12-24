@@ -545,6 +545,9 @@ pub fn ensureInternals(element: *runtime.Instance) !*runtime.Instance {
     return (implementation.read().html_element orelse return error.InvalidStateError).ensure_internals(element);
 }
 pub fn isFormAssociated(element: *runtime.Instance) bool {
+    // Its own byte says that nearly every element is no custom one, with nothing looked up.
+    const node = @import("node_base.zig").ofLiveNode(element) orelse return false;
+    if (node.node_type != @import("node_base.zig").NodeBase.ELEMENT_NODE or node.element.customElementState() != .custom) return false;
     const data = get(element) orelse return false;
     const definition = data.definition orelse return false;
     return definition.form_associated and data.state == .custom;

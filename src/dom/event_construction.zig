@@ -50,6 +50,25 @@ pub fn eventInitFrom(dictionary: anytype) EventInit {
     };
 }
 
+/// The options that an event's constructor was given (`argument`: the address of its `webidl.Opt` of a dictionary), read where
+/// they stand: such a dictionary is some two hundred bytes, the ones it inherits from inside it, and a copy for each of those
+/// was a seventh of what `el.click()` costs. Without options, the dictionary that none of its members was given. BORROWED from
+/// the argument.
+pub inline fn optionsOf(argument: anytype) *const @FieldType(@typeInfo(@TypeOf(argument)).pointer.child, "value") {
+    return if (argument.was_passed) &argument.value else noOptions(@FieldType(@typeInfo(@TypeOf(argument)).pointer.child, "value"));
+}
+
+/// The dictionary of type `Init` that no member was given.
+pub fn noOptions(comptime Init: type) *const Init {
+    return &struct {
+        const none: Init = withNoMember(Init);
+    }.none;
+}
+
+fn withNoMember(comptime Init: type) Init {
+    return if (comptime @hasField(Init, "base")) .{ .base = withNoMember(@FieldType(Init, "base")) } else .{};
+}
+
 /// A UIEventInit dictionary's own members (view, detail, which), defaults
 /// applied.
 pub fn uiEventInitFrom(dictionary: anytype) UIEventInit {
@@ -155,6 +174,53 @@ pub inline fn start(comptime EventPart: type, comptime Made: type, realm: runtim
     state.own.returnValue = true;
     takeTimeStamp(state, internal, realm);
     return state;
+}
+
+/// A new event of `Interface`, which inherits from Event, for a constructor that was given `event_type` and nothing else: what
+/// an impl's `direct_constructor` begins with, and ends with where each attribute the interface adds is 0, false, null or ""
+/// before a dictionary says otherwise, as its State is made. A type longer than an event has room for is the generic
+/// callback's.
+pub inline fn startOfType(comptime Interface: type, realm: runtime.Context, event_type: *const CallText) error{AskGeneric}!*runtime.Instance {
+    if (event_type.len > event_dispatch.inline_type_capacity) return error.AskGeneric;
+    const event = Interface.init(realm.allocator, realm) catch return error.AskGeneric;
+    startPlainly(RootOf(Interface.State), Interface.State, realm, event, event_type, null);
+    return event;
+}
+
+/// The State at the root of `State`'s chain: Event's own.
+fn RootOf(comptime State: type) type {
+    const Base = @FieldType(State, "base");
+    return if (Base == void) State else RootOf(Base);
+}
+
+/// DOM createEvent(), steps 5 to 9, for an interface that adds nothing whose value is not 0, false or null: `start`, with the
+/// type "" and the initialized flag unset.
+pub inline fn startUninitialized(comptime EventPart: type, comptime Made: type, realm: runtime.Context, event: *runtime.Instance) void {
+    const state = start(EventPart, Made, realm, event);
+    state._embedded.initialized_flag = false;
+    state.own.type = runtime.DOMString.initInterned("");
+}
+
+/// "Initialize an event", with `event_type`, `bubbles` and `cancelable`, for the event whose Event level is `state`: one that has
+/// no target, whose type is not a block of its own, given a type it has room for (`event_dispatch.inline_type_capacity`).
+/// False, and nothing done, for any other. (The type is looked up in no table: a dispatch asks for its key.)
+pub inline fn initializePlainly(state: anytype, event_type: *const CallText, bubbles: bool, cancelable: bool) bool {
+    const internal: *event_dispatch.EventState = &state._embedded;
+    if (event_type.len > event_dispatch.inline_type_capacity or state.own.type == .owned) return false;
+    if (internal.target != null or internal.traced_target != null) return false;
+    // Steps 1 to 3.
+    internal.initialized_flag = true;
+    internal.stop_propagation_flag = false;
+    internal.stop_immediate_propagation_flag = false;
+    internal.canceled_flag = false;
+    internal.is_trusted = false;
+    // Steps 5 to 7.
+    const kept = internal.type_storage[0..event_type.len];
+    if (kept.len <= Words.most) event_type.words.write(kept.ptr, kept.len) else @memcpy(kept, event_type.bytes());
+    state.own.type = runtime.DOMString.initInterned(kept);
+    state.own.bubbles = bubbles;
+    state.own.cancelable = cancelable;
+    return true;
 }
 
 /// "Inner event creation steps" 3, now: "Initialize event's timeStamp attribute to the relative high resolution coarse time
@@ -289,13 +355,27 @@ pub fn placeMouseEvent(own: anytype, client_x: i32, client_y: i32, view: ?*runti
     own.clientY = client_y;
     own.x = @floatFromInt(client_x);
     own.y = @floatFromInt(client_y);
-    own.pageX = own.x;
-    own.pageY = own.y;
-    if (view) |window| if (window.stateAs(interfaces.Window.State) != null) {
-        own.pageX += interfaces.Window.get_scrollX(window) catch 0;
-        own.pageY += interfaces.Window.get_scrollY(window) catch 0;
-    };
+    const scrolled = scrollOf(view);
+    own.pageX = own.x + scrolled[0];
+    own.pageY = own.y + scrolled[1];
     relateMouseEventToPage(own);
+}
+
+/// `placeMouseEvent` at the origin of the viewport, for an event whose coordinates are all still 0, as its State is made: a
+/// synthetic click's. Only on a page that is scrolled is there one to write.
+pub inline fn placeMouseEventAtOrigin(own: anytype, view: ?*runtime.Instance) void {
+    const scrolled = scrollOf(view);
+    if (scrolled[0] == 0 and scrolled[1] == 0) return;
+    own.pageX = scrolled[0];
+    own.pageY = scrolled[1];
+    relateMouseEventToPage(own);
+}
+
+/// How far the page that `view` shows is scrolled: nowhere without a Window.
+fn scrollOf(view: ?*runtime.Instance) [2]f64 {
+    const window = view orelse return .{ 0, 0 };
+    if (window.stateAs(interfaces.Window.State) == null) return .{ 0, 0 };
+    return @import("window_globals.zig").scrollPosition(window);
 }
 
 /// offsetX, offsetY, layerX and layerY for an event with no target that has a box.

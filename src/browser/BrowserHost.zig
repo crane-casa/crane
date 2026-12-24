@@ -928,30 +928,35 @@ pub const BrowserHost = struct {
     }
 
     /// The start of `navigate` (`url`) or `reload` (null), on the Browser's
-    /// thread (`callNavigation`): the tab's state before it, and - when the
-    /// caller waits for nothing more - the active document's URL, read in
-    /// this same step.
+    /// thread (`callNavigation`): the caller's wait for it is listed in this same
+    /// step, or - when the caller waits for nothing more - the active document's
+    /// URL is read.
     const NavigationStart = struct {
         tab: Browser.TabId,
         url: ?[]const u8,
-        wait: Readiness,
+        waiter: ?*ReadinessWait,
         allocator: std.mem.Allocator,
-        result: anyerror!?Browser.TraversableState = error.BrowserGone,
-        /// With `wait` none: the answer, OWNED by `allocator`.
-        landed: anyerror![]u8 = error.BrowserGone,
+        result: anyerror!void = error.BrowserGone,
+        /// With no `waiter`: the answer, OWNED by `allocator`.
+        landed: ?[]u8 = null,
 
         fn run(ctx: ?*anyopaque, b: *Browser) void {
             const c: *NavigationStart = @ptrCast(@alignCast(ctx.?));
+            c.result = c.start(b);
+        }
+
+        fn start(c: *NavigationStart, b: *Browser) !void {
             const before = b.traversableState(c.tab);
-            const started = if (c.url) |url| b.navigateTraversable(c.tab, url) else b.reloadTraversable(c.tab);
-            c.result = if (started) before else |err| err;
-            if (c.wait == .none) if (started) |_| {
-                c.landed = b.traversableUrl(c.allocator, c.tab);
-            } else |_| {};
+            if (c.url) |url| try b.navigateTraversable(c.tab, url) else try b.reloadTraversable(c.tab);
+            if (c.waiter) |waiter| return waiter.list(before);
+            c.landed = try b.traversableUrl(c.allocator, c.tab);
         }
     };
 
-    /// `navigate` or `reload`: start it, then wait as `options.wait` asks.
+    /// `navigate` or `reload`: start it, and wait as `options.wait` asks. The wait is
+    /// listed by the command that starts it: one that the caller's thread posted
+    /// once the start had returned came behind the page's load on a busy host, and
+    /// behind a script of its that never yields (GitHub #1037).
     /// The answer is read in the Browser-thread step that met the wait, never
     /// by a command posted after it: that command would be queued behind the
     /// page's next task, and a page whose load queues a script that never
@@ -960,12 +965,13 @@ pub const BrowserHost = struct {
     /// (GH #645: WebDriver's Navigate To never returned).
     fn startNavigation(self: *BrowserHost, allocator: std.mem.Allocator, tab: Browser.TabId, url: ?[]const u8, options: NavigateOptions) ![]u8 {
         const name: [:0]const u8 = if (url == null) "reload" else "navigate";
-        var start_call: NavigationStart = .{ .tab = tab, .url = url, .wait = options.wait, .allocator = allocator };
+        const waiter: ?*ReadinessWait = if (options.wait == .none) null else try .create(self, tab, options.wait, allocator);
+        defer if (waiter) |w| w.release();
+        var start_call: NavigationStart = .{ .tab = tab, .url = url, .waiter = waiter, .allocator = allocator };
         try self.callNavigation(name, tab, &start_call, NavigationStart.run);
-        const before = try start_call.result;
-        if (options.wait == .none) return start_call.landed;
-        const landed = try self.waitForReadiness(name, allocator, tab, before, options.wait, options.timeout_ms);
-        return landed orelse invariant.fail(@src(), "a readiness wait given an allocator answers with the URL");
+        try start_call.result;
+        const landed = if (waiter) |w| try self.waitForReadiness(name, w, options.timeout_ms) else start_call.landed;
+        return landed orelse invariant.fail(@src(), "a navigation that has an allocator answers with the URL");
     }
 
     /// HTML "traverse the history by a delta" for tab `tab`
@@ -994,18 +1000,24 @@ pub const BrowserHost = struct {
         const Start = struct {
             tab: Browser.TabId,
             delta: i32,
-            before: ?Browser.TraversableState = null,
+            waiter: ?*ReadinessWait,
             result: anyerror!bool = error.BrowserGone,
             fn run(ctx: ?*anyopaque, b: *Browser) void {
                 const c: *@This() = @ptrCast(@alignCast(ctx.?));
-                c.before = b.traversableState(c.tab);
+                const before = b.traversableState(c.tab);
                 c.result = b.traverseHistoryByDelta(c.tab, c.delta);
+                if (!(c.result catch return)) return;
+                if (c.waiter) |waiter| waiter.list(before) catch |err| {
+                    c.result = err;
+                };
             }
         };
-        var start_call: Start = .{ .tab = tab, .delta = delta };
+        const waiter: ?*ReadinessWait = if (options.wait == .none) null else try .create(self, tab, options.wait, null);
+        defer if (waiter) |w| w.release();
+        var start_call: Start = .{ .tab = tab, .delta = delta, .waiter = waiter };
         try self.callNavigation("traverseHistoryAndWait", tab, &start_call, Start.run);
         if (!try start_call.result) return false;
-        _ = try self.waitForReadiness("traverseHistoryAndWait", null, tab, start_call.before, options.wait, options.timeout_ms);
+        if (waiter) |w| _ = try self.waitForReadiness("traverseHistoryAndWait", w, options.timeout_ms);
         return true;
     }
 
@@ -1067,22 +1079,15 @@ pub const BrowserHost = struct {
     // Internals
     // ========================================================================
 
-    /// Wait until tab `tab` shows a document other than `before`'s with the
-    /// readiness `wait` asks for, or it stops navigating without one (a 204,
+    /// Wait until `waiter`'s tab shows a document other than the one before with the
+    /// readiness that it asks for, or it stops navigating without one (a 204,
     /// a download; a navigation that failed to an error page made a
     /// document). Checked on the Browser's thread between the loop's turns
     /// (`goalMet`), so no check waits for a poll interval; error.Timeout
     /// after `timeout_ms`. With `answer`, the tab's active document's URL
     /// once it is met, read in that same step (`checkReadinessWaits`) and
     /// OWNED by `answer`; null without.
-    fn waitForReadiness(self: *BrowserHost, name: [:0]const u8, answer: ?std.mem.Allocator, tab: Browser.TabId, before: ?Browser.TraversableState, wait: Readiness, timeout_ms: u64) !?[]u8 {
-        if (wait == .none) return null;
-        const waiter = try self.allocator.create(ReadinessWait);
-        waiter.* = .{ .host = self, .tab = tab, .before = before, .wait = wait, .answer = answer };
-        // Two holders: this caller, and the Browser's list once added.
-        waiter.refs.store(2, .monotonic);
-        defer waiter.release();
-        if (!self.post(waiter, ReadinessWait.add, ReadinessWait.dropUnrun)) return error.BrowserGone;
+    fn waitForReadiness(self: *BrowserHost, name: [:0]const u8, waiter: *ReadinessWait, timeout_ms: u64) !?[]u8 {
         if (!self.waitAnswer(name, &waiter.done, timeout_ms)) {
             waiter.abandoned.store(true, .release);
             return error.Timeout;
@@ -1601,9 +1606,11 @@ pub const BrowserHost = struct {
     const ReadinessWait = struct {
         host: *BrowserHost,
         tab: Browser.TabId,
-        before: ?Browser.TraversableState,
+        /// The tab's state before what is waited for began (`list`).
+        before: ?Browser.TraversableState = null,
         wait: Readiness,
-        refs: std.atomic.Value(u32) = .init(0),
+        /// The caller, and the Browser's list once it is there.
+        refs: std.atomic.Value(u32) = .init(1),
         abandoned: std.atomic.Value(bool) = .init(false),
         done: Signal = .{},
         result: anyerror!void = {},
@@ -1620,24 +1627,19 @@ pub const BrowserHost = struct {
             self.host.allocator.destroy(self);
         }
 
-        /// On the Browser's thread: listed, then checked at once.
-        fn add(ctx: ?*anyopaque, b: *Browser) void {
-            _ = b;
-            const self: *ReadinessWait = @ptrCast(@alignCast(ctx.?));
-            self.host.readiness_waits.append(self.host.allocator, self) catch {
-                self.result = error.OutOfMemory;
-                self.done.set();
-                self.release();
-                return;
-            };
-            self.host.checkReadinessWaits();
+        /// The caller's, for `tab`.
+        fn create(host: *BrowserHost, tab: Browser.TabId, wait: Readiness, answer: ?std.mem.Allocator) std.mem.Allocator.Error!*ReadinessWait {
+            const self = try host.allocator.create(ReadinessWait);
+            self.* = .{ .host = host, .tab = tab, .wait = wait, .answer = answer };
+            return self;
         }
 
-        fn dropUnrun(ctx: ?*anyopaque) void {
-            const self: *ReadinessWait = @ptrCast(@alignCast(ctx.?));
-            self.result = error.BrowserGone;
-            self.done.set();
-            self.release();
+        /// On the Browser's thread, in the step that has started what is waited for,
+        /// so that nothing of the page can run before it is there.
+        fn list(self: *ReadinessWait, before: ?Browser.TraversableState) std.mem.Allocator.Error!void {
+            self.before = before;
+            try self.host.readiness_waits.append(self.host.allocator, self);
+            _ = self.refs.fetchAdd(1, .monotonic);
         }
     };
 };
