@@ -3400,14 +3400,6 @@ pub fn build(b: *std.Build) void {
         }) }},
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
-    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = counted_profile_module }), "tools-counted_profile", null).step);
-    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("tools/release/training.zig"),
-        .target = b.graph.host,
-        .optimize = .Debug,
-        .link_libc = true,
-        .imports = &.{.{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? }},
-    }) }), "tools-training", null).step);
     const release_counts = releaseCounts(b, counted_profile_tool, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
@@ -6586,6 +6578,14 @@ pub fn build(b: *std.Build) void {
     run_crash_lines.addPassthruArgs();
     b.step("crash-symbols", "Name the frames of a crash entry (-- <program> [--checks=<list>] [<entry>]; docs/building.md, \"A crash of a release\")").dependOn(&run_crash_lines.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = crash_lines_module }), "tools-crash_lines", null).step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = counted_profile_module }), "tools-counted_profile", null).step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/release/training.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? }},
+    }) }), "tools-training", null).step);
 
     // ========================================================================
     // The thread-local block check
