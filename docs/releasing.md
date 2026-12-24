@@ -309,7 +309,7 @@ It builds the recording program (the release crane, each of whose blocks counts 
 
 ```bash
 tar -C /tmp -czf counted-profile-<n>.tar.gz counted-profile-<n>     # the directory that holds the profiles
-gh release create counted-profile-<n> --prerelease --title "Counted profile <n>" --notes "How often each block of Crane ran, for the optimizer of a release (docs/releasing.md)" counted-profile-<n>.tar.gz
+gh release create counted-profile-<n> --prerelease --latest=false --title "Counted profile <n>" --notes "How often each block of Crane ran, for the optimizer of a release (docs/releasing.md)" counted-profile-<n>.tar.gz
 zig fetch --save=counted_profile https://github.com/crane-casa/crane/releases/download/counted-profile-<n>/counted-profile-<n>.tar.gz
 ```
 

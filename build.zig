@@ -9256,7 +9256,7 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
 
 /// The targets that build.zig.zon's package `counted_profile` has a profile of:
 /// `<target>.profile`, recorded on that target.
-const counted_targets = [_][]const u8{};
+const counted_targets = [_][]const u8{ "x86_64-linux", "aarch64-linux", "aarch64-macos", "x86_64-macos" };
 
 /// What the optimizer of the release programs is told, as -Dcounted-profile
 /// says (`said`); where that is nothing, why.
