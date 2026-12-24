@@ -858,6 +858,51 @@ test "no-quirks mode: the root and the body are as tall as their content" {
     try testing.expectEqual(@as(f64, 30), (try f.rect(body)).height);
 }
 
+test "an html element that is absolutely positioned stands in the viewport as any such box does: by its insets, else as wide as what it holds (CSS Position 3 4)" {
+    const auto: LayoutLength = .{ .kind = .auto };
+    const px = LayoutLength.fixed;
+    // What Chrome 160 and Firefox 162 give each, in a viewport of 800 by 600.
+    const cases = [_]struct {
+        what: []const u8,
+        position: platform.LayoutStyle.Position = .absolute,
+        /// top, right, bottom, left
+        inset: [4]LayoutLength = .{ auto, auto, auto, auto },
+        margin: [4]LayoutLength = @splat(.fixed(0)),
+        width: ?f64 = null,
+        rect: Rect,
+        /// In a page with no doctype such an element does not fill the viewport either (Quirks Mode 3.6),
+        /// but the body fills one whose height is known.
+        body: f64 = 50,
+    }{
+        .{ .what = "absolute", .rect = .{ .x = 0, .y = 0, .width = 300, .height = 50 } },
+        .{ .what = "fixed", .position = .fixed, .rect = .{ .x = 0, .y = 0, .width = 300, .height = 50 } },
+        .{ .what = "left and right", .inset = .{ auto, px(0), auto, px(0) }, .rect = .{ .x = 0, .y = 0, .width = 800, .height = 50 } },
+        .{ .what = "every side", .position = .fixed, .inset = @splat(px(0)), .rect = .{ .x = 0, .y = 0, .width = 800, .height = 600 }, .body = 600 },
+        .{ .what = "top and left", .inset = .{ px(10), auto, auto, px(20) }, .rect = .{ .x = 20, .y = 10, .width = 300, .height = 50 } },
+        .{ .what = "right", .inset = .{ auto, px(0), auto, auto }, .rect = .{ .x = 500, .y = 0, .width = 300, .height = 50 } },
+        .{ .what = "bottom", .inset = .{ auto, auto, px(0), auto }, .rect = .{ .x = 0, .y = 550, .width = 300, .height = 50 } },
+        .{ .what = "margins", .margin = .{ px(5), px(0), px(0), px(7) }, .rect = .{ .x = 7, .y = 5, .width = 300, .height = 50 } },
+        .{ .what = "centred", .inset = .{ auto, px(0), auto, px(0) }, .margin = .{ px(0), auto, px(0), auto }, .width = 400, .rect = .{ .x = 200, .y = 0, .width = 400, .height = 50 } },
+    };
+    for ([_]platform.QuirksMode{ .no_quirks, .quirks }) |mode| for (cases) |case| {
+        errdefer std.debug.print("{s}, {t}\n", .{ case.what, mode });
+        var f = try Fixture.init();
+        defer f.deinit();
+        f.tree.quirks = mode;
+        const html, const body = try test_tree.page(&f.tree);
+        const held = try f.tree.element(body, "div", sized(test_tree.block(), 300, 50));
+        const style = &f.tree.at(html).style;
+        style.position = case.position;
+        style.inset = case.inset;
+        style.margin = case.margin;
+        if (case.width) |width| style.width = px(width);
+        f.start();
+        try expectRect(case.rect, try f.rect(html));
+        try expectRect(.{ .x = case.rect.x, .y = case.rect.y, .width = case.rect.width, .height = if (mode == .quirks) case.body else 50 }, try f.rect(body));
+        try expectRect(.{ .x = case.rect.x, .y = case.rect.y, .width = 300, .height = 50 }, try f.rect(held));
+    };
+}
+
 test "margin-trim: block truncates the first child's block-start and the last child's block-end margins, with the margins collapsed into them, not the container's own (CSS Box 4 3.3.1)" {
     var f = try Fixture.init();
     defer f.deinit();
