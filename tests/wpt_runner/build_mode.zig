@@ -916,7 +916,7 @@ test "the production runner, spelled out: ReleaseSafe throughout, ReleaseSafe's 
     try testing.expectEqual(PlatformGraph.console, p.platform);
     var buf: [160]u8 = undefined;
     try testing.expectEqualStrings(
-        "root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc",
+        "root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc, counted profile",
         try describe(&buf, p.modes),
     );
 }
