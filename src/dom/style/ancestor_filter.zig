@@ -27,7 +27,11 @@
 //!   selector or an unresolved `&` records no hash: its ancestors are not
 //!   the element's tree's alone;
 //! - the walk holds ancestors of document-tree elements only; an element
-//!   in a shadow tree, and every read outside the walk, uses no filter.
+//!   in a shadow tree uses no filter.
+//!
+//! A read of one element by itself has a walk of its engine's, kept from one
+//! read to the next while the document does not change (engine
+//! StyleEngine.readWalk; GitHub #1089).
 const std = @import("std");
 const builtin = @import("builtin");
 const selector = @import("selector");
@@ -146,6 +150,13 @@ pub const Walk = struct {
     chain: std.ArrayList(*NodeBase) = .empty,
 
     const Entry = struct { node: *NodeBase, first_hash: usize };
+
+    /// As new, with the memory it has: the next `filterFor` begins at the
+    /// document's root.
+    pub fn clear(self: *Walk) void {
+        while (self.stack.items.len != 0) self.pop();
+        self.off = false;
+    }
 
     pub fn deinit(self: *Walk) void {
         if (self.filter) |filter| self.allocator.destroy(filter);

@@ -591,9 +591,17 @@ pub const StyleEngine = struct {
         /// close it), which style matching reads through each read's
         /// Resolution.has_cache.
         has_cache: selector_matching.HasCache = .{},
+        /// The ancestor filter of the reads of one element each (`readWalk`),
+        /// once one was made.
+        read_filter: ?ReadFilter = null,
+
+        /// `walk` holds what is above elements of the document as it was at
+        /// the tree version `dom_version`.
+        const ReadFilter = struct { walk: ancestor_filter.Walk, dom_version: u64 };
 
         fn deinit(self: *Rare, allocator: Allocator) void {
             self.has_cache.deinit();
+            if (self.read_filter) |*kept| kept.walk.deinit();
             if (self.read_proof) |proof| allocator.destroy(proof);
             if (self.custom_names) |kept| {
                 kept.clear(allocator);
@@ -835,6 +843,32 @@ pub const StyleEngine = struct {
         rare.* = .{};
         self.rare = rare;
         return rare;
+    }
+
+    /// The ancestor filter for a read of one element by itself, at the
+    /// document's tree version `version` (GitHub #1089): the last such read's,
+    /// while nothing changed, whose steps from one element to the next push
+    /// and pop a few; and one that is made, or begun again, where `made` says
+    /// that it pays. Null otherwise, and with no memory.
+    ///
+    /// Every insertion, removal and change of an attribute moves the version
+    /// (refcount DocumentCounts), and an SVG animation of a class does. Blink
+    /// needs none: a read there brings the whole document's styles up to date
+    /// first, in one walk with its SelectorFilter (Document::
+    /// UpdateStyleAndLayoutTreeForElement), as WebKit's and Gecko's do.
+    fn readWalk(self: *StyleEngine, version: u64, made: bool) ?*ancestor_filter.Walk {
+        const rare = self.rare orelse if (made) self.ensureRare() catch return null else return null;
+        if (rare.read_filter == null) {
+            if (!made) return null;
+            rare.read_filter = .{ .walk = .{ .allocator = self.allocator }, .dom_version = version };
+        }
+        const kept = &rare.read_filter.?;
+        if (kept.dom_version != version) {
+            if (!made) return null;
+            kept.walk.clear();
+            kept.dom_version = version;
+        }
+        return &kept.walk;
     }
 
     fn ensureReadProof(self: *StyleEngine) Error!*ReadProof {
@@ -2393,11 +2427,16 @@ const Resolution = struct {
     /// The update walk's ancestor filter (ancestor_filter.Walk) for
     /// `ancestor_node`, the element being resolved: a candidate it rules out
     /// is not matched. Asked for only when a candidate has ancestor hashes
-    /// (matchContents), so a resolution that matches none costs the walk
-    /// nothing ([ruling load119-42]). Null for every other resolution,
-    /// whose candidates are all matched.
+    /// (`Above`), so a resolution that matches none costs the walk nothing
+    /// ([ruling load119-42]). Null where all candidates are matched.
     ancestor_walk: ?*ancestor_filter.Walk = null,
     ancestor_node: ?*NodeBase = null,
+    /// A read of one element by itself, of the document at this tree version:
+    /// it may have the engine's filter (`StyleEngine.readWalk`).
+    alone_at: ?u64 = null,
+    /// How many candidates with ancestor hashes such a read matched before it
+    /// asked for that filter (`Above.least`).
+    unfiltered: u8 = 0,
     allocator: Allocator,
     document: *runtime.Instance,
     engine: *StyleEngine,
@@ -3946,6 +3985,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         .page_color_scheme = prepared.page_color_scheme,
         .registered = prepared.registered,
         .has_cache = if (engine.rare) |rare| rare.has_cache.forRead(prepared.dom_version, prepared.key.generation) else null,
+        .alone_at = if (reader == null and walk == null) prepared.dom_version else null,
         // R3-5: the prepared top-layer state, not a lookup per read.
         .top_layer = prepared.top_layer,
         .top_layer_read = true,
@@ -4048,8 +4088,9 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         // The walk's filter holds the ancestors of the element it visits,
         // the lineage's first entry (index 0; the root is the last): only
         // that element's candidates, and its pseudo-elements' after the
-        // loop, are filtered.
-        res.ancestor_walk = if (i == 0) walk else null;
+        // loop, are filtered. A read by itself goes down the lineage, and its
+        // filter with it.
+        res.ancestor_walk = if (res.alone_at) |version| engine.readWalk(version, false) else if (i == 0) walk else null;
         res.ancestor_node = entry.node;
         // H-R3-ENGINE-KEY: the element's own animation component, and its
         // parent's style serial (an animated parent resolves alone).
@@ -7153,19 +7194,19 @@ fn pseudoRulesFor(comptime recording: bool, res: *Resolution, matcher: *selector
     }
     var found: element_style.Generated = .{};
     if (ua_sheet.get()) |ua| {
-        try generatedIn(recording, res, matcher, node, keys, ua.rules, quirks, &found);
-        if (res.engine.rare) |rare| if (rare.fullscreen_rules) try generatedIn(recording, res, matcher, node, keys, ua.fullscreen, quirks, &found);
-        if (quirks) try generatedIn(recording, res, matcher, node, keys, ua.quirks, quirks, &found);
+        try generatedIn(recording, res, matcher, element, node, keys, ua.rules, quirks, &found);
+        if (res.engine.rare) |rare| if (rare.fullscreen_rules) try generatedIn(recording, res, matcher, element, node, keys, ua.fullscreen, quirks, &found);
+        if (quirks) try generatedIn(recording, res, matcher, element, node, keys, ua.quirks, quirks, &found);
     }
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
-        for (res.active.sheets.items) |*s| try generatedIn(recording, res, matcher, node, keys, s.contents, quirks, &found);
+        for (res.active.sheets.items) |*s| try generatedIn(recording, res, matcher, element, node, keys, s.contents, quirks, &found);
     } else if (res.active.scopeOf(root)) |scope| {
-        for (scope.sheets.items) |*s| try generatedIn(recording, res, matcher, node, keys, s.contents, quirks, &found);
+        for (scope.sheets.items) |*s| try generatedIn(recording, res, matcher, element, node, keys, s.contents, quirks, &found);
     }
     return found;
 }
 
-fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
+fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
     if (found.before and found.after and found.marker) return;
     // A sheet with no ::before, ::after or ::marker rule (most author
     // sheets): nothing to collect (lane sel667, GitHub #667).
@@ -7173,9 +7214,12 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
     res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
     try contents.buckets.generated.collect(keys, contents.findsByName(keys, quirks), &res.candidates, res.allocator);
     noteCandidates(res, res.candidates.items);
+    var above: Above = .{};
     for (res.candidates.items) |index| {
         const rule = &contents.rules.items[index];
         const name = rule.pseudo orelse continue;
+        // (Nor is it a rule for another element of the path, which has the same above it.)
+        if (above.lacks(res, matcher, element, rule, name)) continue;
         if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
@@ -7362,6 +7406,48 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     }
 }
 
+/// What is above the element whose candidates are looked at, as the resolution's ancestor filter has it: asked for at the first of them that
+/// names something there (ancestor_filter.Hashes).
+const Above = struct {
+    asked: bool = false,
+    filter: ?*const ancestor_filter.Filter = null,
+
+    /// How many such candidates a read of one element by itself matches before it makes a filter: to fill one costs as much as some ten of
+    /// them that walk up.
+    const least = 8;
+
+    /// Whether `rule` names an ID, a class or a type of an ancestor that no
+    /// ancestor carries, and so cannot match ([ruling load119-34]; Blink's
+    /// SelectorFilter::FastRejectSelector). Debug builds match it all the
+    /// same: a rejection of a matching rule is a wrong style, and panics
+    /// there.
+    inline fn lacks(self: *Above, res: *Resolution, matcher: *const selector_matching.StyleMatcher, element: *runtime.Instance, rule: *const RuleData, pseudo: ?[]const u8) bool {
+        if (rule.ancestor_hashes.len == 0) return false;
+        if (!self.asked) self.ask(res);
+        const filter = self.filter orelse return false;
+        if (!rule.ancestor_hashes.rejectedBy(filter)) return false;
+        if (builtin.mode == .debug) {
+            if (res.engine.rare) |rare| rare.ancestor_filter_rejections += 1;
+            var check = matcher.*;
+            check.matcher.state_reads = null;
+            if (check.matches(element, rule.complex, pseudo)) @panic("the ancestor filter rejected a rule that matches");
+        }
+        return true;
+    }
+
+    noinline fn ask(self: *Above, res: *Resolution) void {
+        if (res.ancestor_walk == null) if (res.alone_at) |version| {
+            if (res.unfiltered < least) {
+                res.unfiltered += 1;
+                return;
+            }
+            res.ancestor_walk = res.engine.readWalk(version, true);
+        };
+        self.asked = true;
+        if (res.ancestor_walk) |walk| self.filter = walk.filterFor(res.ancestor_node.?);
+    }
+};
+
 /// Debug: `candidates`, rules that a sheet's buckets gave for an element, are looked at.
 inline fn noteCandidates(res: *Resolution, candidates: []const u32) void {
     if (builtin.mode == .debug) if (res.engine.rare) |rare| {
@@ -7398,31 +7484,11 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
             return m.matches(args.element, args.complex, args.pseudo);
         }
     };
-    // The walk's ancestor filter, asked for at the first candidate with
-    // ancestor hashes.
-    var filter: ?*const ancestor_filter.Filter = null;
-    var filter_asked = false;
+    var above: Above = .{};
     const cover_allows = coverAllowed(keys, contents, quirks);
     for (in_place.lists()) |candidates| for (candidates) |index| {
         const rule = &contents.rules.items[index];
-        // The walk's ancestor filter: a hash of the rule's ancestor
-        // compounds no ancestor carries ([ruling load119-34]; Blink's
-        // SelectorFilter::FastRejectSelector). Debug builds match every
-        // rejected candidate too: a rejection of a matching rule is a wrong
-        // style, and panics there.
-        if (rule.ancestor_hashes.len != 0) if (res.ancestor_walk) |walk| if (!filter_asked) {
-            filter_asked = true;
-            filter = walk.filterFor(res.ancestor_node.?);
-        };
-        if (filter) |f| if (rule.ancestor_hashes.len != 0 and rule.ancestor_hashes.rejectedBy(f)) {
-            if (builtin.mode == .debug) {
-                if (res.engine.rare) |rare| rare.ancestor_filter_rejections += 1;
-                var check = matcher.*;
-                check.matcher.state_reads = null;
-                if (check.matches(element, rule.complex, pseudo)) @panic("the ancestor filter rejected a rule that matches");
-            }
-            continue;
-        };
+        if (above.lacks(res, matcher, element, rule, pseudo)) continue;
         // CSS Transitions 2 3.3: "Style rules in @starting-style do not
         // apply to after-change style."
         if (rule.starting and !res.starting) continue;
