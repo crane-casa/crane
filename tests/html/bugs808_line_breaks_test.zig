@@ -86,6 +86,12 @@ fn widths() !void {
         .{ "px('<div class=m id=a><span class=b id=c style=\"min-width:120px\">a b</span></div>')", "120x1 120x1" },
         .{ "px('<div class=m id=a><span class=b id=c style=\"width:120px\">a b</span></div>')", "120x1 120x1" },
         .{ "wide('<div class=f id=a><span class=b id=c style=\"max-width:50%\">aa bb</span></div>').split(' ')[0]", "5x2" },
+        // As those that are of its contents: `min-width: min-content` goes before a `max-width`.
+        .{ "px('<div class=f id=a><p id=c style=\"min-width:min-content;max-width:10px\"><i></i><i></i></p></div>')", "50x2 50x2" },
+        .{ "px('<div class=f id=a><p id=c style=\"width:10px;min-width:max-content\"><i></i><i></i></p></div>')", "100x1 100x1" },
+        .{ "['max-width:max-content', 'max-width:min-content', 'max-width:fit-content', 'width:10px;min-width:min-content', 'width:10px;min-width:fit-content', 'width:290px;max-width:max-content;padding:0 5px'].map(s => px(`<p id=c style=\"${s}\"><i></i><i></i></p>`)).join(' ')", "100x1 50x2 100x1 50x2 100x1 110x1" },
+        // A table is no narrower than its contents, whatever it says.
+        .{ "['max-width:10px', 'width:10px', 'width:80px;max-width:10px', 'width:80px'].map(s => px(`<div class=f id=a><table id=c style=\"${s};border-spacing:0\"><td style=\"padding:0\"><i></i></table></div>`)).join(' ')", "50x1 50x1 50x1 50x1 50x1 50x1 80x1 80x1" },
         // What stays on one line counts as one, without the space that ends it.
         .{ "wide('<div class=\"m n\" id=a>' + L + '</div>')", "44x1" },
         .{ "wide('<div class=\"m n\" id=a>aa bb </div>')", "5x1" },

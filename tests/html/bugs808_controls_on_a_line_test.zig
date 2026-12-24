@@ -63,6 +63,13 @@ fn lastLines() !void {
         .{ "at('<div style=\"display:inline-flex;flex-direction:column\" id=c><p>a</p><p>b</p></div>')", "40,15.5,40" },
         .{ "at('<div style=\"display:inline-grid\" id=c><p>a<br>c</p><p>b</p></div>')", "60,15.5,60" },
         .{ "at('<div class=b id=c><p>a</p><div style=\"display:flex;flex-direction:column\"><p>b</p><p>c</p></div></div>')", "60,35.5,60" },
+        // A table's lines are none of an inline-block's, which stands on its bottom edge then.
+        .{ "at('<div class=b id=c><div style=\"display:table-cell\">a<br>b</div></div>')", "40,40,44.5" },
+        .{ "at('<div class=b id=c><div style=\"display:table\"><p style=\"display:table-row\"><b style=\"display:table-cell\">a<br>b</b></p></div></div>')", "40,40,44.5" },
+        .{ "at('<div class=b id=c><p>x</p><div><div style=\"display:table-cell\">a<br>b</div></div></div>')", "60,15.5,60" },
+        // The other of the two where `baseline-source` names it (CSS Inline 3 4.2.1; Chrome and Firefox), whatever `overflow` says.
+        .{ "['', ';overflow:hidden'].map(s => at(`<div class=b id=c style=\"baseline-source:first${s}\"><p>a</p><p>b<br>c</p></div>`)).join(' ')", "60,15.5,60 60,15.5,60" },
+        .{ "['display:inline-block;overflow:hidden', 'display:inline-flex;flex-direction:column', 'display:inline-grid'].map(s => at(`<div id=c style=\"${s};baseline-source:last\"><p>a</p><p>b<br>c</p></div>`)).join(' ')", "60,55.5,60 60,55.5,60 60,55.5,60" },
         // One that becomes the other.
         .{ "const c = put('<div class=b id=c><p>a</p><p>b</p></div>'); const line = () => f($('b').getBoundingClientRect().bottom - c.getBoundingClientRect().top); const was = line(); c.style.display = 'inline-grid'; const now = line(); c.style.display = ''; [was, now, line()].join()", "35.5,15.5,35.5" },
     });
@@ -90,6 +97,10 @@ fn fields() !void {
         // A box to tick stands on its own edge, whatever its margins are.
         .{ "at('<input type=checkbox id=c style=\"height:40px;margin:5px 0 9px\">')", "40,40,54" },
         .{ "at('<input type=radio id=c style=\"height:40px;margin:5px 0 9px\">')", "40,40,54" },
+        // One that the page draws on its margin edge, as a picture.
+        .{ "['checkbox', 'radio'].map(t => at(`<input type=${t} id=c style=\"height:40px;margin:5px 0 9px;appearance:none\">`)).join(' ')", "40,49,58.5 40,49,58.5" },
+        // A control and a picture are on the line in what would be a part of a table (CSS Tables 3 2.1; Safari and Chrome leave out some).
+        .{ "['<input type=button value=a', '<input', '<input type=file', '<img src=\"data:,\" width=9 height=9'].map(e => ['table-row', 'table-cell', 'table-caption', 'table-column'].map(d => { H.innerHTML = `${e} style=\"display:${d}\">${e} style=\"display:${d}\">`; const [a, b] = H.children; return a.getBoundingClientRect().y === b.getBoundingClientRect().y && a.getBoundingClientRect().x < b.getBoundingClientRect().x; }).join()).join(' ')", "true,true,true,true true,true,true,true true,true,true,true true,true,true,true" },
     });
 }
 
