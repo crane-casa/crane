@@ -239,9 +239,13 @@ fn wordIn(arena: std.mem.Allocator, text: *const find_in_page.Shown, paragraph: 
     starts[chars.len] = bytes.items.len;
     const word = @import("word_navigation.zig").wordAt(bytes.items, starts[paragraph.at - paragraph.span[0]], is_behind);
     if (word[0] == word[1]) return null;
-    const first = std.sort.lowerBound(usize, starts, word[0], std.math.order);
-    const last = std.sort.lowerBound(usize, starts, word[1], std.math.order);
+    const first = std.sort.lowerBound(usize, starts, word[0], order);
+    const last = std.sort.lowerBound(usize, starts, word[1], order);
     return .{ paragraph.span[0] + first, paragraph.span[0] + last };
+}
+
+fn order(a: usize, b: usize) std.math.Order {
+    return std.math.order(a, b);
 }
 
 fn select(selection: *Instance, anchor: Position, focus: Position) void {
