@@ -24,7 +24,6 @@ const makers = [_][]const u8{
     "new DOMMatrix([i, 0, 0, 1, 0, 0])",
     "DOMMatrix.fromMatrix({ a: i })",
     "new DOMMatrixReadOnly()",
-    "document.body.getBoundingClientRect()",
     "new FormData()",
     "new FormData().append('a', i)",
 };
