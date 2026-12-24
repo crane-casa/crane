@@ -15,7 +15,7 @@ test "a rule with `all` that comes into a sheet that animates nothing is seen, a
         \\  const color = () => getComputedStyle(e).color, bad = [];
         \\  if (color() !== 'rgb(1, 2, 3)') bad.push('at first ' + color());
         \\  const s = style.sheet;
-        \\  for (const rule of ['.a { all: initial }', '@media all { .a { all: revert } }', '.a { & .b { all: unset } }', '.a { color: red; all: initial }']) {
+        \\  for (const rule of ['.a { all: initial }', '@media all { .a { all: revert } }', '.a { &.a { all: unset } }', '.a { color: red; all: initial }']) {
         \\    s.insertRule(rule, s.cssRules.length);
         \\    if (color() !== 'rgb(0, 0, 0)') bad.push(rule + ' gives ' + color());
         \\    s.deleteRule(s.cssRules.length - 1);
