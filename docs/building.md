@@ -124,7 +124,7 @@ Leaving the checks out of anything else, Crane's own C++ above all, is a new dec
 
 The configure step refuses a build that differs from its configuration here, by name: `wpt_runner compiles the engine's header code with the C sanitizer's checks; its modes say without`.
 
-V8's own `CHECK`s are all in the archives, and they are silent: one that fails ends the process in a trap (SIGTRAP), with no message, as Chrome's V8 does (`is_official_build`; the profiles fit only code of that shape). What it was is in a list instead, below.
+V8's own `CHECK`s are all in the archives, and they are silent: one that fails ends the process in a trap (SIGTRAP), with no message, as Chrome's V8 does (`is_official_build`; the profiles fit only code of that shape). What it was is in a list instead, `checks.tsv` beside the archives. The test runner reads it when a test ends so and prints the check above the trace; the crash banner does where the list lies beside the program; and one command reads a crash log's entry, below.
 
 ### A crash of a release
 
