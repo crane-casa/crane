@@ -1714,6 +1714,7 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
         .repo = repo,
         .info_path = info_path,
         .debug = if (t.builder == .macos) .dsym else .debuglink,
+        .engine_dir = engine_dir,
     };
     try Io.Dir.cwd().createDirPath(io, out);
     for ([_]package.Asset{ .cli, .symbols, .lib }) |kind| {

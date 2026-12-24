@@ -155,6 +155,7 @@ fn assetMembers(a: std.mem.Allocator, io: Io, dir: Io.Dir, asset: package.Asset,
         .repo = base,
         .info_path = try std.fs.path.join(a, &.{ base, "x.info" }),
         .debug = debug,
+        .engine_dir = try std.fs.path.join(a, &.{ base, "engine" }),
     });
     const out = try std.fs.path.join(a, &.{ base, try std.fmt.allocPrint(a, "{t}.tar.gz", .{asset}) });
     _ = try package.write(testing.allocator, io, out, try package.topDirectory(a, asset, "nightly-2026-12-08", "macos-arm64"), list);
@@ -211,6 +212,23 @@ test "the symbols asset holds only the debug information, beside where the progr
         try package.topDirectory(a, .symbols, "nightly-2026-12-08", "linux-x86_64"),
     );
     try testing.expectEqualStrings("crane-nightly-2026-12-08-linux-x86_64-symbols", try package.assetName(a, .symbols, "nightly-2026-12-08", "linux-x86_64"));
+}
+
+test "the symbols asset has the list of the engine's checks beside the program, where the engine's archives come with one (GitHub #51)" {
+    const io = testing.io;
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try fakeBuild(io, tmp.dir, .nightly);
+    // Where `zig build crash-symbols` looks for it (tools/crash_lines.zig, `checks_name`).
+    const list = "bin/v8-checks.tsv";
+    try testing.expect(!contains(try assetMembers(a, io, tmp.dir, .symbols, .nightly, .debuglink), list));
+    try tmp.dir.createDirPath(io, "engine");
+    try tmp.dir.writeFile(io, .{ .sub_path = "engine/checks.tsv", .data = "# crane-v8-checks/1\n" });
+    for ([_]package.Debug{ .dsym, .debuglink }) |debug| try testing.expect(contains(try assetMembers(a, io, tmp.dir, .symbols, .nightly, debug), list));
+    for ([_]package.Asset{ .cli, .lib }) |asset| try testing.expect(!contains(try assetMembers(a, io, tmp.dir, asset, .nightly, .debuglink), list));
 }
 
 test "the library asset: the self-contained archive, its link line, the header and the notices - no snapshot file, it is built into the archive (queue 268, #116, #211)" {

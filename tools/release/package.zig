@@ -20,6 +20,8 @@ pub const Layout = struct {
     /// binary: a macOS dSYM bundle, or a Linux .debug file the binary's
     /// .gnu_debuglink names (tools/release/strip.zig).
     debug: Debug,
+    /// The engine's archives that the program links.
+    engine_dir: []const u8,
 };
 
 pub const Debug = enum { dsym, debuglink };
