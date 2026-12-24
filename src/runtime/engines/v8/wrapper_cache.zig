@@ -4247,6 +4247,7 @@ pub const WrapperCache = struct {
         if (self.registered and !counted) noteWrapped(isolate, entry, facts);
 
         if (entry.bits.boxed) return wrapper;
+        if (!self.world and !counted) entry.bits.lone = plainFactsOf(instance).isLone(instance);
         // The record's reference holds the wrapper from here; until here the
         // caller's box did, across everything above that allocates.
         v8.v8_Object_Dispose(wrapper);

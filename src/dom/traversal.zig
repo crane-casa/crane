@@ -46,6 +46,10 @@ pub const TreeWalkerSetUp = *const fn (
     filter: ?runtime.BorrowedCallbackInterface,
 ) anyerror!void;
 
+/// What a walker and an iterator with no filter are made with (an interface's `initWith`): the node to stand at, and the kinds of nodes
+/// to show.
+pub const Walk = struct { root: *NodeBase, what_to_show: u32 };
+
 pub const NodeIteratorSteps = struct {
     set_up: NodeIteratorSetUp,
     pre_remove: *const fn (*runtime.Instance, *runtime.Instance) void,

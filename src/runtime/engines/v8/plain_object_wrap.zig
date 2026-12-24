@@ -85,6 +85,11 @@ pub const Facts = struct {
         if (comptime builtin.mode == .debug) invariant.assert(code == wrapper_cache.heldNow(instance), @src());
         return .{ .held = .of(code), .bits = self.bits | @as(u32, @intFromBool(told.lone)) << comptime @bitOffsetOf(wrapper_cache.Cell.Bits, "lone") };
     }
+
+    /// `Cell.Bits.lone` of a record made for `instance` step by step.
+    pub fn isLone(self: *const Facts, instance: *const runtime.Instance) bool {
+        return @as(wrapper_cache.Cell.Bits, @bitCast(self.of(instance).bits)).lone;
+    }
 };
 
 /// A realm's interfaces whose objects are no nodes and whose wrapper is a copy: a field of the realm's WrapperCache.

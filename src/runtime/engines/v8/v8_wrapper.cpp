@@ -8340,14 +8340,8 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         // of either (Blink's ToAnyScriptWrappable, the same read; the dying
         // wrapper's CppHeap pointer still reads it), and the anchor says which.
         CraneWrappable* found = Object::Unwrap<CraneWrappable>(isolate_, traced, crane_tags::kDroppableAnchorRange);
-        if (!found) {
-            resetKeptObject(traced);
-            return;
-        }
-        if (namesCell(found)) {
-            resetPlatformRoot(static_cast<PlatformAnchor*>(found), traced);
-            return;
-        }
+        if (!found) [[unlikely]] return resetKeptObject(traced);
+        if (namesCell(found)) return resetPlatformRoot(static_cast<PlatformAnchor*>(found), traced);
         NodeAnchor* anchor = static_cast<NodeAnchor*>(found);
         void* slot = anchor ? anchor->slot_ : nullptr;
         TracedReference<Object>* reference = static_cast<TracedReference<Object>*>(slot);
@@ -8462,19 +8456,28 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
     /// the cache
     /// keeps (pending activity, a window's Location) is held by a strong
     /// handle beside the reference, so V8 never offers it here.
-    void resetPlatformRoot(PlatformAnchor* anchor, const TracedReference<Object>& traced) {
+    ///
+    /// In line: two functions saved the same registers one after the other,
+    /// once for each object that a page dropped.
+    V8_INLINE void resetPlatformRoot(PlatformAnchor* anchor, const TracedReference<Object>& traced) {
         CraneWrapperCell* cell = anchor->cell();
         // (V8's handle is the record's: its node, which `==` would read to ask whose object it is.)
-        if (!cell || !sameHandle(cell->wrapper, traced)) {
-            fprintf(stderr, "v8_wrapper: ResetRoot for a platform object's wrapper whose cache record does not hold it\n");
-            abort();
-        }
+        if (!cell || !sameHandle(cell->wrapper, traced)) [[unlikely]] heldByNoRecord();
         cell->wrapper.Reset();
         IsolateData* record = isolateData(isolate_);
-        if (!record) return anchor->sever();
+        if (!record) [[unlikely]] return anchor->sever();
         // Which severs it.
         record->spare_anchors.add(anchor);
-        if (waitsForTheOthers(record, cell)) [[likely]] return;
+        if (!waitsForTheOthers(record, cell)) [[unlikely]] droppedAlone(record, cell);
+    }
+
+    [[noreturn]] V8_NOINLINE static void heldByNoRecord() {
+        fprintf(stderr, "v8_wrapper: ResetRoot for a platform object's wrapper whose cache record does not hold it\n");
+        abort();
+    }
+
+    /// `cell`'s wrapper was dropped in a collection whose end nobody hears.
+    V8_NOINLINE static void droppedAlone(IsolateData* record, CraneWrapperCell* cell) {
         record->node_wrappers_dropped += 1;
         platformWrapperDied(record, cell);
         oweDrain(record);
