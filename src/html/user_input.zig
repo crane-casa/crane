@@ -2804,9 +2804,8 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         // Where a key takes the caret by lines, in a read-only field too (GitHub
         // #995).
         if (caretMotion(target, key, modifiers)) |motion| {
-            // The arrows step a number, which is not theirs here (HTML 4.10.5.1.12
-            // leaves the control to the user agent): its caret stays.
-            if (isNumberInput(target) and (motion == .line_up or motion == .line_down)) return;
+            // Up and down step a number (HTML 4.10.5.1.12 leaves the control to the user agent).
+            if (isNumberInput(target) and (motion == .line_up or motion == .line_down)) return stepNumber(target, motion == .line_up);
             return moveTextControlByLines(keyboard, target, motion, modifiers.shift);
         }
         // SD1-TEXTCONTROL-WORD-KEYS: navigation also applies to readonly
@@ -3629,6 +3628,30 @@ fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_t
         }
     }
     _ = fireInputEvent(target, "input", input_type, if (carriesData(input_type)) text else null);
+}
+
+/// The user steps the number of `target`, a number field, up or down by a key (GitHub #1035).
+/// It is an edit that the page hears of and may cancel, and it is committed at once: a
+/// `change` at each press.
+///
+/// HTML leaves the control to the browser, and the two that have such keys say it in two ways.
+/// Chrome's beforeinput is an `insertText` that a page can cancel, and its input a plain Event
+/// without a kind. Firefox's two are `insertReplacementText` with the new number as their data,
+/// which cannot be cancelled. Here it is Firefox's kind, which tells a page that follows the
+/// edits of a field what became of the text, with Chrome's cancel, as every other edit of a
+/// field has it.
+fn stepNumber(target: *Instance, up: bool) void {
+    if (!isMutable(target)) return;
+    var number = (dom.form_controls.steppedValue(target, up) catch return) orelse return;
+    defer number.deinit(target.ctx.allocator);
+    const text = number.asSlice();
+    if (!fireInputEvent(target, "beforeinput", "insertReplacementText", text)) return;
+    if (!isConnected(target) or !isNumberInput(target)) return;
+    focus.willEditByUser(target);
+    const end = form_associated.utf16Length(text);
+    if (!(dom.form_controls.userEdit(target, .{ .text = text, .selection_start = end, .selection_end = end }) catch return)) return;
+    _ = fireInputEvent(target, "input", "insertReplacementText", text);
+    if (isConnected(target)) focus.commitUserEdit(target);
 }
 
 /// Whether a text control's beforeinput and input of `input_type` carry the

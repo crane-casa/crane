@@ -54,6 +54,9 @@ pub const Control = struct {
     user_edit: ?*const fn (element: *runtime.Instance, edit: UserEdit) anyerror!void = null,
     /// For an input, to read and to write; null for want of memory.
     parts_caret: ?*const fn (element: *runtime.Instance) ?*PartsCaret = null,
+    /// For an input: its number's text one step up or down, as `editor_text`'s; null where the
+    /// number stays what it is.
+    stepped_value: ?*const fn (element: *runtime.Instance, up: bool) anyerror!?runtime.DOMString = null,
     /// Owned with element.ctx.allocator; the caller must deinit the result.
     editor_text: ?*const fn (element: *runtime.Instance) anyerror!runtime.DOMString = null,
     /// The text control selection over the editor text, in UTF-16 code
@@ -193,6 +196,15 @@ pub fn userEdit(element: *runtime.Instance, edit: UserEdit) anyerror!bool {
 pub fn partsCaret(element: *runtime.Instance) ?*PartsCaret {
     for (controls.read().slice()) |control| {
         if (control.parts_caret) |caret| if (control.is(element)) return caret(element);
+    }
+    return null;
+}
+
+/// What a key that steps a number field makes of its value (HTML 4.10.5.1.12): the caller's to
+/// end. Null where it stays what it is, and for what is no number field.
+pub fn steppedValue(element: *runtime.Instance, up: bool) anyerror!?runtime.DOMString {
+    for (controls.read().slice()) |control| {
+        if (control.stepped_value) |step| if (control.is(element)) return step(element, up);
     }
     return null;
 }
