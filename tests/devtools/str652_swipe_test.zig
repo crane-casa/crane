@@ -242,7 +242,7 @@ test "a finger that slides along a range control moves its value, and one that g
     });
 }
 
-test "two fingers slide two range controls at once" {
+test "two fingers slide two range controls at once, and one that is cancelled commits to nothing" {
     var f: Fixture = .{};
     try f.start(.{}, &pages);
     defer f.stop();
@@ -253,4 +253,10 @@ test "two fingers slide two range controls at once" {
     try touch(&f, "touchMove", &.{ .{ 60, 30 }, .{ 80, 230 } });
     try touch(&f, "touchEnd", &.{});
     try testing.expectEqualStrings("28 39", try f.evaluate("a.firstChild.value + ' ' + x.firstChild.value"));
+    // A touch that is cancelled leaves the value where it is, and commits to nothing.
+    _ = try f.evaluate("a.addEventListener('change', () => said.push('change')); heard()");
+    try touch(&f, "touchStart", &.{.{ 80, 30 }});
+    try touch(&f, "touchMove", &.{.{ 20, 30 }});
+    try touch(&f, "touchCancel", &.{});
+    try testing.expectEqualStrings("7 pointerdown; touchstart 80,30; pointermove 20,30; touchmove 20,30; pointercancel; lostpointercapture; pointerout", try f.evaluate("a.firstChild.value + ' ' + heard()"));
 }

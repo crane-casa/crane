@@ -1960,8 +1960,9 @@ fn touchFrameSteps(points: []const *Pointer, modifiers: Modifiers) void {
     for (points) |point| if (point.touch_change == .released or point.touch_change == .cancelled) {
         const held = point.slider orelse continue;
         point.slider = null;
-        // A canceled touchend is no commitment to the value, in Chrome and Firefox.
-        if (!point.touch_canceled) held.end();
+        // A touch that was cancelled commits to no value, nor does a touchend that the page
+        // cancels, in Chrome.
+        if (point.touch_change == .released and !point.touch_canceled) held.end();
     };
     // A tap: the one contact of its gesture lifted where it went down.
     for (points) |point| {
