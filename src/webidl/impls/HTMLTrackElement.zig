@@ -334,6 +334,7 @@ pub fn deinit(instance: *runtime.Instance) void {
         // reaches.
         Registry.remove(instance);
         self.cancel();
+        self.kept.endHandOut(instance, track_slot);
         if (self.trackOf()) |track| self.kept.release(track, hooks.trackElementDestroyed);
         self.activity.detach();
         self.activity.maybeFree();
@@ -382,6 +383,7 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 pub fn get_track(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return ensureTrack(instance);
 }
+const track_slot: engine.TracedSlot = .{ .name = "track" };
 fn ensureTrack(instance: *runtime.Instance) !*runtime.Instance {
     const self = data(instance);
     if (self.trackOf()) |track| return track;
@@ -400,7 +402,7 @@ fn ensureTrack(instance: *runtime.Instance) !*runtime.Instance {
     self.kept.made(track);
     // Kept only once the edge is drawn (lane traceerr1): a failed one frees
     // the track, and the next read makes another.
-    self.kept.handOut(instance, track, .{ .name = "track" }) catch |err| {
+    self.kept.handOut(instance, track, track_slot) catch |err| {
         self.kept.releaseOwned(track);
         return err;
     };

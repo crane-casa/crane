@@ -321,12 +321,14 @@ pub const Function = struct {
             t = scaled - @as(f64, @floatFromInt(index));
         }
         t = std.math.clamp(t, 0, 1);
-        if (self.calc_mode == .spline) {
-            // keySplines: the segment's cubic Bezier from its unit input
-            // time to its unit output time (P0 = 0,0 and P3 = 1,1).
-            t = easing.evaluateFunction(.{ .cubic = self.key_splines.items[index] }, t, false);
-        }
+        if (self.calc_mode == .spline) t = self.eased(index, t);
         return .{ .from = index, .to = index + 1, .t = t };
+    }
+
+    /// keySplines: the cubic Bezier of the segment at `index`, from its unit
+    /// input time to its unit output time (P0 = 0,0 and P3 = 1,1).
+    fn eased(self: *const Function, index: usize, t: f64) f64 {
+        return easing.evaluateFunction(.{ .cubic = self.key_splines.items[index] }, t, false);
     }
 
     /// Whether a from-to or to-animation sampled discretely has switched to
@@ -365,8 +367,15 @@ pub const Function = struct {
     /// svg_animation_element.cc at chromium 9f66860a (LGPL: the algorithm
     /// is reproduced, no code copied); WebKit Source/WebCore/svg/properties/
     /// SVGAnimationDiscreteFunction.h, svg/SVGAnimateElementBase.cpp and
-    /// svg/SVGAnimationElement.cpp at f8feccb8. Their calcMode spline with
-    /// keyTimes applies the bezier before step 3 (queue 199, not here).
+    /// svg/SVGAnimationElement.cpp at f8feccb8.
+    ///
+    /// calcMode spline with keyTimes: step 3 takes the eased percentage, so
+    /// the value switches where a number animated by the same keySplines
+    /// passes its middle, as a discrete CSS property does under a timing
+    /// function (GitHub #142; asked of Chrome 160 and Safari 27.3). By SVG
+    /// Animations 2 2.10 the calcMode of such a type is ignored, and Firefox
+    /// 162 has "to" from the second key time on, which is the end. Without
+    /// keyTimes all three switch at the half.
     fn fromToSwitched(self: *const Function, p: f64) bool {
         if (self.written_calc_mode == .discrete) {
             // 1. (A from-to or to keyTimes list has exactly two values,
@@ -376,6 +385,7 @@ pub const Function = struct {
             return p >= 0.5;
         }
         // 3.
+        if (self.written_calc_mode == .spline and self.key_times.items.len != 0) return self.eased(0, p) > 0.5;
         return p > 0.5;
     }
 };

@@ -1339,16 +1339,9 @@ fn isPoisoned(address: usize) bool {
         (address & 0xFFFF000000000000) == 0xaaaa000000000000;
 }
 
-/// A getter's failure: thrown in the getter's realm (`error_realm`), but
-/// NotImplemented reads undefined.
+/// A getter's failure: thrown in the getter's realm (`error_realm`).
 pub fn getterFailed(info: *const v8.FunctionCallbackInfo, err: anyerror, error_realm: *ErrorRealm) void {
     const isolate_inner = info.getIsolate();
-    if (err == error.NotImplemented) {
-        // For WPT constructor tests, don't throw for unimplemented properties
-        // when they are accessed during global object enumeration
-        conv.setReturnUndefined(info);
-        return;
-    }
     // The error is the getter's realm's - a SecurityError
     // too (throwMemberError says why): the cross-origin
     // checks are V8's [cross_origin_objects]. Without them,
@@ -1879,7 +1872,7 @@ pub fn setDirectResult(info: *const v8.FunctionCallbackInfo, comptime T: type, v
 /// Set the String of the code units the WTF-8 `bytes` encode as the call's
 /// return value (WebIDL 3.2.10: "the String value that represents the same
 /// sequence of code units"). ASCII is made with NewFromOneByte (a copy, no
-/// decode), well-formed UTF-8 with NewFromUtf8, both in V8's callback scope;
+/// decode), well-formed UTF-8 by v8_wrapper.cpp's stringOfUtf8, both in V8's callback scope;
 /// bytes with a surrogate code point keep `conv.newStringFromWtf8`'s two-byte
 /// path and its Global, the one the result had before (rare: a lone
 /// surrogate in a DOM string).

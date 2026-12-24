@@ -5300,19 +5300,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // As binding_plumbing.attributeGetter's `read`: the allocator is
             // captured before the getter, which may end the context.
             const cleanup_allocator = instance.ctx.allocator;
-            const value: PayloadType = if (comptime @typeInfo(ReturnType) == .error_union)
-                getter(instance) catch |err| {
-                    // A getter not implemented reads undefined
-                    // (binding_plumbing.getterFailed), and so does its
-                    // member here; any other error is toJSON's exception.
-                    if (err != error.NotImplemented) return err;
-                    const undefined_value = v8.v8_Undefined(isolate) orelse return;
-                    conv.defineMember(context, result, key, undefined_value);
-                    v8.v8_Global_Dispose(undefined_value);
-                    return;
-                }
-            else
-                getter(instance);
+            const value: PayloadType = if (comptime @typeInfo(ReturnType) == .error_union) try getter(instance) else getter(instance);
             defer binding_plumbing.freeGetterResult(PayloadType, value, cleanup_allocator);
             const v8_value = binding_plumbing.getterResultValue(
                 PayloadType,
@@ -6233,7 +6221,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // The names, when there is an index to list them behind (with
             // none, no supported name either: each names an indexed one).
             var names: VisibleNames = if (comptime lists_names_behind_indices)
-                (if (length > 0) VisibleNames.of(instance, info, isolate) else .{})
+                (if (length > 0) VisibleNames.of(instance, info, isolate, @intCast(length)) else .{})
             else
                 .{};
             defer names.deinit();
@@ -6859,6 +6847,17 @@ pub fn V8Interface(comptime Interface: type) type {
 
             fn of(self: *IndexName, index: u32) []const u8 {
                 return std.fmt.bufPrint(&self.buffer, "{d}", .{index}) catch |err| invariant.unexpected(err, @src());
+            }
+
+            /// The array index (ES 6.1.7) that `text` is the name of; null for another name.
+            fn parse(text: []const u8) ?u32 {
+                if (text.len == 0 or text.len > 10 or (text[0] == '0' and text.len > 1)) return null;
+                var index: u64 = 0;
+                for (text) |c| {
+                    if (!std.ascii.isDigit(c)) return null;
+                    index = index * 10 + (c - '0');
+                }
+                return if (index < std.math.maxInt(u32)) @intCast(index) else null;
             }
         };
 
@@ -7722,6 +7721,24 @@ pub fn V8Interface(comptime Interface: type) type {
             return namedDelete(info, key.of(index));
         }
 
+        /// `isListed`'s `indices` for the named enumerator. A name that is an
+        /// array index is the indexed enumerator's to list, or nobody's: V8
+        /// has it as a number then, and a string here would be another key
+        /// (GitHub #966). One past the indices is no property of O's
+        /// (LegacyPlatformObjectGetOwnProperty step 1.3), so nothing is
+        /// missing where V8 asks here alone: it wants enumerable keys then.
+        const indices_of_the_other: u32 = if (lists_names_behind_indices) std.math.maxInt(u32) else 0;
+
+        /// Whether O's own keys have the supported property name `text`: "each P of O's supported property names that is visible
+        /// according to the named property visibility algorithm" (3.9.6 step 3), for both enumerators, in both ways to list. An
+        /// array index below `indices` is no name of O's: the indexed property is its own, and hides it (3.9.7 step 2).
+        inline fn isListed(instance: *runtime.Instance, info: *const anyopaque, text: []const u8, indices: u32) bool {
+            if (indices > 0) if (IndexName.parse(text)) |index| if (index < indices) return false;
+            if (comptime hides_no_name) return true;
+            const state = NameState.of(instance, info, text);
+            return !state.own and (named_properties_mask or !state.in_prototype_chain);
+        }
+
         /// [[OwnPropertyKeys]] (3.9.6) step 3 for the named interceptor: the
         /// supported property names that are visible, in their order - and
         /// only names. Step 2's indices are the indexed interceptor's
@@ -7754,7 +7771,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // Array::Set copy what they are given.
             const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
             defer v8.v8_Context_Dispose(v8_context);
-            var names = VisibleNames.of(instance, info, isolate);
+            var names = VisibleNames.of(instance, info, isolate, indices_of_the_other);
             defer names.deinit();
             const result_arr = v8.v8_Array_New(isolate, @intCast(names.keys.items.len));
             defer v8.v8_Array_Dispose(result_arr);
@@ -7785,10 +7802,7 @@ pub fn V8Interface(comptime Interface: type) type {
             var visible: usize = 0;
             for (names) |given| {
                 const text = given.asSlice();
-                if (comptime !hides_no_name) {
-                    const state = NameState.of(instance, info, text);
-                    if (state.own or !named_properties_mask and state.in_prototype_chain) continue;
-                }
+                if (!isListed(instance, info, text, indices_of_the_other)) continue;
                 items[visible] = webidl_conversions.textItem(text) orelse return false;
                 visible += 1;
             }
@@ -7799,13 +7813,13 @@ pub fn V8Interface(comptime Interface: type) type {
         /// [LegacyOverrideBuiltIns], and one that has a named setter besides has no String property of its own (named_members.zig).
         const hides_no_name = named_properties_mask and has_named_setter;
 
-        /// O's visible supported property names (WebIDL 3.9.6 step 3), in
-        /// order, as V8 strings: none when the list could not be made.
+        /// O's supported property names that its own keys have (`isListed`),
+        /// in order, as V8 strings: none when the list could not be made.
         const VisibleNames = struct {
             keys: std.ArrayListUnmanaged(*v8.Value) = .empty,
             allocator: std.mem.Allocator = undefined,
 
-            fn of(instance: *runtime.Instance, info: *const anyopaque, isolate: *v8.Isolate) VisibleNames {
+            fn of(instance: *runtime.Instance, info: *const anyopaque, isolate: *v8.Isolate, indices: u32) VisibleNames {
                 const alloc = runtime.allocatorOf(instance);
                 var found: VisibleNames = .{ .allocator = alloc };
                 const names = Interface.getSupportedPropertyNames(instance, alloc) catch return found;
@@ -7815,9 +7829,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
                 for (names) |prop_name| {
                     const text = prop_name.asSlice();
-                    const state = NameState.of(instance, info, text);
-                    if (state.own) continue;
-                    if (!named_properties_mask and state.in_prototype_chain) continue;
+                    if (!isListed(instance, info, text, indices)) continue;
                     const v8_str = conv.newStringFromWtf8(isolate, text) orelse continue;
                     found.keys.append(alloc, v8_str) catch v8.v8_Value_Dispose(v8_str);
                 }

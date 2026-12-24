@@ -522,7 +522,7 @@ pub fn direct_initEvent(event: @import("dom").ToWrite(State), @"type": *@import(
 /// the shadow root's mode is "closed" that are not reachable from event's
 /// currentTarget.
 pub fn call_composedPath(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const internal = getInternal(instance) orelse return error.NotImplemented;
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
     var composed_path = infra.List(*runtime.Instance).init(runtime.allocatorOf(instance));
     defer composed_path.deinit();
     try composePath(internal, &composed_path);
