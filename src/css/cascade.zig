@@ -302,6 +302,9 @@ pub const Dependencies = struct {
     /// non-inherited values too (Blink HasExplicitInheritance +
     /// NonInheritedEqual, WebKit hasExplicitlyInheritedProperties).
     parent_non_inherited: bool = false,
+    /// `adjust` gave a longhand another value than its declarations did: what
+    /// they gave cannot be read from the style any more. Not an input.
+    adjusted: bool = false,
 
     /// No element-specific input was read.
     pub fn cacheable(self: Dependencies) bool {
@@ -692,14 +695,16 @@ fn collectCustomCandidates(allocator: Allocator, matched: []const Matched) Alloc
 /// that property's head. Candidate order and borrowed Source identity stay
 /// unchanged; the separate links keep Candidate at 32 bytes.
 pub const CandidateIndex = struct {
-    const none = std.math.maxInt(usize);
-    heads: [Longhand.count]usize = @splat(none),
-    links: []usize,
+    /// A candidate's position. Written over the whole at every cascade.
+    pub const At = u32;
+    const none = std.math.maxInt(At);
+    heads: [Longhand.count]At = @splat(none),
+    links: []At,
     /// The longhands with a chain (a logical one until merge moves it).
     declared: LonghandSet = .empty,
 
-    fn init(candidates: []const Candidate, links: []usize) CandidateIndex {
-        invariant.assert(candidates.len == links.len, @src());
+    fn init(candidates: []const Candidate, links: []At) CandidateIndex {
+        invariant.assert(candidates.len == links.len and candidates.len < none, @src());
         var index: CandidateIndex = .{ .links = links };
         // Candidates are already strongest-first. Prepending backwards
         // preserves that order, including equal-priority declarations.
@@ -708,7 +713,7 @@ pub const CandidateIndex = struct {
             i -= 1;
             const property = @backingInt(candidates[i].decl.longhand);
             links[i] = index.heads[property];
-            index.heads[property] = i;
+            index.heads[property] = @intCast(i);
             index.declared.insert(candidates[i].decl.longhand);
         }
         return index;
@@ -782,7 +787,7 @@ fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomRepo
     const lists = scratch.over(allocator);
     var candidates = try collectCandidates(lists, matched, if (ctx.highlight) &highlight_settable else appliesTo(ctx.pseudo));
     defer candidates.deinit(lists);
-    const links = try lists.alloc(usize, candidates.items.len);
+    const links = try lists.alloc(CandidateIndex.At, candidates.items.len);
     defer lists.free(links);
     // Custom properties: only when a matched block declares one - from the
     // store cache when an element with the same inputs resolved them already
@@ -859,6 +864,132 @@ fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomRepo
         });
     };
     if (comptime builtin.mode == .debug) if (stored != null) storeCheck(ctx, matched, style);
+    return style;
+}
+
+/// The longhands of which a style attribute's declaration is computed by
+/// itself (`declareOver`): no child has the value, and no other longhand's
+/// computed value hangs on it but by the adjustments (`adjusting`).
+const over_rules: LonghandSet = blk: {
+    @setEvalBranchQuota(100_000);
+    var set: LonghandSet = .empty;
+    for (0..Longhand.count) |i| {
+        const l: Longhand = @fromBackingInt(@intCast(i));
+        if (!l.inherited() and !isHighPriority(l) and l != .appearance and l != .overlay) set.insert(l);
+    }
+    break :blk set;
+};
+
+/// What the adjustments read (`Builder.adjust`): one of these computed anew
+/// has them made anew.
+const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility });
+
+/// Whether `own`, a style attribute, may be computed over the style that the
+/// rules alone make of its element (`declareOver`), as far as it says itself.
+pub fn standsOver(own: *const DeclarationBlock) bool {
+    if (own.custom_count != 0) return false;
+    var it = own.typed();
+    while (it.next()) |d| {
+        if (d.important or !over_rules.contains(d.longhand) or rollsBack(d.value)) return false;
+    }
+    return true;
+}
+
+/// Whether `assigned` is what the declarations below it say.
+fn rollsBack(assigned: properties.Assigned) bool {
+    return assigned == .css_wide and switch (assigned.css_wide) {
+        .initial, .inherit, .unset => false,
+        .revert, .revert_layer, .revert_rule => true,
+    };
+}
+
+/// What a style that rules alone made does not say of itself, for `declareOver`.
+pub const RulesFacts = struct {
+    /// `Dependencies.adjusted`.
+    adjusted: bool,
+    /// One of the rules' declarations is important.
+    important: bool,
+
+    pub fn of(matched: []const Matched, dependencies: Dependencies) RulesFacts {
+        return .{ .adjusted = dependencies.adjusted, .important = important: {
+            for (matched) |*m| {
+                var it = m.block.typed();
+                while (it.next()) |d| if (d.important) break :important true;
+            }
+            break :important false;
+        } };
+    }
+};
+
+/// The style that a cascade of `matched` and `own` gives, `own` the style
+/// attribute (which `standsOver`), where `rules` is the one that `matched` alone
+/// gives under the same parent: `rules` with what `own` declares computed over
+/// it. Null where the two are not known to be one, and the cascade has to run.
+///
+/// An element's rules are what it has in common with others, and their style is
+/// kept for them (dom/style/matched_properties_cache.zig); its style attribute is
+/// its own: where a script put it, how wide a bar is. A cascade of both computed
+/// every declaration of the rules again for each such element. Blink applies a
+/// style attribute over the element's own last style, where nothing else changed
+/// and no value depends on another (CanApplyStyleIncrementally,
+/// core/css/resolver/style_resolver.cc): the first style of each row, and what
+/// moves with another rule, is a cascade. Stylo keeps the values that no child
+/// takes by rule node, and passes over a style attribute only where that declares
+/// none of them (RuleCache::get_rule_node_for_cache, style/rule_cache.rs). WebKit
+/// does this for some presentation attributes: a style is kept for the other
+/// declarations, and theirs are applied over it (IsCacheable::Partially,
+/// Resolver::applyMatchedProperties, Source/WebCore/style/StyleResolver.cpp); a
+/// style attribute that a script wrote to makes a style nobody else's.
+pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts, matched: []const Matched, own: *const Matched) Allocator.Error!?*ComputedStyle {
+    // Forced colors change values once all of them are computed.
+    if (rules.flags.forced_colors_active or ctx.highlight) return null;
+    // Cascade 5 §6.1: it wins over what the rules say, except where one is of an
+    // outer tree (::part()), or important.
+    const strength = priority(own.source, false);
+    for (matched) |*m| if (priority(m.source, false) > strength) return null;
+    var builder: Builder = .{
+        .ctx = ctx,
+        .candidates = &.{},
+        .index = .{ .links = &.{} },
+        .writing_mode = rules.keyword(.writing_mode),
+        .direction = rules.keyword(.direction),
+        .used_scheme = rules.flags.used_color_scheme,
+        .font_size_done = true,
+        .line_height_done = true,
+        .appearance_state = .done,
+        .custom_stored = true,
+    };
+    defer builder.deinit();
+    var declared: LonghandSet = .empty;
+    var it = own.block.typed();
+    while (it.next()) |d| declared.insert(builder.target(d.longhand));
+    const adjusts = !declared.intersectWith(adjusting).eql(.empty);
+    if (adjusts and facts.adjusted) return null;
+    if (facts.important) for (matched) |*m| {
+        var others = m.block.typed();
+        while (others.next()) |d| if (d.important and declared.contains(builder.target(d.longhand))) return null;
+    };
+    const style = try rules.clone(ctx.allocator);
+    var made = false;
+    defer if (!made) style.destroy();
+    builder.style = style;
+    if (ctx.dependencies != null) builder.track();
+    if (ctx.custom_reads) |reads| reads.begin();
+    // The last declaration of a longhand is the one that counts.
+    const entries = own.block.entries.items;
+    var i = entries.len;
+    while (i > 0) {
+        i -= 1;
+        const d = if (entries[i] == .typed) &entries[i].typed else continue;
+        const l = builder.target(d.longhand);
+        if (!declared.contains(l)) continue;
+        declared.remove(l);
+        if (!try builder.storeAlone(l, d, &own.source)) return null;
+    }
+    if (adjusts) try builder.adjust();
+    // The rules' custom properties are the element's: what a var() here asked for.
+    if (ctx.custom_reads) |reads| style.custom_reads = reads.end(rules.custom_reads);
+    made = true;
     return style;
 }
 
@@ -2369,21 +2500,48 @@ const Builder = struct {
             // consumers. Only geometry lengths may remain unresolved; the
             // next retained candidate/default wins, with no hidden CSSOM history.
             const preflight = try self.resolvePending(c, l);
-            const assigned = preflight.assigned;
-            const geometry_length = geometryLength(l);
-            // Q25/Q83/Q88: this is the single unavailable-input decision,
-            // after pending substitution has selected just its live branch.
-            // Q59/Q92: a null font View is defensive; unavailable scalar
-            // inputs are already excluded by this same decision.
-            const unavailable = preflight.unavailable or (assigned == .value and
-                (assigned.value.needsUnavailableMetrics(geometry_length) or
-                    (self.ctx.random_base == null and assigned.value.needsRandomBase()) or
-                    (assigned.value == .font_size_adjust and assigned.value.font_size_adjust.fromFont() and
-                        (self.ctx.font_metric_ratios == null or @import("font_request.zig").fromComputed(self.style) == null))));
-            if (unavailable) continue;
-            return .{ .candidate = c, .assigned = assigned, .position = position };
+            if (preflight.unavailable or self.lacksInput(l, preflight.assigned)) continue;
+            return .{ .candidate = c, .assigned = preflight.assigned, .position = position };
         }
         return null;
+    }
+
+    /// Q25/Q83/Q88: this is the single unavailable-input decision,
+    /// after pending substitution has selected just its live branch.
+    /// Q59/Q92: a null font View is defensive; unavailable scalar
+    /// inputs are already excluded by this same decision.
+    inline fn lacksInput(self: *const Builder, l: Longhand, assigned: properties.Assigned) bool {
+        return assigned == .value and
+            (assigned.value.needsUnavailableMetrics(geometryLength(l)) or
+                (self.ctx.random_base == null and assigned.value.needsRandomBase()) or
+                (assigned.value == .font_size_adjust and assigned.value.font_size_adjust.fromFont() and
+                    (self.ctx.font_metric_ratios == null or @import("font_request.zig").fromComputed(self.style) == null)));
+    }
+
+    /// `declaration`, the one of `l` that wins, computed and stored. False where
+    /// the next one would win: it says so, or the element has not what it asks for.
+    fn storeAlone(self: *Builder, l: Longhand, declaration: *const Declaration, source: *const Source) Allocator.Error!bool {
+        const resolved_here = try self.resolvePending(.{ .decl = declaration, .priority = 0, .source = source }, l);
+        const assigned = resolved_here.assigned;
+        if (resolved_here.unavailable or self.lacksInput(l, assigned) or rollsBack(assigned)) return false;
+        var note: @import("math_values.zig").UnavailableNote = .{};
+        const outer = self.ctx.container;
+        defer self.ctx.container = outer;
+        if (self.ctx.container) |*input| input.note = &note;
+        const computed = try self.compute(l, switch (assigned) {
+            .value => |v| .{ .value = .{ .value = v, .position = 0, .source = .{ .tree_scope = source.tree_scope, .tree_count_allowed = source.tree_count_allowed } } },
+            .css_wide => |k| switch (k) {
+                .initial => .{ .initial = {} },
+                .inherit => .{ .inherit = {} },
+                else => self.unset(l),
+            },
+        });
+        if (unavailableContainerInput(note, geometryLength(l))) {
+            computed.release();
+            return false;
+        }
+        try self.style.set(l, computed);
+        return true;
     }
 
     fn mapLogicalChains(self: *Builder) void {
@@ -3056,7 +3214,14 @@ const Builder = struct {
         };
     }
 
-    /// The adjustments between computed values.
+    fn setAdjusted(self: *Builder, l: Longhand, v: Value) Allocator.Error!void {
+        if (computed_mod.identical(self.style.get(l), v)) return;
+        self.record("adjusted");
+        try self.style.set(l, v);
+    }
+
+    /// The adjustments between computed values. What they read, `adjusting`
+    /// holds.
     fn adjust(self: *Builder) Allocator.Error!void {
         const s = self.style;
         // Position 4 §3.1 "Top Layer Styling", for an element rendered in
@@ -3088,7 +3253,7 @@ const Builder = struct {
         // the table below" - blockified (Display 4 2.7).
         const position = s.keyword(.position);
         const out_of_flow = position == .absolute or position == .fixed;
-        if (out_of_flow) try s.set(.float, Value.kw(.none));
+        if (out_of_flow) try self.setAdjusted(.float, Value.kw(.none));
         const floated = s.keyword(.float) != .none;
         var display = s.display();
         // "A parent with a grid or flex display value blockifies the box's
@@ -3119,7 +3284,7 @@ const Builder = struct {
             display.inner = .flow_root;
             display.legacy_webkit_box = false;
         }
-        try s.set(.display, .{ .display = display });
+        try self.setAdjusted(.display, .{ .display = display });
 
         // Contain 2 §2: aliases share the computed flag set and shortest
         // serialization. No layout state or allocation is needed here.
@@ -3149,8 +3314,8 @@ const Builder = struct {
         const x_plain = ox == .visible or ox == .clip;
         const y_plain = oy == .visible or oy == .clip;
         if (!x_plain or !y_plain) {
-            try s.set(.overflow_x, Value.kw(fixOverflow(ox)));
-            try s.set(.overflow_y, Value.kw(fixOverflow(oy)));
+            try self.setAdjusted(.overflow_x, Value.kw(fixOverflow(ox)));
+            try self.setAdjusted(.overflow_y, Value.kw(fixOverflow(oy)));
         }
 
         // HTML 15.5.16: whether the element is rendered with base appearance
@@ -3695,7 +3860,7 @@ const cv1HasSourceApi = @hasDecl(Cv1Cascade, "TreeScopeRef") and
 fn cv1SourceSpecified(matched: []const Matched, longhand: Longhand, mode: Keyword, direction: Keyword) !Specified {
     var candidates = try Cv1Cascade.collectCandidates(testing.allocator, matched, null);
     defer candidates.deinit(testing.allocator);
-    const links = try testing.allocator.alloc(usize, candidates.items.len);
+    const links = try testing.allocator.alloc(CandidateIndex.At, candidates.items.len);
     defer testing.allocator.free(links);
     var builder = Builder{
         .ctx = .{ .allocator = testing.allocator, .parent = null },
@@ -3840,7 +4005,7 @@ fn cv1SourceInheritanceRoundTrip(allocator: Allocator) !void {
 test "cv1 index absent properties have empty heads without reading candidates" {
     if (comptime !@hasDecl(@This(), "CandidateIndex")) return error.CascadePropertyIndexMissing;
     const Index = @field(@This(), "CandidateIndex");
-    var no_links: [0]usize = .{};
+    var no_links: [0]CandidateIndex.At = .{};
     const index = Index.init(&.{}, &no_links);
     for (index.heads) |head| try testing.expectEqual(Index.none, head);
 }
@@ -4024,7 +4189,7 @@ test "ci1 nested component context copies its winning declaration source" {
     }};
     var candidates = try collectCandidates(allocator, &matched, null);
     defer candidates.deinit(allocator);
-    const links = try allocator.alloc(usize, candidates.items.len);
+    const links = try allocator.alloc(CandidateIndex.At, candidates.items.len);
     defer allocator.free(links);
     var builder = Builder{
         .ctx = .{ .allocator = allocator, .parent = null },
@@ -4074,7 +4239,7 @@ fn ci1NestedColorSource(allocator: Allocator, allowed: bool) !void {
     var probe: Probe = .{};
     var candidates = try collectCandidates(allocator, &matched, null);
     defer candidates.deinit(allocator);
-    const links = try allocator.alloc(usize, candidates.items.len);
+    const links = try allocator.alloc(CandidateIndex.At, candidates.items.len);
     defer allocator.free(links);
     var builder = Builder{
         .ctx = .{ .allocator = allocator, .parent = null, .tree_counts = .{ .context = &probe, .get = Probe.get } },
@@ -4121,7 +4286,7 @@ test "a defensive unavailable font-size-adjust computes as its inherited value" 
     // cascade's pick() normally excludes before computeValue is reached.
     const style = try ComputedStyle.initial(testing.allocator);
     defer style.destroy();
-    var no_links: [0]usize = .{};
+    var no_links: [0]CandidateIndex.At = .{};
     var builder: Builder = .{ .ctx = .{ .allocator = testing.allocator, .parent = parent }, .candidates = &.{}, .index = CandidateIndex.init(&.{}, &no_links), .style = style };
     defer builder.deinit();
     const v = try builder.computeValue(.font_size_adjust, from_font, .{});
@@ -4155,7 +4320,7 @@ fn withRegisteredHost(allocator: Allocator, registered: ?*registered_mod.Snapsho
     const matched = [_]Matched{.{ .block = &block, .source = .{ .origin = .author } }};
     var candidates = try collectCandidates(allocator, &matched, null);
     defer candidates.deinit(allocator);
-    const links = try allocator.alloc(usize, candidates.items.len);
+    const links = try allocator.alloc(CandidateIndex.At, candidates.items.len);
     defer allocator.free(links);
     var customs = try collectCustomCandidates(allocator, &matched);
     defer customs.deinit(allocator);
@@ -4197,7 +4362,7 @@ test "a referenced custom property resolves without the caller's attribute guard
     // property's computed value belongs to the element, so computing it on
     // demand starts WITHOUT the caller's attribute guards (attr-cycle.html
     // case 27); property guards still stack, so property cycles are caught.
-    var no_links: [0]usize = .{};
+    var no_links: [0]CandidateIndex.At = .{};
     var builder: Builder = .{ .ctx = .{ .allocator = testing.allocator, .parent = null }, .candidates = &.{}, .index = CandidateIndex.init(&.{}, &no_links) };
     defer builder.deinit();
     _ = try builder.guard(.property, "--x");
@@ -4426,7 +4591,7 @@ test "Host.attribute reads the element's attribute through content_attributes, n
     const matched = [_]Matched{.{ .block = &block, .source = .{ .origin = .author } }};
     var candidates = try collectCandidates(allocator, &matched, null);
     defer candidates.deinit(allocator);
-    const links = try allocator.alloc(usize, candidates.items.len);
+    const links = try allocator.alloc(CandidateIndex.At, candidates.items.len);
     defer allocator.free(links);
     var builder: Builder = .{
         .ctx = .{ .allocator = allocator, .parent = null, .content_attributes = .{ .context = &marker, .get = Attributes.get } },
