@@ -50,7 +50,7 @@ fn wrapperOf(realm: runtime.Context, source: []const u8) !*ffi.Object {
 /// a null child. `realm` is entered by the caller's page.
 fn expectField(realm: runtime.Context, owner: []const u8, field: c_int, child: ?[]const u8) !void {
     const isolate = ffi.v8_Isolate_GetCurrent().?;
-    const held = ffi.v8_test_Object_GetTracedField(isolate, try wrapperOf(realm, owner), field);
+    const held = ffi.v8_Object_TracedField(isolate, try wrapperOf(realm, owner), field);
     defer if (held) |h| ffi.v8_Global_Dispose(h);
     errdefer std.debug.print("{s}: field {d} is not {s}\n", .{ owner, field, child orelse "empty" });
     const wanted = child orelse return testing.expect(held == null);
@@ -118,14 +118,14 @@ test "a stream's edges are fields of its wrapper, which stays as its template ma
     // writable controller has a place for its abort controller.
     const isolate = page.isolate();
     try testing.expectEqual(@as(c_int, 3), ffi.v8_Object_InternalFieldCount(try wrapperOf(page.realm, "wc")));
-    const transform = ffi.v8_test_Object_GetTracedField(isolate, try wrapperOf(page.realm, "decoder"), 0) orelse return error.NoTransform;
+    const transform = ffi.v8_Object_TracedField(isolate, try wrapperOf(page.realm, "decoder"), 0) orelse return error.NoTransform;
     defer ffi.v8_Global_Dispose(transform);
-    const its_controller = ffi.v8_test_Object_GetTracedField(isolate, @ptrCast(transform), 0) orelse return error.NoController;
+    const its_controller = ffi.v8_Object_TracedField(isolate, @ptrCast(transform), 0) orelse return error.NoController;
     ffi.v8_Global_Dispose(its_controller);
     // A transform's sides keep it: their controllers' source.
-    const controller = ffi.v8_test_Object_GetTracedField(isolate, try wrapperOf(page.realm, "ts.readable"), 0) orelse return error.NoController;
+    const controller = ffi.v8_Object_TracedField(isolate, try wrapperOf(page.realm, "ts.readable"), 0) orelse return error.NoController;
     defer ffi.v8_Global_Dispose(controller);
-    const source = ffi.v8_test_Object_GetTracedField(isolate, @ptrCast(controller), 1) orelse return error.NoSource;
+    const source = ffi.v8_Object_TracedField(isolate, @ptrCast(controller), 1) orelse return error.NoSource;
     defer ffi.v8_Global_Dispose(source);
     try testing.expect(ffi.v8_Value_StrictEquals(source, @ptrCast(try wrapperOf(page.realm, "ts"))));
 
@@ -227,7 +227,7 @@ fn brand(page: *rounds_lib.Page) !void {
 
     // Bound: its fields are its edges' still.
     try testing.expect(ffi.v8_PlatformObject_Bind(isolate, wrapper, @ptrCast(instance), false));
-    try testing.expect(ffi.v8_test_Object_GetTracedField(isolate, wrapper, 0) == null);
+    try testing.expect(ffi.v8_Object_TracedField(isolate, wrapper, 0) == null);
     try ask(page, wrapper, instance);
     try testing.expect(ffi.v8_Object_SetTracedField(isolate, wrapper, 0, child));
     try ask(page, wrapper, instance);
@@ -235,7 +235,7 @@ fn brand(page: *rounds_lib.Page) !void {
     // Unbound: it reaches nothing, and what it keeps it keeps.
     ffi.v8_PlatformObject_Sever(wrapper);
     try ask(page, wrapper, null);
-    const kept = ffi.v8_test_Object_GetTracedField(isolate, wrapper, 0) orelse return error.EdgeLost;
+    const kept = ffi.v8_Object_TracedField(isolate, wrapper, 0) orelse return error.EdgeLost;
     defer ffi.v8_Global_Dispose(kept);
     try testing.expect(ffi.v8_Value_StrictEquals(kept, child));
 
