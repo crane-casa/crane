@@ -214,12 +214,9 @@ test "a write to the DOM moves the stamp: inline style, class, attribute, id, tr
         .{ .id = "r13", .before = red, .write = "$('a13').dir = 'rtl'", .after = blue, .moves = "dom_version" },
         .{ .id = "r14", .before = red, .write = "$('b14').appendChild($('r14'))", .after = blue, .moves = "dom_version" },
         .{ .id = "r16", .before = red, .write = "$('f16').disabled = true", .after = blue, .moves = "dom_version" },
-        // No style reads a container's size today: a size feature is an
-        // unknown query (css.container_queries.Node), so the answer
-        // stays. When one is read, this row fails - and a layout can move a
-        // container with no write to the DOM, so its size then needs a field
-        // of its own in the stamp.
-        .{ .id = "r17", .before = red, .write = "$('a17').style.width = '400px'", .after = red, .moves = "dom_version" },
+        // A container's size: the layout that the read asks for says it, and
+        // what is in the container is told as of a state (GitHub #1046).
+        .{ .id = "r17", .before = red, .write = "$('a17').style.width = '400px'", .after = blue, .moves = "dom_version state_changes" },
         // The id last: the row's element is found by it.
         .{ .id = "r15", .property = "fontSize", .before = "10px", .write = "$('a15').id = 'z15'", .after = "10px", .moves = "dom_version" },
     });

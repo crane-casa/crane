@@ -279,6 +279,21 @@ pub fn boxesAround(document: *runtime.Instance) u64 {
     }
 }
 
+/// What the styles of `document` that ask how large a size container is ask of
+/// its layout (dom.style.container_sizes): whether there is one, whether it is
+/// current, and to make it so.
+pub fn forStyles(document: *runtime.Instance, question: dom.style.hooks.LayoutQuestion) bool {
+    if (platform.capabilities.layout == .unsupported) {
+        return false;
+    } else {
+        const browser = shownDocument(document, .size) orelse return false;
+        if (question == .is_made or currentLayout(document) != 0) return true;
+        if (question == .is_current) return false;
+        platform.forceLayout(browser, dom.layout_source.nodeId(document));
+        return true;
+    }
+}
+
 /// Tell the platform's layout that `element`'s box changed with nothing
 /// in the DOM or the style moving (protocol 6.9 invalidateLayout): an
 /// image's natural size arriving, an object deciding what it represents.

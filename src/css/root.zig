@@ -132,6 +132,7 @@ pub const declarations = @import("declarations.zig");
 pub const media_queries = @import("media_queries.zig");
 pub const container_values = @import("container_values.zig");
 pub const container_queries = @import("container_queries.zig");
+pub const container_sizes = @import("container_sizes.zig");
 pub const computed_style = @import("computed_style.zig");
 pub const used_values = @import("used_values.zig");
 pub const cascade = @import("cascade.zig");

@@ -6719,6 +6719,16 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&run_geo_compare_tests.step);
     b.step("geo-compare-test", "Run tools/geo_compare's tests alone").dependOn(&run_geo_compare_tests.step);
 
+    // Small random pages laid out by Chrome and by Crane, each whose boxes differ
+    // made as small as it can be (tools/random_pages.zig; GitHub #53). A tool: std
+    // only, and it starts the two browsers it is given.
+    const random_pages_module = b.createModule(.{ .root_source_file = b.path("tools/random_pages.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+    const random_pages_exe = b.addExecutable(.{ .name = "random_pages", .root_module = random_pages_module });
+    b.step("random-pages", "Build the tool that compares small random pages with Chrome alone (zig-out/bin/random_pages)").dependOn(&b.addInstallArtifact(random_pages_exe, .{}).step);
+    const run_random_pages_tests = addSuiteRun(b, launch, b.addTest(.{ .root_module = random_pages_module }), "tools-random_pages", null);
+    test_step.dependOn(&run_random_pages_tests.step);
+    b.step("random-pages-test", "Run tools/random_pages.zig's tests alone").dependOn(&run_random_pages_tests.step);
+
     // tools/build_probe.zig: what the configure would ask the machine, asked
     // at make time.
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = build_probe_module }), "tools-build_probe", null).step);

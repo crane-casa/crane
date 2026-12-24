@@ -134,7 +134,8 @@ pub const Asked = struct {
             .lines_of_text = .{ .allocator = self.allocator, .list = &out.lines },
         };
         var margin: box_tree.Strut = .{};
-        const lines = try inline_layout.layout(&ctx, around, content_width, .{ .width = content_width, .height = null }, true, &margin);
+        var lines: inline_layout.Lines = .{};
+        try inline_layout.layout(&ctx, around, &.{ .width = content_width, .height = null }, true, &margin, &lines);
         out.left = 0;
         out.right = 0;
         for (out.lines.items) |*line| {

@@ -1994,6 +1994,12 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
     // attr() in one, depends on its classes and attributes even when its own
     // style does not, and they would otherwise stay valid under a kept serial.
     for (state.pseudo.items) |*p| p.cached.invalidated = true;
+    return markForUpdate(node, state, above);
+}
+
+/// The next style update walks the subtree of the element `state` is of, and comes
+/// to it (`invalidateState`).
+fn markForUpdate(node: *NodeBase, state: *element_style.ElementStyle, above: ?*NodeBase) bool {
     state.walk.subtree = true;
     var at = node;
     while (shadowIncludingParentElement(at)) |parent| {
@@ -2005,6 +2011,57 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
         at = parent;
     }
     return true;
+}
+
+/// The content box of `container`, a size query container in `document`, is another
+/// one (container_sizes.zig): each style in it that asked how large a container is
+/// is stale, and the layout reads it again. Its own pseudo-elements are in it.
+/// Whether there was any. One that asked for another container around it, or in it,
+/// is made again for nothing: that is rare, and what it asked of whom is not kept.
+pub fn containerSized(allocator: std.mem.Allocator, container: *NodeBase, document: *NodeBase) std.mem.Allocator.Error!bool {
+    var any = false;
+    if (styleOf(container)) |state| {
+        var own = false;
+        for (state.pseudo.items) |*p| if (p.cached.deps.container_size) {
+            p.cached.invalidated = true;
+            own = true;
+        };
+        if (own) {
+            any = true;
+            _ = markForUpdate(container, state, null);
+            if (container.registeredInstance()) |element| layout_source.changedIn(document, element, .inherited);
+        }
+    }
+    // What is in it is its flat subtree: an element in a slot of it is there too,
+    // where its host is not.
+    var roots: std.ArrayList(*NodeBase) = .empty;
+    defer roots.deinit(allocator);
+    try roots.append(allocator, container);
+    var i: usize = 0;
+    while (i < roots.items.len) : (i += 1) {
+        var walk = @import("../tree_helpers.zig").ShadowIncludingWalk.init(roots.items[i]);
+        while (walk.next()) |node| {
+            if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+            if (slot_helpers.slotState(node)) |slot| for (slot.assigned_nodes.items) |ref| {
+                const assigned = ref.get() orelse continue;
+                if (assigned.node_type != NodeBase.ELEMENT_NODE or std.mem.indexOfScalar(*NodeBase, roots.items, assigned) != null) continue;
+                try roots.append(allocator, assigned);
+            };
+            if (node == container) continue;
+            const state = styleOf(node) orelse continue;
+            const asked = asked: {
+                if (state.cached) |cached| if (cached.deps.container_size) break :asked true;
+                break :asked for (state.pseudo.items) |p| {
+                    if (p.cached.deps.container_size) break true;
+                } else false;
+            };
+            if (!asked) continue;
+            any = true;
+            layoutHears(node, document);
+            _ = invalidateState(node, state, true, null);
+        }
+    }
+    return any;
 }
 
 /// `node`'s style state if one was made for it, which the node says itself

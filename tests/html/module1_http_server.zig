@@ -39,6 +39,9 @@ pub const Route = struct {
     /// has no body and no Content-Length: a navigation to it makes no
     /// document, and the navigable keeps the one it has.
     status: u16 = 200,
+    /// The status from the second request on, for a page that is gone when it is
+    /// asked for again.
+    status_after_first: ?u16 = null,
 };
 
 pub const max_routes = 32;
@@ -170,7 +173,8 @@ pub const Server = struct {
                 return reply(&writer.interface, 200, route.content_type, module);
             }
             const body = if (route.echo_accept) header(head, "accept") orelse "" else if (n > 0) route.body_after_first orelse route.body else route.body;
-            return reply(&writer.interface, route.status, route.content_type, body);
+            const status = if (n > 0) route.status_after_first orelse route.status else route.status;
+            return reply(&writer.interface, status, route.content_type, body);
         }
         try reply(&writer.interface, 404, "text/plain", "no such route");
     }

@@ -110,6 +110,18 @@ fn scrolls(overflow: LayoutStyle.Overflow) bool {
     return overflow == .hidden or overflow == .scroll or overflow == .auto;
 }
 
+/// Whether size containment holds the width of a box, whatever is in it
+/// (CSS Contain 3 3.1, 3.2): `inline_size` is of the axis that its lines run
+/// along.
+pub fn holdsWidth(style: *const LayoutStyle) bool {
+    return style.size_containment == .size or style.size_containment == .inline_size and style.writing_mode == .horizontal_tb;
+}
+
+/// The same of its height.
+pub fn holdsHeight(style: *const LayoutStyle) bool {
+    return style.size_containment == .size or style.size_containment == .inline_size and style.writing_mode != .horizontal_tb;
+}
+
 /// Whether two computed styles hold the same values, byte for byte over
 /// their fields (a float's bits: 0 and -0 differ, as do two NaNs, which only
 /// keeps two equal styles apart). An extern struct's padding is undefined,
@@ -126,6 +138,14 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     if (a.step_count == 0) return true;
     for (stepsOf(a), stepsOf(b)) |*step, *other| if (!sameStep(step, other)) return false;
     return true;
+}
+
+/// Whether a line of text is as wide in the two: their font and what is added to
+/// its advances, and the letters that it is written in.
+pub fn sameText(a: *const LayoutStyle, b: *const LayoutStyle) bool {
+    return a.font_size == b.font_size and a.font_weight == b.font_weight and a.font_generic == b.font_generic and
+        std.mem.eql(u8, a.family(), b.family()) and a.letter_spacing == b.letter_spacing and a.word_spacing == b.word_spacing and
+        a.text_transform == b.text_transform;
 }
 
 /// Bit by bit, as the rest: a NaN is itself.
@@ -148,16 +168,26 @@ pub fn firstDifference(a: *const LayoutStyle, b: *const LayoutStyle) []const u8 
     return "nothing";
 }
 
-/// A hash of the values `sameStyle` compares: equal styles hash alike.
+/// A hash of the values `sameStyle` compares: equal styles hash alike. They are
+/// put one after the other for it: with the padding between them they are many
+/// short pieces, and a hash takes each for itself.
 pub fn hashStyle(style: *const LayoutStyle) u64 {
     const bytes = std.mem.asBytes(style);
+    var values: [values_size]u8 = undefined;
+    comptime var at: usize = 0;
+    inline for (value_ranges) |r| {
+        const size = r.end - r.start;
+        values[at..][0..size].* = bytes[r.start..][0..size].*;
+        at += size;
+    }
+    if (style.step_count == 0) return std.hash.Wyhash.hash(0, &values);
     var hasher = std.hash.Wyhash.init(0);
-    inline for (value_ranges) |r| hasher.update(bytes[r.start..r.end]);
-    if (style.step_count != 0) for (stepsOf(style)) |*step| {
+    hasher.update(&values);
+    for (stepsOf(style)) |*step| {
         std.hash.autoHash(&hasher, .{ step.kind, step.function, step.options.rounding, step.options.degrees, step.options.no_clamp, step.count });
         hasher.update(std.mem.asBytes(&step.px));
         hasher.update(std.mem.asBytes(&step.percent));
-    };
+    }
     return hasher.final();
 }
 
@@ -182,6 +212,13 @@ const value_ranges = ranges: {
     }
     const final = merged[0..kept].*;
     break :ranges final;
+};
+
+/// How many bytes they are.
+const values_size = size: {
+    var size: usize = 0;
+    for (value_ranges) |r| size += r.end - r.start;
+    break :size size;
 };
 
 fn addRanges(comptime T: type, comptime base: usize, comptime found: *[512]ByteRange, comptime count: *usize) void {
