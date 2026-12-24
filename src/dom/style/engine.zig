@@ -3817,8 +3817,9 @@ fn anError(err: ResolveError) Error {
 
 /// Whether the layout of `document` is not current, and styles of it depend on how
 /// large its size containers are. One of an element that is in no such container is
-/// read all the same (`readStyleIn`): as in Blink, whose ElementLayoutUpgrade asks
-/// for a layout where the element's style depends on the size of a container.
+/// read all the same (`readStyleIn`), as in Blink, whose ElementLayoutUpgrade asks
+/// for a layout where the element or an ancestor of it is a container
+/// (core/css/layout_upgrade.h).
 fn containersMove(rare: *StyleEngine.Rare, document: *runtime.Instance) bool {
     const containers = rare.containers orelse return false;
     return !containers.settling and !hooks.layoutOf(document, .is_current);

@@ -63,7 +63,7 @@ pub const Error = Allocator.Error || error{Whole};
 /// one another. (WebKit's Style::TreeResolver goes on below a query container in
 /// a later round, after a layout: `hasUnresolvedQueryContainers`. Blink computes
 /// the styles in one in the middle of its layout: StyleEngine::
-/// UpdateStyleAndLayoutTreeForContainer. Gecko lays all of it out first and then
+/// UpdateStyleAndLayoutTreeForSizeContainer. Gecko lays all of it out first and then
 /// again: nsPresContext::UpdateContainerQueryStyles.)
 pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!void {
     const scratch = doc.scratch.allocator();

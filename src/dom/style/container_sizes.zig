@@ -26,7 +26,7 @@
 //!   those none where every answer that was given is the same for it (`Record`).
 //!
 //! What the browsers do: Blink computes the styles in a container in the middle of
-//! its layout (StyleEngine::UpdateStyleAndLayoutTreeForContainer), WebKit resolves
+//! its layout (StyleEngine::UpdateStyleAndLayoutTreeForSizeContainer), WebKit resolves
 //! styles down to the containers, lays out, and goes on below them
 //! (Style::TreeResolver's `hasUnresolvedQueryContainers`), and Gecko lays all of it
 //! out and restyles what a size changed (nsPresContext::UpdateContainerQueryStyles),
