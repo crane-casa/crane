@@ -519,8 +519,11 @@ pub const NodeBase = extern struct {
         /// An ID that a `use` element of the document names came to a tree of it, or left one, and nobody has asked yet which element has it now
         /// (dom.svg_use_shadow `idMoved`, whose next look ends it). About the document's own `use` elements, so not carried on adopt.
         use_ids_moved: bool = false,
+        /// The IDs that the document's `use` elements name, each as the bit that its number chooses (dom.svg_use_shadow `bitOf`): an ID with none of
+        /// these bits is no icon's. Not carried on adopt either.
+        use_ids: u32 = 0,
 
-        _unused: u46 = 0,
+        _unused: u14 = 0,
 
         /// The generic steps' six facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u6;

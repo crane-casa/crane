@@ -908,9 +908,9 @@ pub const Subtree = struct {
 /// An element with the ID `id` came to the tree whose root is `root`, a connected one's, or left it, or its ID was that one or is it now. In a
 /// document that has an icon, the `use` elements that name the ID look again (dom.svg_use_shadow).
 inline fn idMoved(root: *NodeBase, id: ValueId) void {
-    if (id == .empty) return;
+    const svg_use_shadow = @import("svg_use_shadow.zig");
     const document = root.getNodeDocument() orelse return;
-    if (document.documentBitsConst().use_trees_seen) @import("svg_use_shadow.zig").idMoved(document, root, id);
+    if (document.documentBitsConst().use_ids & svg_use_shadow.bitOf(id) != 0) svg_use_shadow.idMoved(document, root, id);
 }
 
 /// `root`'s tree is about to be freed, node by node: a scope that ends with it has its maps ended first, since they name

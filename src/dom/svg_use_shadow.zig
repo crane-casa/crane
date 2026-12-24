@@ -95,6 +95,7 @@ const encoding_parse = @import("encoding_parse.zig");
 const mutation = @import("mutation.zig");
 const attribute_values = @import("attribute_values.zig");
 const work_counts = @import("work_counts.zig");
+const ValueId = attribute_values.ValueId;
 const svg_resources = @import("style/svg_resources.zig");
 
 const Instance = runtime.Instance;
@@ -108,8 +109,10 @@ const svg_namespace = "http://www.w3.org/2000/svg";
 pub const DocumentState = struct {
     /// Keyed by the use element, which its entry's weak link says is still that one.
     entries: std.AutoArrayHashMapUnmanaged(*Instance, Entry) = .empty,
-    /// The IDs that `entries` name, by their hash (attribute_values.hashOf): two that share one are asked together, which does no harm.
-    ids: std.AutoArrayHashMapUnmanaged(u64, Named) = .empty,
+    /// The IDs that `entries` name. Each is held here, so that its number is no other text's.
+    ids: std.AutoArrayHashMapUnmanaged(ValueId, Named) = .empty,
+    /// The Browser that they are held in; null before the first.
+    scope: ?*runtime.BrowserScope = null,
     /// How many `entries` there may be before the ones whose use element is gone are looked for (one that leaves its document says so,
     /// `forget`; one that ends with its tree does not).
     sweep_at: usize = 16,
@@ -120,19 +123,40 @@ pub const DocumentState = struct {
     external: std.AutoArrayHashMapUnmanaged(*Instance, External) = .empty,
 
     pub fn deinit(self: *DocumentState, allocator: Allocator) void {
+        if (self.scope) |scope| for (self.ids.keys()) |id| attribute_values.release(scope, id);
         self.entries.deinit(allocator);
         self.ids.deinit(allocator);
         self.external.deinit(allocator);
     }
 
-    /// One entry less names `id`.
-    fn unname(self: *DocumentState, id: ?u64) void {
-        const hash = id orelse return;
-        const named = self.ids.getPtr(hash) orelse return;
+    /// One entry more of `document`'s names `id`, `.empty` for none.
+    fn name(self: *DocumentState, allocator: Allocator, document: *NodeBase, scope: *runtime.BrowserScope, id: ValueId) Allocator.Error!void {
+        if (id == .empty) return;
+        const named = try self.ids.getOrPutValue(allocator, id, .{});
+        named.value_ptr.names += 1;
+        if (named.value_ptr.names != 1) return;
+        self.scope = scope;
+        attribute_values.retain(scope, id);
+        document.documentBits().use_ids |= bitOf(id);
+    }
+
+    /// One less does.
+    fn unname(self: *DocumentState, document: *NodeBase, id: ValueId) void {
+        const named = self.ids.getPtr(id) orelse return;
         named.names -= 1;
-        if (named.names == 0) _ = self.ids.swapRemove(hash);
+        if (named.names != 0) return;
+        _ = self.ids.swapRemove(id);
+        attribute_values.release(self.scope.?, id);
+        var bits: u32 = 0;
+        for (self.ids.keys()) |left| bits |= bitOf(left);
+        document.documentBits().use_ids = bits;
     }
 };
+
+/// The bit that `id` chooses of the document's word of the IDs that its use elements name (NodeBase.DocumentBits.use_ids).
+pub inline fn bitOf(id: ValueId) u32 {
+    return @as(u32, 1) << @truncate(@backingInt(id));
+}
 
 /// One ID that use elements name.
 const Named = struct {
@@ -153,8 +177,8 @@ const Entry = struct {
     /// The same-document element the tree was cloned from; null for none or
     /// for another document's (which no mutation of this one reaches).
     target: ?same_object.Link,
-    /// The hash of the ID that a reference into this document names (`DocumentState.ids`); null for none.
-    id: ?u64,
+    /// The ID that a reference into this document names (`DocumentState.ids`); `.empty` for none.
+    id: ValueId,
     /// What a queued task will do for it; null when none is. (A task is found by a walk over all that wait, and a page parses its icons one
     /// after another: each looked through the ones before it.)
     waits: ?Reason = null,
@@ -180,7 +204,7 @@ pub fn invalidate(use: *Instance, reason: Reason) void {
     if (!node.is_connected) return;
     const document = (node.getNodeDocument() orelse return).registeredInstance() orelse return;
     const state = stateOf(document, true) orelse return;
-    tell(entryOf(state, document.ctx.allocator, use) catch return log.debug("a use shadow tree rebuild was not queued: out of memory", .{}), reason);
+    tell(entryOf(state, document, use) catch return log.debug("a use shadow tree rebuild was not queued: out of memory", .{}), reason);
 }
 
 /// `invalidate` for the use element of `entry`.
@@ -200,7 +224,7 @@ fn tell(entry: *Entry, reason: Reason) void {
 pub fn forget(use: *Instance, document: *Instance) void {
     const state = stateOf(document, false) orelse return;
     if (state.entries.fetchSwapRemove(use)) |gone| {
-        state.unname(gone.value.id);
+        if (instance_bridge.getNodeBase(document)) |base| state.unname(base, gone.value.id);
         if (gone.value.waits != null) if (RebuildTask.pending(use)) |task| task.cancel();
     }
     _ = state.external.swapRemove(use);
@@ -295,15 +319,13 @@ fn isShown(node: *const NodeBase) bool {
 }
 
 /// An element with the ID `id` came to the connected tree of `document` whose root is `root`, or left it, or its ID became that one or is it no
-/// more (tree_ordered_map, which knows; in a document that has recorded a use tree). The use elements that name the ID are asked by the steps of
+/// more (tree_ordered_map, which knows; where `bitOf` says that a use element may name it). The use elements that name the ID are asked by the steps of
 /// the change itself, which come after (`changed`): nothing is queued while a tree is linked.
 ///
 /// A use-element shadow tree's IDs are not its document's: each instance has the ID of its element.
-pub noinline fn idMoved(document: *NodeBase, root: *NodeBase, id: attribute_values.ValueId) void {
-    const instance = document.registeredInstance() orelse return;
-    const state = stateOf(instance, false) orelse return;
-    const values = attribute_values.tableOf(runtime.BrowserScope.ofInstance(instance)) orelse return;
-    const named = state.ids.getPtr(attribute_values.hashOf(values.get(id).bytes())) orelse return;
+pub noinline fn idMoved(document: *NodeBase, root: *NodeBase, id: ValueId) void {
+    const state = stateOf(document.registeredInstance() orelse return, false) orelse return;
+    const named = state.ids.getPtr(id) orelse return;
     if (useHostOfRoot(root) != null) return;
     named.moved = true;
     document.documentBits().use_ids_moved = true;
@@ -313,7 +335,7 @@ pub noinline fn idMoved(document: *NodeBase, root: *NodeBase, id: attribute_valu
 fn askMoved(document: *NodeBase, state: *DocumentState) void {
     document.documentBits().use_ids_moved = false;
     for (state.entries.values()) |*entry| {
-        const named = state.ids.getPtr(entry.id orelse continue) orelse continue;
+        const named = state.ids.getPtr(entry.id) orelse continue;
         if (!named.moved) continue;
         work_counts.add(.icons_asked);
         // What it showed has left: it is built again even if that very element comes back before the task runs, for what was changed in it
@@ -388,7 +410,7 @@ fn rebuild(use: *Instance) !void {
     // document_content_->GetResourceTarget(); chromium cdc82caac4d,
     // core/svg/svg_use_element.cc). Its tree is rebuilt when that document
     // arrives (svg_resources UseLoad's delivery) or the href changes.
-    try recordEntry(state, allocator, use, if (resolved.same_document) resolved.target else null, if (resolved.same_document) resolved.id else "");
+    try recordEntry(state, document, use, if (resolved.same_document) resolved.target else null, if (resolved.same_document) resolved.id else "");
     // SVG 2 5.5.3: the sheets the instances match are the other document's
     // when the referenced element is there (`ruleSourceOf`).
     try recordSource(state, allocator, use, if (resolved.same_document) null else resolved.target);
@@ -702,31 +724,32 @@ fn entryFor(state: *DocumentState, use: *Instance) ?*Entry {
     return if (entry.use.isLive()) entry else null;
 }
 
-/// The entry of `use`, made if it has none.
-fn entryOf(state: *DocumentState, allocator: Allocator, use: *Instance) error{OutOfMemory}!*Entry {
-    if (state.entries.count() >= state.sweep_at) sweepEntries(state);
-    const entry = try state.entries.getOrPut(allocator, use);
+/// The entry of `use` in `document`, made if it has none.
+fn entryOf(state: *DocumentState, document: *Instance, use: *Instance) Allocator.Error!*Entry {
+    const base = instance_bridge.getNodeBase(document).?;
+    if (state.entries.count() >= state.sweep_at) sweepEntries(state, base);
+    const entry = try state.entries.getOrPut(document.ctx.allocator, use);
     if (entry.found_existing) {
         if (entry.value_ptr.use.isLive()) return entry.value_ptr;
         // Another's, which ended at this address.
-        state.unname(entry.value_ptr.id);
+        state.unname(base, entry.value_ptr.id);
     }
-    entry.value_ptr.* = .{ .use = same_object.Link.to(use), .target = null, .id = null };
+    entry.value_ptr.* = .{ .use = same_object.Link.to(use), .target = null, .id = .empty };
     return entry.value_ptr;
 }
 
-fn recordEntry(state: *DocumentState, allocator: Allocator, use: *Instance, target: ?*Instance, id: []const u8) !void {
+/// `use`, an element of `document`, shows `target`, or nothing, by the ID `id`, or by none that is of this document.
+fn recordEntry(state: *DocumentState, document: *Instance, use: *Instance, target: ?*Instance, id: []const u8) Allocator.Error!void {
+    const base = instance_bridge.getNodeBase(document) orelse return;
     // From now on the document's mutations are checked.
-    if (instance_bridge.getNodeBase(use)) |node| {
-        if (node.getNodeDocument()) |document| {
-            if (document.node_type == NodeBase.DOCUMENT_NODE) document.documentBits().use_trees_seen = true;
-        }
-    }
-    const entry = try entryOf(state, allocator, use);
-    const hash: ?u64 = if (id.len == 0) null else attribute_values.hashOf(id);
-    if (hash) |named| (try state.ids.getOrPutValue(allocator, named, .{})).value_ptr.names += 1;
-    state.unname(entry.id);
-    entry.id = hash;
+    base.documentBits().use_trees_seen = true;
+    const entry = try entryOf(state, document, use);
+    const scope = runtime.BrowserScope.ofInstance(document);
+    const named = try attribute_values.intern(scope, id);
+    defer attribute_values.release(scope, named);
+    try state.name(document.ctx.allocator, base, scope, named);
+    state.unname(base, entry.id);
+    entry.id = named;
     entry.target = if (target) |t| same_object.Link.to(t) else null;
     if (target) |t| if (instance_bridge.getNodeBase(t)) |node| if (isSvg(node)) {
         node.child_facts.of_type = .{ .shown_by_use = true };
@@ -735,13 +758,13 @@ fn recordEntry(state: *DocumentState, allocator: Allocator, use: *Instance, targ
 
 /// The entries whose use element is gone go. The next look for them is when there are twice as many as are left, so that a page that makes
 /// them one by one reads each of them a few times, not once for every other.
-fn sweepEntries(state: *DocumentState) void {
+fn sweepEntries(state: *DocumentState, document: *NodeBase) void {
     var index = state.entries.count();
     while (index > 0) {
         index -= 1;
         const entry = state.entries.values()[index];
         if (entry.use.isLive()) continue;
-        state.unname(entry.id);
+        state.unname(document, entry.id);
         state.entries.swapRemoveAt(index);
     }
     state.sweep_at = 2 * state.entries.count() + 16;
