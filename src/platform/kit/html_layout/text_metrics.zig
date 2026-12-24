@@ -488,6 +488,53 @@ test "a run's width sums its advances, then letter- and word-spacing" {
     try testing.expectEqual(@as(f64, 1139), font.width("a\u{0301}"));
 }
 
+test "a character past U+00FF is as wide as its own glyph, or as DejaVu Sans's where the face has none" {
+    // Chrome 160 on Linux, which lands on the same faces: measureText() at 2048 px.
+    const faces = [_]*const Face{ &liberation_serif, &liberation_serif_bold, &liberation_sans, &liberation_sans_bold, &dejavu_serif, &dejavu_sans, &dejavu_sans_bold, &liberation_mono, &dejavu_sans_mono };
+    const rows = [_]struct { u21, [faces.len]u16 }{
+        .{ 0x2010, .{ 682, 682, 682, 682, 692, 739, 850, 1229, 1233 } }, // hyphen
+        .{ 0x2011, .{ 682, 682, 682, 682, 692, 739, 850, 1229, 1233 } }, // the one that no line ends at
+        .{ 0x2013, .{ 1024, 1024, 1139, 1139, 1024, 1024, 1024, 1229, 1233 } }, // en dash
+        .{ 0x2014, .{ 2048, 2048, 2048, 2048, 2048, 2048, 2048, 1229, 1233 } }, // em dash
+        .{ 0x2019, .{ 682, 682, 455, 569, 651, 651, 778, 1229, 1233 } }, // apostrophe
+        .{ 0x201C, .{ 909, 1024, 682, 1024, 1047, 1061, 1346, 1229, 1233 } }, // opening quotation mark
+        .{ 0x2022, .{ 717, 717, 717, 717, 1208, 1208, 1309, 1229, 1233 } }, // bullet
+        .{ 0x2026, .{ 2048, 2048, 2048, 2048, 2048, 2048, 2048, 1229, 1233 } }, // ellipsis
+        .{ 0x2009, .{ 410, 410, 410, 410, 409, 409, 409, 410, 1233 } }, // thin space
+        .{ 0x202F, .{ 410, 410, 410, 410, 409, 409, 409, 615, 1233 } }, // narrow no-break space
+        .{ 0x20AC, .{ 1024, 1024, 1139, 1139, 1303, 1303, 1425, 1229, 1233 } }, // euro
+        .{ 0x2122, .{ 2007, 2048, 2048, 2048, 2048, 2048, 2048, 1229, 1233 } }, // trade mark
+        .{ 0x2192, .{ 2048, 2048, 2048, 2048, 1716, 1716, 1716, 1229, 1233 } }, // arrow
+        .{ 0x2212, .{ 1155, 1167, 1196, 1196, 1716, 1716, 1716, 1229, 1233 } }, // minus
+        .{ 0x2605, .{ 1836, 1836, 1836, 1836, 1836, 1836, 1836, 1836, 1233 } }, // star
+        .{ 0x0159, .{ 682, 909, 682, 797, 979, 842, 1010, 1229, 1233 } }, // r with a caron
+        .{ 0x03AF, .{ 551, 635, 455, 569, 803, 693, 798, 1229, 1233 } }, // iota with a tonos
+        .{ 0x044E, .{ 1530, 1565, 1536, 1749, 1783, 1724, 1991, 1229, 1233 } }, // yu
+        .{ 0x1EC3, .{ 909, 909, 1139, 1139, 1260, 1260, 1389, 1229, 1233 } }, // e with a circumflex and a hook
+        // What nobody sees: a soft hyphen where no line ends, joiners, the marks of a direction, points and accents over the letter before.
+        .{ 0x00AD, @splat(0) },
+        .{ 0x200B, @splat(0) },
+        .{ 0x200D, @splat(0) },
+        .{ 0x200E, @splat(0) },
+        .{ 0x202A, @splat(0) },
+        .{ 0x2060, @splat(0) },
+        .{ 0x2069, @splat(0) },
+        .{ 0xFEFF, @splat(0) },
+        .{ 0x0301, @splat(0) },
+        .{ 0x0483, @splat(0) },
+        .{ 0x05B0, @splat(0) },
+        .{ 0x064B, @splat(0) },
+        .{ 0x20D0, @splat(0) },
+    };
+    for (rows) |row| for (faces, row[1]) |face, want| {
+        const font: Font = .{ .face = face, .size = 2048 };
+        testing.expectEqual(@as(f64, @floatFromInt(want)), font.advance(row[0])) catch |failed| {
+            std.debug.print("U+{X:0>4}\n", .{row[0]});
+            return failed;
+        };
+    };
+}
+
 test "the family list picks the first face a table knows, else the generic family" {
     try testing.expectEqual(&liberation_sans, faceFor("helvetica neue,helvetica,arial", .sans_serif, false));
     try testing.expectEqual(&liberation_sans, faceFor("segoe ui,roboto", .sans_serif, false));
