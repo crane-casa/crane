@@ -2123,7 +2123,9 @@ pub const LayoutSource = extern struct {
     children: *const fn (context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32,
     kind: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNodeKind,
     /// A Text node's data; a ::before or ::after box's generated text
-    /// (`content` strings); a ::marker's text. Empty otherwise.
+    /// (`content` strings); a ::marker's text; the label of an HTML <input>
+    /// that is a button (HTML 15.5.12), whose `value` or `type` attribute is
+    /// what changes it. Empty otherwise.
     text: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) Str,
     /// An element's local name, and its namespace in `namespace`.
     name: *const fn (context: ?*anyopaque, node: LayoutNode, namespace: *LayoutNamespace) callconv(.c) Str,

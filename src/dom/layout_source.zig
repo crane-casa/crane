@@ -53,6 +53,7 @@ const refcount = @import("refcount.zig");
 const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
+const control_labels = @import("control_labels.zig");
 const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
@@ -670,7 +671,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return .empty;
     switch (resolved.pseudo) {
-        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse ""),
+        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse buttonLabel(resolved.node)),
         .marker => return .empty,
         .before, .after => {},
     }
@@ -692,6 +693,20 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
         };
     };
     return platform.Str.from(source.scratch.items);
+}
+
+/// What a button made with `<input>` says (HTML 15.5.12): "the text of the
+/// element's value attribute, if any, or text derived from the element's type
+/// attribute". Empty for any other node.
+fn buttonLabel(node: *Instance) []const u8 {
+    if (node.stateAs(interfaces.HTMLInputElement.State) == null) return "";
+    const kind = a11y.attribute(node, "type") orelse return "";
+    const derived = if (std.ascii.eqlIgnoreCase(kind, "submit"))
+        control_labels.submit
+    else if (std.ascii.eqlIgnoreCase(kind, "reset"))
+        control_labels.reset
+    else if (std.ascii.eqlIgnoreCase(kind, "button")) "" else return "";
+    return a11y.attribute(node, "value") orelse derived;
 }
 
 fn pseudoName(pseudo: Pseudo) []const u8 {

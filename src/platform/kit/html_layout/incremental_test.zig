@@ -1905,7 +1905,9 @@ const Fuzz = struct {
     /// are right-to-left; 12: all of 9 and 11; 13: and where a box clips is
     /// another edge, moved out, and some boxes have layout or paint
     /// containment, which hold the fixed ones in them; 14: the positioned
-    /// boxes have insets on any side, automatic margins and sizes).
+    /// boxes have insets on any side, automatic margins and sizes; 15: a third
+    /// of the elements are buttons and fields, on lines and higher than what is
+    /// in them, and some boxes are inline-blocks, flex or grid containers).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -1948,6 +1950,7 @@ const Fuzz = struct {
     /// What a new element is called.
     fn newName(self: *Fuzz) []const u8 {
         if (!self.skipsContents()) return "div";
+        if (self.version >= 15 and self.rand.uintLessThan(u8, 3) == 0) return if (self.rand.uintLessThan(u8, 3) == 0) "input" else "button";
         return switch (self.rand.uintLessThan(u8, 8)) {
             0, 1 => "details",
             2, 3 => "summary",
@@ -2066,7 +2069,24 @@ const Fuzz = struct {
             if (r.boolean()) s.width = .{};
             if (r.boolean()) s.height = .{};
         }
+        if (self.version < 15) return s;
+        if (s.display.box == .normal and s.display.outer == .inline_ and r.boolean()) s.display.inner = switch (r.uintLessThan(u8, 4)) {
+            0 => .flex,
+            1 => .grid,
+            else => .flow_root,
+        };
+        if (r.uintLessThan(u8, 3) == 0) s.height = LayoutLength.fixed(@floatFromInt(30 + r.uintLessThan(u32, 60)));
+        if (r.uintLessThan(u8, 6) == 0) s.text_wrap_mode = .nowrap;
+        if (r.uintLessThan(u8, 8) == 0) s.width = .{ .kind = .min_content };
         return s;
+    }
+
+    /// What a new element of that name has besides a style.
+    fn dress(self: *Fuzz, id: u64) !void {
+        if (self.version < 15 or !std.mem.eql(u8, self.f.tree.at(id).name, "input")) return;
+        if (self.rand.boolean()) return;
+        self.f.tree.at(id).text = self.word();
+        try self.f.tree.setAttribute(id, "type", "button");
     }
 
     /// A pseudo-element box (::before first, ::after last, as Crane lists
@@ -2116,6 +2136,7 @@ const Fuzz = struct {
         const tree = &self.f.tree;
         const called = self.newName();
         const id = try tree.element(parent, called, self.styleOf(called));
+        try self.dress(id);
         try self.elements.append(testing.allocator, id);
         return id;
     }
@@ -2184,6 +2205,11 @@ const Fuzz = struct {
             1, 2 => {
                 if (self.elements.items.len == 0) return;
                 const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+                // A button that says something else: its attribute's report.
+                if (self.version >= 15 and std.mem.eql(u8, f.tree.at(element).name, "input") and r.boolean()) {
+                    f.tree.at(element).text = self.word();
+                    return f.mutated(element, .attribute);
+                }
                 const was = f.tree.at(element).style;
                 f.tree.at(element).style = self.styleOf(f.tree.at(element).name);
                 const now = f.tree.at(element).style;
@@ -2213,6 +2239,7 @@ const Fuzz = struct {
                 } else blk: {
                     const called = self.newName();
                     const id = try f.tree.create(.{ .kind = .element, .name = called, .style = self.styleOf(called) });
+                    try self.dress(id);
                     try self.elements.append(testing.allocator, id);
                     // Now and then with children of its own, made before it
                     // is inserted (their reports before its own).
@@ -2410,6 +2437,11 @@ test "fuzz (version 13): boxes that clip at each edge of theirs, moved out, and 
 test "fuzz (version 14): absolutely positioned boxes that fill their insets, take their size from what they hold, or are centred by automatic margins, in boxes whose size changes (GitHub #980)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x980);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 14);
+}
+
+test "fuzz (version 15): buttons and fields, inline-blocks, flex and grid containers, on lines that wrap and lines that do not, in boxes that are sized by them: every baseline and every place is the whole layout's (GitHub #1029, #1049, #1058)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1029);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 15);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

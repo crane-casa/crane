@@ -176,6 +176,11 @@ pub const Available = struct {
     /// the walk stops at an auto height (an absolutely positioned box, a box
     /// that is not a block container, a table cell's UA-defined value).
     quirk_height: ?f64 = null,
+    /// Given to layoutBlockLevel: the box's baseline is asked for an
+    /// inline-block that it is in, whose own is "the baseline of its last line
+    /// box in the normal flow" (CSS 2 10.8.1), and not for a flex or grid
+    /// container or a table, which has its first one's (CSS Align 3 9.1).
+    last_line: bool = false,
 };
 
 /// A block formatting context's floats (CSS 2 9.5), as the line each side's
@@ -390,6 +395,8 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     if (box.out_of_flow != .no or box.kind == .atomic_inline) return true;
     // An inline box, whatever its style says of a block's contents.
     if (box.kind == .inline_box) return false;
+    // A button is a block container that behaves "as 'flow-root'" (HTML 15.5.3).
+    if (box.html_role.isButton()) return true;
     const style = box.style;
     if (style.display.inner != .flow) return true;
     if (style.display.box == .internal) return true;
@@ -440,6 +447,7 @@ fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: Width
     const cache = &box.cache;
     if (cache.width != available.width) return false;
     if (!sameOptional(cache.height, available.height)) return false;
+    if (box.more.last_line != available.last_line) return false;
     if (ctx.quirks == .quirks) {
         if (!sameOptional(cache.quirk_height, available.quirk_height)) return false;
         // Quirks Mode 3.7: the body's fill reads its parent's frame.
@@ -460,7 +468,7 @@ fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: Width
 inline fn quickHit(ctx: *const Context, box: *const Box, available: Available) bool {
     const flags = box.flags;
     if (!flags.laid_out or flags.needs_layout or flags.mode_shrink or flags.placed_floats or flags.beside_floats) return false;
-    if (ctx.quirks == .quirks) return false;
+    if (ctx.quirks == .quirks or box.more.last_line != available.last_line) return false;
     return box.cache.width == available.width and sameOptional(box.cache.height, available.height);
 }
 
@@ -613,6 +621,10 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         // ancestor's on; anything else (absolutely positioned, not a block
         // container, a table cell) stops it at auto.
         .quirk_height = definite_height orelse if (passesQuirkHeight(box)) available.quirk_height else null,
+        .last_line = switch (style.display.inner) {
+            .flow, .flow_root => box.kind == .atomic_inline or available.last_line,
+            else => false,
+        },
     };
 
     var result: Result = .{ .top = Strut.of(box.margin[top]), .bottom = Strut.of(box.margin[bottom]) };
@@ -632,18 +644,20 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     var lines_end: ?f64 = null;
     if (box.replaced != .no) {
         content_height = replaced_height.?;
+        box.baseline = replaced.baseline(box, tree.naturals.get(index), content_height) orelse std.math.nan(f64);
     } else if (hasOnlyInlineChildren(tree, index)) {
         const lines = try inline_layout.layout(ctx, index, content_width, child_available, top_separated, &result.top);
         content_height = lines.height;
-        if (lines.first_baseline) |b| box.baseline = border[top] + box.padding[top] + b;
+        if (lines.baseline) |b| box.baseline = border[top] + box.padding[top] + b;
         if (lines.flow) |flow| {
             content_height = endFlow(flow, bottom_separated, may_collapse_through, &result);
             lines_end = lines.lines_end;
-        } else if (!lines.has_lines and style.line_if_empty) {
+        } else if (!lines.has_lines and (style.line_if_empty or box.html_role == .input_button)) {
             // An empty editing host keeps one line, the strut's (its
             // out-of-flow children are no content): Blink's
             // LayoutBlock::HasLineIfEmpty; Gecko and WebKit give an empty
-            // editable block a line too, for the caret.
+            // editable block a line too, for the caret. So does a button made
+            // with <input> that says nothing.
             const font = text_metrics.Font.of(style);
             const line_height = style_mod.lineHeight(style, font);
             content_height = line_height;
@@ -658,7 +672,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     } else {
         const flow = try layoutBlockChildren(ctx, index, child_available, top_separated, &result.top);
         content_height = endFlow(flow, bottom_separated, may_collapse_through, &result);
-        box.baseline = if (flow.first_baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
+        box.baseline = if (flow.baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
     }
     // Where the content ends in the flow, whatever height the box gets.
     const content_end = content_height;
@@ -667,6 +681,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     if (bfc and specified_height == null) if (own_floats.lowest()) |bottom_edge| {
         content_height = @max(content_height, bottom_edge);
     };
+    const contents_height = content_height;
     // CSS Contain 2 3.2: size containment lays the contents out but sizes
     // the box as if it had none - its auto height is contain-intrinsic-
     // height (CSS Sizing 4 5.1), else 0.
@@ -676,13 +691,27 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     // 3.3: a box with layout containment has no baseline for anything outside
     // it; size containment alone leaves it one (WPT css/css-contain/
     // contain-layout-baseline-001.html, contain-size-baseline-001.html).
-    if (style.layout_containment) box.baseline = std.math.nan(f64);
+    const no_baseline = style.layout_containment;
     if (specified_height) |h| content_height = h;
     if (ratio_height) |h| content_height = @max(content_height, h);
     content_height = style_mod.clamp(content_height, style.min_height, style.max_height, available.height, extra_v);
     // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
     // root - each at least its normal size.
     if (quirkFill(ctx, index, available)) |fill| content_height = @max(content_height, fill - frame_v);
+    // Button layout (HTML 15.5.3), of which the text says that the contents are
+    // in a box of their own, and nothing of where that is: in the middle of the
+    // button where it leaves them room, in Chrome, Firefox and Safari, all of
+    // them together. A <button> that is a flex or a grid container puts them
+    // where that says. One with no line in it stands on its content box's bottom
+    // edge.
+    var shift: f64 = 0;
+    if (box.html_role.isButton()) {
+        const places_them = box.html_role == .button and (style.display.inner == .flex or style.display.inner == .grid);
+        if (!places_them) shift = @max(0, (content_height - contents_height) / 2);
+        box.baseline = if (std.math.isNan(box.baseline)) border[top] + box.padding[top] + content_height else box.baseline + shift;
+    }
+    try tree.setContentShift(ctx.allocator, index, shift);
+    if (no_baseline) box.baseline = std.math.nan(f64);
     try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) .{ .all = content_end, .lines = lines_end orelse content_end } else null);
     box.height = content_height + frame_v;
     if (box.height > 0 or frame_v > 0) result.collapses_through = false;
@@ -693,6 +722,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     box.flags.needs_layout = false;
     box.flags.overflow_valid = false;
     box.flags.mode_shrink = mode == .shrink;
+    box.more.last_line = available.last_line;
     box.flags.collapses_through = result.collapses_through;
     box.cache = .{ .width = available.width, .height = optional(available.height), .quirk_height = optional(available.quirk_height), .top = result.top, .bottom = result.bottom };
     return result;
@@ -788,7 +818,8 @@ pub const FlowResult = struct {
     trailing: Strut,
     /// No child separated the box's top from its bottom.
     collapses_through: bool,
-    first_baseline: ?f64,
+    /// The one child's that gives the box its own (Available.last_line).
+    baseline: ?f64,
 };
 
 /// How far the blocks of a box, one below the other, have come (CSS 2 9.4.1).
@@ -801,7 +832,7 @@ pub const Stack = struct {
     /// Nothing is above but margins, which are the box's own.
     at_top: bool,
     collapses_through: bool = true,
-    first_baseline: ?f64 = null,
+    baseline: ?f64 = null,
     /// `margin-trim: block-start` of the first ones is not done.
     trimming_start: bool = false,
     /// The last one placed collapses through.
@@ -815,7 +846,14 @@ pub const Stack = struct {
     pub fn finish(self: Stack) FlowResult {
         // A box collapsed through at the top keeps its strut with the
         // parent's top: nothing trails.
-        return .{ .end = self.cursor, .trailing = if (self.at_top) .{} else self.pending, .collapses_through = self.collapses_through, .first_baseline = self.first_baseline };
+        return .{ .end = self.cursor, .trailing = if (self.at_top) .{} else self.pending, .collapses_through = self.collapses_through, .baseline = self.baseline };
+    }
+
+    /// `child`, which has its place, gives the box its baseline: the first that
+    /// has one, or the last.
+    fn takeBaseline(self: *Stack, child: *const Box, last_line: bool) void {
+        if (self.baseline != null and !last_line) return;
+        if (child.baselineOrNull()) |b| self.baseline = child.y + b;
     }
 };
 
@@ -853,9 +891,7 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
             c.x = c.margin[left];
             c.y = stack.cursor + stack.pending.join(own_top).sum();
             trailing_through.clearRetainingCapacity();
-            if (stack.first_baseline == null) {
-                if (c.baselineOrNull()) |b| stack.first_baseline = c.y + b;
-            }
+            stack.takeBaseline(c, available.last_line);
             stack.collapses_through = false;
             stack.cursor = c.y + c.height;
             stack.pending = c.cache.bottom;
@@ -942,6 +978,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, available: Avai
         const clear_y = bottom_edge - available.bfc_y;
         if (stack.cursor + stack.pending.join(r.top).sum() < clear_y) {
             cb.y = clear_y;
+            stack.takeBaseline(cb, available.last_line);
             stack.at_top = false;
             stack.collapses_through = false;
             stack.cursor = cb.y + cb.height;
@@ -968,9 +1005,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, available: Avai
     } else {
         cb.y = stack.cursor + stack.pending.join(r.top).sum();
     }
-    if (stack.first_baseline == null) {
-        if (cb.baselineOrNull()) |b| stack.first_baseline = cb.y + b;
-    }
+    stack.takeBaseline(cb, available.last_line);
     stack.at_top = false;
     stack.collapses_through = false;
     stack.cursor = cb.y + cb.height;
@@ -1069,7 +1104,8 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     return out;
 }
 
-/// A box's min- and max-content contributions: its margin box's.
+/// A box's min- and max-content contributions (CSS Sizing 3 5.2): its margin
+/// box's, within its least and its largest width where those are no percentages.
 pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const box = ctx.tree.get(index);
     const style = box.style;
@@ -1077,13 +1113,16 @@ pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const margins = style_mod.margins(style, 0);
     const frame = pad[left] + pad[right] + style.border[left] + style.border[right];
     const outer_margins = (margins[left] orelse 0) + (margins[right] orelse 0);
-    if (box.replaced == .no) {
-        if (style_mod.contentSize(style, style.width, null, style_mod.sizingExtra(style, pad, style.border, true))) |w| {
-            const width = w + frame + outer_margins;
-            return .{ .min = width, .max = width };
-        }
+    const extra = style_mod.sizingExtra(style, pad, style.border, true);
+    var inner: Intrinsic = undefined;
+    if (box.replaced != .no) {
+        // (`replaced.contentSize` clamps it.)
+        inner = try intrinsicContent(ctx, index);
+    } else {
+        inner = if (style_mod.contentSize(style, style.width, null, extra)) |w| .{ .min = w, .max = w } else try intrinsicContent(ctx, index);
+        inner.min = style_mod.clamp(inner.min, style.min_width, style.max_width, null, extra);
+        inner.max = style_mod.clamp(inner.max, style.min_width, style.max_width, null, extra);
     }
-    const inner = try intrinsicContent(ctx, index);
     return .{ .min = inner.min + frame + outer_margins, .max = inner.max + frame + outer_margins };
 }
 
