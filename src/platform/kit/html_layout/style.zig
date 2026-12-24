@@ -140,6 +140,14 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     return true;
 }
 
+/// Whether a line of text is as wide in the two: their font and what is added to
+/// its advances, and the letters that it is written in.
+pub fn sameText(a: *const LayoutStyle, b: *const LayoutStyle) bool {
+    return a.font_size == b.font_size and a.font_weight == b.font_weight and a.font_generic == b.font_generic and
+        std.mem.eql(u8, a.family(), b.family()) and a.letter_spacing == b.letter_spacing and a.word_spacing == b.word_spacing and
+        a.text_transform == b.text_transform;
+}
+
 /// Bit by bit, as the rest: a NaN is itself.
 fn sameStep(a: *const calculation.Step, b: *const calculation.Step) bool {
     return a.kind == b.kind and a.function == b.function and std.meta.eql(a.options, b.options) and a.count == b.count and

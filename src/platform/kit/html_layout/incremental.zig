@@ -264,10 +264,34 @@ const Pass = struct {
     /// its attributes decide is generated again; any other is decided by its
     /// style, whose changes are reported apart.
     fn attributeChanged(self: *Pass, node: LayoutNode) Error!void {
-        const index = self.tree.of(node) orelse return;
+        const index = self.tree.of(node) orelse {
+            _ = try self.relabels(node);
+            return;
+        };
         if (!self.tree.get(index).flags.reads_attributes) return;
         const read = try self.attributes_read.getOrPut(self.scratch, node.id);
         if (!read.found_existing) try self.regenerate(index);
+    }
+
+    /// `node`, or what is in it, changed: where it is in a select that has a box,
+    /// that may be as wide as another label now (LayoutSource.text). Whether it is
+    /// in one.
+    fn relabels(self: *Pass, node: LayoutNode) Error!bool {
+        const tree = self.tree;
+        if (tree.selects == 0) return false;
+        var at = node;
+        while (at.id != 0) : (at = self.reader.parent(at)) {
+            const index = tree.of(at) orelse continue;
+            if (tree.get(index).replaced != .select) return false;
+            try self.relabel(index);
+            return true;
+        }
+        return false;
+    }
+
+    fn relabel(self: *Pass, index: Index) Error!void {
+        self.tree.relabel(index);
+        try self.markLayout(index);
     }
 
     // ------------------------------------------------------------------
@@ -546,6 +570,7 @@ const Pass = struct {
             // Its flat parent has no box: a display: contents one passes its
             // children to its nearest boxed ancestor's level; any other
             // makes none, or makes them with its own (its report).
+            if (try self.relabels(flat)) return;
             if (try self.producesBoxes(flat)) return self.unboxedChanged(flat, .tree);
             return;
         };
@@ -661,7 +686,10 @@ const Pass = struct {
         // box, display: none, a node freed since that was neither). The
         // level is found by its node: the box it had when the entry was made
         // may be freed, and its slot another box's since.
-        const entry = tree.contents.fetchSwapRemove(child.id) orelse return;
+        const entry = tree.contents.fetchSwapRemove(child.id) orelse {
+            _ = try self.relabels(parent);
+            return;
+        };
         const level = tree.of(.{ .id = entry.value.level }) orelse return;
         if (tree.get(level).node_kind == .text) return;
         return self.regenerateLevel(level, true);
@@ -1041,6 +1069,7 @@ const Pass = struct {
     /// element on the way passes the question on, a display: none one ends
     /// it (nothing under it is read: [ruling geo6-1] condition 3).
     fn unboxedChanged(self: *Pass, node: LayoutNode, reason: platform.InvalidationReason) Error!void {
+        if (reason != .style and try self.relabels(node)) return;
         // The chain up to the nearest boxed ancestor.
         var chain: std.ArrayList(LayoutNode) = .empty;
         var at = node;
@@ -1199,6 +1228,7 @@ const Pass = struct {
         const tree = self.tree;
         const old = tree.get(index).style;
         tree.get(index).style = new;
+        if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
         try self.restyleLevel(index, old, new);
         if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto) self.paint_order_stale = true;
         tree.styles.release(self.allocator, old);
@@ -1379,7 +1409,7 @@ const Pass = struct {
         if (self.stale(index)) return;
         // It is made when the source knows how large the container is.
         if (tree.get(index).more.waits) return;
-        if (tree.get(index).isChildless()) return self.markLayout(index);
+        if (tree.get(index).isChildless()) return self.relabel(index);
         const node = tree.get(index).node;
         try self.readLevel(index);
         // What one of its reports did gave its node another box, whose level is

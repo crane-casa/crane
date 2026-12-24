@@ -1921,6 +1921,70 @@ test "Debug builds check every incremental layout against the whole document's" 
     try testing.expectEqual(@as(u64, 1), f.layout.verifications);
 }
 
+test "a select is as wide as what it has to show now: an option inserted, removed, called something else or in another font (GitHub #1050)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = test_tree.inlineBlock();
+    style.appearance_none = false;
+    const select = try f.tree.element(body, "select", style);
+    const first = try f.tree.element(select, "option", test_tree.block());
+    const says = try f.tree.text(first, "XX");
+    try f.start();
+    try testing.expectEqual(@as(f64, 40), (try f.rect(select)).width);
+    const measured = struct {
+        fn of(fixture: *Fixture) u64 {
+            return fixture.doc().tree.measured_labels;
+        }
+    }.of;
+    // Its text.
+    f.tree.at(says).text = "XXXX";
+    f.mutated(says, .text);
+    try testing.expectEqual(@as(f64, 60), (try f.rect(select)).width);
+    try f.expectWhole();
+    // Another option, and a text put into it once it is there.
+    const second = try f.tree.create(.{ .kind = .element, .name = "option", .style = test_tree.block() });
+    try f.tree.insertBefore(select, second, 0);
+    f.inserted(select, second);
+    f.restyled(second);
+    try testing.expectEqual(@as(f64, 60), (try f.rect(select)).width);
+    const more = try f.tree.create(.{ .kind = .text, .text = "XXXXXXXX", .has_style = false });
+    try f.tree.insertBefore(second, more, 0);
+    f.inserted(second, more);
+    try testing.expectEqual(@as(f64, 100), (try f.rect(select)).width);
+    try f.expectWhole();
+    // Its font.
+    f.tree.at(select).style.font_size = 20;
+    f.restyled(select);
+    try testing.expectEqual(@as(f64, 180), (try f.rect(select)).width);
+    try f.expectWhole();
+    // What is no part of a label measures none again.
+    const before = measured(&f);
+    f.tree.at(select).style.margin[0] = LayoutLength.fixed(5);
+    f.restyled(select);
+    f.restyled(second);
+    try testing.expectEqual(@as(f64, 180), (try f.rect(select)).width);
+    try testing.expectEqual(before, measured(&f));
+    try f.expectWhole();
+    // An option that goes.
+    f.tree.remove(second);
+    f.removed(select, second);
+    try testing.expectEqual(@as(f64, 100), (try f.rect(select)).width);
+    try testing.expectEqual(before + 1, measured(&f));
+    try f.expectWhole();
+    // A list of several rows, and no list any more.
+    try f.tree.setAttribute(select, "size", "3");
+    f.mutated(select, .attribute);
+    try testing.expectEqual(@as(f64, 99), (try f.rect(select)).width);
+    try f.expectWhole();
+    f.tree.at(select).style.display.box = .none;
+    f.restyled(select);
+    try testing.expectError(error.NoBox, f.rect(select));
+    f.tree.at(says).text = "X";
+    f.mutated(says, .text);
+    try f.expectWhole();
+}
+
 // ---------------------------------------------------------------------------
 // Size containers (LayoutStyle.size_container, LayoutSource.containerSized)
 // ---------------------------------------------------------------------------
@@ -2139,7 +2203,8 @@ const Fuzz = struct {
     /// the positioned ones are in the top layer, some with a ::backdrop, in an
     /// order that changes; what is at a point is compared too; 18: and a fifth
     /// of the blocks are size containers, which decide the width of a third of
-    /// what is in them).
+    /// what is in them; 19: and some elements are selects, of the options that
+    /// are put into them).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2189,6 +2254,7 @@ const Fuzz = struct {
     /// What a new element is called.
     fn newName(self: *Fuzz) []const u8 {
         if (!self.skipsContents()) return "div";
+        if (self.version >= 19 and self.rand.uintLessThan(u8, 5) == 0) return "select";
         if (self.version >= 15 and self.rand.uintLessThan(u8, 3) == 0) return if (self.rand.uintLessThan(u8, 3) == 0) "input" else "button";
         return switch (self.rand.uintLessThan(u8, 8)) {
             0, 1 => "details",
@@ -2357,6 +2423,7 @@ const Fuzz = struct {
     /// What a new element of that name has besides a style.
     fn dress(self: *Fuzz, id: u64) !void {
         self.decide(id);
+        if (std.mem.eql(u8, self.f.tree.at(id).name, "select") and self.rand.uintLessThan(u8, 3) == 0) return self.f.tree.setAttribute(id, "size", "2");
         if (self.version < 15 or !std.mem.eql(u8, self.f.tree.at(id).name, "input")) return;
         if (self.rand.boolean()) return;
         self.f.tree.at(id).text = self.word();
@@ -2766,6 +2833,11 @@ test "fuzz (version 17): boxes in the top layer and their backdrops, in and arou
 test "fuzz (version 18): size containers in one another, of whose size what is in them takes its width: every size is told, before what it decides is read (GitHub #1046)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1046);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 18);
+}
+
+test "fuzz (version 19): selects among them, whose options come and go and say something else: each is as wide as the whole layout has it (GitHub #1050)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1050);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 19);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both
