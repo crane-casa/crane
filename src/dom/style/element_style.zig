@@ -165,6 +165,12 @@ pub const Cached = struct {
         return true;
     }
 
+    /// Whether nothing made it stale under `key` but a state that it asked for, which is
+    /// another element's now and may come back: then it stands again.
+    pub fn awaitsState(self: *const Cached, key: Key) bool {
+        return !self.invalidated and self.key.tree_version == key.tree_version and self.key.generation == key.generation and self.key.slot_version == key.slot_version;
+    }
+
     /// The before-change style this cached style gives the next style
     /// change event: its base style, or null when it has none.
     pub fn beforeChange(self: *const Cached) ?*const ComputedStyle {
