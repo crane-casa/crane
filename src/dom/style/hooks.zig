@@ -154,7 +154,7 @@ pub fn environmentProvider() ?@import("environment_variables.zig").Hooks {
 }
 
 /// What tells the platform's layout of a change (null: nothing installed).
-pub fn layoutChanged() ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) void {
+pub fn layoutChanged() @FieldType(Hooks, "layout_changed") {
     return hooks.read().layout_changed;
 }
 
