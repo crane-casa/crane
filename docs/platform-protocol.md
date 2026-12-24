@@ -674,6 +674,14 @@ the adapters; `check-impls-boundary` rejects any other import) implements every 
 built-in platform aliases it (the user, 2026-12-15: on in every build; `-Dplatform-without=layout` compiles
 its consumers out).
 
+**A length that is a calculation** (GitHub #1047). A computed `calc(10px + 50%)` is a `LayoutLength`: px and
+percent. One that is no such sum - `min(100%, 300px)`, `clamp()`, `round(down, 100%, 20px)`, any function of CSS
+Values 4 10 with a percentage in it - cannot be worked out before the size that the percentage is of, and is a list
+of steps then: `LayoutLength.first_step` and `step_count` name them in its style's (`LayoutStyle.steps`), which are
+the source's until the next style is asked for, so that a layout that keeps the style copies them.
+`calculation.evaluate` (src/base/calculation.zig) works one out, with the functions that CSS's own computed values are
+folded with. A style that has none has no steps, and costs nothing for them.
+
 **A pass that ran out of memory is not kept** (GitHub #635, [ruling lazy635-20]). A read Crane cannot make
 for lack of memory answers as if its node had nothing: a style read answers "no style" (so no box), the
 generated text answers empty, the pseudo-elements answer none. The source's optional

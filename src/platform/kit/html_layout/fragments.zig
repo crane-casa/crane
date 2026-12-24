@@ -187,7 +187,7 @@ pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
         .inline_box = inline_box,
     };
     if (!in_table) for (&used.margin, style.margin, box.margin) |*side, asked, laid_out| {
-        side.* = if (asked.kind != .auto) style_mod.resolveOr(asked, around.width, 0) else if (inline_box) 0 else laid_out;
+        side.* = if (asked.kind != .auto) style_mod.resolveOr(style, asked, around.width, 0) else if (inline_box) 0 else laid_out;
     };
     return used;
 }
@@ -209,7 +209,7 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
     const content = contentBox(container);
     const definite: ?f64 = if (container.kind == .anonymous_block)
         given(container.cache.height)
-    else if (!style_mod.isAuto(container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(container)))
+    else if (!style_mod.isAuto(container.style, container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(container)))
         content.height
     else
         null;
@@ -242,7 +242,7 @@ fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: 
         };
     }
     var asked: [4]?f64 = undefined;
-    for (&asked, style.inset, 0..) |*side, inset, i| side.* = style_mod.resolve(inset, if (i % 2 == 0) basis.height else basis.width);
+    for (&asked, style.inset, 0..) |*side, inset, i| side.* = style_mod.resolve(style, inset, if (i % 2 == 0) basis.height else basis.width);
     var used: [4]f64 = @splat(0);
     switch (style.position) {
         .static => {},
@@ -732,7 +732,7 @@ fn flowEndLeft(tree: *const Tree, container: *const Box, child: Index) f64 {
     if (box.isInlineLevel()) return lineStart(tree, child);
     const border = container.border();
     const room = container.width - border[left] - border[right] - container.padding[left] - container.padding[right];
-    return -style_mod.resolveOr(box.style.margin[left], room, 0);
+    return -style_mod.resolveOr(box.style, box.style.margin[left], room, 0);
 }
 
 /// `lineEnd` to the left.
@@ -967,7 +967,7 @@ fn flowEnd(tree: *const Tree, container: *const Box, child: Index) Reach {
     if (box.isInlineLevel()) return .{ lineEnd(tree, child), nothing };
     const border = container.border();
     const room = container.width - border[left] - border[right] - container.padding[left] - container.padding[right];
-    return .{ box.width + style_mod.resolveOr(box.style.margin[right], room, 0), nothing };
+    return .{ box.width + style_mod.resolveOr(box.style, box.style.margin[right], room, 0), nothing };
 }
 
 /// How far right a line reaches that `index`'s inline-level box stands on, from

@@ -359,7 +359,7 @@ noinline fn inLines(collector: *const Collector, index: Index, top_separated: bo
         .stack = .{ .at_top = !top_separated },
         .parent_top = parent_top,
     };
-    try breaker.breakLines(pieces, &lines, style_mod.resolveOr(container.style.text_indent, breaker.width, 0));
+    try breaker.breakLines(pieces, &lines, style_mod.resolveOr(container.style, container.style.text_indent, breaker.width, 0));
     for (lines.items) |*line| try place(ctx, index, breaker.width, pieces, line);
     try collectFragments(ctx, scratch, index, pieces, lines.items);
     if (collector.has_block) breaker.result.flow = breaker.stack.finish();
@@ -397,7 +397,7 @@ fn alignOf(tree: *const box_tree.Tree, index: Index, above: f64, below: f64) Ali
     return switch (style.vertical_align.kind) {
         .sub => .{ .shift = style.font_size / 5 },
         .super => .{ .shift = -style.font_size / 3 },
-        .length => .{ .shift = -style_mod.resolveOr(style.vertical_align.length, style_mod.lineHeight(style, Font.of(style)), 0) },
+        .length => .{ .shift = -style_mod.resolveOr(style, style.vertical_align.length, style_mod.lineHeight(style, Font.of(style)), 0) },
         .text_top => .{ .shift = above - parent_font.ascent() },
         .text_bottom => .{ .shift = parent_font.descent() - below },
         .middle => .{ .shift = (above - below - parent_font.xHeight()) / 2 },
@@ -888,7 +888,7 @@ fn bandAt(available: block.Available, width: f64, height: f64, y: f64) struct { 
 /// right-to-left container.
 pub fn aloneOnLine(style: *const LayoutStyle, available: block.Available, y: f64) f64 {
     const band_left, const band_right = bandAt(available, available.width, style_mod.lineHeight(style, Font.of(style)), y);
-    const indent = style_mod.resolveOr(style.text_indent, available.width, 0);
+    const indent = style_mod.resolveOr(style, style.text_indent, available.width, 0);
     const at = band_left + aligned(style, band_right - band_left - indent);
     return if (style.direction == .rtl) at else at + indent;
 }

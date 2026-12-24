@@ -1908,7 +1908,8 @@ const Fuzz = struct {
     /// boxes have insets on any side, automatic margins and sizes; 15: a third
     /// of the elements are buttons and fields, on lines and higher than what is
     /// in them, some boxes are inline-blocks, flex or grid containers, and a
-    /// positioned one knows whether it was inline).
+    /// positioned one knows whether it was inline; 16: and some lengths are
+    /// calculations, whose steps are at one place or another).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -1917,6 +1918,13 @@ const Fuzz = struct {
     /// rounds of version 2 since GitHub #606 (version 4 always). Off for a
     /// replay of a seed found without it, which keeps its exact reports.
     inserted_style: bool = false,
+
+    /// min(10%, 30px) and max(20%, 50px), twice, and others.
+    const calculations = [_][6]platform.LayoutStep{
+        .{ .{ .percent = 10 }, .{ .px = 30 }, .{ .kind = .min }, .{ .percent = 20 }, .{ .px = 50 }, .{ .kind = .max } },
+        .{ .{ .percent = 10 }, .{ .px = 30 }, .{ .kind = .min }, .{ .percent = 20 }, .{ .px = 50 }, .{ .kind = .max } },
+        .{ .{ .percent = 10 }, .{ .px = 5 }, .{ .kind = .min }, .{ .percent = 60 }, .{ .px = 50 }, .{ .kind = .max } },
+    };
 
     const words = [_][]const u8{ "X", "XX", "XXX XX", "X X X X", "XXXXXXXXXXXX", " ", "  X  ", "" };
 
@@ -2084,6 +2092,20 @@ const Fuzz = struct {
             s.display.was_inline = true;
             s.display.outer = .block;
             if (s.display.inner == .flow_root) s.display.inner = .flow;
+        }
+        if (self.version < 16) return s;
+        if (r.uintLessThan(u8, 6) == 0) {
+            s.steps = &calculations[r.uintLessThan(usize, calculations.len)];
+            s.step_count = calculations[0].len;
+            const least: LayoutLength = .{ .kind = .length, .has_percent = true, .step_count = 3 };
+            const most: LayoutLength = .{ .kind = .length, .has_percent = true, .first_step = 3, .step_count = 3 };
+            if (r.boolean()) s.width = if (r.boolean()) least else most;
+            if (r.boolean()) s.max_width = most;
+            if (r.uintLessThan(u8, 3) == 0) s.height = least;
+            if (r.boolean()) s.margin[r.uintLessThan(usize, 4)] = least;
+            if (r.uintLessThan(u8, 3) == 0) s.padding[r.uintLessThan(usize, 4)] = least;
+            if (r.uintLessThan(u8, 3) == 0) s.inset[r.uintLessThan(usize, 4)] = most;
+            if (r.uintLessThan(u8, 3) == 0) s.text_indent = least;
         }
         return s;
     }
@@ -2453,6 +2475,11 @@ test "fuzz (version 14): absolutely positioned boxes that fill their insets, tak
 test "fuzz (version 15): buttons and fields, inline-blocks, flex and grid containers, on lines that wrap and lines that do not, in boxes that are sized by them: every baseline and every place is the whole layout's (GitHub #1029, #1049, #1058)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1029);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 15);
+}
+
+test "fuzz (version 16): the same boxes with sizes, margins, paddings, insets and indents that are calculations, each style with its steps (GitHub #1047)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1047);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 16);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

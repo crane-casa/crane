@@ -57,6 +57,7 @@
 //! src/platform/ calls it yet - step 1 moves the first callers.
 
 const std = @import("std");
+const calculation = @import("calculation");
 const impl = @import("platform_impl").protocol;
 const platform_options = @import("platform_options");
 
@@ -1847,9 +1848,18 @@ pub const max_layout_length: f64 = 1 << 25;
 /// `has_percent` says whether the value depends on its basis at all (a
 /// calc(10px + 0%) does: CSS 2 10.5 treats it as a percentage). Both numbers are
 /// finite and within `max_layout_length`, as every length of a LayoutStyle is.
+///
+/// A calculation that is no such sum, `min(100%, 300px)`, is steps: `step_count`
+/// of its style's (`LayoutStyle.steps`), the first of them `first_step`. It has a
+/// percentage always - without one its value would be known - and no px and no
+/// percent: `calculation.evaluate` works it out against the basis, and what comes
+/// of that is a used value once NaN is 0 and it is within `max_layout_length`
+/// (CSS Values 4 10.12).
 pub const LayoutLength = extern struct {
     kind: Kind = .auto,
     has_percent: bool = false,
+    first_step: u16 = 0,
+    step_count: u16 = 0,
     px: f64 = 0,
     percent: f64 = 0,
 
@@ -1863,6 +1873,9 @@ pub const LayoutLength = extern struct {
         return .{ .kind = .length, .has_percent = true, .percent = percent };
     }
 };
+
+/// A step of a calculation of a LayoutLength (src/base/calculation.zig).
+pub const LayoutStep = calculation.Step;
 
 /// The computed `display` (CSS Display 4 section 2): its box type, outer
 /// and inner display types and list-item flag, and for a layout-internal box
@@ -2041,6 +2054,11 @@ pub const LayoutStyle = extern struct {
     /// `container-type`). An `html` or `body` box with one keeps the body's
     /// overflow on the body: it does not propagate to the viewport.
     contained: bool = false,
+    /// The steps of its lengths that are calculations (`LayoutLength`), the
+    /// source's, until it is asked for the next style: a layout that keeps the
+    /// style copies them.
+    step_count: u16 = 0,
+    steps: ?[*]const LayoutStep = null,
 
     /// Whether the box holds its contents, the fixed positioned ones too: it
     /// has paint or layout containment. Asked of every box that is laid out.

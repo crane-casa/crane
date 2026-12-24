@@ -990,8 +990,13 @@ pub const StyleStore = struct {
     };
 
     pub fn deinit(self: *StyleStore, allocator: Allocator) void {
-        for (self.set.keys()) |shared| allocator.destroy(shared);
+        for (self.set.keys()) |shared| destroy(allocator, shared);
         self.set.deinit(allocator);
+    }
+
+    fn destroy(allocator: Allocator, shared: *Shared) void {
+        if (shared.style.step_count != 0) allocator.free(style_mod.stepsOf(&shared.style));
+        allocator.destroy(shared);
     }
 
     /// The kept style equal to `value`, one reference more.
@@ -1001,11 +1006,12 @@ pub const StyleStore = struct {
             entry.key_ptr.*.refs += 1;
             return &entry.key_ptr.*.style;
         }
-        const shared = allocator.create(Shared) catch |err| {
-            self.set.swapRemoveAt(entry.index);
-            return err;
-        };
+        errdefer self.set.swapRemoveAt(entry.index);
+        const shared = try allocator.create(Shared);
+        errdefer allocator.destroy(shared);
         shared.* = .{ .style = value.*, .refs = 1 };
+        // Its own: the source's are the next style's (LayoutStyle.steps).
+        if (value.step_count != 0) shared.style.steps = (try allocator.dupe(platform.LayoutStep, style_mod.stepsOf(value))).ptr;
         entry.key_ptr.* = shared;
         return &shared.style;
     }
@@ -1020,7 +1026,7 @@ pub const StyleStore = struct {
         shared.refs -= 1;
         if (shared.refs != 0) return;
         _ = self.set.swapRemoveAdapted(style, Adapted{});
-        allocator.destroy(shared);
+        destroy(allocator, shared);
     }
 
     pub fn count(self: *const StyleStore) usize {
@@ -1897,6 +1903,10 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.letter_spacing = parent.letter_spacing;
     style.word_spacing = parent.word_spacing;
     style.text_indent = parent.text_indent;
+    if (parent.text_indent.step_count != 0) {
+        style.steps = parent.steps;
+        style.step_count = parent.step_count;
+    }
     style.text_align = parent.text_align;
     style.text_transform = parent.text_transform;
     style.white_space_collapse = parent.white_space_collapse;
