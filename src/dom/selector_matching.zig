@@ -2598,7 +2598,7 @@ const parse_stack_bytes = 8192;
 /// matching actually consulted that singleton (or whose own focus flipped).
 /// Per-element dynamic states (form controls, dialog/popover, custom
 /// elements, media) invalidate via dom.style.dynamicStateChanged /
-/// observeTopLayer / observeFocusVisible rather than marking styles volatile.
+/// observeTopLayer rather than marking styles volatile.
 pub const StateReads = struct {
     @"volatile": bool = false,
     /// How many compounds left of a combinator (or arguments matched against

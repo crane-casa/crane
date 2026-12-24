@@ -18,6 +18,8 @@ const Rect = platform.Rect;
 const Fixture = struct {
     tree: TestTree,
     layout: root.Layout,
+    /// What `Late` has to say when it is asked: a node whose style changed, or 0 for nothing.
+    late: ?u64 = null,
 
     fn init() !Fixture {
         return .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator) };
@@ -370,6 +372,56 @@ test "offset metrics are relative to the offsetParent's padding edge; a static b
     // The root's client size is the viewport's (CSSOM View 6, no quirks).
     const html_box = f.layout.layoutBox(TestTree.document, .{ .id = html }).?;
     try testing.expectEqual(@as(f64, 600), html_box.client.height);
+}
+
+/// A source that says what moved when its revision is asked for, and until then only that it
+/// has to be asked (`pulledInputs`): Crane, of an animation and of what the pointer designates.
+const Late = struct {
+    fn source(f: *Fixture) platform.LayoutSource {
+        var late = f.tree.source();
+        late.revision = revision;
+        late.pulledInputs = pulledInputs;
+        return late;
+    }
+
+    fn of(context: ?*anyopaque) *Fixture {
+        const tree: *TestTree = @ptrCast(@alignCast(context.?));
+        return @fieldParentPtr("tree", tree);
+    }
+
+    fn revision(context: ?*anyopaque, document: platform.LayoutNode, out: *platform.LayoutRevision) callconv(.c) void {
+        const f = of(context);
+        out.* = .{ .tree = f.tree.revision_value, .document = f.tree.document_revision };
+        const node = f.late orelse return;
+        f.late = null;
+        if (node != 0) f.layout.invalidate(document, .{ .id = node }, .style, .none);
+    }
+
+    fn pulledInputs(context: ?*anyopaque, _: platform.LayoutNode) callconv(.c) u64 {
+        return @intFromBool(of(context).late != null);
+    }
+};
+
+test "the layout is not said to be current where the question brings the report that it is not" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const div = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    f.layout.setSource(Late.source(&f));
+    try testing.expectEqual(@as(f64, 10), (try f.rect(div)).height);
+    const first = f.layout.currentNumber(TestTree.document);
+    try testing.expect(first != 0);
+    // Asked, and nothing had changed.
+    f.late = 0;
+    try testing.expectEqual(first, f.layout.currentNumber(TestTree.document));
+    f.tree.at(div).style.height = LayoutLength.fixed(20);
+    f.late = div;
+    const passes = f.layout.passes;
+    for (0..2) |_| try testing.expectEqual(@as(u32, 0), f.layout.currentNumber(TestTree.document));
+    try testing.expectEqual(passes, f.layout.passes);
+    try testing.expectEqual(@as(f64, 20), (try f.rect(div)).height);
+    const second = f.layout.currentNumber(TestTree.document);
+    try testing.expect(second != 0 and second != first);
 }
 
 test "a read lays out again only when the source's revision moved; discardLayout forgets the document" {
@@ -841,6 +893,51 @@ test "no-quirks mode: the root and the body are as tall as their content" {
     f.start();
     try testing.expectEqual(@as(f64, 30), (try f.rect(html)).height);
     try testing.expectEqual(@as(f64, 30), (try f.rect(body)).height);
+}
+
+test "an html element that is absolutely positioned stands in the viewport as any such box does: by its insets, else as wide as what it holds (CSS Position 3 4)" {
+    const auto: LayoutLength = .{ .kind = .auto };
+    const px = LayoutLength.fixed;
+    // What Chrome 160 and Firefox 162 give each, in a viewport of 800 by 600.
+    const cases = [_]struct {
+        what: []const u8,
+        position: platform.LayoutStyle.Position = .absolute,
+        /// top, right, bottom, left
+        inset: [4]LayoutLength = .{ auto, auto, auto, auto },
+        margin: [4]LayoutLength = @splat(.fixed(0)),
+        width: ?f64 = null,
+        rect: Rect,
+        /// In a page with no doctype such an element does not fill the viewport either (Quirks Mode 3.6),
+        /// but the body fills one whose height is known.
+        body: f64 = 50,
+    }{
+        .{ .what = "absolute", .rect = .{ .x = 0, .y = 0, .width = 300, .height = 50 } },
+        .{ .what = "fixed", .position = .fixed, .rect = .{ .x = 0, .y = 0, .width = 300, .height = 50 } },
+        .{ .what = "left and right", .inset = .{ auto, px(0), auto, px(0) }, .rect = .{ .x = 0, .y = 0, .width = 800, .height = 50 } },
+        .{ .what = "every side", .position = .fixed, .inset = @splat(px(0)), .rect = .{ .x = 0, .y = 0, .width = 800, .height = 600 }, .body = 600 },
+        .{ .what = "top and left", .inset = .{ px(10), auto, auto, px(20) }, .rect = .{ .x = 20, .y = 10, .width = 300, .height = 50 } },
+        .{ .what = "right", .inset = .{ auto, px(0), auto, auto }, .rect = .{ .x = 500, .y = 0, .width = 300, .height = 50 } },
+        .{ .what = "bottom", .inset = .{ auto, auto, px(0), auto }, .rect = .{ .x = 0, .y = 550, .width = 300, .height = 50 } },
+        .{ .what = "margins", .margin = .{ px(5), px(0), px(0), px(7) }, .rect = .{ .x = 7, .y = 5, .width = 300, .height = 50 } },
+        .{ .what = "centred", .inset = .{ auto, px(0), auto, px(0) }, .margin = .{ px(0), auto, px(0), auto }, .width = 400, .rect = .{ .x = 200, .y = 0, .width = 400, .height = 50 } },
+    };
+    for ([_]platform.QuirksMode{ .no_quirks, .quirks }) |mode| for (cases) |case| {
+        errdefer std.debug.print("{s}, {t}\n", .{ case.what, mode });
+        var f = try Fixture.init();
+        defer f.deinit();
+        f.tree.quirks = mode;
+        const html, const body = try test_tree.page(&f.tree);
+        const held = try f.tree.element(body, "div", sized(test_tree.block(), 300, 50));
+        const style = &f.tree.at(html).style;
+        style.position = case.position;
+        style.inset = case.inset;
+        style.margin = case.margin;
+        if (case.width) |width| style.width = px(width);
+        f.start();
+        try expectRect(case.rect, try f.rect(html));
+        try expectRect(.{ .x = case.rect.x, .y = case.rect.y, .width = case.rect.width, .height = if (mode == .quirks) case.body else 50 }, try f.rect(body));
+        try expectRect(.{ .x = case.rect.x, .y = case.rect.y, .width = 300, .height = 50 }, try f.rect(held));
+    };
 }
 
 test "margin-trim: block truncates the first child's block-start and the last child's block-end margins, with the margins collapsed into them, not the container's own (CSS Box 4 3.3.1)" {
