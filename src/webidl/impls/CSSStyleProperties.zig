@@ -21,9 +21,10 @@ const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const webidl = @import("webidl");
 const CSSStyleProperties = interfaces.CSSStyleProperties;
-const css_attributes = @import("dom").style.css_attributes;
-const inline_style = @import("dom").style.inline_style;
-const member_values = @import("dom").style.member_values;
+const dom = @import("dom");
+const css_attributes = dom.style.css_attributes;
+const inline_style = dom.style.inline_style;
+const member_values = dom.style.member_values;
 
 pub const State = CSSStyleProperties.State;
 
@@ -132,6 +133,13 @@ pub fn kept_getCssPropertyAttribute(element: *runtime.Instance, index: usize) an
 pub fn kept_setCssPropertyAttribute(element: *runtime.Instance, index: usize, value: runtime.DOMString) anyerror!void {
     if (index >= css_attributes.attributes.len) return error.TypeError;
     return inline_style.setSupportedProperty(element, css_attributes.attributes[index].is, value.asSlice());
+}
+
+/// `kept_setCssPropertyAttribute` where its steps are native code's from end to end and no reaction can follow, with no bracket open
+/// for it: error.AskGeneric with nothing done for anything else (dom.element_attributes `setStyleDirectly`).
+pub fn kept_writeCssPropertyDirectly(element: *runtime.Instance, index: usize, given: *const dom.element_attributes.StyleGiven) error{ AskGeneric, OutOfMemory }!void {
+    if (index >= css_attributes.attributes.len) return error.AskGeneric;
+    return dom.element_attributes.setStyleDirectly(element, css_attributes.attributes[index].is, given);
 }
 
 /// `kept_setCssPropertyAttribute` of a Number, whose text runs no script and
