@@ -10,6 +10,13 @@
 //! elementFromPoint, elementsFromPoint and CDP Input at a point read
 //! (GitHub #511).
 //!
+//! What is inside an `<svg>` is not the renderer's: it gives the outermost svg
+//! element a box, as it does an image, and where the shapes are in it is SVG's
+//! own arithmetic, from that box on (dom.svg_geometry; GitHub #1096). The reads
+//! here ask that for an element in a drawing (`isDrawn`), and the renderer for
+//! every other. (In an SVG document the HTML renderer lays the shapes out as if
+//! they were words, and what it says of them is no place either.)
+//!
 //! No read is compiled into a build whose platform has no `layout`
 //! capability (`-Dplatform-without=layout`; every built-in platform has the
 //! HTML headless renderer's since GitHub #511): the branches that ask the
@@ -22,6 +29,8 @@ const dom = @import("dom");
 const interfaces = @import("interfaces");
 const platform_state = @import("platform_state.zig");
 const focus = @import("focus.zig");
+const navigator_reports = @import("navigator/reported.zig");
+const host_overrides = @import("html_core").window.host_overrides;
 
 pub const Rect = platform.Rect;
 pub const BoxMetrics = platform.BoxMetrics;
@@ -49,8 +58,99 @@ pub fn clientRects(element: *runtime.Instance, allocator: std.mem.Allocator) ![]
         return &.{};
     } else {
         const browser, const document = laidOut(element) orelse return &.{};
+        if (isDrawn(element)) return drawnRect(element, .{}, allocator);
         return platform.clientRects(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), allocator);
     }
+}
+
+/// Whether `element` is an SVG element with an svg element around it.
+fn isDrawn(element: *runtime.Instance) bool {
+    const data = dom.element_data.of(element) orelse return false;
+    if (data.name.namespace != .svg) return false;
+    return dom.svg_fragments.ownerSvg(dom.instance_bridge.getNodeBase(element) orelse return false) != null;
+}
+
+/// `clientRects`, and of an element in a drawing with its stroke: where the
+/// element is seen, for an IntersectionObserver.
+pub fn seenRects(element: *runtime.Instance, allocator: std.mem.Allocator) ![]const Rect {
+    if (platform.capabilities.layout == .unsupported) return &.{};
+    return if (isDrawn(element)) drawnRect(element, .{ .stroke = true }, allocator) else clientRects(element, allocator);
+}
+
+/// The one rectangle of an element that is in a drawing, or none.
+fn drawnRect(element: *runtime.Instance, parts: dom.svg_geometry.Parts, allocator: std.mem.Allocator) ![]const Rect {
+    var inside = (try drawingOf(element, allocator)) orelse return &.{};
+    defer inside.deinit();
+    const box = (try inside.drawing.pageBoxOf(inside.node, parts)) orelse return &.{};
+    const out = try allocator.alloc(Rect, 1);
+    out[0] = .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
+    return out;
+}
+
+/// The drawing that an SVG element is in, and its node there.
+pub const Inside = struct {
+    drawing: dom.svg_geometry.Drawing,
+    node: *dom.NodeBase,
+
+    pub fn deinit(self: *Inside) void {
+        self.drawing.deinit();
+    }
+};
+
+/// The drawing around `element`, an SVG element that is in one, OWNED, as the
+/// renderer places it: null for any other element, and for one in a drawing
+/// that has no box. The outermost svg element is in its own.
+pub fn drawingOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?Inside {
+    if (platform.capabilities.layout == .unsupported) return null;
+    const node = dom.instance_bridge.getNodeBase(element) orelse return null;
+    const data = dom.element_data.of(element) orelse return null;
+    if (data.name.namespace != .svg) return null;
+    const svg = dom.svg_geometry.outermostOf(node) orelse return null;
+    const place = (try placeOf(svg.registeredInstance() orelse return null, allocator)) orelse return null;
+    return .{ .drawing = dom.svg_geometry.Drawing.of(allocator, svg, place, prefersLanguage) orelse return null, .node = node };
+}
+
+/// `drawingOf`, and also of an SVG element that no renderer places, in no
+/// document or not displayed: what an outline needs no place for.
+pub fn shapeOf(element: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?Inside {
+    if (try drawingOf(element, allocator)) |inside| return inside;
+    const node = dom.instance_bridge.getNodeBase(element) orelse return null;
+    const svg = dom.svg_geometry.outermostOf(node) orelse node;
+    return .{ .drawing = dom.svg_geometry.Drawing.alone(allocator, svg, prefersLanguage) orelse return null, .node = node };
+}
+
+/// The content box of `svg` on the page, or null where it has no box.
+fn placeOf(svg: *runtime.Instance, allocator: std.mem.Allocator) std.mem.Allocator.Error!?dom.svg_geometry.Rect {
+    const browser, const document = laidOut(svg) orelse return null;
+    const id = dom.layout_source.nodeId(svg);
+    const box = platform.usedBox(browser, dom.layout_source.nodeId(document), id) orelse return null;
+    const rects = platform.clientRects(browser, dom.layout_source.nodeId(document), id, allocator) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer allocator.free(rects);
+    if (rects.len == 0) return null;
+    return .{ .x = rects[0].x + box.border[3] + box.padding[3], .y = rects[0].y + box.border[0] + box.padding[0], .width = box.content.width, .height = box.content.height };
+}
+
+/// SVG 2 5.6.5, "to evaluate the systemLanguage attribute", steps 4 to 6 for
+/// one of its tags: "if tag is an ASCII case-insensitive match for user-lang",
+/// or "if user-lang is an ASCII case-insensitive prefix of tag and the code
+/// point in tag immediately following the prefix is U+002D HYPHEN-MINUS".
+fn prefersLanguage(svg: *runtime.Instance, tag: []const u8) bool {
+    const allocator = svg.ctx.allocator;
+    var list = languages: {
+        if (navigator_reports.tabOverrides(svg.ctx)) |overrides| {
+            if (overrides.languages(allocator) catch null) |list| break :languages list;
+        }
+        break :languages host_overrides.platformLanguages(allocator) catch return false;
+    };
+    defer list.deinit(allocator);
+    for (list.tags) |language| {
+        if (tag.len < language.len or !std.ascii.eqlIgnoreCase(tag[0..language.len], language)) continue;
+        if (tag.len == language.len or tag[language.len] == '-') return true;
+    }
+    return false;
 }
 
 /// The element's layout box (offset, client and scroll metrics), or null when
@@ -75,7 +175,12 @@ pub fn isShown(element: *runtime.Instance) bool {
         return false;
     } else {
         const browser, const document = laidOut(element) orelse return false;
-        return platform.isRendered(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+        if (!isDrawn(element)) return platform.isRendered(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+        // Of what is inside an svg element that is shown.
+        var found = (drawingOf(element, element.ctx.allocator) catch return false) orelse return false;
+        defer found.deinit();
+        if (!platform.isRendered(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(found.drawing.svg.instance()))) return false;
+        return found.drawing.isShown(found.node) catch false;
     }
 }
 
@@ -101,18 +206,26 @@ pub fn contentBox(element: *runtime.Instance) ?platform.ContentBox {
         return null;
     } else {
         const browser, const document = laidOut(element) orelse return null;
-        return platform.contentBox(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+        if (!isDrawn(element)) return platform.contentBox(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+        // An element in a drawing "that does not have an associated CSS layout
+        // box" has its bounding box for both (Resize Observer 3.4.8).
+        var inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
+        defer inside.deinit();
+        const box = (inside.drawing.boxOf(inside.node, .{}) catch return null) orelse return null;
+        return .{ .offset = .{ .width = box.width, .height = box.height }, .content = .{ .width = box.width, .height = box.height }, .inline_box = false };
     }
 }
 
 /// The used values of the element's box, or of its pseudo-element's: its size,
 /// margins, borders, paddings and insets in px (protocol 6.9 usedBox; GitHub
-/// #710). Null when it has none, as `layoutBox`.
+/// #710). Null when it has none, as `layoutBox`, and for an element in a
+/// drawing: none of these is for it.
 pub fn usedBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) ?platform.UsedBox {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
         const browser, const document = laidOut(element) orelse return null;
+        if (isDrawn(element)) return null;
         return platform.usedBox(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo));
     }
 }
@@ -338,12 +451,23 @@ pub fn setScrollPosition(element: *runtime.Instance, point: platform.Point) void
 pub const Clip = struct { element: *runtime.Instance, left: f64, top: f64, right: f64, bottom: f64, scroll_container: bool };
 
 /// The nearest such element around `element` in its containing block chain,
-/// before `within` (protocol 6.9 clipAround).
+/// before `within` (protocol 6.9 clipAround), or of the drawing that it is in.
 pub fn clipAround(element: *runtime.Instance, within: ?*runtime.Instance) ?Clip {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
         const browser, const document = laidOut(element) orelse return null;
+        if (isDrawn(element)) {
+            var inside = (drawingOf(element, element.ctx.allocator) catch return null) orelse return null;
+            defer inside.deinit();
+            const end = if (within) |root| dom.instance_bridge.getNodeBase(root) else null;
+            if (inside.drawing.clipAround(inside.node, end) catch return null) |clip| {
+                return .{ .element = clip.node.registeredInstance() orelse return null, .left = clip.box.left, .top = clip.box.top, .right = clip.box.right, .bottom = clip.box.bottom, .scroll_container = false };
+            }
+            const svg = inside.drawing.svg;
+            if (end) |root| if (dom.svg_geometry.outermostOf(root) == svg) return null;
+            return clipAround(svg.registeredInstance() orelse return null, within);
+        }
         const clip = platform.clipAround(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), dom.layout_source.nodeId(within)) orelse return null;
         const around = dom.layout_source.nodeOf(document, clip.node) orelse return null;
         return .{ .element = around, .left = clip.left, .top = clip.top, .right = clip.right, .bottom = clip.bottom, .scroll_container = clip.scroll_container };
@@ -379,9 +503,31 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         var inert: focus.InertWalk = .{};
         for (nodes, 1..) |id, count| {
             const node = dom.layout_source.nodeOf(document, id) orelse continue;
+            if (isDrawn(node)) continue;
             if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
-            try out.append(allocator, node);
+            const is_hit = try drawnAt(node, x, y, targets, allocator, &out);
+            if (is_hit or count == nodes.len) try out.append(allocator, node);
         }
         return out.toOwnedSlice(allocator);
     }
+}
+
+/// What of the drawing `svg` is at the point, before the svg element itself,
+/// which the layout found there: whether that is hit too, which the layout does
+/// not say (`visibility`, `pointer-events`; protocol 6.9 hitTest). Any other
+/// element is.
+fn drawnAt(svg: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, allocator: std.mem.Allocator, out: *std.ArrayList(*runtime.Instance)) !bool {
+    var inside = (try drawingOf(svg, allocator)) orelse return true;
+    defer inside.deinit();
+    if (inside.node != inside.drawing.svg) return true;
+    var found: std.ArrayList(*dom.NodeBase) = .empty;
+    defer found.deinit(allocator);
+    try inside.drawing.elementsAt(x, y, switch (targets) {
+        .pointer => .pointer,
+        .all => .all,
+    }, &found);
+    for (found.items) |node| try out.append(allocator, node.registeredInstance() orelse continue);
+    const held = (try dom.style.engine.computedStyle(svg, null)) orelse return true;
+    defer held.release();
+    return held.style.keyword(.visibility) == .visible and (targets == .all or held.style.keyword(.pointer_events) != .none);
 }

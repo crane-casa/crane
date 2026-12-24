@@ -328,6 +328,7 @@ pub const pseudo_classes = @import("pseudo_classes.zig");
 /// The events a user's pointer and keyboard produce, and their default
 /// actions (UI Events, Pointer Events, Input Events).
 pub const user_input = @import("user_input.zig");
+pub const pointer_lock = @import("pointer_lock.zig");
 pub const pointer_point = @import("pointer_point.zig");
 /// Drags, those that a client of the browser directs among them (HTML 6.11.5).
 pub const drag_and_drop = @import("drag_and_drop.zig");

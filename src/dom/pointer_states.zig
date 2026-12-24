@@ -134,6 +134,7 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
         acted = true;
     }
     if (@import("pointer_capture.zig").removingSteps(document, node)) acted = true;
+    if (@import("html").pointer_lock.removingSteps(document, node)) acted = true;
     return acted;
 }
 
