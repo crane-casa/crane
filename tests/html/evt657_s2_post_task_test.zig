@@ -120,15 +120,17 @@ const cases = [_]Case{
     .{
         .what = "a delay counts first, and the task has the priority that its signal has then",
         .script =
-        \\// (Beside timers of the page's as long as it is, which are due in the order that they were made in: one before it, and one after,
-        \\// in front of which it goes, for it is raised by then.)
+        \\// (Nothing here goes by how long something takes: on a busy machine all that is counted may be over when the loop looks again. One
+        \\// with a delay is queued behind one that has none, whenever that is over.)
         \\const c = new TaskController({ priority: 'background' });
-        \\const now = scheduler.postTask(note('now'), { delay: 0 }), soon = scheduler.postTask(note('soon'), { delay: 1 });
+        \\await Promise.all([scheduler.postTask(note('now'), { delay: 0 }), scheduler.postTask(note('soon'), { delay: 1 })]);
+        \\// Beside timers of the page's as long as it is, which are due in the order that they were made in, in one look or in three: one
+        \\// before it, and one after, in front of which it goes, for it is raised by then.
         \\setTimeout(note('a timer before it'), 15);
         \\const late = scheduler.postTask(note('late'), { delay: 15, signal: c.signal });
         \\const after = new Promise((done) => setTimeout(() => { order.push('a timer after it'); done(); }, 15));
         \\c.setPriority('user-blocking');
-        \\await Promise.all([late, soon, now, after]);
+        \\await Promise.all([late, after]);
         \\return order.join(', ');
         ,
         .answer = "now, soon, a timer before it, late, a timer after it",
