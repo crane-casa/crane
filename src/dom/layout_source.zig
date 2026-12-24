@@ -1186,7 +1186,7 @@ pub const layout_longhands = [_]Longhand{
     .aspect_ratio,             .content_visibility,   .contain,            .contain_intrinsic_width,
     .contain_intrinsic_height, .margin_trim,          .appearance,         .content,
     .container_type,           .overflow_clip_margin, .overlay,            .baseline_source,
-    .table_layout,
+    .table_layout,             .flex_direction,       .flex_wrap,          .column_gap,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1312,6 +1312,17 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .internal = @fromBackingInt(@as(u8, @backingInt(display.internal))),
         .was_inline = display.was_inline,
     };
+    if (out.display.inner == .flex) {
+        out.flex_direction = switch (computed.keyword(.flex_direction)) {
+            .row_reverse => .row_reverse,
+            .column => .column,
+            .column_reverse => .column_reverse,
+            else => .row,
+        };
+        out.flex_wraps = computed.keyword(.flex_wrap) != .nowrap;
+        const gap = computed.get(.column_gap);
+        if (gap != .keyword) out.column_gap = try calculations.size(gap);
+    }
     out.position = switch (computed.keyword(.position)) {
         .relative => .relative,
         .absolute => .absolute,

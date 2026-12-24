@@ -2055,6 +2055,13 @@ pub const LayoutStyle = extern struct {
     /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
     /// is as wide as that says, however wide what is in it is.
     table_layout_fixed: bool = false,
+    /// A flex container's main axis, whether its items go on on another line where
+    /// one is full (CSS Flexbox 1 5.1, 5.2), and the room between two items that are
+    /// beside one another (CSS Box Alignment 3 8.1: `normal` is 0). The initial
+    /// values for any other box.
+    flex_direction: FlexDirection = .row,
+    flex_wraps: bool = false,
+    column_gap: LayoutLength = LayoutLength.fixed(0),
     /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
     /// its shadow tree, HTML 15.5.5). `details_open` while it has its `open` attribute: without it that block skips its contents,
     /// as `content-visibility: hidden` does.
@@ -2104,6 +2111,8 @@ pub const LayoutStyle = extern struct {
     pub const SizeContainment = enum(u8) { none = 0, inline_size = 1, size = 2 };
 
     pub const BaselineSource = enum(u8) { auto = 0, first = 1, last = 2 };
+
+    pub const FlexDirection = enum(u8) { row = 0, row_reverse = 1, column = 2, column_reverse = 3 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
     pub const Float = enum(u8) { none = 0, left = 1, right = 2 };

@@ -1165,16 +1165,25 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
         return .{ .min = width, .max = width };
     }
     if (hasOnlyInlineChildren(tree, index)) return inline_layout.intrinsic(ctx, index);
+    // CSS Flexbox 9.9.1: the items of a flex container in a row are beside one
+    // another, all of them where it does not wrap, and where it does as many as
+    // there is room for: one at the least. (What one of them would grow or shrink
+    // by is not asked, as in all three browsers.)
+    const in_a_row = box.style.display.inner == .flex and (box.style.flex_direction == .row or box.style.flex_direction == .row_reverse);
+    const gap = if (in_a_row) style_mod.resolve(box.style, box.style.column_gap, 0) orelse 0 else 0;
     var out: Intrinsic = .{};
+    var first = true;
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
         if (c.out_of_flow.isPositioned()) continue;
         const outer = try intrinsicOuter(ctx, child);
-        out.min = @max(out.min, outer.min);
-        out.max = @max(out.max, outer.max);
+        const before = if (first) 0 else gap;
+        first = false;
+        out.min = if (in_a_row and !box.style.flex_wraps) out.min + before + outer.min else @max(out.min, outer.min);
+        out.max = if (in_a_row) out.max + before + outer.max else @max(out.max, outer.max);
     }
-    return out;
+    return .{ .min = @max(0, out.min), .max = @max(0, out.max) };
 }
 
 /// A box's min- and max-content contributions (CSS Sizing 3 5.2): its margin
