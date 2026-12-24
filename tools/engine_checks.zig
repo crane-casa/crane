@@ -137,11 +137,20 @@ pub const Program = struct {
                 .file = .{ .macho = macho },
             };
         }
-        const elf = try std.debug.ElfFile.load(arena, io, file, null, &.{
+        var elf = try std.debug.ElfFile.load(arena, io, file, null, &.{
             .debuginfod_client = null,
             .global_debug = &.{},
             .exe_dir = std.fs.path.dirname(path) orelse ".",
         });
+        // A release has its symbols with its DWARF in a file beside it
+        // (tools/release/main.zig `stripBinary`): std takes the DWARF alone.
+        if (elf.symtab == null) beside: {
+            const symbols = Io.Dir.cwd().openFile(io, try std.fmt.allocPrint(arena, "{s}.debug", .{path}), .{}) catch break :beside;
+            defer symbols.close(io);
+            const other = std.debug.ElfFile.load(arena, io, symbols, null, &.{ .debuginfod_client = null, .global_debug = &.{}, .exe_dir = null }) catch break :beside;
+            elf.symtab = other.symtab;
+            elf.strtab = other.strtab;
+        }
         if (!elf.is_64 or elf.endian != .little) return error.UnsupportedProgram;
         var base: u64 = std.math.maxInt(u64);
         var build_id: []const u8 = "";
