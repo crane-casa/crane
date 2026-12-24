@@ -6,17 +6,18 @@
 //! Element may not reach into DOMRectList's impl, so DOMRectList installs it
 //! here - the shape of `file_lists.zig`.
 //!
-//! - `append` adds a DOMRect at the end and keeps it alive: Blink's
-//!   DOMRectList holds its rects traced (`HeapVector<Member<DOMRect>>`).
+//! - `fill` gives a list its rects, once, as its maker makes it. The list
+//!   makes a DOMRect of one when script asks for it (GitHub #968).
 //!
 //! lint-impls: hook for DOMRectList
 
 const runtime = @import("runtime");
 const Hook = @import("hook.zig").Hook;
+const Rect = @import("client_rects.zig").Rect;
 
 /// What the DOMRectList impl supplies.
 pub const Implementation = struct {
-    append: *const fn (list: *runtime.Instance, rect: *runtime.Instance) error{ OutOfMemory, InvalidState }!void,
+    fill: *const fn (list: *runtime.Instance, rects: []const Rect) error{ OutOfMemory, InvalidState }!void,
 };
 
 // process-wide: hook table written once at process start by DOMRectList.installHooks; the lists themselves are per-object state
@@ -27,18 +28,18 @@ pub fn install(impl: Implementation) void {
     implementation.install(impl);
 }
 
-/// Add `rect` (a DOMRect) at the end of `list` (a DOMRectList); the list
-/// keeps it alive from then on.
-pub fn append(list: *runtime.Instance, rect: *runtime.Instance) error{ NotSupported, OutOfMemory, InvalidState }!void {
+/// `list` (a DOMRectList that its caller has just made) is of `rects`, which
+/// the list copies.
+pub fn fill(list: *runtime.Instance, rects: []const Rect) error{ NotSupported, OutOfMemory, InvalidState }!void {
     const impl = implementation.get() orelse return error.NotSupported;
-    return impl.append(list, rect);
+    return impl.fill(list, rects);
 }
 
-test "with no DOMRectList installed, append reports NotSupported" {
+test "with no DOMRectList installed, fill reports NotSupported" {
     const std = @import("std");
     const override = implementation.overrideForTest(null);
     defer override.restore();
     // Never dereferenced: with no implementation the call does not reach it.
     var object: runtime.Instance = undefined;
-    try std.testing.expectError(error.NotSupported, append(&object, &object));
+    try std.testing.expectError(error.NotSupported, fill(&object, &.{}));
 }

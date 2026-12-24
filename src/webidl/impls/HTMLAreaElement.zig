@@ -38,6 +38,9 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+
     pub fn deinit(self: *InternalState) void {
         _ = self;
     }

@@ -22,6 +22,7 @@ const webidl = @import("webidl");
 const infra = @import("infra");
 const dom = @import("dom");
 const same_object = @import("dom").same_object;
+const measured = @import("html").layout_reads.measured;
 const Element = interfaces.Element;
 
 // Import related impls
@@ -279,8 +280,8 @@ pub fn getInternal(instance: *runtime.Instance) ?*InternalState {
 }
 
 /// A generic children changed step: the style resources that the document uses are looked for again where a child came or went
-/// (resource_loading.childrenChanged). The new data of a Text gives no element another style but one that reads it, and the
-/// style invalidation, which finds that one, says so itself (invalidation.characterDataChanged).
+/// (resource_loading.childrenChanged). The new data of a Text gives no element another style but one that reads it, and may
+/// need another face: the style invalidation, which hears of it, says so itself (invalidation.textChanged).
 fn resourcesFollowChildren(parent: *dom.NodeBase, change: dom.mutation.ChildrenChange) bool {
     return change != .replaced_data and dom.style.engine.resource_loading.childrenChanged(parent, change);
 }
@@ -1411,16 +1412,14 @@ pub fn get_scrollLeft(instance: *runtime.Instance) anyerror!f64 {
 pub fn get_scrollWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = clientBox(instance) orelse return 0;
-    return roundedLength(box.scroll_width);
+    return scrollLength(instance, .width);
 }
 
 /// Getter for scrollHeight (CSSOM View 6): as scrollWidth, for the height.
 pub fn get_scrollHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = clientBox(instance) orelse return 0;
-    return roundedLength(box.scroll_height);
+    return scrollLength(instance, .height);
 }
 
 /// Getter for clientTop (CSSOM View 6): the top border's width (and a
@@ -1429,18 +1428,14 @@ pub fn get_scrollHeight(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientTop(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.y);
+    return clientLength(instance, .y);
 }
 
 /// Getter for clientLeft (CSSOM View 6): as clientTop, for the left border.
 pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.x);
+    return clientLength(instance, .x);
 }
 
 /// Getter for clientWidth
@@ -1453,9 +1448,7 @@ pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.width);
+    return clientLength(instance, .width);
 }
 
 /// Getter for clientHeight
@@ -1463,15 +1456,46 @@ pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.height);
+    return clientLength(instance, .height);
 }
 
-/// The element's layout box, if the platform lays out and gives it one: the
-/// renderer's read (html.layout_reads), shared with ResizeObserver.
-fn clientBox(instance: *runtime.Instance) ?@import("platform").BoxMetrics {
-    return @import("html").layout_reads.layoutBox(instance);
+/// A length of the element's client box, the renderer's; 0 with no box. Its
+/// sizes alone: no position or scroll extent (GitHub #585).
+fn clientLength(instance: *runtime.Instance, comptime length: enum { x, y, width, height }) i32 {
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return roundedLength(@field(size.client, @tagName(length)));
+}
+
+/// A length of the element's scrolling area, the renderer's; 0 with no box.
+fn scrollLength(instance: *runtime.Instance, comptime length: enum { width, height }) i32 {
+    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
+    return roundedLength(@field(box, "scroll_" ++ @tagName(length)));
+}
+
+// The same as direct members (codegen/direct_members.zig).
+
+pub fn direct_scrollWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return scrollLength(try measured(element), .width);
+}
+
+pub fn direct_scrollHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return scrollLength(try measured(element), .height);
+}
+
+pub fn direct_clientTop(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .y);
+}
+
+pub fn direct_clientLeft(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .x);
+}
+
+pub fn direct_clientWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .width);
+}
+
+pub fn direct_clientHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .height);
 }
 
 fn roundedLength(value: f64) i32 {
@@ -1667,26 +1691,32 @@ inline fn attributeChanges(
     const as_it_was = !own.style and change.old != no_value and change.old == new_id;
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    if (!as_it_was) dom.refcount.attributeChanged(instance, document, id, if (change.old == no_value) null else change.old);
-    // Used style resources are reconsidered at the next rendering turn, in a
-    // document that has any or by a name that can bring one. Names are
-    // filtered before values; no style resolution occurs here.
+    if (!as_it_was) dom.refcount.attributeChanged(instance, document, id, name, if (change.old == no_value) null else change.old);
+    // Used style resources are reconsidered at the next rendering turn, by a
+    // name that can bring one. Names are filtered before values; no style
+    // resolution occurs here.
     if (hearers == .whoever and own.background) {
         audit.ran(.background, null);
         dom.style.engine.resource_loading.backgroundChanged(instance);
     }
     if (own.resource) audit.ran(.resource, null);
     // The value is read for a name that can bring one alone.
-    if (node.is_connected and (own.resource or if (seen) |bits| bits.style_resources_seen else true)) if (document) |d| {
-        if (own.resource) dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, change.newValue(), true) else _ = dom.style.invalidation.usedResourcesStale(d);
-    };
+    if (node.is_connected and own.resource) if (document) |d| dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, change.newValue(), true);
     // The style invalidation (dom.style invalidation.zig): a class, id,
     // style, data-* or aria-* change invalidates the styles it reaches and
     // leaves the rest cached; any other keeps the tree version's move, which
     // makes every style of the document stale. A document whose styles were
     // never read has none (its own first test). And CSS Transitions: a style
     // attribute that declares one opens its document's step-16 style update.
-    if (styled and !as_it_was) dom.style.engine.attributeChanged(node, document, id, name, change.old, new_id, change);
+    //
+    // And by any name whose change may have given an element another style, in
+    // a document whose styles use some: not by one that no style reads. (A
+    // page with a web font or a CSS image went over all of its elements in
+    // the next frame after each change of a data-* attribute: GitHub #59.)
+    const restyled = !as_it_was and (!styled or dom.style.engine.attributeChanged(node, document, id, name, change.old, new_id, change));
+    if (restyled and !own.resource and node.is_connected and (if (seen) |bits| bits.style_resources_seen else true)) if (document) |d| {
+        dom.style.engine.resource_loading.otherAttributeChanged(node, d, id);
+    };
 
     if (hearers == .nobody) {
         // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the slots of a
@@ -2348,7 +2378,7 @@ fn styleSetHook(write: *const dom.element_attributes.StyleWrite, plain: bool) do
     audit.ran(.resource, null);
     audit.ran(.style, null);
     if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, key.own(), data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
-    dom.refcount.attributeChanged(instance, document, name, if (old == no_value) null else old);
+    dom.refcount.attributeChanged(instance, document, name, dom.attribute_names.staticRecord(name), if (old == no_value) null else old);
     dom.style.engine.inlineStyleChanged(write, plain, old);
     if (node.is_connected and document.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, "style", null);
     // A value CSP blocked: its block is CSSOM's from here.
@@ -2753,30 +2783,34 @@ pub fn call_getClientRects(instance: *runtime.Instance) anyerror!*runtime.Instan
     _ = getInternal(instance) orelse return error.InvalidStateError;
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const allocator = instance.ctx.allocator;
-    const rects = try clientRectsOf(instance, allocator);
-    defer allocator.free(rects);
+    return clientRectList(instance);
+}
+
+/// `getClientRects()`, a direct member that makes its object (codegen/direct_members.zig).
+pub fn direct_getClientRects(element: *const dom.NodeBase) error{AskGeneric}!*runtime.Instance {
+    return clientRectList(try measured(element)) catch error.AskGeneric;
+}
+
+/// The list of steps 1-3, of an element whose style is up to date.
+fn clientRectList(instance: *runtime.Instance) !*runtime.Instance {
+    // Nearly every element has a rect or two.
+    var room: [4]dom.client_rects.Rect = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
+    const rects = try clientRectsOf(instance, few.allocator());
+    defer few.allocator().free(rects);
     // Step 1: no associated box.
     if (rects.len == 0) return interfaces.DOMRectList.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
     // Steps 2-3: a DOMRect per rect the renderer gave, in content order,
-    // the list keeping each (dom.rect_lists: traced entries, GitHub #309).
+    // which the list makes when it is asked for (dom.rect_lists).
     if (@import("platform").capabilities.layout == .unsupported) {
         invariant.fail(@src(), "an element has client rects only with a renderer");
     } else {
         const list = interfaces.DOMRectList.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
-        for (rects) |r| {
-            const rect = interfaces.DOMRect.call_constructor(
-                instance.ctx,
-                webidl.Opt(f64).passed(r.x),
-                webidl.Opt(f64).passed(r.y),
-                webidl.Opt(f64).passed(r.width),
-                webidl.Opt(f64).passed(r.height),
-            ) catch return error.OutOfMemory;
-            dom.rect_lists.append(list, rect) catch |err| return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                else => error.InvalidStateError,
-            };
-        }
+        errdefer runtime.gc.releaseOwned(list);
+        dom.rect_lists.fill(list, rects) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidStateError,
+        };
         return list;
     }
 }
@@ -4248,10 +4282,21 @@ pub fn call_getBoundingClientRect(instance: *runtime.Instance) anyerror!*runtime
     _ = getInternal(instance) orelse return error.InvalidStateError;
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
+    return boundingClientRect(instance);
+}
+
+/// `getBoundingClientRect()`, a direct member that makes its object (codegen/direct_members.zig).
+pub fn direct_getBoundingClientRect(element: *const dom.NodeBase) error{AskGeneric}!*runtime.Instance {
+    return boundingClientRect(try measured(element)) catch error.AskGeneric;
+}
+
+/// The rect of steps 1-4, of an element whose style is up to date.
+fn boundingClientRect(instance: *runtime.Instance) !*runtime.Instance {
     // Step 1: the list's rects, the DOMRectList object itself never made.
-    const allocator = instance.ctx.allocator;
-    const list = try clientRectsOf(instance, allocator);
-    defer allocator.free(list);
+    var room: [4]dom.client_rects.Rect = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
+    const list = try clientRectsOf(instance, few.allocator());
+    defer few.allocator().free(list);
     // Steps 2-4.
     const rect = dom.client_rects.boundingRect(list);
     return interfaces.DOMRect.call_constructor(

@@ -34,6 +34,7 @@ const hooks = @import("hooks.zig");
 const registry_mod = @import("registry.zig");
 const keyframes_mod = @import("keyframes.zig");
 const effect_values = @import("effect_values.zig");
+const layout_source = @import("../layout_source.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = css.style_values.Value;
@@ -183,9 +184,53 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
         const target = effect.targetElement().?;
         index.add(registry.allocator, keyOf(target), model.Link.to(effect.instance)) catch return null;
     }
+    // Before those that no effect targets any more leave it.
+    layoutHears(index);
     index.finish(registry.allocator, {}, linkLessThan) catch return null;
     index.revision = registry.values_revision;
     return index;
+}
+
+/// The elements that an effect applies to now, in every document of the tab whose realm `realm` is; null where there is none.
+pub fn targetsIn(realm: runtime.Context) ?Targets {
+    const registry = registry_mod.of(realm) orelse return null;
+    if (registry.animations.items.len == 0) return null;
+    const index = current(registry) orelse return null;
+    return .{ .keys = index.map.keyIterator() };
+}
+
+/// `targetsIn`'s: nothing may ask for a style that an animation has a part in between two of them but of the same frame's
+/// values.
+pub const Targets = struct {
+    keys: std.AutoHashMapUnmanaged(TargetIndex.Key, std.ArrayListUnmanaged(model.Link)).KeyIterator,
+
+    pub fn next(self: *Targets) ?*runtime.Instance {
+        while (self.keys.next()) |key| {
+            const element: *runtime.Instance = @ptrFromInt(key.address);
+            if (runtime.SlabAllocator.generationOf(element) == key.generation) return element;
+        }
+        return null;
+    }
+};
+
+/// Each target's style may be another than when the index was last built, one's
+/// that no effect is for any more too: the layout of its document reads it
+/// again. (The browsers push it: Blink's KeyframeEffect::ApplyEffects calls the
+/// target's SetNeedsAnimationStyleRecalc(), Gecko's EffectCompositor::
+/// RequestRestyle, WebKit's KeyframeEffect::invalidate.)
+fn layoutHears(index: *const TargetIndex) void {
+    var it = index.map.keyIterator();
+    while (it.next()) |key| {
+        const link: model.Link = .{ .instance = @ptrFromInt(key.address), .generation = key.generation };
+        if (link.get()) |element| layout_source.changed(element, .style);
+    }
+}
+
+/// The layout of a document of `realm` is about to be read: what the
+/// animations have changed since the index was built is reported first.
+pub fn layoutAsks(realm: runtime.Context) void {
+    const registry = registry_mod.of(realm) orelse return;
+    if (registry.animations.items.len != 0 or registry.targets.map.count() != 0) _ = current(registry);
 }
 
 fn liveEffect(link: model.Link) ?*model.Effect {
