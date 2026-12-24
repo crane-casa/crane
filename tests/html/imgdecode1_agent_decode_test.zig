@@ -130,6 +130,15 @@ test "imgdecode1: every img fires load with no pixel decode on the agent's threa
     try testing.expectEqual(@as(u32, 0), fixture.decodes().probe.agent.load(.monotonic));
 }
 
+test "a layout has the size of a picture from its header, and decodes none for it (GitHub #1175)" {
+    if (platform.capabilities.image_decoding == .unsupported or platform.capabilities.layout == .unsupported) return;
+    var fixture: Fixture = undefined;
+    try fixture.start();
+    defer fixture.stop();
+    try expectEvaluates(fixture.browser, "[...document.images].map(i => { const r = i.getBoundingClientRect(); return r.width + 'x' + r.height; }).join()", "300x150,320x240,100x50,100x50");
+    try testing.expectEqual(@as(u32, 0), fixture.decodes().probe.agent.load(.monotonic));
+}
+
 test "imgdecode1: decode() decodes on the Browser's image decode thread, an SVG with no decode" {
     if (platform.capabilities.image_decoding == .unsupported) return;
     var fixture: Fixture = undefined;
