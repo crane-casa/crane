@@ -423,7 +423,8 @@ const Pass = struct {
         while (true) {
             if (tree.of(node)) |boxed| {
                 if (inside and tree.get(boxed).more.waits) return .waiting;
-                return .{ .depth = self.depthOf(boxed, inside) };
+                // What is in a select is a part of the select's own box.
+                return .{ .depth = self.depthOf(boxed, inside and !tree.get(boxed).isChildless()) };
             }
             node = self.reader.parent(node);
             inside = true;
@@ -686,11 +687,11 @@ const Pass = struct {
         // box, display: none, a node freed since that was neither). The
         // level is found by its node: the box it had when the entry was made
         // may be freed, and its slot another box's since.
-        const entry = tree.contents.fetchSwapRemove(child.id) orelse {
-            _ = try self.relabels(parent);
-            return;
-        };
-        const level = tree.of(.{ .id = entry.value.level }) orelse return;
+        // (One that came into a select has its old level's still: nothing under a
+        // select was read for boxes since.)
+        const entry = tree.contents.fetchSwapRemove(child.id);
+        if (try self.relabels(parent)) return;
+        const level = tree.of(.{ .id = (entry orelse return).value.level }) orelse return;
         if (tree.get(level).node_kind == .text) return;
         return self.regenerateLevel(level, true);
     }
