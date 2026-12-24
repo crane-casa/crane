@@ -508,6 +508,22 @@ pub const VTable = struct {
     /// takeLastHold), and null where a hold is given back there and then.
     ends_plainly: ?*const fn (*Instance, queue: ?*@import("gc_integration.zig").DeferredTeardown) bool = null,
 
+    /// `ends_plainly` for a row of objects of this interface, which leave their
+    /// storage with their realm as they end (`Keeper`): how many ended, from
+    /// the first one on, up to one that has something to end or whose word names
+    /// something of the engine's other than its place in `named`, what the
+    /// engine knew each by. Null - the default - for an interface whose dead leave no
+    /// storage with their realm (`endsRowOf`, `keeps_storage`).
+    ends_row: ?*const fn ([]const *Instance, named: []const *const anyopaque, *@import("dead_storage.zig").DeadObjectStorage.Keeper, queue: ?*@import("gc_integration.zig").DeferredTeardown) usize = null,
+
+    /// Whether an object of this interface is its wrapper's alone: no list, no
+    /// cache and no observer keeps one weakly and asks it whether its wrapper is
+    /// gone (instance_lifecycle.isCleanedUpOrCollected; dead_objects.lone). The
+    /// adapter then leaves a dead one untouched until its end (engines/v8
+    /// wrapper_cache.zig `Cell.Bits.lone`). False - the default, and the safe
+    /// answer - for one whose slot says at once that its wrapper is gone.
+    lone: bool = false,
+
     /// Asks the processor for what `ends_plainly` will write beside the State
     /// of an object whose turn is some objects away: a block of its own that a
     /// level gives back (`endsAheadOf`, a URL's text; GitHub #829). Null - the

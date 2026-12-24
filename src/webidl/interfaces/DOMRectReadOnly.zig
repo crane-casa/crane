@@ -82,6 +82,14 @@ pub const DOMRectReadOnly = struct {
         pub const has_constructor = implemented.call_constructor;
     };
 
+    /// Its constructor's steps make an object and write it, no more: the binding runs them outside its
+    /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).
+    pub const constructs_plainly = true;
+
+    /// An object's whole state, in the order the constructor takes it, and what each number is when a call has none:
+    /// the engine's own object can keep it (codegen direct_members.zig `of_numbers`).
+    pub const numbers = .{ .{ "x", 0 }, .{ "y", 0 }, .{ "width", 0 }, .{ "height", 0 } };
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,
@@ -298,23 +306,19 @@ pub const DOMRectReadOnly = struct {
     }
 
     pub fn get_top(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_top) @compileError("DOMRectReadOnlyImpl declares no get_top: DOMRectReadOnly.top is not implemented");
-        return try DOMRectReadOnlyImpl.get_top(instance);
+        return if (comptime @hasDecl(DOMRectReadOnlyImpl, "get_top")) try DOMRectReadOnlyImpl.get_top(instance) else try @import("dom").direct_getter.value(f64, instance, direct_top);
     }
 
     pub fn get_right(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_right) @compileError("DOMRectReadOnlyImpl declares no get_right: DOMRectReadOnly.right is not implemented");
-        return try DOMRectReadOnlyImpl.get_right(instance);
+        return if (comptime @hasDecl(DOMRectReadOnlyImpl, "get_right")) try DOMRectReadOnlyImpl.get_right(instance) else try @import("dom").direct_getter.value(f64, instance, direct_right);
     }
 
     pub fn get_bottom(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_bottom) @compileError("DOMRectReadOnlyImpl declares no get_bottom: DOMRectReadOnly.bottom is not implemented");
-        return try DOMRectReadOnlyImpl.get_bottom(instance);
+        return if (comptime @hasDecl(DOMRectReadOnlyImpl, "get_bottom")) try DOMRectReadOnlyImpl.get_bottom(instance) else try @import("dom").direct_getter.value(f64, instance, direct_bottom);
     }
 
     pub fn get_left(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_left) @compileError("DOMRectReadOnlyImpl declares no get_left: DOMRectReadOnly.left is not implemented");
-        return try DOMRectReadOnlyImpl.get_left(instance);
+        return if (comptime @hasDecl(DOMRectReadOnlyImpl, "get_left")) try DOMRectReadOnlyImpl.get_left(instance) else try @import("dom").direct_getter.value(f64, instance, direct_left);
     }
 
     /// Extended attributes: [NewObject]
@@ -324,6 +328,13 @@ pub const DOMRectReadOnly = struct {
 
         return try DOMRectReadOnlyImpl.call_static_fromRect(instance, other);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_top = DOMRectReadOnlyImpl.direct_top;
+    pub const direct_right = DOMRectReadOnlyImpl.direct_right;
+    pub const direct_bottom = DOMRectReadOnlyImpl.direct_bottom;
+    pub const direct_left = DOMRectReadOnlyImpl.direct_left;
 
     /// WebIDL [NewObject] operations: a new platform object per call, which
     /// the binding frees itself when it cannot wrap it.
@@ -340,10 +351,10 @@ pub const DOMRectReadOnly = struct {
         .get_y = true,
         .get_width = true,
         .get_height = true,
-        .get_top = @hasDecl(DOMRectReadOnlyImpl, "get_top"),
-        .get_right = @hasDecl(DOMRectReadOnlyImpl, "get_right"),
-        .get_bottom = @hasDecl(DOMRectReadOnlyImpl, "get_bottom"),
-        .get_left = @hasDecl(DOMRectReadOnlyImpl, "get_left"),
+        .get_top = true,
+        .get_right = true,
+        .get_bottom = true,
+        .get_left = true,
         .call_toJSON = true,
         .call_static_fromRect = @hasDecl(DOMRectReadOnlyImpl, "call_static_fromRect"),
         .call_constructor = @hasDecl(DOMRectReadOnlyImpl, "call_constructor"),

@@ -430,12 +430,13 @@ pub fn objectKind(realm: Context, value: JSValue) engine.ObjectKind {
         if (conversions.isDOMExceptionInstance(instance)) return .@"error";
         return .other;
     }
-    if (held_objects.isHeld(entered.isolate, handle)) return .platform_object;
+    if (held_objects.isPlatformObject(entered.isolate, handle)) return .platform_object;
     return .other;
 }
 
-/// The interface of a held object (held_objects.zig), by the template it was
-/// made from.
+/// The interface of a platform object that has no instance: a held one's
+/// (held_objects.zig), by the template it was made from, or one's whose
+/// interface has no state (stateless_objects.zig).
 pub fn keptInterface(realm: Context, value: JSValue) ?[]const u8 {
     const handle = support.handleOf(value) orelse return null;
     const entered = support.enter(realm) catch return null;

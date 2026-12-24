@@ -95,6 +95,9 @@ fn childViewportFollowsTheIframe() !void {
     try page.expectEval("[f.contentWindow.innerWidth, f.contentWindow.innerHeight].join()", "400,200");
     try page.expectEval("(() => { const r = f.contentDocument.getElementById('v').getBoundingClientRect(); return [r.width, r.height].join(); })()", "200,100");
     try page.expectEval("f.contentWindow.getComputedStyle(f.contentDocument.getElementById('m')).color", "rgb(0, 128, 0)");
+    // Its padding is around the viewport, as its border is.
+    try page.run("f.style.padding = '10px 20px'");
+    try page.expectEval("[f.contentWindow.innerWidth, f.contentWindow.innerHeight, f.clientWidth, f.clientHeight].join()", "400,200,440,220");
 }
 
 test "an iframe's document has the iframe's content box as its viewport: innerWidth, innerHeight, vw, vh and media queries follow the iframe and its resize" {

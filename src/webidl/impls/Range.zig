@@ -256,16 +256,17 @@ fn notifySelection(range: *runtime.Instance, internal: *InternalState, before: ?
     }
 }
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    Own.createFor(StateType, instance).* = .{};
-    return instance;
+/// What a range may be given at construction (`initWith`): the node that it starts and ends in, before the first child, as a live range:
+/// createRange()'s document.
+pub const construction_args = .{"within"};
+
+/// The range's own construction steps, and with `within` the ones of `startLive` in the same writes, as a tree walker's.
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    const internal = Own.createFor(StateType, instance);
+    internal.* = .{};
+    if (comptime !@hasField(@TypeOf(args), "within")) return;
+    errdefer Own.remove(instance);
+    try startIn(internal, instance, args.within, 0);
 }
 
 /// This kind of range's answer to AbstractRange's boundary-point getters.
@@ -309,6 +310,10 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 /// `dom.range_boundaries.startLive` is how Document's createRange() reaches this; the constructor uses it directly.
 fn startLive(range: *runtime.Instance, node: *NodeBase, offset: u32) anyerror!void {
     const internal = Own.get(range) orelse return error.InvalidStateError;
+    return startIn(internal, range, node, offset);
+}
+
+inline fn startIn(internal: *InternalState, range: *runtime.Instance, node: *NodeBase, offset: u32) !void {
     invariant.assert(internal.owner_document == null and internal.startNode() == null, @src());
     const container = node.registeredInstance() orelse return error.InvalidStateError;
     if (node.getNodeDocument()) |document| if (document.registeredInstance()) |listed_by| try joinDocument(internal, range, listed_by);
@@ -1550,8 +1555,8 @@ pub fn call_cloneRange(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
 
     // Create new range with same boundary points
-    const newRange = init(runtime.allocatorOf(instance), State, &Range.vtable, instance.ctx) catch return error.OutOfMemory;
-    errdefer deinit(newRange);
+    const newRange = interfaces.Range.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
+    errdefer runtime.gc.releaseOwned(newRange);
 
     const newInternal = getInternal(newRange) orelse return error.InvalidStateError;
     if (internal.startNode()) |node| startAt(newRange, newInternal, node, internal.start_offset);

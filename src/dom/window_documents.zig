@@ -50,11 +50,11 @@ pub const Implementation = struct {
     /// the window's timers are and cleared with them (`TimeoutStart`).
     start_timeout_steps: *const fn (realm: runtime.Context, ms: u64, steps: *const TimeoutSteps, data: *anyopaque) TimeoutStart = &noTimeoutSteps,
     /// The entry `key` names leaves the map before its timeout completed -
-    /// its caller no longer needs it: true when none of its steps will run
-    /// (the caller keeps `data`); false when its task is already queued or
-    /// its native timer could not be confirmed cancelled, and the steps will
-    /// still hand `data` to `dropped`.
-    cancel_timeout_steps: *const fn (realm: runtime.Context, key: usize) bool = &noCancelTimeoutSteps,
+    /// its caller no longer needs it, and none of its steps has had `data`:
+    /// true when none of them will run (the caller keeps `data`); false when
+    /// its task is already queued or its native timer could not be confirmed
+    /// cancelled, and `dropped` had `data`.
+    cancel_timeout_steps: *const fn (key: usize) bool = &noCancelTimeoutSteps,
 };
 
 /// What "run steps after a timeout" given a realm's global became.
@@ -99,7 +99,7 @@ fn noTimeoutSteps(_: runtime.Context, _: u64, _: *const TimeoutSteps, _: *anyopa
     return .elsewhere;
 }
 
-fn noCancelTimeoutSteps(_: runtime.Context, _: usize) bool {
+fn noCancelTimeoutSteps(_: usize) bool {
     return true;
 }
 
@@ -168,7 +168,7 @@ pub fn startTimeoutSteps(realm: runtime.Context, ms: u64, steps: *const TimeoutS
 
 /// The entry `key` leaves its window's map (see
 /// Implementation.cancel_timeout_steps).
-pub fn cancelTimeoutSteps(realm: runtime.Context, key: usize) bool {
+pub fn cancelTimeoutSteps(key: usize) bool {
     const impl = implementation.get() orelse return true;
-    return impl.cancel_timeout_steps(realm, key);
+    return impl.cancel_timeout_steps(key);
 }

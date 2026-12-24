@@ -83,25 +83,7 @@ pub fn call_constructor(instance: *runtime.Instance, x: webidl.Opt(f64), y: webi
     // 3.
 }
 
-/// Getter for x: the x coordinate.
-pub fn get_x(instance: *runtime.Instance) anyerror!f64 {
-    return interfaces.DOMPointReadOnly.get_x(instance);
-}
-
-/// Getter for y: the y coordinate.
-pub fn get_y(instance: *runtime.Instance) anyerror!f64 {
-    return interfaces.DOMPointReadOnly.get_y(instance);
-}
-
-/// Getter for z: the z coordinate.
-pub fn get_z(instance: *runtime.Instance) anyerror!f64 {
-    return interfaces.DOMPointReadOnly.get_z(instance);
-}
-
-/// Getter for w: the w perspective.
-pub fn get_w(instance: *runtime.Instance) anyerror!f64 {
-    return interfaces.DOMPointReadOnly.get_w(instance);
-}
+// The getters are codegen's (field_attributes.zig): DOMPointReadOnly's.
 
 /// Setter for x: "setting the x attribute must set the x coordinate to the
 /// new value".

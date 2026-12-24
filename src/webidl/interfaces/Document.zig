@@ -756,8 +756,6 @@ pub const Document = struct {
             cached_modelContext_generation: u64 = 0,
             cached_styleSheets: ?*runtime.Instance = null,
             cached_styleSheets_generation: u64 = 0,
-            cached_children: ?*runtime.Instance = null,
-            cached_children_generation: u64 = 0,
             _internal: ?*DocumentImpl.InternalState = null,
         },
     );
@@ -1217,6 +1215,7 @@ pub const Document = struct {
     pub inline fn deinitChain(instance: *runtime.Instance) void {
         if (comptime @hasDecl(DocumentImpl, "deinit") and @hasDecl(DocumentImpl, "deinitOwn")) @compileError("DocumentImpl defines both deinit and deinitOwn");
         @import("dom").same_object_cache.end(State, instance);
+        @import("dom").same_object_cache.endNode(instance, &.{.{ .field = .children, .attribute = "children" }});
         if (comptime @hasDecl(DocumentImpl, "deinit")) return DocumentImpl.deinit(instance);
         if (comptime @hasDecl(DocumentImpl, "deinitOwn")) DocumentImpl.deinitOwn(instance);
         Meta.ParentInterface.deinitChain(instance);
@@ -1937,19 +1936,18 @@ pub const Document = struct {
     pub const get_pointerLockElement = mixins.DocumentOrShadowRoot.get_pointerLockElement;
 
     /// Extended attributes: [SameObject]
-    pub inline fn kept_children(state: *const State) ?*runtime.Instance {
-        const cached = state.own.cached_children orelse return null;
-        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_children_generation)) cached else null;
+    pub inline fn kept_children(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .children);
     }
 
     pub fn get_children(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        const state = instance.getState(State);
-        // [SameObject] - Return cached instance
-        if (kept_children(state)) |cached| return cached;
+        // [SameObject] - Return the instance the node's rare data keeps
+        if (@import("dom").same_object_cache.nodeGet(instance, .children)) |cached| {
+            return cached;
+        }
+        try @import("dom").same_object_cache.nodeReserve(instance, .children);
         const value = try mixins.ParentNode.get_children(instance);
-        try @import("dom").same_object_cache.madeCollection(instance, value, "children", .per_miss);
-        state.own.cached_children = value;
-        state.own.cached_children_generation = runtime.SlabAllocator.generationOf(value);
+        try @import("dom").same_object_cache.nodeMade(instance, .children, value, "children", .per_miss);
         return value;
     }
 
@@ -3394,4 +3392,13 @@ pub const Document = struct {
             return error.NotImplemented;
         }
     }
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_children", "HTMLCollection", "children_object", "children", 7 },
+    };
 };
