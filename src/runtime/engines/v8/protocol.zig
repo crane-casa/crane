@@ -1044,13 +1044,43 @@ pub fn createSequenceOfValues(realm: Context, values: []const JSValue) Error!Own
     return owned(webidl_conversions.createSequenceOfValues(entered.isolate, entered.context(), relevant.slice()) catch |err| return protocolError(err));
 }
 
-/// Nothing is handed on yet (engine.setContinuationState).
-pub fn setContinuationState(_: Context, _: []const JSValue) Error!void {}
-pub fn continuationStateValue(_: Context, _: u32) ?Owned {
-    return null;
+/// engine.setContinuationState: V8 keeps one value with each promise reaction and microtask, the one that was current when it was made
+/// (v8_wrapper.cpp, "The continuation state").
+pub fn setContinuationState(realm: Context, values: []const JSValue) Error!void {
+    const isolate = realm_entry.agentOf(realm) orelse return error.OperationFailed;
+    if (values.len == 0) return ffi.v8_Isolate_ClearContinuation(isolate);
+    const entered = try enter(realm);
+    defer entered.leave();
+    var relevant: support.RelevantList = undefined;
+    try relevant.init(isolate, values);
+    defer relevant.release();
+    var given: [ffi.continuation_values_most]ffi.ContinuationValue = @splat(.{});
+    for (relevant.slice(), given[0..values.len]) |value, *slot| slot.* = switch (value) {
+        .undefined => .{},
+        .handle => .{ .handle = handleOf(value), .kind = .handle },
+        .number => |number| .{ .number = number, .kind = .number },
+        // Nobody hands on anything else (dom.scheduling_state).
+        else => return error.NotSupported,
+    };
+    if (!ffi.v8_Isolate_SetContinuation(isolate, entered.context(), &given, values.len)) return error.OperationFailed;
 }
-pub fn hasContinuationState(_: *Agent) bool {
-    return false;
+
+pub fn hasContinuationState(agent: *Agent) bool {
+    return ffi.v8_Isolate_HasContinuation(@ptrCast(@alignCast(agent)));
+}
+
+pub fn continuationStateValue(realm: Context, place: u32) ?Owned {
+    const isolate = realm_entry.agentOf(realm) orelse return null;
+    if (!ffi.v8_Isolate_HasContinuation(isolate)) return null;
+    const entered = enter(realm) catch return null;
+    defer entered.leave();
+    var value: ffi.ContinuationValue = .{};
+    ffi.v8_Isolate_ContinuationValue(isolate, entered.context(), place, &value);
+    return switch (value.kind) {
+        .undefined => null,
+        .handle => owned(JSValue.fromHandle(value.handle.?)),
+        .number => owned(.{ .number = value.number }),
+    };
 }
 
 pub fn createSequenceOfPlatformObjects(realm: Context, instances: []const *Instance) Error!Owned {

@@ -5205,6 +5205,26 @@ pub extern fn v8_FunctionCallbackInfo_KeepArgument(info: *const FunctionCallback
 /// `v8_Object_SetTracedField` both ways between two wrappers, in one call. `same_object_owner`: `a`'s Instance, when `b` is the object of a
 /// [SameObject] attribute of its: the pair is noted as tied then, as `v8_Object_LinkSameObject` notes one.
 pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int, same_object_owner: ?*const anyopaque) bool;
+/// A value of a state (v8_wrapper.cpp ContinuationValue): a handle, or a number that needs none.
+pub const ContinuationValue = extern struct {
+    handle: ?*Value = null,
+    number: f64 = 0,
+    kind: Kind = .undefined,
+
+    pub const Kind = enum(u32) { undefined = 0, handle = 1, number = 2 };
+};
+/// What V8 hands on to the jobs that come of what runs now (v8_wrapper.cpp, "The continuation state"): a new state of `context`'s realm
+/// with `values`, `continuation_values_most` of them at most, their handles BORROWED. False, and nothing changed, when V8 could not make
+/// it.
+pub extern fn v8_Isolate_SetContinuation(isolate: *Isolate, context: *Context, values: [*]const ContinuationValue, count: usize) bool;
+pub const continuation_values_most = 2;
+/// None. It cannot fail, and runs no script.
+pub extern fn v8_Isolate_ClearContinuation(isolate: *Isolate) void;
+/// Whether what runs now has a state.
+pub extern fn v8_Isolate_HasContinuation(isolate: *Isolate) bool;
+/// The value at `place` of the state that what runs now has, into `out`, its handle a Global the caller owns: undefined for none, and for
+/// another realm's state.
+pub extern fn v8_Isolate_ContinuationValue(isolate: *Isolate, context: *Context, place: usize, out: *ContinuationValue) void;
 /// A wrapper kept on the caller's frame while the caller makes another, which
 /// may collect it (v8_wrapper.cpp WrapperKeep: a handle scope and its one
 /// local). Entered and left like a scope: what is entered inside is left first.
