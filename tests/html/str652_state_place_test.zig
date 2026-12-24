@@ -80,17 +80,18 @@ const Hand = struct {
     }
 };
 
-/// The page with `rule`, which shows #sub: what each action leaves it, asked of the pointer's
-/// hit and then, in the same page again, of the script's rectangle.
+/// A page with `rule`, which shows #sub: where each action leaves #sub. The pointer's hit asks
+/// it of one page, and a script's rectangle of another.
 fn follows(rule: []const u8, steps: []const struct { Action, bool }) !void {
-    const page = try helpers.Page.open();
-    defer page.close();
     const arena = testing.allocator;
     const markup = try std.fmt.allocPrint(arena, "document.body.innerHTML = `<style>{s} {s} {{ display: block }}</style>{s}`; globalThis.box = () => {{ const r = sub.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(); }};", .{ styles, rule, body });
     defer arena.free(markup);
     for ([_]enum { pointer, script }{ .pointer, .script }) |asked_by| {
+        const page = try helpers.Page.open();
+        defer page.close();
         try page.run(markup);
         var hand: Hand = .{ .page = page };
+        // Laid out, and not shown.
         try testing.expectEqualStrings("under", try hit(page));
         for (steps, 0..) |step, i| {
             errdefer std.debug.print("{s}, step {d}, {t}, asked by the {t}\n", .{ rule, i, step[0], asked_by });
