@@ -221,7 +221,9 @@ pub const SlabAllocator = struct {
         const head = headOf(alignment);
         // An engine object that names the instance would name whatever has its
         // slot next: its wrapper is gone, or let go of, before its storage is
-        // (runtime.gc.releaseStorage's callers).
+        // (runtime.gc.releaseStorage's callers). The engine says so of one that
+        // was its wrapper's alone when it is asked (`VTable.lone`).
+        if (inst.engineWord().* != null) _ = @import("engine").hasWrapper(inst);
         invariant.assert(inst.engineWord().* == null, @src());
         const state: [*]u8 = @as([*]u8, @ptrCast(inst.state)) - head;
         slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
@@ -476,7 +478,7 @@ pub const SlabAllocator = struct {
     /// Whether the slot holding `inst` is free already. A free asks before it
     /// reads the Instance: its words are zeroed with the slot, its vtable is
     /// null, and the heap is who names a double free (`freeSlot`).
-    inline fn isDead(inst: *const Instance) bool {
+    pub inline fn isDead(inst: *const Instance) bool {
         return generationOf(inst) == dead_generation;
     }
 

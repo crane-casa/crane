@@ -1157,10 +1157,16 @@ pub const DeferredTeardown = struct {
     /// Whether `instance`, whose generation is `generation`, was made inside the innermost callback on the stack, after every
     /// native frame below it was suspended: when `freshSerialOf` answers that callback's serial.
     pub inline fn madeInCallback(self: *const DeferredTeardown, instance: *const Instance, generation: u64) bool {
-        const callback = &self.callback;
         // The first question answers for an instance that was freed too: its generation is `dead_generation`, the least.
-        return generation >= callback.entry_generation and callback.entry_generation != 0 and callback.active != 0 and
-            callback.serial != std.math.maxInt(u32) and SlabAllocator.ownerOf(instance) == callback.entry_slab;
+        return generation >= self.callback.entry_generation and self.madeSince(instance) != null;
+    }
+
+    /// `madeInCallback` for the objects of one Browser, of which `instance` is or was one: the least generation that one of them has
+    /// that was made there; null: none was.
+    pub inline fn madeSince(self: *const DeferredTeardown, instance: *const Instance) ?u64 {
+        const callback = &self.callback;
+        if (callback.entry_generation == 0 or callback.active == 0 or callback.serial == std.math.maxInt(u32)) return null;
+        return if (SlabAllocator.ownerOf(instance) == callback.entry_slab) callback.entry_generation else null;
     }
 
     /// A full collection asked for while a DOM algorithm is on the agent's

@@ -74,17 +74,18 @@ pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance, ?*DeferredTear
 /// The VTable's `ends_row` for an interface whose generated State is `State`, null when its objects do not end so. What the
 /// levels say stands in the loop itself, and the State's size with it: by one call through a pointer each, the end of a tree
 /// walker that a page dropped was 57 instructions of the levels' two answers and 40 of its storage (GitHub #973).
-pub fn endsRowOf(comptime State: type) ?*const fn ([]const *Instance, *DeadObjectStorage.Keeper, ?*DeferredTeardown) usize {
+pub fn endsRowOf(comptime State: type) ?*const fn ([]const *Instance, []const *const anyopaque, *DeadObjectStorage.Keeper, ?*DeferredTeardown) usize {
     if (comptime !everyLevelAnswers(State)) return null;
     return &struct {
-        fn end(instances: []const *Instance, keeper: *DeadObjectStorage.Keeper, queue: ?*DeferredTeardown) usize {
+        fn end(instances: []const *Instance, named: []const *const anyopaque, keeper: *DeadObjectStorage.Keeper, queue: ?*DeferredTeardown) usize {
             // (Its own, which nothing that the levels call can reach.)
             var own = keeper.*;
             defer keeper.* = own;
-            for (instances, 0..) |instance, ended| {
+            for (instances, named, 0..) |instance, name, ended| {
                 const state: *State = @ptrCast(@alignCast(instance.state));
                 // (`Instance.engineWord`, which asks whether it is a node.)
-                if ((@as([*]align(1) const ?*anyopaque, @ptrCast(state)) - 1)[0] != null) return ended;
+                const word = (@as([*]align(1) const ?*anyopaque, @ptrCast(state)) - 1)[0];
+                if (word != null and word != name) return ended;
                 if (!levelsEnd(State, state)) return ended;
                 levelsLetGo(State, state, queue);
                 if (comptime @import("builtin").mode == .debug) auditPlainEnd(instance);

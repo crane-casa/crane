@@ -53,6 +53,25 @@ pub fn placeOf(comptime name: []const u8, comptime State: type) u8 {
     }
 }
 
+/// The interfaces whose objects are their wrapper's alone (`VTable.lone`; GitHub #973). Script has one through its wrapper or not at
+/// all, whatever native code knows of it: a document knows its iterators and ranges, for the steps of a removal, and hands none to
+/// script. Not here are those that something keeps weakly and would hand out again, or asks whether their wrapper is gone, which their
+/// slot has to say from the collection on: a live collection (its document, dom.live_collections), an observer (the nodes it watches), a
+/// signal (those that depend on it), a FormData (the control whose value it is), a record or an entry (the delivery that hands it over,
+/// dom.callback_sequences). A Debug build fails where one of these is asked. A list that a search found is its wrapper's alone too, where
+/// other lists are not: the list says it itself (the engine adapter's `StateBlock.outside`).
+///
+/// What it saves is two lines of memory and 80 instructions for each that a page drops: the collection writes in the engine's
+/// record of the wrapper alone.
+pub const lone = [_][]const u8{ "Event", "CustomEvent", "URL", "TreeWalker", "NodeIterator", "Range", "XPathResult" };
+
+pub fn isLone(comptime name: []const u8) bool {
+    comptime {
+        for (lone) |one| if (std.mem.eql(u8, one, name)) return true;
+        return false;
+    }
+}
+
 /// A realm's: made at the first death of an object of one of the interfaces, and gone with the realm.
 pub const DeadObjects = struct {
     agent: *Agent,
