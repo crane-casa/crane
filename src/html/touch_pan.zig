@@ -118,12 +118,13 @@ pub const Pan = struct {
         const slides = if (self.slider) |axis| axis == @as(range_control.Axis, if (across) .x else .y) else false;
         self.state = if (slides) (if (holds) .the_pages else .kept) else if (if (across) self.ways.x else self.ways.y) .scrolls else .kept;
         if (self.state != .scrolls) return false;
-        self.rail = .of(way);
+        const whole = way;
         if (!self.was_canceled) {
             const length = std.math.hypot(way.x, way.y);
             way = .{ .x = way.x * (length - slop) / length, .y = way.y * (length - slop) / length };
         }
         self.from = at;
+        self.rail = .of(whole, way);
         self.first = self.ways.only(self.rail.only(way));
         // What is under a finger that goes up comes up with it.
         self.box = .of(user_scroll.panned(document, target, -self.first.?.x, -self.first.?.y));
@@ -203,9 +204,10 @@ const Rail = struct {
     /// How far beside the rail the finger leaves it, and how far along it that is forgotten.
     const width = 48;
 
-    fn of(way: Point) Rail {
+    /// Of a finger that has gone `way`, of which `first` scrolls.
+    fn of(way: Point, first: Point) Rail {
         const x, const y = .{ @abs(way.x), @abs(way.y) };
-        return .{ .way = if (x > y * steep) .across else if (y > x * steep) .down else .none };
+        return .{ .way = if (x > y * steep) .across else if (y > x * steep) .down else .none, .gone = first };
     }
 
     fn only(self: Rail, by: Point) Point {
@@ -227,15 +229,14 @@ const Rail = struct {
 };
 
 test "Rail: a finger that goes nearly straight scrolls straight until it has gone well beside its way" {
-    // Chrome 160, touchpan3.txt: up by 40, and then left by 40 twice.
-    var rail: Rail = .of(.{ .y = -40 });
-    try std.testing.expectEqual(Point{}, rail.straighten(.{ .x = -40 }));
-    try std.testing.expectEqual(Point{ .x = -40 }, rail.straighten(.{ .x = -40 }));
+    // Chrome 160, touchpan3.txt: up by 40 twice, and then left by 40 twice.
+    var rail: Rail = .of(.{ .y = -40 }, .{ .y = -25 });
+    for ([_]Point{ .{ .y = -40 }, .{ .x = -40 }, .{ .x = -40 } }, [_]Point{ .{ .y = -40 }, .{}, .{ .x = -40 } }) |by, scrolled| try std.testing.expectEqual(scrolled, rail.straighten(by));
     // Up by 40, and then aslant by 30 three times.
-    rail = .of(.{ .y = -40 });
+    rail = .of(.{ .y = -40 }, .{ .y = -25 });
     for ([_]Point{ .{ .y = -30 }, .{ .y = -30 }, .{ .x = -30, .y = -30 } }) |scrolled| try std.testing.expectEqual(scrolled, rail.straighten(.{ .x = -30, .y = -30 }));
     for ([_]struct { f64, f64, @FieldType(Rail, "way") }{ .{ -20, -30, .down }, .{ -25, -30, .none }, .{ -30, -30, .none }, .{ -30, -25, .none }, .{ -30, -20, .across } }) |row| {
-        try std.testing.expectEqual(row[2], Rail.of(.{ .x = row[0], .y = row[1] }).way);
+        try std.testing.expectEqual(row[2], Rail.of(.{ .x = row[0], .y = row[1] }, .{}).way);
     }
 }
 
