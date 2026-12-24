@@ -359,7 +359,7 @@ pub const DeclarationBlock = struct {
     fn declareAtOneLook(self: *DeclarationBlock, plain: rules.PlainDeclarations) Allocator.Error!bool {
         var declarations = plain;
         while (declarations.next()) |d| switch (properties.lookup(d.name) orelse return false) {
-            .longhand => |l| try self.putParsed(l, .{ .value = try plain_values.readIn(self.allocator, l, d.value) orelse return false }, d.important, null),
+            .longhand => |l| try self.putParsed(l, .{ .value = try plain_values.readIn(self.allocator, l, d.value) orelse return false }, d.important),
             .shorthand => |s| {
                 const set = try plain_values.readSet(self.allocator, s, d.value) orelse return false;
                 defer set.release();
@@ -376,7 +376,7 @@ pub const DeclarationBlock = struct {
         for (s.longhands(), 0..) |l, i| {
             const value = set.valueAt(l, i);
             if (set.counted != 0) value.retain();
-            try self.putParsed(l, .{ .value = value }, important, seen);
+            try self.put(l, .{ .value = value }, important, seen);
         }
     }
 
@@ -549,8 +549,11 @@ pub const DeclarationBlock = struct {
         if (self.kind.context != .style and !self.kind.context.allows(property, important)) return;
         // A longhand's is one declaration, with no list of them.
         if (property == .longhand) {
-            const value = try properties.parseLonghandDeclaration(options, property.longhand, value_text) orelse return;
-            return self.putParsed(property.longhand, value, important, seen);
+            const l = property.longhand;
+            // One word, one number or one colour, as nearly every value is, goes from the text to its place.
+            if (!options.leavesToGrammar(value_text)) if (plain_values.readHere(l, value_text)) |value| return self.put(l, .{ .value = value }, important, seen);
+            const value = try properties.parseLonghandBeyond(options, l, value_text) orelse return;
+            return self.put(l, value, important, seen);
         }
         if (try plain_values.readSet(self.allocator, property.shorthand, value_text)) |set| {
             defer set.release();
@@ -563,24 +566,29 @@ pub const DeclarationBlock = struct {
         defer for (assignments.items[consumed..]) |a| a.value.release();
         for (assignments.items) |a| {
             consumed += 1;
-            try self.putParsed(a.longhand, a.value, important, seen);
+            try self.put(a.longhand, a.value, important, seen);
         }
     }
 
-    /// `addParsed` of a longhand's parsed value, consumed.
-    fn putParsed(self: *DeclarationBlock, l: Longhand, value: Assigned, important: bool, seen: ?*Seen) Allocator.Error!void {
-        errdefer value.release();
-        const known = if (seen) |longhands| known: {
-            const has = longhands.isSet(@backingInt(l));
+    /// `putParsed`, in the caller's own code where the longhand is new to the block: it comes behind the others, and is compared with none.
+    inline fn put(self: *DeclarationBlock, l: Longhand, value: Assigned, important: bool, seen: ?*Seen) Allocator.Error!void {
+        if (seen) |longhands| if (!longhands.isSet(@backingInt(l))) {
             longhands.set(@backingInt(l));
-            if (builtin.mode == .debug) invariant.assert(has or self.indexOf(l) == null, @src());
-            break :known has;
-        } else true;
-        if (known) if (self.indexOf(l)) |i| {
+            if (builtin.mode == .debug) invariant.assert(self.indexOf(l) == null, @src());
+            errdefer value.release();
+            return self.appendTyped(l, value, important);
+        };
+        return self.putParsed(l, value, important);
+    }
+
+    /// `addParsed` of a longhand's parsed value, consumed.
+    fn putParsed(self: *DeclarationBlock, l: Longhand, value: Assigned, important: bool) Allocator.Error!void {
+        errdefer value.release();
+        if (self.indexOf(l)) |i| {
             if (self.entries.items[i].important() and !important) return value.release();
             var old = self.entries.orderedRemove(i);
             self.freeEntry(&old);
-        };
+        }
         try self.appendTyped(l, value, important);
     }
 

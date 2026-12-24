@@ -2242,7 +2242,13 @@ fn parseTokens(options: ParseOptions, property: Property, source_text: []const u
 /// `parseDeclaration` of a longhand: the value it sets, a reference the
 /// caller owns; null when `text` is no value of its.
 pub fn parseLonghandDeclaration(options: ParseOptions, l: Longhand, text: []const u8) Allocator.Error!?Assigned {
-    if (!options.leavesToGrammar(text)) if (try @import("plain_values.zig").readIn(options.allocator, l, text)) |value| return .{ .value = value };
+    if (!options.leavesToGrammar(text)) if (@import("plain_values.zig").read(l, text)) |value| return .{ .value = value };
+    return parseLonghandBeyond(options, l, text);
+}
+
+/// `parseLonghandDeclaration` of a text that is no plain word, number or colour (plain_values.read).
+pub fn parseLonghandBeyond(options: ParseOptions, l: Longhand, text: []const u8) Allocator.Error!?Assigned {
+    if (!options.leavesToGrammar(text)) if (try @import("plain_values.zig").readBlock(options.allocator, l, text, null)) |over| return .{ .value = over.new };
     if (tokenizer_mod.onlyToken(text)) |only| {
         const set = try parseOneToken(options, l, text, only);
         if (builtin.mode == .debug) checkOneToken(options, l, text, set);

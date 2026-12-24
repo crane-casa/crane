@@ -145,17 +145,11 @@ inline fn look(l: Longhand, text: []const u8) ?Value {
 /// `written` over it, or the `same` as it was (owned_room.Over).
 pub const Over = union(enum) { new: Value, written, same };
 
-/// `read`, and what takes a block of `allocator`: a transform's functions, one of
+/// What `read` says nothing about, and takes a block of `allocator`: a transform's functions, one of
 /// its parts by itself, a filter's functions, a font's families, a length that is a
 /// sum in calc(), a background's gradient, a corner's radius.
 ///
 /// `was` is the value that the declaration has now, if it has one.
-pub fn readOver(allocator: std.mem.Allocator, l: Longhand, text: []const u8, was: ?Value) std.mem.Allocator.Error!?Over {
-    if (read(l, text)) |plain| return .{ .new = plain };
-    return readBlock(allocator, l, text, was);
-}
-
-/// `readOver` of a text that `read` says nothing about: what takes a block of `allocator`.
 pub fn readBlock(allocator: std.mem.Allocator, l: Longhand, text: []const u8, was: ?Value) std.mem.Allocator.Error!?Over {
     const over: Over = switch (l) {
         .transform => if (endsAsFunction(text))
@@ -219,11 +213,11 @@ inline fn checked(l: Longhand, text: []const u8, was: ?Value, over: Over) Over {
     return over;
 }
 
-/// `readOver` for a declaration that is not there yet. One reference, the caller's.
+/// `read`, and `readBlock` for a declaration that is not there yet. One reference, the caller's.
 pub fn readIn(allocator: std.mem.Allocator, l: Longhand, text: []const u8) std.mem.Allocator.Error!?Value {
     // (Most texts are a word or a number, whichever property they are of.)
     if (read(l, text)) |value| return value;
-    const over = try readOver(allocator, l, text, null) orelse return null;
+    const over = try readBlock(allocator, l, text, null) orelse return null;
     return over.new;
 }
 
