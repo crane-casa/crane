@@ -38,7 +38,7 @@ pub const Key = struct {
     /// The engine's slot-assignment version.
     slot_version: u64 = 0,
     /// The document's focused, hovered, pointed, activated and target
-    /// elements, by address and generation.
+    /// elements, by their generations.
     singletons: [5]u64,
 
     pub fn eql(a: Key, b: Key) bool {

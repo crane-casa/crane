@@ -38,6 +38,8 @@ test "a key does what the client says that it does in the editor, in a field" {
         .{ .commands = "[\"deleteWordBackward\"]", .is = "\" world\" 0-0 f" },
         .{ .commands = "[\"deleteBackward\",\"deleteBackward\"]", .is = "\"hel world\" 3-3 f" },
         .{ .commands = "[\"selectAll\",\"copy\",\"moveRight\",\"paste\"]", .is = "\"hello worldhello world\" 22-22 f" },
+        .{ .commands = "[\"deleteBackward\",\"undo\"]", .is = "\"hello world\" 5-5 f" },
+        .{ .commands = "[\"deleteWordBackward\",\"undo\",\"redo\"]", .is = "\" world\" 0-0 f" },
         // One that is not carried out ends them, and with none before it the key does
         // what it does by itself.
         .{ .commands = "[\"moveLeft\",\"makeCoffee\",\"moveLeft\"]", .is = "\"hello world\" 4-4 f" },
