@@ -54,7 +54,7 @@ pub const Options = struct {
     build: archives.Build,
     /// `-Dv8`: which V8 to link (archives.Version).
     version: archives.Version,
-    /// `-Dv8-dir`: override the default V8 archive root directory (`jsengines/v8/15.7.112.43-icu`),
+    /// `-Dv8-dir`: override the default V8 archive root directory (`jsengines/v8/15.7.112.43-3`),
     /// accepting either an absolute path or a path relative to the caller's working directory.
     dir: ?[]const u8,
     /// `-Dv8-link`: whether to link V8 statically (`static`, default) or dynamically (`dynamic`).
@@ -132,19 +132,19 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         // -Dv8: the V8 version (build/archives.zig Version). One value: 15.7
         // is 15.7.112.43, Chrome 157's (the user, 2026-11-10;
         // tmp/plans/v8-update-plan.md), built with ICU (the user,
-        // 2026-11-22), from jsengines/v8/15.7.112.43-icu/. 13.1,
+        // 2026-11-22), from jsengines/v8/15.7.112.43-3/. 13.1,
         // which the adapter no longer compiles against, is not a value any more
         // (the integrator's ruling Q5 on the build migration: dead pieces are
         // deleted): `zig build` itself refuses -Dv8=13.1 as it refuses any
         // value an option does not list.
-        .version = b.option(archives.Version, "v8", "The V8 to link: 15.7 (15.7.112.43, Chrome 157's, with ICU - jsengines/v8/15.7.112.43-icu, scripts/build-v8-15.7.sh)") orelse archives.Version.default,
-        // -Dv8-dir: override the default jsengines/v8/15.7.112.43-icu root so CI,
+        .version = b.option(archives.Version, "v8", "The V8 to link: 15.7 (15.7.112.43, Chrome 157's, with ICU - jsengines/v8/15.7.112.43-3, scripts/build-v8-15.7.sh)") orelse archives.Version.default,
+        // -Dv8-dir: override the default jsengines/v8/15.7.112.43-3 root so CI,
         // release builds, and downstream Zig packages can point directly at an
         // extracted V8 archive tarball anywhere on disk (absolute or CWD-relative).
         .dir = b.option(
             []const u8,
             "v8-dir",
-            "Path to extracted V8 archive directory (default: jsengines/v8/15.7.112.43-icu)",
+            "Path to extracted V8 archive directory (default: jsengines/v8/15.7.112.43-3)",
         ),
         // -Dv8-link: static monolith (default) or dynamic component shared libraries
         // (scripts/build-v8-15.7.sh --dynamic, under <v8-dir>/out/dynamic/).
@@ -424,7 +424,7 @@ fn dependOnAbsence(b: *std.Build, path: []const u8, cwd_relative: bool) void {
 /// Why a host that lacks `path`, a file the archive keeps beside itself, can
 /// link no V8, and how to get the archive.
 fn noArchive(b: *std.Build, path: []const u8, err: anyerror) []const u8 {
-    return b.fmt("-Dv8=15.7 needs {s} ({s}) on this host: pass -Dv8-dir=<path> to an extracted V8 archive, build with scripts/build-v8-15.7.sh (or --dynamic for -Dv8-link=dynamic), or copy jsengines/v8/15.7.112.43-icu from a host of the same OS and check it with its SHA256SUMS", .{ path, @errorName(err) });
+    return b.fmt("-Dv8=15.7 needs {s} ({s}) on this host: pass -Dv8-dir=<path> to an extracted V8 archive, build with scripts/build-v8-15.7.sh (or --dynamic for -Dv8-link=dynamic), or copy jsengines/v8/15.7.112.43-3 from a host of the same OS and check it with its SHA256SUMS", .{ path, @errorName(err) });
 }
 
 /// The adapter's V8-facing C++, relative to the build root.
@@ -709,6 +709,14 @@ pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?engine_build.CxxLib
     };
     const link_objects = b.allocator.dupe(std.Build.LazyPath, &.{archiveLazyPath(b, runtime, cwd_rel)}) catch @panic("OOM");
     return .{ .flags = resolved.libcxx_flags, .include_dirs = include_dirs, .link_objects = link_objects, .system_libraries = resolved.system_libs };
+}
+
+/// The list of the places where a CHECK of V8's ends the process: beside the
+/// archives, whose build makes it (scripts/build-v8-15.7.sh, "THE CHECKS").
+/// V8's shared libraries are compiled otherwise and say what failed.
+pub fn failedChecks(b: *std.Build, resolved: *const Resolved) ?[]const u8 {
+    if (resolved.archives.link_inputs == .dynamic) return null;
+    return b.fmt("{s}/checks.tsv", .{std.fs.path.dirname(resolved.archives.include).?});
 }
 
 /// The adapter's V8-facing generator of Crane's heap snapshot, relative to
