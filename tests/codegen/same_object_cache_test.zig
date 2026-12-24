@@ -94,6 +94,22 @@ test "a [SameObject] getter traces the child it caches from its owner" {
     try testing.expect(!contains(value, "same_object_cache"));
 }
 
+test "a [SameObject] child whose interface holds the element it was made for is kept as a live collection is" {
+    // An edge from an owner that has no wrapper yet holds the child strongly, and the child its owner: neither ever went
+    // (GitHub #282). What such an owner keeps is weak (dom.same_object_cache.keepCollection).
+    var out = try Generated.init();
+    defer out.deinit();
+    const owner = try generated(out.root, "Owner");
+    defer testing.allocator.free(owner);
+    const extent = try function(owner, "get_extent");
+    const keep = std.mem.indexOf(u8, extent, "try @import(\"dom\").same_object_cache.madeHolder(instance, value, \"extent\", .impl_keeps);") orelse {
+        std.debug.print("get_extent:\n{s}\n", .{extent});
+        return error.NoKeep;
+    };
+    try testing.expect(keep < std.mem.indexOf(u8, extent, "state.own.cached_extent = value;").?);
+    try testing.expect(contains(extent, "if (kept_extent(state)) |cached| return cached;"));
+}
+
 test "an owner's destruction chain ends its [SameObject] edges before its impl's teardown" {
     var out = try Generated.init();
     defer out.deinit();

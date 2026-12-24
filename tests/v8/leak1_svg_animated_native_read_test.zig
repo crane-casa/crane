@@ -1,27 +1,26 @@
-//! MEASUREMENT (GitHub #151, lane leak1; [ruling leak1-3]): does a native read of an
-//! SVGAnimated* child on an element no script world wrapped hold the
-//! element's document until the realm ends, as live collections did until
-//! GitHub #83?
+//! A native read of an SVGAnimated* child on an element that no script world wrapped keeps nothing
+//! (GitHub #151 measured it, GitHub #282 ended it).
 //!
-//! The mechanism to look for (docs/lessons/architecture-an-edge-from-an-
-//! unwrapped-owner-to-a-child-that-counts-it-is-a-cycle.md): a generated
-//! [SameObject] getter draws the edge from owner to child
-//! (dom.same_object_cache.made -> engine.traceChildChecked); for an owner
-//! with no wrapper the edge waits in the realm's wrapper cache holding the
-//! child's wrapper STRONGLY until the owner is wrapped or its teardown ends
-//! it - and every SVGAnimated* child holds its element by a counted
-//! reference (dom.node_holds.MemberHold), so that teardown would never come.
+//! What it looks for (docs/lessons/architecture-an-edge-from-an-
+//! unwrapped-owner-to-a-child-that-counts-it-is-a-cycle.md): an edge from an owner
+//! with no wrapper waits in the realm's wrapper cache and holds the child's wrapper STRONGLY until
+//! the owner is wrapped or its teardown ends it. Every SVGAnimated* child holds its element by a counted
+//! reference (dom.node_holds.MemberHold), so that teardown never came: 14 objects, the whole
+//! document, stayed until the realm ended. The generated getters keep such a child as a live
+//! collection is kept (dom.same_object_cache.keepCollection): weakly, by its own wrapper, until
+//! script reads it.
 //!
-//! Measured here, each on a document no script keeps, its element found
-//! natively (never wrapped), then the document dropped and collected - the
-//! page's live platform objects before and after:
+//! Each on a document no script keeps, its element found natively (never wrapped), then the document
+//! dropped and collected - the page's live platform objects before and after:
 //! - the production native path: HTML's extract-an-origin on an SVG a
 //!   element (dom.extract_origin.extract), which Origin.from() and the
 //!   hyperlink steps reach;
 //! - the generated getters themselves, read natively: SVGAElement.href
 //!   (SVGURIReference), SVGAElement.target, SVGElement.className (the
 //!   element's rare block), SVGRectElement.x (SVGAnimatedLength) and
-//!   SVGGradientElement.gradientUnits (SVGAnimatedEnumeration).
+//!   SVGGradientElement.gradientUnits (SVGAnimatedEnumeration);
+//! - every [SameObject] attribute of every SVG and HTML element, and of what each of them answers
+//!   (an SVGAnimatedLength's baseVal and animVal), by the generated lists of them.
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
@@ -223,20 +222,247 @@ test "leak1 MEASURE (#151): extract-an-origin's native read of an unwrapped SVG 
     try testing.expectEqual(@as(i64, 0), try measure(.origin));
 }
 
-/// What a direct native read of a generated getter keeps today: the
-/// document's whole tree - the document, its html, head and body, the svg
-/// and its children, the text, and the animated child - 14 platform objects
-/// until the realm ends (measured 2026-12-09, lane leak1).
-const latent_getter_hold = 14;
-
-test "leak1 PIN (#151, #282): the generated SVGAnimated* getters read natively on an unwrapped element keep its document - latent, no production caller" {
-    // [ruling leak1-3]: #151 closed as measured - the production native path
-    // (above) keeps nothing. A DIRECT native read of the generated
-    // [SameObject] getter still makes #83's cycle (traceChild's waiting
-    // strong edge + the child's MemberHold on its element); no Crane code
-    // makes one. GitHub #282 (0.2, the codegen batch) gives these children
-    // #83's weak keep; this pin then reads 0 and changes with it.
+test "leak1 (#151, #282): the generated SVGAnimated* getters read natively on an unwrapped element keep nothing" {
     inline for (.{ Read.href, Read.target, Read.className, Read.rect_x, Read.gradientUnits }) |read| {
-        try testing.expectEqual(@as(i64, latent_getter_hold), try measure(read));
+        try testing.expectEqual(@as(i64, 0), try measure(read));
     }
+}
+
+// ============================================================================
+// Every [SameObject] attribute of every element
+// ============================================================================
+
+/// The interfaces whose [SameObject] children this file reads: an element's, and what an element's child answers.
+const owners = owners: {
+    @setEvalBranchQuota(10_000_000);
+    const all = @typeInfo(interfaces).@"struct".decl_names;
+    var names: [all.len][]const u8 = undefined;
+    var count: usize = 0;
+    for (all) |name| {
+        const Interface = @field(interfaces, name);
+        if (@TypeOf(Interface) != type or @typeInfo(Interface) != .@"struct" or !@hasDecl(Interface, "Meta")) continue;
+        if (!@hasDecl(Interface.Meta, "same_object_attributes") or Interface.Meta.same_object_attributes.len == 0) continue;
+        if (!isElement(Interface) and !std.mem.startsWith(u8, name, "SVG")) continue;
+        names[count] = name;
+        count += 1;
+    }
+    const found = names[0..count].*;
+    break :owners found;
+};
+
+fn isElement(comptime Interface: type) bool {
+    if (Interface == interfaces.Element) return true;
+    return @hasDecl(Interface.Meta, "ParentInterface") and isElement(Interface.Meta.ParentInterface);
+}
+
+/// Whether Crane has the attribute that `getter` is of (webidl.exposure): the generated list names each that the IDL has.
+fn isImplemented(comptime Interface: type, comptime getter: []const u8) bool {
+    return @hasField(@TypeOf(Interface.implemented), getter) and @field(Interface.implemented, getter);
+}
+
+/// Native reads of the [SameObject] attributes of some elements.
+const Sweep = struct {
+    elements: []const *runtime.Instance,
+    /// One attribute of each element, the `only`th that it has: some of the objects wrap the element that they are of, and what
+    /// another keeps of it is not seen then. Null for all of them.
+    only: ?usize = null,
+    count: usize = 0,
+    /// The attributes that the element in hand had so far, and the last one read.
+    had: usize = 0,
+    name: []const u8 = "",
+    failure: ?anyerror = null,
+
+    fn steps(data: ?*anyopaque) void {
+        const self: *Sweep = @ptrCast(@alignCast(data.?));
+        self.count = 0;
+        for (self.elements) |element| {
+            self.had = 0;
+            self.read(element) catch |err| {
+                self.failure = err;
+                return;
+            };
+        }
+    }
+
+    fn read(self: *Sweep, owner: *runtime.Instance) anyerror!void {
+        @setEvalBranchQuota(1_000_000);
+        inline for (owners) |name| {
+            const Interface = @field(interfaces, name);
+            if (owner.stateAs(Interface.State) != null) {
+                inline for (Interface.Meta.same_object_attributes) |attribute| try self.one(owner, Interface, attribute, name ++ "." ++ attribute);
+            }
+        }
+    }
+
+    fn one(self: *Sweep, owner: *runtime.Instance, comptime Interface: type, comptime attribute: []const u8, comptime name: []const u8) anyerror!void {
+        const getter = "get_" ++ attribute;
+        if (comptime !isImplemented(Interface, getter)) return;
+        // A path has one of its own (SVG Paths), which is what script reads of it.
+        if (comptime std.mem.eql(u8, name, "SVGGeometryElement.pathLength")) if (owner.stateAs(interfaces.SVGPathElement.State) != null) return;
+        defer self.had += 1;
+        if (self.only) |only| if (only != self.had) return;
+        self.count += 1;
+        self.name = name;
+        errdefer std.debug.print("{s} could not be read natively\n", .{name});
+        const answered: ?*runtime.Instance = switch (@TypeOf(@field(Interface, getter)(owner))) {
+            anyerror!*runtime.Instance, anyerror!?*runtime.Instance => try @field(Interface, getter)(owner),
+            else => return,
+        };
+        // What a child of the element has in its turn, its baseVal and animVal, is read with it.
+        if (comptime std.mem.eql(u8, attribute, "baseVal") or std.mem.eql(u8, attribute, "animVal")) return;
+        var below: Sweep = .{ .elements = &.{} };
+        try below.read(answered orelse return);
+    }
+};
+
+/// The elements that have [SameObject] attributes, or nearly: in an svg element, and beside it.
+const svg_tags = "a animate animateMotion animateTransform circle clipPath defs desc ellipse feBlend feColorMatrix feComponentTransfer feComposite " ++
+    "feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge " ++
+    "feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence filter foreignObject g image line linearGradient marker " ++
+    "mask metadata mpath path pattern polygon polyline radialGradient rect script set stop style svg switch symbol text textPath title tspan use view";
+const html_tags = "a area button datalist div fieldset form iframe input link map meter output progress script select style table tbody textarea tr video audio";
+
+/// A document of its own, which script keeps as `d`: one of each of `html`, and an svg element with one of each of `svg`, in a
+/// copy that no script has seen but for the element around all of them.
+fn fill(page: Page, svg: []const u8, html: []const u8) !void {
+    var buffer: [4096]u8 = undefined;
+    try page.expect(try std.fmt.bufPrint(&buffer,
+        \\globalThis.d = new Document().implementation.createHTMLDocument('t');
+        \\(() => {{
+        \\  const make = (parent, ns, tags) => tags.split(' ').filter(Boolean).forEach((tag) => parent.append(d.createElementNS(ns, tag)));
+        \\  const around = d.createElement('div'), svg = d.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        \\  make(svg, svg.namespaceURI, '{s}');
+        \\  around.append(svg);
+        \\  make(around, d.body.namespaceURI, '{s}');
+        \\  d.body.append(around.cloneNode(true));
+        \\}})();
+        \\'made'
+    , .{ svg, html }), "made");
+}
+
+/// The elements of `d`'s body that no script has seen, in `buffer`: the svg element, those in it, and the others.
+fn unwrappedElements(page: Page, buffer: []*runtime.Instance) ![]*runtime.Instance {
+    const document = try page.instance("d");
+    const body = (try interfaces.Document.get_body(document)) orelse return error.NoBody;
+    const root = dom.instance_bridge.getNodeBase(body) orelse return error.NoBody;
+    var count: usize = 0;
+    var node: ?*dom.NodeBase = root.firstChild();
+    while (node) |here| {
+        if (here.node_type == dom.NodeBase.ELEMENT_NODE and !protocol.hasWrapper(here.instance())) {
+            buffer[count] = here.instance();
+            count += 1;
+        }
+        node = here.firstChild() orelse next: {
+            var up: ?*dom.NodeBase = here;
+            while (up) |above| : (up = above.parent_node) {
+                if (above == root) break :next null;
+                if (above.next_sibling) |sibling| break :next sibling;
+            }
+            break :next null;
+        };
+    }
+    return buffer[0..count];
+}
+
+/// What the page keeps, beyond `before`, when the document of `svg` and `html` has gone, whose elements `sweep` read.
+fn keptOf(page: Page, sweep: *Sweep, svg: []const u8, html: []const u8, before: usize) !i64 {
+    var buffer: [256]*runtime.Instance = undefined;
+    try fill(page, svg, html);
+    const elements = try unwrappedElements(page, &buffer);
+    var made: usize = 1;
+    inline for (.{ svg, html }) |tags| {
+        var each = std.mem.tokenizeScalar(u8, tags, ' ');
+        while (each.next()) |_| made += 1;
+    }
+    try testing.expectEqual(made, elements.len);
+    // Of one element alone: not of the svg element around it.
+    sweep.elements = if (made == 2) elements[1..] else elements;
+    try protocol.runInRealm(page.realm, Sweep.steps, sweep);
+    if (sweep.failure) |err| return err;
+    try page.expect("globalThis.d = null; 'dropped'", "dropped");
+    try page.collect();
+    return @as(i64, @intCast(page.live())) - @as(i64, @intCast(before));
+}
+
+/// Which elements' `only`th attribute keeps its document.
+fn nameKeepers(page: Page, only: usize) !void {
+    inline for (.{ svg_tags, html_tags }, .{ true, false }) |tags, svg| {
+        var each = std.mem.tokenizeScalar(u8, tags, ' ');
+        while (each.next()) |tag| {
+            var sweep: Sweep = .{ .elements = &.{}, .only = only };
+            const kept = try keptOf(page, &sweep, if (svg) tag else "", if (svg) "" else tag, page.live());
+            if (kept != 0) std.debug.print("  {s} of <{s}>: {d} objects kept\n", .{ sweep.name, tag, kept });
+        }
+    }
+}
+
+test "leak1 (#282): each [SameObject] attribute of each element read natively on one that no script has seen keeps nothing" {
+    var leaked_heap_blocks: usize = 0;
+    {
+        const page = try Page.open(&leaked_heap_blocks);
+        defer page.close();
+        // Every template the reads need, made first, and what the fixture leaves by itself.
+        for (0..2) |_| {
+            try fill(page, svg_tags, html_tags);
+            try page.expect("for (const e of d.querySelectorAll('*')) for (const name in e) try { void e[name] } catch {} globalThis.d = null; 'dropped'", "dropped");
+            try page.collect();
+        }
+        const before = page.live();
+        var read: usize = 0;
+        var failed: usize = 0;
+        var only: usize = 0;
+        while (true) : (only += 1) {
+            var sweep: Sweep = .{ .elements = &.{}, .only = only };
+            const kept = try keptOf(page, &sweep, svg_tags, html_tags, before);
+            if (sweep.count == 0) break;
+            read += sweep.count;
+            if (kept == 0) continue;
+            failed += 1;
+            // The first ones by name: a keeper is one of an attribute's kind, and there are 250.
+            if (failed <= 3) try nameKeepers(page, only);
+        }
+        std.debug.print("{d} native reads of [SameObject] attributes, {d} each of an element at the most; {d} of these rounds kept something\n", .{ read, only, failed });
+        try testing.expectEqual(@as(usize, 0), failed);
+        // Each element has some: the class name of an SVG one, the class list and the data set of any.
+        try testing.expect(read > 800);
+    }
+    try testing.expectEqual(@as(usize, 0), leaked_heap_blocks);
+}
+
+test "leak1 (#282): what a native read made is what script finds, and what script finds it keeps" {
+    var leaked_heap_blocks: usize = 0;
+    {
+        const page = try Page.open(&leaked_heap_blocks);
+        defer page.close();
+        try fill(page, svg_tags, html_tags);
+        var buffer: [256]*runtime.Instance = undefined;
+        var sweep: Sweep = .{ .elements = try unwrappedElements(page, &buffer) };
+        // Read again after a collection, which took what nobody has: made again, never read freed.
+        for (0..3) |_| {
+            try protocol.runInRealm(page.realm, Sweep.steps, &sweep);
+            try testing.expectEqual(@as(?anyerror, null), sweep.failure);
+            try page.collect();
+        }
+        try protocol.runInRealm(page.realm, Sweep.steps, &sweep);
+        try testing.expectEqual(@as(?anyerror, null), sweep.failure);
+        // Every attribute that answers one object twice is given a mark, and has it after two collections.
+        try page.expect(
+            \\globalThis.each = (visit) => {
+            \\  const found = [];
+            \\  const attributes = (object) => { const names = new Set(); for (const name in object) names.add(name); return names; };
+            \\  for (const element of d.body.querySelectorAll('*')) for (const name of attributes(element)) {
+            \\    let value; try { value = element[name]; if (value === null || typeof value !== 'object' || value instanceof Node || value !== element[name]) continue; } catch { continue; }
+            \\    found.push(visit(value, element.localName + '.' + name));
+            \\    for (const inner of ['baseVal', 'animVal']) if (typeof value[inner] === 'object' && value[inner] === value[inner]) found.push(visit(value[inner], element.localName + '.' + name + '.' + inner));
+            \\  }
+            \\  return found;
+            \\};
+            \\globalThis.marked = each((value, name) => { if (!Object.isExtensible(value) || value.mark !== undefined && typeof value.mark !== 'string') return 0; value.mark ??= name; return 1; }).filter(Boolean).length;
+            \\marked > 400 ? 'marked' : 'only ' + marked
+        , "marked");
+        try page.collect();
+        try page.collect();
+        try page.expect("each((value, name) => value.mark === undefined ? name : '').filter(Boolean).join() || 'kept'", "kept");
+    }
+    try testing.expectEqual(@as(usize, 0), leaked_heap_blocks);
 }
