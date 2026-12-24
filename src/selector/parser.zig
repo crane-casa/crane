@@ -27,7 +27,6 @@ const Allocator = std.mem.Allocator;
 const tokenizer_mod = @import("tokenizer.zig");
 const Tokenizer = tokenizer_mod.Tokenizer;
 const Token = tokenizer_mod.Token;
-const AncestorHashes = infra.AncestorHashes;
 const context = @import("context.zig");
 const MatchResult = context.MatchResult;
 
@@ -162,7 +161,7 @@ pub const Specificity = struct {
 ///
 /// Determines optimal restart points when matching fails, following
 /// Firefox's Stylo computeBacktrackingInformation() approach.
-pub const BacktrackingInfo = struct {
+pub const BacktrackingInfo = packed struct(u8) {
     /// Whether descendant combinators exist (enables descendant restart).
     has_descendant_combinator: bool = false,
 
@@ -187,6 +186,8 @@ pub const BacktrackingInfo = struct {
     /// (dom.selector_matching `QueryChain.holdsBeside`; lane sel667 round 7,
     /// GitHub #689).
     beside: bool = false,
+
+    _: u3 = 0,
 };
 
 /// Complex selector (combinator chain)
@@ -235,10 +236,6 @@ pub const ComplexSelector = struct {
     /// For relative selectors, the initial combinator
     initial_combinator: ?Combinator = null,
 
-    /// Precomputed hashes from ancestor selector components.
-    /// Used for O(1) bloom filter rejection before tree traversal.
-    ancestor_hashes: AncestorHashes = AncestorHashes.init(),
-
     /// Precomputed backtracking analysis for optimized failure recovery.
     backtracking: BacktrackingInfo = BacktrackingInfo{},
 
@@ -269,37 +266,6 @@ pub const ComplexSelector = struct {
         }
 
         return spec;
-    }
-
-    /// Compute ancestor hashes from the combinator chain.
-    /// Call this after parsing to enable bloom filter fast-rejection.
-    pub fn computeAncestorHashes(self: *ComplexSelector) void {
-        self.ancestor_hashes = AncestorHashes.init();
-
-        // Collect hashes from ancestor compounds (not the subject compound)
-        for (self.combinators) |*pair| {
-            self.collectHashesFromCompound(&pair.compound);
-            if (self.ancestor_hashes.len >= 4) break; // Max 4 hashes
-        }
-    }
-
-    /// Collect hashes from a compound selector's simple selectors.
-    fn collectHashesFromCompound(self: *ComplexSelector, compound: *const CompoundSelector) void {
-        for (compound.simple_selectors) |*simple| {
-            switch (simple.*) {
-                .Type => |type_sel| {
-                    self.ancestor_hashes.addTagName(type_sel.tag_name);
-                },
-                .Id => |id_sel| {
-                    self.ancestor_hashes.addId(id_sel.id);
-                },
-                .Class => |class_sel| {
-                    self.ancestor_hashes.addClass(class_sel.class_name);
-                },
-                else => {},
-            }
-            if (self.ancestor_hashes.len >= 4) return;
-        }
     }
 
     /// Compute backtracking information for optimized failure recovery.
@@ -1496,7 +1462,6 @@ pub const Parser = struct {
             result.is_relative = false;
             result.initial_combinator = null;
         }
-        result.computeAncestorHashes();
         result.computeBacktrackingInfo();
         return result;
     }

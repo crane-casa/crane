@@ -5852,7 +5852,6 @@ test "has_outside_subject costs ComplexSelector no byte, and SelectorList keeps 
         combinators: @FieldType(Complex, "combinators"),
         is_relative: bool,
         initial_combinator: @FieldType(Complex, "initial_combinator"),
-        ancestor_hashes: @FieldType(Complex, "ancestor_hashes"),
         backtracking: @FieldType(Complex, "backtracking"),
     };
     try testing.expectEqual(@sizeOf(WithoutFlag), @sizeOf(Complex));

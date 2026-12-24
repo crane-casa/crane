@@ -110,7 +110,7 @@ fn sameWith(a: *const parser.SelectorList, b: *const parser.SelectorList, stars:
         if (!sameCompound(&x.compound, &y.compound, stars == .kept) or x.combinators.len != y.combinators.len) return false;
         for (x.combinators, y.combinators) |*m, *n| if (m.combinator != n.combinator or !sameCompound(&m.compound, &n.compound, stars == .kept)) return false;
         if (x.is_relative != y.is_relative or x.initial_combinator != y.initial_combinator or x.has_outside_subject != y.has_outside_subject) return false;
-        if (!std.meta.eql(x.ancestor_hashes, y.ancestor_hashes) or !std.meta.eql(x.backtracking, y.backtracking)) return false;
+        if (x.backtracking != y.backtracking) return false;
     }
     return true;
 }
@@ -754,7 +754,6 @@ const Writer = struct {
         if (pairs.len != 0) {
             // They are kept from the subject on, to its left.
             std.mem.reverse(parser.CombinatorPair, pairs);
-            complex.computeAncestorHashes();
             complex.computeBacktrackingInfo();
         }
         if (more) self.say(", ");

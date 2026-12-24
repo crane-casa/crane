@@ -481,7 +481,6 @@ const Copier = struct {
             result.combinators[i] = .{ .combinator = pair.combinator, .compound = try self.copyCompound(&pair.compound) };
             initialized += 1;
         }
-        result.computeAncestorHashes();
         result.computeBacktrackingInfo();
         return result;
     }
