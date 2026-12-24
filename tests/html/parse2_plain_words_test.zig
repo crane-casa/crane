@@ -219,11 +219,11 @@ fn customElement() !void {
     const first = try furnish(page, "'<x-y><b>x</b></x-y><p><b>y</b></p>'");
     try expectWords(.empty, first, "an undefined custom element");
     try dropped(page, 6, 0);
-    // One whose class threw, which has no definition any more, and one that has its own.
+    // One whose class threw, which has no definition any more, and one that has its own and the object that its class made.
     try page.run("customElements.define('x-made', class extends HTMLElement {}); customElements.define('x-failed', class extends HTMLElement { constructor() { throw 1; } }); addEventListener('error', (e) => e.preventDefault());");
     const failed = try furnish(page, "'<x-failed></x-failed><x-made></x-made>'");
     try expectWords(only(.flags), failed, "an element whose class threw");
-    try expectWords(Words.initMany(&.{ .flags, .rare }), failed.next_sibling.?, "a custom element");
+    try expectWords(Words.initMany(&.{ .slot, .rare, .counts, .flags }), failed.next_sibling.?, "a custom element");
     try dropped(page, 2, 2);
 }
 
