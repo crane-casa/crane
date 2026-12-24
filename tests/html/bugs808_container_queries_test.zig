@@ -106,7 +106,7 @@ fn moves() !void {
     try check(&.{
         // Asked again as the container's size changes: by its own style, by what is beside it, by the page around it.
         .{ "show('<div class=c id=o><p id=p></p></div>', '@container (min-width: 400px) { #p { width: 10cqw; --on: 1 } }'); ['500px', '399px', '400px', '', '100px'].map(v => { $('o').style.width = v; return w('p').split('x')[0] + on('p'); }).join()", "501,399-,401,741,100-" },
-        .{ "show('<div style=\"display:flex\"><div class=c id=o style=\"flex:1\"><p id=p style=\"width:50cqw\"></p></div><div id=b style=\"width:140px\"></div></div>'); const all = [cs('p', 'width')]; $('b').style.width = '40px'; all.push(cs('p', 'width')); $('b').remove(); all.push(cs('p', 'width')); all.join()", "300px,350px,370px" },
+        .{ "show('<div id=b style=\"float:right;width:140px;height:5px\"></div><div class=c id=o><p id=p style=\"width:50cqw\"></p></div>'); const all = [cs('p', 'width')]; $('b').style.width = '40px'; all.push(cs('p', 'width')); $('b').remove(); all.push(cs('p', 'width')); all.join()", "300px,350px,370px" },
         .{ "show('<div id=a style=\"width:500px\"><div class=c><p id=p style=\"width:50cqw\"></p></div></div>', '.n { width: 100px !important }'); const was = w('p'); $('a').className = 'n'; [was, w('p')].join()", "250x0,50x0" },
         .{ "show('<div class=s id=o style=\"width:500px;height:300px\"><p id=p style=\"width:10cqw;height:10cqh\"></p></div>'); const was = w('p'); $('o').style.height = '100px'; const now = w('p'); $('o').animate([{ width: '100px' }, { width: '300px' }], 1000).pause(); document.getAnimations()[0].currentTime = 500; [was, now, w('p')].join()", "50x30,50x10,20x10" },
         // As a container comes and goes, takes another name, or another kind.

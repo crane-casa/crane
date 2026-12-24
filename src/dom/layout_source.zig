@@ -1508,6 +1508,9 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     const containment: Containment = .of(computed, out.display);
     out.size_containment = containment.size;
     out.contained = containment.any;
+    // CSS Conditional 5 5.1: a size query container is an independent formatting
+    // context.
+    if (containment.size != .none and out.display.inner == .flow and css.container_values.sizeType(computed.get(.container_type)) != null) out.display.inner = .flow_root;
     // A box that skips its contents holds what it would have (the layout asks
     // these two alone), whether the containments have an effect on it or not.
     out.paint_containment = containment.paint or out.content_visibility_hidden;
