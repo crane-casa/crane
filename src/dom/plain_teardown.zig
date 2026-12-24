@@ -624,7 +624,7 @@ pub const Slice = struct {
     kept_in: ?*runtime.DeadStorage = null,
     /// The name of the last lone element that held nothing, a static record: no element of it lets go of one.
     static_name: ?*const element_name.ElementName = null,
-    /// The last lone node was an element like the one before it, or a text or a comment as that one was, and left its storage where
+    /// The last lone node was an element like the one before it, or a text, a comment or a fragment as that one was, and left its storage where
     /// that one did: the next may be like them (`freeAlike`).
     alike: bool = false,
     /// How many `freeAlike` freed.
@@ -650,6 +650,10 @@ pub const Slice = struct {
         document_node: ?*NodeBase = null,
         kept_type: ?*const runtime.VTable = null,
         kept_in: ?*runtime.DeadStorage = null,
+
+        fn ofDocument(node: *const NodeBase) Turn {
+            return .{ .document = node.document_generation, .counts = documentCountsOf(node), .document_node = node.documentBase() };
+        }
 
         fn tell(self: *Turn) void {
             // A document freed before its nodes took its counts with it.
@@ -699,11 +703,15 @@ pub const Slice = struct {
         // The rest is asked of the node with that reference gone.
         const holds = countsOf(node);
         setCounts(node, 0);
+        var had_more = false;
         const plain = plainOf(node, instance, root_mask) orelse custom: {
             const plain = customPlainOf(node, instance) orelse break :custom null;
             definitionGoes(node);
             break :custom plain;
-        } orelse self.withoutWhatItMade(node, instance, root_mask) orelse {
+        } orelse more: {
+            had_more = true;
+            break :more self.withoutWhatItMade(node, instance, root_mask);
+        } orelse {
             setCounts(node, holds);
             return false;
         };
@@ -711,8 +719,10 @@ pub const Slice = struct {
         self.owe(node, plain.storage_bytes);
         self.trees += 1;
         self.lone += @intFromBool(node.rc_flags.foreign);
-        self.alike = plain.content == .text and instance.vtable == self.kept_type;
+        self.alike = (plain.content == .text or plain.content == .fragment) and instance.vtable == self.kept_type;
         const nothing = self.holdsNothing(node, plain);
+        // So have the next ones, whom the loop would refuse one by one.
+        if (had_more) self.alike = false;
         // The Debug audit wants every level's teardown run.
         if (audits or !nothing) {
             const held = releaseContent(node, plain, self.scope);
@@ -725,11 +735,14 @@ pub const Slice = struct {
         return true;
     }
 
-    /// `plainOf` of `node`, which it refused, once what script had it make has gone that can go by itself: the block that lists of
+    /// `plainOf` of `node`, which it refused, once what script had it make has gone that can go by itself: a template's contents that
+    /// nothing is in, the block that lists of
     /// its own made and that is there for none any more (node_rare_data.holdsListsAlone: script read `childNodes` of a copy
     /// that it dropped, or a row's `cells`), and its level's own state (`Level.ended_by`: script checked a box).
     noinline fn withoutWhatItMade(self: *Slice, node: *NodeBase, instance: *runtime.Instance, comptime mask: u64) ?*const Plain {
         const plain = Plain.of(instance) orelse return null;
+        // (A template's that something is in go another way: `intoContents`.)
+        if (node.live & plain.contents.live != 0) return if (self.emptyContentsGo(plain, node)) plainOf(node, instance, mask) else null;
         if (rare_data.holdsListsAlone(node.rare)) {
             plain.release_kept(&node.rare);
             rare_data.dropListsBlock(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &node.rare);
@@ -742,24 +755,36 @@ pub const Slice = struct {
         return if (ends(instance)) plainOf(node, instance, mask) else null;
     }
 
-    /// Where the walk goes on at `host`, which `plainOf` refused: into its template contents, at the last node in them; or, when
-    /// nothing is in them, at `host` again, which has none any more. Null, and nothing changed, for what is no template with
-    /// contents, and for contents that take their chain or that something holds.
-    noinline fn intoContents(self: *Slice, host: *NodeBase, instance: *const runtime.Instance) ?*NodeBase {
+    /// Where the walk goes on at `host`, which `plainOf` refused: into its template contents, at the last node in them. Null, and nothing
+    /// changed, for what is no template with something in its contents, and for contents that take their chain or that something holds.
+    noinline fn intoContents(self: *Slice, host: *const NodeBase, instance: *const runtime.Instance) ?*NodeBase {
         const plain = Plain.of(instance) orelse return null;
         const contents = plain.contents.of(host) orelse return null;
-        if (SlabAllocator.generationOf(contents) < self.oldest) return null;
-        const root = node_base.ofLiveNode(contents) orelse return null;
-        const of_contents = Plain.of(contents) orelse return null;
-        // As they stand: their template's, and otherwise as any fragment that goes.
-        if (flagsOf(root) & flags_mask != of_contents.flags | a_hosted or !hasNothingElse(root, contents, of_contents)) return null;
-        if (root.lastChild()) |child| return child;
+        _ = self.plainContents(contents) orelse return null;
+        return node_base.ofState(contents.state).lastChild();
+    }
+
+    /// The contents of `host`, a template, go before it, which has none any more, when nothing is in them. False, and nothing changed, for
+    /// contents that have a child, that take their chain, or that something holds.
+    inline fn emptyContentsGo(self: *Slice, plain: *const Plain, host: *NodeBase) bool {
+        const contents = plain.contents.of(host) orelse return false;
+        const of_contents = self.plainContents(contents) orelse return false;
+        const root = node_base.ofState(contents.state);
+        if (root.firstChild() != null) return false;
         if (builtin.mode == .debug) invariant.assert(root.wrapper.isEmpty() and root.parent_node == null and root.subtree_holds == 0, @src());
         refcount.hostedGoes(root);
         plain.contents.gone(host);
-        self.owe(root, of_contents.storage_bytes + releaseContent(root, of_contents, self.scope));
-        if (!self.whole_trees or !self.leaveStorage(contents)) self.freeNode(contents);
-        return host;
+        if (!self.leaveBeside(root, contents, of_contents.storage_bytes + releaseContent(root, of_contents, self.scope))) self.freeNode(contents);
+        return true;
+    }
+
+    /// How `contents`, a template's, go with it: as any fragment that goes, but for their mark. Null for contents that take their chain,
+    /// that something holds, or that are too old to go here (`oldest`).
+    inline fn plainContents(self: *const Slice, contents: *const runtime.Instance) ?*const Plain {
+        if (SlabAllocator.generationOf(contents) < self.oldest) return null;
+        const root = node_base.ofLiveNode(contents) orelse return null;
+        const plain = Plain.of(contents) orelse return null;
+        return if (flagsOf(root) & flags_mask == plain.flags | a_hosted and hasNothingElse(root, contents, plain)) plain else null;
     }
 
     /// Free the shadow root of `host`, whose light children and whose shadow tree have gone, the plain way: the last of what goes
@@ -785,12 +810,39 @@ pub const Slice = struct {
     /// The storage of a node whose content is released is where its document's next one of the type is written; false when
     /// it has to go back to the heap. Of a lone node, or one of a tree beside them (`whole_trees`).
     inline fn leaveStorage(self: *Slice, instance: *runtime.Instance) bool {
-        if (instance.vtable != self.kept_type) {
-            self.kept_type = instance.vtable;
-            self.kept_in = if (self.document_node) |document| @import("prepared_elements.zig").storageIn(document, instance.vtable) else null;
+        return leaveWith(self, instance);
+    }
+
+    /// `leaveStorage` with the document whose nodes `of` counts: a `Slice`, whose last one's is, or a `Turn`.
+    inline fn leaveWith(of: anytype, instance: *runtime.Instance) bool {
+        if (instance.vtable != of.kept_type) {
+            of.kept_type = instance.vtable;
+            of.kept_in = if (of.document_node) |document| @import("prepared_elements.zig").storageIn(document, instance.vtable) else null;
         }
-        const storage = self.kept_in orelse return false;
+        const storage = of.kept_in orelse return false;
         return storage.keep(instance);
+    }
+
+    /// `owe`, and `leaveStorage` where whole trees go, for `node`, a template's contents, whose document is another than its template's:
+    /// that one keeps its turn, which it has again with the template, and the other's is the one before it.
+    inline fn leaveBeside(self: *Slice, node: *const NodeBase, instance: *runtime.Instance, bytes: usize) bool {
+        // Of a template that is in another one's contents.
+        if (node.document_generation == self.document) {
+            self.owe(node, bytes);
+            return self.whole_trees and self.leaveStorage(instance);
+        }
+        if (node.document_generation != self.before.document) self.changeBefore(node);
+        self.plain += 1;
+        // None of the last one's document.
+        self.left += 1;
+        self.before.nodes += 1;
+        self.bytes += bytes;
+        return self.whole_trees and leaveWith(&self.before, instance);
+    }
+
+    noinline fn changeBefore(self: *Slice, node: *const NodeBase) void {
+        self.before.tell();
+        self.before = .ofDocument(node);
     }
 
     /// Free the whole tree of `root`, a detached one that a dead wrapper's reference was the last hold of
@@ -827,9 +879,6 @@ pub const Slice = struct {
             if (at == root) {
                 if (!has_contents) break;
                 at = self.intoContents(root, instance) orelse break;
-                if (left == 0) return false;
-                left -= 1;
-                self.below -= 1;
                 continue;
             }
             const parent = at.parent_node orelse {
@@ -843,8 +892,8 @@ pub const Slice = struct {
             left -= 1;
             self.below -= 1;
         }
-        // Asked again: a host is none any more.
-        const plain = plainOf(root, instance, root_mask) orelse return false;
+        // Asked again: a host is none any more, and nothing is in a template's contents.
+        const plain = plainOf(root, instance, root_mask) orelse self.withoutWhatItMade(root, instance, root_mask) orelse return false;
         if (builtin.mode == .debug) invariant.assert(root.wrapper.isEmpty() and root.parent_node == null and refusedBy(root).count() == 0, @src());
         self.owe(root, plain.storage_bytes + releaseContent(root, plain, self.scope));
         self.trees += 1;
@@ -861,7 +910,7 @@ pub const Slice = struct {
     pub const most_of_a_tree = 1024;
     pub const most_below = runtime.gc.DeferredTeardown.high_water;
 
-    /// `freeLone` for the last ones of `dead`, while each is an element like the one it freed last, or a text or a comment (`alike`): how many. A page
+    /// `freeLone` for the last ones of `dead`, while each is an element like the one it freed last, or a text, a comment or a fragment (`alike`): how many. A page
     /// that makes and drops elements has a hundred thousand of a kind at one safe point, and each was asked, found and entered
     /// in the books by itself: 230 instructions. Here a node is a stamp and ten words that read as they read in the last one,
     /// and what the books are owed is owed once.
@@ -871,31 +920,42 @@ pub const Slice = struct {
         const vtable = self.kept_type.?;
         const plain: *const Plain = @ptrCast(@alignCast(vtable.plain_teardown.?));
         var keeper = storage.keeper();
-        if (plain.content == .text) {
-            const freed = if (vtable.state_size == @sizeOf(Leaf) and keeper.engine.freesToZero())
-                self.freeLeavesAlike(plain, dead, &keeper, .known)
-            else
-                self.freeLeavesAlike(plain, dead, &keeper, .asked);
-            return self.wentAlike(plain, storage, keeper, freed);
+        const known = keeper.engine.freesToZero();
+        switch (plain.content) {
+            .text => {
+                const freed = if (known and vtable.state_size == @sizeOf(Leaf))
+                    self.freeNamelessAlike(Leaf, plain, dead, &keeper, .known)
+                else
+                    self.freeNamelessAlike(Leaf, plain, dead, &keeper, .asked);
+                return self.wentAlike(plain, storage, keeper, freed);
+            },
+            .fragment => {
+                if (!known) return 0;
+                return self.wentAlike(plain, storage, keeper, self.freeNamelessAlike(Fragment, plain, dead, &keeper, .known));
+            },
+            else => {},
         }
         if (self.static_name == null) return 0;
         const places = Places.of(plain, vtable.state_size) orelse return 0;
         // A type that keeps several objects has a loop of its own, so that no other's asks for more than the one.
         const freed = if (places.second != 0)
             self.freeWhileAlike(plain, dead, &keeper, places, .several)
-        else if (places.areMost() and keeper.engine.freesToZero())
+        else if (known and places.areMost())
             self.freeWhileAlike(plain, dead, &keeper, most_places, .known)
         else
             self.freeWhileAlike(plain, dead, &keeper, places, .one);
         return self.wentAlike(plain, storage, keeper, freed);
     }
 
-    /// The State of a text, and of a comment.
+    /// The State of a text, and of a comment; and of a fragment.
     const Leaf = @import("interfaces").Text.State;
+    const Fragment = @import("interfaces").DocumentFragment.State;
 
-    /// The loop of `freeAlike` for texts, or for comments: each lets go of the block of its data, which others may have
-    /// (dom.character_data Data.Holders). `.known`: the length of its State is, when Crane is compiled, and the heap's freed blocks read zero.
-    noinline fn freeLeavesAlike(self: *Slice, plain: *const Plain, dead: []const runtime.lifetime.DeadWrapper, keeper: *runtime.DeadStorage.Keeper, comptime size: enum { known, asked }) usize {
+    /// The loop of `freeAlike` for nodes that have no name, whose State is `State` or as long: for texts, or for comments, each of which
+    /// lets go of the block of its data, which others may have
+    /// (dom.character_data Data.Holders), and for fragments, which own nothing. `.known`: the length of the State is, when Crane is compiled, and
+    /// the heap's freed blocks read zero.
+    noinline fn freeNamelessAlike(self: *Slice, comptime State: type, plain: *const Plain, dead: []const runtime.lifetime.DeadWrapper, keeper: *runtime.DeadStorage.Keeper, comptime size: enum { known, asked }) usize {
         const vtable = self.kept_type.?;
         const document = self.document;
         const flags = plain.flags | foreign_root;
@@ -918,13 +978,15 @@ pub const Slice = struct {
             const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
             if (wrapper.instance.vtable != vtable or countsOf(node) != lone_counts or flagsOf(node) & (root_mask | foreign_root) != flags) break;
             if (!node.rare.isEmpty() or node.document_generation != document) break;
+            // (A leaf's word is its data's.)
+            if (comptime State == Fragment) if (node.firstChildAddress() != 0 or plain.keepsObject(node)) break;
             if (builtin.mode == .debug) {
                 invariant.assert(node.wrapper.isEmpty() and node.parent_node == null, @src());
                 setCounts(node, 0);
                 invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0, @src());
             }
             held += releaseContent(node, plain, self.scope);
-            if (comptime size == .known) keeper.keepOf(@sizeOf(Leaf), @alignCast(wrapper.instance), stateOfLeaf(node)) else keeper.keep(@alignCast(wrapper.instance));
+            if (comptime size == .known) keeper.keepOf(@sizeOf(State), @alignCast(wrapper.instance), stateOf(State, node)) else keeper.keep(@alignCast(wrapper.instance));
             left = at;
         }
         // (As `freeLone` has it.)
@@ -932,8 +994,9 @@ pub const Slice = struct {
         return dead.len - left;
     }
 
-    /// The State of `node`, a text or a comment (node_base.ofState, the other way).
-    inline fn stateOfLeaf(node: *NodeBase) *align(8) [@sizeOf(Leaf)]u8 {
+    /// The State of `node`, a `State` or as long (node_base.ofState, the other way).
+    inline fn stateOf(comptime State: type, node: *NodeBase) *align(8) [@sizeOf(State)]u8 {
+        comptime std.debug.assert(node_base.offset_in_state % 8 == 0);
         return @ptrCast(@as([*]align(8) [8]u8, @ptrCast(node)) - node_base.offset_in_state / 8);
     }
 
@@ -1032,16 +1095,10 @@ pub const Slice = struct {
                 invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.holdsNothing(node, plain), @src());
                 invariant.assert(releaseContent(node, plain, self.scope) == 0, @src());
             }
-            if (comptime which == .known) keeper.keepOf(@sizeOf(Most.State), @alignCast(wrapper.instance), stateOfMost(node)) else keeper.keep(@alignCast(wrapper.instance));
+            if (comptime which == .known) keeper.keepOf(@sizeOf(Most.State), @alignCast(wrapper.instance), stateOf(Most.State, node)) else keeper.keep(@alignCast(wrapper.instance));
             left = at;
         }
         return dead.len - left;
-    }
-
-    /// The State of `node`, one of `Most`'s (node_base.ofState, the other way).
-    inline fn stateOfMost(node: *NodeBase) *align(8) [@sizeOf(Most.State)]u8 {
-        comptime std.debug.assert(node_base.offset_in_state % 8 == 0);
-        return @ptrCast(@as([*]align(8) [8]u8, @ptrCast(node)) - node_base.offset_in_state / 8);
     }
 
     /// The word `at` bytes from `node`, in its State.
@@ -1099,7 +1156,7 @@ pub const Slice = struct {
         self.before = self.turn();
         if (next.document != node.document_generation) {
             next.tell();
-            next = .{ .document = node.document_generation, .counts = documentCountsOf(node), .document_node = node.documentBase() };
+            next = .ofDocument(node);
         }
         self.document = next.document;
         self.counts = next.counts;

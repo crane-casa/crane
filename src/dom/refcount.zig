@@ -317,15 +317,15 @@ fn up(ledger: ?*const Ledger, node: *NodeBase) ?*NodeBase {
     return hostOf(node);
 }
 
-/// The live host of a `hosted` node, through the hook modules that own the
-/// two links (dom.template_contents answers for shadow roots too).
+/// The live host of a `hosted` node, a shadow root or a template's contents.
 fn hostOf(node: *NodeBase) ?*NodeBase {
     // Null for a node already released (a teardown walks up from a node
     // whose hosted root went first).
     const instance = node.registeredInstance() orelse return null;
+    if (template_contents.hostOf(node, instance)) |template| return template;
     // A shadow root says it with what the slots ask of it.
-    const host = (if (slot_helpers.slotTree(node)) |tree| tree.host else template_contents.host(instance)) orelse return null;
-    return instance_bridge.getNodeBaseUnaudited(host);
+    const tree = slot_helpers.slotTree(node) orelse return null;
+    return instance_bridge.getNodeBaseUnaudited(tree.host orelse return null);
 }
 
 /// `node`'s host-including parent - its parent, else the live host of a
