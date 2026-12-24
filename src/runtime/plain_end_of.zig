@@ -73,8 +73,9 @@ pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance, ?*DeferredTear
 }
 
 /// The VTable's `ends_row` for an interface whose generated State is `State`, null when its objects do not end so. What the
-/// levels say stands in the loop itself, and the State's size with it: by one call through a pointer each, the end of a tree
-/// walker that a page dropped was 57 instructions of the levels' two answers and 40 of its storage (GitHub #973).
+/// levels say stands in the loop itself, and the State's size with it: a TreeWalker that a page makes and drops takes 1,676
+/// instructions with it for 1,774 with a call through a pointer for each, an Event 2,021 for 2,094, an XPathResult 4,290 for 4,448
+/// (linux, release cranes, in a timer; GitHub #973).
 pub fn endsRowOf(comptime State: type) ?*const fn ([]const *Instance, []const *const anyopaque, *DeadObjectStorage.Keeper, ?*DeferredTeardown) usize {
     if (comptime !everyLevelAnswers(State)) return null;
     return &struct {

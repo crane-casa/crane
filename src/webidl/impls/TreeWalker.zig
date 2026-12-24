@@ -135,7 +135,7 @@ pub fn installHooks() void {
 pub const construction_args = .{"walk"};
 
 /// The walker's own construction steps, and with `walk` steps 2 and 3 of createTreeWalker() in the same writes. A page makes a walker for
-/// each piece of text that it reads: a second call, which found the walker's state again, was 60 instructions of the 1,670 that one takes
+/// each piece of text that it reads: a second call, which found the walker's state again, was 65 instructions of the 1,630 that one takes
 /// with its end.
 pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     const internal = Own.createFor(StateType, instance);

@@ -62,8 +62,8 @@ pub fn placeOf(comptime name: []const u8, comptime State: type) u8 {
 /// dom.callback_sequences). A Debug build fails where one of these is asked. A list that a search found is its wrapper's alone too, where
 /// other lists are not: the list says it itself (the engine adapter's `StateBlock.outside`).
 ///
-/// What it saves is two lines of memory and 80 instructions for each that a page drops: the collection writes in the engine's
-/// record of the wrapper alone.
+/// What it saves is two lines of memory and 50 instructions for each that a page drops (an XPathResult 4,290 to 4,235, a URL 3,237 to
+/// 3,188, the list of a small search 2,316 to 2,264, linux): the collection writes in the engine's record of the wrapper alone.
 pub const lone = [_][]const u8{ "Event", "CustomEvent", "MouseEvent", "PointerEvent", "URL", "TreeWalker", "NodeIterator", "Range", "XPathResult" };
 
 pub fn isLone(comptime name: []const u8) bool {
