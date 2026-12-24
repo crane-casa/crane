@@ -178,11 +178,11 @@ test "evt657 r44: a controller keeps its reason through collections, and lets it
     );
     for (0..2) |_| {
         try fixture.collect();
-        try fixture.expectOk("const wrong = kept.filter((c, i) => i % 8 > 3 && !(i % 4 === 2 ? c.signal.reason.name === 'AbortError' : c.signal.reason.mine === i)).length; wrong === 0 ? 'ok' : wrong + ' lost their reason'");
+        try fixture.expectOk("(() => { const wrong = kept.filter((c, i) => i % 8 > 3 && !(i % 4 === 2 ? c.signal.reason.name === 'AbortError' : c.signal.reason.mine === i)).length; return wrong === 0 ? 'ok' : wrong + ' lost their reason'; })()");
     }
     // Those that nobody has read until now.
-    try fixture.expectOk("const wrong = kept.filter((c, i) => !(i % 4 === 2 ? c.signal.reason.name === 'AbortError' : c.signal.reason.mine === i)).length; wrong === 0 ? 'ok' : wrong + ' lost their reason'");
-    try fixture.expectOk("const left = loops.filter((ref) => ref.deref()).length; left === 0 ? 'ok' : left + ' reasons stay'");
+    try fixture.expectOk("(() => { const wrong = kept.filter((c, i) => !(i % 4 === 2 ? c.signal.reason.name === 'AbortError' : c.signal.reason.mine === i)).length; return wrong === 0 ? 'ok' : wrong + ' lost their reason'; })()");
+    try fixture.expectOk("(() => { const left = loops.filter((ref) => ref.deref()).length; return left === 0 ? 'ok' : left + ' reasons stay'; })()");
 }
 
 test "evt657 r44: a listener may let everything go while it hears of an abort" {
