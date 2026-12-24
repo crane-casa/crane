@@ -29,13 +29,16 @@ fn rejections(page: helpers.Page) !usize {
 
 /// 200 `.item` elements, one of them inside a `.zz`, a rule for `.zz .item`
 /// that only that one matches, and a transition (so a geometry read runs
-/// the update walk, not only the read element's lineage).
+/// the update walk, not only the read element's lineage). `.walk *` is what
+/// makes an update walk the whole document: a class of the document element's
+/// that a rule for every element names. (A custom property there restyles
+/// only the elements that read it, GitHub #1043.)
 fn openItems() !helpers.Page {
     const page = try helpers.Page.open();
     errdefer page.close();
     try page.run(
         \\window.mql = matchMedia('all');
-        \\document.head.innerHTML = '<style>.item { color: rgb(1, 2, 3); transition: opacity 0.2s } .zz .item { color: rgb(9, 9, 9) } .zz .item::before { content: "z" }</style>';
+        \\document.head.innerHTML = '<style>.item { color: rgb(1, 2, 3); transition: opacity 0.2s } .zz .item { color: rgb(9, 9, 9) } .zz .item::before { content: "z" } .walk * { order: 1 }</style>';
         \\let html = '<div class="zz"><p><span class="item" id="inside">in</span></p></div>';
         \\for (let i = 0; i < 199; i++) html += '<div><span class="item">i' + i + '</span></div>';
         \\document.body.innerHTML = html;
@@ -49,10 +52,10 @@ fn wholeDocumentWalkRejects() !void {
     const page = try openItems();
     defer page.close();
     const before = try rejections(page);
-    // A custom property on the document element: every element inherits
-    // it, so the update walks the whole document.
+    // Every element matches a rule that it did not: the update walks the
+    // whole document.
     try page.run(
-        \\document.documentElement.style.setProperty('--walk', '1');
+        \\document.documentElement.className = 'walk';
         \\document.body.clientHeight;
     );
     const rejected = (try rejections(page)) - before;
@@ -83,7 +86,7 @@ fn movedIntoAncestorMatches() !void {
         \\const items = document.querySelectorAll('.item');
         \\document.querySelector('.zz p').appendChild(items[3]);
         \\items[7].parentNode.className = 'zz';
-        \\document.documentElement.style.setProperty('--walk', '2');
+        \\document.documentElement.className = 'walk';
         \\document.body.clientHeight;
         \\if (getComputedStyle(items[3]).color !== 'rgb(9, 9, 9)') throw new Error('moved: ' + getComputedStyle(items[3]).color);
         \\if (getComputedStyle(items[7]).color !== 'rgb(9, 9, 9)') throw new Error('classed parent: ' + getComputedStyle(items[7]).color);
@@ -109,6 +112,14 @@ fn resolutionsDuring(page: helpers.Page, source: []const u8) !u64 {
 }
 
 fn rejectedPositionalRuleReadsNoPosition() !void {
+    // Every element resolved again; and none, but each given the document
+    // element's new custom property, which a Debug build checks by matching its
+    // rules without a filter (GitHub #1043). That check leaves no mark.
+    try prependResolvesTheFirstItems("document.documentElement.className = 'walk';");
+    try prependResolvesTheFirstItems("document.documentElement.style.setProperty('--walk', '1');");
+}
+
+fn prependResolvesTheFirstItems(walk: []const u8) !void {
     const page = try helpers.Page.open();
     defer page.close();
     // `.list > li:nth-child(2n)` names an ancestor no item has (the list's
@@ -120,7 +131,7 @@ fn rejectedPositionalRuleReadsNoPosition() !void {
     // design). Before the filter engaged, every item read it, and a
     // prepend resolved all 300 again (stylerecalc1_forced_read_test).
     try page.run(
-        \\document.head.innerHTML = '<style>.list > li:nth-child(2n) { color: rgb(0, 128, 0) } #list > li:first-child { color: rgb(1, 2, 3) } li { transition: opacity 0.2s }</style>';
+        \\document.head.innerHTML = '<style>.list > li:nth-child(2n) { color: rgb(0, 128, 0) } #list > li:first-child { color: rgb(1, 2, 3) } li { transition: opacity 0.2s } .walk * { order: 1 }</style>';
         \\let items = '';
         \\for (let i = 0; i < 300; i++) items += '<li id="item' + i + '"><a><b>x</b></a><p>y</p></li>';
         \\const list = document.createElement('ul');
@@ -128,13 +139,13 @@ fn rejectedPositionalRuleReadsNoPosition() !void {
         \\list.innerHTML = items;
         \\document.body.append(list);
         \\document.body.clientHeight;
-        \\document.documentElement.style.setProperty('--walk', '1');
-        \\document.body.clientHeight;
     );
+    try page.run(walk);
+    try page.run("document.body.clientHeight;");
     // A new first item: it and its subtree, and the old first item's
     // (:first-child no longer matches it) - not the other 299.
     const count = try resolutionsDuring(page, "const li = document.createElement('li'); li.id = 'new'; li.innerHTML = '<a><b>n</b></a>'; document.getElementById('list').prepend(li);");
-    if (count > 20) std.debug.print("a prepend under a rejected positional rule resolved {d} styles\n", .{count});
+    if (count > 20) std.debug.print("after {s} a prepend under a rejected positional rule resolved {d} styles\n", .{ walk, count });
     try testing.expect(count <= 20);
     try page.run(
         \\if (getComputedStyle(document.getElementById('new')).color !== 'rgb(1, 2, 3)') throw new Error('new: ' + getComputedStyle(document.getElementById('new')).color);
@@ -193,10 +204,10 @@ fn targetAfter(inner: []const u8) !void {
     var buffer: [256]u8 = undefined;
     try page.run(try std.fmt.bufPrint(&buffer, "globalThis.inner = {s};", .{inner}));
     try page.run(
-        \\document.head.innerHTML = '<style>.target { color: rgb(1, 2, 3); transition: opacity 0.2s } .x .target { color: rgb(9, 9, 9) }</style>';
+        \\document.head.innerHTML = '<style>.target { color: rgb(1, 2, 3); transition: opacity 0.2s } .x .target { color: rgb(9, 9, 9) } .walk * { order: 1 }</style>';
         \\document.body.innerHTML = '<div class="x" id="outer">' + globalThis.inner + '<span class="target" id="t">t</span></div>';
         \\document.body.clientHeight;
-        \\document.documentElement.style.setProperty('--walk', '1');
+        \\document.documentElement.className = 'walk';
         \\document.body.clientHeight;
         \\const color = getComputedStyle(document.getElementById('t')).color;
         \\if (color !== 'rgb(9, 9, 9)') throw new Error('.x .target after the subtree: ' + color);

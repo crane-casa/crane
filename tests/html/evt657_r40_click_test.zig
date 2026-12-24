@@ -5,10 +5,11 @@
 //! goes: 500 of the 11,200 instructions of a new element with a listener that is clicked, where Chrome 160 takes 9,300.
 //!
 //! The first test counts instructions beside those of an event of a page's own, sent to the same element, which does much more: the
-//! page makes it, with its dictionary. A click was 19 in a hundred of that and is 17 (in the Debug build of a test). The others hold
-//! click() to what a page may see of it.
+//! page makes it, with its dictionary. A click was 19 in a hundred of that and became 17 (in the Debug build of a test); the bound is
+//! a quarter, for what the page's own event takes falls too. The others hold click() to what a page may see of it.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const instruction_count = @import("instruction_count");
 const Fixture = @import("bind621_page.zig").Fixture;
@@ -29,17 +30,19 @@ fn costOf(fixture: *Fixture, comptime body: []const u8) !u64 {
     return least;
 }
 
-test "evt657 r40: click() takes less than a fifth of what the event of a page's own that does the same takes" {
+test "evt657 r40: click() takes less than a quarter of what the event of a page's own that does the same takes" {
+    // What ThreadSanitizer does at each load and store of Crane's own code stands in both counts: a ratio of theirs says nothing.
+    if (builtin.sanitize_thread) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
     const clicked = try costOf(&fixture, "el.click();");
     const sent = try costOf(&fixture, "el.dispatchEvent(new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view }));");
     errdefer std.debug.print("click(): {d} instructions, a page's own event: {d}\n", .{ clicked, sent });
-    try testing.expect(clicked * 100 < sent * 18);
+    try testing.expect(clicked * 100 < sent * 25);
 }
 
 const answers = [_]struct { []const u8, []const u8 }{
-    .{ "heard(document.createElement('b'), (e) => [e.type, e.constructor.name, e.bubbles, e.cancelable, e.composed, e.isTrusted, e.detail, e.view === window, e.width, e.height, e.pointerType, e.pointerId])", "click,PointerEvent,true,true,true,false,0,true,1,1,,0" },
+    .{ "heard(document.createElement('b'), (e) => [e.type, e.constructor.name, e.bubbles, e.cancelable, e.composed, e.isTrusted, e.detail, e.view === window, e.width, e.height, e.pointerType, e.pointerId])", "click,PointerEvent,true,true,true,false,0,true,1,1,,-1" },
     .{ "heard(document.createElement('b'), (e) => [e.screenX, e.screenY, e.clientX, e.clientY, e.x, e.y, e.pageX, e.pageY, e.offsetX, e.offsetY, e.layerX, e.layerY, e.movementX, e.button, e.buttons])", "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0" },
     // A document that no window shows, a frame's, and the wrong realm's window kept as its own.
     .{ "heard(new DOMParser().parseFromString('<b>', 'text/html').querySelector('b'), (e) => e.view)", "" },

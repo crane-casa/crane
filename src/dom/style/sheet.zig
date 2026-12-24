@@ -317,9 +317,14 @@ pub const SheetRecord = struct {
             return false;
         }
         if (@import("resource_loading.zig").sheetMayHaveResources(self)) return true;
-        // (An @import's sheet comes later, and may change by itself.)
-        self.loads_nothing = self.import_slots.items.len == 0;
+        self.loads_nothing = self.keepsAnswers();
         return false;
+    }
+
+    /// Whether what no rule does is kept: not while it is said of the text, which is not read as the rules will be (a name with an escape in it), and
+    /// not with an @import, whose sheet comes later and may change by itself.
+    fn keepsAnswers(self: *const SheetRecord) bool {
+        return self.rules != null and self.import_slots.items.len == 0;
     }
 
     /// Debug: whether every rule is asked again to hold a kept answer to it. A
@@ -336,7 +341,7 @@ pub const SheetRecord = struct {
             return false;
         }
         if (@import("engine.zig").sheetDeclaresAnimations(self)) return true;
-        self.animates_nothing = self.import_slots.items.len == 0;
+        self.animates_nothing = self.keepsAnswers();
         return false;
     }
 
