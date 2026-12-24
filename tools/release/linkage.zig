@@ -150,7 +150,19 @@ fn readElf(arena: Allocator, bytes: []const u8) ReadError!Linkage {
             }
         }
     }
-    return .{ .format = .elf, .libraries = try libraries.toOwnedSlice(arena), .max_glibc = max_glibc };
+    return .{ .format = .elf, .libraries = try libraries.toOwnedSlice(arena), .max_glibc = max_glibc, .code_apart = try codeApart(bytes) };
+}
+
+/// `Linkage.code_apart` of the first segment that may be run.
+fn codeApart(bytes: []const u8) ReadError!u64 {
+    const phoff = try int(u64, bytes, 0x20);
+    const phentsize = try int(u16, bytes, 0x36);
+    for (0..try int(u16, bytes, 0x38)) |i| {
+        const at = phoff + i * phentsize;
+        if (try int(u32, bytes, at) != @backingInt(std.elf.PT.LOAD) or try int(u32, bytes, at + 4) & std.elf.PF_X == 0) continue;
+        return (try int(u64, bytes, at + 16) -% try int(u64, bytes, at + 8)) % large_page;
+    }
+    return 0;
 }
 
 /// `GLIBC_2.31` -> 2.31.0; `GLIBC_2.3.4` -> 2.3.4; anything else -> null
@@ -263,7 +275,8 @@ pub const Floors = struct {
 
 /// Write each problem with `linkage` to `out` - a library that is not the
 /// system's, a GLIBC version above the glibc floor, a minimum macOS above
-/// the macOS floor - and answer how many there were.
+/// the macOS floor, code that no large page can hold - and answer how many
+/// there were.
 pub fn check(linkage: Linkage, floors: Floors, out: *std.Io.Writer) std.Io.Writer.Error!usize {
     var problems: usize = 0;
     for (linkage.libraries) |library| {
@@ -287,6 +300,10 @@ pub fn check(linkage: Linkage, floors: Floors, out: *std.Io.Writer) std.Io.Write
             try out.print("linkage: names no minimum macOS (no LC_BUILD_VERSION for macOS)\n", .{});
             problems += 1;
         }
+    }
+    if (linkage.code_apart != 0) {
+        try out.print("linkage: its code lies 0x{x} bytes apart from its place in the file, modulo 2 MB: the kernel can map it in single pages only (platform_build.layOut)\n", .{linkage.code_apart});
+        problems += 1;
     }
     return problems;
 }

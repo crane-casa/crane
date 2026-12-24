@@ -33,6 +33,7 @@
 //!   pub fn linkArtifact(module: *std.Build.Module, target: std.Build.ResolvedTarget) void
 //!   pub fn afterTestBuild(b: *std.Build, test_exe: *std.Build.Step.Compile, run: *std.Build.Step.Run, name: []const u8) void
 //!   pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *std.Build.Step.InstallArtifact) void
+//!   pub fn layOut(exe: *std.Build.Step.Compile) void
 //!   pub fn needsStandIns(target: std.Build.ResolvedTarget) bool
 //!   pub fn addStandIns(b: *std.Build, module: *std.Build.Module, target: std.Build.ResolvedTarget) void
 //!
@@ -150,6 +151,7 @@ fn checkAdapter(comptime name: []const u8, comptime A: type) void {
     conforms(who, A, "linkArtifact", fn (*std.Build.Module, std.Build.ResolvedTarget) void);
     conforms(who, A, "afterTestBuild", fn (*std.Build, *std.Build.Step.Compile, *std.Build.Step.Run, []const u8) void);
     conforms(who, A, "installDebugInfo", fn (*std.Build, *std.Build.Step.Compile, *std.Build.Step.InstallArtifact) void);
+    conforms(who, A, "layOut", fn (*std.Build.Step.Compile) void);
     conforms(who, A, "needsStandIns", fn (std.Build.ResolvedTarget) bool);
     conforms(who, A, "addStandIns", fn (*std.Build, *std.Build.Module, std.Build.ResolvedTarget) void);
     conforms(who, A, "bind", fn (*std.Build.Module, std.Build.ResolvedTarget, BindRequest) void);
@@ -289,6 +291,18 @@ pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *s
     inline for (comptime std.meta.fieldNames(@TypeOf(adapters))) |adapter| {
         const A = @field(adapters, adapter);
         if (A.ownsTarget(exe.rootModuleTarget())) return A.installDebugInfo(b, exe, install);
+    }
+}
+
+/// Where a shipped program's code goes, as the adapter that answers for the
+/// program's target says: so that the system can map it in large pages, of
+/// which a processor remembers the addresses of far more code (GitHub #790).
+/// Asked of every program that is measured or shipped, so that two builds that
+/// are compared are laid out alike.
+pub fn layOut(exe: *std.Build.Step.Compile) void {
+    inline for (comptime std.meta.fieldNames(@TypeOf(adapters))) |adapter| {
+        const A = @field(adapters, adapter);
+        if (A.ownsTarget(exe.rootModuleTarget())) return A.layOut(exe);
     }
 }
 

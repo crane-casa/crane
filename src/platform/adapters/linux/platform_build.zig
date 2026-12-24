@@ -92,6 +92,19 @@ pub fn installDebugInfo(b: *std.Build, exe: *std.Build.Step.Compile, install: *s
     exe.build_id = .sha1;
 }
 
+/// The addresses of the program's segments agree with their places in the file
+/// modulo 2 MB, both processors' large page, as the kernel asks before it maps
+/// a file's pages as one. The linker's own rule is the smallest page a system
+/// may have, 4 KB on x86-64, and the release crane's code lay 0x1001000 bytes
+/// from its place. ext4 has a file in memory in pieces of up to 2 MB since
+/// Linux 6.16, and a processor remembers such a piece as one address, or 16 KB
+/// of it: over the performance suite the first instruction TLB missed 39 % less
+/// (GitHub #790). It costs nothing: not a byte of the file, which has no
+/// padding for it, and none of memory.
+pub fn layOut(exe: *std.Build.Step.Compile) void {
+    exe.link_z_max_page_size = 2 << 20;
+}
+
 /// Whether a compile for `target` has no sysroot here to find the system
 /// libraries its graph names in (`addStandIns`): a target of the
 /// system the stand-ins are built for whose query names its OS or ABI. What

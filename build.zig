@@ -9100,6 +9100,7 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     const lto = request.modes.linkTimeOptimization(kit_build.linkTimeOptimization(program.resolved_target.?.result)) orelse {
         const exe = b.addExecutable(.{ .name = request.name, .root_module = program });
         engine.link(b, program, link);
+        platform_build.layOut(exe);
         return .{ .exe = exe, .program = program, .lto = null };
     };
 
@@ -9136,6 +9137,7 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
         .code = code.items,
         .archives = archives.items,
     })) |object| exe.root_module.addObjectFile(object);
+    platform_build.layOut(exe);
     return .{ .exe = exe, .program = program, .lto = lto };
 }
 
