@@ -4010,3 +4010,8 @@ test "the code point before or after a caret, in UTF-16 units" {
     try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 0, .word_backward));
     try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 5, .word_forward));
 }
+
+test {
+    // Its own tests run with these.
+    _ = @import("touch_pan.zig");
+}
