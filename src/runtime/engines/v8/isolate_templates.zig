@@ -228,10 +228,15 @@ pub const CallRoots = struct {
             v8.v8_Value_Dispose(handle);
             return;
         }
+        _ = self.keepFirst(allocator, instance, handle);
+    }
+
+    /// `keepHandedOff` of an object that `handedOff` has just not found. False out of memory.
+    pub fn keepFirst(self: *CallRoots, allocator: std.mem.Allocator, instance: *const anyopaque, handle: *v8.Value) bool {
         const index = self.handles.items.len;
         self.handles.append(allocator, handle) catch {
             v8.v8_Value_Dispose(handle);
-            return;
+            return false;
         };
         if (self.recent_count == recent_len) {
             std.mem.copyForwards(Recent, self.recent[0 .. recent_len - 1], self.recent[1..recent_len]);
@@ -239,6 +244,7 @@ pub const CallRoots = struct {
         }
         self.recent[self.recent_count] = .{ .instance = instance, .index = index };
         self.recent_count += 1;
+        return true;
     }
 
     /// The Global the stack keeps of `instance`'s wrapper since a recent
