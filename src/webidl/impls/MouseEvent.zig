@@ -145,8 +145,8 @@ pub fn call_constructor(ctx: runtime.Context, @"type": runtime.DOMString, eventI
 fn initialize(instance: *runtime.Instance, event_type: runtime.DOMString, event_init: *const dictionaries.MouseEventInit) !void {
     const state = instance.getState(State);
 
-    // The dictionaries it inherits from, each where it is: a copy of every
-    // level was a third of this function (GitHub #947).
+    // The dictionaries it inherits from, each read where it is and none
+    // copied (GitHub #947).
     const modifier_init = &event_init.base;
     const ui_init = &modifier_init.base;
     const base_init = &ui_init.base;

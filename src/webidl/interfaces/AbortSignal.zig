@@ -251,6 +251,7 @@ pub const AbortSignal = struct {
     /// object alone, which the binding answers a call with.
     pub const direct_aborted = AbortSignalImpl.direct_aborted;
     pub const direct_throwIfAborted = AbortSignalImpl.direct_throwIfAborted;
+    pub const direct_static_any = AbortSignalImpl.direct_static_any;
 
     /// The event handler setters as direct members (codegen writer.zig
     /// writeHandlerSetters).
