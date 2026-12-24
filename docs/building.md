@@ -40,12 +40,12 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
    - Check that `$ZIG version` prints exactly `0.17.1-dev+77c319a0f0`.
 
 5. Install V8 15.7.112.43, prebuilt. A system or Homebrew V8 will not link.
-   - From the GitHub release `v8-prebuilt-15.7.112.43-2`, download `v8-15.7.112.43-2-$V8_TARGET-static.tar.gz` and `SHA256SUMS`, and verify the checksum as in step 4.
+   - From the GitHub release `v8-prebuilt-15.7.112.43-3`, download `v8-15.7.112.43-3-$V8_TARGET-static.tar.gz` and `SHA256SUMS`, and verify the checksum as in step 4.
    - Unpack it into jsengines/v8/ in the clone, then rename the directory to Crane's default V8 location (jsengines/v8/ is gitignored):
      mkdir -p jsengines/v8
-     tar -xzf v8-15.7.112.43-2-$V8_TARGET-static.tar.gz -C jsengines/v8
-     mv jsengines/v8/v8-15.7.112.43-2-$V8_TARGET-static jsengines/v8/15.7.112.43-2
-   - Verify the files inside: run `shasum -a 256 -c SHA256SUMS` (macOS) or `sha256sum -c SHA256SUMS` (Linux) in jsengines/v8/15.7.112.43-2.
+     tar -xzf v8-15.7.112.43-3-$V8_TARGET-static.tar.gz -C jsengines/v8
+     mv jsengines/v8/v8-15.7.112.43-3-$V8_TARGET-static jsengines/v8/15.7.112.43-3
+   - Verify the files inside: run `shasum -a 256 -c SHA256SUMS` (macOS) or `sha256sum -c SHA256SUMS` (Linux) in jsengines/v8/15.7.112.43-3.
    - Delete the downloaded tarball.
 
 6. Build the release CLI:
@@ -66,15 +66,15 @@ Set up a local build of Crane (https://github.com/crane-casa/crane) on this mach
 
 Crane links V8 15.7.112.43 (commit `307108153d1e`). [`building-v8.md`](building-v8.md) has the details: Chromium's `libc++`, ICU's data, Temporal's Rust, Chromium's Linux sysroot and the glibc floor, and the ELF `SHT_CREL` relocations Zig's linker needs stripped.
 
-**A. Prebuilt archives** - the [`v8-prebuilt-15.7.112.43-2`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-2) pre-release has `v8-15.7.112.43-2-<target>-<static|dynamic>.tar.gz` for the four targets:
+**A. Prebuilt archives** - the [`v8-prebuilt-15.7.112.43-3`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-3) pre-release has `v8-15.7.112.43-3-<target>-<static|dynamic>.tar.gz` for the four targets:
 
 ```bash
-tar -xzf v8-15.7.112.43-2-<target>-static.tar.gz -C ~/v8
-(cd ~/v8/v8-15.7.112.43-2-<target>-static && sha256sum -c SHA256SUMS)     # macOS: shasum -a 256 -c
-zig build crane-release -j2 -Dv8-dir=$HOME/v8/v8-15.7.112.43-2-<target>-static
+tar -xzf v8-15.7.112.43-3-<target>-static.tar.gz -C ~/v8
+(cd ~/v8/v8-15.7.112.43-3-<target>-static && sha256sum -c SHA256SUMS)     # macOS: shasum -a 256 -c
+zig build crane-release -j2 -Dv8-dir=$HOME/v8/v8-15.7.112.43-3-<target>-static
 ```
 
-Unpacked at `jsengines/v8/15.7.112.43-2/`, `-Dv8-dir` can be left out.
+Unpacked at `jsengines/v8/15.7.112.43-3/`, `-Dv8-dir` can be left out.
 
 **B. Statically, from source** (the default link, and the release builds'): a monolith - `libv8_monolith.a`, `libv8_libplatform_fat.a`, `libv8_libbase_fat.a`, `libc++_chromium.a`, `librust_v8.a` - with ICU's data linked in, so `crane` needs no `icudtl.dat` and no shared library. About 25 GB free while it builds; Xcode on macOS.
 

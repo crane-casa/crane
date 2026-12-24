@@ -144,7 +144,7 @@ const Channel = @import("crane_channel").Channel;
 
 const repo_slug = notes_text.repo_slug;
 const repo_url = "https://github.com/" ++ repo_slug ++ ".git";
-const engine_version = "15.7.112.43-2";
+const engine_version = "15.7.112.43-3";
 
 const Paths = struct {
     home: []const u8,

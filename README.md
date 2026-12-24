@@ -120,7 +120,7 @@ zig build crane-release -j2          # the release CLI (zig-out/bin/crane)
 > [!WARNING]
 > **Never run a bare `zig build`.** Name a step and pass `-j2`: a bare build compiles about nineteen artifacts at once, each at ~6 GB of memory.
 
-- **Needs:** Zig `0.17.1-dev+77c319a0f0` exactly (`build.zig` refuses any other), V8 15.7.112.43 with ICU (prebuilt archives on the [`v8-prebuilt-15.7.112.43-2`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-2) release; a system V8 will not link) and Python 3.
+- **Needs:** Zig `0.17.1-dev+77c319a0f0` exactly (`build.zig` refuses any other), V8 15.7.112.43 with ICU (prebuilt archives on the [`v8-prebuilt-15.7.112.43-3`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-3) release; a system V8 will not link) and Python 3.
 - **Easiest:** paste the setup prompt in [`docs/building.md`](docs/building.md) into a coding agent; it installs both and builds Crane.
 - **Everything else** - building V8 statically or dynamically, every build step, running the Web Platform Tests: [`docs/building.md`](docs/building.md), [`docs/building-v8.md`](docs/building-v8.md), [`docs/wpt.md`](docs/wpt.md).
 

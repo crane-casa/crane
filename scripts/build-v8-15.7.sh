@@ -243,8 +243,9 @@ TARBALL_OUT="${TARBALL_OUT:-$CRANE_V8}"
 # Crane's own number for these archives of that V8, which says how they are built. A published archive is never
 # replaced, and a checkout names the archives that it links (src/runtime/engines/v8/build/archives.zig): another way
 # to build them is the next number, in a directory and a release of its own, beside the ones that older checkouts link.
-# 15.7.112.43 had no ICU, 15.7.112.43-icu no profiles and no link-time optimization; 2 has both.
-V8_BUILD=2
+# 15.7.112.43 had no ICU, 15.7.112.43-icu no profiles and no link-time optimization; 3 has both. 2 was never published:
+# on arm64 Macs it had no unwind tables.
+V8_BUILD=3
 INSTALL_NAME="$V8_TAG-$V8_BUILD"
 DEST="$CRANE_V8/$INSTALL_NAME"
 ZIG="${ZIG:-$HOME/crane-toolchains/zig-0.17.1-dev+77c319a0f0/bin/zig}"

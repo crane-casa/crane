@@ -25,23 +25,23 @@ Three paths are supported:
 
 ## Option A — Prebuilt V8 Tarballs (Fastest)
 
-Download the tarball matching your target (`macos-arm64`, `macos-x86_64`, `linux-x86_64`, or `linux-arm64`) and link mode (`static` or `dynamic`) from the [`v8-prebuilt-15.7.112.43-2`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-2) GitHub pre-release, unpack it, verify its checksums, and pass `-Dv8-dir` when building Crane:
+Download the tarball matching your target (`macos-arm64`, `macos-x86_64`, `linux-x86_64`, or `linux-arm64`) and link mode (`static` or `dynamic`) from the [`v8-prebuilt-15.7.112.43-3`](https://github.com/crane-casa/crane/releases/tag/v8-prebuilt-15.7.112.43-3) GitHub pre-release, unpack it, verify its checksums, and pass `-Dv8-dir` when building Crane:
 
 ```bash
-# Static example (unpack anywhere or into jsengines/v8/15.7.112.43-2)
-tar -xzf v8-15.7.112.43-2-<target>-static.tar.gz -C /path/to/
+# Static example (unpack anywhere or into jsengines/v8/15.7.112.43-3)
+tar -xzf v8-15.7.112.43-3-<target>-static.tar.gz -C /path/to/
 
 # Verify archive integrity
 # Linux:
-(cd /path/to/v8-15.7.112.43-2-<target>-static && sha256sum -c SHA256SUMS)
+(cd /path/to/v8-15.7.112.43-3-<target>-static && sha256sum -c SHA256SUMS)
 # macOS:
-(cd /path/to/v8-15.7.112.43-2-<target>-static && shasum -a 256 -c SHA256SUMS)
+(cd /path/to/v8-15.7.112.43-3-<target>-static && shasum -a 256 -c SHA256SUMS)
 
-# Build Crane (omit -Dv8-dir if installed at jsengines/v8/15.7.112.43-2)
-zig build crane-release -j2 -Dv8-dir=/path/to/v8-15.7.112.43-2-<target>-static
+# Build Crane (omit -Dv8-dir if installed at jsengines/v8/15.7.112.43-3)
+zig build crane-release -j2 -Dv8-dir=/path/to/v8-15.7.112.43-3-<target>-static
 ```
 
-For prebuilt dynamic tarballs (`v8-15.7.112.43-2-<target>-dynamic.tar.gz`), verify `out/dynamic/SHA256SUMS` and pass `-Dv8-link=dynamic -Dv8-dir=/path/to/v8-15.7.112.43-2-<target>-dynamic`.
+For prebuilt dynamic tarballs (`v8-15.7.112.43-3-<target>-dynamic.tar.gz`), verify `out/dynamic/SHA256SUMS` and pass `-Dv8-link=dynamic -Dv8-dir=/path/to/v8-15.7.112.43-3-<target>-dynamic`.
 
 ---
 
@@ -64,7 +64,7 @@ Steps can also be run individually (`deps`, `checkout`, `profile`, `build`, `rus
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
 | `V8_ROOT` | `~/v8-15.7.112.43` | gclient checkout and build root |
-| `CRANE_V8` | `~/projects/crane/jsengines/v8` | Install parent directory (installs into `$CRANE_V8/15.7.112.43-2/`) |
+| `CRANE_V8` | `~/projects/crane/jsengines/v8` | Install parent directory (installs into `$CRANE_V8/15.7.112.43-3/`) |
 | `ZIG` | `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0/bin/zig` | Pinned Zig used for the `smoke` step |
 | `JOBS` | host CPU count | Parallelism passed to `ninja -j` and to the ThinLTO link |
 | `DEVELOPER_DIR` | `/Applications/Xcode.app/Contents/Developer` | macOS Xcode developer directory |
@@ -95,7 +95,7 @@ On x86-64 Linux what ships stands at 0.976 and 0.959, no row of 240 above 1.003.
 ### Building Crane Against Static V8
 
 ```bash
-zig build crane-release -j2 -Dv8-link=static -Dv8-dir=jsengines/v8/15.7.112.43-2
+zig build crane-release -j2 -Dv8-link=static -Dv8-dir=jsengines/v8/15.7.112.43-3
 ```
 
 ### Static GN Arguments
@@ -173,21 +173,21 @@ All ABI-critical flags (`use_custom_libcxx = true`, `v8_enable_sandbox = true`, 
 
 ### Building and Running Crane Against Dynamic V8
 
-`scripts/build-v8-15.7.sh --dynamic` installs into `jsengines/v8/15.7.112.43-2/out/dynamic/` without touching `out/static/`:
+`scripts/build-v8-15.7.sh --dynamic` installs into `jsengines/v8/15.7.112.43-3/out/dynamic/` without touching `out/static/`:
 
 ```bash
-zig build crane -j2 -Dv8-link=dynamic -Dv8-dir=jsengines/v8/15.7.112.43-2
+zig build crane -j2 -Dv8-link=dynamic -Dv8-dir=jsengines/v8/15.7.112.43-3
 ```
 
 Because V8's shared libraries are loaded at runtime:
 
 - **macOS:** Set `DYLD_LIBRARY_PATH` to the installed dynamic output directory (or embed an rpath):
   ```bash
-  DYLD_LIBRARY_PATH=jsengines/v8/15.7.112.43-2/out/dynamic ./zig-out/bin/crane
+  DYLD_LIBRARY_PATH=jsengines/v8/15.7.112.43-3/out/dynamic ./zig-out/bin/crane
   ```
 - **Linux:** Set `LD_LIBRARY_PATH` to the installed dynamic output directory (or embed an rpath):
   ```bash
-  LD_LIBRARY_PATH=jsengines/v8/15.7.112.43-2/out/dynamic ./zig-out/bin/crane
+  LD_LIBRARY_PATH=jsengines/v8/15.7.112.43-3/out/dynamic ./zig-out/bin/crane
   ```
 
 ---
@@ -245,7 +245,7 @@ Three places depend on more than V8's API. Look at them before anything else is 
 ## Installed Directory Layout (Static)
 
 ```text
-jsengines/v8/15.7.112.43-2/
+jsengines/v8/15.7.112.43-3/
 ├── include/                      # V8 & cppgc headers + generated v8-gn.h
 ├── out/static/obj/
 │   ├── libv8_monolith.a          # V8 + embedded ICU code & data
