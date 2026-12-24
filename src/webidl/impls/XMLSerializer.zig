@@ -15,35 +15,15 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+/// It keeps nothing.
+pub const InternalState = struct {
+    /// Nothing to end (runtime.VTable.ends_plainly).
+    pub const endsPlainly = runtime.HoldsNothing(&.{}).endsPlainly;
+};
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// HTML 8.5.9: an XMLSerializer has no constructor steps.
 pub fn call_constructor(instance: *runtime.Instance) !void {
     _ = instance;
-    // TODO: Implement constructor logic with parameters
 }
 
 /// Operation: serializeToString

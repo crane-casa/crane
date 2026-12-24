@@ -56,7 +56,8 @@ fn isDetails(instance: *const runtime.Instance) bool {
 pub fn installHooks() void {
     @import("html").details.installHooks();
     dom_module.attribute_change_steps.install("details", InternalState.node_steps.attribute_changed.?);
-    dom_module.activation.install(.{ .has = &hasSummaryActivation, .run = &runSummaryActivation });
+    // (A summary's interface is HTMLElement: HTML 4.11.2.)
+    dom_module.activation.install(.{ .only_of = &interfaces.HTMLElement.vtable, .has = &hasSummaryActivation, .run = &runSummaryActivation });
 }
 
 /// HTML 4.11.2: every HTML summary has activation behavior. The behavior

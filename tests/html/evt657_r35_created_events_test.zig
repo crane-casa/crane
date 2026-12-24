@@ -30,13 +30,14 @@ fn costOf(fixture: *Fixture, comptime body: []const u8) !u64 {
     return least;
 }
 
-test "evt657 r35: createEvent() and initEvent() take little more than new Event()" {
+test "evt657 r35: createEvent() and initEvent() take less than new Event() with the same members" {
     var fixture = try Fixture.start();
     defer fixture.stop();
     const made = try costOf(&fixture, "new Event('click', { bubbles: true, cancelable: true });");
     const created = try costOf(&fixture, "const e = document.createEvent('Event'); e.initEvent('click', true, true);");
     errdefer std.debug.print("new Event(): {d} instructions, createEvent() and initEvent(): {d}\n", .{ made, created });
-    try testing.expect(created < made * 5 / 4);
+    // 102 in a hundred before, 91 since (in the Debug build of a test).
+    try testing.expect(created * 100 < made * 97);
 }
 
 const answers = [_]struct { []const u8, []const u8 }{

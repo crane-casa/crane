@@ -208,17 +208,16 @@ pub fn collectionOver(isolate: *ffi.Isolate, registry: *@import("node_wrappers.z
     storage.external_collection = collection;
     if (storage.deferred_teardown) |queue| {
         queue.dead_objects.collectionOver(collection);
-        if (queue.dead_nodes) |storages| {
+        if (queue.dead_nodes) |left| {
             // Every dead wrapper let go of its node where it was found, each node held by an event that was sent to it, say: no
             // reference was left for this safe point, which would have made room for what the nodes leave. They end with the
             // events, from the next slice on.
             const to_come = registry.stillToEnd();
-            if (to_come != 0 and !queue.nodes_opened) {
-                storages.openFor(to_come, to_come);
-                storages.closeForNow();
+            if (to_come != 0 and !left.opened) {
+                left.openFor(to_come, to_come);
+                left.closeForNow();
             }
-            queue.nodes_opened = false;
-            storages.collectionOver();
+            left.collectionOver();
         }
     }
     registry.dropped_in_place = 0;

@@ -252,9 +252,11 @@ pub inline fn returnedAtOnce(comptime Interface: type, comptime Of: type, info: 
     return true;
 }
 
-/// Whether `value` is a held object, for a caller that has a handle.
-pub fn isHeld(isolate: *ffi.Isolate, value: *ffi.Value) bool {
-    return ffi.v8_Value_IsObject(value) and ffi.v8_Object_HeldInstance(isolate, @ptrCast(value)) != null;
+/// Whether `value` is a platform object that has no instance, for a caller that has a handle: a held object, or one of an
+/// interface whose objects have no state (stateless_objects.zig).
+pub fn isPlatformObject(isolate: *ffi.Isolate, value: *ffi.Value) bool {
+    return ffi.v8_Value_IsObject(value) and
+        (ffi.v8_Object_HeldInstance(isolate, @ptrCast(value)) != null or ffi.v8_Object_StatelessNumber(isolate, @ptrCast(value)) != 0);
 }
 
 /// The prepared held object of `Interface` for the call `info` of an operation
@@ -424,9 +426,10 @@ pub fn inWorld(isolate: *ffi.Isolate, value: *ffi.Object, context: *ffi.Context,
     return null;
 }
 
-/// The name of the interface of `value`, a held object; null for every other.
+/// The name of the interface of `value`, a platform object that has no
+/// instance (`isPlatformObject`); null for every other.
 pub fn interfaceOf(isolate: *ffi.Isolate, value: *ffi.Object) ?[]const u8 {
-    if (ffi.v8_Object_HeldInstance(isolate, value) == null) return null;
+    if (ffi.v8_Object_HeldInstance(isolate, value) == null) return @import("stateless_objects.zig").interfaceOf(isolate, value);
     inline for (kinds) |kind| if (isOf(isolate, kind, value)) return kind.interface;
     return null;
 }

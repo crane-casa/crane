@@ -757,7 +757,8 @@ fn jsNull(isolate: *ffi.Isolate) *ffi.Value {
 /// - an object made in the target realm's world: kept;
 /// - a platform object of another world: the target world's wrapper of the
 ///   same instance (one object, a wrapper per world), or - for one with no
-///   instance - a new one there, of the same node (held_objects.zig);
+///   instance - a new one there, of the same node (held_objects.zig) or, where
+///   its interface has no state, of nothing (stateless_objects.zig);
 /// - a promise of another world: the target world's promise for it, settled
 ///   with the value across worlds (`mirrorPromise`: Blink's
 ///   ScriptPromiseProperty keeps a promise per world);
@@ -796,6 +797,10 @@ pub fn acrossWorlds(isolate: *ffi.Isolate, value: *ffi.Value, context: *ffi.Cont
     // A platform object with no instance (held_objects.zig): the target
     // world's own, of the same node.
     if (try @import("held_objects.zig").inWorld(isolate, @ptrCast(value), context, target_world)) |held| return @ptrCast(held);
+
+    // One whose interface has no state (stateless_objects.zig): an object of
+    // the target world's own.
+    if (try @import("stateless_objects.zig").inWorld(isolate, @ptrCast(value), creation, target_world)) |own| return own;
 
     // A promise: the target world's own promise for it (`mirrorPromise`) -
     // a structured clone cannot carry one.

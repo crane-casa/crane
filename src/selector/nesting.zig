@@ -4,6 +4,7 @@
 //! an immutable counted parent view replaces & with :is(parent), or
 //! :where(:scope). Matching sees the existing selector shape.
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const p = @import("parser.zig");
 const Allocator = std.mem.Allocator;
@@ -33,8 +34,26 @@ pub const SharedList = struct {
     guarded: ?p.SelectorList = null,
     frozen: bool = false,
     signature: u64 = 0,
+    /// Of one that `createPlain` made: how many bytes behind this, in its
+    /// block, are the selectors of `actual`, and the text of their names,
+    /// OWNED. Else 0, and none.
+    behind: u32 = 0,
+    names: []u8 = &.{},
+
+    /// How often a sealed selector is looked at for a write into it: at every
+    /// step in the tests and in the bug-finding runner, and in every build when
+    /// its last holder lets it go ([ruling bind621-36]). That finds them all,
+    /// for nobody puts the old bytes back.
+    pub const Looks = enum { every_step, at_end };
+    const looks: Looks = if (builtin.mode == .debug) .every_step else .at_end;
+
+    inline fn checkHeld(self: *const SharedList, comptime when: Looks) void {
+        invariant.assert(self.refs > 0 and self.frozen, @src());
+        if (comptime when == .every_step) invariant.assert(self.isUnchanged(), @src());
+    }
 
     pub fn create(allocator: Allocator, source: *const p.SelectorList, parent: ?*SharedList) Allocator.Error!*SharedList {
+        if (Plain.of(source, parent != null)) |plain| return createPlain(allocator, source, parent, plain);
         const node = try allocator.create(SharedList);
         errdefer allocator.destroy(node);
         node.* = .{ .allocator = allocator, .actual = try resolveWithParent(allocator, source, parent) };
@@ -55,13 +74,13 @@ pub const SharedList = struct {
 
     /// Borrow under the caller's existing slot/component count.
     pub fn actualList(self: *SharedList) *p.SelectorList {
-        invariant.assert(self.refs > 0 and self.isUnchanged(), @src());
+        self.checkHeld(looks);
         return &self.actual;
     }
 
     /// Copy a component's existing view without copying its parent tree.
     pub fn retainView(self: *SharedList, view: *const p.SelectorList) *p.SelectorList {
-        invariant.assert(self.refs > 0 and self.isUnchanged(), @src());
+        self.checkHeld(looks);
         invariant.assert(view.shared_owner == self, @src());
         invariant.assert(view == &self.actual or (self.guarded != null and view == &self.guarded.?), @src());
         self.refs += 1;
@@ -73,15 +92,61 @@ pub const SharedList = struct {
     }
 
     pub fn unref(self: *SharedList) void {
-        invariant.assert(self.refs > 0 and self.isUnchanged(), @src());
+        self.letGo(looks);
+    }
+
+    /// `unref`, in a build that looks at it so.
+    pub fn letGo(self: *SharedList, comptime when: Looks) void {
+        self.checkHeld(when);
         self.refs -= 1;
         if (self.refs != 0) return;
+        if (comptime when == .at_end) invariant.assert(self.isUnchanged(), @src());
+        if (self.behind != 0) return self.destroyPlain();
         self.actual.deinitSharedContents(self);
         if (self.guarded) |*guarded| guarded.deinitSharedContents(self);
         self.allocator.destroy(self);
     }
 
-    /// Debug ownership checks catch writes after sealing. Shared ancestor
+    /// `create` of a list whose names are all that it has memory of its own for
+    /// (`Plain`): one block, this node's, with the selectors behind it, and one
+    /// for the names. A list of one class was seven (GitHub #1011).
+    fn createPlain(allocator: Allocator, source: *const p.SelectorList, parent: ?*SharedList, plain: Plain) Allocator.Error!*SharedList {
+        const bytes = try allocator.alignedAlloc(u8, .of(SharedList), plain.end());
+        errdefer allocator.free(bytes);
+        const names = try allocator.alloc(u8, plain.names);
+        const node: *SharedList = @ptrCast(bytes.ptr);
+        const room = plain.roomIn(bytes);
+        var copier: PlainCopier = .{ .names = names, .room = room, .parent = parent };
+        for (source.selectors, room.complexes) |*from, *to| copier.complex(from, to);
+        node.* = .{
+            .allocator = allocator,
+            .actual = .{ .selectors = room.complexes, .allocator = p.owners_memory },
+            .behind = @intCast(bytes.len - @sizeOf(SharedList)),
+            .names = names,
+        };
+        node.actual.shared_owner = node;
+        node.signature = node.fingerprint();
+        node.frozen = true;
+        return node;
+    }
+
+    fn destroyPlain(self: *SharedList) void {
+        const allocator = self.allocator;
+        // What refers to the parent's list, which is counted.
+        for (self.actual.selectors) |*complex| {
+            for (complex.compound.simple_selectors) |*simple| simple.deinit(allocator);
+            for (complex.combinators) |*pair| for (pair.compound.simple_selectors) |*simple| simple.deinit(allocator);
+        }
+        allocator.free(self.names);
+        allocator.free(self.block());
+    }
+
+    fn block(self: *const SharedList) []align(@alignOf(SharedList)) u8 {
+        const bytes: [*]align(@alignOf(SharedList)) u8 = @ptrCast(@constCast(self));
+        return bytes[0 .. @sizeOf(SharedList) + self.behind];
+    }
+
+    /// Whether nobody wrote into it since it was sealed. Shared ancestor
     /// nodes are identified, never traversed: checking a node is linear in
     /// that node's OWN AST, even when two components share the same parent.
     pub fn isUnchanged(self: *const SharedList) bool {
@@ -90,9 +155,121 @@ pub const SharedList = struct {
 
     fn fingerprint(self: *const SharedList) u64 {
         var hash = std.hash.Wyhash.init(0);
+        if (self.behind != 0) {
+            // The bytes of both blocks, what is between two fields too: it is as it was left.
+            hash.update(std.mem.asBytes(&self.actual.selectors));
+            hash.update(self.names);
+            hash.update(self.block()[@sizeOf(SharedList)..]);
+            return hash.final();
+        }
         hashList(&hash, &self.actual);
         if (self.guarded) |*guarded| hashList(&hash, guarded);
         return hash.final();
+    }
+};
+
+/// How much a list is made of, all of whose selectors are names, `*`, `&` and pseudo-classes with no argument.
+const Plain = struct {
+    complexes: usize,
+    pairs: usize = 0,
+    simples: usize = 0,
+    names: usize = 0,
+
+    /// Null for any other. `resolves`: `&` stands for a list, not for :scope.
+    fn of(list: *const p.SelectorList, resolves: bool) ?Plain {
+        var self: Plain = .{ .complexes = list.selectors.len };
+        for (list.selectors) |*complex| {
+            if (complex.is_relative or !self.count(&complex.compound, resolves)) return null;
+            for (complex.combinators) |*pair| if (!self.count(&pair.compound, resolves)) return null;
+            self.pairs += complex.combinators.len;
+        }
+        return self;
+    }
+
+    fn count(self: *Plain, compound: *const p.CompoundSelector, resolves: bool) bool {
+        self.simples += compound.simple_selectors.len;
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .Universal => {},
+            .Nesting => if (!resolves) return false,
+            .Type => |one| self.names += one.tag_name.len + if (one.lower_name.ptr == one.tag_name.ptr) 0 else one.lower_name.len,
+            .Class => |one| self.names += one.class_name.len,
+            .Id => |one| self.names += one.id.len,
+            .PseudoClass => |one| switch (one.kind) {
+                .Is, .Where, .Not, .Has, .Host, .Lang, .State, .NthChild, .NthLastChild, .NthOfType, .NthLastOfType => return false,
+                else => {},
+            },
+            else => return false,
+        };
+        return true;
+    }
+
+    const Room = struct { complexes: []p.ComplexSelector, pairs: []p.CombinatorPair, simples: []p.SimpleSelector };
+
+    fn pairsAt(self: Plain) usize {
+        const complexes = comptime std.mem.alignForward(usize, @sizeOf(SharedList), @alignOf(p.ComplexSelector));
+        return std.mem.alignForward(usize, complexes + self.complexes * @sizeOf(p.ComplexSelector), @alignOf(p.CombinatorPair));
+    }
+
+    fn simplesAt(self: Plain) usize {
+        return std.mem.alignForward(usize, self.pairsAt() + self.pairs * @sizeOf(p.CombinatorPair), @alignOf(p.SimpleSelector));
+    }
+
+    fn end(self: Plain) usize {
+        return self.simplesAt() + self.simples * @sizeOf(p.SimpleSelector);
+    }
+
+    fn roomIn(self: Plain, bytes: []align(@alignOf(SharedList)) u8) Room {
+        const complexes = comptime std.mem.alignForward(usize, @sizeOf(SharedList), @alignOf(p.ComplexSelector));
+        return .{
+            .complexes = @as([*]p.ComplexSelector, @ptrCast(@alignCast(bytes.ptr + complexes)))[0..self.complexes],
+            .pairs = @as([*]p.CombinatorPair, @ptrCast(@alignCast(bytes.ptr + self.pairsAt())))[0..self.pairs],
+            .simples = @as([*]p.SimpleSelector, @ptrCast(@alignCast(bytes.ptr + self.simplesAt())))[0..self.simples],
+        };
+    }
+};
+
+/// `Copier` of a plain list, into the room that was counted for it.
+const PlainCopier = struct {
+    names: []u8,
+    room: Plain.Room,
+    parent: ?*SharedList,
+    said: usize = 0,
+    pairs: usize = 0,
+    simples: usize = 0,
+
+    fn complex(self: *PlainCopier, from: *const p.ComplexSelector, to: *p.ComplexSelector) void {
+        to.* = from.*;
+        to.allocator = p.owners_memory;
+        to.compound = self.compound(&from.compound);
+        const pairs = self.room.pairs[self.pairs..][0..from.combinators.len];
+        self.pairs += pairs.len;
+        for (from.combinators, pairs) |*pair, *copy| copy.* = .{ .combinator = pair.combinator, .compound = self.compound(&pair.compound) };
+        // (What is known of it as a whole asks its names, which are the same.)
+        to.combinators = pairs;
+    }
+
+    fn compound(self: *PlainCopier, from: *const p.CompoundSelector) p.CompoundSelector {
+        const simples = self.room.simples[self.simples..][0..from.simple_selectors.len];
+        self.simples += simples.len;
+        for (from.simple_selectors, simples) |*simple, *copy| copy.* = switch (simple.*) {
+            .Nesting => .{ .PseudoClass = .{ .kind = .{ .Is = self.parent.?.nestingView() } } },
+            .Type => |one| type_selector: {
+                const written = self.say(one.tag_name);
+                break :type_selector .{ .Type = .{ .tag_name = written, .lower_name = if (one.lower_name.ptr == one.tag_name.ptr) written else self.say(one.lower_name), .namespace = one.namespace } };
+            },
+            .Class => |one| .{ .Class = .{ .class_name = self.say(one.class_name) } },
+            .Id => |one| .{ .Id = .{ .id = self.say(one.id) } },
+            .Universal, .PseudoClass => simple.*,
+            else => invariant.fail(@src(), "a list that was counted as plain is not"),
+        };
+        return .{ .simple_selectors = simples, .allocator = p.owners_memory, .active_hover_quirk = from.active_hover_quirk };
+    }
+
+    fn say(self: *PlainCopier, text: []const u8) []const u8 {
+        const copy = self.names[self.said..][0..text.len];
+        @memcpy(copy, text);
+        self.said += text.len;
+        return copy;
     }
 };
 
