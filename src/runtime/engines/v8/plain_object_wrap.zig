@@ -35,6 +35,8 @@
 //! v8_PlatformWrapper_TakeReceiver. Blink's constructor callback finds its realm from the function's context, and links the
 //! same receiver (V8DOMWrapper::AssociateObjectWithWrapper).
 //!
+//! It is young there: nothing but its record stands beside it before a collection finds it alive (young_objects.zig).
+//!
 //! ## The death
 //!
 //! As any other record's: its finalizer, at the agent's next safe point (wrapper_cache.zig `died`).
@@ -47,6 +49,7 @@ const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const wrapper_cache = @import("wrapper_cache.zig");
+const young_objects = @import("young_objects.zig");
 const WrapperCache = wrapper_cache.WrapperCache;
 const Outside = @import("interface_bindings.zig").Outside;
 
@@ -187,14 +190,14 @@ pub inline fn takeReceiver(isolate: *ffi.Isolate, info: *const ffi.FunctionCallb
     const record = try cache.takeCell(instance, it.held.code);
     // Made by this call, for script: fresh inside a callback (finalizer_safe_point.zig).
     const made = dom_algorithm.freshStamp(isolate);
-    if (facts.weak) {
-        ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, it.bits, facts.holds_nodes, it.held.bytes);
-        cache.tookPlain(record, true);
-    } else {
-        ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, it.bits, facts.holds_nodes, it.held.bytes);
-        cache.tookPlain(record, false);
-    }
+    if (!young_objects.takeReceiver(cache, known.realm, info, record, made, it.bits, it.held.bytes)) holdReceiver(cache, info, facts, record, made, it.bits, it.held.bytes);
     cache.tracedByWrapper(instance);
+}
+
+/// The object V8 made for the construct call `info` gets all that stands beside a wrapper: no young collection would ask about it.
+noinline fn holdReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallbackInfo, facts: *const Facts, record: *wrapper_cache.Cell, made: u32, bits: u32, held: usize) void {
+    ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, bits, facts.holds_nodes, held);
+    if (facts.weak) cache.tookPlain(record, true) else cache.tookPlain(record, false);
 }
 
 /// The generic callback answered the construct call `info` is with `instance`: when nothing was special about it, the next
@@ -233,29 +236,43 @@ pub fn close(cache: *WrapperCache) void {
 /// The wrapper of `instance`, which is no node, BORROWED (`Cell.handle`): the one it has, or a new one. Null for the long
 /// way. For the main world; `isolate` is current, and `instance` lives.
 pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
+    return wrapAs(.young, isolate, instance);
+}
+
+/// `wrap` for a caller that needs a new one's record settled at once (young_objects.settle): it notes an owner there.
+pub inline fn wrapSettled(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
+    return wrapAs(.settled, isolate, instance);
+}
+
+/// What stands beside a new wrapper.
+const Beside = enum { young, settled };
+
+inline fn wrapAs(comptime beside: Beside, isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
     const cache: *WrapperCache = @ptrCast(@alignCast(instance.ctx.getV8WrapperCacheStorage() orelse return null));
     if (cache.plain_objects.isolate != isolate) return null;
     const known = cache.plain_objects.find(instance.vtable) orelse return null;
     if (wrapper_cache.mainRecordOf(instance)) |record| return record.handle();
-    return wrapNew(cache, isolate, known, instance);
+    return wrapNew(beside, cache, isolate, known, instance);
 }
 
-fn wrapNew(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, instance: *runtime.Instance) ?*ffi.Object {
+fn wrapNew(comptime beside: Beside, cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, instance: *runtime.Instance) ?*ffi.Object {
     if (cache.wrapWaits(instance)) return null;
     const facts = &known.facts;
     if (comptime builtin.mode == .debug) audit(isolate, cache, instance, facts);
     const it = facts.of(instance);
     // Its cache's weak processing passes the record by until it has the wrapper: the copy may collect.
     const record = cache.takeCell(instance, it.held.code) catch return null;
-    if (facts.weak) {
-        ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), it.bits, facts.holds_nodes, it.held.bytes);
-        cache.tookPlain(record, true);
-    } else {
-        ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), it.bits, facts.holds_nodes, it.held.bytes);
-        cache.tookPlain(record, false);
-    }
+    if (comptime beside == .settled) {
+        holdCopy(cache, isolate, known, record, it.bits, it.held.bytes);
+    } else if (!young_objects.takeCopy(cache, instance.ctx, known.prepared, record, it.bits, it.held.bytes)) holdCopy(cache, isolate, known, record, it.bits, it.held.bytes);
     cache.tracedByWrapper(instance);
     return record.handle();
+}
+
+/// A copy of the prepared object with all that stands beside a wrapper.
+noinline fn holdCopy(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, record: *wrapper_cache.Cell, bits: u32, held: usize) void {
+    ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), bits, known.facts.holds_nodes, held);
+    if (known.facts.weak) cache.tookPlain(record, true) else cache.tookPlain(record, false);
 }
 
 /// Debug builds: what the long way would have found.

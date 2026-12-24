@@ -341,6 +341,51 @@ test "kinds of kept objects are refused that share a word of the rare data, or a
     try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &many, .every));
 }
 
+/// Three interfaces that have a list each of their own kind of thing, and one that every one of them has by its ancestor.
+const lists =
+    \\interface Row { }; interface List { readonly attribute unsigned long length; };
+    \\interface Thing { [SameObject] readonly attribute List all; };
+    \\interface Table : Thing { [SameObject] readonly attribute List rows; };
+    \\interface Control : Thing { readonly attribute List labels; };
+    \\interface Field : Thing { readonly attribute List? labels; };
+    \\
+;
+const list_kinds = [_]held_results.Kept{
+    .{ .definer = "Table", .attribute = "rows", .view = "rows", .field = "own_list", .chain = &.{"List"}, .spec = "" },
+    labelsOf("Control", false),
+    labelsOf("Field", true),
+    .{ .definer = "Thing", .attribute = "all", .view = "all", .field = "all_list", .chain = &.{"List"}, .spec = "" },
+};
+
+fn labelsOf(comptime definer: []const u8, comptime may_be_null: bool) held_results.Kept {
+    return .{ .definer = definer, .attribute = "labels", .view = "labels", .field = "own_list", .chain = &.{"List"}, .same_in_words = true, .may_be_null = may_be_null, .spec = "\"must return that object\"" };
+}
+
+test "kinds that no interface has two of have one word between them" {
+    var parsed = try Parsed.of(lists);
+    defer parsed.deinit();
+    try held_results.checkKept(&parsed.model, &list_kinds, .every);
+    for ([_]u8{ 1, 2, 2, 3 }, &list_kinds) |number, *entry| try testing.expectEqual(number, held_results.numberOf(&list_kinds, entry));
+    // One that an ancestor has is of each of its heirs.
+    var bad = list_kinds;
+    bad[3].field = "own_list";
+    try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &bad, .every));
+}
+
+test "the specification can say in words that an object is always the same, and that there is none at times" {
+    var parsed = try Parsed.of(lists);
+    defer parsed.deinit();
+    // The entry says what the IDL says: no more, and no less.
+    for (0..3) |at| {
+        var bad = list_kinds;
+        bad[at].same_in_words = !bad[at].same_in_words;
+        try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &bad, .every));
+        bad = list_kinds;
+        bad[at].may_be_null = !bad[at].may_be_null;
+        try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &bad, .every));
+    }
+}
+
 test "an attribute whose impl keeps the object under another name than its own says so in its row" {
     var parsed = try Parsed.of(plain ++ "interface Sheet { [SameObject] readonly attribute View view; };");
     defer parsed.deinit();

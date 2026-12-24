@@ -241,6 +241,14 @@ pub const BrowserConfig = struct {
     /// workers' included; a Browser made with a Profile must ask for the
     /// Profile's setting (error.ProfileTestUtilsDiffers).
     enable_test_utils: bool = false,
+    /// The host runs this Browser for a program, and says so to its pages:
+    /// `navigator.webdriver` is true (WebDriver 4's webdriver-active flag,
+    /// GitHub #165), as with Chrome's --enable-automation, which crane takes
+    /// and the C API has as enable_automation. A WebDriver session says it for
+    /// itself while it lasts. A DevTools client does not, as in Chrome, whose
+    /// one guess Crane leaves out: a remote debugging port of 0, or a pipe,
+    /// is ChromeDriver's to Chrome, and here any launcher's.
+    enable_automation: bool = false,
 
     pub const HttpCacheConfig = @import("fetch").network.NetworkContext.HttpCacheConfig;
 
@@ -524,6 +532,7 @@ pub const Browser = struct {
         // of the Browser - its workers' too - reads its scope's switch as its
         // namespaces are installed (runtime.ContextData.exposesTestUtils).
         scope.test_utils = config.enable_test_utils;
+        scope.automation_holds = @intFromBool(config.enable_automation);
         // The config turns the poison on, never off: a Debug build's scope
         // poisons already (runtime.BrowserScope.poisonsFreedStateByDefault).
         // And with it the heap's bug-finding detection, which no default

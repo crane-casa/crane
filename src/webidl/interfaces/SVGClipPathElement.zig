@@ -362,7 +362,7 @@ pub const SVGClipPathElement = struct {
         // [SameObject] - Return cached instance
         if (kept_clipPathUnits(state)) |cached| return cached;
         const value = try SVGClipPathElementImpl.get_clipPathUnits(instance);
-        try @import("dom").same_object_cache.made(instance, value, "clipPathUnits", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "clipPathUnits", .per_miss);
         state.own.cached_clipPathUnits = value;
         state.own.cached_clipPathUnits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -380,7 +380,7 @@ pub const SVGClipPathElement = struct {
         // [SameObject] - Return cached instance
         if (kept_transform(state)) |cached| return cached;
         const value = try SVGClipPathElementImpl.get_transform(instance);
-        try @import("dom").same_object_cache.made(instance, value, "transform", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "transform", .per_miss);
         state.own.cached_transform = value;
         state.own.cached_transform_generation = runtime.SlabAllocator.generationOf(value);
         return value;

@@ -639,12 +639,12 @@ pub const HTMLVideoElement = struct {
         .set_onenterpictureinpicture = true,
         .get_onleavepictureinpicture = true,
         .set_onleavepictureinpicture = true,
-        .get_disablePictureInPicture = false, // HTMLVideoElementImpl.get_disablePictureInPicture is a NotImplemented stub
-        .set_disablePictureInPicture = false, // HTMLVideoElementImpl.set_disablePictureInPicture is a NotImplemented stub
+        .get_disablePictureInPicture = @hasDecl(HTMLVideoElementImpl, "get_disablePictureInPicture"),
+        .set_disablePictureInPicture = @hasDecl(HTMLVideoElementImpl, "set_disablePictureInPicture"),
         .call_requestVideoFrameCallback = false, // HTMLVideoElementImpl.call_requestVideoFrameCallback is a NotImplemented stub
         .call_cancelVideoFrameCallback = false, // HTMLVideoElementImpl.call_cancelVideoFrameCallback is a NotImplemented stub
         .call_getVideoPlaybackQuality = @hasDecl(HTMLVideoElementImpl, "call_getVideoPlaybackQuality"),
-        .call_requestPictureInPicture = false, // HTMLVideoElementImpl.call_requestPictureInPicture is a NotImplemented stub
+        .call_requestPictureInPicture = @hasDecl(HTMLVideoElementImpl, "call_requestPictureInPicture"),
         .call_constructor = @hasDecl(HTMLVideoElementImpl, "call_constructor"),
     };
 };

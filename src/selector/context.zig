@@ -20,7 +20,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const infra = @import("infra");
 const AncestorBloomFilter = infra.AncestorBloomFilter;
-const AncestorHashes = infra.AncestorHashes;
 const hashString = infra.hashString;
 const hashStringLower = infra.hashStringLower;
 const cache = @import("cache.zig");
@@ -182,14 +181,6 @@ pub const MatchingContext = struct {
                 }
             }
         }
-    }
-
-    /// Check if a selector's ancestor requirements might be satisfied.
-    ///
-    /// Uses precomputed hashes from the selector to quickly reject
-    /// selectors that definitely won't match.
-    pub fn mayMatchAncestors(self: *const Self, hashes: *const AncestorHashes) bool {
-        return hashes.mayMatch(&self.ancestor_filter);
     }
 
     // ========================================================================

@@ -139,7 +139,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     const ctx = instance.ctx;
     const given: dictionaries.ExtendableCookieChangeEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{ .base = .{} } };
     try dom.event_construction.innerEventCreationSteps(instance, @"type", dom.event_construction.eventInitFrom(given.base.base));
-    const internal = getInternalState(instance) orelse return error.NotImplemented;
+    const internal = getInternalState(instance) orelse return error.InvalidStateError;
     if (given.changed) |changed_list| for (changed_list) |dict_item| try appendItem(&internal.changed, ctx.allocator, dict_item);
     if (given.deleted) |deleted_list| for (deleted_list) |dict_item| try appendItem(&internal.deleted, ctx.allocator, dict_item);
 }
@@ -181,13 +181,13 @@ const deleted_slot: engine.TracedSlot = .{ .name = "deleted" };
 /// Getter for changed
 /// https://cookiestore.spec.whatwg.org/#dom-extendablecookiechangeevent-changed
 pub fn get_changed(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const internal = getInternalState(instance) orelse return error.NotImplemented;
+    const internal = getInternalState(instance) orelse return error.InvalidStateError;
     return frozenAttribute(instance, internal, changed_slot, &internal.has_changed_array, internal.changed.items);
 }
 
 /// Getter for deleted
 /// https://cookiestore.spec.whatwg.org/#dom-extendablecookiechangeevent-deleted
 pub fn get_deleted(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const internal = getInternalState(instance) orelse return error.NotImplemented;
+    const internal = getInternalState(instance) orelse return error.InvalidStateError;
     return frozenAttribute(instance, internal, deleted_slot, &internal.has_deleted_array, internal.deleted.items);
 }

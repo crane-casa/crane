@@ -1735,6 +1735,10 @@ pub const WrapperFacts = struct {
     /// The wrapper is not an unmodified API object from the moment it is
     /// made (`wrapperIsBornChanged`).
     born_changed: bool = false,
+    /// The binding gives the wrapper a property as soon as it is made: a
+    /// DOMException, or an object of an interface that inherits from it, its
+    /// `stack` (conversions.makeException).
+    gets_a_stack: bool = false,
     /// The internal states an instance's State can name (`stateBlocksOf`).
     state_blocks: []const StateBlock = &.{},
 };
@@ -1757,9 +1761,10 @@ const wrapper_facts = blk: {
         const name: []const u8 = InterfaceType.Meta.name;
         const facts: WrapperFacts = .{
             .born_changed = interface_mod.instancesAreBornWithOwnProperties(InterfaceType),
+            .gets_a_stack = interface_mod.instancesHaveAStack(InterfaceType),
             .state_blocks = if (@hasDecl(InterfaceType, "State")) stateBlocksOf(InterfaceType.State) else &.{},
         };
-        if (!facts.born_changed and facts.state_blocks.len == 0) continue;
+        if (!facts.born_changed and !facts.gets_a_stack and facts.state_blocks.len == 0) continue;
         entries[count] = .{ name, facts };
         count += 1;
     }

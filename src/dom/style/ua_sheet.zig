@@ -115,7 +115,7 @@ fn parseRules(a: std.mem.Allocator) std.mem.Allocator.Error!*Contents {
         tree.appendSliceAssumeCapacity(part.items);
         part.clearRetainingCapacity();
     }
-    const contents = try Contents.compile(a, tree.items);
+    const contents = try Contents.compile(a, tree.items, .{});
     contents.owned_tree = tree;
     tree_owned = false;
     return contents;
@@ -133,7 +133,7 @@ fn makeImmortal(c: *Contents) void {
     for (c.style_rules.items) |rule| {
         // Contents.style_rules contains declaration-bearing rules. Skip a
         // future unknown kind instead of dereferencing its absent block.
-        const block = rule.block() orelse {
+        const block = rule.blockPlace() orelse {
             std.debug.assert(false);
             continue;
         };
@@ -156,7 +156,7 @@ fn destroyContents(c: *Contents) void {
     for (c.style_rules.items) |rule| {
         // Contents.style_rules contains declaration-bearing rules. Skip a
         // future unknown kind instead of dereferencing its absent block.
-        const block = rule.block() orelse {
+        const block = rule.blockPlace() orelse {
             std.debug.assert(false);
             continue;
         };
@@ -223,7 +223,6 @@ test "the UA rules hold SVG 2's user agent rules, in the SVG namespace" {
     }
 }
 
-// RED first: before nesting, the declaration run after the child is lost.
 test "the UA sheets set no scroll margin and no scroll padding, as engine.maySetScrollSides has it" {
     const s = try buildWith(std.testing.allocator);
     defer destroySheets(s);
@@ -232,6 +231,7 @@ test "the UA sheets set no scroll margin and no scroll padding, as engine.maySet
     }
 }
 
+// RED first: before nesting, the declaration run after the child is lost.
 test "nested UA declaration blocks immortalize and free their shared text once" {
     const a = std.testing.allocator;
     const contents = try Contents.parse(a, "article { color-scheme: light; & .child { color-scheme: dark; } color-scheme: light dark; }", .{});
@@ -242,7 +242,7 @@ test "nested UA declaration blocks immortalize and free their shared text once" 
     try std.testing.expectEqual(@as(usize, 3), contents.style_rules.items.len);
     const nested = contents.style_rules.items[2];
     try std.testing.expectEqualStrings("nested_declarations", @tagName(nested.kind()));
-    var iterator = nested.block().?.typed();
+    var iterator = nested.blockPlace().?.typed();
     var checked = false;
     while (iterator.next()) |declaration| switch (declaration.value) {
         .value => |value| if (value.sharedText()) |text| {

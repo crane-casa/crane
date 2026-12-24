@@ -78,10 +78,8 @@ pub fn importRequests(allocator: Allocator, sheet: []const u8) Allocator.Error![
         urls.deinit(allocator);
     }
     var tokens = Tokenizer.init(sheet);
-    // Whether an @import here is still before every other rule.
-    var imports_allowed = true;
-    // "Consume a stylesheet's contents": consume a list of rules, with the
-    // top-level flag set.
+    // "Consume a stylesheet's contents", with the top-level flag set, as far as an @import may stand: a sheet has them before all its other rules,
+    // and is not read for them behind the first of those. (Each sheet was, to its end, token by token; GitHub #1042.)
     while (true) {
         const token = tokens.next();
         switch (token.token_type) {
@@ -90,30 +88,26 @@ pub fn importRequests(allocator: Allocator, sheet: []const u8) Allocator.Error![
             // are skipped.
             .whitespace, .cdo, .cdc => {},
             .at_keyword => {
-                const rule = try consumeAtRule(allocator, &tokens);
-                if (tokenizer.nameEql(token.value, "import")) {
-                    // An @import with a {} block is invalid; so is one with
-                    // no URL. Neither ends the imports: an invalid rule is
-                    // dropped as if it were not there.
-                    if (!imports_allowed or rule.has_block) continue;
-                    var url = try importUrl(allocator, sheet, rule.prelude) orelse continue;
-                    urls.append(allocator, url) catch |err| {
-                        url.deinit(allocator);
-                        return err;
-                    };
-                } else if (tokenizer.nameEql(token.value, "charset")) {
-                    // @charset is ignored where it stands.
-                } else if (tokenizer.nameEql(token.value, "layer") and !rule.has_block) {
-                    // A @layer statement may precede the imports.
-                } else {
-                    imports_allowed = false;
-                }
+                const import = tokenizer.nameEql(token.value, "import");
+                const layer = tokenizer.nameEql(token.value, "layer");
+                if (!import and !layer and !tokenizer.nameEql(token.value, "charset")) break;
+                const rule = try consumeAtRuleHead(allocator, &tokens);
+                // A @layer statement may precede the imports, and @charset is
+                // ignored where it stands. A @layer block is a rule.
+                if (layer and rule.has_block) break;
+                if (rule.has_block) try consumeBlockContents(allocator, &tokens, .right_brace);
+                // An @import with a {} block is invalid; so is one with
+                // no URL. Neither ends the imports: an invalid rule is
+                // dropped as if it were not there.
+                if (!import or rule.has_block) continue;
+                var url = try importUrl(allocator, sheet, rule.prelude) orelse continue;
+                urls.append(allocator, url) catch |err| {
+                    url.deinit(allocator);
+                    return err;
+                };
             },
-            else => {
-                // A qualified rule: its prelude, then its {} block.
-                try consumeQualifiedRule(allocator, &tokens, token);
-                imports_allowed = false;
-            },
+            // A qualified rule.
+            else => break,
         }
     }
     return urls.toOwnedSlice(allocator);
@@ -134,46 +128,25 @@ pub fn freeRequests(allocator: Allocator, requests: []ImportRequest) void {
 /// A byte range of the sheet.
 const Span = struct { start: usize, end: usize };
 
-/// An at-rule, as "consume an at-rule" leaves it: the span of its prelude,
-/// and whether it ended with a {} block rather than a semicolon or EOF.
-const AtRule = struct {
+/// An at-rule's head, as "consume an at-rule" reads it: the span of its
+/// prelude, and whether a {} block comes behind it rather than a semicolon or
+/// EOF.
+const AtRuleHead = struct {
     prelude: Span,
     has_block: bool,
 };
 
-/// "Consume an at-rule", its at-keyword consumed: the prelude runs to a
-/// semicolon, a {} block (consumed with it) or EOF.
-fn consumeAtRule(allocator: Allocator, tokens: *Tokenizer) Allocator.Error!AtRule {
+/// "Consume an at-rule", its at-keyword consumed, up to its {} block: the
+/// prelude runs to a semicolon, the block's `{` (consumed too) or EOF.
+fn consumeAtRuleHead(allocator: Allocator, tokens: *Tokenizer) Allocator.Error!AtRuleHead {
     const start = tokens.pos;
     while (true) {
         const before = tokens.pos;
         const token = tokens.next();
         switch (token.token_type) {
-            .semicolon, .eof => return .{ .prelude = .{ .start = start, .end = before }, .has_block = false },
-            .left_brace => {
-                try consumeBlockContents(allocator, tokens, .right_brace);
-                return .{ .prelude = .{ .start = start, .end = before }, .has_block = true };
-            },
+            .semicolon, .eof, .left_brace => return .{ .prelude = .{ .start = start, .end = before }, .has_block = token.token_type == .left_brace },
             else => try consumeComponentValue(allocator, tokens, token),
         }
-    }
-}
-
-/// "Consume a qualified rule" whose first token is `first`: its prelude up
-/// to and including its {} block, or to EOF (a parse error; the rule is
-/// dropped).
-fn consumeQualifiedRule(allocator: Allocator, tokens: *Tokenizer, first: Token) Allocator.Error!void {
-    var token = first;
-    while (true) {
-        switch (token.token_type) {
-            .eof => return,
-            .left_brace => {
-                try consumeBlockContents(allocator, tokens, .right_brace);
-                return;
-            },
-            else => try consumeComponentValue(allocator, tokens, token),
-        }
-        token = tokens.next();
     }
 }
 

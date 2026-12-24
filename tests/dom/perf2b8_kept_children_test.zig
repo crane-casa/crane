@@ -1,8 +1,10 @@
 //! A Document's [SameObject] children - styleSheets, getSelection()'s
-//! Selection, fonts and all - and a ShadowRoot's styleSheets are each kept
+//! Selection and fonts - and a ShadowRoot's styleSheets are each kept
 //! ONCE (lane perf2, batch 8): in the owner's `same_object.KeptChild`, whose
 //! link already holds the child. A second `?*Instance` beside each held the same
 //! pointer again (8 bytes a child: 32 a Document, 8 a ShadowRoot).
+//! document.all is kept by its getter's own cache, as document.images is: it
+//! holds its document (GitHub #312), and the state keeps nothing of it.
 //!
 //! The tests name the dom-level Document state type and generated States only.
 
@@ -29,8 +31,8 @@ fn expectNoField(comptime T: type, comptime names: anytype) !void {
 
 test "Document's state keeps each [SameObject] child once, in its KeptChild" {
     const T = dom.document_state.InternalState;
-    try expectNoField(T, .{ "style_sheets", "selection", "fonts", "all_collection" });
-    inline for (.{ "style_sheets_kept", "selection_kept", "fonts_kept", "all_collection_kept" }) |name| {
+    try expectNoField(T, .{ "style_sheets", "selection", "fonts", "all_collection", "all_collection_kept" });
+    inline for (.{ "style_sheets_kept", "selection_kept", "fonts_kept" }) |name| {
         try testing.expect(@hasField(T, name));
     }
 }
@@ -77,7 +79,9 @@ test "a Document hands out the same styleSheets, fonts and all every time" {
     try testing.expectEqual(sheets, try interfaces.Document.get_styleSheets(document));
     const fonts = try interfaces.Document.get_fonts(document);
     try testing.expectEqual(fonts, try interfaces.Document.get_fonts(document));
+    // The collection holds its document, which has no wrapper to keep it by: it is its reader's here, as document.images is.
     const all = try interfaces.Document.get_all(document);
+    defer runtime.gc.onObjectFreed(all);
     try testing.expectEqual(all, try interfaces.Document.get_all(document));
     // Three different objects.
     try testing.expect(sheets != fonts and sheets != all and fonts != all);

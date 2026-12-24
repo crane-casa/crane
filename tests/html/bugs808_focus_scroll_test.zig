@@ -194,7 +194,7 @@ fn readsNothing() !void {
     // Everything has had the focus once, and is in view.
     try page.run(
         \\document.body.innerHTML = '<style id=s>:focus { outline: 1px solid red; color: green }</style><input id=a value=x><input id=b type=submit><textarea id=c>x</textarea><button id=d>x</button><a id=e href="#">x</a>';
-        \\globalThis.around = () => { for (const id of 'abcdedcba') document.getElementById(id).focus(); };
+        \\globalThis.around = () => { for (const id of 'abcdedcb') document.getElementById(id).focus(); };
         \\around(); around();
     );
     const realm = page.browser.getRealm() orelse return error.NoRealm;

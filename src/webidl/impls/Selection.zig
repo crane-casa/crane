@@ -95,6 +95,12 @@ pub const InternalState = struct {
     /// together.
     document_hold: dom.node_holds.RefHold = .{},
 
+    /// The text control that the user agent took the selection into
+    /// (dom.selection.enterControl), while no other range was given to it
+    /// since: the range is then the point before that control. Its
+    /// generation tells whether it is still the control.
+    control: ?Link = null,
+
     /// The document's has-scheduled-selectionchange-event flag. Its unique
     /// Selection owns it; input/textarea flags belong to those controls.
     selectionchange_scheduled: bool = false,
@@ -167,6 +173,7 @@ pub const InternalState = struct {
             }
         }
         self.direction = direction;
+        self.control = null;
         if (!std.meta.eql(before, snapshot(self))) scheduleSelectionchange(selection) catch {};
     }
 };
@@ -245,7 +252,28 @@ pub fn deinit(instance: *runtime.Instance) void {
 
 /// Install the association hook once, at process startup.
 pub fn installHooks() void {
-    dom.selection.install(.{ .bind_document = &bindDocument, .range_mutated = &rangeMutated, .schedule_change = &scheduleSelectionchange });
+    dom.selection.install(.{ .bind_document = &bindDocument, .range_mutated = &rangeMutated, .schedule_change = &scheduleSelectionchange, .enter_control = &enterControl });
+}
+
+/// dom.selection.enterControl: Blink's DOMSelection reports a selection in a
+/// control's own tree at its host (ShadowAdjustedNode, ShadowAdjustedOffset),
+/// Gecko collapses the document's selection there (bug 2032191).
+fn enterControl(selection: *runtime.Instance, control: *runtime.Instance) anyerror!void {
+    const internal = getInternal(selection) orelse return;
+    if (isIn(internal, control)) return;
+    const parent = parentNode(control) orelse return;
+    const index = DomTree.index(control);
+    internal.setRange(selection, try newRange(selection, parent, index, parent, index), .none);
+    internal.control = Link.to(control);
+}
+
+/// Whether the selection is in the text control `control` since `enterControl`: nobody gave it
+/// another range, nor moved an end of that one. What comes and goes beside the control moves it.
+fn isIn(internal: *const InternalState, control: *runtime.Instance) bool {
+    const link = internal.control orelse return false;
+    if (!link.isLive() or link.instance != control) return false;
+    const b = boundaries(internal) orelse return false;
+    return b.start_container == b.end_container and b.start_offset == b.end_offset and b.start_container == parentNode(control);
 }
 
 fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool) void {
@@ -893,15 +921,17 @@ pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {
 
 /// The stringifier's "If the selection is within a textarea or input
 /// element, it must return the selected substring in its value." The
-/// selection is within a text control while one is the document's focused
-/// area: Gecko's getSelection() is then the control's own selection
-/// (PresShell::GetLastFocusedFrameSelection), Blink's reads the control's
-/// inner editor. "Its value" is the text the control shows, unsanitized
-/// (the-input-element/email-set-value.html: all three browsers). Null when
-/// no text control is focused. OWNED by this Selection's allocator.
+/// selection is within a text control from the focus that took it there
+/// (`enterControl`) until a script or the user puts it elsewhere, while the
+/// control has the focus: Gecko's getSelection() is then the control's own
+/// selection (PresShell::GetLastFocusedFrameSelection), Blink's reads the
+/// control's inner editor. "Its value" is the text the control shows,
+/// unsanitized (the-input-element/email-set-value.html: all three browsers).
+/// Null when it is in none. OWNED by this Selection's allocator.
 fn textControlSelectedText(instance: *runtime.Instance, internal: *const InternalState) !?[]const u8 {
     const document = associatedDocument(internal) orelse return null;
-    const focused = (interfaces.Document.get_activeElement(document) catch null) orelse return null;
+    const focused = @import("html").focus.designatedAreaOf(document) orelse return null;
+    if (!isIn(internal, focused)) return null;
     const range: [2]u32 = if (dom.form_controls.editorSelection(focused)) |s|
         .{ s.start, s.end }
     else if (isHtmlTextArea(focused))

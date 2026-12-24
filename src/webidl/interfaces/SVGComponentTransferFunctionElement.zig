@@ -443,7 +443,7 @@ pub const SVGComponentTransferFunctionElement = struct {
         // [SameObject] - Return cached instance
         if (kept_type(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_type(instance);
-        try @import("dom").same_object_cache.made(instance, value, "type", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "type", .per_miss);
         state.own.cached_type = value;
         state.own.cached_type_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -461,7 +461,7 @@ pub const SVGComponentTransferFunctionElement = struct {
         // [SameObject] - Return cached instance
         if (kept_tableValues(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_tableValues(instance);
-        try @import("dom").same_object_cache.made(instance, value, "tableValues", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "tableValues", .per_miss);
         state.own.cached_tableValues = value;
         state.own.cached_tableValues_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -479,7 +479,7 @@ pub const SVGComponentTransferFunctionElement = struct {
         // [SameObject] - Return cached instance
         if (kept_slope(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_slope(instance);
-        try @import("dom").same_object_cache.made(instance, value, "slope", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "slope", .per_miss);
         state.own.cached_slope = value;
         state.own.cached_slope_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -497,7 +497,7 @@ pub const SVGComponentTransferFunctionElement = struct {
         // [SameObject] - Return cached instance
         if (kept_intercept(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_intercept(instance);
-        try @import("dom").same_object_cache.made(instance, value, "intercept", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "intercept", .per_miss);
         state.own.cached_intercept = value;
         state.own.cached_intercept_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -515,7 +515,7 @@ pub const SVGComponentTransferFunctionElement = struct {
         // [SameObject] - Return cached instance
         if (kept_amplitude(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_amplitude(instance);
-        try @import("dom").same_object_cache.made(instance, value, "amplitude", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "amplitude", .per_miss);
         state.own.cached_amplitude = value;
         state.own.cached_amplitude_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -533,7 +533,7 @@ pub const SVGComponentTransferFunctionElement = struct {
         // [SameObject] - Return cached instance
         if (kept_exponent(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_exponent(instance);
-        try @import("dom").same_object_cache.made(instance, value, "exponent", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "exponent", .per_miss);
         state.own.cached_exponent = value;
         state.own.cached_exponent_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -551,7 +551,7 @@ pub const SVGComponentTransferFunctionElement = struct {
         // [SameObject] - Return cached instance
         if (kept_offset(state)) |cached| return cached;
         const value = try SVGComponentTransferFunctionElementImpl.get_offset(instance);
-        try @import("dom").same_object_cache.made(instance, value, "offset", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "offset", .per_miss);
         state.own.cached_offset = value;
         state.own.cached_offset_generation = runtime.SlabAllocator.generationOf(value);
         return value;

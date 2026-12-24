@@ -42,7 +42,7 @@ test "real if supports selector uses its consuming declaration's namespace map" 
         const record = try dom.style.SheetRecord.create(a, text, .{});
         defer record.unref();
         const list = try record.rulesWith(.{ .allocator = a });
-        const block = list.items[list.items.len - 1].block().?;
+        const block = list.items[list.items.len - 1].blockPlace().?;
         const style = try css.cascade.cascade(.{ .allocator = a, .parent = null, .selector_check = &rules.selectorSupported }, &.{.{ .block = block, .source = .{ .origin = .author } }});
         defer style.destroy();
         var out: std.ArrayList(u8) = .empty;

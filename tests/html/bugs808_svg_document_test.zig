@@ -4,6 +4,8 @@ const std = @import("std");
 const testing = std.testing;
 const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
+const loop_settle = @import("loop_settle.zig");
+const Fixture = @import("bind621_page.zig").Fixture;
 
 /// The documents, each in a frame of 300 by 200 px; say(i): the place and the size of the root of the `i`th, its client size and its
 /// scroll size.
@@ -16,10 +18,11 @@ const script =
 
 fn documents() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
-    const page = try helpers.Page.open();
-    defer page.close();
-    try page.run(script);
-    try page.settle();
+    // A page with an origin of its own: the frames' is the same.
+    var page = try Fixture.start();
+    defer page.stop();
+    try page.expectOk(script ++ "'ok'");
+    try loop_settle.settle(page.browser);
     var failures: usize = 0;
     for ([_][]const u8{
         "svg 0 0 200 100 / 300 200 / 300 200",
@@ -32,7 +35,8 @@ fn documents() !void {
     }, 0..) |expected, i| {
         const source = try std.fmt.allocPrint(testing.allocator, "say({d})", .{i});
         defer testing.allocator.free(source);
-        const got = try page.evaluate(source);
+        const context = page.browser.current_context orelse return error.NoPage;
+        const got = try context.evaluateScriptToString(source, testing.allocator);
         defer testing.allocator.free(got);
         if (std.mem.eql(u8, expected, got)) continue;
         failures += 1;

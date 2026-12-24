@@ -151,8 +151,7 @@ fn timeline(instance: *runtime.Instance) !*performance_timeline.Timeline {
 fn performanceOfRealm(realm: runtime.Context) ?*runtime.Instance {
     const global = globalOf(realm) orelse return null;
     const settings = dom.global_settings.of(global) orelse return null;
-    const performance = settings.performance orelse return null;
-    return performance(global) catch null;
+    return settings.objects.performance(global) catch null;
 }
 
 fn timelineOfRealm(realm: runtime.Context) ?*performance_timeline.Timeline {
