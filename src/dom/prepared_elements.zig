@@ -973,8 +973,8 @@ fn audit(node: *const NodeBase, document: *const NodeBase) void {
     invariant.assert(place == custom_elements.RegistryPlace.of(registry, registry) or (registry == null and place == .node_document), @src());
     invariant.assert(custom_elements.lookup(registry, name.namespace_uri, name.local_name, null) == null, @src());
     // Step 6: "undefined" for a valid custom element name.
-    const waits = name.isHtml() and !name.is_static and @import("names.zig").isValidCustomElementName(name.local_name);
-    invariant.assert(node.element.customElementState() == if (waits) .undefined else .uncustomized, @src());
+    const state: custom_elements.State = if (name.isHtml() and !name.is_static and @import("names.zig").isValidCustomElementName(name.local_name)) .undefined else .uncustomized;
+    invariant.assert(node.element.customElementState() == state, @src());
 }
 
 /// The same of `node`, a fragment, a text or a comment, which `createDocumentFragment` and its likes make.
