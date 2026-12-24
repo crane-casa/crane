@@ -122,7 +122,7 @@ fn placeOfATree() !void {
             \\    around.remove(); color(document.body); inner.remove(); main.append(inner); is('the inner alone', color(p(inner)), rgb(1)); inner.remove();
             \\  }
             \\  e.shadowRoot.adoptedStyleSheets = [sheet('p { color: rgb(8, 0, 0) }')]; is(kind + ' adopts there', color(p(e)), rgb(8));
-            \\  frame.remove(); e.remove();
+            \\  frame.remove(); e.remove(); box.remove();
             \\for (let i = 0; i < main.children.length; i++) is('component ' + i, color(p(main.children[i])), i % 3 === 0 ? rgb(1) : i % 3 === 1 ? rgb(2) : 'rgb(0, 0, 0)');
         );
     }
@@ -170,9 +170,10 @@ fn changesOfSheets() !void {
         \\own.media = 'print'; is('print', color(p(e)), 'rgb(0, 0, 0)'); own.media = 'all'; is('all', color(p(e)), rgb(23));
         \\const more = style('p { color: rgb(24, 0, 0) }'); root.prepend(more); is('before', color(p(e)), rgb(23)); root.append(more); is('after', color(p(e)), rgb(24)); more.remove(); is('gone', color(p(e)), rgb(23));
         \\if (root.moveBefore) { root.append(more); root.moveBefore(more, own); is('moved before', color(p(e)), rgb(23)); root.moveBefore(own, more); is('moved back', color(p(e)), rgb(24)); more.remove(); }
-        \\const f = main.children[4]; f.shadowRoot.append(own); is('its old tree', color(p(e)), 'rgb(0, 0, 0)'); is('its new tree', color(p(f)), rgb(23));
-        \\document.head.append(own); is('the document', color(document.querySelector('#rest p')), rgb(23)); is('no tree', color(p(e)) + color(p(f)), 'rgb(0, 0, 0)' + rgb(2));
-        \\root.append(own); is('home', color(p(e)), rgb(23)); is('the document has none', color(document.querySelector('#rest p')), rgb(200)); own.textContent = 'p { color: rgb(2, 0, 0) }';
+        \\// Another tree has a sheet made of its text, without the edits.
+        \\const f = main.children[4]; f.shadowRoot.append(own); is('its old tree', color(p(e)), 'rgb(0, 0, 0)'); is('its new tree', color(p(f)), rgb(21));
+        \\document.head.append(own); is('the document', color(document.querySelector('#rest p')), rgb(21)); is('no tree', color(p(e)) + color(p(f)), 'rgb(0, 0, 0)' + rgb(2));
+        \\root.append(own); is('home', color(p(e)), rgb(21)); is('the document has none', color(document.querySelector('#rest p')), rgb(200)); own.textContent = 'p { color: rgb(2, 0, 0) }';
         \\// Both kinds in one tree: what is adopted comes last.
         \\root.adoptedStyleSheets = [sheet('p { color: rgb(25, 0, 0) }')]; is('adopted last', color(p(e)), rgb(25)); own.sheet.insertRule('p { color: rgb(26, 0, 0) !important }', 1); is('important', color(p(e)), rgb(26));
         \\root.adoptedStyleSheets = []; own.textContent = 'p { color: rgb(2, 0, 0) }'; is('as before', color(p(e)), rgb(2));
@@ -259,7 +260,7 @@ fn measured() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(setup);
-    try page.run("globalThis.tall = (n) => sheet('p { height: ' + n + 'px; margin: 0 }'); globalThis.shape = tall(33); globalThis.high = main.offsetHeight;");
+    try page.run("globalThis.tall = (n) => sheet('p { height: ' + n + 'px; margin: 0 }'); globalThis.shape = tall(33); main.style.padding = '1px'; globalThis.high = main.offsetHeight;");
     const realm = page.browser.getRealm() orelse return error.NoRealm;
     const bp = html.platform_state.of(realm) orelse return error.NoBrowserPlatform;
     const whole = platform.adapter.layoutFullPasses(bp);
