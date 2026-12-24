@@ -81,7 +81,8 @@ const Moving = struct {
     base: *NodeBase,
     engine: *StyleEngine,
     reads: invalidation.StateReads,
-    /// The document's layout is kept, and hears of the elements.
+    /// The document's layout is kept, and hears of the elements: a rule that asks for the
+    /// state sets more than what is painted (StateReads.movesBoxes).
     is_laid_out: bool,
     /// The style of some element may be another for it.
     reached: bool = false,
@@ -90,7 +91,7 @@ const Moving = struct {
     fn begin(base: *NodeBase, state: Designation) ?Moving {
         const engine = invalidation.engineOfNode(base) orelse return null;
         const reads = invalidation.StateReads.of(engine, state) orelse return null;
-        return .{ .base = base, .engine = engine, .reads = reads, .is_laid_out = isLaidOut(base) };
+        return .{ .base = base, .engine = engine, .reads = reads, .is_laid_out = isLaidOut(base) and reads.movesBoxes() };
     }
 
     /// `element` has come to the state or lost it. One of another document, or of none, has no

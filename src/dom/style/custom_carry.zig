@@ -72,11 +72,12 @@ pub const Job = struct {
     /// and is to have them from one with `new`, has to be resolved again.
     ///
     /// A record of the element's own is one over its parent's, or, where that has few
-    /// (CustomProperties.create), one with a copy of them. An entry with the parent's old
-    /// value is such a copy: a declaration that comes out as the parent's value is what
-    /// the style read (custom_reads.zig). Another value is the element's own, and stays,
-    /// unless it is the parent's from here on: the next time it could not be told from a
-    /// copy.
+    /// (CustomProperties.create), one with a copy of them: what is under its entries is the
+    /// parent's (engine.carryCustoms sees to it where a style keeps its last record). An
+    /// entry with the parent's old value is such a copy: a declaration that comes out as the
+    /// parent's value is what the style read (custom_reads.zig). Another value is the
+    /// element's own, and stays, unless it is the parent's from here on: the next time it
+    /// could not be told from a copy.
     fn reads(self: *const Job, cached: *const Cached, old: ?*CustomProperties, new: ?*CustomProperties) bool {
         const style = cached.style;
         if (self.reading.has(style.custom_reads) or cached.base != null) return true;
@@ -247,7 +248,12 @@ pub fn carry(job: *Job, from: *NodeBase, serial: u32, old: ?*CustomProperties, s
         const state = element_style.existingOfNode(child) orelse continue;
         const cached = if (state.cached) |*c| c else continue;
         // Resolved again when it is read, and so is what has its values from it.
-        if (cached.@"volatile" or cached.parent_serial != at.serial or !cached.validFor(job.key, cached.deps.was_focused)) continue;
+        if (cached.@"volatile" or cached.parent_serial != at.serial) continue;
+        if (!cached.validFor(job.key, cached.deps.was_focused)) {
+            // Not where only a state made it stale: it stands again once that is back.
+            if (cached.awaitsState(job.key) and !invalidation.markReader(child, state, job.document, from)) return false;
+            continue;
+        }
         if (job.reads(cached, at.old, at.new) or engine.childrenInheritFromPicker(child)) {
             if (!invalidation.markReader(child, state, job.document, from)) return false;
             continue;
@@ -262,7 +268,8 @@ pub fn carry(job: *Job, from: *NodeBase, serial: u32, old: ?*CustomProperties, s
         // Its pseudo-elements' styles have theirs from it. The element is resolved again
         // where one of them reads a name, and all of them with it: an update walks elements.
         const boxes_stand = for (state.pseudo.items) |*pseudo| {
-            if (!pseudo.cached.validFor(job.key, false) or pseudo.cached.@"volatile" or pseudo.cached.parent_serial != cached.serial) continue;
+            if (pseudo.cached.@"volatile" or pseudo.cached.parent_serial != cached.serial) continue;
+            if (!pseudo.cached.validFor(job.key, false)) if (pseudo.cached.awaitsState(job.key)) break false else continue;
             if (job.reads(&pseudo.cached, was, cached.style.custom)) break false;
             try job.give(&pseudo.cached, was, cached.style.custom);
             if (checked) job.check.style(job.check.context, child, state, pseudo.name, pseudo.cached.style, cached.style);
