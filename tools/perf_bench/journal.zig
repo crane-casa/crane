@@ -132,7 +132,8 @@ pub const Host = struct {
     cores: u32,
     memory_bytes: u64,
     /// What else of the machine a figure rests on, where the host says it
-    /// (Linux: "microcode=0xb700037 smt=1 governor=powersave boost=1").
+    /// (Linux: "microcode=0xb700037 smt=1 governor=powersave boost=1
+    /// nmi_watchdog=0 perf_event_paranoid=1").
     /// Absent from rows written before it was recorded.
     tuning: ?[]const u8 = null,
 };

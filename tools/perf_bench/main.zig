@@ -853,14 +853,23 @@ fn cpuinfoValue(cpuinfo: []const u8, key: []const u8) ?[]const u8 {
 
 /// What of the machine moves a figure and is not its name, its CPU or its
 /// kernel (`journal.Host.tuning`): the CPU's microcode, whether each core
-/// runs two threads, and how its clock is governed.
-fn linuxTuning(arena: Allocator, cpuinfo: []const u8, files: struct { smt: ?[]const u8 = null, governor: ?[]const u8 = null, boost: ?[]const u8 = null, nmi_watchdog: ?[]const u8 = null, perf_event_paranoid: ?[]const u8 = null }) !?[]const u8 {
+/// runs two threads, how its clock is governed, and what the kernel lets a
+/// launch count (perf_event_linux.zig).
+fn linuxTuning(arena: Allocator, cpuinfo: []const u8, files: struct {
+    smt: ?[]const u8 = null,
+    governor: ?[]const u8 = null,
+    boost: ?[]const u8 = null,
+    nmi_watchdog: ?[]const u8 = null,
+    perf_event_paranoid: ?[]const u8 = null,
+}) !?[]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for ([_]struct { []const u8, ?[]const u8 }{
         .{ "microcode", cpuinfoValue(cpuinfo, "microcode") },
         .{ "smt", files.smt },
         .{ "governor", files.governor },
         .{ "boost", files.boost },
+        .{ "nmi_watchdog", files.nmi_watchdog },
+        .{ "perf_event_paranoid", files.perf_event_paranoid },
     }) |part| {
         const text = std.mem.trim(u8, part[1] orelse continue, " \t\r\n");
         if (text.len > 0) try out.print(arena, "{s}{s}={s}", .{ if (out.items.len > 0) " " else "", part[0], text });

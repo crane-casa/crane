@@ -1040,7 +1040,7 @@ its tests byte for byte; `perf_bench validate` reads journals the same way. The 
 |---|---|
 | `format` | `crane-perf/1` |
 | `round`, `time` | the perf round (0: the baseline), and the launch's UTC time |
-| `host` | name, OS, arch, CPU, cores, memory; on Linux `tuning`, the CPU's microcode, SMT, governor and boost |
+| `host` | name, OS, arch, CPU, cores, memory; on Linux `tuning`, the CPU's microcode, SMT, governor and boost, and what the kernel lets be counted (`nmi_watchdog`, `perf_event_paranoid`) |
 | `engine` | name (`crane`, `crane_fast`, `crane_base`, `crane_control`, `chrome`, `firefox`, `safari`, `lightpanda`, `ladybird`), version, build; Crane's commit, optimize modes, CPU target (`target_cpu`, absent from round 0's rows) and V8; the binary, its SHA-256, the launch flags |
 | `page`, `workload`, `kind`, `run` | what ran: `timed`, `chain`, `idle`, `startup`, `instances`, `gc_bench`, `retained` |
 | `status`, `message` | `ok`, `error`, `timeout`, `crash` or `unsupported`, and why |
@@ -2499,8 +2499,10 @@ both in the one drained window, at the quiet bars:
   disappears in a suite-wide mean, and in a trimmed one entirely (the research's replay: win456's cookie and
   storage rows read 1.037 in their group and 1.014 pooled);
 - the **host's fingerprint** (`fingerprint.txt`: kernel, CPU and microcode, SMT, governor, boost, watchdog,
-  paranoid, CPUs, memory) against the last round's. A changed host is a **bridge**: the last round's console is
-  timed in the same window, so the series goes on by ratios taken within one window, and the page marks the band;
+  paranoid, CPUs, memory) against the last round's, the memory to a hundredth (a kernel leaves a few MB more or less
+  for use after each start: round 26L was called another host for 6 MB, GitHub #1188). A changed host is a **bridge**:
+  the last round's console is timed in the same window, so the series goes on by ratios taken within one window, and
+  the page says on which day the machine changed ("Crane day by day");
 - a frozen **anchor** console (`~/crane-work/daily-linux-bins/anchor/`, timed as `crane_base` where it is there)
   for the long view, judged by nothing;
 - with `--series`, the **browsers beside themselves**: how the figures moved of those that ran again though nothing they
@@ -2512,7 +2514,7 @@ an ALERT event (the round is still published). Its out is `~/crane-perf/linux/<r
 series", item 1): instructions summed over a multi-process browser's set charge it for parallel work a page never waits
 for (round 14L: Crane against Chrome read 1.96x in instructions, 1.62x in cycles and 2.07x in wall time). The page gives
 each browser's own numbers and no ratio (since 2026-12-23, GitHub #1057); a verdict's ratios are taken within one window,
-and a host change is a bridged band.
+and the page says on which day the machine changed.
 
 **Macs**: memory only. macos-3 (M2) times nothing. A drained Mac window stands in for the instruction gate only when
 both Linux servers are down.
@@ -2685,8 +2687,9 @@ important things people will give a fuck about"): one line over each chart, whic
      twelve days up to the latest round's, a blank slot for a day without a round. Chrome's and Firefox's latest values
      stand as lines across. All of it is over **the tests that every round has had** (107 for the time from 14L to 26L):
      Crane's in each round, and Chrome's and Firefox's in each round that timed them. While the first round's value is
-     higher than the chart, the caption names it; where the way of measuring changed between two days of the chart
-     (`report.zig` `ownTasksFrom`), it says so. Every round in numbers is behind a summary;
+     higher than the chart, the caption names it. Where the machine (`standing.zig` `sameMachine`) or the way of
+     measuring (`report.zig` `ownTasksFrom`) changed between two days of the chart, it says on which: that day's step is
+     not all Crane's. Every round in numbers is behind a summary, and there what of the machine changed before which;
    - **where Crane is behind Chrome**: how many tests of how many, and the eight widest gaps, the numbers of one call in
      one unit for both sides;
    - **every test**: a row each in one unit, a bar in each cell, and in words why a browser has no figure ("not run",
@@ -2711,8 +2714,8 @@ browser only where something has moved that its figures rest on:
   what serves the page (`runner.zig` `settingsOf`, `measuring`), by its own bytes. A change of a comment there costs a
   round of every browser; one that nobody thought of saying would cost a week of figures that mean two things;
 - the **browser**: its version, its binary, its flags;
-- the **machine**: its name, CPU, cores, kernel, microcode, SMT, governor and boost, and its memory to a hundredth (a
-  kernel leaves a few MB more or less after each start);
+- the **machine**: its name, CPU, cores, kernel, microcode, SMT, governor and boost, what its kernel lets be counted, and
+  its memory to a hundredth (a kernel leaves a few MB more or less after each start);
 - and once in **seven days** all of it, for a machine that drifts moves none of the others. `daily-check --series` says how
   each browser's figures moved where nothing they rest on had.
 
@@ -2722,9 +2725,9 @@ browser on a page whose figures stand; the journal has no row of it. With `--max
 at least, on a day that would take too long.
 
 The page takes each browser's figure of a test from the newest round that ran it (`Rows.standing`), so a round of a few
-pages takes nothing away from the others. It looks for itself: a figure of another version than the browser's newest, or of
-the test as it was before a change, does not stand beside Crane's, whatever the round left undone. And it says of each figure
-which round it is of where that is not the day's own: a column of "Every test" its most common one, a cell that differs its
+pages takes nothing away from the others. It looks for itself: a figure of another version than the browser's newest, of
+another machine, or of the test as it was before a change, does not stand beside Crane's, whatever the round left undone. And
+it says of each figure which round it is of where that is not the day's own: a column of "Every test" its most common one, a cell that differs its
 own, a bar to a pointer, and "How it is measured" how many tests are of which round. A browser that finished nothing is left
 out of the charts, so that it does not empty them for the others, and is named behind the summary.
 

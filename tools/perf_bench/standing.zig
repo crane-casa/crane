@@ -40,8 +40,8 @@ pub const Why = enum {
     pub fn text(why: Why) []const u8 {
         return switch (why) {
             .unmeasured => "no figure yet",
-            .browser => "another browser",
-            .machine => "another machine",
+            .browser => "the browser changed",
+            .machine => "the machine changed",
             .settings => "the settings or the measuring changed",
             .files => "the page changed",
             .week => "the weekly round",
@@ -167,14 +167,20 @@ fn sameList(a: []const []const u8, b: []const []const u8) bool {
     return true;
 }
 
-/// Whether two hosts are one machine as it was. The memory that a kernel
-/// leaves for use is a few MB more or less after each start: that is not one.
+/// Whether two hosts are one machine as it was. A row from before the
+/// machine's tuning was recorded says nothing of it.
 pub fn sameMachine(a: *const journal.Host, b: *const journal.Host) bool {
-    for ([_][2][]const u8{ .{ a.name, b.name }, .{ a.os, b.os }, .{ a.arch, b.arch }, .{ a.cpu, b.cpu }, .{ a.tuning orelse "", b.tuning orelse "" } }) |pair| {
+    for ([_][2][]const u8{ .{ a.name, b.name }, .{ a.os, b.os }, .{ a.arch, b.arch }, .{ a.cpu, b.cpu } }) |pair| {
         if (!std.mem.eql(u8, pair[0], pair[1])) return false;
     }
-    const apart = if (a.memory_bytes > b.memory_bytes) a.memory_bytes - b.memory_bytes else b.memory_bytes - a.memory_bytes;
-    return a.cores == b.cores and apart <= a.memory_bytes / 100;
+    if (a.tuning) |x| if (b.tuning) |y| if (!std.mem.eql(u8, x, y)) return false;
+    return a.cores == b.cores and sameMemory(a.memory_bytes, b.memory_bytes);
+}
+
+/// Whether two amounts are one machine's memory. What a kernel leaves for use
+/// is a few MB more or less after each start.
+pub fn sameMemory(a: u64, b: u64) bool {
+    return @max(a, b) - @min(a, b) <= a / 100;
 }
 
 /// How many runs a round makes: `runs`, or fewer, `least` at least, where it
@@ -559,11 +565,13 @@ test "the round's log says of each browser which pages it runs again and why, an
     try write(&out.writer, &.{
         .{ .browser = .chrome, .pages = &.{ .{ .page = "one.html", .round = 27, .why = null }, .{ .page = "two.html", .round = 28, .why = .files }, .{ .page = "three.html", .round = null, .why = .unmeasured }, .{ .page = "four.html", .round = 28, .why = null }, .{ .page = "five.html", .round = 27, .why = null } } },
         .{ .browser = .firefox, .pages = &.{ .{ .page = "one.html", .round = 27, .why = null }, .{ .page = "two.html", .round = 27, .why = null } } },
+        .{ .browser = .ladybird, .pages = &.{ .{ .page = "one.html", .round = 27, .why = .machine }, .{ .page = "two.html", .round = 27, .why = .machine } } },
         .{ .browser = .lightpanda, .pages = &.{ .{ .page = "one.html", .round = 27, .why = .week }, .{ .page = "two.html", .round = 27, .why = .week } } },
     });
     try testing.expectEqualStrings(
         \\Chrome: 2 of 5 pages again: the page changed (two.html); no figure yet (three.html). 3 stand: 2 from round 27, 1 from round 28.
         \\Firefox: no page again. 2 stand: 2 from round 27.
+        \\Ladybird: every page again: the machine changed.
         \\Lightpanda: every page again: the weekly round.
         \\
     , out.written());

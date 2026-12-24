@@ -12,10 +12,10 @@
 //!   mean, and in a trimmed one entirely (the research's replay: win456's
 //!   cookie and storage rows, 1.037 in their group, 1.014 pooled). `xhr`'s
 //!   one row is read with `fetch`: a group needs two rows or more;
-//! - the host's fingerprint against the last round's: a host that changed
-//!   is a bridge - today and the last round's console are timed in this one
-//!   window, so the series goes on by ratios taken within it, and the page
-//!   marks the round as a bridged band.
+//! - the host's fingerprint against the last round's (`sameHost`): a host
+//!   that changed is a bridge - today and the last round's console are timed
+//!   in this one window, so the series goes on by ratios taken within it, and
+//!   the page says on which day the machine changed.
 //! Against the anchor it prints the trimmed means for the long view and
 //! judges nothing; nor does it judge how the browsers' own figures moved
 //! where nothing they rest on had (standing.zig `drift`), which the week's
@@ -70,6 +70,19 @@ fn inGroup(g: Group, workload: []const u8) bool {
     return false;
 }
 
+/// Whether two fingerprints are of one host as it was: every part the same, and
+/// the memory, the last of them, as standing.zig `sameMemory` has it.
+fn sameHost(now: []const u8, before: []const u8) bool {
+    if (std.mem.eql(u8, now, before)) return true;
+    const key = " mem_kb=";
+    const a = std.mem.lastIndexOf(u8, now, key) orelse return false;
+    const b = std.mem.lastIndexOf(u8, before, key) orelse return false;
+    if (!std.mem.eql(u8, now[0..a], before[0..b])) return false;
+    const now_kb = std.fmt.parseInt(u64, now[a + key.len ..], 10) catch return false;
+    const before_kb = std.fmt.parseInt(u64, before[b + key.len ..], 10) catch return false;
+    return standing.sameMemory(now_kb, before_kb);
+}
+
 /// The checks of today's pass against the last round's (`pass`: `crane`
 /// against `crane_control`), written to `w`.
 pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *const fences.Store, fingerprint: ?[]const u8, previous_fingerprint: ?[]const u8, anchor: ?*const cost.Pass, drifts: []const standing.Drift) !Result {
@@ -122,9 +135,9 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
     if (fingerprint) |fp| {
         const now = std.mem.trim(u8, fp, " \t\r\n");
         if (previous_fingerprint) |prev| {
-            changed = !std.mem.eql(u8, now, std.mem.trim(u8, prev, " \t\r\n"));
+            changed = !sameHost(now, std.mem.trim(u8, prev, " \t\r\n"));
             if (changed) {
-                try w.print("  host: CHANGED since the last round - a bridge: today and the last round's console are timed in this one window, so the series goes on by ratios taken within it (the page marks the band)\n    was: {s}\n    now: {s}\n", .{ std.mem.trim(u8, prev, " \t\r\n"), now });
+                try w.print("  host: CHANGED since the last round - a bridge: today and the last round's console are timed in this one window, so the series goes on by ratios taken within it (the page says on which day the machine changed)\n    was: {s}\n    now: {s}\n", .{ std.mem.trim(u8, prev, " \t\r\n"), now });
             } else try w.print("  host: as the last round ({s})\n", .{now});
         } else try w.print("  host: {s} (no fingerprint of the last round to compare)\n", .{now});
     }

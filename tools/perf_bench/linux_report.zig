@@ -37,6 +37,7 @@ const chart = @import("chart.zig");
 const card = @import("card.zig");
 const suite = @import("suite.zig");
 const words = @import("words.zig");
+const standing = @import("standing.zig");
 
 const W = *Io.Writer;
 const EngineName = journal.EngineName;
@@ -205,9 +206,9 @@ const Rows = struct {
 
     /// The rows of `engine` that stand in `round`: Crane's are the round's
     /// own; a browser's, for each test of the round, its newest one up to it.
-    /// Not one of another version than the browser's newest, nor one of the
-    /// test as it was before a change: the run would have made those again,
-    /// and a round that could not says nothing of them.
+    /// Not one of another version than the browser's newest, of another
+    /// machine, or of the test as it was before a change: the run would have
+    /// made those again, and a round that could not says nothing of them.
     fn standing(r: *const Rows, arena: Allocator, round: u32, engine: EngineName) !Tests {
         const own: Tests = r.of.get(.{ .round = round, .engine = engine }) orelse .empty;
         if (engine.isCrane()) return own;
@@ -228,7 +229,7 @@ const Rows = struct {
         while (it.next()) |c| {
             if (c.*.round != round) {
                 if (!std.mem.eql(u8, c.*.version, latest.?.version)) continue;
-                if (ours) |tests| if (!sameTest(c.*, tests.get(c.*.workload) orelse continue)) continue;
+                if (ours) |tests| if (!comparable(c.*, tests.get(c.*.workload) orelse continue)) continue;
             }
             try out.put(arena, c.*.workload, c.*);
         }
@@ -236,10 +237,11 @@ const Rows = struct {
     }
 };
 
-/// Whether an earlier row of a browser is of the test that Crane ran today: a
-/// file that both pages were served is the same, and the settings are. A row
-/// from before the rows said so is taken as it is.
-fn sameTest(theirs: *const Cell, ours: *const Cell) bool {
+/// Whether an earlier row of a browser is of the machine and of the test that
+/// Crane ran today: a file that both pages were served is the same, and the
+/// settings are. A row from before the rows said so is taken as it is.
+fn comparable(theirs: *const Cell, ours: *const Cell) bool {
+    if (!standing.sameMachine(&theirs.host, &ours.host)) return false;
     const then = theirs.inputs orelse return true;
     const now = ours.inputs orelse return true;
     if (!std.mem.eql(u8, theirs.page, ours.page) or !std.mem.eql(u8, theirs.settings orelse "", ours.settings orelse "")) return false;
@@ -713,7 +715,7 @@ const Series = struct {
     /// `levels`' latest values over the same tests; null for a browser that is not on the page.
     levels: std.EnumArray(Measure, [levels.len]?f64),
 
-    const Round = struct { round: u32, day: i64, crane: std.EnumArray(Measure, f64) };
+    const Round = struct { round: u32, day: i64, host: *const journal.Host, crane: std.EnumArray(Measure, f64) };
 
     fn init(p: *const Page) !Series {
         var rounds: std.ArrayList(Round) = .empty;
@@ -722,10 +724,10 @@ const Series = struct {
             const rows = p.rows.of.getPtr(.{ .round = r, .engine = .crane }) orelse continue;
             // A round in which Crane finished nothing would take every test out of the series.
             var it = rows.valueIterator();
-            const finished = while (it.next()) |c| {
-                if (c.*.ok > 0) break true;
-            } else false;
-            if (finished) try rounds.append(p.arena, .{ .round = r, .day = roundDay(p.rows.m, r, .crane), .crane = .initFill(0) });
+            const ran = while (it.next()) |c| {
+                if (c.*.ok > 0) break c.*;
+            } else continue;
+            try rounds.append(p.arena, .{ .round = r, .day = roundDay(p.rows.m, r, .crane), .host = &ran.host, .crane = .initFill(0) });
         }
         var s: Series = .{ .rounds = rounds.items, .tests = .initFill(0), .levels = .initFill(@splat(null)) };
         if (rounds.items.len == 0) return s;
@@ -825,8 +827,7 @@ fn writeDays(w: W, p: *const Page, s: *const Series, m: Measure) !void {
         try dayNum(w, m, first.crane.get(m));
         try w.writeByte('.');
     }
-    // A change of the way of measuring between two of the days is not Crane's.
-    if (ownTasksDay(p, s)) |day| if (day > slots[0].?.day) try w.print(" On {s} the way of measuring changed, so that day&rsquo;s step is not all Crane&rsquo;s.", .{try dayText(p.arena, day, false)});
+    try writeNotCrane(w, p, s, slots);
     try w.print("</p>\n<div class=\"days\" style=\"--slots:{d}\"><div class=\"plot\">", .{slots.len});
 
     // The levels, and how far each one's name has to move off the other's.
@@ -889,6 +890,53 @@ fn ownTasksDay(p: *const Page, s: *const Series) ?i64 {
     return null;
 }
 
+/// What else than Crane made a step between two days of the chart: another
+/// machine, or another way of measuring. A sentence for the caption, or nothing.
+fn writeNotCrane(w: W, p: *const Page, s: *const Series, slots: []const ?*const Series.Round) !void {
+    var days: std.ArrayList(i64) = .empty;
+    var before = slots[0].?;
+    for (slots[1..]) |slot| if (slot) |r| {
+        if (!standing.sameMachine(before.host, r.host)) try days.append(p.arena, r.day);
+        before = r;
+    };
+    const n = days.items.len;
+    const measured = if (ownTasksDay(p, s)) |day| if (day > slots[0].?.day) day else null else null;
+    if (n == 0 and measured == null) return;
+    var on: std.ArrayList(u8) = .empty;
+    for (days.items, 0..) |day, i| try on.print(p.arena, "{s}{s}", .{ if (i == 0) "" else if (i + 1 == n) " and " else ", ", try dayText(p.arena, day, false) });
+    var steps = n;
+    if (measured) |day| {
+        const text = try dayText(p.arena, day, false);
+        if (n == 1 and days.items[0] == day) {
+            try w.print(" On {s} the machine and the way of measuring changed", .{text});
+        } else {
+            steps += 1;
+            if (n == 0) try w.print(" On {s} the way of measuring changed", .{text}) else try w.print(" On {s} the machine changed and on {s} the way of measuring", .{ on.items, text });
+        }
+    } else try w.print(" On {s} the machine changed", .{on.items});
+    try w.writeAll(if (steps == 1) ", so that day&rsquo;s step is not all Crane&rsquo;s." else ", so those days&rsquo; steps are not all Crane&rsquo;s.");
+}
+
+/// What of the machine `a` is not so of `b`, for a reader; never its name.
+fn unlike(arena: Allocator, a: *const journal.Host, b: *const journal.Host) ![]const u8 {
+    var parts: std.ArrayList([]const u8) = .empty;
+    if (!std.mem.eql(u8, a.cpu, b.cpu)) try parts.append(arena, a.cpu);
+    if (a.cores != b.cores) try parts.append(arena, try std.fmt.allocPrint(arena, "{d} cores", .{a.cores}));
+    if (!std.mem.eql(u8, a.os, b.os)) try parts.append(arena, a.os);
+    if (!standing.sameMemory(a.memory_bytes, b.memory_bytes)) try parts.append(arena, try std.fmt.allocPrint(arena, "{d:.1} GB of memory", .{@as(f64, @floatFromInt(a.memory_bytes)) / 1e9}));
+    if (a.tuning != null and b.tuning != null) {
+        var own = std.mem.splitScalar(u8, a.tuning.?, ' ');
+        while (own.next()) |part| {
+            var others = std.mem.splitScalar(u8, b.tuning.?, ' ');
+            const same = while (others.next()) |o| {
+                if (std.mem.eql(u8, o, part)) break true;
+            } else false;
+            if (!same) try parts.append(arena, part);
+        }
+    }
+    return std.mem.join(arena, ", ", parts.items);
+}
+
 /// Every round in numbers, the newest first, behind its summary.
 fn writeRounds(w: W, p: *const Page, s: *const Series, archive_href: []const u8) !void {
     try w.writeAll("<details class=\"more\" id=\"rounds\"><summary>Every round in numbers</summary>\n<div class=\"table-wrap\"><table class=\"listing\"><thead><tr><th scope=\"col\">Round</th><th scope=\"col\">Date</th><th scope=\"col\" class=\"n\">Wall time, s</th><th scope=\"col\" class=\"n\">Memory, MB</th><th scope=\"col\" class=\"n\">Instructions, billion</th><th scope=\"col\" class=\"n\">CPU cycles, billion</th></tr></thead><tbody>\n");
@@ -905,6 +953,21 @@ fn writeRounds(w: W, p: *const Page, s: *const Series, archive_href: []const u8)
         try w.writeAll("</tr>\n");
     }
     try w.print("</tbody></table></div>\n<p class=\"cap\">Crane alone, on the same tests in each round. Rounds 0 to 14 ran on a Mac and are <a href=\"{s}\">archived</a>.</p>", .{archive_href});
+    i = 1;
+    while (i < s.rounds.len) : (i += 1) {
+        const then = s.rounds[i - 1].host;
+        const now = s.rounds[i].host;
+        if (standing.sameMachine(then, now)) continue;
+        try w.print("\n<p class=\"cap\">Before round {d}L the machine changed", .{s.rounds[i].round});
+        const was = try unlike(p.arena, then, now);
+        const is = try unlike(p.arena, now, then);
+        if (was.len + is.len == 0) try w.writeAll(" to another of the same kind");
+        for ([_][2][]const u8{ .{ " from ", was }, .{ " to ", is } }) |side| if (side[1].len > 0) {
+            try w.writeAll(side[0]);
+            try html.text(w, side[1]);
+        };
+        try w.writeAll(".</p>");
+    }
     if (ownTasksDay(p, s) != null) try w.print("\n<p class=\"cap\">From round {d}L on, each repeat of a test is counted with its own clean-up, and no longer with a part of the warm-up&rsquo;s: a change in the way of measuring, not in Crane.</p>", .{report.ownTasksFrom(p.rows.m).?});
     try w.writeAll("</details>\n");
 }
@@ -2421,7 +2484,7 @@ test "the machine changed between two days of the chart: the page says on which,
     const text = try textOf(a, progress);
     try expectSays(text, "Before round 22L the machine changed from Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic) to Ubuntu 26.04.1 LTS (Linux 7.0.0-48-generic).");
     try testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "Before round"));
-    // With another governor too, on the 24th, and with it the new way of measuring; or that alone.
+    // And a new way of measuring on the 24th. Then without the new kernel, and with another governor on that same day.
     const after = try seriesOf(a, &.{.{ 27, "2026-12-24T10:00:00Z", 1500 }});
     for (after.items) |*r| {
         r.host = recs.items[recs.items.len - 1].host;
