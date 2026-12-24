@@ -3399,6 +3399,6 @@ pub const Document = struct {
     /// where the getter itself keeps the object it makes, and the number of
     /// the object's kind.
     pub const kept_objects = .{
-        .{ "get_children", "HTMLCollection", "children_object", "", 7 },
+        .{ "get_children", "HTMLCollection", "children_object", "children", 7 },
     };
 };

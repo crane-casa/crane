@@ -2623,14 +2623,25 @@ pub const StateReads = struct {
     /// Debug builds: the structure and :has() marks the match set that were
     /// not set before (`recordStructure`, `recordHas`, `recordHostHas`).
     new_marks: if (debug_checks) usize else void = if (debug_checks) 0 else {},
+    /// Debug builds: the match checks a style that another way gave. It leaves no
+    /// mark: a read that only it makes - of a rule that the ancestor filter had
+    /// rejected - would have an invalidation reach there what it does not in a
+    /// release build (GitHub #1043).
+    checks: if (debug_checks) bool else void = if (debug_checks) false else {},
+
+    /// For a part of a match whose reads are kept apart from `outer`'s.
+    fn within(outer: *const StateReads) StateReads {
+        return .{ .non_subject = outer.non_subject, .checks = outer.checks };
+    }
 };
 
 /// Set a mark a style match leaves for the invalidation, counting a new one
 /// in Debug builds.
 inline fn mark(reads: *StateReads, flag: anytype) void {
-    if (debug_checks) if (!flag.*) {
-        reads.new_marks += 1;
-    };
+    if (debug_checks) {
+        if (reads.checks) return;
+        if (!flag.*) reads.new_marks += 1;
+    }
     flag.* = true;
 }
 
@@ -5056,7 +5067,7 @@ const Matcher = struct {
         if (debug_checks) cache.evaluations += 1;
         var own: StateReads = .{};
         const walk_reads: ?*StateReads = if (self.state_reads) |reads| blk: {
-            own.non_subject = reads.non_subject;
+            own = .within(reads);
             break :blk &own;
         } else null;
         const matched = if (host_root) |root| self.walkHostHasWith(root, anchor, list, walk_reads) else self.walkHasWith(anchor, list, walk_reads);
@@ -5101,7 +5112,7 @@ const Matcher = struct {
         checker.has_cache = null;
         checker.query_stats = null;
         const check_reads: ?*StateReads = if (self.state_reads) |reads| blk: {
-            scratch.non_subject = reads.non_subject;
+            scratch = .within(reads);
             break :blk &scratch;
         } else null;
         const matched = if (host_root) |root| checker.walkHostHasWith(root, anchor, list, check_reads) else checker.walkHasWith(anchor, list, check_reads);

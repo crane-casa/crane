@@ -74,11 +74,12 @@ fn byTheUser() !void {
             \\change check
         },
         .{
-            "ltext", 0, .{ .ctrl = true, .shift = true },
-            \\mousedown ltext ctrl shift
-            \\click ltext 55,74 d1 mouse 1 ctrl shift
+            // Not Control: with it the first button asks for a menu on a Mac (#996).
+            "ltext", 0, .{ .shift = true, .alt = true },
+            \\mousedown ltext shift alt
+            \\click ltext 55,74 d1 mouse 1 shift alt
             \\focus text
-            \\click text 55,74 d1 mouse 1 ctrl shift
+            \\click text 55,74 d1 mouse 1 shift alt
         },
         // The element in the label that is pressed is not its control.
         .{
