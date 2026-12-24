@@ -1961,8 +1961,9 @@ pub const SameObjectPlace = union(enum) {
     /// generated cache, the getter calls the impl.
     impl,
     /// The value is a node the owner holds and names to the collector
-    /// (same_object_children.held_nodes): no generated cache and no edge, and
-    /// the binding does not tie the two wrappers. The getter calls the impl.
+    /// (same_object_children.held_nodes), or an object that its model names and
+    /// keeps (`of_models`): no generated cache and no edge, and the binding does
+    /// not tie the two wrappers. The getter calls the impl.
     held_node,
 };
 
@@ -2031,7 +2032,7 @@ const impl_kept_same_object = [_]struct { interface: []const u8, attribute: []co
 
 /// Where `owner`'s [SameObject] attribute `attr` is cached.
 pub fn sameObjectPlace(owner: SameObjectOwner, attr: types.Attribute) SameObjectPlace {
-    if (same_object_children.isHeldNode(owner.interface_name, attr.name)) return .held_node;
+    if (same_object_children.needsNoCache(owner.interface_name, attr.name)) return .held_node;
     for (impl_kept_same_object) |kept| {
         if (std.mem.eql(u8, kept.interface, owner.interface_name) and std.mem.eql(u8, kept.attribute, attr.name)) return .impl;
     }
@@ -3546,18 +3547,52 @@ pub fn writeStateless(writer: anytype, interface: []const u8, own: []const types
 
 /// An interface in codegen's list of those whose objects are a few numbers (direct_members.zig `of_numbers`): their names, in the order the
 /// constructor takes them, and what each is when a call has none. Refused and left out as `writeDirectConstructor` does.
-pub fn writeNumbers(writer: anytype, interface: []const u8, own: []const types.Constructor, list: []const []const u8) !void {
+pub fn writeNumbers(writer: anytype, impl_name: []const u8, interface: []const u8, own: []const types.Constructor, operations: []const types.Operation, list: []const direct_members.OfNumbers, of_operations: []const direct_members.NumberOperations) !void {
     // (An interface that a generation over part of the IDL has without its numbers is no error.)
-    if (own.len == 0 or own[0].arguments.len == 0 or !direct_members.hasConstructor(list, interface)) return;
-    if (direct_members.numbersRefusal(own)) |why| {
+    if (own.len == 0 or own[0].arguments.len == 0) return;
+    const entry = direct_members.OfNumbers.of(list, interface) orelse return;
+    if (direct_members.numbersRefusal(own, entry)) |why| {
         std.debug.print("codegen: direct_members.zig: the objects of {s} are no numbers alone: {s}\n", .{ interface, why });
         return error.DirectMember;
     }
-    try writer.writeAll("    /// An object's whole state, in the order the constructor takes it, and what each number is when a call has none:\n");
-    try writer.writeAll("    /// the engine's own object can keep it (codegen direct_members.zig `of_numbers`).\n");
-    try writer.writeAll("    pub const numbers = .{ ");
-    for (own[0].arguments, 0..) |argument, i| try writer.print("{s}.{{ \"{s}\", {d} }}", .{ if (i == 0) "" else ", ", argument.name, argument.default.?.integer });
-    try writer.writeAll(" };\n\n");
+    if (entry.numbers.len == 0) {
+        try writer.writeAll("    /// An object's whole state, in the order the constructor takes it, and what each number is when a call has none:\n");
+        try writer.writeAll("    /// the engine's own object can keep it (codegen direct_members.zig `of_numbers`).\n");
+        try writer.writeAll("    pub const numbers = .{ ");
+        for (own[0].arguments, 0..) |argument, i| try writer.print("{s}.{{ \"{s}\", {d} }}", .{ if (i == 0) "" else ", ", argument.name, argument.default.?.integer });
+        try writer.writeAll(" };\n\n");
+    } else {
+        try writer.writeAll("    /// The numbers that are an object's whole state, what each is in one that was given nothing, and the attribute that is\n");
+        try writer.writeAll("    /// the same one: the engine's own object can keep them (codegen direct_members.zig `of_numbers`).\n");
+        try writer.writeAll("    pub const numbers = .{ ");
+        for (entry.numbers, 0..) |number, i| {
+            try writer.print("{s}.{{ \"{s}\", {d}", .{ if (i == 0) "" else ", ", number.name, number.value.number });
+            if (number.alias) |alias| try writer.print(", \"{s}\"", .{alias});
+            try writer.writeAll(" }");
+        }
+        try writer.writeAll(" };\n\n");
+        try writer.writeAll("    /// Which ones the object of a constructor's call is, of what the call is given.\n");
+        try writer.print("    pub const numbers_constructor = {s}.numbers_constructor;\n\n", .{impl_name});
+    }
+    if (entry.beside.len != 0) {
+        try writer.writeAll("    /// What else its State has, in every object that is numbers alone.\n");
+        try writer.writeAll("    pub const numbers_beside = .{ ");
+        for (entry.beside, 0..) |one, i| switch (one.value) {
+            .number => |number| try writer.print("{s}.{{ \"{s}\", {d} }}", .{ if (i == 0) "" else ", ", one.name, number }),
+            .flag => |flag| try writer.print("{s}.{{ \"{s}\", {} }}", .{ if (i == 0) "" else ", ", one.name, flag }),
+        };
+        try writer.writeAll(" };\n\n");
+    }
+    for (of_operations) |of| if (std.mem.eql(u8, of.interface, interface)) {
+        try writer.writeAll("    /// Its operations as functions of the numbers (codegen direct_members.zig `number_operations`).\n");
+        for (of.operations) |name| for (operations) |operation| {
+            const plain = if (operation.static) (if (std.mem.startsWith(u8, name, "static_")) name["static_".len..] else continue) else name;
+            if (operation.name == null or !std.mem.eql(u8, operation.name.?, plain)) continue;
+            try writer.print("    pub const numbers_{s} = {s}.numbers_{s};\n", .{ name, impl_name, name });
+            break;
+        };
+        try writer.writeAll("\n");
+    };
 }
 
 /// Whether an operation's delegate runs a [CEReactions] bracket. The one test
@@ -5615,7 +5650,7 @@ pub fn sameObjectCacheable(attr: types.Attribute, type_registry: ?*const @import
 pub fn writeSameObjectAttributes(writer: anytype, interface_name: []const u8, own_attributes: []const types.Attribute, type_registry: ?*const @import("ir.zig").TypeRegistry) !void {
     var any = false;
     for (own_attributes) |attr| {
-        if (sameObjectCacheable(attr, type_registry) and !same_object_children.isHeldNode(interface_name, attr.name)) {
+        if (sameObjectCacheable(attr, type_registry) and !same_object_children.needsNoCache(interface_name, attr.name)) {
             any = true;
             break;
         }
@@ -5626,7 +5661,7 @@ pub fn writeSameObjectAttributes(writer: anytype, interface_name: []const u8, ow
     try writer.writeAll("        /// data or its impl): the binding ties the child's wrapper to the owner's.\n");
     try writer.writeAll("        pub const same_object_attributes = .{\n");
     for (own_attributes) |attr| {
-        if (!sameObjectCacheable(attr, type_registry) or same_object_children.isHeldNode(interface_name, attr.name)) continue;
+        if (!sameObjectCacheable(attr, type_registry) or same_object_children.needsNoCache(interface_name, attr.name)) continue;
         // The getter's name less `get_`, as the binding derives it.
         try writer.writeAll("            \"");
         try writeSanitizedName(writer, attr.name);
@@ -5704,6 +5739,7 @@ const GetterReturnTypes = struct {
 pub fn checkSameObjectChildren(definer: []const u8, own_attributes: []const types.Attribute, type_registry: ?*const @import("ir.zig").TypeRegistry) !void {
     try same_object_children.check(definer, own_attributes, &same_object_children.entries, GetterReturnTypes{ .registry = type_registry });
     try same_object_children.checkHeldNodes(definer, own_attributes, &same_object_children.held_nodes, GetterReturnTypes{ .registry = type_registry });
+    try same_object_children.checkHeldNodes(definer, own_attributes, &same_object_children.of_models, GetterReturnTypes{ .registry = type_registry });
 }
 
 /// What a [SameObject] getter's child is to its owner when its keep fails
@@ -7792,13 +7828,22 @@ test "writeNumbers writes a listed interface's numbers, refuses one that takes s
     defer buffer.deinit();
     var numbers = [_]types.Argument{ .{ .name = "x", .idlType = .{ .type = "unrestricted double" }, .optional = true, .default = .{ .integer = 0 } }, .{ .name = "w", .idlType = .{ .type = "unrestricted double" }, .optional = true, .default = .{ .integer = 1 } } };
     const own: []const types.Constructor = &.{.{ .arguments = &numbers }};
-    try writeNumbers(&buffer.writer, "Box", own, &.{"Node"});
-    try writeNumbers(&buffer.writer, "Box", &.{.{}}, &.{"Box"});
+    const box = [_]direct_members.OfNumbers{.{ .interface = "Box" }};
+    try writeNumbers(&buffer.writer, "BoxImpl", "Box", own, &.{}, &.{.{ .interface = "Node" }}, &.{});
+    try writeNumbers(&buffer.writer, "BoxImpl", "Box", &.{.{}}, &.{}, &box, &.{});
     try testing.expectEqualStrings("", buffer.written());
     var text = [_]types.Argument{.{ .name = "x", .idlType = .{ .type = "DOMString" }, .optional = true }};
-    try testing.expectError(error.DirectMember, writeNumbers(&buffer.writer, "Box", &.{.{ .arguments = &text }}, &.{"Box"}));
-    try writeNumbers(&buffer.writer, "Box", own, &.{"Box"});
+    try testing.expectError(error.DirectMember, writeNumbers(&buffer.writer, "BoxImpl", "Box", &.{.{ .arguments = &text }}, &.{}, &box, &.{}));
+    try writeNumbers(&buffer.writer, "BoxImpl", "Box", own, &.{}, &box, &.{});
     try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const numbers = .{ .{ \"x\", 0 }, .{ \"w\", 1 } };") != null);
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), "numbers_") == null);
+    // One of other numbers than its constructor takes: the impl makes them, and has the operations that are listed and that the IDL has.
+    const matrix = [_]direct_members.OfNumbers{.{ .interface = "Box", .numbers = &.{ .{ .name = "m11", .value = .{ .number = 1 }, .alias = "a" }, .{ .name = "m12", .value = .{ .number = 0 } } }, .beside = &.{ .{ .name = "m33", .value = .{ .number = 1 } }, .{ .name = "flat", .value = .{ .flag = true } } } }};
+    const turns = [_]types.Operation{ .{ .name = "turn", .idlType = .{ .type = "Box" } }, .{ .name = "other", .idlType = .{ .type = "Box" } }, .{ .name = "of", .idlType = .{ .type = "Box" }, .static = true } };
+    try writeNumbers(&buffer.writer, "BoxImpl", "Box", &.{.{ .arguments = &text }}, &turns, &matrix, &.{ .{ .interface = "Box", .operations = &.{ "turn", "gone", "static_of" } }, .{ .interface = "Node", .operations = &.{"other"} } });
+    for ([_][]const u8{ "pub const numbers = .{ .{ \"m11\", 1, \"a\" }, .{ \"m12\", 0 } };", "pub const numbers_beside = .{ .{ \"m33\", 1 }, .{ \"flat\", true } };", "pub const numbers_constructor = BoxImpl.numbers_constructor;", "pub const numbers_turn = BoxImpl.numbers_turn;", "pub const numbers_static_of = BoxImpl.numbers_static_of;" }) |line|
+        try testing.expect(std.mem.indexOf(u8, buffer.written(), line) != null);
+    for ([_][]const u8{ "numbers_gone", "numbers_other" }) |name| try testing.expect(std.mem.indexOf(u8, buffer.written(), name) == null);
 }
 
 test "writeFreshResultAttributes writes the interface's entries and refuses one that is not a fresh platform object of its own" {

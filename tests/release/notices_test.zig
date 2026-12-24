@@ -137,7 +137,7 @@ test "the program's and the library's assets ship LICENSE and THIRD_PARTY_NOTICE
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const layout: package.Layout = .{ .zig_out = "/out", .repo = "/repo", .info_path = "/out/BUILD_INFO", .debug = .dsym };
+    const layout: package.Layout = .{ .zig_out = "/out", .repo = "/repo", .info_path = "/out/BUILD_INFO", .debug = .dsym, .engine_dir = "/engine" };
     for ([_]Channel{ .release, .nightly }) |channel| {
         for ([_]package.Asset{ .cli, .lib }) |asset| {
             const entries = try package.assetEntries(a, asset, channel, layout);

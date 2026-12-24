@@ -683,11 +683,20 @@ pub const DictionaryShape = extern struct {
 
     /// The most members a shape has.
     pub const max_members = 8;
+    /// ... and one of the binding's own, whose values it has by itself: a
+    /// matrix's toJSON() names 24.
+    pub const max_own_members = 24;
 
     /// The shape of a dictionary with `members`, all present.
     pub fn of(comptime members: []const []const u8) DictionaryShape {
+        if (members.len > max_members) @compileError("a dictionary shape has 1 to 8 members");
+        return ofOwn(members);
+    }
+
+    /// The binding's own, which no call of the protocol's is given.
+    pub fn ofOwn(comptime members: []const []const u8) DictionaryShape {
         comptime {
-            if (members.len == 0 or members.len > max_members) @compileError("a dictionary shape has 1 to 8 members");
+            if (members.len == 0 or members.len > max_own_members) @compileError("a dictionary shape has 1 to 24 members");
             var names: [members.len]Name = undefined;
             for (members, 0..) |member, i| {
                 if (member.len == 0 or member.len > 255 or std.ascii.isDigit(member[0])) @compileError("no shape has a member named '" ++ member ++ "'");
@@ -4245,7 +4254,20 @@ pub const ObservableArrayHooks = struct {
     set_indexed_value: ?*const fn (owner: *Instance, index: usize, value: *Instance) anyerror!void = null,
     delete_indexed_value: ?*const fn (owner: *Instance, index: usize, value: *Instance) void = null,
     changed: ?*const fn (owner: *Instance, values: []const *Instance) void = null,
+    /// The array is gone: the collector found that nothing it traces has it.
+    /// Told once, INSIDE the collection, of an owner that is there: the owner
+    /// forgets the array's name and does no more - no engine operation, no
+    /// memory asked for, no object read but the owner. An agent's end, which
+    /// takes the owners with it, tells nobody.
+    collected: ?*const fn (owner: *Instance) void = null,
 };
+
+/// An observable array exotic object that an engine made
+/// (`createObservableArray`), by name: the engine's own state of it. BORROWED:
+/// a name keeps nothing alive. The array lives for as long as something that
+/// the collector traces has it - its owner, by `traceValueChecked` - and who
+/// keeps the name is told of its end (`ObservableArrayHooks.collected`).
+pub const ObservableArray = opaque {};
 
 pub const ObservableArrayOptions = struct {
     element: ObservableArrayElement = .any,
@@ -4262,26 +4284,34 @@ pub const ObservableArrayOptions = struct {
 /// [[ProxyHandler]].[[BackingList]] is: an edge from the array the collector
 /// traces, never a root, so its values live exactly as long as the array.
 /// ENGINE-OWNED: never released by the caller.
-pub inline fn createObservableArray(realm: Context, options: ObservableArrayOptions) Error!JSValue {
+pub inline fn createObservableArray(realm: Context, options: ObservableArrayOptions) Error!*ObservableArray {
     return impl.createObservableArray(realm, options);
 }
 
-/// The backing list of an ObservableArray<I> `array` (a handle
-/// createObservableArray returned), as its platform objects, in order,
-/// appended to `out`. BORROWED: valid until script next runs.
-pub inline fn observableArrayItems(array: JSValue, allocator: std.mem.Allocator, out: *std.ArrayList(*Instance)) Error!void {
+/// `array` as script has it, its Proxy. OWNED: a hold of the caller's own, for
+/// the engine need keep none of the Proxy itself. An error for one that is gone,
+/// which nobody should ask for (`ObservableArray`). A getter's direct member
+/// answers with the array, and the binding gives script its Proxy.
+pub inline fn observableArrayValue(array: *ObservableArray) Error!Owned {
+    return impl.observableArrayValue(array);
+}
+
+/// The backing list of an ObservableArray<I> `array`, as its platform objects,
+/// in order, appended to `out`. BORROWED: valid until script next runs.
+pub inline fn observableArrayItems(array: *ObservableArray, allocator: std.mem.Allocator, out: *std.ArrayList(*Instance)) Error!void {
     return impl.observableArrayItems(array, allocator, out);
 }
 
 /// WebIDL's setter steps for an attribute of observable array type (4.5.10.10),
-/// `value` (BORROWED) the one the page gave, in `realm`. First all of it is
-/// converted to sequence<T> - its iterator, then each item, in the text's order
-/// (error.TypeError for a value that is not iterable, an exception pending for
-/// what a page's code or an item threw) - and until then the array is as it was.
-/// Then `replaceObservableArrayItems`' steps. An engine does the two in one: it
-/// may read a plain Array's items straight into the backing list.
-pub inline fn assignObservableArray(array: JSValue, realm: Context, value: JSValue) Error!void {
-    return impl.assignObservableArray(array, realm, value);
+/// `value` (BORROWED) the one the page gave, in the current realm: the setter's.
+/// First all of it is converted to sequence<T> - its iterator, then each item, in
+/// the text's order (error.TypeError for a value that is not iterable, an
+/// exception pending for what a page's code or an item threw) - and until then
+/// the array is as it was. Then `replaceObservableArrayItems`' steps. An engine
+/// does the two in one: it may read a plain Array's items straight into the
+/// backing list.
+pub inline fn assignObservableArray(array: *ObservableArray, value: JSValue) Error!void {
+    return impl.assignObservableArray(array, value);
 }
 
 /// WebIDL's setter steps for an attribute of observable array type, after
@@ -4289,7 +4319,7 @@ pub inline fn assignObservableArray(array: JSValue, realm: Context, value: JSVal
 /// host: "set the length of the backing list to 0" - each value deleted, last
 /// first - then "set the indexed value" for each new value in order. A set
 /// step's error stops there and throws, as in WebIDL.
-pub inline fn replaceObservableArrayItems(array: JSValue, values: []const JSValue) Error!void {
+pub inline fn replaceObservableArrayItems(array: *ObservableArray, values: []const JSValue) Error!void {
     return impl.replaceObservableArrayItems(array, values);
 }
 
@@ -4562,6 +4592,40 @@ pub inline fn reactToPromiseFor(realm: Context, promise: JSValue, steps: *const 
 /// tests/v8/realm_microtask_test.zig pins the contract.
 pub inline fn queueRealmMicrotask(realm: Context, steps: *const PromiseReactionSteps, data: ?*anyopaque) Error!void {
     return impl.queueRealmMicrotask(realm, steps, data);
+}
+
+/// What runs now hands `values` - two at most: objects, numbers, undefined - on
+/// to the jobs that come of it: Prioritized Task Scheduling's "current
+/// continuation state" of the agent's event loop (4.1.2 "set the continuation
+/// state value"). A promise's reaction, an `await` among them, and a microtask
+/// of script's run with the state that was current when they were made
+/// (HostMakeJobCallback and HostCallJobCallback, 4.1.5 and 4.1.6), however long
+/// after; so what a task schedules knows the task that it comes of. The state
+/// is `realm`'s: `values` are kept for as long as such a job waits, in an object
+/// of it that neither script nor a DevTools client can reach.
+///
+/// Until it is set again: whoever sets it for a task's steps sets none - no
+/// `values`, which cannot fail - when they are over, however they ended
+/// (dom.scheduling_state.Scope, the one that does). An engine that hands
+/// nothing on keeps none. Blink: ScriptState::
+/// SetContinuationPreservedEmbedderData, whose value holds the
+/// SchedulerTaskContext; Gecko: the scheduling state's slot in the host defined
+/// data of a job (CycleCollectedJSContext::getHostDefinedData).
+pub inline fn setContinuationState(realm: Context, values: []const JSValue) Error!void {
+    return impl.setContinuationState(realm, values);
+}
+
+/// The value at `place` of the ones that `setContinuationState` was given for
+/// what runs now. OWNED. Null for undefined, for no state, and for one that is
+/// another realm's.
+pub inline fn continuationStateValue(realm: Context, place: u32) ?Owned {
+    return impl.continuationStateValue(realm, place);
+}
+
+/// Whether what runs now in `agent` has such a state, whoever's: false between
+/// two tasks.
+pub inline fn hasContinuationState(agent: *Agent) bool {
+    return impl.hasContinuationState(agent);
 }
 
 /// What the host knows of a function microtask when it is compiled
@@ -5132,6 +5196,34 @@ pub inline fn keepInNativeFrame(instance: *Instance) bool {
     return impl.keepInNativeFrame(instance);
 }
 
+/// `keepInNativeFrame` for an algorithm that is the last to look at its object:
+/// "fire an event", whose event nobody but the listeners ever sees. Its own
+/// frame keeps the wrapper, from `enter` to `leave`, and nothing keeps it after
+/// that. Where the other one makes a handle that the frame below lets go of, a
+/// stack of the engine's own does (V8: a handle scope with one local): holds
+/// nest, so that the last one entered is the first one left, and a hold does not
+/// move while it stands. A Debug build refuses one that is left in another's
+/// place, and one that is not where it was entered.
+///
+/// Blink's event is a pointer on the stack there, which Oilpan scans; WebKit's
+/// is on the stack that JavaScriptCore scans; Gecko's DOM event is held by the
+/// caller's RefPtr, which keeps its wrapper traced.
+pub const FrameHold = struct {
+    of: impl.FrameHold = .{},
+
+    /// Whether `instance`'s wrapper in its relevant realm, made now if script
+    /// has not seen the object, stays until `leave`. False, with nothing kept
+    /// and nothing to leave, for an object that this is not said of -
+    /// `keepInNativeFrame` may be asked then.
+    pub inline fn enter(self: *FrameHold, instance: *Instance) bool {
+        return self.of.enter(instance);
+    }
+
+    pub inline fn leave(self: *FrameHold) void {
+        self.of.leave();
+    }
+};
+
 /// Keep `value` until the innermost binding call or native frame on the stack
 /// of `realm`'s agent returns (`enterNativeFrame`): what an algorithm made for
 /// script and hands to its caller by the instance alone, across whatever runs
@@ -5591,6 +5683,30 @@ pub inline fn traceHeld(tracer: *Tracer, hold: TracedHold) void {
 /// does nothing.
 pub inline fn traceWrapperOf(tracer: *Tracer, instance: *Instance) void {
     impl.traceWrapperOf(tracer, instance);
+}
+
+/// `instance`, a platform object that is no node, gets its relevant realm's
+/// wrapper if it has none - an object that native code makes for script has none
+/// yet, one that a constructor made has - and a walk of native objects names
+/// that one to the collector (`traceWrapperOf`, inside a trace_held_nodes hook)
+/// for as long as script may ask for the object again: a style sheet's rule,
+/// which script reads from the sheet. So what is on the wrapper is on it at the
+/// next look, whoever wrote it. A full collection keeps the wrapper where the walk comes
+/// by, whatever edges the binding draws from it; a young one, which walks
+/// nothing, drops it only while script cannot tell it from a new one. The
+/// object is its wrapper's from here, and a holder that names it asks before
+/// it hands it out again whether the collector took that
+/// (instance_lifecycle.isWrapperCollected). On an error it has none, and is
+/// the caller's as before.
+///
+/// Blink: a rule's object is a traced Member of its sheet's
+/// (CSSStyleSheet::child_rule_cssom_wrappers_), and its wrapper a droppable
+/// reference of it. V8: the record's traced reference, from the start - a new
+/// object's is a handle that V8 asks nothing of and no walk can trace
+/// (young_objects.zig). JavaScriptCore, QuickJS and the test adapter drop no
+/// wrapper in a young collection, and none of their walks is there yet.
+pub inline fn wrapForWalk(instance: *Instance) Error!void {
+    return impl.wrapForWalk(instance);
 }
 
 /// Inside runtime.lifetime's `traceTree` hook - and its `dyingWith` hook,

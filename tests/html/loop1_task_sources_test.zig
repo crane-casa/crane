@@ -53,6 +53,7 @@ const expected = [_][]const u8{
     "crypto", // WebCrypto: the crypto task source
     "client_message_queue", // Service Workers: a client's client message queue
     "handle_fetch", // Service Workers: the handle fetch task source
+    "posted_task", // Prioritized Task Scheduling: the posted task task source
     // The user interaction task source's input events from outside the page,
     // queued apart (golden rule 2, approved 2026-11-27).
     "user_input",

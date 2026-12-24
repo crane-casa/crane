@@ -51,6 +51,10 @@ const items_url = blk: {
         "<script>window.mql = matchMedia('all');</script></head><body>" ++ body ++ "</body>";
 };
 
+/// The items that the filter rejects the rule for at the least: a walk matches
+/// a few before it pays (ancestor_filter.Walk.pays).
+const rejected = 199 - dom.style.ancestor_filter.Walk.least;
+
 test "take_snapshot reads the page's styles through one reader: one check of the active sheets, the ancestor filter engaged" {
     if (builtin.mode != .debug) return error.SkipZigTest;
     var h: Harness = .{};
@@ -66,7 +70,7 @@ test "take_snapshot reads the page's styles through one reader: one check of the
     const rejections = after.rejections - before.rejections;
     // Every item is in the snapshot, its text "x" named.
     try testing.expectEqual(@as(usize, 200), std.mem.count(u8, snap.text, "\"x\""));
-    if (checks > 2 or rejections < 199) std.debug.print("take_snapshot: {d} checks of the active sheets, {d} candidates rejected\n", .{ checks, rejections });
+    if (checks > 2 or rejections < rejected) std.debug.print("take_snapshot: {d} checks of the active sheets, {d} candidates rejected\n", .{ checks, rejections });
     try testing.expect(checks <= 2);
-    try testing.expect(rejections >= 199);
+    try testing.expect(rejections >= rejected);
 }

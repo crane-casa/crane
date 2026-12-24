@@ -29,6 +29,7 @@ const dictionaries = @import("dictionaries");
 const csp = @import("csp");
 const trusted_types = @import("trusted_types");
 const attribute_names = @import("attribute_names.zig");
+const element_data = @import("element_data.zig");
 const process_start = @import("process_start.zig");
 const global_settings = @import("global_settings.zig");
 const csp_violations = @import("csp_violations.zig");
@@ -499,6 +500,25 @@ pub fn isEventHandlerContentAttributeName(name: []const u8) bool {
 /// namespace and local name.
 pub fn dataForAttribute(element_namespace: ?[]const u8, element_local_name: []const u8, attribute: []const u8, attribute_namespace: ?[]const u8) ?trusted_types.attributes.AttributeData {
     return trusted_types.attributes.dataForAttribute(element_namespace, element_local_name, attribute, attribute_namespace, &isEventHandlerContentAttributeName);
+}
+
+/// The attributes in no namespace that Trusted Types has data for on some element, each a static name: every event handler's, on every element of
+/// HTML, SVG and MathML, and one on each of three kinds of element.
+const sinks: attribute_names.NameSet = names: {
+    @setEvalBranchQuota(5_000_000);
+    break :names .of(event_handler_names ++ [_][]const u8{ "srcdoc", "src", "href" });
+};
+
+/// Whether "get Trusted Type compliant attribute value" (3.7) has something to ask of a value for the attribute `name`, in no namespace, of the element
+/// whose data is `element`: 3.8 has data for it. For any other name the value is written as it is. What a direct writer of an attribute that script
+/// names (Element's `direct_setAttribute`) asks before it writes: a value that has to be asked about is the generic call's, whose policy may give
+/// another, or throw. It is a question of its own, of the name and the element's kind alone: who is told of the change says nothing of it.
+pub inline fn asksFor(element: element_data.View, name: attribute_names.NameId) bool {
+    return sinks.has(name) and hasDataFor(element, name);
+}
+
+noinline fn hasDataFor(element: element_data.View, name: attribute_names.NameId) bool {
+    return dataForAttribute(element.namespaceSlice(), element.localName(), attribute_names.staticRecord(name).local_name, null) != null;
 }
 
 /// TrustedTypePolicyFactory getAttributeType (2.3.1).

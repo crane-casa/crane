@@ -29,6 +29,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const calculation = @import("calculation");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const platform = @import("platform");
@@ -54,9 +55,12 @@ const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
 const control_labels = @import("control_labels.zig");
+const option_list = @import("option_list.zig");
+const pointer_states = @import("pointer_states.zig");
 const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
+const top_layer = @import("top_layer.zig");
 
 const Instance = runtime.Instance;
 pub const LayoutNode = platform.LayoutNode;
@@ -67,7 +71,7 @@ const ComputedStyle = css.computed_style.ComputedStyle;
 const Value = css.style_values.Value;
 
 /// Which box of a node an id names.
-pub const Pseudo = enum(u2) { none = 0, before = 1, after = 2, marker = 3 };
+pub const Pseudo = enum(u3) { none = 0, before = 1, after = 2, marker = 3, backdrop = 4 };
 
 const Heap = runtime.BrowserScope.Heap;
 const slot_shift = std.math.log2_int(usize, runtime.heap.classes.natural_alignment);
@@ -75,7 +79,7 @@ comptime {
     if (Heap.profile != .pointer32 and (Heap.layout.cage.end() - 1) >> slot_shift > std.math.maxInt(u32)) @compileError("a node's place in the window does not fit its layout id");
 }
 const address_mask: u64 = (@as(u64, 1) << 56) - 1;
-const generation_bits = 30;
+const generation_bits = 32 - @bitSizeOf(Pseudo);
 const generation_mask: u64 = (@as(u64, 1) << generation_bits) - 1;
 
 /// The window a Browser heap's slots are in (heap.heapOf's masking); 0 for
@@ -127,7 +131,7 @@ fn resolveIn(base: u64, id: LayoutNode) ?Resolved {
     const generation = runtime.SlabAllocator.generationOf(node);
     if (generation == runtime.SlabAllocator.dead_generation) return null;
     if ((generation & generation_mask) != (id.id & generation_mask)) return null;
-    const pseudo: Pseudo = @fromBackingInt(@as(u2, @truncate(id.id >> generation_bits)));
+    const pseudo: Pseudo = @fromBackingInt(@as(@typeInfo(Pseudo).@"enum".tag_type, @truncate(id.id >> generation_bits)));
     return .{ .node = node, .pseudo = pseudo };
 }
 
@@ -151,6 +155,8 @@ pub const Source = struct {
     scope: *runtime.BrowserScope,
     /// What `text` answers for a pseudo-element: valid until the next read.
     scratch: std.ArrayList(u8) = .empty,
+    /// The steps of the calculations in what `style` answered last.
+    steps: std.ArrayList(platform.LayoutStep) = .empty,
     /// The Browser's platform, which `revision` reads the environment's
     /// revision from (html.platform_state sets it with the source): a
     /// read's revision asks no supplement lookup for it.
@@ -217,6 +223,7 @@ pub const Source = struct {
             pass.numbered.deinit(self.allocator);
         }
         self.scratch.deinit(self.allocator);
+        self.steps.deinit(self.allocator);
     }
 
     /// The innermost open pass; null outside any, and in one past those kept
@@ -235,7 +242,7 @@ pub const Source = struct {
             return style_engine.computedStyle(element, null);
         };
         if (pass.last) |last| {
-            if (last.id == id.id) return try held_style.hold(element.ctx, last.held.style);
+            if (last.id == id.id) return held_style.hold(element.ctx, last.held.style);
             last.held.release();
             pass.last = null;
         }
@@ -243,7 +250,7 @@ pub const Source = struct {
         // held-style: the caller releases it, as it does the other two answers
         const held = (try style_engine.computedStyle(element, null)) orelse return null;
         errdefer held.release();
-        const kept = try held_style.hold(element.ctx, held.style);
+        const kept = held_style.hold(element.ctx, held.style);
         pass.last = .{ .id = id.id, .held = kept };
         return held;
     }
@@ -256,6 +263,17 @@ pub const Source = struct {
         if (last.id != id.id) return elementState(self, element, computed);
         if (last.state == null) last.state = elementState(self, element, computed);
         return last.state.?;
+    }
+
+    /// Whether the renderer is told that the box of an element of the style
+    /// `computed` is a size container's: once a style of the document asked for the
+    /// size of one, and where the box can be contained.
+    fn holdsSize(self: *Source, computed: *const ComputedStyle) bool {
+        const pass = self.openPass() orelse return false;
+        if (!pass.containers) return false;
+        const read: Read = .{ .style = computed };
+        if (css.container_values.sizeType(read.get(.container_type)) == null) return false;
+        return Containment.of(read, displayOf(read.display())).size != .none;
     }
 
     /// Which pseudo-elements of `element`, which `id` names, have a box: one
@@ -290,9 +308,62 @@ pub const Source = struct {
             .styleChanged = styleChanged,
             .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
+            .heldBack = heldBack,
+            .topLayer = topLayer,
+            .containerSized = containerSized,
+            .passEnds = passEnds,
         };
     }
 };
+
+/// Protocol 6.9 LayoutSource.containerSized: how large the content box of a size
+/// query container is now. The styles that asked for it are made again where they may
+/// be others (dom.style.container_sizes).
+fn containerSized(context: ?*anyopaque, document: LayoutNode, node: LayoutNode, has_box: bool, width: f64, height: f64) callconv(.c) void {
+    const self = sourceOf(context);
+    const of = (self.resolveId(document) orelse return).node;
+    const pass = self.openPass() orelse return;
+    const container = self.resolveRead(node) orelse return style_engine.containerWent(of, node.id);
+    // What is read next may be another style of the element that was read last.
+    if (pass.last) |last| last.held.release();
+    pass.last = null;
+    style_engine.layoutSaid(of, container.node, node.id, if (has_box) .{ .width = width, .height = height } else null) catch noteOutOfMemory(self);
+}
+
+/// Protocol 6.9 LayoutSource.passEnds: what the renderer has left to read when
+/// nothing was reported.
+fn passEnds(context: ?*anyopaque, document: LayoutNode) callconv(.c) platform.LayoutRest {
+    const self = sourceOf(context);
+    const of = (self.resolveId(document) orelse return .nothing).node;
+    const pass = self.openPass() orelse return .nothing;
+    const rest = style_engine.layoutEnds(of);
+    if (rest == .whole) pass.containers = true;
+    if (pass.last) |last| last.held.release();
+    pass.last = null;
+    return rest;
+}
+
+/// The elements of the document's top layer, the lowest first (protocol 6.9
+/// LayoutSource.topLayer), those that wait to leave it among them (CSS Position 4
+/// 3.3): they are rendered there while their `overlay` is auto. One that is in
+/// it twice - a popover that is made fullscreen - is where it came last.
+fn topLayer(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
+    const resolved = sourceOf(context).resolveRead(id) orelse return 0;
+    const layer = (top_layer.ofDocument(resolved.node, false) catch null) orelse return 0;
+    const entries = layer.entries.items;
+    var count: u32 = 0;
+    for (entries, 0..) |entry, i| {
+        const node = entry.node() orelse continue;
+        if (!entry.isTopLayerMember()) continue;
+        const again = for (entries[i + 1 ..]) |later| {
+            if (later.isTopLayerMember() and later.node() == node) break true;
+        } else false;
+        if (again) continue;
+        if (count < capacity) out[count] = idOf(node, .none);
+        count += 1;
+    }
+    return count;
+}
 
 /// The most passes `Source` keeps a reader for at once: a document's, and
 /// the few another document's may nest (none does today).
@@ -353,6 +424,9 @@ const Pass = struct {
     recalculation: ?script_timing.StyleWork = null,
     /// The layout the pass is from there on, ended with the pass.
     layout: ?script_timing.StyleWork = null,
+    /// The document's styles ask how large its size containers are, so the
+    /// renderer is told which boxes are some (LayoutStyle.size_container).
+    containers: bool = false,
 
     /// The longest list `numbered` is kept with.
     const numbered_kept = 64;
@@ -414,6 +488,7 @@ fn beginPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
     if (base.node_type != NodeBase.DOCUMENT_NODE) return;
     pass.document_base = base;
     pass.document_key = base.keyAsDocument();
+    pass.containers = style_engine.asksForContainers(resolved.node);
 }
 
 /// A read about to read a style: the innermost pass's scope, opened now if
@@ -424,7 +499,7 @@ fn openPassScope(self: *Source) void {
     if (pass.scope != null) return;
     const document = pass.document orelse return;
     if (pass.reader == null) pass.reader = .init(self.allocator);
-    pass.scope = pass.reader.?.open(document);
+    pass.scope = pass.reader.?.openInLayout(document);
     // A walk that lays out inside its own scope has the reader, for the pass.
     if (pass.scope.?.reader()) |reader| reader.recalculation = &pass.recalculation;
 }
@@ -484,6 +559,7 @@ fn endPassOf(self: *Source) void {
     self.pass_depth -= 1;
     if (self.pass_depth >= pass_capacity) return;
     const pass = &self.passes[self.pass_depth];
+    if (pass.containers) if (pass.document) |document| style_engine.layoutEnded(document);
     pass.document = null;
     pass.document_base = null;
     if (pass.last) |last| last.held.release();
@@ -519,17 +595,40 @@ pub fn changed(node: *Instance, reason: platform.InvalidationReason) void {
     const document_base = if (base.node_type == NodeBase.DOCUMENT_NODE) base else base.getNodeDocument() orelse return;
     const document = document_base.registeredInstance() orelse return;
     if (!refcount.layoutWatched(document)) return;
-    const send = style_hooks.layoutChanged() orelse return;
-    send(document, node, reason, null);
+    tell(document, base, node, reason, null);
 }
 
 /// `changed` for a caller that has the node's document, which is laid out: its
 /// counts say so.
 pub fn changedIn(document_base: *NodeBase, node: *Instance, reason: platform.InvalidationReason) void {
-    const send = style_hooks.layoutChanged() orelse return;
     const document = document_base.registeredInstance() orelse return;
-    if (builtin.mode == .debug) if (bridge.getNodeBase(node)) |base| if (base != document_base and base.getNodeDocument() != document_base) invariant.fail(@src(), "a layout is told of a node of another document");
-    send(document, node, reason, null);
+    const base = bridge.getNodeBase(node) orelse return;
+    if (builtin.mode == .debug) if (base != document_base and base.getNodeDocument() != document_base) invariant.fail(@src(), "a layout is told of a node of another document");
+    tell(document, base, node, reason, null);
+}
+
+/// Tell the platform's layout, through html's hook, of a change of `node`, whose base is `base`, and note what it answers: a child list, or a
+/// Text's data, that it reads again anyway is told no more until it has (NodeBase.ChildFacts.layout_told; GitHub #1125).
+///
+/// The mark rests on this: a layout that was told keeps boxes made from the list only until its next pass, and that pass reads the list. Where it
+/// does not read it - the node is not displayed, or out of the document, its contents are skipped, its slot has other nodes - it has no box made
+/// from it either, and the pass that makes one reads it then. So the mark of such a node may stand for as long as it has none.
+fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.InvalidationReason, child: ?*Instance) void {
+    const send = style_hooks.layoutChanged() orelse return;
+    if (!send(document, node, reason, child)) return;
+    switch (reason) {
+        // (A Document's children change seldom, and one that leaves may be all there is: `refcount.DocumentCounts.left` asks whether the parent
+        // is connected.)
+        .tree, .inserted, .removed => if (base.child_facts.leaf or base.node_type == NodeBase.DOCUMENT_NODE) return,
+        .text => if (!base.child_facts.leaf) return,
+        .style, .attribute, .inherited, .adopted => return,
+    }
+    base.child_facts.layout_told = true;
+}
+
+/// The layout has read the child list of `base`, or its data if it is a Text: it is told of the next change there again.
+inline fn readNow(base: *NodeBase) void {
+    base.child_facts.layout_told = false;
 }
 
 /// A value the children of `element` inherit or read moved, and `element` has
@@ -557,12 +656,50 @@ pub fn childChanged(parent: *NodeBase, child: *NodeBase, reason: platform.Invali
     const document = document_base.registeredInstance() orelse return;
     if (!refcount.layoutWatched(document)) return;
     const instance = parent.registeredInstance() orelse return;
-    const send = style_hooks.layoutChanged() orelse return;
     const boxed = switch (child.node_type) {
         NodeBase.ELEMENT_NODE, NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE => child.registeredInstance(),
         else => null,
     };
-    send(document, instance, reason, boxed);
+    tell(document, parent, instance, reason, boxed);
+}
+
+/// `element`, of `document`, is scrolled (html.layout_reads setScrollPosition): its removal has a place to end.
+pub fn markScrolled(document: *Instance, element: *Instance) void {
+    pointer_states.markDesignation(document, element);
+    const base = bridge.getNodeBase(document) orelse return;
+    if (base.node_type == NodeBase.DOCUMENT_NODE) base.documentBits().scrolled_seen = true;
+}
+
+/// DOM "remove", for a subtree with an element in it that was scrolled: its place ends when it leaves the document (GitHub #640), so the layout
+/// hears of it, though the children of `old_parent` are ones that it reads again anyway (`tell`). Document registers it with the steps of the
+/// other states that name an element (NodeBase.ChildFacts.designated).
+pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
+    // The removal's root alone, and from a document (the step's filter, dom.node_steps).
+    if (node.parent_node != null or node.node_type != NodeBase.ELEMENT_NODE) return false;
+    const parent = old_parent orelse return false;
+    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
+    const document = parent.getNodeDocument() orelse return false;
+    if (!document.documentBitsConst().scrolled_seen or !parent.child_facts.layout_told or !holdsDesignated(node)) return false;
+    childChanged(parent, node, .removed);
+    return true;
+}
+
+/// Whether an element of `root`'s subtree, or of a shadow tree in it, was ever scrolled, or named otherwise.
+fn holdsDesignated(root: *NodeBase) bool {
+    var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| if (node.child_facts.designated) return true;
+    return false;
+}
+
+/// `root`, which is in no tree but its own, goes from `document_base`, which is laid out, to another document, with everything in it (`.adopted`).
+pub fn wentElsewhere(document_base: *NodeBase, root: *NodeBase) void {
+    const document = document_base.registeredInstance() orelse return;
+    const send = style_hooks.layoutChanged() orelse return;
+    var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| {
+        // One that had a box has a style state (`style`). (A Text's box is no fact of this bit's.)
+        if (node.child_facts.styled) _ = send(document, node.registeredInstance() orelse continue, .adopted, null);
+    }
 }
 
 /// `changed` for a node the caller has as a NodeBase.
@@ -570,9 +707,7 @@ pub fn changedNode(node: *NodeBase, reason: platform.InvalidationReason) void {
     const document_base = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.getNodeDocument() orelse return;
     const document = document_base.registeredInstance() orelse return;
     if (!refcount.layoutWatched(document)) return;
-    const instance = node.registeredInstance() orelse return;
-    const send = style_hooks.layoutChanged() orelse return;
-    send(document, instance, reason, null);
+    tell(document, node, node.registeredInstance() orelse return, reason, null);
 }
 
 fn sourceOf(context: ?*anyopaque) *Source {
@@ -606,20 +741,46 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
             // read (`styleChanged`): it was told so now.
             if (element_style.existingOf(node)) |state| state.layout.listed(pseudos.before, pseudos.after, pseudos.marker);
         } else |_| noteOutOfMemory(source);
+        if (pseudos.backdrop) list.add(idOf(node, .backdrop));
         if (pseudos.marker) list.add(idOf(node, .marker));
         if (pseudos.before) list.add(idOf(node, .before));
-        if (shadows.rootForHost(node)) |shadow| {
-            if (bridge.getNodeBase(shadow)) |shadow_base| list.childNodes(shadow_base);
-        } else if (slotted(base)) |slot| {
-            for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| if (a11y.instance(assigned)) |n| list.add(idOf(n, .none));
-        } else {
-            list.childNodes(base);
+        switch (listOf(node, base)) {
+            .children_of => |parent| list.childNodes(parent),
+            .assigned_to => |slot| for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| if (a11y.instance(assigned)) |n| list.add(idOf(n, .none)),
+            .nothing => {},
         }
         if (pseudos.after) list.add(idOf(node, .after));
     } else if (base.node_type == NodeBase.DOCUMENT_NODE or base.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE) {
         list.childNodes(base);
     }
     return list.count;
+}
+
+/// What the flat tree has under an element: a host's shadow tree, a slot's
+/// assigned nodes, the children of any other.
+const List = union(enum) { children_of: *NodeBase, assigned_to: *slots.SlotState, nothing };
+
+fn listOf(node: *Instance, base: *NodeBase) List {
+    if (shadows.rootForHost(node)) |shadow| return if (bridge.getNodeBase(shadow)) |of_shadow| .{ .children_of = of_shadow } else .nothing;
+    return if (slotted(base)) |slot| .{ .assigned_to = slot } else .{ .children_of = base };
+}
+
+/// Protocol 6.9 LayoutSource.heldBack: whether the next change of the child list that `children` reads for `id`, or of a Text's data, would be
+/// told nobody (`tell`); with `all`, of anything in it (`labelsRead`).
+fn heldBack(context: ?*anyopaque, id: LayoutNode, all: bool) callconv(.c) bool {
+    const resolved = sourceOf(context).resolveRead(id) orelse return false;
+    if (resolved.pseudo != .none) return false;
+    const base = resolved.nodeBase() orelse return false;
+    if (base.node_type != NodeBase.ELEMENT_NODE) return base.child_facts.layout_told;
+    if (all) {
+        var at: ?*NodeBase = base;
+        while (at) |node| : (at = refcount.nextInTree(base, node)) if (node.child_facts.layout_told) return true;
+        return false;
+    }
+    return switch (listOf(resolved.node, base)) {
+        .children_of => |parent| parent.child_facts.layout_told,
+        .assigned_to, .nothing => false,
+    };
 }
 
 /// A slot with assigned nodes: its flat-tree children are those (CSS
@@ -640,6 +801,7 @@ const Collector = struct {
     }
 
     fn childNodes(self: *Collector, base: *NodeBase) void {
+        readNow(base);
         var at = base.firstChild();
         while (at) |current| : (at = current.next_sibling) {
             if (a11y.instance(current)) |n| self.add(idOf(n, .none));
@@ -653,6 +815,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .before => return .before,
         .after => return .after,
         .marker => return .marker,
+        .backdrop => return .backdrop,
         .none => {},
     }
     const base = resolved.nodeBase() orelse return .none;
@@ -671,8 +834,15 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return .empty;
     switch (resolved.pseudo) {
-        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse buttonLabel(resolved.node)),
-        .marker => return .empty,
+        .none => {
+            if (character_data.dataOf(resolved.node)) |data| {
+                if (resolved.nodeBase()) |base| readNow(base);
+                return platform.Str.from(data);
+            }
+            noteAttributesRead(resolved);
+            return platform.Str.from(buttonLabel(resolved.node) orelse optionLabels(source, resolved));
+        },
+        .marker, .backdrop => return .empty,
         .before, .after => {},
     }
     openPassScope(source);
@@ -697,9 +867,9 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
 
 /// What a button made with `<input>` says (HTML 15.5.12): "the text of the
 /// element's value attribute, if any, or text derived from the element's type
-/// attribute". Empty for any other node.
-fn buttonLabel(node: *Instance) []const u8 {
-    if (node.stateAs(interfaces.HTMLInputElement.State) == null) return "";
+/// attribute". Null for any other node, empty for any other input.
+fn buttonLabel(node: *Instance) ?[]const u8 {
+    if (node.stateAs(interfaces.HTMLInputElement.State) == null) return null;
     const button_type = a11y.attribute(node, "type") orelse return "";
     const derived = if (std.ascii.eqlIgnoreCase(button_type, "submit"))
         control_labels.submit
@@ -709,11 +879,45 @@ fn buttonLabel(node: *Instance) []const u8 {
     return a11y.attribute(node, "value") orelse derived;
 }
 
+/// What a select shows its list by (HTML 15.5.16), a line for each option and
+/// group with what it is in front (platform.LayoutLabel). Empty for any other node.
+fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
+    const select = resolved.nodeBase() orelse return "";
+    if (!option_list.isSelect(select)) return "";
+    source.scratch.clearRetainingCapacity();
+    labelsRead(select);
+    option_list.writeLabels(select, markOf, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        return "";
+    };
+    return source.scratch.items;
+}
+
+/// The layout has read what `select` has in it, for one box: it is told of the next change of each list and text there again (`readNow`), and of
+/// an attribute of what is there, one of which is a label (`noteAttributesRead`).
+fn labelsRead(select: *NodeBase) void {
+    const counts = refcount.countsOfDocumentNode(select.documentBase() orelse return) orelse return;
+    var at: ?*NodeBase = select;
+    while (at) |node| : (at = refcount.nextInTree(select, node)) {
+        readNow(node);
+        if (node.node_type == NodeBase.ELEMENT_NODE) counts.boxReads(element_data.ofElement(node).name);
+    }
+}
+
+fn markOf(what: option_list.Of) u8 {
+    return switch (what) {
+        .option => platform.LayoutLabel.option,
+        .option_in_group => platform.LayoutLabel.option_in_group,
+        .group => platform.LayoutLabel.group,
+    };
+}
+
 fn pseudoName(pseudo: Pseudo) []const u8 {
     return switch (pseudo) {
         .before => "before",
         .after => "after",
         .marker => "marker",
+        .backdrop => "backdrop",
         .none => "",
     };
 }
@@ -736,9 +940,19 @@ fn attribute(context: ?*anyopaque, id: LayoutNode, attribute_name: platform.Str,
     present.* = false;
     const resolved = sourceOf(context).resolveRead(id) orelse return .empty;
     if (resolved.pseudo != .none) return .empty;
+    noteAttributesRead(resolved);
     const value = a11y.attribute(resolved.node, attribute_name.slice()) orelse return .empty;
     present.* = true;
     return platform.Str.from(value);
+}
+
+/// The layout reads an attribute of the element, or what one decides, there or not: it hears of a change of an attribute of any element of the
+/// name from here on (refcount.DocumentCounts.boxed_kinds).
+fn noteAttributesRead(resolved: Resolved) void {
+    const base = resolved.nodeBase() orelse return;
+    const data = element_data.ofNode(base) orelse return;
+    const counts = refcount.countsOfDocumentNode(base.documentBase() orelse return) orelse return;
+    counts.boxReads(data.name);
 }
 
 fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) bool {
@@ -750,8 +964,16 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         return false;
     }) orelse return false;
     defer held.release();
-    fill(held.style, out);
+    source.steps.clearRetainingCapacity();
+    fill(held.style, .{ .steps = &source.steps, .allocator = source.allocator }, out) catch {
+        noteOutOfMemory(source);
+        return false;
+    };
     const state = element_style.existingOf(resolved.node);
+    // The layout is told of an element that comes to the document by its style only if it has a style state (invalidation.markInserted):
+    // any other has no box yet.
+    if (builtin.mode == .debug and resolved.pseudo == .none) invariant.assert(state != null, @src());
+    if (resolved.pseudo == .backdrop) out.top_layer = true;
     if (resolved.pseudo == .none) {
         const now = source.stateOf(id, resolved.node, held.style);
         out.line_if_empty = now.line_if_empty;
@@ -759,6 +981,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.picker_open = now.picker_open;
         out.details = now.details;
         out.details_open = now.details_open;
+        out.size_container = source.holdsSize(held.style);
         // What was answered is the layout's now (`styleChanged`).
         if (state) |s| s.layout.answered(now.bits());
     } else if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
@@ -784,14 +1007,12 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
-        const kept = held_style.hold(element.ctx, held.style) catch {
-            pass.numbered.swapRemoveAt(entry.index);
-            return 0;
-        };
-        entry.key_ptr.* = .{ .held = kept, .state = now };
+        entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
     }
-    // The layout has it by its number (`styleChanged`).
-    if (element_style.existingOf(element)) |state| state.layout.answered(now.bits());
+    // The layout has it by its number (`styleChanged`), and so it has a style state (as in `style`).
+    const state = element_style.existingOf(element);
+    if (builtin.mode == .debug) invariant.assert(state != null, @src());
+    if (state) |s| s.layout.answered(now.bits());
     return @intCast(entry.index + 1);
 }
 
@@ -819,7 +1040,13 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
     const state = element_style.existingOf(element) orelse return true;
     switch (resolved.pseudo) {
         .none => {
-            inline for (.{ "before", "after", "marker" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
+            if (source.holdsSize(held.style)) {
+                // Its pseudo-elements are in it: which it has, and as what, is read
+                // when the layout knows how large it is.
+                if (state.pseudo.items.len != 0 or (state.cached orelse return true).generated != element_style.Generated{}) changed(element, .inherited);
+                return state.layout.own or source.stateOf(id, element, held.style).bits() != state.layout.state;
+            }
+            inline for (.{ "before", "after", "marker", "backdrop" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
                 const pseudo = (style_engine.computedStyle(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
@@ -943,6 +1170,7 @@ fn editingRoot(element: *runtime.Instance) bool {
 fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.NaturalSize {
     const resolved = sourceOf(context).resolveRead(id) orelse return .{};
     if (resolved.pseudo != .none) return .{};
+    noteAttributesRead(resolved);
     const data = element_data.of(resolved.node) orelse return .{};
     if (std.mem.eql(u8, data.localName(), "object")) return .{ .nested_content = embedded_rendering.representsNestedContent(resolved.node) };
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
@@ -974,14 +1202,16 @@ fn quirksMode(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Quirks
 /// parts. `tree`: its DOM tree version, which every mutation of what is in it
 /// moves (refcount.layoutAsks) - and while the document is laid out each
 /// one is reported as it happens (`changed`). `document`: what may change any box and is reported by no
-/// node - its style engine's generation and sheets version (a style sheet,
+/// node - its style engine's generation (a style sheet,
 /// a media query, a font), its slot version (an assignment the style
 /// invalidation could not narrow), its style tree version (a mutation the
 /// style invalidation left to the whole document: StyleEngine.
 /// styleTreeVersion, the tree version less the changes it handled), its
 /// environment revision, the viewport and the host's emulated media and
 /// screen (`pulledFrom`). A style change the invalidation narrowed moves
-/// neither: each element it reaches is reported (`changed`).
+/// neither: each element it reaches is reported (`changed`). Nor does a sheet
+/// that came to one tree or left it: the active sheets are made again now, which
+/// reports whom that reaches (StyleEngine.sheetsForLayout; GitHub #1123).
 fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision) callconv(.c) void {
     out.* = .{};
     const resolved = sourceOf(context).resolveId(id) orelse return;
@@ -993,7 +1223,9 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     out.tree = refcount.layoutAsks(document) orelse 0;
     var mix: u64 = 0x6c61796f7574;
     const engine = style_hooks.engineOf(document);
+    var sheets: u64 = 0;
     if (engine) |e| {
+        sheets = e.sheetsForLayout(document);
         e.layoutAsks();
         mix = combine(mix, e.styleTreeVersionFrom(version));
     } else {
@@ -1003,7 +1235,7 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     const source = sourceOf(context);
     const environment = if (source.browser) |browser| platform.cssEnvironmentRevision(browser, tabOf(document)) else style_hooks.environmentRevision(document);
     mix = combine(mix, environment);
-    mix = combine(mix, pulledFrom(source, engine));
+    mix = combine(mix, pulledFrom(source, engine, sheets));
     // The viewport: innerWidth and innerHeight, what the media values'
     // width and height are (viewportSize) - read alone, not through the
     // whole media environment, which every read would pay for - and the
@@ -1026,16 +1258,25 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
 /// #585), as one number: a renderer that
 /// kept the document's layout current reads this alone while no report
 /// came, where it read the whole revision on every geometry read.
+///
+/// And whether every style of the document is stale (the style tree version,
+/// as in `revision`): a mutation that the style invalidation left to the whole
+/// document may be one that nobody told the layout of - in a parent whose list
+/// it reads again anyway, of an attribute that no box is made from, a class - and
+/// may change any element's style all the same: that of `body:has(:is(html i))`'s
+/// paragraph, for an `i` that comes into a hidden element (GitHub #1125).
 fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     const source = sourceOf(context);
     const resolved = source.resolveId(id) orelse return 0;
-    const inputs = pulledFrom(source, style_hooks.engineOf(resolved.node));
+    const engine = style_hooks.engineOf(resolved.node);
+    const version = refcount.treeVersion(resolved.node) orelse 0;
+    const inputs = combine(pulledFrom(source, engine, if (engine) |e| e.sheets_version else 0), if (engine) |e| e.styleTreeVersionFrom(version) else version);
     // Not an input of any box: `revision` asks what it moved.
     return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
 }
 
 /// What may change any box of a document that no report names: its style
-/// engine's generation, sheets version and slot version (a style sheet, a
+/// engine's generation, `sheets` and slot version (a style sheet, a
 /// media query, a font; an assignment the style invalidation could not
 /// narrow), read from the engine, and its Browser's layout inputs (Navigables.
 /// layout_inputs: a top-level traversable's viewport, a requested window
@@ -1047,11 +1288,11 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
 /// read again (kit/html_layout `Layout.invalidate`, `passed`). A style
 /// change the invalidation narrowed moves none of these: each element it
 /// reaches is reported (`changed`).
-fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine) u64 {
+fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine, sheets: u64) u64 {
     var mix: u64 = 0x70756c6c6564;
     if (engine) |e| {
         mix = combine(mix, e.layoutGeneration());
-        mix = combine(mix, e.sheets_version);
+        mix = combine(mix, sheets);
         mix = combine(mix, e.slotVersion());
     }
     const navigables = browser_state.existingNavigablesIn(source.scope);
@@ -1149,7 +1390,9 @@ pub const layout_longhands = [_]Longhand{
     .writing_mode,             .baseline_shift,       .alignment_baseline, .list_style_position,
     .aspect_ratio,             .content_visibility,   .contain,            .contain_intrinsic_width,
     .contain_intrinsic_height, .margin_trim,          .appearance,         .content,
-    .container_type,           .overflow_clip_margin, .baseline_source,    .table_layout,
+    .container_type,           .overflow_clip_margin, .overlay,            .baseline_source,
+    .table_layout,             .flex_direction,       .flex_wrap,          .column_gap,
+    .list_style_type,          .list_style_image,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1242,12 +1485,8 @@ pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) 
     return false;
 }
 
-/// `computed`'s values as a layout reads them (platform.LayoutStyle): CSS's
-/// computed values typed, nothing resolved against a box.
-pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
-    const computed: Read = .{ .style = style_values };
-    const display = computed.display();
-    out.display = .{
+fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
+    return .{
         .box = switch (display.box) {
             .normal => .normal,
             .none => .none,
@@ -1272,6 +1511,27 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
         .internal = @fromBackingInt(@as(u8, @backingInt(display.internal))),
         .was_inline = display.was_inline,
     };
+}
+
+/// `computed`'s values as a layout reads them (platform.LayoutStyle): CSS's
+/// computed values typed, nothing resolved against a box.
+///
+/// Its calculations' steps go after what `calculations` has, and are `out`'s
+/// until that changes.
+pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    const computed: Read = .{ .style = style_values };
+    out.display = displayOf(computed.display());
+    if (out.display.inner == .flex) {
+        out.flex_direction = switch (computed.keyword(.flex_direction)) {
+            .row_reverse => .row_reverse,
+            .column => .column,
+            .column_reverse => .column_reverse,
+            else => .row,
+        };
+        out.flex_wraps = computed.keyword(.flex_wrap) != .nowrap;
+        const gap = computed.get(.column_gap);
+        if (gap != .keyword) out.column_gap = try calculations.size(gap);
+    }
     out.position = switch (computed.keyword(.position)) {
         .relative => .relative,
         .absolute => .absolute,
@@ -1291,12 +1551,12 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
         else => .none,
     };
     out.box_sizing = if (computed.keyword(.box_sizing) == .border_box) .border_box else .content_box;
-    out.width = size(computed.get(.width));
-    out.height = size(computed.get(.height));
-    out.min_width = size(computed.get(.min_width));
-    out.min_height = size(computed.get(.min_height));
-    out.max_width = size(computed.get(.max_width));
-    out.max_height = size(computed.get(.max_height));
+    out.width = try calculations.size(computed.get(.width));
+    out.height = try calculations.size(computed.get(.height));
+    out.min_width = try calculations.size(computed.get(.min_width));
+    out.min_height = try calculations.size(computed.get(.min_height));
+    out.max_width = try calculations.size(computed.get(.max_width));
+    out.max_height = try calculations.size(computed.get(.max_height));
     // `auto` min sizes are 0 for a block (CSS Sizing 3 4.5; a flex or grid
     // item's automatic minimum is phase 3's).
     if (out.min_width.kind == .auto) out.min_width = LayoutLength.fixed(0);
@@ -1308,9 +1568,9 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
         .{ .margin_left, .padding_left, .left, .border_left_width },
     };
     inline for (sides, 0..) |side, i| {
-        out.margin[i] = size(computed.get(side[0]));
-        out.padding[i] = size(computed.get(side[1]));
-        out.inset[i] = size(computed.get(side[2]));
+        out.margin[i] = try calculations.size(computed.get(side[0]));
+        out.padding[i] = try calculations.size(computed.get(side[1]));
+        out.inset[i] = try calculations.size(computed.get(side[2]));
         // Backgrounds 3 3.3: a none or hidden side has a used width of 0.
         out.border[i] = if (computed.undrawnBorderWidth(side[3])) 0 else px(computed.get(side[3]));
     }
@@ -1322,6 +1582,9 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
         else => .visible,
     };
     out.pointer_events_none = computed.keyword(.pointer_events) == .none;
+    // CSS Position 4 3.4: `overlay: auto` is what an element in the top layer has,
+    // the user agent's to set alone.
+    out.top_layer = computed.keyword(.overlay) == .auto and (out.position == .absolute or out.position == .fixed);
     const z = computed.get(.z_index);
     out.z_index_auto = z != .integer;
     out.z_index = if (z == .integer) z.integer else 0;
@@ -1344,7 +1607,7 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
     out.letter_spacing = px(computed.get(.letter_spacing));
     out.word_spacing = px(computed.get(.word_spacing));
     const indent = computed.get(.text_indent);
-    out.text_indent = if (indent == .indent) size(indent.indent.offset) else size(indent);
+    out.text_indent = try calculations.size(if (indent == .indent) indent.indent.offset else indent);
     out.text_align = switch (computed.keyword(.text_align)) {
         .end => .end,
         .left, ._webkit_left => .left,
@@ -1403,8 +1666,8 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
             else => .baseline,
         } },
         else => blk: {
-            const length = size(shift);
-            if (length.kind == .length and (length.px != 0 or length.percent != 0)) break :blk .{ .kind = .length, .length = length };
+            const length = try calculations.size(shift);
+            if (length.kind == .length and (length.px != 0 or length.percent != 0 or length.step_count != 0)) break :blk .{ .kind = .length, .length = length };
             break :blk .{ .kind = switch (computed.keyword(.alignment_baseline)) {
                 .text_top => .text_top,
                 .text_bottom => .text_bottom,
@@ -1421,11 +1684,15 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
     out.appearance_none = computed.keyword(.appearance) == .none;
     out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
     out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
+    out.list_style_none = out.display.list_item and isNone(computed.get(.list_style_type)) and isNone(computed.get(.list_style_image));
     aspectRatio(computed.get(.aspect_ratio), out);
     out.content_visibility_hidden = computed.keyword(.content_visibility) == .hidden;
     const containment: Containment = .of(computed, out.display);
     out.size_containment = containment.size;
     out.contained = containment.any;
+    // CSS Conditional 5 5.1: a size query container is an independent formatting
+    // context.
+    if (containment.size != .none and out.display.inner == .flow and css.container_values.sizeType(computed.get(.container_type)) != null) out.display.inner = .flow_root;
     // A box that skips its contents holds what it would have (the layout asks
     // these two alone), whether the containments have an effect on it or not.
     out.paint_containment = containment.paint or out.content_visibility_hidden;
@@ -1443,6 +1710,10 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
         .block_start => out.margin_trim_block_start = true,
         .block_end => out.margin_trim_block_end = true,
         else => {},
+    }
+    if (calculations.steps.items.len != 0) {
+        out.steps = calculations.steps.items.ptr;
+        out.step_count = @intCast(calculations.steps.items.len);
     }
 }
 
@@ -1473,11 +1744,6 @@ fn px(value: Value) f64 {
     };
 }
 
-/// A computed size, margin, padding, inset or other <length-percentage>
-/// (CSS Values 4 10.10: a computed calc() is a sum of a length and a
-/// percentage, which LayoutLength carries; one that is not - min(), max()
-/// and clamp() of a percentage - is taken as its first argument's
-/// (APPROXIMATION)).
 /// The containment active on a box (CSS Contain 2 2): `contain`'s, what
 /// content-visibility turns on (layout, style and paint, and size while it
 /// hides the contents; section 4) and what a size query container has
@@ -1555,76 +1821,125 @@ fn containIntrinsic(value: Value) f64 {
     };
 }
 
-pub fn size(value: Value) LayoutLength {
-    return switch (value) {
-        .length => |l| switch (l.unit) {
-            .px => LayoutLength.fixed(bounded(l.value)),
-            .percent => LayoutLength.percentage(bounded(l.value)),
-            else => .{},
-        },
-        .number => |n| LayoutLength.fixed(bounded(n)),
-        .keyword => |k| switch (k) {
-            .none => .{ .kind = .none },
-            .min_content => .{ .kind = .min_content },
-            .max_content => .{ .kind = .max_content },
-            .fit_content => .{ .kind = .fit_content },
-            .stretch => .{ .kind = .stretch },
-            else => .{},
-        },
-        .calculation => |expression| calc(expression.root),
-        else => .{},
-    };
+/// The <length-percentage> `value`'s used px where percentages are of `basis`;
+/// 0 for a keyword.
+pub fn usedLength(allocator: std.mem.Allocator, value: Value, basis: f64) f64 {
+    var steps: std.ArrayList(platform.LayoutStep) = .empty;
+    defer steps.deinit(allocator);
+    const calculations: Calculations = .{ .steps = &steps, .allocator = allocator };
+    const length = calculations.size(value) catch return 0;
+    if (length.kind != .length) return 0;
+    if (length.step_count == 0) return bounded(length.px + length.percent / 100 * basis);
+    return bounded(calculation.evaluate(steps.items, basis));
 }
 
-fn calc(root: *const css.math_values.Node) LayoutLength {
-    var out: LayoutLength = .{ .kind = .length };
-    if (!linear(root, 1, &out)) {
-        out = .{ .kind = .length };
-        var first = root;
-        while (first.children.len > 0 and (first.tag == .min or first.tag == .max or first.tag == .clamp)) first = first.children[if (first.tag == .clamp) 1 else 0];
-        if (!linear(first, 1, &out)) return .{};
-    }
-    // CSS Values 4 10.9.2: "Any operation with at least one NaN argument
-    // produces NaN", infinity less infinity does, and NaN is "censored into a
-    // zero value".
-    if (std.math.isNan(out.px + out.percent)) return .{ .kind = .length, .has_percent = out.has_percent };
-    out.px = bounded(out.px);
-    out.percent = bounded(out.percent);
-    return out;
-}
+/// Where the steps of a style's calculations go (LayoutStyle.steps).
+const Calculations = struct {
+    steps: *std.ArrayList(platform.LayoutStep),
+    allocator: std.mem.Allocator,
 
-/// Accumulate `node` times `scale` into `out` when it is linear in px and
-/// percentages.
-fn linear(node: *const css.math_values.Node, scale: f64, out: *LayoutLength) bool {
-    switch (node.tag) {
-        .numeric => switch (node.numeric.unit) {
-            .px => out.px += scale * node.numeric.value,
-            .percent => {
-                out.percent += scale * node.numeric.value;
-                out.has_percent = true;
+    const Error = std.mem.Allocator.Error;
+
+    /// A computed size, margin, padding, inset or other <length-percentage>.
+    fn size(self: Calculations, value: Value) Error!LayoutLength {
+        return switch (value) {
+            .length => |l| switch (l.unit) {
+                .px => LayoutLength.fixed(bounded(l.value)),
+                .percent => LayoutLength.percentage(bounded(l.value)),
+                else => .{},
             },
-            .number => return node.numeric.value == 0,
-            else => return false,
-        },
-        .sum => for (node.children) |child| {
-            if (!linear(child, scale, out)) return false;
-        },
-        .negate => return node.children.len == 1 and linear(node.children[0], -scale, out),
-        .product => {
-            var factor: f64 = scale;
-            var term: ?*const css.math_values.Node = null;
-            for (node.children) |child| {
-                if (child.tag == .numeric and child.numeric.unit == .number) {
-                    factor *= child.numeric.value;
-                } else if (term == null) {
-                    term = child;
-                } else return false;
-            }
-            return if (term) |t| linear(t, factor, out) else false;
-        },
-        else => return false,
+            .number => |n| LayoutLength.fixed(bounded(n)),
+            .keyword => |k| switch (k) {
+                .none => .{ .kind = .none },
+                .min_content => .{ .kind = .min_content },
+                .max_content => .{ .kind = .max_content },
+                .fit_content => .{ .kind = .fit_content },
+                .stretch => .{ .kind = .stretch },
+                else => .{},
+            },
+            .calculation => |expression| self.calculated(expression.root),
+            else => .{},
+        };
     }
-    return true;
+
+    /// CSS Values 4 10.11: what a calculation computes to is its simplified
+    /// tree (10.10.1). A sum of a length and a percentage is a LayoutLength;
+    /// any other, `min(100%, 300px)`, is steps.
+    fn calculated(self: Calculations, root: *const css.math_values.Node) Error!LayoutLength {
+        var list: calculation.List = .begin(self.steps, self.allocator);
+        var has_percent = false;
+        write(&list, root, &has_percent) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // It has something that no style and no size says (an anchor), or
+            // more than any page writes: as `auto`.
+            error.Unknown, error.TooDeep => {
+                self.steps.shrinkRetainingCapacity(list.start);
+                return .{};
+            },
+        };
+        const made = list.made();
+        if (made.len == 1 or !has_percent) {
+            const sum: platform.LayoutStep = if (made.len == 1) made[0] else .{ .px = calculation.evaluate(made, 0) };
+            self.steps.shrinkRetainingCapacity(list.start);
+            // CSS Values 4 10.9.2: "Any operation with at least one NaN argument
+            // produces NaN", infinity less infinity does, and NaN is "censored
+            // into a zero value".
+            if (std.math.isNan(sum.px + sum.percent)) return .{ .kind = .length, .has_percent = has_percent };
+            return .{ .kind = .length, .has_percent = has_percent, .px = bounded(sum.px), .percent = bounded(sum.percent) };
+        }
+        const last = std.math.maxInt(u16);
+        if (self.steps.items.len > last) {
+            self.steps.shrinkRetainingCapacity(list.start);
+            return .{};
+        }
+        return .{ .kind = .length, .has_percent = true, .first_step = @intCast(list.start), .step_count = @intCast(made.len) };
+    }
+
+    /// The steps of `node`, whose lengths are px by now.
+    fn write(list: *calculation.List, node: *const css.math_values.Node, has_percent: *bool) (calculation.List.Error || error{Unknown})!void {
+        switch (node.tag) {
+            .numeric => switch (node.numeric.unit) {
+                .percent => {
+                    has_percent.* = true;
+                    try list.value(0, node.numeric.value);
+                },
+                // The unit that its kind is counted in, or none.
+                .number, .px, .deg, .s, .hz, .dppx => try list.value(node.numeric.value, 0),
+                else => return error.Unknown,
+            },
+            .negate, .invert => {
+                try write(list, node.children[0], has_percent);
+                try if (node.tag == .negate) list.negate() else list.invert();
+            },
+            .sum, .product, .min, .max => for (node.children, 0..) |child, i| {
+                try write(list, child, has_percent);
+                if (i > 0) try switch (node.tag) {
+                    .sum => list.add(),
+                    .product => list.multiply(),
+                    .min => list.compare(.min),
+                    else => list.compare(.max),
+                };
+            },
+            .clamp => {
+                for (node.children) |child| try write(list, child, has_percent);
+                try list.clamp();
+            },
+            .function => {
+                const options: calculation.Options = .{ .rounding = node.rounding, .degrees = node.children[0].typ.is(.angle), .no_clamp = node.no_clamp };
+                for (node.children, 0..) |child, i| {
+                    try write(list, child, has_percent);
+                    // hypot() takes any number, two at a time.
+                    if (node.function_kind == .hypot and (i > 0 or node.children.len == 1)) try list.call(.hypot, options, @min(2, node.children.len));
+                }
+                if (node.function_kind != .hypot) try list.call(node.function_kind, options, @intCast(node.children.len));
+            },
+            .random, .symbol, .anchor, .sibling_index, .sibling_count => return error.Unknown,
+        }
+    }
+};
+
+fn isNone(value: Value) bool {
+    return value == .keyword and value.keyword == .none;
 }
 
 /// The family list's named families before its first generic one, and that

@@ -181,7 +181,7 @@ const generic_writes = [_]Generic{
     // The attribute's own steps.
     .{ .what = "style", .write = "el.setAttribute('style', i & 1 ? 'color: red' : 'color: blue'); if (el.style.color === (i & 1 ? 'red' : 'blue')) k++;" },
     .{ .what = "an event handler", .write = "globalThis.clicked = 0; el.setAttribute('onclick', 'clicked = ' + (i + 1)); el.click(); if (clicked === i + 1) k++;" },
-    .{ .what = "name", .write = "el.setAttribute('name', 'n' + i); if (el.attributes.name.value === 'n' + i) k++;" },
+    .{ .what = "the name of a form, which its document finds by it", .setup = "globalThis.found = doc.createElement('form'); doc.body.append(found);", .write = "found.setAttribute('name', 'n' + i); if (doc['n' + i] === found && doc['n' + (i - 1)] === undefined) k++;" },
     .{ .what = "an attribute that names elements", .write = "el.ariaLabelledByElements = [span]; el.setAttribute('aria-labelledby', 'none'); if (el.ariaLabelledByElements.length === 0) k++;" },
     .{ .what = "background, a style resource", .write = "el.setAttribute('background', ''); if (el.attributes.background.value === '') k++;" },
     .{ .what = "nonce, whose step every element has", .write = "el.setAttribute('nonce', 'n' + i); if (el.nonce === 'n' + i) k++;" },
@@ -189,8 +189,9 @@ const generic_writes = [_]Generic{
     .{ .what = "headingoffset, a fact of the document", .write = "el.setAttribute('headingoffset', '1'); if (el.attributes.headingoffset.value === '1') k++;" },
     .{ .what = "an attribute in a namespace that has the name", .setup = "globalThis.spaced = doc.createElement('b'); spaced.setAttributeNS('urn:1', 'data-s', 'a');", .write = "spaced.setAttribute('data-s', 'b' + i); if (spaced.attributes.length === 1 && spaced.attributes[0].namespaceURI === 'urn:1' && spaced.attributes[0].value === 'b' + i) k++;" },
     // The element type's.
-    .{ .what = "an input's type", .setup = "globalThis.input = doc.createElement('input'); doc.body.append(input);", .write = "input.setAttribute('type', i & 1 ? 'text' : 'checkbox'); if (input.type === (i & 1 ? 'text' : 'checkbox')) k++;" },
-    .{ .what = "an input's checked", .write = "input.setAttribute('checked', ''); const was = input.checked; input.removeAttribute('checked'); if (was && !input.checked) k++;" },
+    // (An input's `type` and `checked` with nothing written to it are its own affair: ins653_quiet_type_steps_test.zig.)
+    .{ .what = "the type of an input that has a source", .setup = "globalThis.input = doc.createElement('input'); input.setAttribute('src', 'data:,'); doc.body.append(input);", .write = "input.setAttribute('type', i & 1 ? 'text' : 'checkbox'); if (input.type === (i & 1 ? 'text' : 'checkbox')) k++;" },
+    .{ .what = "the type of an input that has a value", .setup = "input.removeAttribute('src'); input.value = 'mine';", .write = "input.setAttribute('type', i & 1 ? 'text' : 'checkbox'); if (input.type === (i & 1 ? 'text' : 'checkbox')) k++;" },
     .{ .what = "a select's multiple", .setup = "globalThis.select = doc.createElement('select'); select.innerHTML = '<option>1<option>2'; doc.body.append(select);", .write = "select.setAttribute('multiple', ''); for (const o of select.options) o.selected = true; const both = select.selectedOptions.length; select.removeAttribute('multiple'); if (both === 2 && select.selectedOptions.length === 1) k++;" },
     .{ .what = "a dialog's open", .setup = "globalThis.dialog = doc.createElement('dialog'); doc.body.append(dialog);", .write = "dialog.setAttribute('open', ''); dialog.removeAttribute('open'); if (!dialog.open) k++;" },
     // An element the document has named properties of: the engine is told.

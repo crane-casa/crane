@@ -726,6 +726,11 @@ INCLUDE = [
     # script-count, performance-bind, stream-source-location and
     # promise-import (spec PR #46 open) - none in the Editor's Draft.
     ('long-animation-frame/',      'Long Animation Frames'),
+    # Lane evt657 (GitHub #58; the integrator's approval, 2:55 AM ET 2026-12-24): the page's own scheduler, Prioritized Task
+    # Scheduling (Chrome since 94, scheduler.yield() since 129; Firefox since 142; Safari has it behind a preference, its members
+    # rejecting). The tentative files - TaskSignal.any() and scheduler/tentative/, yield()'s among them - stay out by the blanket
+    # rule.
+    ('scheduler/',                 'Prioritized Task Scheduling'),
     # Lane bindfix2 batch 2 ([ruling bindfix2-3], the integrator's approval,
     # 2026-11-29): Event Timing's counts and interactions, which all three
     # ship (wpt.fyi stable 2026-11-28 at WPT 67903cd58b: event-counts-zero,

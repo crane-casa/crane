@@ -90,7 +90,7 @@ test "a renderer calls the source's beginPass and endPass around each layout pas
     // A reported restyle: an incremental pass (and, in Debug, its
     // verification's whole layout), one pass.
     c.tree.touch();
-    layout.invalidate(TestTree.document, .{ .id = rows[7] }, .style, .none);
+    _ = layout.invalidate(TestTree.document, .{ .id = rows[7] }, .style, .none);
     _ = layout.ensure(TestTree.document) orelse return error.NoLayout;
     try testing.expectEqual(@as(u32, 2), c.begins);
     try testing.expectEqual(@as(u32, 2), c.ends);

@@ -112,9 +112,11 @@ fn withArray(comptime body: fn (realm: runtime.Context) anyerror!void) !void {
                 const context = realm.getEngineContextAs(ffi.Context) orelse return error.NoContext;
                 ffi.v8_Context_Enter(context);
                 defer ffi.v8_Context_Exit(context);
-                // ENGINE-OWNED: never released here.
-                try expose(realm, "arr", try protocol.createObservableArray(realm, .{}));
-                try expose(realm, "other", try protocol.createObservableArray(realm, .{}));
+                for ([_][]const u8{ "arr", "other" }) |name| {
+                    const array = try protocol.observableArrayValue(try protocol.createObservableArray(realm, .{}));
+                    defer array.release();
+                    try expose(realm, name, array.value);
+                }
             }
             try body(realm);
         }

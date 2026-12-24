@@ -61,7 +61,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     transition.* = .init(allocator, instance);
     instance.getState(State).own._internal = transition;
     errdefer {
-        transition.deinit(false);
+        transition.deinit();
         allocator.destroy(transition);
         instance.getState(State).own._internal = null;
     }
@@ -72,7 +72,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     const transition = state.own._internal orelse return;
     state.own._internal = null;
-    transition.deinit(instance.ctx.hasEngine());
+    transition.deinit();
     transition.allocator.destroy(transition);
 }
 

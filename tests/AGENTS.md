@@ -333,7 +333,11 @@ tmp/nightly/, `latest` and `index.tsv`), and by hand with `test` or
   holds it: a sanitizer build's test executables are told they have an engine
   exactly as any build's are) - and run with `TSAN_OPTIONS=halt_on_error=1`,
   so a race crashes its process and is blamed on the test that was running,
-  with line numbers (a dSYM beside each macOS executable). A race in Crane's
+  with line numbers (a dSYM beside each macOS executable; on Linux
+  `tools/symbolizer.zig`, which the build compiles for it and the launcher
+  names in a line: the runtime asks it for each report's functions before it
+  looks at the suppressions, and binutils' `addr2line` took minutes for that
+  in every process, GitHub #1081). A race in Crane's
   code is a bug with an owner; `tools/test_launcher/tsan_suppressions.txt` takes
   only a proven false positive of the uninstrumented V8, with its proof.
 - **`-Dmany-browsers`**: every test of a suite that links V8 runs beside a

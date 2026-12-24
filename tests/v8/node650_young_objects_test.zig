@@ -88,7 +88,8 @@ const made_by_constructors = [_][]const u8{
     "new KeyboardEvent('x')",
     "new FormData()",
     "new Headers()",
-    "new DOMMatrix()",
+    // (One of three dimensions: one of six numbers is numbers in the JavaScript object, with no record at all.)
+    "new DOMMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, i + 2, 0, 0, 0, 0, 1])",
     "new Range()",
     "new AbortController()",
     "new TextDecoder()",

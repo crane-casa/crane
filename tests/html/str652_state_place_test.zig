@@ -38,7 +38,7 @@ const body =
     \\<div id=far class=row style="top: 260px"><label id=second for=check>far</label></div>
 ;
 
-const Action = enum { hover_button, hover_label, hover_away, press_button, press_label, remove_label, hover_second, press_second, remove_second, let_go, focus_field, blur, focus_deep, remove_deep, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
+const Action = enum { hover_button, hover_label, hover_away, press_button, press_away, press_label, remove_label, hover_second, press_second, remove_second, let_go, focus_field, blur, focus_deep, remove_deep, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
 
 const Hand = struct {
     page: helpers.Page,
@@ -58,6 +58,11 @@ const Hand = struct {
             .press_button => {
                 try self.over("button");
                 user_input.pointerDown(&self.mouse, 0, .{});
+            },
+            // Let go where it is, so that the press alone has moved.
+            .press_away => {
+                user_input.pointerUp(&self.mouse, 0, .{});
+                try self.over("button");
             },
             .press_label => {
                 try self.over("label");
@@ -162,6 +167,57 @@ test "what a popover shows is at its place at once, and what is in it is under n
     try inPages(&.{"body:focus-within #sub"}, &.{ .{ .focus_field, true }, .{ .show, true }, .{ .focus_inner, false }, .{ .focus_field, true }, .{ .hide, true } });
 }
 
+/// Components, each with a rule in its own sheet for a state of its host: how high it is without
+/// the state, and with it.
+const components = [_]struct { css: []const u8, press: bool = false, without: []const u8, with: []const u8 }{
+    .{ .css = ":host(:hover) { padding-top: 30px }", .without = "5", .with = "35" },
+    .{ .css = ":host(:hover) .in { height: 30px }", .without = "5", .with = "30" },
+    .{ .css = ":host(:not(:hover)) .in { height: 30px }", .without = "30", .with = "5" },
+    .{ .css = ":host(.named:hover) .in { height: 30px }", .without = "5", .with = "30" },
+    .{ .css = ":host(:hover) ::slotted(p) { height: 25px }", .without = "5", .with = "30" },
+    .{ .css = ":host(:hover)::before { content: ''; display: block; height: 10px }", .without = "5", .with = "15" },
+    .{ .css = ":host(:active) .in { height: 30px }", .press = true, .without = "5", .with = "30" },
+    .{ .css = ":host(:active) { padding-top: 30px }", .press = true, .without = "5", .with = "35" },
+};
+
+fn hosts() !void {
+    for (components) |component| {
+        errdefer std.debug.print("{s}\n", .{component.css});
+        const page = try helpers.Page.open();
+        defer page.close();
+        const setup = try std.fmt.allocPrint(testing.allocator,
+            \\document.body.innerHTML = '<style>p {{ margin: 0 }}</style><div class=around><div id=host class=named><p></p></div></div><div id=away>away</div>';
+            \\host.attachShadow({{ mode: 'open' }}).innerHTML = `<style>.in {{ height: 5px }} {s}</style><div class=in></div><slot></slot>`;
+            \\globalThis.height = () => host.getBoundingClientRect().height;
+        , .{component.css});
+        defer testing.allocator.free(setup);
+        try page.run(setup);
+        var hand: Hand = .{ .page = page };
+        for (0..2) |_| {
+            try hand.over("away");
+            try expectHeight(page, component.without);
+            try hand.over("host");
+            if (component.press) {
+                try expectHeight(page, component.without);
+                user_input.pointerDown(&hand.mouse, 0, .{});
+            }
+            try expectHeight(page, component.with);
+            if (component.press) user_input.pointerUp(&hand.mouse, 0, .{});
+            if (component.press) try expectHeight(page, component.without);
+        }
+    }
+}
+
+fn expectHeight(page: helpers.Page, expected: []const u8) !void {
+    const got = try page.evaluate("height()");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings(expected, got);
+}
+
+test "a component's own rule for a hover or a press of its host moves its boxes at once" {
+    try helpers.onFreshThread(hosts);
+}
+
 test "a state that comes and goes between two reads of a style leaves the style that was read" {
     try helpers.onFreshThread(struct {
         fn run() !void {
@@ -188,6 +244,48 @@ fn goesByUnread(comptime rule: []const u8, actions: []const Action) !void {
         for (actions) |action| try hand.do(action);
         for (0..4) |_| try expectColour(page, "rgb(0, 0, 0)");
     }
+}
+
+test "a style that was made again while a state had moved is not the one that was read before, once the state is back" {
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            for ([_]Between{ .layout, .update }) |between| {
+                errdefer std.debug.print("made again by a {t}\n", .{between});
+                try goesByRead("#button:hover { color: red; padding: 1px }", .hover_button, .hover_away, between);
+                try goesByRead("#outer:hover > #button { color: red; padding: 1px }", .hover_label, .hover_away, between);
+                try goesByRead("#button:active { color: red; padding: 1px }", .press_button, .press_away, between);
+                try goesByRead("#outer:focus-within #button { color: red; padding: 1px }", .focus_field, .blur, between);
+                try goesByRead("#target:target ~ #button, #outer:has(:target) > #button { color: red; padding: 1px }", .target, .no_target, between);
+            }
+        }
+    }.run);
+}
+
+/// Who makes the styles again in between, without a script that asks for one: a layout, or the update of the
+/// rendering in a page that declares a transition and that nobody has laid out.
+const Between = enum { layout, update };
+
+/// The colour of a button is read until nothing of its style is looked at any more; the state comes, and the
+/// style is made again; the state goes, and the colour is read.
+fn goesByRead(rule: []const u8, there: Action, back: Action, between: Between) !void {
+    errdefer std.debug.print("{s}\n", .{rule});
+    const page = try helpers.Page.open();
+    defer page.close();
+    const more = if (between == .update) " #far { transition: margin-left 1ms }" else "";
+    const markup = try std.fmt.allocPrint(testing.allocator, "document.body.innerHTML = `<style>{s} {s}{s}</style>{s}`; globalThis.colour = () => getComputedStyle(button).color;", .{ styles, rule, more, body });
+    defer testing.allocator.free(markup);
+    try page.run(markup);
+    var hand: Hand = .{ .page = page };
+    if (between == .layout) try testing.expectEqualStrings("under", try hit(page));
+    try hand.do(back);
+    try page.settle();
+    for (0..2) |_| {
+        for (0..4) |_| try expectColour(page, "rgb(0, 0, 0)");
+        try hand.do(there);
+        if (between == .layout) _ = try hit(page) else try page.settle();
+        try hand.do(back);
+    }
+    try expectColour(page, "rgb(0, 0, 0)");
 }
 
 fn expectColour(page: helpers.Page, expected: []const u8) !void {

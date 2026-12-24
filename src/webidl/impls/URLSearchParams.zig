@@ -43,6 +43,18 @@ pub const InternalState = struct {
         for (self.list.toSlice()) |tuple| tuple.deinit(self.allocator);
         self.list.deinit();
     }
+
+    /// runtime.VTable.ends_plainly: it has no entry, none that it had needed more room than its State has for them, and no URL's
+    /// query is behind it.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "list", "url_object", "allocator" });
+            runtime.endKnowsFields(infra.List(Tuple), &.{ "inline_storage", "heap_storage", "len", "allocator" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return self.url_object == null and self.list.len == 0 and self.list.heap_storage == null;
+    }
 };
 
 /// The hooks this type owns (src/dom), installed once, at process start, by crane.Process through the generated interface.

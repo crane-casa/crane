@@ -1700,12 +1700,12 @@ pub fn adoptedSheetsChanged(owner: *runtime.Instance, previous: []const *@import
     var hold: ?engine.TeardownHold = null;
     defer if (hold) |h| h.release();
     for (previous) |sheet| {
-        if (std.mem.indexOfScalar(*@import("sheet.zig").SheetRecord, now, sheet) != null) continue;
         // This path neither parses a lazy sheet nor creates a FontFace.
         const rules = sheet.rules orelse continue;
         // A sheet with no @font-face keeps that answer (GitHub #678: each rule
         // of each sheet that left was asked, 130 instructions).
         if (rules.items.len == 0 or !sheet.mayLoad()) continue;
+        if (std.mem.indexOfScalar(*@import("sheet.zig").SheetRecord, now, sheet) != null) continue;
         if (hold == null) hold = engine.holdTeardowns(owner.ctx);
         for (rules.items) |rule| disconnectRule(rule);
     }

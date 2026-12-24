@@ -118,7 +118,7 @@ test "a supported index whose value could not be wrapped throws, never reads as 
 
     // A sheet of two rules, and its CSSRuleList, which script holds; no
     // rule object is made until an index is read (CSSOM's rules are made
-    // on demand: dom/style/objects.zig listRuleObject).
+    // on demand: dom/style/objects.zig ruleObject).
     const setup = try page.string(
         \\const doc = new Document().implementation.createHTMLDocument("");
         \\const style = doc.createElement("style");

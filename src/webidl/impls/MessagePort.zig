@@ -641,10 +641,8 @@ fn fire(port: *runtime.Instance, event_type: []const u8, data: runtime.JSValue, 
         .message_type = runtime.DOMString.initInterned(event_type),
         .message_init = dictionaries.MessageEventInit{ .base = .{}, .data = data, .ports = ports },
     }) catch return;
-    const generation = runtime.SlabAllocator.generationOf(event);
     // Fired by the user agent: trusted (DOM 2.10).
-    _ = dom.fire_event.dispatchTrusted(port, event) catch {};
-    event.releaseIfUnwrapped(generation);
+    _ = dom.fire_event.dispatchForgotten(port, event, .{}) catch {};
 }
 
 /// Its peer disentangled: the task of this port's realm that notes it.

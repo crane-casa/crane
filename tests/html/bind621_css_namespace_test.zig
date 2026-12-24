@@ -26,6 +26,7 @@ test "CSS.escape() and CSS.supports() of texts are answered with no realm and no
         loopOf("if (CSS.escape('item-' + i) === 'item-' + i) k++;"),
         loopOf("if (CSS.supports('display', 'grid') && !CSS.supports('display', 'gird')) k++;"),
         loopOf("if (CSS.supports('--x', 'any thing')) k++;"),
+        loopOf("if (CSS.supports('(display: grid)') && !CSS.supports('display: gird')) k++;"),
     }) |loop| {
         for ([_]@TypeOf(world){ try fixture.realm(), world }) |realm| {
             const before = try fixture.counter("direct_member_calls");
@@ -87,6 +88,12 @@ test "they say what the standard's steps and the generic callback say" {
         \\    if (said !== generic || typeof said !== 'boolean') wrong.push(JSON.stringify([name, value.slice(0, 40), said, generic]));
         \\  }
         \\  if (!CSS.supports('(display: grid)') || CSS.supports('(display: gird)') || !CSS.supports('display: grid')) wrong.push('the other overload');
+        \\  for (const condition of ['', 'grid', 'display', 'display:', ':grid', '(display:grid', 'display:grid)', '((display: grid))', '(display: grid) and (color: red)', 'not (display: gird)',
+        \\    'selector(a > b)', 'selector(a:nope)', '(--x: 1)', '( COLOR : red !important )', 'width: calc(1px + 2em)', '(width: 1px;)', '(width: 1px; color: red)', '\u00e9: 1', '(content: "\u2014")',
+        \\    '(display /* c */: grid)', '(displ\\61y: grid)', 'font-family: "' + 'x'.repeat(3000) + '"', ' ( color : red ) ']) {
+        \\    const said = CSS.supports(condition), generic = CSS.supports({ toString() { return condition; } });
+        \\    if (said !== generic || typeof said !== 'boolean') wrong.push(JSON.stringify([condition.slice(0, 60), said, generic]));
+        \\  }
         \\  for (const call of [() => CSS.escape(), () => CSS.supports()]) { try { call(); wrong.push('' + call); } catch (e) { if (!(e instanceof TypeError)) wrong.push('' + e); } }
         \\  if (CSS.escape('a b', 1) !== 'a\\ b' || CSS.escape(12) !== '\\31 2' || CSS.escape(null) !== 'null') wrong.push('more arguments, and other values');
         \\  try { CSS.escape(Symbol()); wrong.push('a symbol'); } catch (e) { if (!(e instanceof TypeError)) wrong.push('' + e); }

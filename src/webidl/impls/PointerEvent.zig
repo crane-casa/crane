@@ -151,6 +151,18 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     state.own.persistentDeviceId = event_init.persistentDeviceId orelse 0;
 }
 
+/// `new PointerEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    const event = try event_construction.startOfType(PointerEvent, realm, event_type);
+    // PointerEventInit's members whose default is not 0, false or null.
+    const state = event.getState(State);
+    state.own.width = 1.0;
+    state.own.height = 1.0;
+    state.own.altitudeAngle = std.math.pi / 2.0;
+    state.own.pointerType = runtime.DOMString.initInterned("");
+    return event;
+}
+
 /// What the event keeps of `given`, the dictionary's string, which is the binding's and freed when the constructor returns
 /// (storing it made every read of pointerType a read of freed memory): one of the three names that Pointer Events has for a
 /// kind of pointer (the PointerEvent interface, pointerType) by the name itself, and a copy of any other.

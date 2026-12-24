@@ -31,8 +31,15 @@
 //! name, and each copy counts itself in both. The class that a script wrote runs around that, as it does for the first
 //! (html custom_elements/construction.zig), so what is prepared is what super() gives, before the class has seen it.
 //!
+//! A NAME THAT NOBODY HAS DEFINED (GitHub #1104), the host of a component of a framework that has no use for custom elements (`<app-item>`), or a
+//! word of the page's own (`<foo>`), is made so from the second one on that is there at once (`learnNamed`, `makeNamed`): each copy counts in
+//! the interned record of its name, which says when a definition has that name (element_name.ElementName.defined). From there on
+//! the steps make it.
+//!
 //! A FRAGMENT (GitHub #963) has no name, and is made so too, from the document's last one that `createDocumentFragment` made by its
-//! steps (`makeFragment`, `learnFragment`). A page makes one for each list it puts in.
+//! steps (`makeFragment`, `learnFragment`). A page makes one for each list it puts in. So is a TEXT or a COMMENT (GitHub #1075), with
+//! no data, which its maker gives it (`makeLeaf`, `learnLeaf`): most of what a page makes is texts. And so is an ATTRIBUTE (GitHub #1061),
+//! whose name each has for itself: a number, which is written into the copy (`makeAttribute`, `learnAttribute`; dom.attr_nodes.make).
 //!
 //! WHEN it ends: with the document; when the document's custom element registry changes, which moves where a new element's
 //! registry is (`forget`); and with every other document's of its Browser when the event loop is idle or the system is
@@ -55,6 +62,8 @@ const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const character_data = @import("character_data.zig");
+const attribute_names = @import("attribute_names.zig");
 const custom_elements = @import("custom_elements.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const instance_bridge = @import("instance_bridge.zig");
@@ -64,6 +73,7 @@ const element_name = @import("element_name.zig");
 const node_base = @import("node_base.zig");
 const plain_teardown = @import("plain_teardown.zig");
 const refcount = @import("refcount.zig");
+const SlotState = @import("slot_helpers.zig").SlotState;
 const NodeBase = node_base.NodeBase;
 
 /// A document's prepared elements: a field of its state (document_state.InternalState), made with the first.
@@ -82,8 +92,16 @@ pub const PreparedElements = struct {
     /// Those of custom element definitions, in no order. A definition and a text say which is theirs, with this document's stamp
     /// beside it (Definition.prepared_stamp, CallText.found_stamp): 0 before the first.
     constructed: std.ArrayListUnmanaged(*Constructed) = .empty,
-    /// What its fragments are made from (`makeFragment`); null before the first.
+    /// Those of the names that no table has and nobody defined, by the name. A text says which is its own with `names_stamp` beside it
+    /// (CallText.found_stamp): 0 before the first.
+    own_names: std.StringArrayHashMapUnmanaged(OwnName) = .empty,
+    names_stamp: u64 = 0,
+    /// What its fragments, its texts and its comments are made from (`makeFragment`, `makeLeaf`); each null before the first.
     fragment: ?*const Prepared = null,
+    text: ?*const Prepared = null,
+    comment: ?*const Prepared = null,
+    /// What its attributes are made from (`makeAttribute`); null before the first.
+    attribute: ?*const Prepared = null,
     stamp: u64 = 0,
     /// The storage of dead nodes, one for each interface the document prepared elements of, or made copies of
     /// (`storageForCopies`). OWNED.
@@ -124,15 +142,24 @@ pub const PreparedElements = struct {
             for (list) |prepared| if (prepared) |one| one.destroy(self.allocator, one);
             self.allocator.free(list);
         }
-        if (self.fragment) |prepared| prepared.destroy(self.allocator, prepared);
+        for ([_]?*const Prepared{ self.fragment, self.text, self.comment, self.attribute }) |kept| if (kept) |prepared| prepared.destroy(self.allocator, prepared);
         for (self.constructed.items) |one| one.destroy(self);
         self.constructed.deinit(self.allocator);
+        self.forgetNames();
+        self.own_names.deinit(self.allocator);
         while (self.storage) |storage| {
             self.storage = storage.next;
             storage.dead.letGo();
             self.allocator.destroy(storage);
         }
         self.allocator.destroy(self);
+    }
+
+    /// Every name of the page's own: the next element of each is made by the steps.
+    fn forgetNames(self: *PreparedElements) void {
+        for (self.own_names.values()) |one| one.destroy(self);
+        self.own_names.clearRetainingCapacity();
+        self.names_stamp = 0;
     }
 
     /// The storage of the interface whose vtable is `vtable`, or null when the document has none for it. A page's next node
@@ -181,8 +208,9 @@ pub const Prepared = struct {
     fresh: *const fn (slab: *runtime.SlabAllocator) ?*runtime.Instance,
     destroy: *const fn (allocator: std.mem.Allocator, prepared: *const Prepared) void,
     /// Where dead ones of its interface leave their storage: the document's (PreparedElements.storage). Null for an inert document's
-    /// fragments, which the document that keeps its nodes' has (`keeperOf`, asked each time: it may be gone).
+    /// fragments, texts and comments, which the document that keeps its nodes' has (`keeperOf`, asked each time: it may be gone).
     storage: ?*runtime.DeadStorage,
+    vtable: *const runtime.VTable,
     /// What one's block is in its Browser's figure of the DOM's bytes (instance_bridge.registerMade).
     bytes: usize,
 };
@@ -206,6 +234,12 @@ const named = [_]Named{
     .{ .Owner = NodeBase, .field = "child_or_leaf", .null_when_new = true },
     // The name's one static record (isAsMade asks that it is static: an interned one counts its elements).
     .{ .Owner = ElementData, .field = "name" },
+    // A slot's own state, which is there from the start: its Browser's allocator, its lists, which are empty while they own nothing (isAsMade asks
+    // the word that says so), and no slot after it.
+    .{ .Owner = SlotState, .field = "satellite" },
+    .{ .Owner = SlotState, .field = "assigned_nodes" },
+    .{ .Owner = SlotState, .field = "manually_assigned_nodes" },
+    .{ .Owner = SlotState, .field = "next_first" },
 };
 
 /// Where a State keeps the pointers that are null in a new element, in bytes from its start; null when a field of it is
@@ -322,6 +356,7 @@ fn Like(comptime Interface: type) type {
                     .fresh = &fresh,
                     .destroy = &destroy,
                     .storage = storage,
+                    .vtable = &Interface.vtable,
                     .bytes = instance_bridge.bytesOfState(@sizeOf(State), @alignOf(State)),
                 },
                 .state = @as(*const State, @ptrCast(@alignCast(element.state))).*,
@@ -349,7 +384,7 @@ fn Like(comptime Interface: type) type {
 /// figure yet, which is the caller's to do, once for as many as it makes (`make`). Null without memory. `State` is the
 /// interface's, or another of its size: it is copied as bytes, and a node's NodeBase is at one place in every State.
 inline fn another(comptime State: type, prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase) ?*NodeBase {
-    const storage = prepared.storage orelse storageForCopies(keeperOf(document), &interfaces.DocumentFragment.vtable) orelse return null;
+    const storage = prepared.storage orelse storageForCopies(keeperOf(document), prepared.vtable) orelse return null;
     const instance = storage.take(State) orelse prepared.fresh(storage.slab) orelse return null;
     instance.ctx = elements.realm;
     const Bytes = [@sizeOf(State)]u8;
@@ -357,7 +392,7 @@ inline fn another(comptime State: type, prepared: *const Prepared, elements: *co
     const node = node_base.ofState(instance.state);
     node.setOwnerInstance(instance);
     if (comptime builtin.mode == .debug) {
-        if (node.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE) auditFragment(node, document) else if (node.rare.loneDefinition() == null) audit(node, document);
+        if (node.node_type == NodeBase.ATTRIBUTE_NODE) auditAttribute(node, document) else if (node.node_type != NodeBase.ELEMENT_NODE) auditNameless(node, document) else if (node.rare.loneDefinition() == null) audit(node, document);
     }
     return node;
 }
@@ -491,14 +526,45 @@ pub fn learn(document: *runtime.Instance, place: Place, comptime Interface: type
 /// Another fragment, as `createDocumentFragment` makes it in `document`, a live Document's node: the root of a detached tree, held by its
 /// creator's reference, in every figure. Null, with nothing done, before the document's first (`learnFragment`), and without memory.
 ///
-/// Counted as one that may live long: its wrapper says that it is as young (instance_bridge.youngFromHere).
+/// For who gives it its wrapper before script goes on: it is counted as one that is as young (instance_bridge.registerMade).
 pub inline fn makeFragment(document: *const NodeBase) ?*NodeBase {
     const elements = of(document) orelse return null;
     const prepared = elements.fragment orelse return null;
     const node = another(interfaces.DocumentFragment.State, prepared, elements, document) orelse return null;
-    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    instance_bridge.registerMade(elements.bridge, elements.scope, prepared.bytes);
     refcount.detachedNodeMade(elements.counts);
     return node;
+}
+
+/// Another Text or Comment, an `Interface`, as `createTextNode` and `createComment` make it in `document`, but with no data yet
+/// (dom.character_data setNewLeafData): as `makeFragment` in all else.
+pub inline fn makeLeaf(comptime Interface: type, document: *const NodeBase) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    const prepared = @field(elements, leafField(Interface)) orelse return null;
+    const node = another(Interface.State, prepared, elements, document) orelse return null;
+    instance_bridge.registerMade(elements.bridge, elements.scope, prepared.bytes);
+    refcount.detachedNodeMade(elements.counts);
+    return node;
+}
+
+/// `makeLeaf` for one that gets its place at once (refcount.linkCopy), and is none of `document`'s detached trees.
+pub inline fn makeLeafUnder(comptime Interface: type, document: *const NodeBase) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    const prepared = @field(elements, leafField(Interface)) orelse return null;
+    const node = another(Interface.State, prepared, elements, document) orelse return null;
+    node.rc_flags.foreign = false;
+    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    refcount.copiesMade(elements.counts, 1);
+    return node;
+}
+
+/// The field of `PreparedElements` that is for the leaves of `Interface`.
+fn leafField(comptime Interface: type) []const u8 {
+    return switch (Interface) {
+        interfaces.Text => "text",
+        interfaces.Comment => "comment",
+        else => @compileError("a document prepares no " ++ @typeName(Interface)),
+    };
 }
 
 /// `makeFragment` in the inert document of templates' contents that `document`, a live Document's node, has (HTML 4.12.3 "appropriate
@@ -535,6 +601,155 @@ pub fn learnFragment(document: *const NodeBase, fragment: *const NodeBase) void 
     if (elements.fragment != null) return;
     const Fragment = Like(interfaces.DocumentFragment);
     elements.fragment = if (keeperOf(document) == document) Fragment.keep(elements, instance) else Fragment.keepWith(elements, null, instance);
+}
+
+/// `createTextNode` or `createComment` just made `leaf`, an `Interface`, in `document`, by its steps, and nothing has touched it: the next
+/// one is made like it, but for its data. Without memory, the one after.
+pub fn learnLeaf(comptime Interface: type, document: *const NodeBase, leaf: *const NodeBase) void {
+    const State = Interface.State;
+    const instance = leaf.instance();
+    invariant.assert(instance.vtable == &Interface.vtable, @src());
+    if (!plain_teardown.isNewLeaf(leaf)) return;
+    const field = fieldOf(document);
+    const elements = field.* orelse PreparedElements.create(document.instance(), field) orelse return;
+    const kept = &@field(elements, leafField(Interface));
+    if (kept.* != null) return;
+    const Leaf = Like(Interface);
+    const prepared = (if (keeperOf(document) == document) Leaf.keep(elements, instance) else Leaf.keepWith(elements, null, instance)) orelse return;
+    // The first one's data is its own, and so is the block it may have.
+    character_data.Data.ofLeaf(node_base.ofState(prepared.state)).reset();
+    invariant.assert(allNull(prepared.state, comptime nullsOf(State, 0).?), @src());
+    kept.* = prepared;
+}
+
+/// `learnLeaf` of one that was made for a place, and is none of the document's detached trees (`makeLeafUnder`).
+pub fn learnLeafUnder(comptime Interface: type, document: *const NodeBase, leaf: *NodeBase) void {
+    // As it would be alone, which is what the next one is made from.
+    leaf.rc_flags.foreign = true;
+    defer leaf.rc_flags.foreign = false;
+    learnLeaf(Interface, document, leaf);
+}
+
+// ============================================================================
+// Names that nobody has defined
+// ============================================================================
+
+/// What the elements of a name with no static record are made from: an HTMLElement that is "undefined", or an HTMLUnknownElement.
+const OwnName = struct {
+    prepared: *const Prepared,
+    /// The record of the name, in which the State kept counts as each copy does. RETAINED.
+    name: *const element_name.ElementName,
+
+    fn destroy(self: OwnName, elements: *PreparedElements) void {
+        self.prepared.destroy(elements.allocator, self.prepared);
+        element_name.release(elements.scope, self.name);
+    }
+};
+
+/// The most names a document has one for: 300 bytes each. A page that makes a new name each time begins again there.
+const most_names = 256;
+
+/// Another element as `document.createElement(name)` makes it in `document`, a live Document's node, for a name of the page's own that
+/// it made one of, and that no custom element definition has: the root of a detached tree, held by its creator's reference, in every
+/// figure. Null, with nothing done, for any other name, and without memory: the steps themselves are the caller's then.
+pub inline fn makeNamed(document: *const NodeBase, name: *CallText) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    if (elements.names_stamp == 0) return null;
+    if (name.found_stamp != elements.names_stamp and !findNamed(elements, name)) return null;
+    return makeNamedAt(elements, document, name.found.place);
+}
+
+/// `makeNamed` for a name that is no call's text.
+pub fn makeNamedAs(document: *const NodeBase, name: []const u8) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    return makeNamedAt(elements, document, elements.own_names.getIndex(name) orelse return null);
+}
+
+inline fn makeNamedAt(elements: *const PreparedElements, document: *const NodeBase, place: usize) ?*NodeBase {
+    const one = elements.own_names.values()[place];
+    if (one.name.defined) return null;
+    const node = one.prepared.copy(one.prepared, elements, document) orelse return null;
+    element_name.retain(one.name);
+    instance_bridge.registerMade(elements.bridge, elements.scope, one.prepared.bytes);
+    refcount.detachedNodeMade(elements.counts);
+    return node;
+}
+
+noinline fn findNamed(elements: *const PreparedElements, name: *CallText) bool {
+    const place = elements.own_names.getIndex(name.bytes()) orelse return false;
+    name.found_stamp = elements.names_stamp;
+    name.found = .{ .place = place };
+    return true;
+}
+
+/// `createElement` just made `element` in `document`, a live one, with no options, and nobody has seen it. Where its name is the page's own and
+/// nobody has defined it, and there is another element of it, the next one is made like this one, if its State is all there is of it.
+/// Without memory, the one after. (The first of a name leaves nothing: a page may make one of each.)
+pub fn learnNamed(document: *runtime.Instance, element: *const runtime.Instance) void {
+    inline for (.{ interfaces.HTMLElement, interfaces.HTMLUnknownElement }) |Interface| {
+        comptime std.debug.assert(prepares(Interface));
+        if (element.vtable == &Interface.vtable) return learnNamedOf(Interface, document, element);
+    }
+}
+
+fn learnNamedOf(comptime Interface: type, document: *runtime.Instance, element: *const runtime.Instance) void {
+    const document_node = node_base.ofState(document.state);
+    const node = node_base.ofState(element.state);
+    if (stateOf(document_node).doc_type != .html or node.element.registry_place == .rare or !plain_teardown.isAsNamed(node)) return;
+    const name = @import("element_data.zig").ofElement(node).name;
+    if (!name.isHtml() or name.prefix != null or name.defined or name.references < 2) return;
+    if (!allNull(element.state, comptime nullsOf(Interface.State, 0).?)) return;
+
+    const field = fieldOf(document_node);
+    const elements = field.* orelse PreparedElements.create(document, field) orelse return;
+    if (elements.own_names.contains(name.local_name)) return;
+    if (elements.own_names.count() == most_names) elements.forgetNames();
+    elements.own_names.ensureUnusedCapacity(elements.allocator, 1) catch return;
+    if (elements.names_stamp == 0) {
+        const last = @import("agent_hosts.zig").stampsOf(document.ctx) orelse return;
+        last.* += 1;
+        elements.names_stamp = last.*;
+    }
+    const prepared = Like(Interface).keep(elements, element) orelse return;
+    element_name.retain(name);
+    elements.own_names.putAssumeCapacityNoClobber(name.local_name, .{ .prepared = prepared, .name = name });
+}
+
+/// Where an Attr's State keeps its name.
+inline fn attributeName(node: *const NodeBase) *attribute_names.NameId {
+    const plain: *const plain_teardown.Plain = comptime @ptrCast(@alignCast(interfaces.Attr.vtable.plain_teardown.?));
+    return (comptime plain.content.attribute).nameOf(node);
+}
+
+/// Another attribute, as `createAttribute` makes it in `document`, a live Document's node: the root of a detached tree, held by its creator's
+/// reference, in every figure, its value empty and no element's. The caller's reference on `name` is its own from here. Null, with nothing
+/// done, before the document's first (`learnAttribute`), and without memory.
+///
+/// Counted as a fragment is (`makeFragment`).
+pub inline fn makeAttribute(document: *const NodeBase, name: attribute_names.NameId) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    const prepared = elements.attribute orelse return null;
+    const node = another(interfaces.Attr.State, prepared, elements, document) orelse return null;
+    attributeName(node).* = name;
+    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    refcount.detachedNodeMade(elements.counts);
+    return node;
+}
+
+/// `createAttribute` just made `attribute` in `document`, by its steps, and nothing has touched it: the next one is made like it, with a name
+/// of its own. Without memory, the one after.
+pub fn learnAttribute(document: *const NodeBase, attribute: *const NodeBase) void {
+    const State = interfaces.Attr.State;
+    const instance = attribute.instance();
+    invariant.assert(instance.vtable == &interfaces.Attr.vtable, @src());
+    if (!allNull(instance.state, comptime nullsOf(State, 0).?) or !plain_teardown.isNewAttribute(attribute)) return;
+    const field = fieldOf(document);
+    const elements = field.* orelse PreparedElements.create(document.instance(), field) orelse return;
+    if (elements.attribute != null) return;
+    const prepared = Like(interfaces.Attr).keep(elements, instance) orelse return;
+    // The State kept is no attribute: it counts in no name.
+    attributeName(node_base.ofState(@constCast(prepared.state))).* = attribute_names.uncounted;
+    elements.attribute = prepared;
 }
 
 // ============================================================================
@@ -676,7 +891,8 @@ fn auditConstructed(node: *const NodeBase, document: *const NodeBase, definition
     invariant.assert(custom_elements.lookup(registry, namespaces.HTML_NAMESPACE, definition.name, null) == definition, @src());
 }
 
-/// `document`'s custom element registry is about to change: what it prepared is let go of.
+/// `document`'s custom element registry is about to change: what it prepared is let go of. (`define()` is no such change: the record of
+/// a name says that it is defined.)
 pub fn forget(document: *runtime.Instance) void {
     if (fieldOf(node_base.ofState(document.state)).*) |elements| elements.destroy();
 }
@@ -786,7 +1002,8 @@ pub fn opened(scope: *runtime.BrowserScope) usize {
 
 /// Debug builds: `node`, made in `document` from a prepared State, is what "create an element" makes now.
 fn audit(node: *const NodeBase, document: *const NodeBase) void {
-    invariant.assert(plain_teardown.isAsMade(node), @src());
+    const name = @import("element_data.zig").ofNode(node).?.name;
+    invariant.assert(if (name.is_static) plain_teardown.isAsMade(node) else plain_teardown.isAsNamed(node), @src());
     invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and !inspector_probes.recordsNewNodes(document.instance()), @src());
     invariant.assert(node.instance().ctx == document.instance().ctx, @src());
     // Step 3 of createElement, "flatten element creation options": the document's registry; and the custom element
@@ -795,13 +1012,25 @@ fn audit(node: *const NodeBase, document: *const NodeBase) void {
     const registry = interfaces.Document.get_customElementRegistry(document.instance()) catch null;
     const place = node.element.registry_place;
     invariant.assert(place == custom_elements.RegistryPlace.of(registry, registry) or (registry == null and place == .node_document), @src());
-    const name = @import("element_data.zig").ofNode(node).?.name;
-    invariant.assert(name.is_static and custom_elements.lookup(registry, name.namespace_uri, name.local_name, null) == null, @src());
+    invariant.assert(custom_elements.lookup(registry, name.namespace_uri, name.local_name, null) == null, @src());
+    // Step 6: "undefined" for a valid custom element name.
+    const state: custom_elements.State = if (name.isHtml() and !name.is_static and @import("names.zig").isValidCustomElementName(name.local_name)) .undefined else .uncustomized;
+    invariant.assert(node.element.customElementState() == state, @src());
 }
 
-/// The same of `node`, a fragment, which `createDocumentFragment` makes.
-fn auditFragment(node: *const NodeBase, document: *const NodeBase) void {
-    invariant.assert(plain_teardown.isNewFragment(node) and @import("template_contents.zig").host(node.instance()) == null, @src());
+/// The same of `node`, a fragment, a text or a comment, which `createDocumentFragment` and its likes make.
+fn auditNameless(node: *const NodeBase, document: *const NodeBase) void {
+    if (node.child_facts.leaf) {
+        invariant.assert(plain_teardown.isNewLeaf(node) and character_data.Data.ofLeaf(node).getLength() == 0, @src());
+    } else {
+        invariant.assert(plain_teardown.isNewFragment(node) and @import("template_contents.zig").host(node.instance()) == null, @src());
+    }
+    invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and node.instance().ctx == document.instance().ctx, @src());
+}
+
+/// The same of `node`, an attribute that has no name yet, which `createAttribute` makes.
+fn auditAttribute(node: *const NodeBase, document: *const NodeBase) void {
+    invariant.assert(plain_teardown.isNewAttribute(node) and attributeName(node).* == attribute_names.uncounted, @src());
     invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and node.instance().ctx == document.instance().ctx, @src());
 }
 

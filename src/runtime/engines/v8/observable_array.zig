@@ -9,7 +9,9 @@
 //! `createObservableArray`. The backing list is the handler's, as WebIDL's
 //! [[BackingList]] is: a V8 Array in a field of the handler, so the collector
 //! traces the values from the Proxy and none is a root
-//! (`ObservableArrayState`).
+//! (`ObservableArrayState`). The handler has its Proxy in a field too, so that
+//! one weak handle serves an array: V8 makes room for its handles in blocks
+//! and gives none back before the isolate ends (GitHub #1138).
 //!
 //! The traps are here, with the backing list; what they ask of the engine's
 //! own objects - the target's internal methods, a descriptor object, the
@@ -25,6 +27,7 @@
 //! (`forward_receiver`, `descriptor_from`).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -80,14 +83,16 @@ const ConvertedValue = union(enum) {
 pub const ObservableArrayState = struct {
     allocator: std.mem.Allocator,
 
-    /// The handler, WEAK: its collection frees the state, so nothing that has
-    /// the handler finds a freed one - no page has, but a DevTools client is
-    /// shown a Proxy's. Not empty while the array lives, nor in a trap, whose
-    /// this value it is.
+    /// The handler, WEAK: the array's one handle, whose collection frees the
+    /// state. The Proxy is in a field of it (v8_wrapper.cpp ObservableArrayField),
+    /// so the collector finds the two dead together: whoever has the handler has
+    /// the array - no page has, but a DevTools client is shown a Proxy's. Not
+    /// empty while the array lives, nor in a trap, whose this value it is.
     handler: *v8.Object,
 
-    /// The Proxy, WEAK: the host's handle of the array (`create`).
-    proxy: *v8.Object,
+    /// The array was collected, and this state goes at the agent's next safe
+    /// point (`unlinkCollected`).
+    collected: bool = false,
 
     /// For an ObservableArray<I>: the backing list's platform objects, the
     /// same length and order as the handler's list (empty for <any>).
@@ -108,15 +113,23 @@ pub const ObservableArrayState = struct {
     owner: ?*runtime.Instance = null,
     owner_generation: u64 = 0,
 
-    /// The handles go with the state (the handler's disposal ends its weak
-    /// arm); the values are the list's, in the engine's heap. V8 API calls:
-    /// never from a first-pass weak callback.
-    fn destroyWithHandles(self: *ObservableArrayState) void {
+    /// The handle goes with the state (its disposal ends its weak arm); the
+    /// values are the list's, in the engine's heap. V8 API calls: never from a
+    /// first-pass weak callback.
+    fn destroyWithHandle(self: *ObservableArrayState) void {
         v8.v8_ObservableArray_Forget(self.handler);
         v8.v8_Value_Dispose(@ptrCast(self.handler));
-        v8.v8_Value_Dispose(@ptrCast(self.proxy));
         self.instances.deinit(self.allocator);
         self.allocator.destroy(self);
+    }
+
+    /// The array is gone: its owner forgets the name that it has of it. Inside
+    /// the collection: the hook reads the owner alone.
+    fn tellCollected(self: *ObservableArrayState) void {
+        self.collected = true;
+        const hooks = self.hooks orelse return;
+        const tell = hooks.collected orelse return;
+        tell(self.liveOwner() orelse return);
     }
 
     fn liveOwner(self: *const ObservableArrayState) ?*runtime.Instance {
@@ -468,7 +481,7 @@ pub const Registry = struct {
         // Disposing each handler's Global ends its arm (no finalizer runs for
         // it later).
         var states = self.states.keyIterator();
-        while (states.next()) |state| state.*.destroyWithHandles();
+        while (states.next()) |state| state.*.destroyWithHandle();
         self.states.deinit(self.allocator);
         self.allocator.destroy(self);
     }
@@ -486,22 +499,23 @@ pub fn liveCount(isolate: *v8.Isolate) usize {
     return registry.count();
 }
 
-/// The handler was collected - V8's first pass, where no V8 API may run
-/// (ffi.v8_Global_SetWeakFinalizer): only the registry's entry goes, so the
-/// agent's end cannot reach the state as well.
+/// The handler was collected, and the Proxy with it - V8's first pass, where no
+/// V8 API may run (ffi.v8_Global_SetWeakFinalizer): the registry's entry goes, so
+/// the agent's end cannot reach the state as well, and the owner is told.
 fn unlinkCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
     const state: *ObservableArrayState = @ptrCast(@alignCast(data orelse return));
     if (state.registry) |registry| _ = registry.states.remove(state);
     state.registry = null;
+    state.tellCollected();
 }
 
 /// After that collection, at the agent's safe point (never inside V8's
-/// collector: ffi.v8_Global_SetWeakFinalizer), V8 API allowed: the two handles
-/// and the state go. The list and its values went with the handler, in the
+/// collector: ffi.v8_Global_SetWeakFinalizer), V8 API allowed: the handle and
+/// the state go. The list and its values went with the handler, in the
 /// engine's heap.
 fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
     const state: *ObservableArrayState = @ptrCast(@alignCast(data orelse return));
-    state.destroyWithHandles();
+    state.destroyWithHandle();
 }
 
 /// WebIDL 3.10 "create an observable array exotic object" in the realm `ctx`
@@ -510,22 +524,18 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
 /// array's state in the handler: [[Type]] (`options.element`) and the owner's
 /// [[SetAlgorithm]] and [[DeleteAlgorithm]] (`options.hooks`). Its
 /// [[BackingList]] starts empty.
-pub fn create(ctx: Context, options: engine.ObservableArrayOptions) !JSValue {
+pub fn create(ctx: Context, options: engine.ObservableArrayOptions) !*engine.ObservableArray {
     const allocator = ctx.allocator;
     const v8_ctx: *v8.Context = ctx.getEngineContextAs(v8.Context) orelse return error.NoContext;
     const isolate = v8.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
 
     const state = try allocator.create(ObservableArrayState);
     errdefer allocator.destroy(state);
-    // The two Globals, handed over below.
     var made_traps = false;
-    var made_handler: ?*v8.Object = null;
-    const proxy = v8.v8_ObservableArray_New(v8_ctx, state, &trap_table, &made_traps, &made_handler) orelse return error.OutOfMemory;
+    const handler = v8.v8_ObservableArray_New(v8_ctx, state, &trap_table, &made_traps) orelse return error.OutOfMemory;
     if (made_traps) protocol_agents.countReadPath(isolate, "observable_array_trap_sets");
-    errdefer v8.v8_Object_Dispose(proxy);
-    const handler = made_handler orelse return error.OutOfMemory;
     errdefer v8.v8_Object_Dispose(handler);
-    state.* = .{ .allocator = allocator, .handler = handler, .proxy = proxy, .element = options.element, .hooks = options.hooks };
+    state.* = .{ .allocator = allocator, .handler = handler, .element = options.element, .hooks = options.hooks };
     if (options.owner) |owner| {
         state.owner = owner;
         state.owner_generation = runtime.SlabAllocator.generationOf(owner);
@@ -537,22 +547,17 @@ pub fn create(ctx: Context, options: engine.ObservableArrayOptions) !JSValue {
         state.registry = registry;
     }
 
-    // The handler's collection frees the state (unlinkCollected, then
-    // finalizeCollected at the agent's next safe point).
+    // Its collection frees the state (unlinkCollected, then finalizeCollected
+    // at the agent's next safe point).
     v8.v8_Global_SetWeakFinalizer(@ptrCast(handler), @ptrCast(state), unlinkCollected, finalizeCollected);
-    v8.v8_Global_SetWeak(@ptrCast(proxy), null, proxyCollected);
-    return JSValue{ .handle = .{ .ptr = @ptrCast(proxy) } };
+    return @ptrCast(state);
 }
-
-/// The Proxy's weak arm: nothing to do. Its handle goes with the state, when
-/// the handler does.
-fn proxyCollected(_: ?*anyopaque, _: usize) callconv(.c) void {}
 
 /// The Engine table's `createObservableArray` (WebIDL "create an observable
 /// array exotic object" in `realm`). The object is the engine's: the weak
 /// callback frees its state when script can no longer reach it, and the
 /// agent's end frees what is left (`Registry.destroy`).
-pub fn createObservableArray(realm: Context, options: engine.ObservableArrayOptions) EngineError!JSValue {
+pub fn createObservableArray(realm: Context, options: engine.ObservableArrayOptions) EngineError!*engine.ObservableArray {
     return create(realm, options) catch |err| switch (err) {
         error.OutOfMemory => EngineError.OutOfMemory,
         else => EngineError.OperationFailed,
@@ -894,16 +899,34 @@ fn setTrap(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
     }
 }
 
-/// The state of the observable array whose Proxy `array` is: its handler's
-/// (GitHub #659: every array of the agent was compared with it). Null for any
-/// other value.
-fn stateOf(array: JSValue) ?*ObservableArrayState {
-    const handle = protocol_support.handleOf(array) orelse return null;
-    return @ptrCast(@alignCast(v8.v8_ObservableArray_StateOfProxy(handle) orelse return null));
+/// The state that `array` names (engine.ObservableArray): itself. Null once the
+/// array is gone, when nobody should ask for it; a Debug build finds that too
+/// when the state has gone since, by its agent's registry.
+///
+/// (It was found from the Proxy, by its handler, 1,600 instructions of a set:
+/// GitHub #678.)
+fn stateOf(array: *engine.ObservableArray) ?*ObservableArrayState {
+    const state: *ObservableArrayState = @ptrCast(@alignCast(array));
+    if (builtin.mode == .debug) if (v8.v8_Isolate_GetCurrent()) |isolate| if (protocol_agents.observableArraysOf(isolate)) |registry| {
+        if (!registry.states.contains(state)) return null;
+    };
+    return if (state.collected) null else state;
+}
+
+/// engine.observableArrayValue: a handle of the Proxy, which the handler has.
+pub fn observableArrayValue(array: *engine.ObservableArray) engine.Error!engine.Owned {
+    const state = stateOf(array) orelse return error.OperationFailed;
+    return .{ .value = .{ .handle = .{ .ptr = @ptrCast(v8.v8_ObservableArray_Value(state.handler)) } } };
+}
+
+/// The Proxy of `array` as the call's return value, with no handle made. False,
+/// and nothing set, for one that is gone.
+pub inline fn returnTo(info: *const v8.FunctionCallbackInfo, array: *engine.ObservableArray) bool {
+    return layout.returnField(info, (stateOf(array) orelse return false).handler, layout.observable_array_proxy_field);
 }
 
 /// engine.observableArrayItems: the backing list's platform objects.
-pub fn observableArrayItems(array: JSValue, allocator: std.mem.Allocator, out: *std.ArrayList(*runtime.Instance)) engine.Error!void {
+pub fn observableArrayItems(array: *engine.ObservableArray, allocator: std.mem.Allocator, out: *std.ArrayList(*runtime.Instance)) engine.Error!void {
     const state = stateOf(array) orelse return error.OperationFailed;
     switch (state.element) {
         .platform_object => try out.appendSlice(allocator, state.instances.items),
@@ -913,8 +936,8 @@ pub fn observableArrayItems(array: JSValue, allocator: std.mem.Allocator, out: *
 
 /// engine.assignObservableArray: the setter steps of an attribute of an
 /// observable array type with type argument T (WebIDL 4.5.10.10), given
-/// `value`, V, in `realm`.
-pub fn assignObservableArray(array: JSValue, realm: Context, value: JSValue) engine.Error!void {
+/// `value`, V, in the current realm.
+pub fn assignObservableArray(array: *engine.ObservableArray, value: JSValue) engine.Error!void {
     const state = stateOf(array) orelse return error.OperationFailed;
     const isolate = v8.v8_Isolate_GetCurrent() orelse return error.OperationFailed;
     // 1. Let newValues be the result of converting V to an IDL value of type
@@ -931,21 +954,21 @@ pub fn assignObservableArray(array: JSValue, realm: Context, value: JSValue) eng
     var converted: ConvertedItems = .{ .state = state, .isolate = isolate };
     defer converted.release();
     {
-        const entered = try protocol_support.enter(realm);
-        defer entered.leave();
+        const here: protocol_support.Here = .{ .isolate = isolate, .current = v8.v8_Isolate_GetCurrentContext(isolate) orelse return error.OperationFailed };
+        defer here.deinit();
         //    2. Let method be ? GetMethod(V, %Symbol.iterator%).
         //    3. If method is undefined, throw a TypeError.
-        const iteration = (try protocol_conversions.Iteration.of(entered, given)) orelse return error.TypeError;
+        const iteration = (try protocol_conversions.Iteration.of(here, given)) orelse return error.TypeError;
         defer iteration.release();
         //    4. Return the result of creating a sequence from V and method.
-        try protocol_conversions.createSequence(entered, given, iteration, state.allocator, &converted, ConvertedItems.item);
+        try protocol_conversions.createSequence(here, given, iteration, state.allocator, &converted, ConvertedItems.item);
     }
     return state.assign(isolate, converted.newValues());
 }
 
 /// engine.replaceObservableArrayItems: the same steps for the host, given
 /// newValues as `values` (BORROWED), an IDL value of type sequence<any>.
-pub fn replaceObservableArrayItems(array: JSValue, values: []const JSValue) engine.Error!void {
+pub fn replaceObservableArrayItems(array: *engine.ObservableArray, values: []const JSValue) engine.Error!void {
     const state = stateOf(array) orelse return error.OperationFailed;
     const isolate = v8.v8_Isolate_GetCurrent() orelse return error.OperationFailed;
     var converted: ConvertedItems = .{ .state = state, .isolate = isolate };

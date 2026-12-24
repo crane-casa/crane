@@ -45,7 +45,7 @@ pub const ImplError = error{
 /// orphanleak).
 pub const InternalState = struct {
     /// The button's own steps, dispatched by kind (dom.node_steps).
-    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .ofQuiet(Stepped, attributeChangeSteps, alwaysQuiet) };
     /// Nothing is freed for a button whose state nobody asked for: `deinit` below asks the same word.
     pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
@@ -106,6 +106,10 @@ const Stepped = enum { commandfor };
 fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, _: ?[]const u8, _: ?[]const u8) void {
     // HTML 2.6.1: even setting the same attribute value clears the override.
     if (element.getState(State).own._internal) |internal| internal.command_target = null;
+}
+
+fn alwaysQuiet(_: *runtime.Instance, _: Stepped) bool {
+    return true;
 }
 
 /// Deinitialize instance

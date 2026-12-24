@@ -78,9 +78,11 @@ pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: All
 /// Whether `index` or one of its ancestors is a fixed box of the viewport's.
 pub fn inFixedSubtree(tree: *const Tree, index: Index) bool {
     var at = index;
-    while (at != box_tree.none) : (at = tree.get(at).parent) {
-        if (tree.get(at).out_of_flow == .fixed) return true;
-    }
+    while (at != box_tree.none) : (at = tree.get(at).parent) switch (tree.get(at).out_of_flow) {
+        .fixed => return true,
+        .page => return false,
+        else => {},
+    };
     return false;
 }
 
@@ -187,7 +189,7 @@ pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
         .inline_box = inline_box,
     };
     if (!in_table) for (&used.margin, style.margin, box.margin) |*side, asked, laid_out| {
-        side.* = if (asked.kind != .auto) style_mod.resolveOr(asked, around.width, 0) else if (inline_box) 0 else laid_out;
+        side.* = if (asked.kind != .auto) style_mod.resolveOr(style, asked, around.width, 0) else if (inline_box) 0 else laid_out;
     };
     return used;
 }
@@ -209,7 +211,7 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
     const content = contentBox(container);
     const definite: ?f64 = if (container.kind == .anonymous_block)
         given(container.cache.height)
-    else if (!style_mod.isAuto(container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(container)))
+    else if (!style_mod.isAuto(container.style, container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(container)))
         content.height
     else
         null;
@@ -242,7 +244,7 @@ fn usedInsets(tree: *const Tree, viewport: platform.Size, index: Index, around: 
         };
     }
     var asked: [4]?f64 = undefined;
-    for (&asked, style.inset, 0..) |*side, inset, i| side.* = style_mod.resolve(inset, if (i % 2 == 0) basis.height else basis.width);
+    for (&asked, style.inset, 0..) |*side, inset, i| side.* = style_mod.resolve(style, inset, if (i % 2 == 0) basis.height else basis.width);
     var used: [4]f64 = @splat(0);
     switch (style.position) {
         .static => {},
@@ -287,7 +289,7 @@ fn contentBox(box: *const Box) Rect {
 /// mode.
 fn clientBox(tree: *const Tree, frame: Frame, index: Index) Rect {
     const box = tree.get(index);
-    const viewport_client = (box.html_role == .root and frame.quirks != .quirks) or (box.html_role == .body and frame.quirks == .quirks);
+    const viewport_client = (index == tree.root and frame.quirks != .quirks) or (box.html_role == .body and frame.quirks == .quirks);
     if (viewport_client) return .{ .width = frame.viewport.width, .height = frame.viewport.height };
     if (isInline(box)) return .{};
     const border = box.border();
@@ -374,14 +376,15 @@ pub fn propagatesToViewport(tree: *const Tree, index: Index) bool {
 }
 
 /// CSSOM View 7's offsetParent over the box tree: null for the root, the
-/// body and a fixed box that no ancestor holds; else the nearest ancestor that
+/// body, a fixed box that no ancestor holds and one in the top layer, which no
+/// ancestor holds either (as in Chrome); else the nearest ancestor that
 /// is a containing block of absolutely positioned descendants (for a fixed
 /// box: of fixed ones), the body, or - for a static element - a td, th or
 /// table. (Closed shadow trees are Crane's to judge: the box tree is the flat
 /// tree's.)
 pub fn offsetParent(tree: *const Tree, index: Index) ?Index {
     const box = tree.get(index);
-    if (box.html_role == .root or box.html_role == .body or box.out_of_flow == .fixed) return null;
+    if (box.html_role == .root or box.html_role == .body or box.out_of_flow == .fixed or box.style.top_layer) return null;
     if (box.node_kind != .element) return null;
     var at = box.parent;
     while (at != box_tree.none) : (at = tree.get(at).parent) {
@@ -559,7 +562,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     var holds_lines = false;
     // The root's is the initial containing block's.
     const holds_fixed = box.holdsFixed();
-    const held: Held = .{ .absolute = holds_fixed or box.style.position != .static or box.parent == box_tree.none, .fixed = holds_fixed };
+    const held: Held = .{ .absolute = holds_fixed or box.style.position != .static or box.parent == box_tree.none, .fixed = holds_fixed, .page = box.parent == box_tree.none };
     var escapes = false;
     const child_x, const child_y = childOrigin(tree, index);
     var child = box.first_child;
@@ -588,7 +591,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
                 max_right = @max(max_right, x + moved.x + escaped_right);
                 max_bottom = @max(max_bottom, y + moved.y + escaped_bottom);
             }
-            if (!held.absolute or (!held.fixed and holdsHeld(tree, child))) escapes = true;
+            if (!held.absolute or (!held.fixed and holdsHeld(tree, child)) or (!held.page and holdsPage(tree, child))) escapes = true;
         }
         if (isFlat(c)) {
             flat_right = @max(flat_right, x + c.width);
@@ -725,14 +728,14 @@ fn linesOf(tree: *const Tree, index: Index, box: *const Box) ?Rect {
 fn flowEndLeft(tree: *const Tree, container: *const Box, child: Index) f64 {
     const box = tree.get(child);
     switch (box.out_of_flow) {
-        .absolute, .fixed, .fixed_held => return no_left,
+        .absolute, .fixed, .fixed_held, .page => return no_left,
         .float_left, .float_right => return -box.margin[left],
         .no => {},
     }
     if (box.isInlineLevel()) return lineStart(tree, child);
     const border = container.border();
     const room = container.width - border[left] - border[right] - container.padding[left] - container.padding[right];
-    return -style_mod.resolveOr(box.style.margin[left], room, 0);
+    return -style_mod.resolveOr(box.style, box.style.margin[left], room, 0);
 }
 
 /// `lineEnd` to the left.
@@ -758,6 +761,9 @@ fn lineStart(tree: *const Tree, index: Index) f64 {
 const Held = struct {
     absolute: bool,
     fixed: bool,
+    /// Those of the top layer that are in the initial containing block: the
+    /// root's box counts them, as it does what is in that block otherwise.
+    page: bool = false,
 
     /// Whether a child that is `out_of_flow` counts in the box: every one in
     /// its flow, and the positioned ones that it holds.
@@ -766,13 +772,14 @@ const Held = struct {
             .no, .float_left, .float_right => true,
             .absolute => self.absolute,
             .fixed_held => self.fixed,
+            .page => self.page,
             .fixed => false,
         };
     }
 
     /// What is left of them in `box`, which holds some itself.
     fn past(self: Held, box: *const Box) Held {
-        return .{ .absolute = self.absolute and !box.holdsPositioned(), .fixed = self.fixed and !box.holdsFixed() };
+        return .{ .absolute = self.absolute and !box.holdsPositioned(), .fixed = self.fixed and !box.holdsFixed(), .page = self.page };
     }
 };
 
@@ -784,6 +791,18 @@ noinline fn holdsHeld(tree: *const Tree, index: Index) bool {
     while (it.next()) |child| {
         const c = tree.get(child);
         if (c.out_of_flow == .fixed_held or (c.flags.escapes and holdsHeld(tree, child))) return true;
+    }
+    return false;
+}
+
+/// Whether a box of `index`'s subtree is in the top layer and counts in the
+/// root's: no box between the two holds it.
+noinline fn holdsPage(tree: *const Tree, index: Index) bool {
+    if (!tree.has_top_layer) return false;
+    var it = tree.children(index);
+    while (it.next()) |child| {
+        const c = tree.get(child);
+        if (c.out_of_flow == .page or (c.flags.escapes and holdsPage(tree, child))) return true;
     }
     return false;
 }
@@ -960,14 +979,14 @@ fn inlineEnd(tree: *const Tree, box: *const Box) f64 {
 fn flowEnd(tree: *const Tree, container: *const Box, child: Index) Reach {
     const box = tree.get(child);
     switch (box.out_of_flow) {
-        .absolute, .fixed, .fixed_held => return nowhere,
+        .absolute, .fixed, .fixed_held, .page => return nowhere,
         .float_left, .float_right => return .{ box.width + box.margin[right], box.height + box.margin[bottom] },
         .no => {},
     }
     if (box.isInlineLevel()) return .{ lineEnd(tree, child), nothing };
     const border = container.border();
     const room = container.width - border[left] - border[right] - container.padding[left] - container.padding[right];
-    return .{ box.width + style_mod.resolveOr(box.style.margin[right], room, 0), nothing };
+    return .{ box.width + style_mod.resolveOr(box.style, box.style.margin[right], room, 0), nothing };
 }
 
 /// How far right a line reaches that `index`'s inline-level box stands on, from

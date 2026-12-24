@@ -144,7 +144,7 @@ const Channel = @import("crane_channel").Channel;
 
 const repo_slug = notes_text.repo_slug;
 const repo_url = "https://github.com/" ++ repo_slug ++ ".git";
-const engine_version = "15.7.112.43";
+const engine_version = "15.7.112.43-3";
 
 const Paths = struct {
     home: []const u8,
@@ -1714,6 +1714,7 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
         .repo = repo,
         .info_path = info_path,
         .debug = if (t.builder == .macos) .dsym else .debuglink,
+        .engine_dir = engine_dir,
     };
     try Io.Dir.cwd().createDirPath(io, out);
     for ([_]package.Asset{ .cli, .symbols, .lib }) |kind| {

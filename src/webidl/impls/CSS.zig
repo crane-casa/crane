@@ -52,6 +52,11 @@ pub fn direct_supports(property: *CallText, value: *CallText) error{AskGeneric}!
     return css_syntax.supports.supportsDeclarationIn(&room, property.bytes(), value.bytes()) orelse error.AskGeneric;
 }
 
+/// `supports(conditionText)` of a String that is one declaration, `(display: grid)`, as `direct_supports`. Any other condition is the generic callback's.
+pub fn direct_supports__1(condition: *CallText) error{AskGeneric}!bool {
+    return css_syntax.supports.supportsOneDeclaration(condition.bytes()) orelse error.AskGeneric;
+}
+
 /// CSS Conditional 3: supports(conditionText) - the text parsed and
 /// evaluated as a <supports-condition>, then retried wrapped in
 /// parentheses; selector() asks src/selector. Never throws.

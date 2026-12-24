@@ -108,8 +108,9 @@ comptime {
 pub const iterator_target_field: u32 = constant("iterator_target_field");
 pub const iterator_place_field: u32 = constant("iterator_place_field");
 
-/// The field of an observable array's handler that has its list (observable_array.zig).
+/// The fields of an observable array's handler that have its list and its Proxy (observable_array.zig).
 pub const observable_array_list_field: u32 = constant("observable_array_list_field");
+pub const observable_array_proxy_field: u32 = constant("observable_array_proxy_field");
 
 /// How many pieces a text may be put together of, for `flatPieces`: `translate(${x}px, ${y}px)` has four or five.
 pub const most_pieces = 8;
@@ -1094,6 +1095,20 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// `ReturnValue::Set` of what field `index` of `this` has (`receiverField`).
         pub inline fn returnReceiverField(info: *const FunctionCallbackInfo, comptime index: u32) void {
             setReturn(info, receiverField(info, index));
+        }
+
+        /// `ReturnValue::Set` of what field `index` has of the object that `handle` holds, which its template gave it
+        /// (`objectField`). False, and nothing set, for an empty handle.
+        pub inline fn returnField(info: *const FunctionCallbackInfo, handle: *const anyopaque, comptime index: u32) bool {
+            const location = load(usize, @intFromPtr(handle), 0);
+            if (location == 0) return false;
+            setReturn(info, objectField(load(Tagged, location, 0), index));
+            return true;
+        }
+
+        /// `ReturnValue::Set` of `this`.
+        pub inline fn returnReceiver(info: *const FunctionCallbackInfo) void {
+            setReturn(info, frameOf(info)[receiver_index]);
         }
 
         /// `ReturnValue::Set(bool)`: the true or false root.

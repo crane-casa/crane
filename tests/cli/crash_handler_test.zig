@@ -752,6 +752,61 @@ test "crash log (268a): an entry lists the fixture's own module with the build I
     try testing.expect(std.mem.indexOf(u8, log, "Frames:").? < std.mem.indexOf(u8, log, "crash_fixture.zig").?);
 }
 
+test "crash log (51): a frame that repeats is said once, with how often, and the frames below it are there" {
+    // V8's build 2 had no unwind table on arm64 Macs: a trace that met it
+    // said one frame ten thousand times, on stderr and in the log.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try scratchPath(&tmp);
+    defer testing.allocator.free(dir);
+    const log_path = try std.fs.path.join(testing.allocator, &.{ dir, "crashes.log" });
+    defer testing.allocator.free(log_path);
+    const res = try runFixture("recursion", log_path);
+    defer testing.allocator.free(res.stdout);
+    defer testing.allocator.free(res.stderr);
+    const log = try readLog(log_path);
+    defer testing.allocator.free(log);
+    errdefer std.debug.print("\nstderr:\n{s}\nlog:\n{s}\n", .{ res.stderr, log });
+
+    for ([_][]const u8{ res.stderr, log }) |text| {
+        const trace = text[std.mem.indexOf(u8, text, "Stack trace:") orelse 0 ..];
+        // The first call, and the call that all the others are.
+        try testing.expect(std.mem.count(u8, trace, " in recurse (") <= 3);
+        try testing.expect(std.mem.indexOf(u8, trace, "(the frame above 29") != null);
+        const last = std.mem.findLast(u8, trace, " in recurse (") orelse return error.NoFrameOfIt;
+        try testing.expect(std.mem.indexOfPos(u8, trace, last, " in main (") != null);
+    }
+    // The two lists of offsets, for the reader of an entry and for a person.
+    const frames = try sectionLines(testing.allocator, log, "Frames:");
+    defer testing.allocator.free(frames);
+    const offsets = try sectionLines(testing.allocator, res.stderr, "Module offsets:");
+    defer testing.allocator.free(offsets);
+    for ([_][]const []const u8{ frames, offsets }) |lines| {
+        try testing.expect(lines.len > 4);
+        for (lines[2..], 2..) |line, i| try testing.expect(!std.mem.eql(u8, line, lines[i - 1]) or !std.mem.eql(u8, line, lines[i - 2]));
+    }
+}
+
+test "crash_handler (51): the banner says which check of the engine's failed, before the trace" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try scratchPath(&tmp);
+    defer testing.allocator.free(dir);
+    // The list lies beside the program, so the program is a copy.
+    const program = try std.fs.path.join(testing.allocator, &.{ dir, "fixture" });
+    defer testing.allocator.free(program);
+    try std.Io.Dir.cwd().copyFile(cli_fixtures.crash_fixture, tmp.dir, "fixture", testing.io, .{});
+    const symbol = if (builtin.os.tag.isDarwin()) "_crane_fixture_check" else "crane_fixture_check";
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "v8-checks.tsv", .data = symbol ++ "\t4\n\t0x0\tsrc/some/file.cc:51\tCHECK(the_engine_is_well);\t\n" });
+
+    const res = try std.process.run(testing.allocator, testing.io, .{ .argv = &.{ program, "check" } });
+    defer testing.allocator.free(res.stdout);
+    defer testing.allocator.free(res.stderr);
+    errdefer std.debug.print("\nstderr:\n{s}\n", .{res.stderr});
+    const said = std.mem.indexOf(u8, res.stderr, "A check of the JavaScript engine's failed: src/some/file.cc:51: CHECK(the_engine_is_well);") orelse return error.NoSuchLine;
+    try testing.expect(said < (std.mem.indexOf(u8, res.stderr, "Stack trace:") orelse return error.NoTrace));
+}
+
 test "crash log (270): an entry's Context line names how the process started, its thread, its uptime and its open tabs" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();

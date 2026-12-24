@@ -18,11 +18,12 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const Hook = @import("hook.zig").Hook;
+pub const Key = @import("event_listener_list.zig").Key;
 
 /// Whether `target`'s event listener list holds a listener whose type is
 /// `event_type` and whose removed is false - an activated event handler's
 /// included (its listener is in the list too).
-pub const HasListenersOfType = *const fn (target: *runtime.Instance, event_type: []const u8) bool;
+pub const HasListenersOfType = *const fn (target: *runtime.Instance, event_type: *const Key) bool;
 
 /// One active listener on an EventTarget, snapshotted for CDP
 /// `DOMDebugger.getEventListeners` (Blink
@@ -60,8 +61,20 @@ pub fn install(impl: Implementation) void {
 /// Whether `target` has a listener of `event_type` (false while no
 /// EventTarget step is installed: no target exists then).
 pub fn hasListenersOfType(target: *runtime.Instance, event_type: []const u8) bool {
+    return hears(target, &.of(event_type));
+}
+
+/// `hasListenersOfType` for a type that is looked up already.
+pub inline fn hears(target: *runtime.Instance, event_type: *const Key) bool {
     const impl = implementation.get() orelse return false;
     return impl.has_listeners_of_type(target, event_type);
+}
+
+/// `event_type`, looked up when Crane is compiled.
+pub inline fn known(comptime event_type: []const u8) *const Key {
+    return &struct {
+        const key: Key = .of(event_type);
+    }.key;
 }
 
 /// Snapshot all active listeners of `target`, owned by `allocator` (free with

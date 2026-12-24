@@ -198,13 +198,17 @@ fn mutationThenRead() !void {
     const first = (try dom.style.computedStyle(x, null)) orelse return error.NoStyle;
     defer first.release();
     try testing.expect(!isVolatile(x));
-    // A native mutation moves the tree version every cached style is keyed
-    // on; the next read of x resolves it again.
+    // Native mutations move the tree version every cached style is keyed on; the
+    // next read of x resolves it again. (Were nothing of x another, it would come
+    // out with the style that it had, which the elements that say the same share:
+    // GitHub #1086.)
     try interfaces.Element.call_setAttribute(y, runtime.DOMString.initInterned("data-x"), .{ .domstring = runtime.DOMString.initInterned("1") });
+    try interfaces.Element.call_setAttribute(x, runtime.DOMString.initInterned("style"), .{ .domstring = runtime.DOMString.initInterned("color: rgb(8, 9, 10)") });
     const second = (try dom.style.computedStyle(x, null)) orelse return error.NoStyle;
     defer second.release();
     try testing.expect(second.style != first.style);
     try expectColor(first.style, "rgb(7, 8, 9)");
+    try expectColor(second.style, "rgb(8, 9, 10)");
 }
 
 test "a plain element's style read first is still readable after a mutation and a second read" {
@@ -252,10 +256,12 @@ fn formWithoutAuthorRules() !void {
     defer same.release();
     try testing.expect(same.style == first.style);
     try interfaces.Element.call_setAttribute(out, runtime.DOMString.initInterned("data-x"), .{ .domstring = runtime.DOMString.initInterned("1") });
+    try interfaces.Element.call_setAttribute(q, runtime.DOMString.initInterned("style"), .{ .domstring = runtime.DOMString.initInterned("color: rgb(16, 17, 18)") });
     const second = (try dom.style.computedStyle(q, null)) orelse return error.NoStyle;
     defer second.release();
     try testing.expect(second.style != first.style);
     try expectColor(first.style, "rgb(13, 14, 15)");
+    try expectColor(second.style, "rgb(16, 17, 18)");
 }
 
 test "with the UA sheet alone, a style inside a form stays cached across reads and survives cache replacement" {
@@ -290,16 +296,17 @@ fn fullCount() !void {
     defer for (holds[0..taken]) |held| held.release();
     // held-style: 300 holds at once, each released by the defer above.
     while (taken < holds.len) : (taken += 1) holds[taken] = (try dom.style.computedStyle(x, null)) orelse return error.NoStyle;
-    // The cache's reference and 254 holds fill the one-byte count; every
-    // later hold is on a clone of the style, a holder of its own, with the
-    // same values.
+    // The count is a word's, so they are all on the element's style, and no hold
+    // makes another: when it was a byte's, the two hundred and fifty-fifth did.
     const cached = dom.style.element_style.existingOf(x).?.cached.?.style;
-    try testing.expect(holds[253].style == cached);
-    for (holds[254..]) |held| try testing.expect(held.style != cached);
+    for (holds) |held| try testing.expect(held.style == cached);
     for (holds) |held| try expectColor(held.style, "rgb(1, 2, 3)");
+    const refs = cached.refs;
+    while (taken > 1) : (taken -= 1) holds[taken - 1].release();
+    try testing.expectEqual(refs - (holds.len - 1), cached.refs);
 }
 
-test "past the one-byte count, a hold takes a clone: every hold reads the same values, and each is freed" {
+test "three hundred holds of an element's style are all on that style, and each is given back" {
     try runIsolated(fullCount);
 }
 
