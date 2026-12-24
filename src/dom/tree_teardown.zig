@@ -298,8 +298,8 @@ fn isLastInTree(at: *NodeBase, root: *NodeBase) bool {
 /// What `node` holds of its Browser's DOM memory, as far as its NodeBase and
 /// its Instance say without a call into its type: its slab slot and state
 /// block (instance_bridge.storageBytes, what its registration counted), the
-/// blocks of their own its node-level rare fields hold (the registered
-/// observer list's head, the node name's record), its registered observer
+/// blocks of their own its node-level rare fields hold (the node name's
+/// record), its registered observer
 /// records (NodeBase's own counts) and - a leaf, which is a CharacterData
 /// node - its data's block (character_data.Data.countedBytes, what
 /// CharacterData counted for it: lane vm1). NOT summed: the node's sparse rare block
@@ -315,7 +315,7 @@ inline fn countedBytes(node: *const NodeBase, instance: *const runtime.Instance)
     // A plain type's is a constant of the type.
     var bytes = if (plain_teardown.Plain.of(instance)) |plain| plain.storage_bytes else instance_bridge.storageBytes(instance);
     if (node.child_facts.leaf) bytes += character_data.Data.ofLeaf(node).countedBytes();
-    if (node.rare.block() != null) {
+    if (!node.rare.isEmpty()) {
         bytes += node_rare_data.nodeFieldsOwnBytes(node.rare);
         var observers = node.registeredObservers();
         while (observers.next()) |_| bytes += @sizeOf(node_base.ObserverRegistration);

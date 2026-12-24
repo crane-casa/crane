@@ -23,7 +23,6 @@ const callbacks = @import("callbacks");
 const form_associated = @import("html").form_associated;
 const dom = @import("dom");
 const HTMLLabelElement = interfaces.HTMLLabelElement;
-const log = std.log.scoped(.forms);
 
 pub const State = HTMLLabelElement.State;
 
@@ -41,7 +40,7 @@ pub const InternalState = struct {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Installed before any label exists (idempotent).
-    dom.activation.install(.{ .has = &hasActivationBehavior, .run = &runActivationBehavior });
+    dom.activation.install(.{ .only_of = &interfaces.HTMLLabelElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior });
 }
 
 /// Deinitialize instance
@@ -103,8 +102,9 @@ fn isInteractiveContent(node: *runtime.Instance) bool {
 
 /// The label's activation behaviour, given the click event: nothing for an
 /// event targeted at an interactive content descendant or anything inside
-/// one; otherwise a click at the labeled control.
-fn runActivationBehavior(label: *runtime.Instance, _: *runtime.Instance, dispatched_at: *runtime.Instance) void {
+/// one; otherwise the focus and then a click for the labeled control, of the
+/// user's where the label's is (GitHub #998).
+fn runActivationBehavior(label: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void {
     // The node the click was dispatched at (dom.activation.Behavior.run), not
     // the event's target, which is a shadow host once the dispatch of a click
     // inside a shadow tree is over. From it to the label in the flat tree,
@@ -129,6 +129,8 @@ fn runActivationBehavior(label: *runtime.Instance, _: *runtime.Instance, dispatc
     // clicks first. Blink/WebKit have no modifier filter (Gecko does).
     // The two majority decisions together follow Blink (row72 Q13/Q14).
     const html = @import("html");
+    var click: html.user_input.HandedOnClick = .of(event);
+    defer click.deinit();
     const control_ref = html.user_input.Weak.of(control);
     // Focusing step 1 resolves a delegating host even though the host is
     // not itself click focusable (HTML 6.6.2). An unfocusable control with
@@ -137,8 +139,5 @@ fn runActivationBehavior(label: *runtime.Instance, _: *runtime.Instance, dispatc
     // Focus listeners may remove the control, repoint the label and run GC.
     // TODO(refcount step 7): hold a counted reference across both steps,
     // as the engines do; meanwhile click the original only if still live.
-    const live = control_ref.get() orelse return;
-    interfaces.HTMLElement.call_click(live) catch |err| {
-        log.warn("label click not forwarded: {}", .{err});
-    };
+    click.fireAt(control_ref.get() orelse return);
 }

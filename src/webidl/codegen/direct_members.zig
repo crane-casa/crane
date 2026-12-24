@@ -128,20 +128,28 @@
 //! which say what the member says of each index, in order. A run ends where the member would answer `error.AskGeneric` or null: the binding
 //! asks for the item after it as script does.
 //!
-//! A CONSTRUCTOR whose one required argument is a string is answered so too when its interface is in `constructors`: its impl
-//! declares
+//! A CONSTRUCTOR whose first argument is a string and that asks for no other is answered so too when its interface is in
+//! `constructors`, for a call that gives the string: its impl declares
 //!
 //!     fn (realm: runtime.Context, text: *dom.CallText, init: ?*const Init) error{AskGeneric}!*runtime.Instance
 //!
 //! `direct_constructor`, which makes the object the constructor steps make with no other argument passed, or answers
 //! `error.AskGeneric` with nothing made. The binding ties the object V8 made to it as the call's last step. `Init` is the
 //! dictionary its second, optional argument converts to, all of whose members are booleans, numbers and `any`s; null when it
-//! was not passed. What an `any` holds is lent for the call. One whose one argument is a callback function of
+//! was not passed. What an `any` holds is lent for the call. An impl whose dictionary has others leaves the parameter out: a
+//! call that has options is then the generic callback's. One whose one argument is a callback function of
 //! `constructor_callbacks` declares
 //!
 //!     fn (realm: runtime.Context, callback: runtime.BorrowedCallbackFunction) error{AskGeneric}!*runtime.Instance
 //!
 //! and is given a callable, lent for the call (GitHub #947).
+//!
+//! A CONSTRUCTOR is answered so too when its interface is in `plain_constructors`, with no function of the impl's own: the
+//! binding calls the generated `call_constructor` outside its bracket, for a call that gives it strings for strings, integers
+//! for numbers and options objects that are plain data - or nothing. An interface is in the list when its steps make the
+//! object, write it, and do nothing else: they run no script, wrap nothing - not `this` either -, keep no value of the
+//! engine's, and one that fails has left nothing. (The generic callback runs them again then, and throws.) One that has a
+//! `direct_constructor` as well is asked for that first.
 //!
 //! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`),
 //! a `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
@@ -309,6 +317,7 @@ pub const entries = [_]Entry{
     .{ .definer = "DOMStringMap", .member = "setter" },
     .{ .definer = "DOMTokenList", .member = "length" },
     .{ .definer = "DOMTokenList", .member = "value" },
+    .{ .definer = "DOMTokenList", .member = "item" },
     .{ .definer = "DOMTokenList", .member = "contains" },
     .{ .definer = "DOMTokenList", .member = "add" },
     .{ .definer = "DOMTokenList", .member = "remove" },
@@ -413,13 +422,48 @@ pub const entries = [_]Entry{
     of("StorageEvent", &.{ "key", "oldValue", "newValue", "url", "storageArea" }) ++
     of("SubmitEvent", &.{"submitter"}) ++
     of("ToggleEvent", &.{ "oldState", "newState" }) ++
-    of("TransitionEvent", &.{ "propertyName", "pseudoElement" });
+    of("TransitionEvent", &.{ "propertyName", "pseudoElement" }) ++ of("DOMRectReadOnly", &.{ "top", "right", "bottom", "left" });
 
 /// The interfaces whose constructor the binding answers with their impl's `direct_constructor`.
-pub const constructors = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver" };
+pub const constructors = [_][]const u8{
+    "Event",            "CustomEvent",
+    // Those whose attributes are 0, false, null and "" of themselves, which their State is made with.
+    "FocusEvent",       "WheelEvent",
+    "KeyboardEvent",    "InputEvent",
+    "ProgressEvent",    "CompositionEvent",
+    // Nodes, of their data.
+    "Comment",          "Text",
+    // Of the function they call.
+    "MutationObserver", "ResizeObserver",
+};
 
 /// The callback functions that a direct constructor may be given for its one argument.
 const constructor_callbacks = [_][]const u8{ "MutationCallback", "ResizeObserverCallback" };
+
+/// The interfaces whose constructor the binding answers with their generated `call_constructor` when what it is given is plain.
+pub const plain_constructors = [_][]const u8{
+    "AbortController", "DataTransfer",              "DocumentFragment",     "DOMMatrix",     "DOMMatrixReadOnly", "DOMParser",  "DOMPoint",    "DOMPointReadOnly", "DOMRect",       "DOMRectReadOnly",
+    "EventTarget",     "FileReader",                "FormData",             "Headers",       "Path2D",            "Range",      "TextDecoder", "TextEncoder",      "XMLSerializer", "XPathEvaluator",
+    "StaticRange",     "ByteLengthQueuingStrategy", "CountQueuingStrategy", "CSSStyleSheet",
+    // Events with options: the ones with a type alone have a `direct_constructor`.
+    "UIEvent",           "FocusEvent", "MouseEvent",  "WheelEvent",       "PointerEvent",  "KeyboardEvent",
+    "InputEvent",      "CompositionEvent",          "ProgressEvent",
+};
+
+/// The interfaces whose objects have no state (engines/v8 stateless_objects.zig, GitHub #1013): the constructor steps are to
+/// do nothing, and every member is a function of its arguments and of the realm the object is of. The binding makes no native
+/// half for an object of one, and one instance in each realm stands for all of them: so nothing that a member writes may be in
+/// the State, and no member may hand out the object itself or tie anything to it.
+pub const stateless = [_][]const u8{ "DOMParser", "FileReaderSync", "TextEncoder", "XMLSerializer", "XPathEvaluator" };
+
+/// The interfaces whose objects' state is a few numbers, the ones their constructor takes (engines/v8 number_objects.zig, GitHub #1041):
+/// the engine's own object has them, and nothing is beside it until something asks for the object as such. Each attribute is one of
+/// the numbers, or has a direct member that makes it of them; a setter is one of a number's. An interface that inherits one of these is
+/// one too, of the same numbers.
+pub const of_numbers = [_][]const u8{ "DOMPoint", "DOMPointReadOnly", "DOMRect", "DOMRectReadOnly" };
+
+/// The most numbers an object of one has.
+pub const most_numbers = 4;
 
 pub fn hasConstructor(list: []const []const u8, interface: []const u8) bool {
     for (list) |name| if (std.mem.eql(u8, name, interface)) return true;
@@ -436,8 +480,40 @@ pub fn constructorRefusal(own: []const types.Constructor) ?[]const u8 {
         return if (arguments.len == 1) null else "it takes another argument after its callback";
     for (arguments, 0..) |argument, i| {
         if (i == 0) {
-            if (argument.optional or argument.variadic or argument.idlType.nullable or argument.extAttrs.len != 0 or !std.mem.eql(u8, argument.idlType.type, "DOMString")) return "its first argument is not a required `DOMString`";
+            if (argument.variadic or argument.idlType.nullable or argument.extAttrs.len != 0 or !std.mem.eql(u8, argument.idlType.type, "DOMString")) return "its first argument is not a `DOMString`";
         } else if (!argument.optional) return "it takes more than one required argument";
+    }
+    return null;
+}
+
+/// Why the constructor of the interface whose own constructors are `own` cannot be answered from plain arguments, or null when
+/// it can: the binding asks each argument itself.
+pub fn plainConstructorRefusal(own: []const types.Constructor) ?[]const u8 {
+    if (own.len != 1) return "it has not one constructor";
+    for (own[0].extAttrs) |ext| if (std.mem.eql(u8, ext.name, "HTMLConstructor")) return "its constructor's steps are HTML's";
+    return null;
+}
+
+/// Why the objects of the interface whose constructors are `own` and whose attributes are `attributes` have a state, or null for
+/// what the IDL shows of one that has none: the impl keeps its part (`stateless`).
+pub fn statelessRefusal(own: []const types.Constructor, attributes: []const types.Attribute, inherits: bool) ?[]const u8 {
+    if (plainConstructorRefusal(own)) |why| return why;
+    if (own[0].arguments.len != 0) return "its constructor takes an argument";
+    if (inherits) return "it inherits another interface";
+    for (attributes) |attribute| if (!attribute.readonly) return "an attribute of it can be written";
+    return null;
+}
+
+/// Why the objects of the interface whose constructors are `own` are no numbers alone, or null for what the IDL shows of one whose are:
+/// the binding asks for each attribute's direct member (number_objects.zig).
+pub fn numbersRefusal(own: []const types.Constructor) ?[]const u8 {
+    if (plainConstructorRefusal(own)) |why| return why;
+    const arguments = own[0].arguments;
+    if (arguments.len == 0 or arguments.len > most_numbers) return "its constructor takes no number, or too many";
+    for (arguments) |argument| {
+        if (!argument.optional or argument.variadic or argument.idlType.nullable or argument.extAttrs.len != 0 or !std.mem.eql(u8, argument.idlType.type, "unrestricted double"))
+            return "its constructor takes something else than optional `unrestricted double`s";
+        if (argument.default == null or argument.default.? != .integer or argument.default.?.integer < 0 or argument.default.?.integer > 1) return "an argument's default is another number than 0 or 1";
     }
     return null;
 }
@@ -1176,18 +1252,45 @@ test "an operation is direct that takes a node and an options object it is liste
     try testing.expect(operationRefusal(op, 1) != null);
 }
 
-test "a constructor is direct when its one required argument is a string" {
+test "a constructor is direct when its first argument is a string and it asks for no other" {
     var name = [_]types.Argument{ .{ .name = "type", .idlType = .{ .type = "DOMString" } }, .{ .name = "init", .idlType = .{ .type = "BoxInit" }, .optional = true } };
     var maybe = [_]types.Argument{.{ .name = "type", .idlType = .{ .type = "DOMString" }, .optional = true }};
     var two = [_]types.Argument{ .{ .name = "a", .idlType = .{ .type = "DOMString" } }, .{ .name = "b", .idlType = .{ .type = "DOMString" } } };
+    var number = [_]types.Argument{.{ .name = "x", .idlType = .{ .type = "long" } }};
     var html = [_]types.ExtendedAttribute{.{ .name = "HTMLConstructor" }};
     const good: types.Constructor = .{ .arguments = &name };
     try testing.expectEqual(@as(?[]const u8, null), constructorRefusal(&.{good}));
     try testing.expect(constructorRefusal(&.{}) != null);
     try testing.expect(constructorRefusal(&.{ good, good }) != null);
     try testing.expect(constructorRefusal(&.{.{}}) != null);
-    try testing.expect(constructorRefusal(&.{.{ .arguments = &maybe }}) != null);
+    try testing.expectEqual(@as(?[]const u8, null), constructorRefusal(&.{.{ .arguments = &maybe }}));
+    try testing.expect(constructorRefusal(&.{.{ .arguments = &number }}) != null);
     try testing.expect(constructorRefusal(&.{.{ .arguments = &two }}) != null);
     try testing.expect(constructorRefusal(&.{.{ .arguments = &name, .extAttrs = &html }}) != null);
     try testing.expect(hasConstructor(&constructors, "Event") and hasConstructor(&constructors, "CustomEvent") and !hasConstructor(&constructors, "Node"));
+}
+
+test "a constructor is answered from plain arguments when it is the interface's one, and not HTML's" {
+    var arguments = [_]types.Argument{ .{ .name = "type", .idlType = .{ .type = "DOMString" } }, .{ .name = "init", .idlType = .{ .type = "EventInit" }, .optional = true } };
+    var html = [_]types.ExtendedAttribute{.{ .name = "HTMLConstructor" }};
+    try testing.expectEqual(@as(?[]const u8, null), plainConstructorRefusal(&.{.{}}));
+    try testing.expectEqual(@as(?[]const u8, null), plainConstructorRefusal(&.{.{ .arguments = &arguments }}));
+    try testing.expect(plainConstructorRefusal(&.{}) != null);
+    try testing.expect(plainConstructorRefusal(&.{ .{}, .{} }) != null);
+    try testing.expect(plainConstructorRefusal(&.{.{ .extAttrs = &html }}) != null);
+    // Of one with no state there is nothing to give its constructor, or to write.
+    var given = [_]types.Argument{.{ .name = "x", .idlType = .{ .type = "long" }, .optional = true }};
+    try testing.expectEqual(@as(?[]const u8, null), statelessRefusal(&.{.{}}, &.{.{ .name = "encoding", .idlType = .{ .type = "DOMString" }, .readonly = true }}, false));
+    try testing.expect(statelessRefusal(&.{.{ .arguments = &given }}, &.{}, false) != null);
+    try testing.expect(statelessRefusal(&.{.{}}, &.{.{ .name = "x", .idlType = .{ .type = "long" }, .readonly = false }}, false) != null);
+    try testing.expect(statelessRefusal(&.{.{}}, &.{}, true) != null);
+    // Numbers alone, and what each is when it is not given.
+    var numbers = [_]types.Argument{ .{ .name = "x", .idlType = .{ .type = "unrestricted double" }, .optional = true, .default = .{ .integer = 0 } }, .{ .name = "w", .idlType = .{ .type = "unrestricted double" }, .optional = true, .default = .{ .integer = 1 } } };
+    try testing.expectEqual(@as(?[]const u8, null), numbersRefusal(&.{.{ .arguments = &numbers }}));
+    try testing.expect(numbersRefusal(&.{.{}}) != null);
+    try testing.expect(numbersRefusal(&.{.{ .arguments = &given }}) != null);
+    numbers[1].default = .{ .float = 0.5 };
+    try testing.expect(numbersRefusal(&.{.{ .arguments = &numbers }}) != null);
+    // One in both lists is asked for its `direct_constructor` first, which has to take less then: Event's takes all there is.
+    try testing.expect(!hasConstructor(&plain_constructors, "Event") and !hasConstructor(&plain_constructors, "CustomEvent"));
 }

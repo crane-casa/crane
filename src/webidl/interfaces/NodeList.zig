@@ -198,4 +198,24 @@ pub const NodeList = struct {
         .get_length = true,
         .call_item = @hasDecl(NodeListImpl, "call_item"),
     };
+
+    /// This interface's members for an object with no native half that a node
+    /// keeps (codegen held_results.zig, "Kept objects"; engines/v8
+    /// held_objects.zig): functions of the node.
+    pub const kept_child_nodes = struct {
+        /// The number of the kind of object this is a view of.
+        pub const kept_view = 6;
+        pub const Meta = NodeList.Meta;
+        pub const State = NodeList.State;
+        pub const implemented = NodeList.implemented;
+        pub const get_length = NodeListImpl.kept_child_nodes.kept_get_length;
+        pub const call_item = NodeListImpl.kept_child_nodes.kept_call_item;
+        pub const direct_length = NodeListImpl.kept_child_nodes.kept_direct_length;
+        pub const direct_item = NodeListImpl.kept_child_nodes.kept_direct_item;
+        pub const direct_item_run = NodeListImpl.kept_child_nodes.kept_direct_item_run;
+        pub const direct_item_place = NodeListImpl.kept_child_nodes.kept_direct_item_place;
+    };
+
+    /// The views of kept objects above, each a kind of its own.
+    pub const kept_views = .{kept_child_nodes};
 };

@@ -285,6 +285,7 @@ pub const CSSStyleProperties = struct {
         pub const getCssPropertyAttribute = CSSStylePropertiesImpl.kept_getCssPropertyAttribute;
         pub const setCssPropertyAttribute = runtime.CEReactions.reacting(CSSStylePropertiesImpl.kept_setCssPropertyAttribute);
         pub const setCssPropertyNumber = runtime.CEReactions.reacting(CSSStylePropertiesImpl.kept_setCssPropertyNumber);
+        pub const writeCssPropertyDirectly = CSSStylePropertiesImpl.kept_writeCssPropertyDirectly;
 
         /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
         /// (bit i = argument i; an attribute setter's value is bit 0).

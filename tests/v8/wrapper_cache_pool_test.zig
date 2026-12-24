@@ -94,3 +94,54 @@ test "the pool issues 40-byte records that find their cache, takes them back, an
     try testing.expectEqual(@as(usize, 1), cache.chunk_count);
     try testing.expect(cache.poolIsOneOpenChunkForTest());
 }
+
+test "the pool keeps as many empty chunks for the next records as it took since the last collection, and no longer than the next one" {
+    test_process.start();
+    var fixture: Fixture = .{};
+    var counting = std.testing.FailingAllocator.init(testing.allocator, .{});
+    var cache = try WrapperCache.init(counting.allocator(), fixture.context());
+    defer cache.deinit();
+    const count = 3 * WrapperCache.records_per_chunk;
+    const slab = &runtime.BrowserScope.standalone().?.slab;
+    var slots: [count]*runtime.Instance = undefined;
+    for (&slots, 0..) |*slot, i| {
+        errdefer for (slots[0..i]) |made| slab.free(made);
+        slot.* = try slab.alloc(&stand_in);
+    }
+    defer for (slots) |slot| slab.free(slot);
+    var cells: [count]*v8.wrapper_cache_mod.Cell = undefined;
+
+    // A burst, and the collection that ends it: its three chunks may wait.
+    for (slots, &cells) |slot, *cell| cell.* = try cache.allocRecordForTest(slot, 0);
+    cache.turnOverForTest();
+    for (cells) |cell| cache.freeRecordForTest(cell);
+    try testing.expectEqual(@as(usize, 1), cache.chunk_count);
+    try testing.expectEqual(@as(usize, 2), cache.waitingChunksForTest());
+
+    // The next bursts of its length ask the allocator for nothing and give it nothing back.
+    const asked = counting.allocations;
+    const given = counting.deallocations;
+    for (0..3) |_| {
+        for (slots, &cells) |slot, *cell| {
+            cell.* = try cache.allocRecordForTest(slot, 7);
+            try testing.expect(cell.*.instance == slot and cell.*.fresh == 7 and cell.*.bits.in_use);
+        }
+        for (cells, 0..) |cell, i| for (cells[i + 1 ..]) |other| try testing.expect(cell != other);
+        try testing.expectEqual(@as(usize, 0), cache.waitingChunksForTest());
+        cache.turnOverForTest();
+        for (cells) |cell| cache.freeRecordForTest(cell);
+        try testing.expectEqual(@as(usize, 2), cache.waitingChunksForTest());
+    }
+    try testing.expectEqual(asked, counting.allocations);
+    try testing.expectEqual(given, counting.deallocations);
+
+    // A page that makes no more: they go back at the next collection.
+    cache.turnOverForTest();
+    try testing.expectEqual(@as(usize, 0), cache.waitingChunksForTest());
+    try testing.expectEqual(given + 2, counting.deallocations);
+    // And the collection after that lets none wait.
+    for (slots, &cells) |slot, *cell| cell.* = try cache.allocRecordForTest(slot, 0);
+    for (cells) |cell| cache.freeRecordForTest(cell);
+    try testing.expectEqual(@as(usize, 0), cache.waitingChunksForTest());
+    try testing.expectEqual(@as(usize, 1), cache.chunk_count);
+}

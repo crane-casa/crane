@@ -104,7 +104,7 @@ pub const InternalState = struct {
     /// (dom.node_steps; GitHub #653/#676).
     pub const node_steps: dom.node_steps.Steps = .{ .children_changed = &childrenChangedSteps, .children_changed_in_clone = .once, .cloning = &cloningSteps };
     /// A textarea that nothing was written to, by script or by a user, has nothing to end (dom.plain_teardown).
-    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .ended_by = &endState };
 
     validation: forms.Validation = .{},
     user_validity: bool = false,
@@ -268,6 +268,14 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     if (internal.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
     instance.getState(State).own._internal = null;
     States.destroy(instance);
+}
+
+/// `deinitOwn`, where nobody but the heap hears of it (dom.plain_teardown.Level.ended_by). False, and nothing done, otherwise.
+fn endState(instance: *runtime.Instance) bool {
+    const internal = madeState(instance) orelse return true;
+    if (internal.labels.list != null or internal.labels.traced or internal.validation.validity_traced) return false;
+    deinitOwn(instance);
+    return true;
 }
 
 /// Constructor implementation

@@ -73,6 +73,9 @@ pub const ImplError = error{
 /// - BOM seen: A boolean, initially false
 /// - error mode: An error mode, initially "replacement"
 pub const InternalState = struct {
+    /// Kept by value in this interface's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     /// The encoding used by this decoder
     enc: *const Encoding,
 
@@ -99,32 +102,24 @@ pub const InternalState = struct {
     /// Memory allocator for internal buffers
     allocator: std.mem.Allocator,
 
-    pub fn deinit(self: *InternalState) void {
-        if (self.reusable_utf16_buffer) |buf| {
-            self.allocator.free(buf);
+    /// runtime.VTable.ends_plainly: it has made no buffer. The name of its encoding is the encoding's.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "encoding", "fatal", "ignoreBOM" });
+            runtime.endKnowsFields(InternalState, &.{ "enc", "do_not_flush", "bom_seen", "decoder", "pending_bytes", "pending_len", "reusable_utf16_buffer", "allocator" });
         }
-        self.allocator.destroy(self);
+        return state._embedded.reusable_utf16_buffer == null;
     }
 };
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    return instance;
-}
+const Own = runtime.OwnState(State, InternalState);
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.deinit();
-    }
-    // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
+/// TextDecoder's own teardown: its buffer.
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const internal = Own.get(instance) orelse return;
+    if (internal.reusable_utf16_buffer) |buffer| internal.allocator.free(buffer);
+    internal.reusable_utf16_buffer = null;
+    Own.remove(instance);
 }
 
 /// Constructor implementation
@@ -144,11 +139,8 @@ pub fn call_constructor(instance: *runtime.Instance, label: webidl.Opt(runtime.D
     const ctx = instance.ctx;
     const state = instance.getState(State);
 
-    // Get label as UTF-8 slice
-    const label_str = if (label.was_passed) label.value.asSlice() else "utf-8";
-
-    // Step 1: Get encoding from label (§4.2 get an encoding)
-    const enc = encoding_mod.getEncoding(label_str) orelse {
+    // Step 1: Get encoding from label (§4.2 get an encoding), "utf-8" when it was not given.
+    const enc = if (!label.was_passed) encoding_mod.UTF_8 else encoding_mod.getEncoding(label.value.asSlice()) orelse {
         // Step 2: If encoding is failure, throw RangeError
         return ImplError.InvalidEncoding;
     };
@@ -158,11 +150,7 @@ pub fn call_constructor(instance: *runtime.Instance, label: webidl.Opt(runtime.D
         return ImplError.ReplacementEncoding;
     }
 
-    // Create InternalState
-    const internal = try ctx.allocator.create(InternalState);
-    errdefer ctx.allocator.destroy(internal);
-
-    internal.* = InternalState{
+    (try Own.create(instance)).* = .{
         .enc = enc,
         .do_not_flush = false,
         .bom_seen = false,
@@ -172,8 +160,6 @@ pub fn call_constructor(instance: *runtime.Instance, label: webidl.Opt(runtime.D
         .reusable_utf16_buffer = null,
         .allocator = ctx.allocator,
     };
-
-    state.own._internal = internal;
 
     // Step 3: Set this's encoding to encoding
     state.own.encoding = runtime.DOMString.initInterned(enc.whatwg_name);
@@ -212,7 +198,7 @@ pub fn call_constructor(instance: *runtime.Instance, label: webidl.Opt(runtime.D
 ///       iii. Otherwise, if result is error, throw a TypeError.
 pub fn call_decode(instance: *runtime.Instance, input: webidl.Opt(typedefs.AllowSharedBufferSource), options: webidl.Opt(dictionaries.TextDecodeOptions)) anyerror!runtime.USVString {
     const state = instance.getState(State);
-    const internal = state.own._internal orelse return ImplError.InvalidState;
+    const internal = Own.get(instance) orelse return ImplError.InvalidState;
 
     // Get streaming option
     const opts = if (options.was_passed) options.value else dictionaries.TextDecodeOptions{};
@@ -286,7 +272,7 @@ pub fn call_decode(instance: *runtime.Instance, input: webidl.Opt(typedefs.Allow
 ///
 /// Every string a WebAssembly program hands to a page comes through here, a few characters at a time.
 pub fn direct_decode(decoder: *const State, input: dom.CallBytes, _: dom.Omitted) error{AskGeneric}![]const u8 {
-    const internal = decoder.own._internal orelse return error.AskGeneric;
+    const internal = Own.ofState(decoder) orelse return error.AskGeneric;
     if (internal.do_not_flush or internal.enc != &encoding_mod.encoding.UTF_8) return error.AskGeneric;
     if (std.mem.startsWith(u8, input.bytes, "\u{FEFF}") or !std.unicode.utf8ValidateSlice(input.bytes)) return error.AskGeneric;
     return input.bytes;

@@ -40,7 +40,9 @@ pub fn get(document: *runtime.Instance) ?*runtime.Instance {
 /// "Set document's target element to" `element`.
 pub fn set(document: *runtime.Instance, element: ?*runtime.Instance) void {
     const impl = implementation.get() orelse return;
+    const was = impl.get(document);
     impl.set(document, element);
-    // The styles that `:target` chooses may be others now.
+    // The boxes that `:target` chooses, and the styles, may be others now.
+    @import("style/designations.zig").targeted(document, was, element);
     @import("update_the_rendering.zig").changed(document);
 }

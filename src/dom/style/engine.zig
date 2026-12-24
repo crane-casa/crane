@@ -82,6 +82,7 @@ const read_environment = @import("read_environment.zig");
 const text_facts = @import("text_facts.zig");
 const TextFacts = text_facts.TextFacts;
 const custom_names = @import("custom_names.zig");
+const custom_carry = @import("custom_carry.zig");
 pub const HeldStyle = held_style.HeldStyle;
 // H-R3-ENGINE-KEY / H-R3-ENGINE-RESOLVE (lane rendering3): Web Animations.
 const animations = struct {
@@ -105,6 +106,7 @@ const ancestor_filter = @import("ancestor_filter.zig");
 pub const update_counts = @import("update_counts.zig");
 
 const ComputedStyle = css.computed_style.ComputedStyle;
+const CustomProperties = css.custom_properties.CustomProperties;
 const MediaValues = css.media_queries.MediaValues;
 const Matched = css.cascade.Matched;
 const SheetRecord = sheet_mod.SheetRecord;
@@ -213,11 +215,14 @@ const Active = struct {
     /// Whether a selector here, the user agent's included, names the style
     /// attribute (`styleAttributeNamed`).
     style_attribute_named: Asked = .unknown,
+    /// Whether a sheet here has an @container that asks for a container's
+    /// custom property (`containersAskFor`).
+    container_styles: Asked = .unknown,
     /// Whether a sheet here declares an @property rule whose condition
-    /// holds (propertyRegistry); null until first asked. A build is made
-    /// for one set of sheets, their contents and the media values, all an
-    /// @property rule's registration depends on (GitHub #436).
-    property_rules: ?bool = null,
+    /// holds (propertyRegistry). A build is made for one set of sheets, their
+    /// contents and the media values, all an @property rule's registration
+    /// depends on (GitHub #436).
+    property_rules: Asked = .unknown,
     /// Whether every sheet the build looked at reports a change of its
     /// contents to this document (`sheetDocument`): such a change moves the
     /// engine's sheets version (animationsSheetChanged), so the sheets
@@ -357,6 +362,9 @@ pub const StyleEngine = struct {
         /// The last observed revision of :focus-visible's inputs
         /// (`observeFocusVisible`).
         focus_visible_revision: u64 = 0,
+        /// The moves of the generation of which the layout hears element by element
+        /// (`layoutGeneration`).
+        generations_told: @FieldType(StyleEngine, "generation") = 0,
         /// Whether this document has a fullscreen element, as of the
         /// top-layer revision `fullscreen_revision`: Fullscreen 5.2's
         /// user-agent sheet is matched only then (`observeFullscreen`).
@@ -451,6 +459,11 @@ pub const StyleEngine = struct {
         /// (tests/dom/style_engine_size_test.zig).
         tree_reader: ?*TreeStyleReader = null,
         tree_reads: u32 = 0,
+        /// A highlight pseudo-element's style was read here (GitHub #1043): one
+        /// inherits from that of its element's parent, whatever the elements'
+        /// own styles do, so from then on a custom property's new value resolves
+        /// what is below it (`carryCustoms`).
+        highlights_read: bool = false,
         /// GitHub #667 ([rulings sel667-9, -10] R3-7; bst598's (D)): the
         /// stamp of the inputs the last lone read saw (`ReadProof`), and the
         /// elements, and the roots of whole walks (GitHub #669 B1), whose
@@ -503,6 +516,9 @@ pub const StyleEngine = struct {
         /// still holds. A test reads it (tests/html/style2_inner_text_test.zig).
         reader_fast_reads: usize = 0,
         resolutions: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (GitHub #1043): the styles that took a custom property's
+        /// new value and were not resolved for it (custom_carry.zig).
+        carried_styles: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #847): the style recalculations that reads
         /// began for a script (script_timing.beginForcedStyleRecalculation) -
         /// void in every other build. A test reads it
@@ -908,7 +924,7 @@ pub const StyleEngine = struct {
         // No registration, script's or these sheets': the answer stands
         // until the sheets are built again (GitHub #436). Before, every
         // resolution read every scope's sheets for it.
-        if (active.property_rules == false and (self.rare == null or self.rare.?.property_registry == null)) return null;
+        if (active.property_rules == .no and (self.rare == null or self.rare.?.property_registry == null)) return null;
         if (builtin.mode == .debug) if (self.rare) |rare| {
             rare.property_rule_scans += 1;
         };
@@ -935,7 +951,7 @@ pub const StyleEngine = struct {
             if (sheet.contents.conditionHolds(entry.condition, &active.media))
                 try declared.add(entry.rule.data.property);
         };
-        active.property_rules = declared.entries.count() != 0;
+        active.property_rules = .of(declared.entries.count() != 0);
         const existing = if (self.rare) |rare| rare.property_registry else null;
         if (existing == null and declared.entries.count() == 0) return null;
         const registry = existing orelse try self.ensurePropertyRegistry();
@@ -1260,8 +1276,16 @@ pub const StyleEngine = struct {
     fn moveGeneration(self: *StyleEngine, cause: update_counts.GenerationCause) void {
         self.generation +%= 1;
         const rare = self.rare orelse return;
+        // The layout has heard of each element that these reach (designations.zig).
+        if (cause == .top_layer or cause == .focus_visible) rare.generations_told +%= 1;
         rare.animations.generation_causes.insert(cause);
         if (rare.animations.trace) update_counts.traceGeneration(@intFromPtr(self), cause);
+    }
+
+    /// How often the generation has moved for what the layout is not told of element
+    /// by element: what it reads every style again for (dom.layout_source `pulledFrom`).
+    pub fn layoutGeneration(self: *const StyleEngine) @TypeOf(self.generation) {
+        return self.generation -% if (self.rare) |rare| rare.generations_told else 0;
     }
 
     /// env() values are PULLED like media values: each style read compares
@@ -2468,6 +2492,21 @@ const Resolution = struct {
         const focused = self.focused_element orelse return false;
         if (element != focused and !node.is_shadow_host) return false;
         return @import("../focus_matching.zig").matchesFocus(element);
+    }
+
+    /// Values 4 §6.1.1: copy available root metrics at the existing root
+    /// pass. Descendants retain no style pointer and recascade nothing just to
+    /// evaluate their root-relative lengths.
+    inline fn takeRootMetrics(self: *Resolution, root: *const ComputedStyle) void {
+        self.root_font_size = root.get(.font_size).length.value;
+        self.root_line_height = switch (root.get(.line_height)) {
+            .length => |length| length.value,
+            .number => |number| number * self.root_font_size,
+            else => self.root_font_size * 1.2, // Existing normal estimate.
+        };
+        const mode = root.keyword(.writing_mode);
+        self.root_vertical = mode == .vertical_rl or mode == .vertical_lr;
+        self.root_upright = root.keyword(.text_orientation) == .upright;
     }
 
     /// The element whose rules are being matched, for @container conditions
@@ -4082,11 +4121,14 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // and the step-16 update walks none of them (updateInvalidated).
             // Kept when the new style differs from the old only in values no
             // child reads (`sameForChildren`), not only when it is the same:
-            // Blink's kNonInherited difference leaves the children alone.
+            // Blink's kNonInherited difference leaves the children alone. Other
+            // custom properties are taken down to the styles that do not read
+            // them, and the ones that do are marked (`carryCustoms`).
             var child_explicit_inheritance = false;
             if (keep_eligible) if (state.cached) |*old| {
                 if (old.base == null and resolved.base == null and old.rendered == resolved.rendered and
-                    !resolved.transitions_changed and component == old.animations and sameForChildren(old.style, resolved.style, old.child_explicit_inheritance))
+                    !resolved.transitions_changed and component == old.animations and sameForChildren(old.style, resolved.style, old.child_explicit_inheritance) and
+                    (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, has_root and i == lineage.items.len - 1)))
                 {
                     serial = old.serial;
                     child_explicit_inheritance = old.child_explicit_inheritance;
@@ -4157,20 +4199,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             if (reaches_layout) @import("../layout_source.zig").inheritedChanged(e, entry.node, res.generated);
         }
         const cached = &state.cached.?;
-        if (has_root and i == lineage.items.len - 1) {
-            // Values 4 §6.1.1: copy available root metrics at the existing
-            // root pass. Descendants retain no style pointer and recascade
-            // nothing just to evaluate their root-relative lengths.
-            res.root_font_size = cached.style.get(.font_size).length.value;
-            res.root_line_height = switch (cached.style.get(.line_height)) {
-                .length => |length| length.value,
-                .number => |number| number * res.root_font_size,
-                else => res.root_font_size * 1.2, // Existing normal estimate.
-            };
-            const mode = cached.style.keyword(.writing_mode);
-            res.root_vertical = mode == .vertical_rl or mode == .vertical_lr;
-            res.root_upright = cached.style.keyword(.text_orientation) == .upright;
-        }
+        if (has_root and i == lineage.items.len - 1) res.takeRootMetrics(cached.style);
         parent_state = state;
         parent_style = cached.style;
         parent_after_change = cached.base orelse cached.style;
@@ -4518,10 +4547,11 @@ fn checkReaderHit(hit: ReaderHit, r: *const TreeStyleReader, own: *const element
 /// children (and pseudo-elements) as `a`, the one they inherited from:
 /// Blink's ComputedStyle::ComputeDifferenceIgnoringInheritedFirstLineStyle
 /// below kInherited, after which ApplyComputedStyleDiff (element.cc) leaves
-/// the children alone. Every inherited value, the inherited and the
-/// element's own registered custom properties, and the style's other fields
-/// (color scheme, box context, flags, registrations) must match. The
-/// non-inherited values may differ, except where a child reads one:
+/// the children alone. Every inherited value and the style's other fields
+/// (color scheme, box context, flags, registrations) must match; the
+/// inherited custom properties are the caller's to compare (`sameCustoms`).
+/// The non-inherited values, those of registered custom properties that say
+/// so among them, may differ, except where a child reads one:
 /// - `inherit` of a non-inherited value (`explicit`: the style's
 ///   child_explicit_inheritance; Blink ChildHasExplicitInheritance);
 /// - its display, which blockifies a flex or grid container's children
@@ -4534,10 +4564,8 @@ fn checkReaderHit(hit: ReaderHit, r: *const TreeStyleReader, own: *const element
 /// inherited values, display, color and fonts).
 fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: bool) bool {
     if (a == b) return true;
-    if (!(a.inheritedEqual(b) and a.used_color_scheme == b.used_color_scheme and a.box_context == b.box_context and
-        std.meta.eql(a.flags, b.flags) and a.registered == b.registered and
-        css.custom_properties.CustomProperties.eql(a.custom, b.custom) and
-        css.custom_properties.CustomProperties.eql(a.custom_own, b.custom_own))) return false;
+    if (!(a.inheritedEqual(b) and a.flags == b.flags and a.registered == b.registered)) return false;
+    if (explicit and !CustomProperties.eql(a.custom_own, b.custom_own)) return false;
     if (a.nonInheritedEqual(b)) return true;
     if (explicit) return false;
     if (!a.display().eql(b.display())) return false;
@@ -4547,6 +4575,116 @@ fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: b
     if (isQueryContainer(a) or isQueryContainer(b)) return false;
     return true;
 }
+
+/// Whether `new`, an element's style resolved again, has the inherited custom
+/// properties that `old`, its last one, has. It then has them in the record that
+/// the styles below hold: what is compared by address stays the same.
+fn sameCustoms(old: *const ComputedStyle, new: *ComputedStyle) bool {
+    if (old.custom == new.custom) return true;
+    if (!CustomProperties.eql(old.custom, new.custom)) return false;
+    takeCustoms(new, old.custom);
+    return true;
+}
+
+fn takeCustoms(style: *ComputedStyle, record: ?*CustomProperties) void {
+    const was = style.custom;
+    if (record) |r| r.retain();
+    style.custom = record;
+    if (was) |r| r.release();
+}
+
+/// `element`'s style comes out as `style`, which differs from `old`'s in its custom
+/// properties alone, as far as a child reads it (GitHub #1043): the styles below it
+/// that read none of the ones with another value have them from here on, and the
+/// others are resolved again (custom_carry.zig). False when all of them have to be.
+noinline fn carryCustoms(res: *Resolution, element: *runtime.Instance, node: *NodeBase, old: *const element_style.Cached, style: *ComputedStyle, is_root: bool) bool {
+    // Nobody has a value from it.
+    if (custom_carry.isLeaf(node)) return true;
+    if (selectKind(element) == .drop_down) return false;
+    if (res.engine.rare) |rare| if (rare.highlights_read) return false;
+    const sets = if (res.engine.matched_properties) |cache| &cache.custom_reads else return false;
+    var room: [64 * @sizeOf(u32)]u8 align(@alignOf(u32)) = undefined;
+    var first: std.heap.BufferFirstAllocator = .init(&room, res.allocator);
+    const lists = first.allocator();
+    var names: std.ArrayList(u32) = .empty;
+    defer names.deinit(lists);
+    css.custom_reads.differing(lists, old.style.custom, style.custom, &names) catch return false;
+    // Another record of the same values.
+    if (names.items.len == 0) {
+        takeCustoms(style, old.style.custom);
+        return true;
+    }
+    if (containersAskFor(res.active, names.items)) return false;
+    var checking: CarryCheck = if (builtin.mode == .debug) .{ .res = res.*, .root = if (is_root) style else null } else {};
+    var job: custom_carry.Job = .{
+        .allocator = res.allocator,
+        .document = instance_bridge.getNodeBase(res.document) orelse return false,
+        .key = res.key,
+        .names = names.items,
+        .reading = sets.reading(names.items),
+        .check = if (builtin.mode == .debug) .{ .context = &checking, .style = CarryCheck.run } else {},
+    };
+    const done = custom_carry.carry(&job, node, old.serial, old.style.custom, style) catch false;
+    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
+        rare.carried_styles += job.carried;
+    };
+    return done;
+}
+
+/// Debug builds: a style that took a custom property's new value is what its rules,
+/// matched again, and its cascade make of it - every longhand, every custom property
+/// by name and the header's flags. A difference is a wrong computed value: a read of
+/// its parent's that `custom_reads` does not hold.
+const CarryCheck = if (builtin.mode == .debug) struct {
+    /// The resolution that the value came from, for what it knows of the document.
+    res: Resolution,
+    /// The document element's style, when that is whose value it is.
+    root: ?*const ComputedStyle,
+
+    fn run(context: *anyopaque, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, style: *const ComputedStyle, parent: *const ComputedStyle) void {
+        const self: *CarryCheck = @ptrCast(@alignCast(context));
+        const element = instanceOf(node) orelse return;
+        var res: Resolution = .{
+            .allocator = self.res.allocator,
+            .document = self.res.document,
+            .engine = self.res.engine,
+            .active = self.res.active,
+            .key = self.res.key,
+            .focused_element = self.res.focused_element,
+            .root_font_size = self.res.root_font_size,
+            .root_line_height = self.res.root_line_height,
+            .root_vertical = self.res.root_vertical,
+            .root_upright = self.res.root_upright,
+            .page_color_scheme = self.res.page_color_scheme,
+            .preferred_color_scheme = self.res.preferred_color_scheme,
+            .registered = self.res.registered,
+            .top_layer = self.res.top_layer,
+            .top_layer_read = self.res.top_layer_read,
+            .registry = self.res.registry,
+        };
+        defer res.deinit();
+        if (self.root) |root| res.takeRootMetrics(root);
+        // One that its own focus or DevTools gives other rules is resolved again.
+        if (forcedStartingStyle(element) or state.cached.?.deps.was_focused != res.isFocused(element, node)) return;
+        // Every rule is matched here, those that the update's ancestor filter
+        // rejected too: what they read, the style does not hang on.
+        var reads: selector_matching.StateReads = .{ .checks = true };
+        var scratch: KeyScratch = undefined;
+        collectMatchedWith(false, &scratch, &res, element, node, state, pseudo, &reads) catch return;
+        // SVG's animated values are above the cascade that is run here.
+        if (res.smil_entry != null or res.smil_computed) return;
+        var providers: Providers = .of(&res, element, node, pseudo);
+        const fresh = css.cascade.cascade(contextOf(&res, &providers, element, pseudo, parent, false), res.matched.items) catch return;
+        defer fresh.destroy();
+        const difference = matched_properties_cache.differenceBetween(res.allocator, style, fresh) catch return;
+        if (difference) |d| switch (d) {
+            .longhand => |l| std.debug.panic("a style that took a custom property's new value differs from the cascade in {s}", .{@tagName(l)}),
+            .custom => |name| std.debug.panic("a style that took a custom property's new value differs from the cascade in custom property {s}", .{name}),
+            .flags => std.debug.panic("a style that took a custom property's new value differs from the cascade in its header flags", .{}),
+            .uncacheable => {},
+        };
+    }
+} else void;
 
 /// A container a descendant's @container query can find (CSS Conditional 5
 /// §7: a container-type, or a container-name, makes one).
@@ -4562,6 +4700,7 @@ fn isQueryContainer(style: *const ComputedStyle) bool {
 fn pseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, p: []const u8, animation_reader: *animations.effect_stack.Reader, generation: *?u64) Error!*const element_style.Cached {
     if (currentPseudoStyle(res, element, state, p, animation_reader)) |cached| return cached;
     if (!isHighlightPseudo(p)) return resolvePseudoStyle(res, element, node, state, p, null, animation_reader, generation);
+    (try res.engine.ensureRare()).highlights_read = true;
     // CSS Pseudo 4 §3.5: a highlight pseudo-element inherits from the same
     // highlight of its originating element's parent element: resolved first,
     // from the root down, each cached as this one is. One loop up to the
@@ -4756,6 +4895,12 @@ fn selectKind(element: *runtime.Instance) selector_matching.SelectKind {
     return selector_matching.selectKindOf(data);
 }
 
+/// Whether the children of `node`, an element, inherit from another style than its
+/// own: a drop-down select's, from its ::picker(select)'s (`readStyleIn`).
+pub fn childrenInheritFromPicker(node: *NodeBase) bool {
+    return selectKind(instanceOf(node) orelse return false) == .drop_down;
+}
+
 /// HTML 15.5.16's select button slot: it takes the select's first child
 /// element when that is an HTML button.
 fn isSelectButton(select: *runtime.Instance, child: *NodeBase) bool {
@@ -4857,44 +5002,40 @@ const Resolved = struct {
     transitions_changed: bool,
 };
 
-/// The cascade for one element (or pseudo-element), its parent's style
-/// computed. At a style change event the base style - the cascade without
-/// the animation and transition origins - is the after-change style CSS
-/// Transitions 1 section 3 starts transitions from (Blink
-/// CalculateAfterChangeStyle: `state.base_style`); the transitions run
-/// before the animated cascade, so a new transition's value applies at once.
-fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, parent: ?*const ComputedStyle, is_root: bool, reads: *selector_matching.StateReads, change: StyleChange) Error!Resolved {
-    // The length set directly (no ReleaseSafe fill of the last element's
-    // declarations; [ruling sel667-9] R3-1).
-    res.matched.items.len = 0;
-    res.own_blocks = false;
-    res.parent_non_inherited = false;
-    // Debug builds count the easy loop's chains for a test ([ruling
-    // sel667-9] R3-4; tests/html/sel667_easy_match_test.zig).
-    const easy_before = reads.easy_chains;
-    try collectMatched(res, element, node, state, pseudo, reads);
-    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
-        rare.easy_chains += reads.easy_chains - easy_before;
-    };
-    var random_context: RandomContext = .{
-        .engine = res.engine,
-        .identity = .{
-            .address = @intFromPtr(element),
-            .generation = runtime.SlabAllocator.generationOf(element),
-            .pseudo = pseudo,
-        },
-    };
-    var container_context: ContainerContext = .{ .node = node, .inclusive = pseudo != null };
-    var container_note: css.math_values.UnavailableNote = .{};
-    var function_lookup: FunctionLookup = .{ .res = res, .node = node };
-    const ctx: css.cascade.Context = .{
+/// What a cascade asks of its element by address: it stands as long as the
+/// resolution that the context is for.
+const Providers = struct {
+    random: RandomContext,
+    container: ContainerContext,
+    note: css.math_values.UnavailableNote = .{},
+    functions: FunctionLookup,
+
+    inline fn of(res: *Resolution, element: *runtime.Instance, node: *NodeBase, pseudo: ?[]const u8) Providers {
+        return .{
+            .random = .{
+                .engine = res.engine,
+                .identity = .{
+                    .address = @intFromPtr(element),
+                    .generation = runtime.SlabAllocator.generationOf(element),
+                    .pseudo = pseudo,
+                },
+            },
+            .container = .{ .node = node, .inclusive = pseudo != null },
+            .functions = .{ .res = res, .node = node },
+        };
+    }
+};
+
+/// The context of the cascade of `element`, or of a pseudo-element of it, below `parent`.
+inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.Instance, pseudo: ?[]const u8, parent: ?*const ComputedStyle, is_root: bool) css.cascade.Context {
+    return .{
         .allocator = element.ctx.allocator,
         .parent = parent,
         .environment = .{ .context = res.document, .lookup = environment_variables.lookup },
         .content_attributes = .{ .context = element, .get = contentAttribute, .scoped = scopedContentAttribute },
-        .tree_counts = .{ .context = node, .get = treeCounts },
-        .random_base = .{ .context = &random_context, .get = randomBase },
-        .container = .{ .context = &container_context, .get = containerEligibility, .note = &container_note },
+        .tree_counts = .{ .context = providers.container.node, .get = treeCounts },
+        .random_base = .{ .context = &providers.random, .get = randomBase },
+        .container = .{ .context = &providers.container, .get = containerEligibility, .note = &providers.note },
         .pseudo = pseudo,
         .root_font_size = if (is_root) 16 else res.root_font_size,
         .root_line_height = if (is_root) 19.2 else res.root_line_height,
@@ -4915,7 +5056,7 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         // Properties and Values API 1: the registrations; null when none.
         .registered = res.registered,
         // CSS Mixins 1 §3: the custom functions, tree-scoped.
-        .custom_functions = .{ .context = &function_lookup, .find = FunctionLookup.find },
+        .custom_functions = .{ .context = &providers.functions, .find = FunctionLookup.find },
         // HTML 15.5.16: a select and its picker support base appearance.
         .appearance_support = appearanceSupport(element, pseudo),
         // A legend's computed display is blockified (css.cascade adjust).
@@ -4926,6 +5067,29 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         .highlight = res.highlight,
         .highlight_parent = res.highlight_parent,
     };
+}
+
+/// The cascade for one element (or pseudo-element), its parent's style
+/// computed. At a style change event the base style - the cascade without
+/// the animation and transition origins - is the after-change style CSS
+/// Transitions 1 section 3 starts transitions from (Blink
+/// CalculateAfterChangeStyle: `state.base_style`); the transitions run
+/// before the animated cascade, so a new transition's value applies at once.
+fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, pseudo: ?[]const u8, parent: ?*const ComputedStyle, is_root: bool, reads: *selector_matching.StateReads, change: StyleChange) Error!Resolved {
+    // The length set directly (no ReleaseSafe fill of the last element's
+    // declarations; [ruling sel667-9] R3-1).
+    res.matched.items.len = 0;
+    res.own_blocks = false;
+    res.parent_non_inherited = false;
+    // Debug builds count the easy loop's chains for a test ([ruling
+    // sel667-9] R3-4; tests/html/sel667_easy_match_test.zig).
+    const easy_before = reads.easy_chains;
+    try collectMatched(res, element, node, state, pseudo, reads);
+    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
+        rare.easy_chains += reads.easy_chains - easy_before;
+    };
+    var providers: Providers = .of(res, element, node, pseudo);
+    const ctx = contextOf(res, &providers, element, pseudo, parent, is_root);
     // The SMIL override block of computed values (resolveSmil): `matched`
     // points at it until this resolution ends.
     var smil_block: ?*css.declarations.DeclarationBlock = null;
@@ -4969,8 +5133,12 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
             .generation = change.generation,
         }) or transitions_changed;
     }
+    // Which custom properties an effect's keyframes read or a transition moves, its
+    // cascade does not say (GitHub #1043).
+    const effects = animationComponent(res, element, pseudo) != 0;
+    if (effects or (base.custom_reads != .all and animations.css_transitions.coversCustom(base))) base.custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
-    if (animationComponent(res, element, pseudo) != 0) {
+    if (effects) {
         if (try resolveAnimated(res, element, pseudo, ctx, base)) |style| {
             return .{ .style = style, .base = base, .rendered = rendered, .transitions_changed = transitions_changed };
         }
@@ -5058,6 +5226,18 @@ fn styleAttributeNamed(active: *Active) bool {
     return found;
 }
 
+/// Whether an @container of the active sheets asks for the value of one of `names`, by
+/// their hashes (css.container_queries.Compiled.asksFor): what it guards may then match
+/// another element, at any depth below the container, whatever is between the two.
+fn containersAskFor(active: *Active, names: []const u32) bool {
+    if (active.container_styles.answer() == false) return false;
+    var any = false;
+    for (active.sheets.items) |*s| if (s.contents.asksContainersFor(names, &any)) return true;
+    for (active.scopes.items) |*scope| for (scope.sheets.items) |*s| if (s.contents.asksContainersFor(names, &any)) return true;
+    active.container_styles = .of(any);
+    return false;
+}
+
 /// The style the cascade computes for `ctx` over res.matched (CSS Cascade 5
 /// section 4.4) - from the matched-properties cache when an element the same
 /// declarations matched under an equal parent has it already, without
@@ -5074,6 +5254,9 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
         if (deps.parent_non_inherited) res.parent_non_inherited = true;
         return style;
     };
+    // The entries' styles have numbers of these: a generation that moves lets go of
+    // both.
+    cache.custom_reads.enter(res.key.generation);
     var lookup: matched_properties_cache.Lookup = .{
         .key = matched_properties_cache.keyOf(res.matched.items, pseudo, ctx.parent),
         // Its blocks compared by address: the rules epoch, which every build
@@ -5112,6 +5295,7 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
     var recording = ctx;
     recording.dependencies = &dependencies;
     recording.custom_store = .{ .cache = &cache.custom_store, .generation = lookup.generation };
+    recording.custom_reads = &cache.custom_reads;
     const style = try css.cascade.cascade(recording, res.matched.items);
     if (dependencies.parent_non_inherited) res.parent_non_inherited = true;
     // A miss with an own block: `add` adopts and admits by its shape key
@@ -7289,8 +7473,9 @@ fn inlineBlock(element: *runtime.Instance, state: *ElementStyle, quirks: bool) E
     if (state.inline_state == .blocked) return null;
     if (state.inline_state == .unparsed) {
         const data = element_data.of(element) orelse return null;
-        if (data.findAttribute(null, "style")) |entry| {
-            try reparseInline(element, state, entry.value, quirks);
+        if (data.indexOfLocal("style")) |index| {
+            const value = data.valueAt(index).?;
+            if (!try reparsePlain(element, state, value)) try reparseInline(element, state, value, quirks);
         } else {
             state.inline_state = .parsed;
             if (state.inline_block) |*b| b.clear();
@@ -7299,6 +7484,18 @@ fn inlineBlock(element: *runtime.Instance, state: *ElementStyle, quirks: bool) E
     // The block of an attribute that went keeps its memory with no
     // declaration in it.
     return if (hasInlineDeclarations(state)) &state.inline_block.? else null;
+}
+
+/// `reparseInline` of a value whose declarations are read at one look each
+/// (css.declarations `setPlainCssText`), of which the element's document has
+/// nothing to say. False, and nothing is done, for any other.
+pub fn reparsePlain(element: *runtime.Instance, state: *ElementStyle, value: []const u8) Error!bool {
+    if (state.inline_block == null) state.inline_block = .init(state.allocator);
+    const block = &state.inline_block.?;
+    if (!try block.setPlainCssText(value)) return false;
+    state.inline_state = .parsed;
+    if (block.kind.animated) noteParsedAnimations(element, block);
+    return true;
 }
 
 /// Parse `value` into the element's inline declaration block.
@@ -7314,13 +7511,16 @@ pub fn reparseInline(element: *runtime.Instance, state: *ElementStyle, value: []
         state.inline_block = try css.declarations.DeclarationBlock.parse(options, value);
     }
     state.inline_state = .parsed;
-    // The net for a style attribute set while its element had no document
-    // engine to tell: a parsed inline block that declares a transition or
-    // an animation opens the gate.
-    if (state.inline_block) |*block| if (blockDeclaresAnimations(block)) {
-        const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-        if (hooks.engineOf(document)) |engine| engine.noteAnimationDeclaration(document);
-    };
+    if (state.inline_block) |*block| noteParsedAnimations(element, block);
+}
+
+/// The net for a style attribute set while its element had no document
+/// engine to tell: a parsed inline block that declares a transition or
+/// an animation opens the gate.
+fn noteParsedAnimations(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock) void {
+    if (!blockDeclaresAnimations(block)) return;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    if (hooks.engineOf(document)) |engine| engine.noteAnimationDeclaration(document);
 }
 
 // ============================================================================
@@ -7522,7 +7722,7 @@ fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool
     return false;
 }
 
-fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
+pub fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
     if (rule.block()) |block| if (blockDeclaresAnimations(block)) return true;
     if (rule.data == .import) if (rule.data.import.child) |child| {
         if (sheetDeclaresAnimations(child)) return true;
@@ -7533,7 +7733,8 @@ fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
     return false;
 }
 
-fn sheetDeclaresAnimations(record: *SheetRecord) bool {
+/// Every rule asked: `SheetRecord.mayAnimate` keeps the answer.
+pub fn sheetDeclaresAnimations(record: *SheetRecord) bool {
     if (record.rules) |rules| {
         for (rules.items) |rule| {
             if (ruleDeclaresAnimations(rule)) return true;
@@ -7545,9 +7746,9 @@ fn sheetDeclaresAnimations(record: *SheetRecord) bool {
 }
 
 fn activeDeclaresAnimations(active: *const Active) bool {
-    for (active.sheets.items) |sheet| if (sheetDeclaresAnimations(sheet.record)) return true;
+    for (active.sheets.items) |sheet| if (sheet.record.mayAnimate()) return true;
     for (active.scopes.items) |scope| for (scope.sheets.items) |sheet| {
-        if (sheetDeclaresAnimations(sheet.record)) return true;
+        if (sheet.record.mayAnimate()) return true;
     };
     return false;
 }
@@ -7587,7 +7788,7 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
     // (StyleEngine.contentsFresh, GitHub #436).
     engine.sheets_version +%= 1;
     engine.askForUpdate(document);
-    if (!engine.declaresAnimations() and sheetDeclaresAnimations(record)) engine.noteAnimationDeclaration(document);
+    if (!engine.declaresAnimations() and record.mayAnimate()) engine.noteAnimationDeclaration(document);
 }
 
 /// DOM "handle attribute changes" (the Element interface's owner calls it
@@ -9021,6 +9222,14 @@ pub fn visitFontRules(document: *runtime.Instance, callback: anytype) !void {
         const root = instanceOf(scope.root) orelse continue;
         try visitFontSheets(engine, document, active, scope.sheets.items, root, callback);
     }
+}
+
+/// What `visitFontRules` visits is the same for as long as this is: every build of the active sheets, which are built here if
+/// they are not, moves it (`StyleEngine.rulesEpoch`).
+pub fn fontRulesVersion(document: *runtime.Instance) Error!u64 {
+    const engine = hooks.engineOf(document) orelse return 0;
+    _ = try engine.ensureActive(document);
+    return engine.rulesEpoch();
 }
 
 fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *Active, sheets: []const ActiveSheet, root: *runtime.Instance, callback: anytype) !void {

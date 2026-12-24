@@ -219,6 +219,7 @@ pub const State = struct {
         entry.modal = true;
         self.last_modal = entry;
         self.revision +%= 1;
+        self.memberMoved(node);
         self.membersChanged();
         return entry;
     }
@@ -250,6 +251,7 @@ pub const State = struct {
         entry.source.release(self.owner, entry.sourceSlot());
         entry.pending_removal = true;
         self.revision +%= 1;
+        if (entry.node()) |left| self.memberMoved(left);
         @import("update_the_rendering.zig").requestFrame(self.owner);
     }
 
@@ -303,8 +305,24 @@ pub const State = struct {
         if (@import("style/engine.zig").declaresAnimations(self.owner)) @import("update_the_rendering.zig").requestFrame(self.owner);
     }
 
-    /// Keep a node for a synchronous algorithm. Promoting this entry to
-    /// showing adds it to the top layer; otherwise it is only a scoped pin.
+    /// `entry`, a pin, is a showing popover's or an open picker's from now on: its
+    /// element is in the top layer.
+    pub fn show(self: *State, entry: *Entry) void {
+        entry.showing = true;
+        if (entry.node()) |node| self.memberMoved(node);
+        self.membersChanged();
+    }
+
+    /// `node` has come to the top layer, has left it, or is there in another way: its
+    /// boxes may be others now, and so may those that the sheets reach from it for
+    /// :popover-open, :modal and :fullscreen. The document's layout hears of each
+    /// (GitHub #1053).
+    fn memberMoved(self: *State, node: *runtime.Instance) void {
+        @import("style/designations.zig").topLayerMoved(self.owner, node);
+    }
+
+    /// Keep a node for a synchronous algorithm. Showing this entry (`show`)
+    /// adds it to the top layer; otherwise it is only a scoped pin.
     pub fn pin(self: *State, node: *runtime.Instance) !*Entry {
         var id: usize = 0;
         while (self.byId(id) != null) : (id += 1) {}
@@ -338,6 +356,8 @@ pub const State = struct {
             defer if (was_member) self.membersChanged();
             if (self.last_modal == entry) self.recomputeLastModal();
             if (entry.picker) if (entry.node()) |node| controls.setPickerOpen(node, false) catch {};
+            // Before its hold goes, which may be the last.
+            if (was_member) if (entry.node()) |left| self.memberMoved(left);
             entry.previous_focus.release(self.owner, entry.focusSlot());
             entry.source.release(self.owner, entry.sourceSlot());
             entry.element.release(self.owner, entry.nodeSlot());
@@ -421,6 +441,7 @@ pub const State = struct {
         self.removePendingRemovalsFor(node, false);
         const entry = try self.pin(node);
         entry.fullscreen = true;
+        self.memberMoved(node);
         self.membersChanged();
         return entry;
     }
