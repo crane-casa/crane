@@ -679,6 +679,44 @@ test "a node moved into an element generated again in the same batch keeps one b
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "a node moved into a parent whose list is read again anyway, which then leaves the document, keeps no box where it was (GitHub #1125)" {
+    // What the moved node makes: a box, its children's boxes in its parent's
+    // level, or none from now on.
+    for ([_]enum { box, contents, hidden }{ .box, .contents, .hidden }) |makes| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        f.marks = true;
+        _, const body = try test_tree.page(&f.tree);
+        const moved = try f.tree.element(body, "div", if (makes == .contents) test_tree.contents() else sized(test_tree.block(), null, 7));
+        _ = try f.tree.element(moved, "div", sized(test_tree.block(), null, 4));
+        const around = try f.tree.element(body, "div", test_tree.block());
+        const host = try f.tree.element(around, "div", test_tree.block());
+        const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+        try f.start();
+        const full = f.layout.full_passes;
+        // The host's list is read again, which its report says of no child: the
+        // layout is not told that the moved node is there now.
+        try addRow(&f, host, 3);
+        try addRow(&f, host, 3);
+        f.tree.remove(moved);
+        f.removed(body, moved);
+        try f.tree.insertBefore(host, moved, 0);
+        f.inserted(host, moved);
+        try testing.expectEqual(1, f.held_back);
+        if (makes == .hidden) {
+            f.tree.at(moved).style = test_tree.none();
+            f.restyled(moved);
+        }
+        // In no document at the read, with everything in it; its box, which
+        // still stands then, has its children made first.
+        f.tree.remove(host);
+        f.removed(around, host);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 0), (try f.rect(after)).y);
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
 test "insertions and removals read together: a box whose node a later report moves is never an insertion's anchor" {
     var f = try Fixture.init();
     defer f.deinit();
