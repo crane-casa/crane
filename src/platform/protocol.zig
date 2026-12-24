@@ -2441,6 +2441,11 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
 /// (viewport coordinates, CSS px), topmost first in painting order, OWNED; a
 /// hit on a text run or a pseudo-element's box answers its element. Empty
 /// with no layout, and for a point outside the viewport.
+///
+/// An svg element whose box is there is among them whatever its
+/// `pointer-events` and its `visibility` are: what is drawn in it may be seen
+/// and take a pointer where the element does not, and Crane knows what is
+/// (dom.svg_geometry; GitHub #1096). It asks the svg element itself.
 pub inline fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: Point, targets: HitTargets, allocator: std.mem.Allocator) Error![]LayoutNode {
     comptime gate(.layout, "hitTest");
     return impl.hitTest(browser, document, point, targets, allocator);

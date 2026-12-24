@@ -5,7 +5,7 @@
 //! descendants with z-index auto or 0 in tree order, then its positive
 //! layers; a positioned box paints its whole subtree at its layer. A box
 //! with visibility other than visible or pointer-events: none is not hit
-//! (its descendants still may be); a point outside an ancestor scroll
+//! (its descendants still may be), but for an svg element; a point outside an ancestor scroll
 //! container's padding box does not hit what that container clips. A hit
 //! on text or a pseudo-element's box answers its element; the root element
 //! answers any point in the viewport no box covers (Blink's hit test ends
@@ -167,8 +167,9 @@ pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targe
     while (i > 0) {
         i -= 1;
         const box = tree.get(order[i]);
-        if (box.style.visibility != .visible) continue;
-        if (box.style.pointer_events_none and targets == .pointer) continue;
+        // An svg element is there whatever it says of itself: who asks knows
+        // what of its drawing is (protocol 6.9 hitTest).
+        if (box.replaced != .svg and (box.style.visibility != .visible or box.style.pointer_events_none and targets == .pointer)) continue;
         const at = if (fragments.inFixedSubtree(tree, order[i])) point else page;
         if (!contains(tree, box, at_origins[order[i]], seenFrom(moved, order[i], at))) continue;
         const element = tree.elementOf(order[i]);
