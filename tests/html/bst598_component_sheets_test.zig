@@ -14,6 +14,8 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const browser_mod = @import("browser");
 const dom = @import("dom");
+const html = @import("html");
+const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 fn engineOf(page: helpers.Page) !*dom.style.StyleEngine {
@@ -191,6 +193,14 @@ fn changesOfSheets() !void {
         \\slotted.shadowRoot.querySelector('style').remove(); is('without', color(light) + color(slotted), 'rgb(0, 0, 0)rgb(0, 0, 0)'); slotted.remove();
         \\for (let i = 0; i < main.children.length; i++) is('component ' + i, color(p(main.children[i])), i % 3 === 0 ? rgb(1) : i % 3 === 1 ? rgb(2) : 'rgb(0, 0, 0)');
     );
+    // Sheets in another order, one of them edited since the last build: what it was is asked no more. So for the document's and for a tree's.
+    try step(page,
+        \\const e = main.children[0], one = sheet('.x1 { top: 1px } @media (min-width: 1px) { p::before { top: 1px } }'), two = sheet('.x2 { top: 2px }');
+        \\for (const owner of [document, e.shadowRoot]) {
+        \\  owner.adoptedStyleSheets = [one, two, shared]; is('three', color(p(e)), rgb(1)); one.insertRule('.x3 { top: 0 }', 0); owner.adoptedStyleSheets = [two, one, shared]; is('turned', color(p(e)), rgb(1));
+        \\  two.deleteRule(0); owner.adoptedStyleSheets = owner === document ? [] : [shared]; is('one', color(p(e)), rgb(1)); two.insertRule('.x2 { top: 2px }', 0);
+        \\}
+    );
     // A class of the page's own that no sheet knew when it was read, changed while a tree's sheets are others.
     try step(page,
         \\document.head.firstChild.sheet.insertRule('.late { color: rgb(41, 0, 0) }', 0); const first = document.querySelector('#rest div'); is('before', color(first), 'rgb(0, 0, 0)');
@@ -242,4 +252,41 @@ fn importsAndMedia() !void {
 
 test "bst598 component sheets: an import comes into one tree, and the media are asked of all" {
     try helpers.onFreshThread(importsAndMedia);
+}
+
+fn measured() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup);
+    try page.run("globalThis.tall = (n) => sheet('p { height: ' + n + 'px; margin: 0 }'); globalThis.shape = tall(33); globalThis.high = main.offsetHeight;");
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const bp = html.platform_state.of(realm) orelse return error.NoBrowserPlatform;
+    const whole = platform.adapter.layoutFullPasses(bp);
+    const passes = platform.adapter.layoutPasses(bp);
+    const checked = platform.adapter.layoutVerifications(bp);
+    inline for (.{ .{ "adopt", "shape" }, .{ "adopt", "tall(33)" }, .{ "style", "'p { height: 33px; margin: 0 }'" } }) |kind| {
+        try step(page, std.fmt.comptimePrint(
+            \\for (let i = 0; i < 5; i++) {{
+            \\  const e = make('{s}', {s}); main.append(e); is('its height', e.offsetHeight, 33); is('the page', main.offsetHeight, high + 33);
+            \\  e.remove(); is('the page then', main.offsetHeight, high);
+            \\}}
+        , kind));
+    }
+    try testing.expect(platform.adapter.layoutPasses(bp) >= passes + 30);
+    // One that stays, whose sheets are others: the first question after it has the new boxes.
+    try step(page,
+        \\const e = make('adopt', shape); main.prepend(e); is('one that stays', e.offsetHeight, 33); e.shadowRoot.adoptedStyleSheets = [tall(44)]; is('other sheets', e.offsetHeight, 44); is('the page', main.offsetHeight, high + 44);
+        \\e.shadowRoot.adoptedStyleSheets.push(tall(55)); is('one more', main.offsetHeight, high + 55); const own = document.createElement('style'); own.textContent = 'p { height: 66px !important }'; e.shadowRoot.append(own); is('a style element', e.offsetHeight, 66);
+        \\own.remove(); is('without it', e.offsetHeight, 55); is('without it, the page', main.offsetHeight, high + 55); e.remove(); is('the page at the end', main.offsetHeight, high);
+    );
+    // None of them laid out the page: 121 components, and 60 paragraphs beside them. (A Debug build lays it out beside each pass, and compares.)
+    const again = platform.adapter.layoutFullPasses(bp) - whole;
+    if (again != 0) std.debug.print("{d} layouts of the whole page in {d} passes\n", .{ again, platform.adapter.layoutPasses(bp) - passes });
+    try testing.expectEqual(@as(u64, 0), again);
+    if (builtin.mode == .debug) try testing.expect(platform.adapter.layoutVerifications(bp) >= checked + 30);
+}
+
+test "bst598 component sheets: a component that is measured lays out its own boxes, not the page's" {
+    try helpers.onFreshThread(measured);
 }

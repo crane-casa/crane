@@ -817,8 +817,10 @@ pub const Contents = struct {
     /// A global at-rule the sheet keeps no list of - @font-feature-values,
     /// @counter-style, @font-palette-values, @view-transition, @position-try,
     /// @page: a change of this sheet reaches every style
-    /// (StyleEngine.scopedRebuild, [ruling load119-26]).
+    /// (StyleEngine.restyleChanged, [ruling load119-26]).
     other_global_rules: bool = false,
+    /// `facts`, once asked.
+    known_facts: ?Facts = null,
     buckets: Buckets,
     /// Whether the buckets have IDs and classes in ASCII lower case, as a
     /// document in quirks mode compares them (Selectors 4 6.6, 6.7): the
@@ -1034,9 +1036,63 @@ pub const Contents = struct {
     }
 
     /// Whether another size of the viewport may choose other rules of the sheet, or of one that it imports.
-    pub fn readsViewport(self: *const Contents) bool {
+    fn readsViewport(self: *const Contents) bool {
         for (self.conditions.items) |*c| if (c.media) |media| if (media.readsViewport()) return true;
         for (self.imports.items) |*import| if (import.media.readsViewport()) return true;
+        return false;
+    }
+
+    /// What a document's sheets are asked together. A sheet's answers are kept
+    /// beside it in each tree that has it (engine.zig `ActiveSheet.facts`), where
+    /// they are read when it has left, and its rules may be freed.
+    pub const Facts = packed struct(u8) {
+        /// A rule styles ::before, ::after or ::marker.
+        generated: bool = false,
+        /// Another size of the viewport may choose other rules.
+        viewport: bool = false,
+        /// A style rule is inside an @starting-style rule.
+        starting: bool = false,
+        /// A selector names the style attribute.
+        style_attribute: bool = false,
+        /// An @container asks for the value of a custom property.
+        container_styles: bool = false,
+        properties: bool = false,
+        fonts: bool = false,
+        /// A rule is found by a name (@keyframes, @font-face, @property,
+        /// @function), or is of a kind that no list is kept of
+        /// (`other_global_rules`).
+        named: bool = false,
+
+        pub fn both(a: Facts, b: Facts) Facts {
+            return @bitCast(@as(u8, @bitCast(a)) | @as(u8, @bitCast(b)));
+        }
+    };
+
+    pub fn facts(self: *Contents) Facts {
+        if (self.known_facts) |known| return known;
+        var container_styles = false;
+        _ = self.asksContainersFor(&.{}, &container_styles);
+        const known: Facts = .{
+            .generated = self.stylesGenerated(),
+            .viewport = self.readsViewport(),
+            .starting = self.starting_rules,
+            .style_attribute = self.names_style,
+            .container_styles = container_styles,
+            .properties = self.property_rules.items.len != 0,
+            .fonts = self.font_rules.items.len != 0,
+            .named = self.keyframes_rules.items.len != 0 or self.font_rules.items.len != 0 or self.property_rules.items.len != 0 or
+                self.function_rules.items.len != 0 or self.other_global_rules,
+        };
+        self.known_facts = known;
+        return known;
+    }
+
+    fn stylesGenerated(self: *const Contents) bool {
+        const b = &self.buckets;
+        for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
+            const p = self.rules.items[index].pseudo orelse continue;
+            if (std.ascii.eqlIgnoreCase(p, "before") or std.ascii.eqlIgnoreCase(p, "after") or std.ascii.eqlIgnoreCase(p, "marker")) return true;
+        };
         return false;
     }
 

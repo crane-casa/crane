@@ -183,6 +183,9 @@ const ActiveSheet = struct {
     layer_order: []u16,
     /// The layer an `@import ... layer(...)` put the whole sheet in.
     import_layer: ?u16,
+    /// What `contents` say of themselves (`Contents.facts`): they may be freed when
+    /// the next build asks it of this one, where the sheet was edited since.
+    facts: Contents.Facts,
     use: Use,
 
     /// What `SheetRecord.active_uses` says of the sheet.
@@ -370,12 +373,15 @@ const Active = struct {
         return self.scopes.getPtr(root);
     }
 
-    /// The shadow trees with a sheet that `has` it, or all, in shadow-including tree
-    /// order.
-    fn scopesWith(self: *const Active, allocator: Allocator, comptime has: ?fn (contents: *const Contents) bool) Error!std.ArrayList(*const Scope) {
+    /// The shadow trees with a sheet of which `fact` is so, or all, in
+    /// shadow-including tree order.
+    fn scopesWith(self: *const Active, allocator: Allocator, comptime fact: ?std.meta.FieldEnum(Contents.Facts)) Error!std.ArrayList(*const Scope) {
         var out: std.ArrayList(*const Scope) = .empty;
         errdefer out.deinit(allocator);
-        for (self.scopes.values()) |*scope| if (if (has) |wanted| anySheet(scope.sheets.items, wanted) else true) try out.append(allocator, scope);
+        for (self.scopes.values()) |*scope| {
+            if (fact) |wanted| if (!@field(factsOf(scope.sheets.items), @tagName(wanted))) continue;
+            try out.append(allocator, scope);
+        }
         std.mem.sort(*const Scope, out.items, {}, Scope.precedes);
         return out;
     }
@@ -406,13 +412,15 @@ const Active = struct {
 
     /// What was asked of the sheets, after one tree has `new` where it had `old`.
     fn answersAfter(self: *Active, old: TreeSheets, new: TreeSheets) void {
-        self.generated_pseudo_rules.after(sheetsStyleGenerated(old.sheets), sheetsStyleGenerated(new.sheets));
-        self.viewport_rules.after(old.readsViewport(), new.readsViewport());
-        self.starting_style_rules.after(anySheet(old.sheets, hasStartingRules), anySheet(new.sheets, hasStartingRules));
-        self.style_attribute_named.after(anySheet(old.sheets, namesStyleAttribute), anySheet(new.sheets, namesStyleAttribute));
-        self.container_styles.after(anySheet(old.sheets, asksContainers), anySheet(new.sheets, asksContainers));
+        const had = old.facts();
+        const has = new.facts();
+        self.generated_pseudo_rules.after(had.generated, has.generated);
+        self.viewport_rules.after(had.viewport, has.viewport);
+        self.starting_style_rules.after(had.starting, has.starting);
+        self.style_attribute_named.after(had.style_attribute, has.style_attribute);
+        self.container_styles.after(had.container_styles, has.container_styles);
         // Whether one holds is asked with the others.
-        if (anySheet(old.sheets, declaresProperties) or anySheet(new.sheets, declaresProperties)) self.property_rules = .unknown;
+        if (had.properties or has.properties) self.property_rules = .unknown;
     }
 };
 
@@ -427,13 +435,22 @@ const TreeSheets = struct {
         return .{ .sheets = known.sheets.items, .watched = known.watched.list.items };
     }
 
-    /// Whether another size of the viewport may choose others, or other rules of them.
-    fn readsViewport(self: *const TreeSheets) bool {
-        for (self.watched) |w| if (w.record.mediaList()) |media| if (media.readsViewport()) return true;
-        for (self.sheets) |*s| if (s.contents.readsViewport()) return true;
-        return false;
+    /// What its sheets say of themselves, and whether the viewport's size chooses
+    /// among them.
+    fn facts(self: *const TreeSheets) Contents.Facts {
+        var all = factsOf(self.sheets);
+        for (self.watched) |w| if (w.record.mediaList()) |media| if (media.readsViewport()) {
+            all.viewport = true;
+        };
+        return all;
     }
 };
+
+fn factsOf(sheets: []const ActiveSheet) Contents.Facts {
+    var all: Contents.Facts = .{};
+    for (sheets) |*s| all = all.both(s.facts);
+    return all;
+}
 
 /// The shadow trees that have sheets, by root, in no order that says anything. A
 /// word in the engine, which is embedded in Document's state, whose size is pinned
@@ -516,40 +533,6 @@ const TreeChange = struct {
     old: []const ActiveSheet = &.{},
     new: []const ActiveSheet = &.{},
 };
-
-fn anySheet(sheets: []const ActiveSheet, comptime has: fn (contents: *const Contents) bool) bool {
-    for (sheets) |*s| if (has(s.contents)) return true;
-    return false;
-}
-
-fn hasStartingRules(contents: *const Contents) bool {
-    return contents.starting_rules;
-}
-
-fn namesStyleAttribute(contents: *const Contents) bool {
-    return contents.names_style;
-}
-
-fn asksContainers(contents: *const Contents) bool {
-    var any = false;
-    _ = contents.asksContainersFor(&.{}, &any);
-    return any;
-}
-
-fn declaresProperties(contents: *const Contents) bool {
-    return contents.property_rules.items.len != 0;
-}
-
-fn hasFontFaces(contents: *const Contents) bool {
-    return contents.font_rules.items.len != 0;
-}
-
-/// Whether what holds one of its rules by address, or found one by a name, stands
-/// where the sheet comes to a tree or leaves it while others have it.
-fn hasStyleRulesAlone(contents: *const Contents) bool {
-    return contents.keyframes_rules.items.len == 0 and contents.font_rules.items.len == 0 and contents.property_rules.items.len == 0 and
-        contents.function_rules.items.len == 0 and !contents.other_global_rules;
-}
 
 /// What became of the sheets of a document's trees since its active ones were
 /// built: what the next build makes again (GitHub #1123). Each tree's sheets are
@@ -1288,7 +1271,7 @@ pub const StyleEngine = struct {
         // specified: the shadow trees' rules first, in tree order, then the
         // document's, so a document rule wins over a shadow tree's - the
         // outer context, as normal declarations cascade (Cascade 5 6.1).
-        var trees = try active.scopesWith(self.allocator, declaresProperties);
+        var trees = try active.scopesWith(self.allocator, .properties);
         defer trees.deinit(self.allocator);
         for (trees.items) |scope| for (scope.sheets.items) |sheet| for (sheet.contents.property_rules.items) |entry| {
             if (sheet.contents.conditionHolds(entry.condition, &active.media))
@@ -2085,9 +2068,8 @@ pub const StyleEngine = struct {
         var rules_go = own_moved;
         for ([_][]const TreeChange{ trees.items, own[0..@intFromBool(own_moved)] }) |changes| {
             for (changes) |*tree| {
-                for ([_][]const ActiveSheet{ tree.old, tree.new }) |list| for (list) |*s| {
-                    if (!hasStyleRulesAlone(s.contents)) rules_go = true;
-                };
+                // What found a rule by a name, or none, may find another now.
+                if (factsOf(tree.old).named or factsOf(tree.new).named) rules_go = true;
                 if (!self.declaresAnimations()) for (tree.new) |*s| if (s.record.mayAnimate()) self.noteAnimationDeclaration(document);
             }
             if (scoped) self.extendFeatures(rare, active, changes) else rare.invalidation.dropFeatures(allocator);
@@ -2298,6 +2280,8 @@ pub const StyleEngine = struct {
                 while (suffix < old.len - prefix and suffix < new.len - prefix and
                     old[old.len - 1 - suffix].record == new[new.len - 1 - suffix].record) suffix += 1;
                 for (old[prefix .. old.len - suffix]) |*before| {
+                    // One that was edited has no old contents to ask any more.
+                    if (before.record.contents_version != before.contents_version) return false;
                     // A sheet that left is the removed sheets' (below).
                     if (sheetIn(new, before.record) == null) continue;
                     if (!self.localRules(before, null, .removed)) return false;
@@ -2533,6 +2517,7 @@ pub const StyleEngine = struct {
                 .order_base = @as(u32, @intCast(index + 1)) << 20,
                 .layer_order = map,
                 .import_layer = if (p.import_layer_node) |n| layers.nodes.items[n].rank else null,
+                .facts = p.contents.facts(),
                 .use = self.countUse(p.record),
             });
         }
@@ -5844,7 +5829,7 @@ fn startingStyleRules(active: *Active) bool {
     const found = for (active.sheets.items) |*s| {
         if (s.contents.starting_rules) break true;
     } else for (active.scopes.values()) |*scope| {
-        if (anySheet(scope.sheets.items, hasStartingRules)) break true;
+        if (factsOf(scope.sheets.items).starting) break true;
     } else false;
     active.starting_style_rules = .of(found);
     return found;
@@ -5860,7 +5845,7 @@ fn styleAttributeNamed(active: *Active) bool {
             if (contents.names_style) break :named true;
         };
         for (active.sheets.items) |*s| if (s.contents.names_style) break :named true;
-        for (active.scopes.values()) |*scope| if (anySheet(scope.sheets.items, namesStyleAttribute)) break :named true;
+        for (active.scopes.values()) |*scope| if (factsOf(scope.sheets.items).style_attribute) break :named true;
         break :named false;
     };
     active.style_attribute_named = .of(found);
@@ -8435,8 +8420,8 @@ fn viewportRules(active: *Active) bool {
     if (active.viewport_rules.answer()) |known| return known;
     const found = reads: {
         const own: TreeSheets = .{ .sheets = active.sheets.items, .watched = active.watched.list.items };
-        if (own.readsViewport()) break :reads true;
-        for (active.scopes.values()) |*scope| if (TreeSheets.of(scope).readsViewport()) break :reads true;
+        if (own.facts().viewport) break :reads true;
+        for (active.scopes.values()) |*scope| if (TreeSheets.of(scope).facts().viewport) break :reads true;
         break :reads false;
     };
     active.viewport_rules = .of(found);
@@ -9289,22 +9274,11 @@ fn generatedPseudoRules(node: *NodeBase) bool {
     const engine = hooks.engineOf(document) orelse return false;
     const active = if (engine.active) |*a| a else return false;
     if (active.generated_pseudo_rules.answer()) |known| return known;
-    const found = sheetsStyleGenerated(active.sheets.items) or for (active.scopes.values()) |*scope| {
-        if (sheetsStyleGenerated(scope.sheets.items)) break true;
+    const found = factsOf(active.sheets.items).generated or for (active.scopes.values()) |*scope| {
+        if (factsOf(scope.sheets.items).generated) break true;
     } else false;
     active.generated_pseudo_rules = .of(found);
     return found;
-}
-
-fn sheetsStyleGenerated(sheets: []const ActiveSheet) bool {
-    for (sheets) |*s| {
-        const b = &s.contents.buckets;
-        for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
-            const p = s.contents.rules.items[index].pseudo orelse continue;
-            if (std.ascii.eqlIgnoreCase(p, "before") or std.ascii.eqlIgnoreCase(p, "after") or std.ascii.eqlIgnoreCase(p, "marker")) return true;
-        };
-    }
-    return false;
 }
 
 /// CSS Transitions 2 6.2 "requirements on pending style changes": before
@@ -9932,7 +9906,7 @@ pub fn visitFontRules(document: *runtime.Instance, callback: anytype) !void {
     const engine = hooks.engineOf(document) orelse return;
     const active = try engine.ensureActive(document);
     try visitFontSheets(engine, document, active, active.sheets.items, document, callback);
-    var trees = try active.scopesWith(engine.allocator, hasFontFaces);
+    var trees = try active.scopesWith(engine.allocator, .fonts);
     defer trees.deinit(engine.allocator);
     for (trees.items) |scope| {
         const root = instanceOf(scope.ref.node) orelse continue;

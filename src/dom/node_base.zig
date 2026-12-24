@@ -509,7 +509,7 @@ pub const NodeBase = extern struct {
         /// leaves the document's own tree has each list hold its nodes.
         detached_tree_lists: bool = false,
 
-        _unused: u48 = 0,
+        _unused: u47 = 0,
 
         /// The generic steps' seven facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u7;
@@ -554,7 +554,7 @@ pub const NodeBase = extern struct {
         comptime {
             const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen", "expect_links_seen", "adopting_roots_seen" };
             for (step_facts, 0..) |name, bit| {
-                if (@bitOffsetOf(DocumentBits, name) != bit) @compileError("NodeBase.DocumentBits: " ++ name ++ " is one of the six bits `stepFacts` takes together");
+                if (@bitOffsetOf(DocumentBits, name) != bit) @compileError("NodeBase.DocumentBits: " ++ name ++ " is one of the seven bits `stepFacts` takes together");
             }
         }
     };
