@@ -71,3 +71,38 @@ test "a declaration of a prefixed name is one of the property, and is written as
         try testing.expectEqualStrings(row[1], text.items);
     }
 }
+
+test "the properties of the old flexible box have their own values, and are inherited by nothing" {
+    const Longhand = properties.Longhand;
+    for ([_]struct { []const u8, []const u8, []const []const u8, []const []const u8 }{
+        .{ "-webkit-box-align", "stretch", &.{ "stretch", "start", "end", "center", "baseline" }, &.{ "flex-start", "justify", "1", "start end" } },
+        .{ "-webkit-box-pack", "start", &.{ "start", "end", "center", "justify" }, &.{ "stretch", "space-between", "baseline", "0" } },
+        .{ "-webkit-box-flex", "0", &.{ "0", "1", "2.5" }, &.{ "-1", "auto", "1px", "1 1" } },
+        .{ "-webkit-box-ordinal-group", "1", &.{ "1", "12" }, &.{ "0", "-1", "1.5", "auto" } },
+        .{ "-webkit-box-orient", "horizontal", &.{ "horizontal", "vertical", "inline-axis", "block-axis" }, &.{ "column", "1" } },
+    }) |row| {
+        const name, const initial, const values, const invalid = row;
+        errdefer std.debug.print("{s}\n", .{name});
+        const known = properties.lookup(name) orelse return error.UnknownProperty;
+        const longhand: Longhand = known.longhand;
+        try testing.expectEqualStrings(name, longhand.name());
+        try testing.expect(!longhand.inherited());
+        try expectText(initial, longhand, longhand.info().initial);
+        for (values) |text| {
+            const value = (try properties.parseLonghandDeclaration(.{ .allocator = testing.allocator }, longhand, text)) orelse return error.InvalidValue;
+            defer value.release();
+            try expectText(text, longhand, value.value);
+        }
+        for (invalid) |text| {
+            errdefer std.debug.print("`{s}` is a value\n", .{text});
+            try testing.expectEqual(null, try properties.parseLonghandDeclaration(.{ .allocator = testing.allocator }, longhand, text));
+        }
+    }
+}
+
+fn expectText(expected: []const u8, longhand: properties.Longhand, value: css.style_values.Value) !void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(testing.allocator);
+    try properties.serializeValue(longhand, value, &out, testing.allocator);
+    try testing.expectEqualStrings(expected, out.items);
+}
