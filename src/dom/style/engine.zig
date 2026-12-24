@@ -7903,7 +7903,7 @@ pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
         if (child) |below| {
             if (below.parent_serial != cached.serial) return false;
             if (@import("content_visibility.zig").contentsSkipped(e, cached.style)) return false;
-        } else if (cached.style.keyword(.interactivity) == .inert) return false;
+        } else if (!takesFocus(cached.style)) return false;
         if (cached.style.display().box == .none) return false;
         child = cached;
         var slotted = false;
@@ -8479,6 +8479,12 @@ pub fn isBeingRenderedOrDelegating(element: *runtime.Instance) Error!bool {
 
 /// HTML focusability and CSS UI 4 §6.3. Reuse the target's style read for
 /// CSS inertness, without changing the general rendering predicates.
+///
+/// And its visibility, of which HTML 6.6.2 says nothing: Chrome (Blink's
+/// Element::IsFocusableStyle), Firefox (nsIFrame::IsFocusable) and Safari
+/// (WebKit's Element::isVisibleWithoutResolvingFullStyle) refuse the focus to
+/// what is not `visible`, and so does Crane: a menu that a page closes with
+/// `visibility: hidden` is no place for the keyboard (docs/deviations.md).
 pub fn isRenderedForFocus(element: *runtime.Instance) Error!bool {
     return renderedInFlatTree(null, element, true, true);
 }
@@ -8534,8 +8540,14 @@ pub fn flatTreeParentElement(element: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// `selection`: the resource selection asking, if one is (its count).
-fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance, comptime accepts_contents: bool, comptime check_interactivity: bool) Error!bool {
-    return renderedInFlatTreeWith(selection, null, element, accepts_contents, check_interactivity, .skipped);
+fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance, comptime accepts_contents: bool, comptime for_focus: bool) Error!bool {
+    return renderedInFlatTreeWith(selection, null, element, accepts_contents, for_focus, .skipped);
+}
+
+/// Whether `style`, a rendered element's own, lets it have the focus. (Both
+/// values are inherited, so its ancestors have no say of their own.)
+fn takesFocus(style: *const ComputedStyle) bool {
+    return style.keyword(.interactivity) != .inert and style.keyword(.visibility) == .visible;
 }
 
 /// What the contents of a closed details are to who asks (dom.details_contents): not rendered, or as if it were open.
@@ -8543,7 +8555,7 @@ const ClosedDetails = enum { skipped, shown };
 
 /// renderedInFlatTree, the element's style read through `reader` when one
 /// is given (TreeStyleReader.isBeingRendered*).
-fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleReader, element: *runtime.Instance, comptime accepts_contents: bool, comptime check_interactivity: bool, comptime closed_details: ClosedDetails) Error!bool {
+fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleReader, element: *runtime.Instance, comptime accepts_contents: bool, comptime for_focus: bool, comptime closed_details: ClosedDetails) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return false;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
@@ -8560,7 +8572,7 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     // explicit auto can restore CSS interaction, but not HTML inertness.
     // Chrome's extra propagation anticipates unmerged WHATWG/html#10956
     // (crbug.com/413291835); the current text and WPT require this rule.
-    if (check_interactivity and style.keyword(.interactivity) == .inert) return false;
+    if (for_focus and !takesFocus(style)) return false;
     if (ResourceSelection.sharing(selection)) |shared| return sharedLineage(shared, node);
     return ancestorsRendered(selection, node, closed_details);
 }
