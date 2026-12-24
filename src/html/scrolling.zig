@@ -256,9 +256,9 @@ fn inFixedBox(node: *Instance) bool {
     var at: ?*Instance = node;
     while (at) |element| : (at = dom.style.engine.flatTreeParentElement(element)) {
         const held = (dom.style.computedStyle(element, null) catch return false) orelse continue;
-        const fixed = held.style.keyword(.position) == .fixed;
-        held.release();
-        if (fixed) if (layout_reads.layoutBox(element)) |box| if (box.flags.fixed_position) return true;
+        defer held.release();
+        if (held.style.keyword(.position) != .fixed) continue;
+        if (layout_reads.layoutBox(element)) |box| if (box.flags.fixed_position) return true;
     }
     return false;
 }
