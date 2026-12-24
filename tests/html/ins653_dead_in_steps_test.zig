@@ -17,7 +17,8 @@ const runtime = h.runtime;
 const engine = h.engine;
 const give_up = @import("give_up");
 const prepared_elements = dom.prepared_elements;
-const ExternalMemory = runtime.gc.ExternalMemory;
+/// What a step frees at the least, in nodes: half a megabyte of them.
+const nodes_of_a_step = 1024;
 
 fn scopeOf(page: h.Page) !*runtime.BrowserScope {
     return runtime.BrowserScope.ofInstance((try page.node("document")).instance());
@@ -76,7 +77,7 @@ fn waitsForTheNext() !void {
     try page.run("copies(300); young();");
     const first = try Books.of(page);
     errdefer std.debug.print("{d} freed at the first step, {d} nodes wait, {d} bytes foretold of {d}, {d} alive\n", .{ first.freed - start.freed, first.nodes - start.nodes, memory.predicted, memory.held() - start.held, memory.live });
-    try testing.expect(first.freed - start.freed >= ExternalMemory.step_bytes / 512);
+    try testing.expect(first.freed - start.freed >= nodes_of_a_step);
     try testing.expect(first.freed - start.freed < 150 * nodes_of_a_copy);
     try testing.expect(first.nodes - start.nodes >= 150 * nodes_of_a_copy);
     // What waits is about what was foretold, and none of what lives.
