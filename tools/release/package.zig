@@ -32,7 +32,7 @@ pub const Asset = enum {
     cli,
     /// Its debug information, as a separate asset of the CLI release:
     /// `crane-<tag>-<target>-symbols.tar.gz`, the same top-level directory
-    /// so it unpacks beside the program.
+    /// so it unpacks beside the program. With it the list of the engine's checks.
     symbols,
     /// The C ABI library, its own release: `libcrane-<tag>-<target>.tar.gz`.
     lib,
@@ -64,6 +64,11 @@ pub fn assetEntries(a: Allocator, asset: Asset, channel: Channel, layout: Layout
                 .debuglink => try std.fmt.allocPrint(a, "{s}.debug", .{name}),
             };
             try list.append(a, .{ .from = try std.fs.path.join(a, &.{ bin, file }), .to = try std.fmt.allocPrint(a, "bin/{s}", .{file}) });
+            // Where the engine ends the process when one of its checks fails
+            // (GitHub #51), for `zig build crash-symbols` (tools/crash_lines.zig
+            // `checks_name`): its archives have no lines, and it says no word.
+            // Archives without such checks come without the list.
+            try list.append(a, .{ .from = try std.fs.path.join(a, &.{ layout.engine_dir, "checks.tsv" }), .to = "bin/v8-checks.tsv", .optional = true });
         },
         .lib => {
             // The engine's startup snapshot is inside libcrane.a (GitHub
