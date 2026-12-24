@@ -65,6 +65,21 @@ pub const Recent = struct {
         return .{ .allocator = allocator };
     }
 
+    /// How many urls there are, and how many bytes they have, for a test.
+    pub fn count(self: *const Recent) usize {
+        var urls: usize = 0;
+        for (self.urls) |place| urls += @intFromBool(place != null);
+        return urls;
+    }
+
+    pub fn bytes(self: *const Recent) usize {
+        var all: usize = 0;
+        for (self.urls) |place| if (place) |kept| {
+            all += @sizeOf(Kept) + kept.key.len + kept.record.text.len;
+        };
+        return all;
+    }
+
     pub fn deinit(self: *Recent) void {
         for (&self.urls) |*place| {
             const kept = place.* orelse continue;
@@ -138,6 +153,7 @@ fn placeOf(href: []const u8) usize {
 }
 
 noinline fn parse(recent: *Recent, place: *?*Kept, element: *runtime.Instance, href: []const u8, base: []const u8, encoding: []const u8) error{OutOfMemory}!?*Kept {
+    @import("work_counts.zig").add(.link_urls_parsed);
     const allocator = recent.allocator;
     // 3. Let url be the result of encoding-parsing a URL given this
     //    element's href content attribute's value, relative to this
