@@ -225,6 +225,7 @@ pub const platform_state = @import("platform_state.zig");
 /// An element's box, read from the renderer (6.9): the one read Element,
 /// IntersectionObserver and ResizeObserver ask (GitHub #281, #320).
 pub const layout_reads = @import("layout_reads.zig");
+pub const scrolling = @import("scrolling.zig");
 
 /// What an object or embed element represents, and its fetch, events and
 /// child navigable (HTML 4.8.6, 4.8.7).
@@ -327,6 +328,8 @@ pub const pseudo_classes = @import("pseudo_classes.zig");
 /// actions (UI Events, Pointer Events, Input Events).
 pub const user_input = @import("user_input.zig");
 pub const pointer_point = @import("pointer_point.zig");
+/// Drags, those that a client of the browser directs among them (HTML 6.11.5).
+pub const drag_and_drop = @import("drag_and_drop.zig");
 
 // ============================================================================
 // Re-exports for Testing Convenience

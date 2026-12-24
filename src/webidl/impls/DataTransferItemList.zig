@@ -62,7 +62,9 @@ pub const InternalState = struct {
     /// The DataTransfer whose store this list reads: checked before `store`
     /// is touched (the teardown net).
     data_transfer: KeptInstance,
-    store: *drag_data_store.Store,
+    /// Null for a list that was made after its DataTransfer's association was
+    /// broken: it is in the disabled mode.
+    store: ?*drag_data_store.Store,
     /// The DataTransferItem that represents an item, by the item's id, once
     /// one was asked for. Weak: what keeps it is the edge, or `made`.
     objects: std.AutoHashMapUnmanaged(u32, KeptInstance) = .empty,
@@ -126,7 +128,7 @@ pub fn installHooks() void {
 
 /// drag_data_store.makeItemList: a list associated with `data_transfer` and
 /// its store, in its realm.
-fn make(data_transfer: *runtime.Instance, store: *drag_data_store.Store) anyerror!*runtime.Instance {
+fn make(data_transfer: *runtime.Instance, store: ?*drag_data_store.Store) anyerror!*runtime.Instance {
     const ctx = data_transfer.ctx;
     const instance = try interfaces.DataTransferItemList.init(ctx.allocator, ctx);
     errdefer runtime.Instance.deinit(instance);

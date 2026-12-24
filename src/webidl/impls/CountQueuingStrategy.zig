@@ -27,34 +27,17 @@ pub const ImplError = error{
 /// Per WHATWG Streams spec § 7.2 (CountQueuingStrategy class)
 /// This class has a single internal slot: [[highWaterMark]]
 pub const InternalState = struct {
+    /// Kept by value in this interface's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
     /// [[highWaterMark]]: The high water mark value
     high_water_mark: f64,
 
-    allocator: std.mem.Allocator,
-
-    pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
-        allocator.destroy(self);
-    }
+    /// Nothing to end (runtime.VTable.ends_plainly).
+    pub const endsPlainly = runtime.HoldsNothing(&.{}).endsPlainly;
 };
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    return runtime.Instance.init(allocator, StateType, vtable, ctx);
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.deinit(internal.allocator);
-    }
-    // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
-}
+const Own = runtime.OwnState(State, InternalState);
 
 /// Constructor implementation
 ///
@@ -64,19 +47,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// Steps:
 /// 1. Set this.[[highWaterMark]] to init["highWaterMark"]
 pub fn call_constructor(instance: *runtime.Instance, init_data: dictionaries.QueuingStrategyInit) !void {
-    const ctx = instance.ctx;
-    const state = instance.getState(State);
-
-    // Create InternalState
-    const internal = try ctx.allocator.create(InternalState);
-    errdefer ctx.allocator.destroy(internal);
-
-    internal.* = InternalState{
-        .high_water_mark = init_data.highWaterMark,
-        .allocator = ctx.allocator,
-    };
-
-    state.own._internal = internal;
+    (try Own.create(instance)).* = .{ .high_water_mark = init_data.highWaterMark };
 }
 
 /// Getter for highWaterMark
@@ -87,9 +58,7 @@ pub fn call_constructor(instance: *runtime.Instance, init_data: dictionaries.Que
 /// Steps:
 /// 1. Return this.[[highWaterMark]]
 pub fn get_highWaterMark(instance: *runtime.Instance) anyerror!f64 {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.TypeError;
-
+    const internal = Own.get(instance) orelse return error.TypeError;
     return internal.high_water_mark;
 }
 

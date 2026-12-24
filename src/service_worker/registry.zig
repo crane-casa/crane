@@ -304,6 +304,8 @@ pub const Job = struct {
     client: ?Client = null,
     /// Its referrer, serialized, or null. OWNED.
     referrer: ?[]u8 = null,
+    /// Its client's origin, serialized; null where only the referrer is known (`isOfClient`). OWNED.
+    origin: ?[]u8 = null,
     force_bypass_cache: bool = false,
     /// Its job promise has been resolved or rejected.
     promise_settled: bool = false,
@@ -1092,6 +1094,8 @@ pub const Registry = struct {
         client: ?Job.Client = null,
         /// Create Job step 8: the client's creation URL.
         referrer: ?[]const u8 = null,
+        /// The client's origin, serialized.
+        origin: ?[]const u8 = null,
         force_bypass_cache: bool = false,
     };
 
@@ -1106,6 +1110,8 @@ pub const Registry = struct {
         errdefer self.allocator.free(scope_url);
         const script_url = try self.allocator.dupe(u8, init_values.script_url);
         errdefer self.allocator.free(script_url);
+        const origin = if (init_values.origin) |o| try self.allocator.dupe(u8, o) else null;
+        errdefer if (origin) |o| self.allocator.free(o);
         const referrer = if (init_values.referrer) |r| try self.allocator.dupe(u8, r) else null;
         job.* = .{
             .id = self.nextId(),
@@ -1117,6 +1123,7 @@ pub const Registry = struct {
             .update_via_cache = init_values.update_via_cache,
             .client = init_values.client,
             .referrer = referrer,
+            .origin = origin,
             .force_bypass_cache = init_values.force_bypass_cache,
         };
         return job;
@@ -1130,6 +1137,7 @@ pub const Registry = struct {
         self.allocator.free(job.scope_url);
         self.allocator.free(job.script_url);
         if (job.referrer) |r| self.allocator.free(r);
+        if (job.origin) |o| self.allocator.free(o);
         self.allocator.destroy(job);
     }
 
@@ -1302,6 +1310,20 @@ pub const Registry = struct {
     // Register, Update
     // ------------------------------------------------------------------
 
+    /// Whether `url` is of the origin of `job`'s client.
+    ///
+    /// Service Workers' Register steps 2 and 3 compare with the origin of the job's referrer, which is the client's creation URL. A
+    /// document with no address of its own - `srcdoc`, `about:blank`, one that document.open() wrote - has its creator's origin and an
+    /// `about:` creation URL, whose origin is like no other: by the text no such frame could register anything. Firefox 162 registers from
+    /// each of them, Chrome 160 from an srcdoc one (GitHub #1022). Golden rule 2: the client's own origin is asked, which says what the
+    /// check is for, whether this document may speak for the origin that the worker will serve (docs/deviations.md).
+    fn isOfClient(self: *Registry, job: *const Job, url: []const u8) Allocator.Error!bool {
+        const client = job.origin orelse return scope_mod.sameOriginUrls(self.allocator, url, job.referrer orelse "");
+        const origin = try scope_mod.originOf(self.allocator, url);
+        defer self.allocator.free(origin);
+        return !std.mem.eql(u8, origin, "null") and std.mem.eql(u8, origin, client);
+    }
+
     /// Register.
     fn register(self: *Registry, job: *Job) Allocator.Error!?FetchPlan {
         const allocator = self.allocator;
@@ -1313,16 +1335,15 @@ pub const Registry = struct {
             return null;
         }
         // 2. If job's script url's origin and job's referrer's origin are
-        // not same origin: SecurityError.
-        const referrer = job.referrer orelse "";
-        if (!try scope_mod.sameOriginUrls(allocator, job.script_url, referrer)) {
+        // not same origin: SecurityError (`isOfClient`).
+        if (!try self.isOfClient(job, job.script_url)) {
             self.rejectJob(job, .security_error, "The script URL is not same-origin with its registering client");
             self.finishJob(job);
             return null;
         }
         // 3. If job's scope url's origin and job's referrer's origin are not
         // same origin: SecurityError.
-        if (!try scope_mod.sameOriginUrls(allocator, job.scope_url, referrer)) {
+        if (!try self.isOfClient(job, job.scope_url)) {
             self.rejectJob(job, .security_error, "The scope is not same-origin with its registering client");
             self.finishJob(job);
             return null;
