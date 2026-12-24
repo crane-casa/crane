@@ -202,7 +202,9 @@ const marked = [_]Marked{
     .{ .script = "globalThis.node = document.createElement('div'); node.onclick = () => {};", .word = null },
     .{ .script = "globalThis.node = document.createElement('div'); node.onclick = () => {}; node.nonce = 'n';", .word = .rare },
     .{ .script = "globalThis.node = document.createElement('div'); node.attachShadow({ mode: 'open' });", .word = .rare },
-    .{ .script = "globalThis.node = document.createElement('x-node650');", .word = .flags },
+    // One of a name that nobody has defined is as any other (GitHub #1104), and one that has its class is not.
+    .{ .script = "globalThis.node = document.createElement('x-node650');", .word = null },
+    .{ .script = "customElements.define('x-made650', class extends HTMLElement {}); globalThis.node = document.createElement('x-made650');", .word = .flags },
 };
 
 fn marksOutliveTheWrapper() !void {

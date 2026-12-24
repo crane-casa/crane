@@ -1,6 +1,6 @@
 //! GitHub #650: the wrapper of an object that is no node is made in one entry into V8, as a node's is.
 //!
-//! A DOMRect, a NodeList, a MutationRecord: an object native code made and script is handed. What its wrapper needs is
+//! A Range, a NodeList, a MutationRecord: an object native code made and script is handed. What its wrapper needs is
 //! known before it is asked for - its realm's prepared object of its interface, a record of the realm's cache - and the
 //! binding found each again every time: the realm by its context's id, the cache through the realm, the interface by its
 //! name, a strong handle made and given back, the object's place in the cache asked for three times. 4,400 instructions a
@@ -90,8 +90,8 @@ const kinds = [_]Kind{
     .{ .interface = "TreeWalker", .make = "document.createTreeWalker(document)" },
     .{ .interface = "NodeIterator", .make = "document.createNodeIterator(document)" },
     .{ .interface = "NodeList", .make = "document.querySelectorAll('html')" },
-    .{ .interface = "DOMRect", .make = "DOMRect.fromRect({ x: 1, width: 2 })" },
-    .{ .interface = "DOMPoint", .make = "DOMPoint.fromPoint({ x: 1 })" },
+    .{ .interface = "DOMRectList", .make = "document.body.getClientRects()" },
+    .{ .interface = "XPathResult", .make = "document.evaluate('1', document)" },
     .{ .interface = "Blob", .make = "blob.slice(0, 1)" },
     .{ .interface = "MutationRecord", .make = "(document.body.setAttribute('a', i), observer.takeRecords()[0])" },
     .{ .interface = "Event", .make = "document.createEvent('Event')", .born_changed = true },

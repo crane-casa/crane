@@ -39,7 +39,12 @@ pub const Hooks = struct {
     /// (protocol 6.9 invalidateLayout; dom.layout_source.changed; GitHub
     /// #547). `child`: the node an `.inserted` or `.removed` change names
     /// (null for one that makes no box, and for every other reason; #584).
-    layout_changed: ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) void = null,
+    /// The layout's answer: whether it reads the node's child list, or the
+    /// Text's data, again before it answers anything from it (#1125).
+    layout_changed: ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) bool = null,
+    /// HTML's: what the styles that ask how large a container is ask of the
+    /// layout of their document (container_sizes.zig).
+    layout_of: ?*const fn (document: *runtime.Instance, question: LayoutQuestion) bool = null,
     /// Element: the slot its style state lives in (its state holds it).
     element_style_slot: ?*const fn (element: *runtime.Instance) ?*?*element_style.ElementStyle = null,
     /// Element: how far that slot is from the Node.State nested in the same
@@ -70,6 +75,10 @@ pub const Hooks = struct {
     sheet_record_of: ?*const fn (object: *runtime.Instance) ?*sheet.SheetRecord = null,
     /// CSSRule: the CSS rule a CSSRule object is over.
     css_rule_of: ?*const fn (object: *runtime.Instance) ?*sheet.Rule = null,
+    /// Document: what its style engine reads of its sheets before one of them
+    /// changes (engine.zig `sheetAboutToChange`). A hook, so that the tests of the
+    /// sheets' own code need no engine.
+    sheet_about_to_change: ?*const fn (record: *sheet.SheetRecord) void = null,
     /// CSSStyleValue owns its immutable native reification and property identity.
     style_value_of: ?*const fn (object: *runtime.Instance) ?*@import("typed_om.zig").NativeValue = null,
     /// StylePropertyMapReadOnly owns the live source shared with its subclass.
@@ -103,6 +112,15 @@ pub const Hooks = struct {
     /// rule wrote it: CSS Cascade's "fetch an @import" for it. Installed by
     /// HTMLLinkElement, whose loader fetches every style sheet.
     import_inserted: ?*const fn (record: *sheet.SheetRecord, slot: u16, href: []const u8) void = null,
+};
+
+pub const LayoutQuestion = enum {
+    /// Whether a renderer lays the document out at all.
+    is_made,
+    /// Whether what it knows is of the document as it is now.
+    is_current,
+    /// To make that so: false where nothing lays the document out.
+    make_current,
 };
 
 // process-wide: immutable function pointers that Document, Element, HTMLStyleElement and HTMLLinkElement install once at process start (crane.Process); each reads only the object it is given, so one serves every Browser and thread
@@ -152,8 +170,14 @@ pub fn environmentProvider() ?@import("environment_variables.zig").Hooks {
 }
 
 /// What tells the platform's layout of a change (null: nothing installed).
-pub fn layoutChanged() ?*const fn (document: *runtime.Instance, node: *runtime.Instance, reason: @import("platform").InvalidationReason, child: ?*runtime.Instance) void {
+pub fn layoutChanged() @FieldType(Hooks, "layout_changed") {
     return hooks.read().layout_changed;
+}
+
+/// No layout, before HTML installed its own.
+pub fn layoutOf(document: *runtime.Instance, question: LayoutQuestion) bool {
+    const f = hooks.read().layout_of orelse return false;
+    return f(document, question);
 }
 
 pub fn elementStyleSlot(element: *runtime.Instance) ?*?*element_style.ElementStyle {
@@ -194,6 +218,11 @@ pub fn linkSheetArrived(element: *runtime.Instance, text: []const u8, url: []con
 pub fn sheetRecordOf(object: *runtime.Instance) ?*sheet.SheetRecord {
     const f = hooks.read().sheet_record_of orelse return null;
     return f(object);
+}
+
+/// `record` is about to change for the first time since its contents were compiled.
+pub fn sheetAboutToChange(record: *sheet.SheetRecord) void {
+    if (hooks.read().sheet_about_to_change) |f| f(record);
 }
 
 /// The CSS rule the CSSRule object `object` is over.

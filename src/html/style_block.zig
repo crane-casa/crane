@@ -26,10 +26,10 @@ const log = std.log.scoped(.style);
 
 /// A style element's style block: what "update a style block" keeps.
 pub const StyleBlock = struct {
-    /// The load of the element's style sheet (`style_sheet_loading`), by id,
-    /// while it fetches its critical subresources or its event waits; 0 when
-    /// there is none. It stands for the associated CSS style sheet.
-    load: u64 = 0,
+    /// The load of the element's style sheet (`style_sheet_loading`), by name,
+    /// while it fetches its critical subresources or its event waits. It stands
+    /// for the associated CSS style sheet.
+    load: style_sheet_loading.Name = .none,
     /// The HTML parser made the element and has not yet popped it off its
     /// stack of open elements: until it does, the element is not updated.
     parser_inserting: bool = false,
@@ -65,7 +65,7 @@ pub const StyleBlock = struct {
         self.sheet = null;
         const document = self.sheet_document;
         self.sheet_document = null;
-        if (record.owner_node) |element| releaseSweptSheet(element, record, document, self.sheet_document_generation);
+        if (record.owner_node != null) releaseSweptSheet(record, document, self.sheet_document_generation);
     }
 };
 
@@ -81,13 +81,11 @@ pub const StyleBlock = struct {
 /// ends with its Document sweep, which runs after every element type's, so
 /// the entry outlived the owner's exit (GH #414). Then the record is
 /// detached and released. Not `removeOwner`: its `sheetsChanged` reads the
-/// document's realm, which a Browser's end has freed; nor the CSSOM
-/// object's owner edge (`ownerReleased`), an engine edge that ends with the
-/// agent.
-pub fn releaseSweptSheet(owner: *runtime.Instance, record: *dom_module.style.SheetRecord, document: ?*runtime.Instance, generation: u64) void {
+/// document's realm, which a Browser's end has freed.
+pub fn releaseSweptSheet(record: *dom_module.style.SheetRecord, document: ?*runtime.Instance, generation: u64) void {
     if (document) |registered| {
         if (runtime.SlabAllocator.generationOf(registered) == generation) {
-            if (dom_module.style.engine.engineOf(registered)) |engine| engine.ownerSwept(owner);
+            if (dom_module.style.engine.engineOf(registered)) |engine| engine.ownerSwept(record);
         }
     }
     record.detach();
@@ -101,9 +99,9 @@ pub fn update(element: *runtime.Instance, internal: *StyleBlock) void {
     // sheet in question. A load still fetching its critical subresources
     // ends; an event already queued for it still fires.
     const previous_load = internal.load;
-    internal.load = 0;
-    defer if (previous_load != 0) style_sheet_loading.abandon(element, previous_load);
-    removeSheet(element, internal);
+    internal.load = .none;
+    defer if (!previous_load.isNone()) style_sheet_loading.abandon(element, previous_load);
+    removeSheet(internal);
     // SVG 2 5.5.3: a use-element shadow tree's style sheets are the
     // referenced element's document's ("the same document stylesheets will
     // apply in both the original document and the shadow tree"; "the
@@ -140,7 +138,7 @@ pub fn update(element: *runtime.Instance, internal: *StyleBlock) void {
     // block fires error, as a failed sheet would (startBlockedStyle states
     // that deviation).
     if (dom_module.csp_violations.shouldBlockInline(element, .style, text, .{ .nonce = nonceOf(element), .position = internal.start })) {
-        internal.load = style_sheet_loading.startBlockedStyle(element) orelse 0;
+        internal.load = style_sheet_loading.startBlockedStyle(element);
         return;
     }
     // 6. Create a CSS style sheet - its text, the element's child text
@@ -150,7 +148,7 @@ pub fn update(element: *runtime.Instance, internal: *StyleBlock) void {
     createSheet(element, internal, document, text) catch |err| log.warn("style sheet not created: {}", .{err});
     const parser_created = internal.parser_document == document and
         runtime.SlabAllocator.generationOf(document) == internal.parser_document_generation;
-    internal.load = style_sheet_loading.startStyle(element, text, parser_created) orelse 0;
+    internal.load = style_sheet_loading.startStyle(element, text, parser_created);
 }
 
 /// HTML "create a CSS style sheet" (step 6): type text/css, owner node the
@@ -179,25 +177,23 @@ fn createSheet(element: *runtime.Instance, internal: *StyleBlock, document: *run
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
-    if (dom_module.style.engine.engineOf(document)) |engine| try engine.addOwner(document, element);
+    if (dom_module.style.engine.engineOf(document)) |engine| try engine.addOwner(document, record);
 }
 
 /// HTML step 2, "remove the CSS style sheet in question" (CSSOM "remove a
 /// CSS style sheet"): out of the document's sheets, and freed.
-pub fn removeSheet(element: *runtime.Instance, internal: *StyleBlock) void {
+pub fn removeSheet(internal: *StyleBlock) void {
     const record = internal.sheet orelse return;
     internal.sheet = null;
     if (internal.sheet_document) |document| {
         if (runtime.SlabAllocator.generationOf(document) == internal.sheet_document_generation) {
-            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(document, element);
+            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(document, record);
         }
     }
     internal.sheet_document = null;
-    // CSSOM "remove a CSS style sheet" step 2: its owner node goes; the
-    // element no longer keeps the sheet's object, which script may still
-    // hold (and with it the sheet).
+    // CSSOM "remove a CSS style sheet" step 2: its owner node goes. Script
+    // may still hold the sheet's object, and that the sheet.
     record.detach();
-    dom_module.style.objects.ownerReleased(element);
     record.unref();
 }
 

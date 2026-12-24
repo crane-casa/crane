@@ -741,7 +741,7 @@ pub extern fn v8_ObjectTemplate_SetValueIteratorToArrayMethods(self: *ObjectTemp
 
 pub extern fn v8_ObjectTemplate_SetWithAttributes(
     self: *ObjectTemplate,
-    name: *String,
+    name: *Name,
     value: *Value,
     attributes: c_int,
 ) void;
@@ -2143,6 +2143,26 @@ pub extern fn v8_FunctionCallbackInfo_ReadDictionary(info: *const FunctionCallba
 /// null or a plain object whose every member converts for certain and with nothing of the page's run - a boolean, a number
 /// from a primitive, an `any`. False otherwise, and nobody can tell that anything was asked. No handle to dispose is made.
 pub extern fn v8_FunctionCallbackInfo_ReadPlainDictionary(info: *const FunctionCallbackInfo, index: c_int, dictionary: *const Dictionary, reads: [*]MemberRead) bool;
+
+/// Where the two texts of a pair are among the texts of one read, and how long
+/// each is: v8_wrapper.cpp's PairRead.
+pub const PairRead = extern struct {
+    name: u32,
+    name_length: u32,
+    value: u32,
+    value_length: u32,
+};
+/// Argument `index` of the call `info`, a plain object's own properties in their
+/// order or a plain array's pairs, as texts of ASCII (v8_wrapper.cpp "PAIRS OF
+/// TEXTS"): how many, their texts in `text`, `size` bytes of the caller's, and
+/// `pairs` says where, `most` at most; `listed`: they are the array's. Below zero,
+/// with nothing done that anybody can tell, for any other value: a step of its
+/// reading may run script, or it has more. No handle is left.
+pub extern fn v8_FunctionCallbackInfo_ReadPairs(info: *const FunctionCallbackInfo, index: c_int, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
+/// The same of `value`, BORROWED.
+pub extern fn v8_Value_ReadPairs(isolate: *Isolate, value: *const Value, text: [*]u8, size: u32, pairs: [*]PairRead, most: u32, listed: *bool) c_int;
+/// How many objects and arrays `isolate` read so (tests).
+pub extern fn v8_Debug_PlainPairsRead(isolate: *Isolate) u64;
 /// The reads `isolate` made (v8_Dictionary_Read and
 /// v8_FunctionCallbackInfo_ReadDictionary; tests: one for a whole dictionary).
 pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
@@ -3338,7 +3358,7 @@ pub extern fn v8_Isolate_SetStatelessInstances(isolate: *Isolate, kinds: u16, in
 pub const stateless_mark: i32 = 0x57A700;
 /// Who makes the instance that an object of numbers becomes the wrapper of (number_objects.zig), of one of the `kinds` interfaces that
 /// are numbered after those with no state: `instance`, given the object, OWNED, and its numbers. BORROWED, or null.
-pub extern fn v8_Isolate_SetNumberObjects(isolate: *Isolate, kinds: u16, instance: *const fn (isolate: *Isolate, realm_entry: *anyopaque, kind: u16, object: *Object, numbers: *const [4]f64) callconv(.c) ?*anyopaque) void;
+pub extern fn v8_Isolate_SetNumberObjects(isolate: *Isolate, kinds: u16, described: [*]const @import("number_objects.zig").Described, instance: *const fn (isolate: *Isolate, realm_entry: *anyopaque, kind: u16, object: *Object, numbers: *const [@import("number_objects.zig").most]f64) callconv(.c) ?*anyopaque) void;
 /// The return value is a copy of `prepared`, a realm's prepared object of an interface, by the weak handle v8_Context_PreparedObject made.
 pub extern fn v8_FunctionCallbackInfo_ReturnCopy(info: *const FunctionCallbackInfo, prepared: *const Object) void;
 /// Internal field `field` of `this`, which its template has, is the call's argument `index` from here. False, with nothing done, when that is
@@ -3347,7 +3367,17 @@ pub extern fn v8_FunctionCallbackInfo_SetNumber(info: *const FunctionCallbackInf
 /// The same of the object that is the call's result, with `number`.
 pub extern fn v8_FunctionCallbackInfo_SetReturnedNumber(info: *const FunctionCallbackInfo, field: u32, number: f64) void;
 /// The numbers that `this` is, and of which interface; 0, with nothing written, for any other object.
-pub extern fn v8_FunctionCallbackInfo_ReceiverNumbers(info: *const FunctionCallbackInfo, numbers: *[4]f64) u16;
+pub extern fn v8_FunctionCallbackInfo_ReceiverNumbers(info: *const FunctionCallbackInfo, numbers: *[@import("number_objects.zig").most]f64) u16;
+/// The numbers that argument `index` of the call has as an Array, each a Number and the Array iterated as every one is, unless a page changed
+/// that: how many there are, copied to `numbers`, which has room for `most`; -1 for any other argument, with nothing done.
+pub extern fn v8_FunctionCallbackInfo_ArrayNumbers(info: *const FunctionCallbackInfo, index: c_int, numbers: [*]f64, most: u32) i32;
+/// The numbers of argument `index`, when it is an object of numbers whose attributes a page has not changed: each that a dictionary would
+/// have asked it for is one of them, or what its interface says of every such object. The number of its interface, or 0 with nothing done.
+pub extern fn v8_FunctionCallbackInfo_ArgumentNumbers(info: *const FunctionCallbackInfo, index: c_int, numbers: *[@import("number_objects.zig").most]f64) u16;
+/// Field `field` of `this` has the Number `number`. (It allocates.)
+pub extern fn v8_FunctionCallbackInfo_SetReceiverNumber(info: *const FunctionCallbackInfo, field: u32, number: f64) void;
+/// The realm that made `this`, an object: its context's entry (context_manager.zig `hosted`), or null.
+pub extern fn v8_FunctionCallbackInfo_ReceiverRealm(info: *const FunctionCallbackInfo) ?*anyopaque;
 /// A new object of the call's realm, its result: `shape`'s members with `values`. False, and nothing set, for none.
 pub extern fn v8_FunctionCallbackInfo_SetReturnShaped(info: *const FunctionCallbackInfo, shape: *const DictionaryShape, values: [*]const DictionaryValue) bool;
 /// The same object of `context`'s realm: owned, or null.
@@ -3419,7 +3449,6 @@ pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
 pub extern fn v8_Debug_ArraysOnHeap(isolate: ?*Isolate) u64;
 
 pub extern fn v8_FunctionTemplate_Inherit(tpl: *FunctionTemplate, parent: *FunctionTemplate) void;
-pub extern fn v8_FunctionTemplate_SetPrototypeProviderTemplate(self: *FunctionTemplate, provider: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetLength(tpl: *FunctionTemplate, length: c_int) void;
 
 /// Check if an object is an instance of this FunctionTemplate.
@@ -5205,6 +5234,26 @@ pub extern fn v8_FunctionCallbackInfo_KeepArgument(info: *const FunctionCallback
 /// `v8_Object_SetTracedField` both ways between two wrappers, in one call. `same_object_owner`: `a`'s Instance, when `b` is the object of a
 /// [SameObject] attribute of its: the pair is noted as tied then, as `v8_Object_LinkSameObject` notes one.
 pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int, same_object_owner: ?*const anyopaque) bool;
+/// A value of a state (v8_wrapper.cpp ContinuationValue): a handle, or a number that needs none.
+pub const ContinuationValue = extern struct {
+    handle: ?*Value = null,
+    number: f64 = 0,
+    kind: Kind = .undefined,
+
+    pub const Kind = enum(u32) { undefined = 0, handle = 1, number = 2 };
+};
+/// What V8 hands on to the jobs that come of what runs now (v8_wrapper.cpp, "The continuation state"): a new state of `context`'s realm
+/// with `values`, `continuation_values_most` of them at most, their handles BORROWED. False, and nothing changed, when V8 could not make
+/// it.
+pub extern fn v8_Isolate_SetContinuation(isolate: *Isolate, context: *Context, values: [*]const ContinuationValue, count: usize) bool;
+pub const continuation_values_most = 2;
+/// None. It cannot fail, and runs no script.
+pub extern fn v8_Isolate_ClearContinuation(isolate: *Isolate) void;
+/// Whether what runs now has a state.
+pub extern fn v8_Isolate_HasContinuation(isolate: *Isolate) bool;
+/// The value at `place` of the state that what runs now has, into `out`, its handle a Global the caller owns: undefined for none, and for
+/// another realm's state.
+pub extern fn v8_Isolate_ContinuationValue(isolate: *Isolate, context: *Context, place: usize, out: *ContinuationValue) void;
 /// A wrapper kept on the caller's frame while the caller makes another, which
 /// may collect it (v8_wrapper.cpp WrapperKeep: a handle scope and its one
 /// local). Entered and left like a scope: what is entered inside is left first.
@@ -6169,16 +6218,16 @@ pub extern fn v8_ReplSession_Dispatch(session: *ReplSession, group: c_int, json:
 /// Array target, a null-prototype handler with the eight `traps` (in order:
 /// defineProperty, deleteProperty, get, getOwnPropertyDescriptor, has,
 /// ownKeys, preventExtensions, set) - the isolate's handler template's,
-/// shared by its realm's arrays - and with an empty list and `state` in its
-/// fields. `made_traps`: this call made the template. The Proxy, and in
-/// `handler` its handler, each OWNED (a new Global); null on failure.
-pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool, handler: *?*Object) ?*Object;
+/// shared by its realm's arrays - and with an empty list, `state` and the
+/// Proxy in its fields. `made_traps`: this call made the template. The
+/// handler, OWNED (a new Global); null on failure.
+pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool) ?*Object;
+/// The Proxy of the array whose handler is `handler`, a handle that is not
+/// empty. OWNED (a new Global).
+pub extern fn v8_ObservableArray_Value(handler: *Object) *Value;
 /// The state of the array whose trap this is (its handler's, the this
 /// value); null once forgotten. No handle.
 pub extern fn v8_ObservableArray_State(info: *const FunctionCallbackInfo) ?*anyopaque;
-/// The state of the array whose Proxy `proxy` is (its handler's); null for
-/// anything else. No handle.
-pub extern fn v8_ObservableArray_StateOfProxy(proxy: *Value) ?*anyopaque;
 /// The array of `handler`, a handle that may be empty, has no state from here
 /// on. V8 API: never from a first-pass weak callback.
 pub extern fn v8_ObservableArray_Forget(handler: *Object) void;

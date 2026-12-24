@@ -566,6 +566,7 @@ pub const ShadowRoot = struct {
     /// object alone, which the binding answers a call with.
     pub const direct_mode = ShadowRootImpl.direct_mode;
     pub const direct_host = ShadowRootImpl.direct_host;
+    pub const direct_adoptedStyleSheets = mixins.DocumentOrShadowRoot.direct_adoptedStyleSheets;
     pub const direct_activeElement = mixins.DocumentOrShadowRoot.direct_activeElement;
 
     /// The event handler setters as direct members (codegen writer.zig

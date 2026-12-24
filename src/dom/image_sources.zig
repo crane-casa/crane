@@ -13,7 +13,7 @@
 //! build and read it) and whether a CanvasPattern is origin-clean (the
 //! fillStyle and strokeStyle setters' step 2).
 //!
-//! lint-impls: hook for HTMLImageElement, HTMLCanvasElement, CanvasRenderingContext2D, ImageBitmap, OffscreenCanvas, OffscreenCanvasRenderingContext2D, Path2D, CanvasPattern
+//! lint-impls: hook for HTMLImageElement, SVGImageElement, HTMLCanvasElement, CanvasRenderingContext2D, ImageBitmap, OffscreenCanvas, OffscreenCanvasRenderingContext2D, Path2D, CanvasPattern
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -91,6 +91,8 @@ pub const Implementation = struct {
     image_usability: ?*const fn (image: *runtime.Instance) Usability = null,
     /// HTMLImageElement: run the image update for a relevant mutation.
     update_image_data: ?*const fn (image: *runtime.Instance) void = null,
+    /// SVGImageElement: the width and the height of its picture, once that is there.
+    svg_picture_size: ?*const fn (image: *runtime.Instance) ?[2]u32 = null,
     /// HTMLCanvasElement: its usability as an image source - its bitmap.
     canvas_usability: ?*const fn (canvas: *runtime.Instance) Usability = null,
     /// ImageBitmap: its usability as an image source - its bitmap data.
@@ -162,6 +164,17 @@ pub fn installImageElement(
 pub fn updateImageData(image: *runtime.Instance) void {
     const steps = implementation.read().update_image_data orelse return;
     steps(image);
+}
+
+/// SVGImageElement's installHooks.
+pub fn installSvgImageElement(picture_size: *const fn (*runtime.Instance) ?[2]u32) void {
+    implementation.installField("svg_picture_size", picture_size);
+}
+
+/// The size of the picture of `image`, an SVG image element (dom.svg_geometry); null while it has none.
+pub fn svgPictureSize(image: *runtime.Instance) ?[2]u32 {
+    const step = implementation.read().svg_picture_size orelse return null;
+    return step(image);
 }
 
 pub fn installCanvasElement(usability: *const fn (*runtime.Instance) Usability) void {

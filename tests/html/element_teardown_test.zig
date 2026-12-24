@@ -122,5 +122,7 @@ fn deinitNothing(_: *runtime.Instance) void {}
 const stub_vtable = blk: {
     var vtable = interfaces.HTMLElement.vtable;
     vtable.deinit = &deinitNothing;
+    // It says of no level that its end is a plain one, which HTMLElement's levels all are.
+    vtable.plain_teardown = null;
     break :blk vtable;
 };

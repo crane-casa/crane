@@ -219,8 +219,9 @@ pub fn cssEnvironmentRevision(browser: *BrowserPlatform, tab: TabId) u64 {
     return 0;
 }
 
-pub fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) void {
+pub fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) bool {
     _ = .{ browser, document, node, reason, child };
+    return false;
 }
 
 pub fn forceLayout(browser: *BrowserPlatform, document: LayoutNode) void {

@@ -35,7 +35,7 @@ const cases = [_]Case{
     .{ .what = "whose listener was removed", .make = "const t = new EventTarget(); t.addEventListener('ping', f); t.removeEventListener('ping', f);" },
     .{ .what = "a signal that is listened to, and its controller", .make = "new AbortController().signal.addEventListener('abort', f);", .objects = 2 },
     .{ .what = "a signal with a handler, and its controller", .make = "new AbortController().signal.onabort = f;", .objects = 2 },
-    .{ .what = "a signal that told its listener, and its controller", .make = "const c = new AbortController(); c.signal.addEventListener('abort', f); c.abort(1);", .objects = 2 },
+    .{ .what = "a signal that told its listener, its controller and the event", .make = "const c = new AbortController(); c.signal.addEventListener('abort', f); c.abort(1);", .objects = 3 },
 };
 
 const round_size = 600;

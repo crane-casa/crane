@@ -47,15 +47,31 @@ fn expectWrites(fixture: *Fixture, comptime cases: []const Direct) !bool {
     return right;
 }
 
+/// attachShadow() is a direct member too, once the shape of its options is known (ins653_direct_attach_test.zig): at the second call with
+/// them, and until a collection, which comes when it comes.
+const known =
+    \\for (let i = 0; i < 3; i++) for (const o of [{ mode: 'open' }, { mode: 'open', slotAssignment: 'manual' }]) doc.createElement('div').attachShadow(o);
+    \\'ok'
+;
+
+fn collections(fixture: *Fixture) !i64 {
+    return try fixture.counter("minor_gc_count") + try fixture.counter("full_gc_count");
+}
+
 fn wrote(fixture: *Fixture, comptime case: Direct) !bool {
+    const collected = try collections(fixture);
+    try fixture.expectOk(known);
     const before = try fixture.counter("direct_writes");
     fixture.expectOk(comptime loopOf(case[0])) catch |err| {
         std.debug.print("  of ({s}): {s}\n", .{ @errorName(err), case[0] });
         return false;
     };
     const made = try fixture.counter("direct_writes") - before;
-    if (made != case[1] * 100) std.debug.print("{d} direct changes, not {d}: {s}\n", .{ made, case[1] * 100, case[0] });
-    return made == case[1] * 100;
+    // The generic callback's: one after each collection.
+    const learned = if (comptime std.mem.indexOf(u8, case[0], "attachShadow(") != null) try collections(fixture) - collected else 0;
+    const right = made <= case[1] * 100 and made >= case[1] * 100 - learned;
+    if (!right) std.debug.print("{d} direct changes, not {d}, and {d} collections: {s}\n", .{ made, case[1] * 100, learned, case[0] });
+    return right;
 }
 
 test "a node that comes to a shadow root comes by the direct path, a slot too; one that goes does not" {
@@ -66,8 +82,6 @@ test "a node that comes to a shadow root comes by the direct path, a slot too; o
         \\globalThis.model = doc.createElement('p'); model.innerHTML = 'before <slot></slot>';
         \\globalThis.card = doc.createElement('template'); card.innerHTML = '<h2>Title</h2><p>before <slot></slot></p>';
         \\globalThis.shown = doc.body.appendChild(doc.createElement('section')).attachShadow({ mode: 'open' });
-        \\// attachShadow() is a direct member too, once the shape of its options is known (ins653_direct_attach_test.zig).
-        \\for (let i = 0; i < 3; i++) for (const o of [{ mode: 'open' }, { mode: 'open', slotAssignment: 'manual' }]) doc.createElement('div').attachShadow(o);
         \\'ok'
     );
     const right = try expectWrites(&fixture, &direct);

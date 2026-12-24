@@ -36,6 +36,11 @@ pub const Face = struct {
     ascent: u16,
     descent: u16,
     line_gap: u16,
+    /// The advance of an average character (OS/2 xAvgCharWidth), and how wide a
+    /// box around every glyph is (head xMax less xMin): what a field is sized by
+    /// (replaced.zig).
+    average: u16,
+    widest: u16,
     advances: [224]u16,
     /// Every glyph is 1 em wide (Ahem).
     square: bool = false,
@@ -82,6 +87,16 @@ pub const Font = struct {
         return self.ascent() + self.descent() + gap;
     }
 
+    /// An average character's advance and the widest one's, in whole px as Blink
+    /// has them (GetAvgCharWidth, SimpleFontData::MaxCharWidth).
+    pub fn averageAdvance(self: Font) f64 {
+        return @round(@as(f64, @floatFromInt(self.face.average)) * self.size / units_per_em);
+    }
+
+    pub fn widestAdvance(self: Font) f64 {
+        return @round(@as(f64, @floatFromInt(self.face.widest)) * self.size / units_per_em);
+    }
+
     /// The advance of one code point, before letter- and word-spacing.
     pub fn advance(self: Font, cp: u21) f64 {
         return @as(f64, @floatFromInt(unitsOf(self.face, cp))) * self.size / units_per_em;
@@ -103,6 +118,27 @@ pub const Font = struct {
         return total;
     }
 };
+
+/// CSS Text 3 2.1's text-transform, for ASCII letters (APPROXIMATION: the
+/// full Unicode mappings change few widths): `data` itself for none, else a
+/// copy in `allocator`.
+pub fn transformed(allocator: std.mem.Allocator, data: []const u8, transform: platform.LayoutStyle.TextTransform) std.mem.Allocator.Error![]const u8 {
+    if (transform == .none) return data;
+    const out = try allocator.dupe(u8, data);
+    var word_start = true;
+    for (out) |*c| {
+        switch (transform) {
+            .uppercase => c.* = std.ascii.toUpper(c.*),
+            .lowercase => c.* = std.ascii.toLower(c.*),
+            .capitalize => {
+                if (word_start) c.* = std.ascii.toUpper(c.*);
+            },
+            .none => {},
+        }
+        word_start = c.* == ' ' or c.* == '\n' or c.* == '\t';
+    }
+    return out;
+}
 
 fn unitsOf(face: *const Face, cp: u21) u16 {
     if (face.square) return if (isZeroWidth(cp)) 0 else 2048;
@@ -167,12 +203,14 @@ fn named(name: []const u8, bold: bool) ?*const Face {
 
 /// WPT's Ahem (tests/wpt/fonts/Ahem.ttf): every glyph a 1 em square,
 /// ascent 0.8 em, descent 0.2 em, no line gap.
-pub const ahem: Face = .{ .ascent = 1638, .descent = 410, .line_gap = 0, .advances = @splat(2048), .square = true };
+pub const ahem: Face = .{ .ascent = 1638, .descent = 410, .line_gap = 0, .average = 2048, .widest = 2048, .advances = @splat(2048), .square = true };
 
 pub const liberation_serif: Face = .{
     .ascent = 1825,
     .descent = 443,
     .line_gap = 87,
+    .average = 1124,
+    .widest = 3732,
     .advances = .{
         512,  682,  836,  1024, 1024, 1706, 1593, 369,  682,  682,  1024, 1155, 512,  682,  512,  569,
         1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 569,  569,  1155, 1155, 1155, 909,
@@ -195,6 +233,8 @@ pub const liberation_serif_bold: Face = .{
     .ascent = 1825,
     .descent = 443,
     .line_gap = 87,
+    .average = 1180,
+    .widest = 3867,
     .advances = .{
         512,  682,  1137, 1024, 1024, 2048, 1706, 569,  682,  682,  1024, 1167, 512,  682,  512,  569,
         1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024, 682,  682,  1167, 1167, 1167, 1024,
@@ -217,6 +257,8 @@ pub const liberation_sans: Face = .{
     .ascent = 1854,
     .descent = 434,
     .line_gap = 67,
+    .average = 1187,
+    .widest = 3780,
     .advances = .{
         569,  569,  727,  1139, 1139, 1821, 1366, 391,  682,  682,  797,  1196, 569,  682,  569,  569,
         1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 569,  569,  1196, 1196, 1196, 1139,
@@ -239,6 +281,8 @@ pub const liberation_sans_bold: Face = .{
     .ascent = 1854,
     .descent = 434,
     .line_gap = 67,
+    .average = 1248,
+    .widest = 3658,
     .advances = .{
         569,  682,  971,  1139, 1139, 1821, 1479, 487,  682,  682,  797,  1196, 569,  682,  569,  569,
         1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 1139, 682,  682,  1196, 1196, 1196, 1251,
@@ -261,6 +305,8 @@ pub const liberation_mono: Face = .{
     .ascent = 1705,
     .descent = 615,
     .line_gap = 0,
+    .average = 1229,
+    .widest = 2508,
     .advances = .{
         1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229,
         1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229, 1229,
@@ -283,6 +329,8 @@ pub const dejavu_serif: Face = .{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
+    .average = 1050,
+    .widest = 5888,
     .advances = .{
         651,  823,  942,  1716, 1303, 1946, 1823, 563,  799,  799,  1024, 1716, 651,  692,  651,  690,
         1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 690,  690,  1716, 1716, 1716, 1098,
@@ -305,6 +353,8 @@ pub const dejavu_serif_bold: Face = .{
     .ascent = 1923,
     .descent = 483,
     .line_gap = 0,
+    .average = 1159,
+    .widest = 5509,
     .advances = .{
         713,  899,  1067, 1716, 1425, 1946, 1849, 627,  969,  969,  1071, 1716, 713,  850,  713,  748,
         1425, 1425, 1425, 1425, 1425, 1425, 1425, 1425, 1425, 1425, 756,  756,  1716, 1716, 1716, 1200,
@@ -327,6 +377,8 @@ pub const dejavu_sans: Face = .{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
+    .average = 1038,
+    .widest = 5763,
     .advances = .{
         651,  821,  942,  1716, 1303, 1946, 1597, 563,  799,  799,  1024, 1716, 651,  739,  651,  690,
         1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 1303, 690,  690,  1716, 1716, 1716, 1087,
@@ -349,6 +401,8 @@ pub const dejavu_sans_bold: Face = .{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
+    .average = 1173,
+    .widest = 6235,
     .advances = .{
         713,  934,  1067, 1716, 1425, 2052, 1786, 627,  936,  936,  1071, 1716, 778,  850,  778,  748,
         1425, 1425, 1425, 1425, 1425, 1425, 1425, 1425, 1425, 1425, 819,  819,  1716, 1716, 1716, 1188,
@@ -371,6 +425,8 @@ pub const dejavu_sans_mono: Face = .{
     .ascent = 1901,
     .descent = 483,
     .line_gap = 0,
+    .average = 1233,
+    .widest = 2614,
     .advances = .{
         1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233,
         1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233, 1233,

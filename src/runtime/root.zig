@@ -323,6 +323,9 @@ pub const EventLoop = @import("event_loop").EventLoop;
 /// What an EventLoop queues: a task, a microtask (for a host that implements
 /// one - the Browser's).
 pub const EventLoopTask = @import("event_loop").Task;
+pub const ScheduledTasks = @import("event_loop").ScheduledTasks;
+pub const ScheduledTask = @import("event_loop").ScheduledTask;
+pub const ScheduledPriority = @import("event_loop").ScheduledPriority;
 pub const EventLoopMicrotask = @import("event_loop").Microtask;
 /// HTML's "queue a global task" and "queue an element task": the task's
 /// loop is the global's agent's and its document the global's (a Window's).

@@ -148,13 +148,14 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
     // A tree scope that ends with the tree names its elements by their addresses.
     tree_ordered_map.scopeEnds(root);
     var slice = plain_teardown.Slice.begin(root);
-    var freed: usize = 0;
-    while (freed < budget) {
+    // The nodes that took their chain. The slice counts the others, and with a template its contents that nothing is in.
+    var chained: usize = 0;
+    while (slice.plain + chained < budget) {
         while (at.lastChild()) |child| at = child;
         if (at == root) {
             at = treeInside(root) orelse {
                 // A host's shadow root goes as the last of its tree, where nothing else hangs from it.
-                if (root.is_shadow_host and slice.freeShadowRoot(root, .ask)) freed += 1;
+                if (root.is_shadow_host) _ = slice.freeShadowRoot(root, .ask);
                 break;
             };
             continue;
@@ -166,7 +167,6 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
         };
         const instance = at.registeredInstance();
         if (instance) |standing| if (slice.free(parent, at, standing)) |next| {
-            freed += 1;
             at = next;
             continue;
         };
@@ -175,22 +175,19 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
                 at = inside;
                 continue;
             }
-            if (at.is_shadow_host and slice.freeShadowRoot(at, .ask)) {
-                freed += 1;
-                continue;
-            }
+            if (at.is_shadow_host and slice.freeShadowRoot(at, .ask)) continue;
         }
         unlinkLastChild(parent, at);
-        if (instance) |chained| {
+        if (instance) |standing| {
             slice.settle();
-            free(chained);
+            free(standing);
             slice.chainRan();
         }
-        freed += 1;
+        chained += 1;
         at = parent;
     }
     slice.settle();
-    return .{ .freed = .{ .nodes = freed, .plain = slice.plain }, .at = at };
+    return .{ .freed = .{ .nodes = slice.plain + chained, .plain = slice.plain }, .at = at };
 }
 
 /// How many nodes `root`'s tree holds, counting at most `cap` - an estimate

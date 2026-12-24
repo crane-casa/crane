@@ -25,6 +25,7 @@ pub const font_hints = @import("font_hints.zig");
 pub const matched_properties_cache = @import("matched_properties_cache.zig");
 pub const media_texts = @import("media_texts.zig");
 pub const match_sharing = @import("match_sharing.zig");
+pub const painted = @import("painted.zig");
 pub const highlights = @import("highlights.zig");
 pub const css_attributes = @import("css_attributes.zig");
 pub const member_values = @import("member_values.zig");
@@ -34,6 +35,7 @@ pub const invalidation = @import("invalidation.zig");
 pub const designations = @import("designations.zig");
 pub const text_facts = @import("text_facts.zig");
 pub const custom_names = @import("custom_names.zig");
+pub const container_sizes = @import("container_sizes.zig");
 
 pub const StyleEngine = engine.StyleEngine;
 pub const SheetRecord = sheet.SheetRecord;
@@ -70,9 +72,10 @@ pub const ComputedFor = struct {
     no_object: bool = false,
 };
 
-/// A sheet of `document` was made, removed or changed one of its flags.
-pub fn sheetsChanged(document: *@import("runtime").Instance) void {
-    if (hooks.engineOf(document)) |e| e.sheetsChanged(document);
+/// `record`, a sheet of an element of `document`, was turned on or off, is for
+/// other media, or was given an import's sheet.
+pub fn sheetFlagsChanged(document: *@import("runtime").Instance, record: *sheet.SheetRecord) void {
+    if (hooks.engineOf(document)) |e| e.flagsChanged(document, record);
 }
 
 /// A style sheet a load fetched (src/html/style_sheet_loading.zig): `text`
@@ -105,7 +108,7 @@ pub fn deliverImport(owner: *@import("runtime").Instance, root: *SheetRecord, pa
     var url_context = parent.urlContext(owner);
     parent.attachImport(parent.parseOptions(&url_context), path[path.len - 1], child) catch return;
     const document = (@import("interfaces").Node.get_ownerDocument(owner) catch null) orelse return;
-    sheetsChanged(document);
+    sheetFlagsChanged(document, parent);
 }
 
 /// Metadata of the response just delivered above, before the lazy rule
@@ -133,6 +136,7 @@ test {
     _ = engine;
     _ = ua_sheet;
     _ = matched_properties_cache;
+    _ = painted;
     _ = css_attributes;
     _ = member_values;
 }

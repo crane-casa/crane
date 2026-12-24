@@ -17,8 +17,9 @@
 //! candidate is matched too and a rejection of a matching rule panics):
 //! `.zz .item` is a candidate for each of 200 items and matches only the one
 //! inside the `.zz`, so a dump that resolves the items with the filter
-//! rejects it at least 199 times; one that matches it unfiltered rejects it
-//! none.
+//! rejects it for all the others but the first few, which a walk matches before
+//! its filter pays (`ancestor_filter.Walk.pays`); one that matches it unfiltered
+//! rejects it none.
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
@@ -28,6 +29,9 @@ const page_dump = browser_mod.page_dump;
 const dom = @import("dom");
 
 const base_url = "https://md.test/docs/items.html";
+
+/// The items that the filter rejects the rule for at the least.
+const rejected = 199 - dom.style.ancestor_filter.Walk.least;
 
 /// 200 items, the first inside a `.zz`. No transition or animation: nothing
 /// runs a style update, so the dump's reads are the items' first resolutions.
@@ -99,14 +103,14 @@ const Page = struct {
     }
 };
 
-test "the Markdown dump resolves the elements it visits with the ancestor filter: a rule whose ancestors 199 of 200 items lack is rejected, not matched" {
+test "the Markdown dump resolves the elements it visits with the ancestor filter: a rule whose ancestors 199 of 200 items lack is rejected once the filter pays, not matched" {
     if (builtin.mode != .debug) return error.SkipZigTest;
     var page = try Page.open(comptime itemsPage("<span class=\"item\">x</span>"));
     defer page.close();
     const out = try page.dump(.{ .format = .markdown });
     defer testing.allocator.free(out.text);
-    if (out.rejected < 199) std.debug.print("the Markdown dump: the ancestor filter rejected {d} candidates\n", .{out.rejected});
-    try testing.expect(out.rejected >= 199);
+    if (out.rejected < rejected) std.debug.print("the Markdown dump: the ancestor filter rejected {d} candidates\n", .{out.rejected});
+    try testing.expect(out.rejected >= rejected);
     // Every item is in the dump, one paragraph each.
     try testing.expectEqual(@as(usize, 200), std.mem.count(u8, out.text, "x\n"));
 }
@@ -117,8 +121,8 @@ test "fit mode's scoring walk reads style with the ancestor filter too" {
     defer page.close();
     const out = try page.dump(.{ .format = .markdown, .markdown = .{ .mode = .fit } });
     defer testing.allocator.free(out.text);
-    if (out.rejected < 199) std.debug.print("fit mode: the ancestor filter rejected {d} candidates\n", .{out.rejected});
-    try testing.expect(out.rejected >= 199);
+    if (out.rejected < rejected) std.debug.print("fit mode: the ancestor filter rejected {d} candidates\n", .{out.rejected});
+    try testing.expect(out.rejected >= rejected);
 }
 
 test "the link dump reads each link's style with the ancestor filter" {
@@ -127,8 +131,8 @@ test "the link dump reads each link's style with the ancestor filter" {
     defer page.close();
     const out = try page.dump(.{ .format = .links });
     defer testing.allocator.free(out.text);
-    if (out.rejected < 199) std.debug.print("the link dump: the ancestor filter rejected {d} candidates\n", .{out.rejected});
-    try testing.expect(out.rejected >= 199);
+    if (out.rejected < rejected) std.debug.print("the link dump: the ancestor filter rejected {d} candidates\n", .{out.rejected});
+    try testing.expect(out.rejected >= rejected);
     // The page record and 200 links.
     try testing.expectEqual(@as(usize, 201), std.mem.count(u8, out.text, "\n"));
 }

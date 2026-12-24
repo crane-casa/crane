@@ -42,15 +42,25 @@ fn hits(page: helpers.Page) u32 {
     return cache.hits;
 }
 
+/// The cached styles of the span that each of #list's element children has.
+fn childStyles(page: helpers.Page, out: *std.ArrayList(*const ComputedStyle)) !void {
+    return stylesOf(page, true, out);
+}
+
 /// The cached styles of #list's element children, in order.
 fn rowStyles(page: helpers.Page, out: *std.ArrayList(*const ComputedStyle)) !void {
+    return stylesOf(page, false, out);
+}
+
+fn stylesOf(page: helpers.Page, below: bool, out: *std.ArrayList(*const ComputedStyle)) !void {
     const document = page.browser.current_context.?.document_instance.?;
     const list = (try interfaces.Document.call_getElementById(document, str("list"))) orelse return error.NoList;
     const node = dom.instance_bridge.getNodeBase(list) orelse return error.NoList;
     var child = node.firstChild();
     while (child) |c| : (child = c.next_sibling) {
         if (c.node_type != NodeBase.ELEMENT_NODE) continue;
-        const element: *runtime.Instance = c.registeredInstance() orelse continue;
+        const of = if (below) c.firstChild() orelse return error.NoSpan else c;
+        const element: *runtime.Instance = of.registeredInstance() orelse continue;
         const state = dom.style.element_style.existingOf(element) orelse return error.NoStyleState;
         const cached = state.cached orelse return error.NoCachedStyle;
         try out.append(testing.allocator, cached.style);
@@ -195,21 +205,24 @@ fn lifetimeBalances() !void {
     try rowStyles(page, &styles);
     const record = styles.items[0].custom orelse return error.NoRecord;
     for (styles.items) |s| try testing.expect(s.custom == record);
-    // Every reference on the shared record is a style's or a cache entry's:
-    // the rows' and their spans' styles (a span declaring none shares its
-    // row's record), and the holders and parent copies the cache keeps.
+    // Every reference on the shared record is a style's: of the rows, of their
+    // spans (a span declaring none shares its row's record), and of the cache's
+    // entries and their parents. Many of these are one style (GitHub #1086).
     const cache = cacheOf(page) orelse return error.NoCache;
-    var held_by_cache: u32 = 0;
+    var holders: std.AutoHashMapUnmanaged(*const ComputedStyle, void) = .empty;
+    defer holders.deinit(testing.allocator);
+    for (styles.items) |s| try holders.put(testing.allocator, s, {});
+    styles.clearRetainingCapacity();
+    try childStyles(page, &styles);
+    try testing.expectEqual(@as(usize, 100), styles.items.len);
+    for (styles.items) |s| if (s.custom == record) try holders.put(testing.allocator, s, {});
     for (cache.buckets.values()) |*bucket| for (bucket.items[0..bucket.len]) |entry| {
-        if (entry.holder.custom == record) held_by_cache += 1;
-        if (entry.hit) |hit| if (hit.parent.custom == record) {
-            held_by_cache += 1;
-        };
+        if (entry.style.custom == record) try holders.put(testing.allocator, entry.style, {});
+        if (entry.hit) |hit| if (hit.parent.custom == record) try holders.put(testing.allocator, hit.parent, {});
     };
     // And the custom-property store's entries (GH #426): each holds its
     // parent's records and its result records.
-    held_by_cache += cache.custom_store.holds(record);
-    try testing.expectEqual(@as(u32, 200) + held_by_cache, record.refs);
+    try testing.expectEqual(holders.count() + cache.custom_store.holds(record), record.refs);
     // Mutate one row's style after convergence (an inline write and an
     // animation): the others keep their values - no write reaches the
     // shared record or groups.

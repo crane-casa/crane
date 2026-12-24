@@ -68,7 +68,7 @@ pub const RangeSet = struct {
     /// Teardown: the edges die with the owner's wrapper; an owner never wrapped lets its waiting
     /// edges go (engine.forgetTracedChild).
     pub fn deinit(self: *RangeSet) void {
-        if (self.owner.ctx.hasEngine()) for (self.members.items) |member| self.forget(member.id);
+        for (self.members.items) |member| self.forget(member.id);
         self.members.deinit(self.allocator);
         self.* = undefined;
     }
@@ -202,9 +202,8 @@ pub const HighlightMap = struct {
     }
 
     pub fn deinit(self: *HighlightMap) void {
-        const live = self.owner.ctx.hasEngine();
         for (self.entries.items) |entry| {
-            if (live) self.forget(entry.id);
+            self.forget(entry.id);
             self.allocator.free(entry.name);
         }
         self.entries.deinit(self.allocator);

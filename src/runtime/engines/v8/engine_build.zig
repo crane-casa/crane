@@ -54,7 +54,7 @@ pub const Options = struct {
     build: archives.Build,
     /// `-Dv8`: which V8 to link (archives.Version).
     version: archives.Version,
-    /// `-Dv8-dir`: override the default V8 archive root directory (`jsengines/v8/15.7.112.43-icu`),
+    /// `-Dv8-dir`: override the default V8 archive root directory (`jsengines/v8/15.7.112.43-3`),
     /// accepting either an absolute path or a path relative to the caller's working directory.
     dir: ?[]const u8,
     /// `-Dv8-link`: whether to link V8 statically (`static`, default) or dynamically (`dynamic`).
@@ -101,6 +101,10 @@ pub const Options = struct {
     /// diagnosis; null, not given, is its fixed mode
     /// (build/snapshot_generator_mode.zig, `addStartupData`).
     snapshot_generator_optimize: ?std.builtin.OptimizeMode,
+    /// `-Dsnapshot-generator-strip`: the snapshot generator without debug
+    /// information, or with it; null, not given, is without, but in a
+    /// thread-checked build (build/snapshot_generator_mode.zig `strips`).
+    snapshot_generator_strip: ?bool,
     /// The identity of the V8 build this build links (`engineBuildId`): the
     /// snapshot generator writes it into every blob's stamp and the loader
     /// of every program refuses a blob with another (snapshot_loader.zig).
@@ -132,19 +136,19 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
         // -Dv8: the V8 version (build/archives.zig Version). One value: 15.7
         // is 15.7.112.43, Chrome 157's (the user, 2026-11-10;
         // tmp/plans/v8-update-plan.md), built with ICU (the user,
-        // 2026-11-22), from jsengines/v8/15.7.112.43-icu/. 13.1,
+        // 2026-11-22), from jsengines/v8/15.7.112.43-3/. 13.1,
         // which the adapter no longer compiles against, is not a value any more
         // (the integrator's ruling Q5 on the build migration: dead pieces are
         // deleted): `zig build` itself refuses -Dv8=13.1 as it refuses any
         // value an option does not list.
-        .version = b.option(archives.Version, "v8", "The V8 to link: 15.7 (15.7.112.43, Chrome 157's, with ICU - jsengines/v8/15.7.112.43-icu, scripts/build-v8-15.7.sh)") orelse archives.Version.default,
-        // -Dv8-dir: override the default jsengines/v8/15.7.112.43-icu root so CI,
+        .version = b.option(archives.Version, "v8", "The V8 to link: 15.7 (15.7.112.43, Chrome 157's, with ICU - jsengines/v8/15.7.112.43-3, scripts/build-v8-15.7.sh)") orelse archives.Version.default,
+        // -Dv8-dir: override the default jsengines/v8/15.7.112.43-3 root so CI,
         // release builds, and downstream Zig packages can point directly at an
         // extracted V8 archive tarball anywhere on disk (absolute or CWD-relative).
         .dir = b.option(
             []const u8,
             "v8-dir",
-            "Path to extracted V8 archive directory (default: jsengines/v8/15.7.112.43-icu)",
+            "Path to extracted V8 archive directory (default: jsengines/v8/15.7.112.43-3)",
         ),
         // -Dv8-link: static monolith (default) or dynamic component shared libraries
         // (scripts/build-v8-15.7.sh --dynamic, under <v8-dir>/out/dynamic/).
@@ -227,6 +231,11 @@ pub fn declareOptions(b: *std.Build, target: std.Build.ResolvedTarget) Options {
             std.builtin.OptimizeMode,
             "snapshot-generator-optimize",
             "Optimize mode of the V8 snapshot generator (default: Debug, whatever -Doptimize says)",
+        ),
+        .snapshot_generator_strip = b.option(
+            bool,
+            "snapshot-generator-strip",
+            "Build the V8 snapshot generator without debug information, which costs most of its compile and changes nothing it writes (default: true; false under -Dsanitize-thread, whose race reports name lines); false: a generator that fails names its lines",
         ),
     };
     options.build_id = engineBuildId(b, target, options);
@@ -424,7 +433,7 @@ fn dependOnAbsence(b: *std.Build, path: []const u8, cwd_relative: bool) void {
 /// Why a host that lacks `path`, a file the archive keeps beside itself, can
 /// link no V8, and how to get the archive.
 fn noArchive(b: *std.Build, path: []const u8, err: anyerror) []const u8 {
-    return b.fmt("-Dv8=15.7 needs {s} ({s}) on this host: pass -Dv8-dir=<path> to an extracted V8 archive, build with scripts/build-v8-15.7.sh (or --dynamic for -Dv8-link=dynamic), or copy jsengines/v8/15.7.112.43-icu from a host of the same OS and check it with its SHA256SUMS", .{ path, @errorName(err) });
+    return b.fmt("-Dv8=15.7 needs {s} ({s}) on this host: pass -Dv8-dir=<path> to an extracted V8 archive, build with scripts/build-v8-15.7.sh (or --dynamic for -Dv8-link=dynamic), or copy jsengines/v8/15.7.112.43-3 from a host of the same OS and check it with its SHA256SUMS", .{ path, @errorName(err) });
 }
 
 /// The adapter's V8-facing C++, relative to the build root.
@@ -711,6 +720,14 @@ pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?engine_build.CxxLib
     return .{ .flags = resolved.libcxx_flags, .include_dirs = include_dirs, .link_objects = link_objects, .system_libraries = resolved.system_libs };
 }
 
+/// The list of the places where a CHECK of V8's ends the process: beside the
+/// archives, whose build makes it (scripts/build-v8-15.7.sh, "THE CHECKS").
+/// V8's shared libraries are compiled otherwise and say what failed.
+pub fn failedChecks(b: *std.Build, resolved: *const Resolved) ?[]const u8 {
+    if (resolved.archives.link_inputs == .dynamic) return null;
+    return b.fmt("{s}/checks.tsv", .{std.fs.path.dirname(resolved.archives.include).?});
+}
+
 /// The adapter's V8-facing generator of Crane's heap snapshot, relative to
 /// the build root.
 const snapshot_generator_source = "src/runtime/engines/v8/snapshot_generator.zig";
@@ -732,6 +749,10 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // second optimized compile of Crane before its snapshot could run.
     // -Dsnapshot-generator-optimize builds another for a diagnosis.
     const snapshot_generator_optimize = snapshot_generator_mode.snapshotGeneratorMode(options.snapshot_generator_optimize);
+    // And it has no debug information: it runs once per build and is thrown
+    // away. Under -Dsanitize-thread, where its runs are prepared
+    // (`request.prepare_run`), a race report needs it.
+    const snapshot_generator_strip = snapshot_generator_mode.strips(options.snapshot_generator_strip, request.prepare_run != null);
 
     // Snapshot Generator tool for creating V8 heap snapshots with WebIDL
     // interfaces. Build-time tool: this one runs on the HOST - the manual
@@ -739,7 +760,7 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // build for an aarch64-ios target would produce a phone binary and then
     // try to run it here (the same fix landed for codegen, the IDL scanner
     // and the three cldr tools).
-    const snapshot_gen_exe = snapshotGenerator(b, b.graph.host, snapshot_generator_optimize, request);
+    const snapshot_gen_exe = snapshotGenerator(b, b.graph.host, snapshot_generator_optimize, snapshot_generator_strip, request);
 
     // The generator every run here uses (queue 243): the products' one -
     // `snapshot_gen_exe` itself in a native build, the target's under Rosetta
@@ -755,7 +776,7 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
     // declares the tests' blob (build.zig declareStartupInputs) - the release
     // binary's dsymutil among them - so a cross release build reaches the
     // tests' generator too.
-    const product_gen_exe = productGenerator(b, snapshot_gen_exe, snapshot_generator_optimize, request);
+    const product_gen_exe = productGenerator(b, snapshot_gen_exe, snapshot_generator_optimize, snapshot_generator_strip, request);
     const runs_gen_exe = product_gen_exe orelse snapshot_gen_exe;
 
     // Add run step for Snapshot Generator (manual use)
@@ -835,7 +856,7 @@ pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.Sta
 
 /// The snapshot generator, built for `target`, linking the engine as the
 /// test executables do (it shares their modules).
-fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, request: engine_build.StartupRequest) *std.Build.Step.Compile {
+fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, strip: bool, request: engine_build.StartupRequest) *std.Build.Step.Compile {
     const exe = b.addExecutable(.{
         .name = "snapshot_generator",
         .root_module = b.createModule(.{
@@ -844,6 +865,7 @@ fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
             .root_source_file = b.path(snapshot_generator_source),
             .target = target,
             .optimize = optimize,
+            .strip = strip,
             .imports = engine_build.importsByName(b, &.{ "runtime", facts.module_name, "interfaces", "namespaces" }, request.modules, "the V8 snapshot generator's module (engine_build.zig addStartupData)"),
         }),
     });
@@ -860,11 +882,11 @@ fn snapshotGenerator(b: *std.Build, target: std.Build.ResolvedTarget, optimize: 
 /// this machine runs that OS - `host_exe` itself when that target is the
 /// host's own - and null for a target of another OS, which nothing here
 /// can run.
-fn productGenerator(b: *std.Build, host_exe: *std.Build.Step.Compile, optimize: std.builtin.OptimizeMode, request: engine_build.StartupRequest) ?*std.Build.Step.Compile {
+fn productGenerator(b: *std.Build, host_exe: *std.Build.Step.Compile, optimize: std.builtin.OptimizeMode, strip: bool, request: engine_build.StartupRequest) ?*std.Build.Step.Compile {
     const target = productTarget(request) orelse return host_exe;
     return switch (product_startup.productGenerator(target.query.isNative(), target.result.os.tag, b.graph.host.result.os.tag)) {
         .host => host_exe,
-        .target => snapshotGenerator(b, target, optimize, request),
+        .target => snapshotGenerator(b, target, optimize, strip, request),
         .none => null,
     };
 }

@@ -8,6 +8,7 @@
 //! element's computed style, cached and resolved again when an input moves.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const test_process = @import("test_process.zig");
 const testing = std.testing;
 const runtime = @import("runtime");
@@ -205,20 +206,36 @@ test "a cached style is reused until an input moves" {
     defer page.close();
     try page.eval(html_page);
     const element = try page.instance("div");
-    // Holds, released before script runs (runtime.native_holds); `again`
-    // is kept as an address only, never read.
-    const again = blk: {
+    const engine = dom.style.engine.engineOf(try page.instance("d")) orelse return error.NoEngine;
+    // Holds, released before script runs (runtime.native_holds).
+    {
         const first = (try dom.style.computedStyle(element, null)).?;
         defer first.release();
         const second = (try dom.style.computedStyle(element, null)).?;
         defer second.release();
         try testing.expect(first.style == second.style);
-        break :blk second.style;
-    };
+    }
+    // Debug builds count what is resolved. (The style that comes out of another
+    // resolution may be the same object, which the cache of what matched keeps
+    // with the elements that have it: GitHub #1086.)
+    const counted = builtin.mode == .debug;
+    // The count is kept with what few documents need, which this one has once it
+    // is asked for the names that its selectors use.
+    if (counted) _ = try engine.invalidationFeatures();
+    const before = if (counted) (engine.rare orelse return error.NoRareState).resolutions else 0;
+    {
+        const third = (try dom.style.computedStyle(element, null)).?;
+        defer third.release();
+        if (counted) try testing.expectEqual(before, engine.rare.?.resolutions);
+    }
     try page.eval("div.setAttribute('data-x', '1')");
-    const after = (try dom.style.computedStyle(element, null)).?;
-    defer after.release();
-    try testing.expect(after.style != again);
+    {
+        const after = (try dom.style.computedStyle(element, null)).?;
+        defer after.release();
+        if (counted) try testing.expect(engine.rare.?.resolutions > before);
+    }
+    try page.eval("div.style.color = 'rgb(1, 2, 3)'");
+    try expectComputed(page, "div", "color", "rgb(1, 2, 3)");
 }
 
 test "a style read marks its document's engine resolving only while it runs (Codex row 61 Q16)" {
@@ -333,7 +350,9 @@ test "an observable array of platform objects: values converted, the owner's ste
     var reports: Reports = .{};
     const global = try protocol.evaluateClassicScript(page.realm, .{ .utf8 = "globalThis" }, "", null, reports.reporter());
     defer global.release();
-    try protocol.setProperty(page.realm, global.value, "arr", array);
+    const value = try protocol.observableArrayValue(array);
+    defer value.release();
+    try protocol.setProperty(page.realm, global.value, "arr", value.value);
     try page.eval("globalThis.x = d.createElement('div'); globalThis.y = d.createElement('div'); arr[0] = x; arr[1] = y;");
     try testing.expectEqual(@as(usize, 2), ArraySteps.sets);
     try testing.expectEqual(@as(usize, 2), ArraySteps.last_changed);

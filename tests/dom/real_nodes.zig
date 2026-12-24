@@ -144,7 +144,7 @@ pub const Nodes = struct {
             .comment => interfaces.Comment.init(self.allocator, &self.ctx),
             .fragment => interfaces.DocumentFragment.init(self.allocator, &self.ctx),
             .document => interfaces.Document.init(self.allocator, &self.ctx),
-            .attr => interfaces.Attr.init(self.allocator, &self.ctx),
+            .attr => interfaces.Attr.initWith(self.allocator, &self.ctx, .{ .named = dom.attribute_names.comptimeLocalId("name") }),
         };
     }
 

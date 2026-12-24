@@ -664,16 +664,19 @@ pub fn createLocationObject(_: Context, _: JSValue) Error!Owned {
 pub fn createDictionaryObject(_: Context, _: []const engine.DictionaryMember) Error!Owned {
     return error.NotSupported;
 }
-pub fn createObservableArray(_: Context, _: engine.ObservableArrayOptions) Error!JSValue {
+pub fn createObservableArray(_: Context, _: engine.ObservableArrayOptions) Error!*engine.ObservableArray {
     return error.NotSupported;
 }
-pub fn observableArrayItems(_: JSValue, _: std.mem.Allocator, _: *std.ArrayList(*Instance)) Error!void {
+pub fn observableArrayValue(_: *engine.ObservableArray) Error!Owned {
     return error.NotSupported;
 }
-pub fn assignObservableArray(_: JSValue, _: Context, _: JSValue) Error!void {
+pub fn observableArrayItems(_: *engine.ObservableArray, _: std.mem.Allocator, _: *std.ArrayList(*Instance)) Error!void {
     return error.NotSupported;
 }
-pub fn replaceObservableArrayItems(_: JSValue, _: []const JSValue) Error!void {
+pub fn assignObservableArray(_: *engine.ObservableArray, _: JSValue) Error!void {
+    return error.NotSupported;
+}
+pub fn replaceObservableArrayItems(_: *engine.ObservableArray, _: []const JSValue) Error!void {
     return error.NotSupported;
 }
 pub fn createFrozenArray(_: Context, _: []const JSValue) Error!Owned {
@@ -754,6 +757,14 @@ pub fn reactToPromiseFor(_: Context, _: JSValue, _: *const engine.PromiseReactio
 /// Fails, as every operation that makes a promise here.
 pub fn createPromiseOfUndefined(_: Context, _: JSValue) Error!Owned {
     return error.NotSupported;
+}
+/// Nothing is handed on (engine.setContinuationState).
+pub fn setContinuationState(_: Context, _: []const JSValue) Error!void {}
+pub fn continuationStateValue(_: Context, _: u32) ?Owned {
+    return null;
+}
+pub fn hasContinuationState(_: *Agent) bool {
+    return false;
 }
 
 pub fn queueRealmMicrotask(_: Context, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!void {
@@ -860,6 +871,12 @@ pub fn endNativeFrame(_: *Agent, _: usize) void {}
 pub fn keepInNativeFrame(_: *Instance) bool {
     return false;
 }
+pub const FrameHold = struct {
+    pub fn enter(_: *FrameHold, _: *Instance) bool {
+        return false;
+    }
+    pub fn leave(_: *FrameHold) void {}
+};
 /// Nothing is taken: the caller's still.
 pub fn keepForCall(_: Context, _: Owned) Error!bool {
     return false;
@@ -936,6 +953,7 @@ pub fn weakHoldIsEmpty(_: engine.WeakHold) bool {
 }
 pub fn releaseWeakHold(_: engine.WeakHold) void {}
 pub fn traceWrapperOf(_: *Tracer, _: *Instance) void {}
+pub fn wrapForWalk(_: *Instance) engine.Error!void {}
 pub fn traceVisitOnce(_: *Tracer, _: *const anyopaque) bool {
     return true;
 }

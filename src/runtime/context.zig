@@ -223,7 +223,7 @@ pub const ContextData = struct {
     /// collector took it (a detached realm), or the realm ended: set by the
     /// adapter where it clears `engine_ctx`, and never cleared. It tells
     /// such a realm from a context made with no engine (a DOM unit test's):
-    /// `hasEngine` is false for both (`engineGone`).
+    /// `hasEngine` is false for both (`engineGone`, `everHadEngine`).
     engine_gone: bool = false,
 
     /// What ends a task in this realm beyond the microtask checkpoint, when
@@ -499,6 +499,11 @@ pub const ContextData = struct {
         return &self.object_lists[@backingInt(kind)].items;
     }
 
+    /// Whether `object` is on the realm's list of `kind`: an owner that names one that may have ended asks before it reads it.
+    pub fn hasObject(self: *const Self, kind: ObjectKind, object: *const anyopaque) bool {
+        return self.object_lists[@backingInt(kind)].has(object);
+    }
+
     /// Add `object`, which is not on it, to the realm's list of `kind`.
     pub fn addObject(self: *Self, kind: ObjectKind, object: *anyopaque) std.mem.Allocator.Error!void {
         try self.object_lists[@backingInt(kind)].add(self.allocator, object);
@@ -527,6 +532,12 @@ pub const ContextData = struct {
         fn add(self: *ObjectList, allocator: std.mem.Allocator, object: *anyopaque) std.mem.Allocator.Error!void {
             try self.items.append(allocator, object);
             infra.AddressPlaces.added(&self.places, allocator, *anyopaque, self.items.items, 0, addressOf);
+        }
+
+        fn has(self: *const ObjectList, object: *const anyopaque) bool {
+            if (self.places) |places| return places.has(@intFromPtr(object));
+            for (self.items.items) |item| if (item == object) return true;
+            return false;
         }
 
         fn forget(self: *ObjectList, allocator: std.mem.Allocator, object: *anyopaque) void {
@@ -744,6 +755,21 @@ pub const ContextData = struct {
         return self.engine_gone;
     }
 
+    /// Whether an engine realm is behind this context or was: the question of
+    /// an object's END (`deinit`, `deinitOwn`), where the answer says who
+    /// frees something. An object of a context with an engine may have got a
+    /// wrapper, and what has one is its record's to end - also once the engine
+    /// has gone: the end of a realm that the collector took ends the records
+    /// it left, each object's before or after those it made. Only in a context
+    /// that never had an engine has nothing one. `hasEngine` answers false for
+    /// both, so an end that frees by it frees what was freed (DataTransfer's
+    /// lists; `zig build lint-impls` refuses it there). An end that only wants
+    /// its edges gone need ask nothing: engine.forgetTracedChild answers for
+    /// every context.
+    pub fn everHadEngine(self: *const Self) bool {
+        return self.hasEngine() or self.engine_gone;
+    }
+
     /// Get the JS engine context (opaque pointer to V8 Isolate, JSC VM, etc.)
     pub fn getEngineContext(self: *const Self) ?*anyopaque {
         return self.engine_ctx;
@@ -921,6 +947,8 @@ pub const RealmObjectKind = enum {
     classic_script_fetches,
     /// html.style_sheet_loading: style sheet and font loads in flight.
     style_sheet_loads,
+    /// html.style_sheet_loading: those of them that insertRule()'s @import rules started, which no element knows of.
+    inserted_import_loads,
     /// html.icon_loading: top-level document icon loads in flight or tracked.
     icon_loads,
     /// Worker (webidl impl): every Worker object of the realm, from its

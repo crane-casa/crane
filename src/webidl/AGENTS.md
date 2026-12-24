@@ -116,6 +116,12 @@ else:
   nowhere**: a stale copy, a member that belongs to another type - or a
   broken map. Find out which before deleting it - see
   [An API name nothing binds is a bug report](../../docs/lessons/codegen-an-api-name-nothing-binds-is-a-bug-report-not.md).
+- **A [Reflect] attribute's setter is the generated interface's.** It sets the
+  content attribute by itself, on the direct path where nobody is told
+  (`dom.reflection`), so an impl has a `set_<name>` for one only where the
+  specification asks for more, and says it in the comment right above:
+  `// own setter: <why>`. `zig build lint-impls` fails one that does not
+  (GitHub #963: thirty did the same work by hand, the slow way).
 - **Mixin members are inherited.** WebIDL `includes` makes a mixin's members
   the includer's own: on its prototype, under its brand check, with its
   instance as `this`. So the includer's generated interface takes each one

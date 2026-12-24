@@ -64,9 +64,8 @@ pub const InternalState = struct {
     }
 
     fn deinit(self: *InternalState) void {
-        const live = self.owner.ctx.hasEngine();
         for (self.entries.items) |entry| {
-            if (live) self.forget(entry.id);
+            self.forget(entry.id);
             self.allocator.free(entry.name);
         }
         self.entries.deinit(self.allocator);

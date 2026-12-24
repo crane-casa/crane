@@ -151,10 +151,36 @@ const AimedAbort = struct {
         _ = self.calls.fetchAdd(1, .release);
     }
 
-    /// From a thread of its own, after `after_ms`.
-    fn requestAfter(agent: *protocol.Agent, state: *AimedAbort, after_ms: u64) void {
-        std.Io.sleep(std.testing.io, .fromMilliseconds(@intCast(after_ms)), .awake) catch {};
-        protocol.requestInterrupt(agent, AimedAbort.callback, state);
+    /// From a thread of its own, once a script of the realm that `meeting` is defined in is where it is to be interrupted.
+    fn requestWhenBegun(agent: *protocol.Agent, meeting: *Meeting) void {
+        while (!meeting.begun.load(.acquire)) std.Thread.yield() catch {};
+        protocol.requestInterrupt(agent, AimedAbort.callback, meeting.with);
+    }
+};
+
+/// Where a script and the thread that interrupts it meet. The two went by the clock - a request 60 ms after the script was handed over,
+/// a job of 300 ms - and on a busy host the request came before the job had begun.
+const Meeting = struct {
+    with: *AimedAbort,
+    begun: std.atomic.Value(bool) = .init(false),
+    functions: [2]protocol.BuiltinFunction = undefined,
+
+    /// `begun()`, which the script calls where it is to be interrupted, and `interrupted()`, whether it has been.
+    fn define(self: *Meeting, realm: runtime.Context) !void {
+        self.functions = .{ .{ .steps = begunSteps, .data = self }, .{ .steps = interruptedSteps, .data = self } };
+        try protocol.defineBuiltinFunction(realm, "begun", 0, &self.functions[0]);
+        try protocol.defineBuiltinFunction(realm, "interrupted", 0, &self.functions[1]);
+    }
+
+    fn begunSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        const self: *Meeting = @ptrCast(@alignCast(data.?));
+        self.begun.store(true, .release);
+        return .undefined;
+    }
+
+    fn interruptedSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        const self: *Meeting = @ptrCast(@alignCast(data.?));
+        return .fromBoolean(self.with.calls.load(.acquire) != 0);
     }
 };
 
@@ -190,10 +216,12 @@ test "interruptedInMicrotask tells an interrupt inside a microtask checkpoint fr
     const tab = try tabRealm(agent);
     defer protocol.destroyWindowRealm(tab, .global_detached);
 
-    // Two jobs for the script's clean up to run: the first takes 300 ms.
+    // Two jobs for the script's clean up to run: the first goes on until it was interrupted.
     var in_job: AimedAbort = .{ .abort = false };
-    const requester = try std.Thread.spawn(.{}, AimedAbort.requestAfter, .{ agent, &in_job, 60 });
-    try evaluates(tab, "Promise.resolve().then(() => { const e = Date.now() + 300; while (Date.now() < e); }); Promise.resolve().then(() => { globalThis.second = 1; }); 'queued'", "queued");
+    var meeting: Meeting = .{ .with = &in_job };
+    try meeting.define(tab);
+    const requester = try std.Thread.spawn(.{}, AimedAbort.requestWhenBegun, .{ agent, &meeting });
+    try evaluates(tab, "Promise.resolve().then(() => { begun(); while (!interrupted()); }); Promise.resolve().then(() => { globalThis.second = 1; }); 'queued'", "queued");
     requester.join();
     try testing.expectEqual(@as(u32, 1), in_job.calls.load(.acquire));
     try testing.expect(in_job.in_microtask.load(.acquire));
@@ -201,8 +229,10 @@ test "interruptedInMicrotask tells an interrupt inside a microtask checkpoint fr
 
     // Inside a script: not a microtask.
     var in_script: AimedAbort = .{ .abort = false };
-    const second = try std.Thread.spawn(.{}, AimedAbort.requestAfter, .{ agent, &in_script, 60 });
-    try evaluates(tab, "(() => { const e = Date.now() + 300; while (Date.now() < e); return 'ran'; })()", "ran");
+    meeting.with = &in_script;
+    meeting.begun.store(false, .release);
+    const second = try std.Thread.spawn(.{}, AimedAbort.requestWhenBegun, .{ agent, &meeting });
+    try evaluates(tab, "(() => { begun(); while (!interrupted()); return 'ran'; })()", "ran");
     second.join();
     try testing.expectEqual(@as(u32, 1), in_script.calls.load(.acquire));
     try testing.expect(!in_script.in_microtask.load(.acquire));
@@ -235,15 +265,17 @@ test "an abort made in an interrupt inside a microtask checkpoint stops a job th
     var first: RunLog.Entry = .{ .log = &log, .id = 1 };
     var second: RunLog.Entry = .{ .log = &log, .id = 2 };
     var state: AimedAbort = .{};
+    var meeting: Meeting = .{ .with = &state };
+    try meeting.define(tab);
     {
         // Inside a prepared script, the evaluate's clean up runs no
         // checkpoint: the job and the host's microtasks wait in the queue,
         // the job first, for the outer clean up's.
         const scope = try protocol.prepareToRunScript(tab);
-        try evaluates(tab, "Promise.resolve().then(() => { for (;;) {} }); 'queued'", "queued");
+        try evaluates(tab, "Promise.resolve().then(() => { begun(); for (;;) {} }); 'queued'", "queued");
         try protocol.queueMicrotask(agent, RunLog.run, &first);
         try protocol.queueMicrotask(agent, RunLog.run, &second);
-        const requester = try std.Thread.spawn(.{}, AimedAbort.requestAfter, .{ agent, &state, 60 });
+        const requester = try std.Thread.spawn(.{}, AimedAbort.requestWhenBegun, .{ agent, &meeting });
         protocol.cleanUpAfterRunningScript(scope);
         requester.join();
     }

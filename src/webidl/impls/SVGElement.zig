@@ -38,14 +38,14 @@ pub fn get_className(instance: *runtime.Instance) anyerror!*runtime.Instance {
     });
 }
 
-/// Getter for ownerSVGElement
+/// SVG 2 4.4.1 ownerSVGElement (dom.svg_fragments).
 pub fn get_ownerSVGElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    const node = dom.instance_bridge.getNodeBase(instance) orelse return null;
+    return (dom.svg_fragments.ownerSvg(node) orelse return null).registeredInstance();
 }
 
-/// Getter for viewportElement
+/// SVG 2 4.4.1 viewportElement.
 pub fn get_viewportElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    const node = dom.instance_bridge.getNodeBase(instance) orelse return null;
+    return (dom.svg_fragments.viewportProvider(node) orelse return null).registeredInstance();
 }

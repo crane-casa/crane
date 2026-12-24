@@ -220,6 +220,14 @@ pub inline fn owesAtReturn(isolate: *v8.Isolate) bool {
     return queue.owesHere();
 }
 
+/// What a call that is no bracket of its own owes as it returns to script (`owesAtReturn`), paid: the last thing the call does, with its
+/// answer in the return slot and nothing of the engine's or of a node's in its hand. For one that would leave something behind if the
+/// generic callback answered it: the object that it is called on would have a native half for good (number_objects.zig).
+pub inline fn payAtReturn(isolate: *v8.Isolate) void {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    if (storage.deferred_teardown) |queue| queue.returnToScript();
+}
+
 /// When an object the binding call under way constructed was made, on its agent's callback clock
 /// (DeferredTeardown.freshStamp).
 pub inline fn freshStamp(isolate: *v8.Isolate) u32 {

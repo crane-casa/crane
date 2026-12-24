@@ -106,7 +106,7 @@ pub fn call_matrixTransform(instance: *runtime.Instance, matrix: webidl.Opt(dict
     const matrix_object = try geometry.fromDictionary(geometry.matrixInitFrom(if (matrix.was_passed) matrix.value else dictionaries.DOMMatrixInit{ .base = .{} }));
     // 2. Geometry 2.1 steps 1-6, then 7-12: a new DOMPoint with the
     //    transformed vector's elements.
-    const transformed = matrix_object.transformPoint(pointOf(instance));
+    const transformed = numbers_matrixTransform(pointOf(instance), matrix_object);
     return interfaces.DOMPoint.call_constructor(
         instance.ctx,
         webidl.Opt(f64).passed(transformed.x),
@@ -114,6 +114,16 @@ pub fn call_matrixTransform(instance: *runtime.Instance, matrix: webidl.Opt(dict
         webidl.Opt(f64).passed(transformed.z),
         webidl.Opt(f64).passed(transformed.w),
     );
+}
+
+/// `fromPoint` of a dictionary: the point that it gives (codegen direct_members.zig `number_operations`).
+pub fn numbers_static_fromPoint(other: geometry.Point) geometry.Point {
+    return other;
+}
+
+/// `matrixTransform` of a point that is four numbers (codegen direct_members.zig `number_operations`), whose result is one too.
+pub fn numbers_matrixTransform(point: geometry.Point, matrix: geometry.Matrix) geometry.Point {
+    return matrix.transformPoint(point);
 }
 
 /// Geometry 2, DOMPointReadOnly.fromPoint(other): create a
