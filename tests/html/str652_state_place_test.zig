@@ -162,6 +162,59 @@ test "what a popover shows is at its place at once, and what is in it is under n
     try inPages(&.{"body:focus-within #sub"}, &.{ .{ .focus_field, true }, .{ .show, true }, .{ .focus_inner, false }, .{ .focus_field, true }, .{ .hide, true } });
 }
 
+/// Components, each with a rule in its own sheet for a state of its host: how high it is without
+/// the state, and with it.
+const components = [_]struct { css: []const u8, press: bool = false, without: []const u8, with: []const u8 }{
+    .{ .css = ":host(:hover) { padding-top: 30px }", .without = "5", .with = "35" },
+    .{ .css = ":host(:hover) .in { height: 30px }", .without = "5", .with = "30" },
+    .{ .css = ":host(:not(:hover)) .in { height: 30px }", .without = "30", .with = "5" },
+    .{ .css = ":host(.named:hover) .in { height: 30px }", .without = "5", .with = "30" },
+    .{ .css = ":host(:is(.around:hover .named)) .in { height: 30px }", .without = "5", .with = "30" },
+    .{ .css = ":host(:is(.around:hover .named)) { padding-top: 30px }", .without = "5", .with = "35" },
+    .{ .css = ":host(:hover) ::slotted(p) { height: 25px }", .without = "5", .with = "30" },
+    .{ .css = ":host(:hover)::before { content: ''; display: block; height: 10px }", .without = "5", .with = "15" },
+    .{ .css = ":host(:active) .in { height: 30px }", .press = true, .without = "5", .with = "30" },
+    .{ .css = ":host(:active) { padding-top: 30px }", .press = true, .without = "5", .with = "35" },
+};
+
+fn hosts() !void {
+    for (components) |component| {
+        errdefer std.debug.print("{s}\n", .{component.css});
+        const page = try helpers.Page.open();
+        defer page.close();
+        const setup = try std.fmt.allocPrint(testing.allocator,
+            \\document.body.innerHTML = '<style>* {{ margin: 0; border: 0; padding: 0 }}</style><div class=around><div id=host class=named><p></p></div></div><div id=away>away</div>';
+            \\host.attachShadow({{ mode: 'open' }}).innerHTML = `<style>.in {{ height: 5px }} {s}</style><div class=in></div><slot></slot>`;
+            \\globalThis.height = () => host.getBoundingClientRect().height;
+        , .{component.css});
+        defer testing.allocator.free(setup);
+        try page.run(setup);
+        var hand: Hand = .{ .page = page };
+        for (0..2) |_| {
+            try hand.over("away");
+            try expectHeight(page, component.without);
+            try hand.over("host");
+            if (component.press) {
+                try expectHeight(page, component.without);
+                user_input.pointerDown(&hand.mouse, 0, .{});
+            }
+            try expectHeight(page, component.with);
+            if (component.press) user_input.pointerUp(&hand.mouse, 0, .{});
+            if (component.press) try expectHeight(page, component.without);
+        }
+    }
+}
+
+fn expectHeight(page: helpers.Page, expected: []const u8) !void {
+    const got = try page.evaluate("height()");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings(expected, got);
+}
+
+test "a component's own rule for a hover or a press of its host moves its boxes at once" {
+    try helpers.onFreshThread(hosts);
+}
+
 test "a state that comes and goes between two reads of a style leaves the style that was read" {
     try helpers.onFreshThread(struct {
         fn run() !void {

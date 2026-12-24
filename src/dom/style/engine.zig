@@ -1360,6 +1360,16 @@ pub const StyleEngine = struct {
         self.moveGeneration(.focus_visible);
     }
 
+    /// The page around the frame that this document is in has given it the focus, or taken it
+    /// back. What is designated here is what it was, and is :focus now, or is no more: the
+    /// key of a style names it (`singletonKey`) and does not say which. The layout hears of
+    /// the elements (designations.focused).
+    pub fn focusCrossed(self: *StyleEngine, document: *runtime.Instance) void {
+        if (self.active == null) return;
+        self.moveGeneration(.focus_visible);
+        self.askForUpdate(document);
+    }
+
     /// Fullscreen 5.2's user-agent rules (ua_sheet's fullscreen sheet) are
     /// matched only while this document has a fullscreen element, as Blink
     /// adds its fullscreen sheet only once an element goes fullscreen
@@ -8128,6 +8138,12 @@ pub fn stylesMoved(document: *runtime.Instance) bool {
     rare.invalidation.asked = now;
     rare.invalidation.reached = false;
     return reached or !(before orelse return true).eql(now orelse return true);
+}
+
+/// An update of the rendering is due for what `stylesMoved` found, and until it has been, the next question has the same answer.
+pub fn stylesStillMoved(document: *runtime.Instance) void {
+    const engine = hooks.engineOf(document) orelse return;
+    if (engine.rare) |rare| rare.invalidation.asked = null;
 }
 
 /// Whether it is known, with no style resolved, that `element` is being rendered as a focusable area is (`isRenderedForFocus`):

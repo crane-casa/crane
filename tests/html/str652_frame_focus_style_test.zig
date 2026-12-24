@@ -1,10 +1,11 @@
 //! The styles and the boxes in a frame as the focus leaves the frame and comes back to it.
 //!
 //! An element of a frame is :focus, and what is above it :focus-within, while it is in "the current
-//! focus chain of the top-level traversable" (HTML 4.16.3): while the frame has the focus too. A
-//! style is kept by what is designated in its own document, so whoever takes the focus from a frame -
-//! an element of the page around it, or the page that makes the frame inert or hides it - has to take
-//! it back in the frame's document as well.
+//! focus chain of the top-level traversable" (HTML 4.16.3): while the frame has the focus too. Where
+//! the page around it takes the focus from the frame itself - it is inert, or hidden - what was
+//! focused in it stays its document's focused area. A style is kept by what is designated in its own
+//! document, which did not move, so nothing said that it is another; in a frame that was laid out the
+//! elements themselves were marked, and there it was right.
 
 const std = @import("std");
 const testing = std.testing;
@@ -14,12 +15,12 @@ const setup =
     \\document.body.innerHTML = '<input id=outside><iframe id=frame style="width: 300px; height: 200px"></iframe>';
     \\globalThis.D = frame.contentDocument;
     \\D.head.innerHTML = `<style>* { margin: 0; border: 0; padding: 0 } .box { height: 5px }
-    \\  #around:focus-within { padding-top: 1px } input:focus + #next { height: 6px } #around:has(:focus) + #has { height: 7px } #host:focus { padding-top: 2px }</style>`;
+    \\  #around:focus-within { order: 1; padding-top: 1px } input:focus + #next { order: 1; height: 6px }
+    \\  #around:has(:focus) + #has { order: 1; height: 7px } #host:focus { order: 1; padding-top: 2px }</style>`;
     \\D.body.innerHTML = '<div id=around><input id=inside><p id=next class=box></p></div><p id=has class=box></p><div id=host></div>';
     \\globalThis.own = D.getElementById('host').attachShadow({ mode: 'open' }); own.innerHTML = '<input id=deep>';
-    \\globalThis.read = (id, name) => frame.contentWindow.getComputedStyle(D.getElementById(id))[name];
-    \\// The elements whose styles are those of the focus.
-    \\globalThis.focused = () => [['around', 'paddingTop', '1px'], ['next', 'height', '6px'], ['has', 'height', '7px'], ['host', 'paddingTop', '2px']].filter(([id, name, value]) => read(id, name) === value).map(([id]) => id).join();
+    \\// The elements whose styles are those of the focus, by a property for which nothing is laid out.
+    \\globalThis.focused = () => ['around', 'next', 'has', 'host'].filter(id => frame.contentWindow.getComputedStyle(D.getElementById(id)).order === '1').join();
     \\globalThis.boxes = () => ['next', 'has'].map(id => D.getElementById(id).getBoundingClientRect().height).join();
 ;
 
