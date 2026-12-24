@@ -2897,13 +2897,12 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         .select_all => if (kind != .none) return selectWholeField(target),
     };
     if (kind != .none) {
+        // Up and down step a number (HTML 4.10.5.1.12 leaves the control to the user agent), whatever
+        // is held with them and whichever the platform, as in Chrome 160 (Firefox 162 but for Meta).
+        if ((isKey(key, "ArrowUp") or isKey(key, "ArrowDown")) and isNumberInput(target)) return stepNumber(target, isKey(key, "ArrowUp"));
         // Where a key takes the caret by lines, in a read-only field too (GitHub
         // #995).
-        if (caretMotion(target, key, modifiers)) |motion| {
-            // Up and down step a number (HTML 4.10.5.1.12 leaves the control to the user agent).
-            if (isNumberInput(target) and (motion == .line_up or motion == .line_down)) return stepNumber(target, motion == .line_up);
-            return moveTextControlByLines(keyboard, target, motion, modifiers.shift);
-        }
+        if (caretMotion(target, key, modifiers)) |motion| return moveTextControlByLines(keyboard, target, motion, modifiers.shift);
         // A page of a text area's lines on. Where its caret goes no further, and from a field of one
         // line, the page around it scrolls (GitHub #1036).
         const page_down = isKey(key, "PageDown");
