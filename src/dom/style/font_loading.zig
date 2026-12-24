@@ -115,7 +115,7 @@ pub const Face = struct {
         defer hold.release();
         self.retired = true;
         for (self.memberships.items) |link| if (link.isLive()) {
-            if (hooks.fontSetOf(link.instance)) |set| set.facesChanged();
+            if (hooks.fontSetOf(link.instance)) |set| set.forgetDescribed();
         };
         if (self.load) |load| load.cancel();
         if (self.ownerLive()) self.loaded.abandon(self.owner);
@@ -213,7 +213,7 @@ pub const Face = struct {
     fn descriptorsChanged(self: *Face) void {
         for (self.memberships.items) |link| if (link.isLive()) {
             if (hooks.fontSetOf(link.instance)) |set| {
-                set.facesChanged();
+                set.forgetDescribed();
                 set.environmentChanged();
             }
         };
@@ -2120,7 +2120,10 @@ pub const DescriptorReads = struct {
     pub fn deinit(_: *DescriptorReads) void {}
 
     fn note(set: *const Set) void {
-        if (comptime counts) (runtime.BrowserScope.ofInstance(set.owner).of(DescriptorReads) catch return).count += 1;
+        // A worker shares its Browser's scope, and not the thread that the count is of.
+        if (comptime counts) if (set.realm.isWindow()) {
+            (runtime.BrowserScope.ofInstance(set.owner).of(DescriptorReads) catch return).count += 1;
+        };
     }
 
     /// `scope`'s count so far; 0 outside Debug.
@@ -2134,7 +2137,7 @@ pub const DescriptorReads = struct {
 const audits = @import("builtin").mode == .debug;
 
 /// What the faces of a set say of themselves, read from their descriptors once: it stands until one of them comes, goes, takes
-/// another place or is described otherwise (`Set.facesChanged`). A font service gives a family one face for each weight and each
+/// another place or is described otherwise (`Set.forgetDescribed`). A font service gives a family one face for each weight and each
 /// part of it, 50 to 70 for two families, and each frame that shows another text or style asks which of them it needs (GitHub
 /// #1024). Blink keeps the same for a family, by its axes and then by its ranges (FontFaceCache's SegmentedFaces,
 /// CSSSegmentedFontFace); read for the design.
@@ -2616,7 +2619,7 @@ pub const Set = struct {
     next_id: u64 = 0,
     retired: bool = false,
     environment_pending: bool = true,
-    /// What the members say of themselves, once something asked, for as long as `facesChanged` is not called. Whoever uses it
+    /// What the members say of themselves, once something asked, for as long as `forgetDescribed` is not called. Whoever uses it
     /// takes it out (`takeDescribed`), so that no change can free it under them.
     described: ?*Described = null,
     faces_version: u64 = 0,
@@ -2642,7 +2645,7 @@ pub const Set = struct {
     }
 
     fn takeDescribed(self: *Set) Allocator.Error!*Described {
-        if (self.described) |kept| if (!kept.stands()) self.facesChanged();
+        if (self.described) |kept| if (!kept.stands()) self.forgetDescribed();
         const kept = self.described orelse return Described.of(self, true);
         self.described = null;
         errdefer kept.destroy(self.allocator);
@@ -2657,7 +2660,7 @@ pub const Set = struct {
     }
 
     /// A face came, went, took another place, or says something else of itself.
-    fn facesChanged(self: *Set) void {
+    fn forgetDescribed(self: *Set) void {
         self.faces_version += 1;
         const kept = self.described orelse return;
         self.described = null;
@@ -2819,7 +2822,7 @@ pub const Set = struct {
         self.cancelPendingLoads();
         self.pending_loads.deinit(self.allocator);
         for (self.members.items) |member| self.endMember(member);
-        self.facesChanged();
+        self.forgetDescribed();
         self.members.deinit(self.allocator);
         self.ready.deinit(self.owner, self.ownerLive());
     }
@@ -2856,12 +2859,12 @@ pub const Set = struct {
         self.next_id += 1;
         self.members.appendAssumeCapacity(.{ .face = InstanceLink.to(instance), .id = id, .css_connected = css_connected });
         face.memberships.appendAssumeCapacity(InstanceLink.to(self.owner));
-        self.facesChanged();
+        self.forgetDescribed();
         if (face.status == .loading) self.faceStatusChanged(face);
         self.facesChanged();
     }
     fn endMember(self: *Set, member: Member) void {
-        self.facesChanged();
+        self.forgetDescribed();
         if (member.face.isLive()) if (hooks.fontFaceOf(member.face.instance)) |face| {
             for (face.memberships.items, 0..) |link, index| if (link.instance == self.owner and link.generation == self.generation) {
                 _ = face.memberships.orderedRemove(index);
@@ -2962,7 +2965,7 @@ pub const Set = struct {
                 const member = self.members.items[found];
                 std.mem.copyBackwards(Member, self.members.items[position + 1 .. found + 1], self.members.items[position..found]);
                 self.members.items[position] = member;
-                self.facesChanged();
+                self.forgetDescribed();
             }
         }
         self.reconciled = rules;
