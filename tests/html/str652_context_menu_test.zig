@@ -177,10 +177,11 @@ fn ofWhatIsGone() !void {
     mouse.place(.{ .origin = Weak.of(plain), .x = 5, .y = 4 });
     user_input.pointerMove(&mouse, plain, .{});
     user_input.pointerDown(&mouse, 2, .{});
-    // The place is told as it was, for the element that gave it is gone too.
+    // The element that it was taken from: the place was the element's, so it says nothing
+    // now. A client's is a point, and what is there hears of it, as in the browsers.
     const got = try page.evaluate("said.map(l => l.split(' ').slice(0, 2).join(' ')).join(', ')");
     defer testing.allocator.free(got);
-    try testing.expectEqualStrings("pointerdown plain, mousedown plain, contextmenu HTML", got);
+    try testing.expectEqualStrings("pointerdown plain, mousedown plain, contextmenu BODY", got);
 }
 
 test "where a listener of the press takes the element away, what is under the mouse then is asked" {
