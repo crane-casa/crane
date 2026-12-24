@@ -77,6 +77,13 @@ pub fn get(document: *runtime.Instance, state: State) ?*runtime.Instance {
     return if (owner == document) element else null;
 }
 
+/// `document`'s element for each state, in State order, wherever it is: one that is being removed is
+/// in no document already, and designated still.
+pub fn everyOf(document: *runtime.Instance) [3]?*runtime.Instance {
+    const impl = implementation.get() orelse return @splat(null);
+    return impl.get_all(document);
+}
+
 /// Designate `element` (null: nothing) for `state` in `document`. The one
 /// way a pointer state names an element: the removing and moving steps below
 /// pass a designation on through here too. The first element named sets the
@@ -144,7 +151,9 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
 
 /// DOM moving steps (Document registers them), for the moved subtree's root:
 /// the hovered designation in the moved subtree passes to the old parent,
-/// as at a removal; :active's designations stay.
+/// as at a removal; :active's designations stay, as the focus does. (What is
+/// around the old and the new place needs no word of it: a move makes every
+/// style of the document again, style/invalidation.zig, GitHub #1109.)
 ///
 /// A stated stand-in for a hit test Crane cannot do (no layout): the
 /// browsers keep the hover chain through a move - Blink's atomic move skips

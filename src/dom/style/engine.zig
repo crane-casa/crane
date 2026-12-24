@@ -101,6 +101,7 @@ pub const available_images = @import("available_images.zig");
 const matched_properties_cache = @import("matched_properties_cache.zig");
 const match_sharing = @import("match_sharing.zig");
 const invalidation = @import("invalidation.zig");
+const designations = @import("designations.zig");
 const ancestor_filter = @import("ancestor_filter.zig");
 /// Why each full-document style update ran (GitHub #427).
 pub const update_counts = @import("update_counts.zig");
@@ -662,6 +663,10 @@ pub const StyleEngine = struct {
         /// How often a state came to designate another element of the document
         /// (`designationMoved`): the layout hears of those one by one.
         designation_moves: u64 = 0,
+        /// How often what is above an element that the pointer designates became something else, and the element
+        /// did not (`designationWaysMoved`). In the key of a style that asked for it, with the element's generation
+        /// (`pointerKey`).
+        pointer_ways: u64 = 0,
         /// The element whose own style the layout heard of last, with nothing
         /// asked since (`layoutAsks`): its next write says nothing new. Compared,
         /// never read: it may be gone.
@@ -721,8 +726,22 @@ pub const StyleEngine = struct {
             if (rare.invalidation.asked) |*inputs| inputs else null,
         }) |maybe| if (maybe) |inputs| {
             const kept = &inputs.key.singletons[place];
-            if (kept.* == designationKey(was)) kept.* = designationKey(is);
+            if (kept.* == self.pointerKey(was)) kept.* = self.pointerKey(is);
         };
+    }
+
+    /// The pointer designates the element that it did, and other elements are above it: a slot has it now, or has it no
+    /// more (designations.zig `slotMoved`; GitHub #1142). A style that asked for :hover or :active is stale.
+    pub fn designationWaysMoved(self: *StyleEngine) void {
+        if (self.rare) |rare| rare.invalidation.pointer_ways +%= 1;
+    }
+
+    /// What a key has for `element`, which the pointer designates, or a key that is held down. (By the factor two
+    /// counts are farther apart than two generations of a Browser come to be.)
+    fn pointerKey(self: *const StyleEngine, element: ?*runtime.Instance) u64 {
+        const generation = designationKey(element orelse return 0);
+        const ways = if (self.rare) |rare| rare.invalidation.pointer_ways else 0;
+        return generation +% ways *% 0x9e3779b97f4a7c15;
     }
 
     /// Some state designates another element of the document, or none, now: a read
@@ -782,7 +801,7 @@ pub const StyleEngine = struct {
     /// The inputs of the whole document that its styles are made from now.
     fn updateInputs(self: *const StyleEngine, document: *runtime.Instance) AnimationGate.Inputs {
         return .{
-            .key = .{ .tree_version = self.styleTreeVersion(document), .generation = self.generation, .slot_version = self.slotVersion(), .singletons = singletonKey(document) },
+            .key = .{ .tree_version = self.styleTreeVersion(document), .generation = self.generation, .slot_version = self.slotVersion(), .singletons = singletonState(self, document).key },
             .sheets_version = self.sheets_version,
         };
     }
@@ -1519,7 +1538,7 @@ pub const StyleEngine = struct {
             links.hovered_element == null and links.pointed_element == null and links.activated_element == null and links.target_element == null
         else
             true);
-        const singletons: SingletonState = if (none) .{ .key = @splat(0), .focused = null } else singletonStateWith(document, environment.focus_visible_revision);
+        const singletons: SingletonState = if (none) .{ .key = @splat(0), .focused = null } else singletonStateWith(self, document, environment.focus_visible_revision);
         if (singletons.focused != stamp.focused or !std.mem.eql(u64, &singletons.key, &stamp.key.singletons)) return false;
         const focused = singletons.focused orelse return true;
         return @import("../focus_matching.zig").matchesFocus(focused) == stamp.focus_matches;
@@ -2338,13 +2357,13 @@ const SingletonState = struct {
 /// The document's singleton states, by generation (`designationKey`), together
 /// with the designated focused element (if live) so `Resolution.isFocused`
 /// checks focus in O(1) for non-focused elements.
-fn singletonState(document: *runtime.Instance) SingletonState {
-    return singletonStateWith(document, null);
+fn singletonState(engine: *const StyleEngine, document: *runtime.Instance) SingletonState {
+    return singletonStateWith(engine, document, null);
 }
 
 /// ... `focus_visible_revision`: where that is kept, when it is known
 /// (read_environment.ReadEnvironment).
-fn singletonStateWith(document: *runtime.Instance, focus_visible_revision: ?*const u64) SingletonState {
+fn singletonStateWith(engine: *const StyleEngine, document: *runtime.Instance, focus_visible_revision: ?*const u64) SingletonState {
     var key: [5]u64 = @splat(0);
     var focused: ?*runtime.Instance = null;
     if (focused_area.get(document)) |d| if (d.isLive()) {
@@ -2361,7 +2380,7 @@ fn singletonStateWith(document: *runtime.Instance, focus_visible_revision: ?*con
         key[0] = d.generation +% revision *% 0x9e3779b97f4a7c15;
         focused = d.element;
     };
-    for (std.enums.values(pointer_states.State)) |state| key[singletonOf(state)] = designationKey(pointer_states.get(document, state));
+    for (std.enums.values(pointer_states.State)) |state| key[singletonOf(state)] = engine.pointerKey(pointer_states.get(document, state));
     key[4] = designationKey(target_element.get(document));
     return .{ .key = key, .focused = focused };
 }
@@ -2382,11 +2401,6 @@ fn singletonOf(state: pointer_states.State) usize {
 /// moved.)
 fn designationKey(element: ?*runtime.Instance) u64 {
     return runtime.SlabAllocator.generationOf(element orelse return 0);
-}
-
-/// The document's singleton states, by generation.
-fn singletonKey(document: *runtime.Instance) [5]u64 {
-    return singletonState(document).key;
 }
 
 /// What resolving one lineage shares.
@@ -3822,7 +3836,7 @@ fn prepare(engine: *StyleEngine, document: *runtime.Instance, into: *?Prepared) 
             engine.moveGeneration(.color_schemes);
         }
     }
-    const singletons = singletonState(document);
+    const singletons = singletonState(engine, document);
     // The realm's animation registry, found once (GitHub #669): the key's
     // serial epoch reads it, and so does every direct read the reader makes
     // (`preparedGeneration`, `preparedComponent`). Every read prepares
@@ -4886,7 +4900,7 @@ pub fn authorDeclares(element: *runtime.Instance, names: []const []const u8) Err
     engine.enterResolution();
     defer engine.resolving = false;
     const active = try engine.ensureActive(document);
-    const singletons = singletonState(document);
+    const singletons = singletonState(engine, document);
     var res: Resolution = .{
         .allocator = engine.allocator,
         .document = document,
@@ -5994,7 +6008,7 @@ pub fn queriesContainer(element: *runtime.Instance, container: *runtime.Instance
     defer engine.resolving = false;
     const active = engine.ensureActive(document) catch return false;
     var probe: ContainerProbe = .{ .container = container };
-    const singletons = singletonState(document);
+    const singletons = singletonState(engine, document);
     var res: Resolution = .{
         .allocator = engine.allocator,
         .document = document,
@@ -6066,7 +6080,7 @@ pub fn inspectMatchedRules(allocator: Allocator, element: *runtime.Instance) Err
     var collector: inspect_mod.Collector = .{ .allocator = allocator };
     defer collector.deinit();
 
-    const singletons = singletonState(document);
+    const singletons = singletonState(engine, document);
     var res: Resolution = .{
         .allocator = engine.allocator,
         .document = document,
@@ -8280,7 +8294,7 @@ pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
     const registry = animations.registry.of(document.ctx) orelse return false;
     // A read would begin another epoch (effect_stack.beginStyleReadOn).
     if (registry.style_serial >= registry.serial_epoch_end) return false;
-    const singletons = singletonState(document);
+    const singletons = singletonState(engine, document);
     const key: Key = .{ .tree_version = engine.styleTreeVersion(document), .generation = engine.generation +% registry.serial_epoch, .slot_version = engine.slotVersion(), .singletons = singletons.key };
     const effects = if (element.ctx == document.ctx) animations.effect_stack.readerOn(registry) else animations.effect_stack.reader(element);
     var current = node;
@@ -9309,6 +9323,9 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     const instance = instanceOf(slot) orelse return;
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
     const engine = hooks.engineOf(document) orelse return;
+    if (slot.getNodeDocument()) |base| for ([_][]const slot_helpers.NodeRef{ old, new }) |list| {
+        for (list) |ref| designations.slotMoved(base, slot, ref.get() orelse continue);
+    };
     if (engine.resourceState()) |resources| {
         resources.touch(instance, false);
         resources.invalidate();
@@ -9331,6 +9348,7 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
 pub const SlotChange = struct {
     engine: *StyleEngine,
     document: *NodeBase,
+    slot: *NodeBase,
     /// The invalidation cannot make the change: every cached style is keyed again.
     whole: bool,
 
@@ -9342,10 +9360,11 @@ pub const SlotChange = struct {
             resources.invalidate();
         }
         const auto = element_data.mayHaveNamed(slot, &dir_attribute) and isAutoDirection(instanceOf(slot) orelse return null);
-        return .{ .engine = engine, .document = document, .whole = auto or !invalidation.slotChanged(slot, document) };
+        return .{ .engine = engine, .document = document, .slot = slot, .whole = auto or !invalidation.slotChanged(slot, document) };
     }
 
     pub fn moved(self: *SlotChange, node: *NodeBase) void {
+        designations.slotMoved(self.document, self.slot, node);
         if (!self.whole and !invalidation.slottedMoved(node, self.document)) self.whole = true;
     }
 
