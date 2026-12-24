@@ -1,14 +1,15 @@
-//! A selector list of names and marks alone, read where it stands (GitHub #1011).
+//! A selector list of names and marks alone, read where it stands (GitHub #1011, #1042).
 //!
-//! `.card > .title:hover, #a b`: type selectors in lower case, `*`, classes, IDs, the pseudo-classes that are a word, and combinators. That is what
-//! nearly every rule is that a script inserts, and a style library inserts them by the hundred. The parser makes tokens of a text, lists of them in
-//! memory of its own, and then the lists that stay, each a block of the heap. Here the text is gone over twice: `Counts.of` says how many of each
-//! kind it is made of, so that who keeps the selectors has room for all of them in its own block, and `write` puts them there.
+//! `.card > .title:hover, #a b::before, [type="button"]`: type selectors in lower case, `*`, classes, IDs, attributes, the pseudo-classes and
+//! pseudo-elements that are a word, and combinators. That is what nearly every rule is that a script inserts, and a style library inserts them by the
+//! hundred, and nineteen of twenty in a sheet. The parser makes tokens of a text, lists of them in memory of its own, and then the lists that stay,
+//! each a block of the heap. Here the text is gone over twice: `Counts.of` says how many of each kind it is made of, so that who keeps the selectors
+//! has room for all of them in its own block, and `write` puts them there.
 //!
 //! In a rule that stands in another, `&` too (CSS Nesting 1), written or implied.
 //!
-//! For any other text the answer is null, and the parser's: an invalid one, an escape, a letter that is not ASCII, a function, a string, a
-//! namespace. What is read is what the parser reads, and its text what the parser writes for CSSOM (`parser.parseCssomOwned`); Debug compares them.
+//! For any other text the answer is null, and the parser's: an invalid one, an escape, a letter that is not ASCII in a name, a function, a namespace.
+//! What is read is what the parser reads, and its text what the parser writes for CSSOM (`parser.parseCssomOwned`); Debug compares them.
 //!
 //! Spec: https://drafts.csswg.org/selectors-4/#grammar
 //! Spec: https://drafts.csswg.org/cssom-1/#serialize-a-group-of-selectors
@@ -96,10 +97,24 @@ fn sameCompound(a: *const parser.CompoundSelector, b: *const parser.CompoundSele
             .Class => |one| std.mem.eql(u8, one.class_name, y.Class.class_name),
             .Id => |one| std.mem.eql(u8, one.id, y.Id.id),
             .PseudoClass => |one| std.meta.activeTag(one.kind) == std.meta.activeTag(y.PseudoClass.kind) and (one.kind != .Is or one.kind.Is == y.PseudoClass.kind.Is),
+            .PseudoElement => |one| std.mem.eql(u8, one.name, y.PseudoElement.name) and one.argument == null and y.PseudoElement.argument == null and
+                one.part_names.len == 0 and y.PseudoElement.part_names.len == 0 and one.name_argument == null and y.PseudoElement.name_argument == null and
+                one.class_arguments.len == 0 and y.PseudoElement.class_arguments.len == 0,
+            .Attribute => |*one| sameAttribute(one, &y.Attribute),
             else => false,
         }) return false;
     }
     return true;
+}
+
+fn sameAttribute(a: *const parser.AttributeSelector, b: *const parser.AttributeSelector) bool {
+    if (!std.mem.eql(u8, a.name, b.name) or !std.mem.eql(u8, a.lower_name, b.lower_name) or a.namespace != b.namespace) return false;
+    if (a.case != b.case or a.html_case_insensitive_value != b.html_case_insensitive_value) return false;
+    if (std.meta.activeTag(a.matcher) != std.meta.activeTag(b.matcher)) return false;
+    return switch (a.matcher) {
+        .Presence => true,
+        inline else => |one, tag| std.mem.eql(u8, one.value, @field(b.matcher, @tagName(tag)).value),
+    };
 }
 
 // ============================================================================
@@ -116,6 +131,8 @@ const Kind = enum(u8) {
     mark,
     star,
     ampersand,
+    /// `[`
+    attribute,
     combinator,
     comma,
     space,
@@ -133,6 +150,7 @@ const kinds: [256]Kind = blk: {
     for (white_space) |c| out[c] = .space;
     out['*'] = .star;
     out['&'] = .ampersand;
+    out['['] = .attribute;
     out[','] = .comma;
     out['{'] = .end;
     break :blk out;
@@ -174,7 +192,10 @@ inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
             const start = at;
             // CSSOM "serialize a simple selector": `*` is left out where the compound has more.
             const starred = kindAt(source, at) == .star;
-            to.begins(start + @intFromBool(starred and (kindAt(source, at + 1) == .mark or kindAt(source, at + 1) == .ampersand)));
+            to.begins(start + @intFromBool(starred and switch (kindAt(source, at + 1)) {
+                .mark, .ampersand, .attribute => true,
+                else => false,
+            }));
             if (starred) {
                 at += 1;
                 to.universal();
@@ -185,11 +206,24 @@ inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
                 to.element(at, length);
                 at += length;
             }
-            while (true) switch (kindAt(source, at)) {
+            // Nothing comes behind a pseudo-element here: few things may.
+            const element = while (true) switch (kindAt(source, at)) {
                 .mark => {
-                    const length = nameLength(source, at + 1) orelse return null;
-                    if (!to.marked(source[at], at + 1, length)) return null;
-                    at += 1 + length;
+                    const doubled = source[at] == ':' and at + 1 < source.len and source[at + 1] == ':';
+                    const from = at + 1 + @intFromBool(doubled);
+                    const length = nameLength(source, from) orelse return null;
+                    if (doubled or (source[at] == ':' and isOldElement(source[from..][0..length]))) {
+                        if (!to.pseudoElement(at, from, length)) return null;
+                        at = from + length;
+                        break true;
+                    }
+                    if (!to.marked(source[at], from, length)) return null;
+                    at = from + length;
+                },
+                .attribute => {
+                    const read = Attribute.at(source, at) orelse return null;
+                    to.attribute(at, &read);
+                    at = read.end;
                 },
                 .ampersand => {
                     // (Outside of any rule it is :scope, and the parser's.)
@@ -197,12 +231,14 @@ inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
                     to.parent();
                     at += 1;
                 },
-                else => break,
+                else => break false,
             };
             if (at == start) return null;
             const end = at;
             to.ends(end);
             at = afterSpace(source, at);
+            // "A combinator after a pseudo-element is invalid" (Selectors 4 3.6.5).
+            if (element and kindAt(source, at) != .end and kindAt(source, at) != .comma) return null;
             switch (kindAt(source, at)) {
                 .end => {
                     to.complexEnds(false);
@@ -226,12 +262,102 @@ inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
     }
 }
 
+/// Whether `name` is a pseudo-element with one colon too (Selectors 4 16, <legacy-pseudo-element-selector>).
+inline fn isOldElement(name: []const u8) bool {
+    return switch (name[0]) {
+        'a' => std.mem.eql(u8, name, "after"),
+        'b' => std.mem.eql(u8, name, "before"),
+        'f' => std.mem.eql(u8, name, "first-line") or std.mem.eql(u8, name, "first-letter"),
+        else => false,
+    };
+}
+
+/// Whether `name` begins with "-webkit-", has more, and is in lower case, as CSSOM writes it.
+fn isPrefixed(name: []const u8) bool {
+    if (name.len <= "-webkit-".len or !std.mem.startsWith(u8, name, "-webkit-")) return false;
+    for (name) |c| if (std.ascii.isUpper(c)) return false;
+    return true;
+}
+
+/// An attribute selector of names in lower case and a value with no escape in it.
+const Attribute = struct {
+    name: []const u8,
+    /// `=`, `~=` ...; none for `[name]`.
+    operator: []const u8 = "",
+    value: []const u8 = "",
+    case: parser.AttributeCase = .default,
+    /// Behind its `]`.
+    end: usize = 0,
+
+    fn at(source: []const u8, open: usize) ?Attribute {
+        var i = afterSpace(source, open + 1);
+        const length = nameLength(source, i) orelse return null;
+        var read: Attribute = .{ .name = source[i..][0..length] };
+        for (read.name) |c| if (std.ascii.isUpper(c)) return null;
+        i = afterSpace(source, i + length);
+        if (byteAt(source, i) != ']') {
+            // <attr-matcher> = [ '~' | '|' | '^' | '$' | '*' ]? '='
+            const operator = i;
+            switch (byteAt(source, i)) {
+                '=' => i += 1,
+                '~', '|', '^', '$', '*' => {
+                    if (byteAt(source, i + 1) != '=') return null;
+                    i += 2;
+                },
+                else => return null,
+            }
+            read.operator = source[operator..i];
+            i = afterSpace(source, i);
+            const quote = byteAt(source, i);
+            if (quote == '"' or quote == '\'') {
+                i += 1;
+                const start = i;
+                while (byteAt(source, i) != quote) : (i += 1) switch (byteAt(source, i)) {
+                    // One that CSSOM writes with an escape, has one, or has no end.
+                    0...0x1f, '"', '\\', 0x7f => return null,
+                    else => {},
+                };
+                read.value = source[start..i];
+                i += 1;
+            } else {
+                const word = nameLength(source, i) orelse return null;
+                read.value = source[i..][0..word];
+                i += word;
+            }
+            i = afterSpace(source, i);
+            // <attr-modifier> = i | s
+            read.case = switch (byteAt(source, i)) {
+                'i', 'I' => .insensitive,
+                's', 'S' => .sensitive,
+                else => .default,
+            };
+            if (read.case != .default) i = afterSpace(source, i + 1);
+            if (byteAt(source, i) != ']') return null;
+        }
+        read.end = i + 1;
+        return read;
+    }
+
+    /// 0 behind the text.
+    inline fn byteAt(source: []const u8, i: usize) u8 {
+        return if (i < source.len) source[i] else 0;
+    }
+
+    /// How long CSSOM writes it ("serialize a simple selector").
+    fn textLength(self: *const Attribute) usize {
+        const matcher = if (self.operator.len == 0) 0 else self.operator.len + 2 + self.value.len;
+        return 2 + self.name.len + matcher + @as(usize, if (self.case == .default) 0 else 2);
+    }
+};
+
 /// Whether the complex selector at `start` has an `&`.
 fn names(source: []const u8, start: usize) bool {
     var at = start;
     while (true) : (at += 1) switch (kindAt(source, at)) {
         .ampersand => return true,
         .comma, .end => return false,
+        // (There may be one in its value. For one that is not read here the rest is of no use.)
+        .attribute => at = (Attribute.at(source, at) orelse return false).end - 1,
         else => {},
     };
 }
@@ -274,6 +400,20 @@ const Counter = struct {
         return true;
     }
 
+    /// The pseudo-element whose colon is at `colon`: CSSOM writes two.
+    inline fn pseudoElement(self: *Counter, colon: usize, start: usize, _: usize) bool {
+        self.counts.simples += 1;
+        self.counts.text += @intFromBool(start == colon + 1);
+        return true;
+    }
+
+    inline fn attribute(self: *Counter, open: usize, read: *const Attribute) void {
+        self.counts.simples += 1;
+        self.ends(open);
+        self.counts.text += @intCast(read.textLength());
+        self.from = read.end;
+    }
+
     inline fn parent(self: *Counter) void {
         self.counts.simples += 1;
     }
@@ -301,7 +441,7 @@ const Writer = struct {
     complexes: usize = 0,
     pairs: usize = 0,
     simples: usize = 0,
-    /// Of the compound that is written: where its text begins in the source, and its first simple selector.
+    /// Of the compound that is written: from where on its text is the source's, and is not written yet, and its first simple selector.
     from: usize = 0,
     first_simple: usize = 0,
     /// Every simple selector of it is :hover or :active (CompoundSelector.active_hover_quirk).
@@ -371,6 +511,61 @@ const Writer = struct {
         }
         self.pointed = false;
         return true;
+    }
+
+    inline fn pseudoElement(self: *Writer, colon: usize, start: usize, length: usize) bool {
+        const word = self.source[start..][0..length];
+        // "All other pseudo-elements whose names begin with "-webkit-" ... must be treated as valid at parse time" (Selectors 4 appendix B).
+        const name = parser.Parser.plainPseudoElement(word) orelse if (isPrefixed(word)) self.placed(start, length) else return false;
+        if (start == colon + 1) {
+            self.say(self.source[self.from..colon]);
+            self.say(":");
+            self.from = colon;
+        }
+        self.pointed = false;
+        self.put(.{ .PseudoElement = .{ .name = name } });
+        return true;
+    }
+
+    fn attribute(self: *Writer, open: usize, read: *const Attribute) void {
+        self.pointed = false;
+        self.say(self.source[self.from..open]);
+        self.from = read.end;
+        self.say("[");
+        const name = self.said(read.name);
+        self.say(read.operator);
+        const value = if (read.operator.len == 0) "" else value: {
+            self.say("\"");
+            const value = self.said(read.value);
+            self.say("\"");
+            break :value value;
+        };
+        self.say(switch (read.case) {
+            .default => "]",
+            .insensitive => " i]",
+            .sensitive => " s]",
+        });
+        self.put(.{ .Attribute = .{
+            .name = name,
+            .lower_name = name,
+            .matcher = if (read.operator.len == 0) .Presence else switch (read.operator[0]) {
+                '=' => .{ .Exact = .{ .value = value } },
+                '~' => .{ .Includes = .{ .value = value } },
+                '|' => .{ .DashMatch = .{ .value = value } },
+                '^' => .{ .Prefix = .{ .value = value } },
+                '$' => .{ .Suffix = .{ .value = value } },
+                else => .{ .Substring = .{ .value = value } },
+            },
+            .case = read.case,
+            .html_case_insensitive_value = parser.isHtmlCaseInsensitiveValueAttribute(name),
+        } });
+    }
+
+    /// `say`, and where it stands.
+    inline fn said(self: *Writer, words: []const u8) []const u8 {
+        const from = self.text;
+        self.say(words);
+        return self.room.text[from..self.text];
     }
 
     inline fn ends(self: *Writer, end: usize) void {

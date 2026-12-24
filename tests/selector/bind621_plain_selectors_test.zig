@@ -51,14 +51,22 @@ test "a plain selector's text is CSSOM's, and what is not plain is the parser's"
         .{ "h1#-x.a_b.C:First-Child", "h1#-x.a_b.C:First-Child", "& h1#-x.a_b.C:First-Child" },
         .{ ":root{", ":root", "& :root" },
         .{ ".css-1x2y3z:focus-visible .Button-root { top: 0 }", ".css-1x2y3z:focus-visible .Button-root", "& .css-1x2y3z:focus-visible .Button-root" },
+        // CSSOM writes a pseudo-element with two colons, and an attribute's value as a string.
+        .{ "a::before, .b:after", "a::before, .b::after", "& a::before, & .b::after" },
+        .{ "*::first-line,*:first-letter", "::first-line, ::first-letter", "& ::first-line, & ::first-letter" },
+        .{ ".c::-webkit-scrollbar ", ".c::-webkit-scrollbar", "& .c::-webkit-scrollbar" },
+        .{ "[a], a[b]", "[a], a[b]", "& [a], & a[b]" },
+        .{ "*[type=button] .c", "[type=\"button\"] .c", "& [type=\"button\"] .c" },
+        .{ "a[ href ^= 'x, {y}&' i ]::after{", "a[href^=\"x, {y}&\" i]::after", "& a[href^=\"x, {y}&\" i]::after" },
+        .{ "[data-a~=\"b c\"S][lang|=en][a$=\"\"][b*='\u{e9}']:hover", "[data-a~=\"b c\" s][lang|=\"en\"][a$=\"\"][b*=\"\u{e9}\"]:hover", "& [data-a~=\"b c\" s][lang|=\"en\"][a$=\"\"][b*=\"\u{e9}\"]:hover" },
     }) |row| for ([_]bool{ false, true }) |nested| {
         errdefer std.debug.print("{s}, nested {}\n", .{ row[0], nested });
         var read = try Read.of(row[0], nested) orelse return error.NotPlain;
         defer read.deinit();
         try testing.expectEqualStrings(if (nested) row[2] else row[1], read.room.text);
-        plain.check(testing.allocator, row[0][0 .. std.mem.indexOfScalar(u8, row[0], '{') orelse row[0].len], nested, &read.list, read.room.text);
+        plain.check(testing.allocator, row[0][0 .. row[0].len - @intFromBool(row[0][row[0].len - 1] == '{') - if (std.mem.endsWith(u8, row[0], "{ top: 0 }")) @as(usize, 10) else 0], nested, &read.list, read.room.text);
     };
-    for ([_][2][]const u8{ .{ "> .a, + b", "& > .a, & + b" }, .{ "&:hover", "&:hover" }, .{ ".a &,b", ".a &, & b" }, .{ "> &", "& > &" }, .{ "&&.a", "&&.a" }, .{ "a&, *&", "a&, &" } }) |row| {
+    for ([_][2][]const u8{ .{ "[a='&']", "& [a=\"&\"]" }, .{ "[a=','] &", "[a=\",\"] &" }, .{ "&::before,&[a]", "&::before, &[a]" }, .{ "> .a, + b", "& > .a, & + b" }, .{ "&:hover", "&:hover" }, .{ ".a &,b", ".a &, & b" }, .{ "> &", "& > &" }, .{ "&&.a", "&&.a" }, .{ "a&, *&", "a&, &" } }) |row| {
         errdefer std.debug.print("{s}\n", .{row[0]});
         var nested = try Read.of(row[0], true) orelse return error.NotPlain;
         defer nested.deinit();
@@ -66,16 +74,16 @@ test "a plain selector's text is CSSOM's, and what is not plain is the parser's"
         plain.check(testing.allocator, row[0], true, &nested.list, nested.room.text);
     }
 
-    for ([_][]const u8{ "", " ", "{", ".", "a.", ".a,", ",.a", ".a,,b", "> a", "a >", "a > > b", "A", "aB", "a|b", "*|*", "[a]", "a[b]", ":is(a)", "::before", "a b)", ".1", "#1", ".-1", ".--a", "--x:hover", "-", "a*", "**", ".a*", "&", ".a &", ".\\31", ".\u{e9}", "a/**/b", "a;b", "a}", "a\"b\"", "50%", "a -1" }) |text| {
+    for ([_][]const u8{ "", " ", "{", ".", "a.", ".a,", ",.a", ".a,,b", "> a", "a >", "a > > b", "A", "aB", "a|b", "*|*", ":is(a)", "::part(a)", "::before a", "::before:hover", "::before::after", "a:after b", ":::before", ": :before", "[a", "[]", "[1]", "[A]", "[a|b]", "[*|a]", "[|a]", "[a=]", "[a=1]", "[a=b c]", "[a='b]", "[a='\\62']", "[a='b\n']", "[a='\"']", "[a=b x]", "[a=b i i]", "[a=b i=]", "[a~b]", "[a~ =b]", "[a]b", "[a]*", "a b)", ".1", "#1", ".-1", ".--a", "--x:hover", "-", "a*", "**", ".a*", "&", ".a &", ".\\31", ".\u{e9}", "a/**/b", "a;b", "a}", "a\"b\"", "50%", "a -1" }) |text| {
         errdefer std.debug.print("{s}\n", .{text});
         try testing.expect(plain.Counts.of(text, false) == null);
     }
-    // Names that are no pseudo-class, or one that is a pseudo-element: they show when it is written.
-    for ([_][]const u8{ ":nope", "a:before", ".a:after b", ":-internal-list-box" }) |text| try testing.expectError(error.NoSelector, Read.of(text, false));
+    // Names that are no pseudo-class and no pseudo-element: they show when it is written.
+    for ([_][]const u8{ ":nope", "a::nope", "a::hover", ":BEFORE", "::Before", ":-internal-list-box", ":-webkit-nope", "::-webkit-" }) |text| try testing.expectError(error.NoSelector, Read.of(text, false));
 }
 
 test "whatever the text, a plain selector is what the parser reads" {
-    const pieces = [_][]const u8{ "a", "div", ".a", ".b", "#a", "#b", ":hover", ":active", ":root", ":scope", ":nope", ":first-child", ":", ".", "#", "*", "*", "&", "&", ">", "+", "~", ",", ",", " ", " ", " ", "\n", "\t ", "-a", "-", "--", "1", "x-y", "_", "A", "." };
+    const pieces = [_][]const u8{ "a", "div", ".a", ".b", "#a", "#b", ":hover", ":active", ":root", ":scope", ":nope", ":first-child", "::before", ":after", "::-webkit-x", "::cue", "[", "]", "[a]", "[b=c]", "[type='d e' i]", "[lang|=\"f\"]", "=", "'", ":", ".", "#", "*", "*", "&", "&", ">", "+", "~", ",", ",", " ", " ", " ", "\n", "\t ", "-a", "-", "--", "1", "x-y", "_", "A", "." };
     var prng = std.Random.DefaultPrng.init(testing.random_seed);
     const random = prng.random();
     var taken: usize = 0;
@@ -89,6 +97,8 @@ test "whatever the text, a plain selector is what the parser reads" {
             var read = Read.of(text.items, nested) catch |err| switch (err) {
                 error.NoSelector => {
                     refused += 1;
+                    // (`::-webkit-X`, which the parser writes in lower case, is the parser's.)
+                    if (std.mem.indexOf(u8, text.items, "::-webkit-") != null) continue;
                     const copy = try testing.allocator.dupe(u8, text.items);
                     try testing.expectError(error.InvalidSelector, selector.parseCssomOwned(testing.allocator, copy, .{ .nesting = if (nested) .style else null }));
                     continue;

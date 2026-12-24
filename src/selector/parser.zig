@@ -2216,6 +2216,16 @@ pub const Parser = struct {
         "scroll-button",
     };
 
+    /// The pseudo-element that `name`, in lower case, is with nothing behind it: its name, or null (plain.zig).
+    pub fn plainPseudoElement(name: []const u8) ?[]const u8 {
+        const table = comptime table: {
+            var entries: [plain_pseudo_elements.len]struct { []const u8, []const u8 } = undefined;
+            for (&entries, plain_pseudo_elements) |*entry, known| entry.* = .{ known, known };
+            break :table std.StaticStringMap([]const u8).initComptime(entries);
+        };
+        return table.get(name);
+    }
+
     fn knownPseudoElement(name: []const u8, table: []const []const u8) ?[]const u8 {
         for (table) |known| if (std.ascii.eqlIgnoreCase(name, known)) return known;
         return null;
