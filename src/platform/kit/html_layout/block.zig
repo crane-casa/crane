@@ -695,7 +695,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     content_height = style_mod.clamp(content_height, style.min_height, style.max_height, available.height, extra_v);
     // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
     // root - each at least its normal size.
-    if (quirkFill(ctx, index, available)) |fill| content_height = @max(content_height, fill - frame_v);
+    if (quirkFill(ctx, index, available)) |high| content_height = @max(content_height, high - frame_v);
     // Button layout (HTML 15.5.3), of which the text says that the contents are
     // in a box of their own, and nothing of where that is: in the middle of the
     // button where it leaves them room, in Chrome, Firefox and Safari, all of
