@@ -29,8 +29,9 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
-    /// A template whose contents nobody asked for has none (`establishContents`; dom.plain_teardown).
-    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+    /// A template whose contents nobody asked for has none (`establishContents`), and one that has some goes when they have gone
+    /// (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .contents = .{ .pointer = @offsetOf(InternalState, "content"), .generation = @offsetOf(InternalState, "content_generation") } };
 
     content: ?*runtime.Instance = null,
     content_generation: u64 = 0,

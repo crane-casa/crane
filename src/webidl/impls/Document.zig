@@ -4089,7 +4089,12 @@ pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").Cal
 }
 
 pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric}!*NodeBase {
-    if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| return fragment;
+    const prepared_elements = @import("dom").prepared_elements;
+    if (prepared_elements.makeFragment(document)) |fragment| return fragment;
+    if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| {
+        prepared_elements.learnFragment(document, fragment);
+        return fragment;
+    }
     return madeNode(call_createDocumentFragment(@constCast(document.instance())));
 }
 

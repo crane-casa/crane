@@ -49,7 +49,7 @@ const Registry = runtime.InstanceRegistry(.html_form_element, InternalState);
 /// script makes, fills and shows is its tree until then.
 pub const InternalState = struct {
     /// (dom.plain_teardown.)
-    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .ended_by = &endState };
 
     /// What the tree names now: each name's candidates (`NamedElements`).
     named: NamedElements = .{},
@@ -246,6 +246,15 @@ fn ownState(form: *runtime.Instance) !*InternalState {
     internal.* = .{};
     form.getState(State).own._internal = internal;
     return internal;
+}
+
+/// `deinitOwn`, where nobody but the heap hears of it: script was not given the form's `elements` (dom.plain_teardown.Level.
+/// ended_by). False, and nothing done, otherwise.
+fn endState(instance: *runtime.Instance) bool {
+    const internal = madeState(instance) orelse return true;
+    if (internal.elements.child != null or internal.elements.traced) return false;
+    deinitOwn(instance);
+    return true;
 }
 
 /// HTMLFormElement's own teardown: the generated chain runs HTMLElement's after it.
