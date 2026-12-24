@@ -31,6 +31,11 @@
 //! name, and each copy counts itself in both. The class that a script wrote runs around that, as it does for the first
 //! (html custom_elements/construction.zig), so what is prepared is what super() gives, before the class has seen it.
 //!
+//! A NAME THAT NOBODY HAS DEFINED (GitHub #1104), the host of a component of a framework that has no use for custom elements (`<app-item>`), or a
+//! word of the page's own (`<foo>`), is made so from the second one on that is there at once (`learnNamed`, `makeNamed`): each copy counts in
+//! the interned record of its name, which says when a definition has that name (element_name.ElementName.defined). From there on
+//! the steps make it.
+//!
 //! A FRAGMENT (GitHub #963) has no name, and is made so too, from the document's last one that `createDocumentFragment` made by its
 //! steps (`makeFragment`, `learnFragment`). A page makes one for each list it puts in. So is a TEXT or a COMMENT (GitHub #1075), with
 //! no data, which its maker gives it (`makeLeaf`, `learnLeaf`): most of what a page makes is texts.
@@ -85,6 +90,10 @@ pub const PreparedElements = struct {
     /// Those of custom element definitions, in no order. A definition and a text say which is theirs, with this document's stamp
     /// beside it (Definition.prepared_stamp, CallText.found_stamp): 0 before the first.
     constructed: std.ArrayListUnmanaged(*Constructed) = .empty,
+    /// Those of the names that no table has and nobody defined, by the name. A text says which is its own with `names_stamp` beside it
+    /// (CallText.found_stamp): 0 before the first.
+    own_names: std.StringArrayHashMapUnmanaged(OwnName) = .empty,
+    names_stamp: u64 = 0,
     /// What its fragments, its texts and its comments are made from (`makeFragment`, `makeLeaf`); each null before the first.
     fragment: ?*const Prepared = null,
     text: ?*const Prepared = null,
@@ -132,12 +141,21 @@ pub const PreparedElements = struct {
         for ([_]?*const Prepared{ self.fragment, self.text, self.comment }) |kept| if (kept) |prepared| prepared.destroy(self.allocator, prepared);
         for (self.constructed.items) |one| one.destroy(self);
         self.constructed.deinit(self.allocator);
+        self.forgetNames();
+        self.own_names.deinit(self.allocator);
         while (self.storage) |storage| {
             self.storage = storage.next;
             storage.dead.letGo();
             self.allocator.destroy(storage);
         }
         self.allocator.destroy(self);
+    }
+
+    /// Every name of the page's own: the next element of each is made by the steps.
+    fn forgetNames(self: *PreparedElements) void {
+        for (self.own_names.values()) |one| one.destroy(self);
+        self.own_names.clearRetainingCapacity();
+        self.names_stamp = 0;
     }
 
     /// The storage of the interface whose vtable is `vtable`, or null when the document has none for it. A page's next node
@@ -609,6 +627,91 @@ pub fn learnLeafUnder(comptime Interface: type, document: *const NodeBase, leaf:
 }
 
 // ============================================================================
+// Names that nobody has defined
+// ============================================================================
+
+/// What the elements of a name with no static record are made from: an HTMLElement that is "undefined", or an HTMLUnknownElement.
+const OwnName = struct {
+    prepared: *const Prepared,
+    /// The record of the name, in which the State kept counts as each copy does. RETAINED.
+    name: *const element_name.ElementName,
+
+    fn destroy(self: OwnName, elements: *PreparedElements) void {
+        self.prepared.destroy(elements.allocator, self.prepared);
+        element_name.release(elements.scope, self.name);
+    }
+};
+
+/// The most names a document has one for: 300 bytes each. A page that makes a new name each time begins again there.
+const most_names = 256;
+
+/// Another element as `document.createElement(name)` makes it in `document`, a live Document's node, for a name of the page's own that
+/// it made one of, and that no custom element definition has: the root of a detached tree, held by its creator's reference, in every
+/// figure. Null, with nothing done, for any other name, and without memory: the steps themselves are the caller's then.
+pub inline fn makeNamed(document: *const NodeBase, name: *CallText) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    if (elements.names_stamp == 0) return null;
+    if (name.found_stamp != elements.names_stamp and !findNamed(elements, name)) return null;
+    return makeNamedAt(elements, document, name.found.place);
+}
+
+/// `makeNamed` for a name that is no call's text.
+pub fn makeNamedAs(document: *const NodeBase, name: []const u8) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    return makeNamedAt(elements, document, elements.own_names.getIndex(name) orelse return null);
+}
+
+inline fn makeNamedAt(elements: *const PreparedElements, document: *const NodeBase, place: usize) ?*NodeBase {
+    const one = elements.own_names.values()[place];
+    if (one.name.defined) return null;
+    const node = one.prepared.copy(one.prepared, elements, document) orelse return null;
+    element_name.retain(one.name);
+    instance_bridge.registerMade(elements.bridge, elements.scope, one.prepared.bytes);
+    refcount.detachedNodeMade(elements.counts);
+    return node;
+}
+
+noinline fn findNamed(elements: *const PreparedElements, name: *CallText) bool {
+    const place = elements.own_names.getIndex(name.bytes()) orelse return false;
+    name.found_stamp = elements.names_stamp;
+    name.found = .{ .place = place };
+    return true;
+}
+
+/// `createElement` just made `element` in `document`, a live one, with no options, and nobody has seen it. Where its name is the page's own and
+/// nobody has defined it, and there is another element of it, the next one is made like this one, if its State is all there is of it.
+/// Without memory, the one after. (The first of a name leaves nothing: a page may make one of each.)
+pub fn learnNamed(document: *runtime.Instance, element: *const runtime.Instance) void {
+    inline for (.{ interfaces.HTMLElement, interfaces.HTMLUnknownElement }) |Interface| {
+        comptime std.debug.assert(prepares(Interface));
+        if (element.vtable == &Interface.vtable) return learnNamedOf(Interface, document, element);
+    }
+}
+
+fn learnNamedOf(comptime Interface: type, document: *runtime.Instance, element: *const runtime.Instance) void {
+    const document_node = node_base.ofState(document.state);
+    const node = node_base.ofState(element.state);
+    if (stateOf(document_node).doc_type != .html or node.element.registry_place == .rare or !plain_teardown.isAsNamed(node)) return;
+    const name = @import("element_data.zig").ofElement(node).name;
+    if (!name.isHtml() or name.prefix != null or name.defined or name.references < 2) return;
+    if (!allNull(element.state, comptime nullsOf(Interface.State, 0).?)) return;
+
+    const field = fieldOf(document_node);
+    const elements = field.* orelse PreparedElements.create(document, field) orelse return;
+    if (elements.own_names.contains(name.local_name)) return;
+    if (elements.own_names.count() == most_names) elements.forgetNames();
+    elements.own_names.ensureUnusedCapacity(elements.allocator, 1) catch return;
+    if (elements.names_stamp == 0) {
+        const last = @import("agent_hosts.zig").stampsOf(document.ctx) orelse return;
+        last.* += 1;
+        elements.names_stamp = last.*;
+    }
+    const prepared = Like(Interface).keep(elements, element) orelse return;
+    element_name.retain(name);
+    elements.own_names.putAssumeCapacityNoClobber(name.local_name, .{ .prepared = prepared, .name = name });
+}
+
+// ============================================================================
 // Custom elements
 // ============================================================================
 
@@ -747,7 +850,8 @@ fn auditConstructed(node: *const NodeBase, document: *const NodeBase, definition
     invariant.assert(custom_elements.lookup(registry, namespaces.HTML_NAMESPACE, definition.name, null) == definition, @src());
 }
 
-/// `document`'s custom element registry is about to change: what it prepared is let go of.
+/// `document`'s custom element registry is about to change: what it prepared is let go of. (`define()` is no such change: the record of
+/// a name says that it is defined.)
 pub fn forget(document: *runtime.Instance) void {
     if (fieldOf(node_base.ofState(document.state)).*) |elements| elements.destroy();
 }
@@ -857,7 +961,8 @@ pub fn opened(scope: *runtime.BrowserScope) usize {
 
 /// Debug builds: `node`, made in `document` from a prepared State, is what "create an element" makes now.
 fn audit(node: *const NodeBase, document: *const NodeBase) void {
-    invariant.assert(plain_teardown.isAsMade(node), @src());
+    const name = @import("element_data.zig").ofNode(node).?.name;
+    invariant.assert(if (name.is_static) plain_teardown.isAsMade(node) else plain_teardown.isAsNamed(node), @src());
     invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and !inspector_probes.recordsNewNodes(document.instance()), @src());
     invariant.assert(node.instance().ctx == document.instance().ctx, @src());
     // Step 3 of createElement, "flatten element creation options": the document's registry; and the custom element
@@ -866,8 +971,10 @@ fn audit(node: *const NodeBase, document: *const NodeBase) void {
     const registry = interfaces.Document.get_customElementRegistry(document.instance()) catch null;
     const place = node.element.registry_place;
     invariant.assert(place == custom_elements.RegistryPlace.of(registry, registry) or (registry == null and place == .node_document), @src());
-    const name = @import("element_data.zig").ofNode(node).?.name;
-    invariant.assert(name.is_static and custom_elements.lookup(registry, name.namespace_uri, name.local_name, null) == null, @src());
+    invariant.assert(custom_elements.lookup(registry, name.namespace_uri, name.local_name, null) == null, @src());
+    // Step 6: "undefined" for a valid custom element name.
+    const waits = name.isHtml() and !name.is_static and @import("names.zig").isValidCustomElementName(name.local_name);
+    invariant.assert(node.element.customElementState() == if (waits) .undefined else .uncustomized, @src());
 }
 
 /// The same of `node`, a fragment, a text or a comment, which `createDocumentFragment` and its likes make.

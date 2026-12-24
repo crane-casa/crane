@@ -581,7 +581,7 @@ inline fn tryAnswerMade(comptime Interface: type, comptime checked: Receiver, co
     } else if (comptime checks) auditMaker(Interface, checked, isolate, info, made);
     if (comptime Name == dom.CallText.HtmlTag) {
         if (made.name != layout.argumentAddress(info, 0)) {
-            if (!learnTag(isolate, info, made)) return tryConstructElement(isolate, info, made);
+            if (!learnTag(isolate, info, made)) return tryConstructElement(isolate, info, made, teardown);
         } else if (comptime checks) invariant.assert(made.tag == @backingInt(dom.prepared_elements.tagOf(string_caches.textArgument(isolate, info, 0).?).?), @src());
     } else if (last.named.name != layout.argumentAddress(info, 1) or last.named.space != layout.argumentAddress(info, 0)) {
         if (!learnPlace(isolate, info, last)) return error.AskGeneric;
@@ -590,6 +590,11 @@ inline fn tryAnswerMade(comptime Interface: type, comptime checked: Receiver, co
     // [ruling lean1-5], as `nodeOfSlot` asks it.
     if (!receiver.ownerIsAddress()) return error.AskGeneric;
     const node = try if (comptime Name == dom.CallText.HtmlTag) make(receiver, @fromBackingInt(@as(u8, @truncate(made.tag)))) else make(receiver, @fromBackingInt(@as(u16, @truncate(last.named.place))));
+    return answerNewNode(isolate, info, made, teardown, node);
+}
+
+/// Answer the call with `node`, a new one of `made`'s receiver that has no wrapper yet.
+inline fn answerNewNode(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, made: *const Made, teardown: *runtime.gc.DeferredTeardown, node: *NodeBase) AskGeneric!void {
     // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
     if (plain_node_wrap.wrapIn(tableOf(made), isolate, node, node.instanceOfNew(), .in_a_callback) != null) {
         invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
@@ -603,18 +608,20 @@ inline fn tryAnswerMade(comptime Interface: type, comptime checked: Receiver, co
 }
 
 /// `document.createElement(name)` for the name of a custom element that the document has made one of (GitHub #951): a class that a
-/// script wrote runs, and what it made is the call's. Out of line: `tryAnswerMade` is every element's.
+/// script wrote runs, and what it made is the call's. Out of line: `tryAnswerMade` is every element's. And for a name of the page's own that
+/// nobody has defined (GitHub #1104), whose element is made as any other's is.
 ///
 /// Once the class has run nothing is the generic callback's to do again, so all that can say no is asked before. The class's
 /// call is a DOM algorithm's on the agent's stack, and a [CEReactions] member's, whose reactions run before the element is
 /// answered (HTML 4.13.6). Its wrapper is a local of this callback's own handle scope, V8's, from the class's return on.
-noinline fn tryConstructElement(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, made: *const Made) AskGeneric!void {
+noinline fn tryConstructElement(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, made: *const Made, teardown: *runtime.gc.DeferredTeardown) AskGeneric!void {
     const name = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
     // Forgotten when that read a String for the first time and it collected (`learnTag`).
     if (made.receiver == 0) return error.AskGeneric;
     const document = makerOf(made);
     // [ruling lean1-5], as `nodeOfSlot` asks it.
     if (!document.ownerIsAddress()) return error.AskGeneric;
+    if (dom.prepared_elements.makeNamed(document, name)) |node| return answerNewNode(isolate, info, made, teardown, node);
     const definition = dom.prepared_elements.definitionNamed(document, name) orelse return error.AskGeneric;
     const instance = document.instance();
     const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx orelse return error.AskGeneric));

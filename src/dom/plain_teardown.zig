@@ -27,7 +27,7 @@
 //!                the collector took (dom.node_rare_data.isSpent): it ends with the node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
-//!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a
+//!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized" and "undefined", a
 //!                shadow host, a level's state made on first use (a table's `rows`), its place in
 //!                the reference counting, an intersection or a resize observer's target.
 //!     `object` - on a type that keeps one in its State, the object a [SameObject] attribute
@@ -367,11 +367,23 @@ fn isWordOf(comptime Packed: type, comptime first: []const u8) void {
     }
 }
 
-/// An element that is no custom element, its registry its node document's or none.
-const uncustomized: u8 = @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.uncustomized) });
+/// An element that is no custom element, its registry its node document's or none: its state is "uncustomized", or "undefined" - of a valid custom
+/// element name that nobody has defined (DOM "create an element" step 6), and nothing else sets it apart, for its `is` value, if it has one,
+/// is in its rare block. The one bit that is the difference is not asked (`undefined_or_not`).
+const uncustomized: u8 = @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.undefined) });
+const undefined_or_not: u8 = uncustomized ^ @as(u8, @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.uncustomized) }));
+
+comptime {
+    if (@popCount(undefined_or_not) != 1) @compileError("dom.custom_elements.State moved: dom.plain_teardown leaves the one bit between \"undefined\" and \"uncustomized\" out");
+    for (@typeInfo(custom_elements.State).@"enum".field_names, @typeInfo(custom_elements.State).@"enum".field_values) |name, value| {
+        const state: u8 = @bitCast(NodeBase.ElementBits{ .custom_element_state = @intCast(value) });
+        const is_either = std.mem.eql(u8, name, "undefined") or std.mem.eql(u8, name, "uncustomized");
+        if ((state & ~undefined_or_not == uncustomized) != is_either) @compileError("dom.custom_elements.State moved: \"" ++ name ++ "\" reads as a state it is not");
+    }
+}
 
 /// What sets a custom element apart from another in its flags: its state. A reaction of its was never enqueued: that is a flag of its own.
-const customized: u64 = @bitCast(Flags{ .element = uncustomized ^ @as(u8, @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.custom) })) });
+const customized: u64 = @bitCast(Flags{ .element = (uncustomized ^ @as(u8, @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.custom) }))) & ~undefined_or_not });
 
 /// A node whose first-child word is its own data's.
 const a_leaf: u8 = @bitCast(NodeBase.ChildFacts{ .leaf = true });
@@ -380,13 +392,14 @@ const a_leaf: u8 = @bitCast(NodeBase.ChildFacts{ .leaf = true });
 /// answers), whether it was connected (nothing in a teardown reads it), and what the wrapper walk
 /// and the engine's wrap ask it (`traces_held`: the values behind those bits are in the rare
 /// block) - but whether an observer observes it is asked. Nor what is known of its children beside
-/// that it can have any, or which of the two unremarkable places an element's registry is in.
+/// that it can have any, or which of the two unremarkable places an element's registry is in, or states an element that is no custom
+/// element's.
 const flags_mask: u64 = @bitCast(Flags{
     .live = 0xff,
     .traces_held = @bitCast(NodeBase.TracesHeld{ .observed = std.math.maxInt(@FieldType(NodeBase.TracesHeld, "observed")) }),
     .is_shadow_host = 0xff,
     .rc_flags = 0xff,
-    .element = ~@as(u8, @bitCast(NodeBase.ElementBits{ .registry_place = .node_document })),
+    .element = ~(@as(u8, @bitCast(NodeBase.ElementBits{ .registry_place = .node_document })) | undefined_or_not),
     .child_facts = a_leaf,
 });
 
@@ -530,6 +543,12 @@ pub fn isAsMade(node: *const NodeBase) bool {
     // An interned name counts its elements; a static one is every element's (dom.element_name).
     const name = nameOfNew(node, 0) orelse return false;
     return node.rare.isEmpty() and name.is_static;
+}
+
+/// `isAsMade` for an element of a name that has no static record - none of HTML's, SVG's and MathML's: a copy counts in its record.
+pub fn isAsNamed(node: *const NodeBase) bool {
+    const name = nameOfNew(node, 0) orelse return false;
+    return node.rare.isEmpty() and !name.is_static;
 }
 
 /// `isAsMade` for the custom element that the HTML element constructors made for a definition, which it names beside its name: a copy

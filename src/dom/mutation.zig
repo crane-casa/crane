@@ -4699,11 +4699,24 @@ inline fn customElementStepsDueConnected(node: *const NodeBase) bool {
         // remember the document. Blink (Element::InsertedInto), Gecko
         // (Element::BindToTree) and WebKit (Element::insertedIntoAncestor) test the element's
         // own custom element state here too.
-        ELEMENT_NODE => return node.element.registry_place == .rare or node.element.customElementState() != .uncustomized,
+        //
+        // One in the "undefined" state is upgraded where its registry has a definition by now: none has where no registry of
+        // the Browser ever had one of its name (element_name.ElementName.defined; GitHub #1104).
+        ELEMENT_NODE => return node.element.registry_place == .rare or switch (node.element.customElementState()) {
+            .uncustomized => false,
+            .undefined => mayBeDefined(node),
+            .failed, .precustomized, .custom => true,
+        },
         // A shadow root, below.
         DOCUMENT_FRAGMENT_NODE => return true,
         else => return false,
     }
+}
+
+/// Whether a definition may be for `node`, an element in the "undefined" state: by its name, or by the is value that one of a static name has.
+inline fn mayBeDefined(node: *const NodeBase) bool {
+    const name = element_data.ofElement(node).name;
+    return name.is_static or name.defined;
 }
 
 fn connectCustomElement(node: *NodeBase) void {

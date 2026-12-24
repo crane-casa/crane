@@ -16,8 +16,9 @@
 //! element that is "uncustomized" - so no definition matched when it was made, and none can: DOM
 //! "create an element" step 6 gives an HTML element with a valid custom element name or an is value
 //! the state "undefined" - whose registry is its document's or none, and whose kind has no cloning
-//! steps. Every other copy (a scoped registry, a custom element name, a template, an input) goes
-//! through "create an element" as before.
+//! steps. One that is "undefined" is copied so too where its name is one that no registry of the Browser
+//! has a definition of (`staysUndefined`; GitHub #1104). Every other copy (a scoped registry, a custom element
+//! that is defined, one with an is value, a template, an input) goes through "create an element" as before.
 //!
 //! The copies may be for another document than the sources' (`Destination.forClone`): the contents of
 //! a template are in an inert document of their own, and importNode is how a page puts a copy of them
@@ -51,6 +52,7 @@ const instance_bridge = @import("instance_bridge.zig");
 const interfaces = @import("interfaces");
 const mutation = @import("mutation.zig");
 const node_base = @import("node_base.zig");
+const node_rare_data = @import("node_rare_data.zig");
 const node_steps = @import("node_steps.zig");
 const prepared_elements = @import("prepared_elements.zig");
 const refcount = @import("refcount.zig");
@@ -396,13 +398,25 @@ pub const Destination = struct {
         if (source.document_word != self.source_word or source.document_generation != self.source_generation) return null;
         switch (source.node_type) {
             NodeBase.ELEMENT_NODE => {
-                if (source.element.customElementState() != .uncustomized) return null;
+                switch (source.element.customElementState()) {
+                    .uncustomized => {},
+                    .undefined => if (!self.staysUndefined(source)) return null,
+                    .failed, .precustomized, .custom => return null,
+                }
                 self.registry_place = self.placeOf(source, in_shadow_tree) orelse return null;
             },
             NodeBase.TEXT_NODE, NodeBase.COMMENT_NODE, NodeBase.DOCUMENT_FRAGMENT_NODE => {},
             else => return null,
         }
         return self.interfaces.find(source.instance().vtable.interface_key);
+    }
+
+    /// Whether the copy of `source`, an element whose custom element state is "undefined", is one too: no registry has a definition for its name,
+    /// so "create an element" would find none in the copy's. An is value is for "create an element" to give, and an element of a static name
+    /// is in that state for one alone.
+    inline fn staysUndefined(self: *const Destination, source: *const NodeBase) bool {
+        const name = self.dataOf(source).name;
+        return !name.is_static and !name.defined and !node_rare_data.has(source.rare, .is_value);
     }
 
     /// Where the copy of the element `source` keeps its registry, steps 2.1 to 2.3: its own registry, or the fallback for

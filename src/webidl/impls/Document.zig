@@ -2930,6 +2930,9 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
         if (custom_element_creation.knownHtmlTag(localName.asSlice())) |which| {
             return custom_element_creation.createKnownHtml(instance, which, localName.asSlice());
         }
+        // A name that nobody has defined (GitHub #1104): as the document's last one of it was. What it has one of is a valid element local
+        // name in lowercase (steps 1 and 2), and no registry has a definition of it (5).
+        if (nodeOf(instance)) |document| if (@import("dom").prepared_elements.makeNamedAs(document, localName.asSlice())) |element| return element.instance();
     }
 
     // DOM 4.5 createElement step 1: "If localName is not a valid element local
@@ -2964,7 +2967,7 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
         std.mem.eql(u8, internal.content_type.asSlice(), "application/xhtml+xml");
 
     // Step 5: create an element given this, localName, namespace.
-    return @import("html").custom_element_creation.create(.{
+    const element = try @import("html").custom_element_creation.create(.{
         .document = instance,
         .local_name = local_name_slice,
         .namespace = if (in_html_namespace) html_namespace else null,
@@ -2972,6 +2975,8 @@ pub fn call_createElement(instance: *runtime.Instance, localName: runtime.DOMStr
         .registry = .{ .explicit = flattened.registry },
         .synchronous = true,
     });
+    if (!options.was_passed) @import("dom").prepared_elements.learnNamed(instance, element);
+    return element;
 }
 
 const html_namespace = "http://www.w3.org/1999/xhtml";
