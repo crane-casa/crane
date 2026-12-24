@@ -51,8 +51,10 @@ pub const BlockText = struct {
     pub fn next(self: *BlockText) Item {
         const text = self.text;
         while (true) {
-            // White space and `;` between the things of a block are discarded, and comments everywhere.
-            const start = afterSpace(text, self.at, true) orelse return .unknown;
+            // White space and `;` between the things of a block are discarded, and comments everywhere. (In most sheets a `;` alone.)
+            var start = self.at;
+            if (start < text.len and text[start] == ';') start += 1;
+            if (start >= text.len or marks[text[start]] != .name) start = afterSpace(text, start, true) orelse return .unknown;
             self.at = start;
             if (start == text.len) return .unknown;
             switch (marks[text[start]]) {
@@ -83,7 +85,7 @@ pub const BlockText = struct {
         }
     }
 
-    fn declarationOf(self: *BlockText, name: []const u8, from: usize) Item {
+    inline fn declarationOf(self: *BlockText, name: []const u8, from: usize) Item {
         const found = find(self.text, from, .value) orelse return .unknown;
         var value = withoutSpace(self.text, from, found.at);
         // `a:hover {` is a rule's. A block alone is a value, and a custom property's may have one beside others.
@@ -161,10 +163,6 @@ const Mark = enum(u8) {
     escape,
     /// No text that is no token's.
     nul,
-
-    inline fn isQuiet(self: Mark) bool {
-        return @backingInt(self) <= @backingInt(Mark.at);
-    }
 };
 
 const marks: [256]Mark = blk: {
@@ -190,82 +188,88 @@ const marks: [256]Mark = blk: {
     break :blk out;
 };
 
-/// The first byte of `text` behind `from` that is something in a value or a selector (`Mark.isQuiet`), found sixteen bytes at a time.
-inline fn quietEnd(text: []const u8, from: usize) usize {
-    var at = from;
-    while (at < text.len) : (at += 16) {
-        const bytes = bytesAt(text, at);
-        // `[`, `\` and `]` are `{`, `|` and `}` but for one bit; `!` and `"`, and `'`, `(` and `)`, stand side by side.
-        var found: u16 = @bitCast(((bytes | @as(Bytes, @splat(0x20))) -% @as(Bytes, @splat('{')) <= @as(Bytes, @splat(2))) |
-            (bytes -% @as(Bytes, @splat('\'')) <= @as(Bytes, @splat(2))) | (bytes -% @as(Bytes, @splat('!')) <= @as(Bytes, @splat(1))) |
-            (bytes == @as(Bytes, @splat(';'))) | (bytes == @as(Bytes, @splat('/'))) | (bytes == @as(Bytes, @splat(0))));
-        while (found != 0) : (found &= found - 1) {
-            const i = at + @ctz(found);
-            // (A `|` is not.)
-            if (!marks[text[i]].isQuiet()) return i;
-        }
-    }
-    return text.len;
+/// Which of the sixteen bytes at `at` are something in a value or a selector (`Mark`), and each `|` among them.
+inline fn marksAt(text: []const u8, at: usize) u16 {
+    const bytes = bytesAt(text, at);
+    // `[`, `\` and `]` are `{`, `|` and `}` but for one bit; `!` and `"`, and `'`, `(` and `)`, stand side by side.
+    return @bitCast(((bytes | @as(Bytes, @splat(0x20))) -% @as(Bytes, @splat('{')) <= @as(Bytes, @splat(2))) |
+        (bytes -% @as(Bytes, @splat('\'')) <= @as(Bytes, @splat(2))) | (bytes -% @as(Bytes, @splat('!')) <= @as(Bytes, @splat(1))) |
+        (bytes == @as(Bytes, @splat(';'))) | (bytes == @as(Bytes, @splat('/'))) | (bytes == @as(Bytes, @splat(0))));
 }
 
 /// The `;`, `{` or `}` that `at` is the place of, and whether a `!` stands before it.
 const Found = struct { at: usize, mark: Mark, bang: bool };
 
-/// The first `;`, `{` or `}` behind `from` that is in no string and no bracket. Null where the tokens have to say.
+/// The first `;`, `{` or `}` behind `from` that is in no string and no bracket. Null where the tokens have to say. Sixteen bytes are looked at together,
+/// and then those among them that are marks.
 fn find(text: []const u8, from: usize, comptime of: enum { value, prelude }) ?Found {
     var at = from;
     var bang = false;
     // The brackets that are open, and which of them are `[`.
     var depth: usize = 0;
     var squares: u64 = 0;
-    while (true) {
-        at = quietEnd(text, at);
-        if (at == text.len) return null;
-        const mark = marks[text[at]];
-        switch (mark) {
-            .semicolon => if (depth == 0) return .{ .at = at, .mark = mark, .bang = bang },
-            .open_brace, .close_brace => return if (depth == 0) .{ .at = at, .mark = mark, .bang = bang } else null,
-            .open_paren, .open_square => {
-                if (depth == 64) return null;
-                if (mark == .open_square) {
+    while (at < text.len) {
+        var found = marksAt(text, at);
+        var next = at + 16;
+        while (found != 0) {
+            const i = at + @ctz(found);
+            found &= found - 1;
+            const mark = marks[text[i]];
+            // Behind what is stepped over.
+            const behind = switch (mark) {
+                .semicolon => if (depth == 0) return .{ .at = i, .mark = mark, .bang = bang } else continue,
+                .open_brace, .close_brace => return if (depth == 0) .{ .at = i, .mark = mark, .bang = bang } else null,
+                .open_paren => paren: {
+                    if (depth == 64) return null;
+                    switch (urlAt(text, i)) {
+                        .no => {},
+                        .unknown => return null,
+                        // One token, to its `)`.
+                        .ends => |end| break :paren end,
+                    }
+                    depth += 1;
+                    continue;
+                },
+                .open_square => {
+                    if (depth == 64) return null;
                     squares |= @as(u64, 1) << @intCast(depth);
-                } else switch (urlAt(text, at)) {
-                    .no => {},
-                    .unknown => return null,
-                    // One token, to its `)`.
-                    .ends => |end| {
-                        at = end;
-                        continue;
-                    },
-                }
-                depth += 1;
-            },
-            .close_paren, .close_square => {
-                if (depth == 0) return null;
-                depth -= 1;
-                const bit = @as(u64, 1) << @intCast(depth);
-                if ((squares & bit != 0) != (mark == .close_square)) return null;
-                squares &= ~bit;
-            },
-            .quote => {
-                at = afterString(text, at) orelse return null;
-                continue;
-            },
-            .bang => bang = true,
-            .slash => if (at + 1 < text.len and text[at + 1] == '*') {
-                // (A value is kept as it is written, or read again: the text of its tokens.)
-                if (of == .value) return null;
-                at = afterComment(text, at) orelse return null;
-                continue;
-            },
-            .escape => {
-                if (of == .value or at + 1 == text.len or marks[text[at + 1]] == .nul or isNewline(text[at + 1])) return null;
-                at += 1;
-            },
-            else => return null,
+                    depth += 1;
+                    continue;
+                },
+                .close_paren, .close_square => {
+                    if (depth == 0) return null;
+                    depth -= 1;
+                    const bit = @as(u64, 1) << @intCast(depth);
+                    if ((squares & bit != 0) != (mark == .close_square)) return null;
+                    squares &= ~bit;
+                    continue;
+                },
+                .quote => afterString(text, i) orelse return null,
+                .bang => {
+                    bang = true;
+                    continue;
+                },
+                .slash => comment: {
+                    if (i + 1 == text.len or text[i + 1] != '*') continue;
+                    // (A value is kept as it is written, or read again: the text of its tokens.)
+                    if (of == .value) return null;
+                    break :comment afterComment(text, i) orelse return null;
+                },
+                .escape => escape: {
+                    if (of == .value or i + 1 == text.len or marks[text[i + 1]] == .nul or isNewline(text[i + 1])) return null;
+                    break :escape i + 2;
+                },
+                .nul => return null,
+                // (`|`)
+                .none, .space, .name, .at => continue,
+            };
+            next = @max(at + 16, behind);
+            if (behind - at >= 16) break;
+            found &= @as(u16, 0xffff) << @intCast(behind - at);
         }
-        at += 1;
+        at = next;
     }
+    return null;
 }
 
 /// Where the `}` is of the block whose content begins at `from`, if its declarations can be read some other time, by themselves (GitHub #1080): the end
