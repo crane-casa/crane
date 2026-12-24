@@ -60,6 +60,8 @@ pub const TestTree = struct {
     scrolled_by_layout: u64 = 0,
     /// The elements in the top layer, the lowest first (LayoutSource.topLayer).
     top_layer: std.ArrayList(u64) = .empty,
+    /// What a select's text was made in last (`labelsOf`).
+    labels: std.ArrayList(u8) = .empty,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -77,6 +79,7 @@ pub const TestTree = struct {
         self.nodes.deinit(self.allocator);
         self.numbered.deinit(self.allocator);
         self.top_layer.deinit(self.allocator);
+        self.labels.deinit(self.allocator);
     }
 
     fn add(self: *TestTree, parent: u64, node: Node) !u64 {
@@ -220,8 +223,49 @@ pub const TestTree = struct {
     }
 
     fn textOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.Str {
-        const n = of(context).nodeOf(node) orelse return .empty;
+        const self = of(context);
+        const n = self.nodeOf(node) orelse return .empty;
+        if (n.kind == .element and std.mem.eql(u8, n.name, "select")) return platform.Str.from(self.labelsOf(node.id));
         return platform.Str.from(n.text);
+    }
+
+    /// A select's labels: every element in it is an option, by the texts in that,
+    /// and one in an "optgroup" is in a group that is called what that one's `text`
+    /// says.
+    fn labelsOf(self: *TestTree, select: u64) []const u8 {
+        self.labels.clearRetainingCapacity();
+        for (self.nodes.items[select - 1].children.items) |child| {
+            const n = &self.nodes.items[child - 1];
+            if (n.kind != .element) continue;
+            const group = std.mem.eql(u8, n.name, "optgroup");
+            if (!group) {
+                self.label(platform.LayoutLabel.option, child);
+                continue;
+            }
+            self.say(&.{platform.LayoutLabel.group});
+            self.say(n.text);
+            self.say("\n");
+            for (n.children.items) |inner| if (self.nodes.items[inner - 1].kind == .element) self.label(platform.LayoutLabel.option_in_group, inner);
+        }
+        return self.labels.items;
+    }
+
+    fn label(self: *TestTree, kind: u8, option: u64) void {
+        self.say(&.{kind});
+        self.textsIn(option);
+        self.say("\n");
+    }
+
+    fn textsIn(self: *TestTree, node: u64) void {
+        for (self.nodes.items[node - 1].children.items) |child| switch (self.nodes.items[child - 1].kind) {
+            .text => self.say(self.nodes.items[child - 1].text),
+            .element => self.textsIn(child),
+            else => {},
+        };
+    }
+
+    fn say(self: *TestTree, bytes: []const u8) void {
+        self.labels.appendSlice(self.allocator, bytes) catch @panic("a test's labels");
     }
 
     fn nameOf(context: ?*anyopaque, node: LayoutNode, namespace: *platform.LayoutNamespace) callconv(.c) platform.Str {

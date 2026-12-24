@@ -2169,7 +2169,10 @@ pub const LayoutSource = extern struct {
     /// A Text node's data; a ::before or ::after box's generated text
     /// (`content` strings); a ::marker's text; the label of an HTML <input>
     /// that is a button (HTML 15.5.12), whose `value` or `type` attribute is
-    /// what changes it. Empty otherwise.
+    /// what changes it; the labels of an HTML <select>'s options and groups (HTML
+    /// 15.5.16), in the order of its list, each after a byte that says what it is
+    /// (`LayoutLabel`) and with a line feed after it - what is in the select
+    /// changes them, which is reported of the node it happens to. Empty otherwise.
     text: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) Str,
     /// An element's local name, and its namespace in `namespace`.
     name: *const fn (context: ?*anyopaque, node: LayoutNode, namespace: *LayoutNamespace) callconv(.c) Str,
@@ -2283,6 +2286,15 @@ pub const LayoutSource = extern struct {
     /// that is no box's, or whose box is in the page, may be among them.
     /// Optional: a renderer has them in the tree's order when null.
     topLayer: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
+};
+
+/// The byte that stands before a label of a select (LayoutSource.text).
+pub const LayoutLabel = struct {
+    pub const option: u8 = 'o';
+    /// One in a group, which is shown to the right of the group's label.
+    pub const option_in_group: u8 = 'i';
+    /// An optgroup's.
+    pub const group: u8 = 'g';
 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;

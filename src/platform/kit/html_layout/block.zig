@@ -535,7 +535,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     const fill = @max(0, room - (margins[left] orelse 0) - (margins[right] orelse 0) - frame_h);
     const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style)) try intrinsicContent(ctx, index) else null;
     if (box.replaced != .no) {
-        const size = replaced.contentSize(box, tree.naturals.get(index), cb_width, available.height, extra_h, extra_v, mode == .normal);
+        const size = replaced.contentSize(box, try tree.naturalOf(ctx.reader, index), cb_width, available.height, extra_h, extra_v, mode == .normal);
         content_width = size[0];
         replaced_height = size[1];
         if (placing) |p| if (p.width) |w| {
@@ -1154,7 +1154,7 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const tree = ctx.tree;
     const box = tree.get(index);
     if (box.replaced != .no) {
-        const size = replaced.contentSize(box, tree.naturals.get(index), 0, null, 0, 0, false);
+        const size = replaced.contentSize(box, try tree.naturalOf(ctx.reader, index), 0, null, 0, 0, false);
         return .{ .min = size[0], .max = size[0] };
     }
     // CSS Contain 2 3.2, 3.3: under size or inline-size containment the
@@ -1311,7 +1311,7 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
 pub fn fillsInsets(box: *const Box) bool {
     return switch (box.replaced) {
         .no => box.style.display.inner != .table,
-        .text_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,
+        .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,
         .image, .video, .canvas, .iframe, .embed, .object, .svg, .audio, .image_input, .meter, .progress => false,
     };
 }

@@ -49,6 +49,8 @@
 const std = @import("std");
 const platform = @import("platform");
 const source_mod = @import("source.zig");
+const replaced_mod = @import("replaced.zig");
+const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 
 const LayoutNode = platform.LayoutNode;
@@ -91,6 +93,8 @@ pub const Replaced = enum(u8) {
     svg,
     audio,
     text_input,
+    /// A field for a date, a month, a week or a time.
+    date_input,
     checkbox,
     radio,
     range,
@@ -491,6 +495,11 @@ pub const Tree = struct {
     /// size of its own (replaced.zig) - beside the boxes, which a replaced
     /// one is among few of ([ruling geo2-21]: 8 bytes a box).
     naturals: std.AutoArrayHashMapUnmanaged(Index, platform.NaturalSize) = .empty,
+    /// How many boxes are selects, whose width is of what is in them: a change
+    /// there has no box that says so (incremental.zig `relabels`).
+    selects: u32 = 0,
+    /// How often the labels of one were measured. A test reads it.
+    measured_labels: u64 = 0,
     /// Every absolutely positioned and fixed box, by box, with its static
     /// position: placed after the flow (block.layoutPositioned).
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
@@ -540,6 +549,7 @@ pub const Tree = struct {
             self.styles.release(allocator, box.style);
         }
         self.naturals.clearRetainingCapacity();
+        self.selects = 0;
         self.offsets.clearRetainingCapacity();
         self.content_ends.clearRetainingCapacity();
         self.content_shifts.clearRetainingCapacity();
@@ -706,10 +716,30 @@ pub const Tree = struct {
         self.freeBox(allocator, index);
     }
 
+    /// What replaced box `index` is sized from: of a select how wide its labels are
+    /// too, which are measured when it is laid out for the first time, and again once
+    /// one of them or their font was another (`relabel`).
+    pub fn naturalOf(self: *Tree, reader: source_mod.Reader, index: Index) Allocator.Error!?platform.NaturalSize {
+        const own = self.naturals.getPtr(index) orelse return null;
+        const box = self.get(index);
+        if (box.replaced == .select and !own.has_width) {
+            own.width = try replaced_mod.widthOfLabels(box, own.*, reader.text(box.node), reader.scratch);
+            own.has_width = true;
+            self.measured_labels += 1;
+        }
+        return own.*;
+    }
+
+    /// The labels of select `index` are to be measured again.
+    pub fn relabel(self: *Tree, index: Index) void {
+        if (self.naturals.getPtr(index)) |own| own.has_width = false;
+    }
+
     fn freeBox(self: *Tree, allocator: Allocator, index: Index) void {
         const box = self.get(index);
         if (box.flags.free) return;
         if (box.replaced != .no) _ = self.naturals.swapRemove(index);
+        if (box.replaced == .select) self.selects -= 1;
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
@@ -1415,6 +1445,7 @@ pub const Builder = struct {
         try self.tree.by_node.put(self.allocator, node.id, index);
         if (replaced != .no) {
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
+            if (replaced == .select) self.tree.selects += 1;
             return index;
         }
         if (style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
@@ -1753,6 +1784,7 @@ pub const Builder = struct {
         // The attribute read below ends `local`'s borrow.
         if (eql(u8, local, "input")) {
             const type_value = (try self.reader.attribute(node, "type")) orelse "text";
+            if (date_fields.indexOf(type_value) != null) return .date_input;
             const Entry = struct { []const u8, Replaced };
             const types = [_]Entry{
                 .{ "checkbox", .checkbox }, .{ "radio", .radio }, .{ "range", .range },
@@ -1778,8 +1810,16 @@ pub const Builder = struct {
                 .height = try self.number(node, "height", 150),
             },
             .text_input => .{ .width = try self.number(node, "size", 20) },
+            // Which of them it is.
+            .date_input => .{ .width = @floatFromInt(date_fields.indexOf((try self.reader.attribute(node, "type")) orelse "") orelse 0) },
             .textarea => .{ .width = try self.number(node, "cols", 20), .height = try self.number(node, "rows", 2) },
-            .select => .{ .height = try self.number(node, "size", 0) },
+            // A list box's rows, 0 for a drop-down box; how wide its labels are is
+            // measured when it is laid out (`has_width`: Tree.naturalOf).
+            .select => blk: {
+                const multiple = (try self.reader.attribute(node, "multiple")) != null;
+                const rows = try self.number(node, "size", if (multiple) 4 else 0);
+                break :blk .{ .height = if (multiple or rows > 1) rows else 0 };
+            },
             else => .{},
         };
     }

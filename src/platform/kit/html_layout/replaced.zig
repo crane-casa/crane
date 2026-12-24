@@ -3,16 +3,15 @@
 //! computed width and height, the natural size and ratio, and HTML's
 //! defaults where there is neither.
 //!
-//! The form controls' default sizes are Chrome's on Linux (the harness's
-//! reference), measured from its own boxes in the geo_compare baseline
-//! (wpt-results/lanes/geo1/baseline/chrome-1.jsonl): a text field of
-//! size=20 is 177 px of content at 13.33 px (Blink's
-//! LayoutTextControlSingleLine::PreferredContentLogicalWidth: size times
-//! the average character width, plus the maximum character width less the
-//! average - read for the rule, no code taken), a textarea of cols=20
-//! rows=2 182 x 36 with its border and padding (cols times the average
-//! character width of its monospace face, plus a 15 px scrollbar; rows
-//! times its line height), a checkbox and a radio 13 x 13.
+//! The form controls' default sizes are Chrome 160's on Linux, whose fonts
+//! text_metrics.zig has; the rules for them are Blink's (read, no code taken).
+//! A text field is as wide as `size` average characters, and what its widest
+//! one is wider than that (LayoutTextControlSingleLine::
+//! PreferredContentLogicalWidth), a textarea as `cols` characters and a 15 px
+//! scrollbar, `rows` lines high. A field for a date or a time is as wide as
+//! what it says in English and the button of its picker. A drop-down box is as
+//! wide as its widest option's label, 4 px before it and 16 for the arrow, and
+//! a list box as its widest row and a scrollbar (GitHub #1050).
 
 const std = @import("std");
 const platform = @import("platform");
@@ -77,12 +76,10 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
     const border = box.border();
     const start = border[style_mod.top] + box.padding[style_mod.top];
     const font = text_metrics.Font.of(box.style);
-    const line = style_mod.lineHeight(box.style, font);
-    const from_line_top = (line - font.ascent() - font.descent()) / 2 + font.ascent();
+    const in_the_middle = start + (content_height - font.ascent() - font.descent()) / 2 + font.ascent();
     return switch (box.replaced) {
-        .text_input => start + (content_height - line) / 2 + from_line_top,
-        .select => if (own != null and own.?.height > 1) null else start + (content_height - line) / 2 + from_line_top,
-        .file => start + from_line_top,
+        .text_input, .date_input, .file => in_the_middle,
+        .select => if (own != null and isListBox(own.?)) null else in_the_middle,
         .color => start + content_height,
         .checkbox, .radio => if (box.style.appearance_none) null else start + content_height + box.padding[style_mod.bottom] + border[style_mod.bottom],
         else => null,
@@ -95,6 +92,9 @@ pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64
 pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSize {
     const font = text_metrics.Font.of(box.style);
     const line = style_mod.lineHeight(box.style, font);
+    // HTML 15.5.3: a field's line is "no smaller than what the used value would
+    // be for 'line-height: normal'".
+    const field_line = @max(line, font.normalLineHeight());
     const natural: platform.NaturalSize = own orelse .{};
     return switch (box.replaced) {
         .no => .{},
@@ -104,18 +104,25 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
         .canvas => natural,
         .iframe, .embed, .object => sized(300, 150),
         .audio => sized(300, 54),
-        .text_input => sized(natural.width * 0.507 * box.style.font_size + 3.135 * box.style.font_size, line),
-        .file => sized(253, line),
-        .textarea => blk: {
-            const mono = text_metrics.Font{ .face = &text_metrics.dejavu_sans_mono, .size = box.style.font_size };
-            break :blk sized(natural.width * mono.advance('0') + 15, natural.height * line);
+        // HTML 15.5.3, "converting a character width to pixels".
+        .text_input => sized(natural.width * font.averageAdvance() + @max(0, font.widestAdvance() - font.averageAdvance()), field_line),
+        .date_input => blk: {
+            const field = date_fields.all[@trunc(natural.width)];
+            break :blk sized(field.characters * font.advance('0') + field.beside, @max(field_line + 2, field.least_height));
         },
-        .select => blk: {
-            // The selected option's label is not measured (APPROXIMATION):
-            // the button's room alone.
-            const label: f64 = 0;
-            const rows = natural.height;
-            break :blk sized(label + 24, if (rows > 1) rows * line else line);
+        // Room for 34 characters, its button's among them (LayoutFileUploadControl).
+        .file => sized(@ceil(34 * font.advance('0')), @max(line, font.normalLineHeight() + 2 * file_button_edge)),
+        .textarea => sized(@ceil(natural.width * font.advance('0')) + scrollbar, natural.height * line),
+        // (`labels` has its width.)
+        .select => if (isListBox(natural)) blk: {
+            // CSS Sizing of a row: Blink's `option { min-block-size: 1.2em; padding: 0 2px 1px }`.
+            // (An option's own line, whatever the select's is.)
+            const least = 1.2 * box.style.font_size;
+            break :blk sized(natural.width + scrollbar, natural.height * if (natural.width > 0) @max(font.normalLineHeight(), least) + 1 else least);
+        } else blk: {
+            // (Without the font's line gap, which `line-height: normal` has.)
+            const label = if (box.style.line_height.kind == .normal) font.ascent() + font.descent() else line;
+            break :blk if (box.style.appearance_none) sized(natural.width, label) else sized(natural.width + drop_down_start + drop_down_end, label + 2);
         },
         .checkbox, .radio => sized(13, 13),
         .range => sized(129, 16),
@@ -123,6 +130,74 @@ pub fn naturalOf(box: *const Box, own: ?platform.NaturalSize) platform.NaturalSi
         .meter => sized(80, 16),
         .progress => sized(160, 16),
     };
+}
+
+/// The fields for a date or a time: the characters that one says in English
+/// ("mm/dd/yyyy", "--:-- --"), how many px its picker's button and what is around
+/// its parts take beside them, and how high that button is where it is higher than
+/// a line: Chrome's fields less those.
+pub const date_fields = struct {
+    const Field = struct { kind: []const u8, characters: f64, beside: f64, least_height: f64 = 0 };
+    const all = [_]Field{
+        .{ .kind = "date", .characters = 10, .beside = 40 },
+        .{ .kind = "month", .characters = 14, .beside = 38 },
+        .{ .kind = "week", .characters = 13, .beside = 38 },
+        .{ .kind = "time", .characters = 8, .beside = 35, .least_height = 20 },
+        .{ .kind = "datetime-local", .characters = 19, .beside = 54 },
+    };
+
+    /// Which of them an input of type `kind` is.
+    pub fn indexOf(kind: []const u8) ?usize {
+        return for (all, 0..) |field, i| (if (std.ascii.eqlIgnoreCase(kind, field.kind)) break i) else null;
+    }
+};
+
+const scrollbar = 15;
+/// The padding and the border of a file field's button, above its line.
+const file_button_edge = 3;
+/// What a drop-down box has before its label, and after it with the arrow.
+const drop_down_start = 4;
+const drop_down_end = 16;
+
+/// Whether a select is a list box, of `natural.height` rows; a drop-down box has
+/// 0 (HTML 15.5.16).
+fn isListBox(natural: platform.NaturalSize) bool {
+    return natural.height > 0;
+}
+
+/// How wide the widest of `labels` is, those of the options and groups of the
+/// select `box` as the source says them (LayoutSource.text), in its own font:
+/// in a drop-down box the options' alone, whichever is shown, and no group's,
+/// which only the list shows that it opens (Chrome, Firefox and Safari; HTML
+/// 15.5.16 names both).
+pub fn widthOfLabels(box: *const Box, own: platform.NaturalSize, labels: []const u8, scratch: std.mem.Allocator) std.mem.Allocator.Error!f64 {
+    const style = box.style;
+    const font = text_metrics.Font.of(style);
+    var widest: f64 = 0;
+    var lines = std.mem.splitScalar(u8, labels, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        const kind = line[0];
+        const label = try text_metrics.transformed(scratch, line[1..], style.text_transform);
+        if (!isListBox(own)) {
+            if (kind == platform.LayoutLabel.group) continue;
+            // One in a group stands to the right of the group's label.
+            const indent: f64 = if (kind == platform.LayoutLabel.option_in_group) font.width("    ") else 0;
+            widest = @max(widest, @ceil(indent + font.width(label)));
+            continue;
+        }
+        // The rows' own padding; a group's label is bold.
+        widest = @max(widest, switch (kind) {
+            platform.LayoutLabel.group => bold: {
+                var heavier = style.*;
+                heavier.font_weight = 700;
+                break :bold text_metrics.Font.of(&heavier).width(label);
+            },
+            platform.LayoutLabel.option_in_group => 20 + font.width(label) + 2,
+            else => 2 + font.width(label) + 2,
+        });
+    }
+    return widest;
 }
 
 fn sized(width: f64, height: f64) platform.NaturalSize {
@@ -149,8 +224,10 @@ test "an image with only a natural size is that size; with a width, the ratio se
 
 test "a text field of size 20 at 13.33px is Chrome's 177px of content" {
     var style: platform.LayoutStyle = .{};
+    @memcpy(style.font_family[0..5], "arial");
+    style.font_family_len = 5;
     style.font_size = 13.333333;
     const natural: platform.NaturalSize = .{ .width = 20 };
     const box: Box = .{ .node = .none, .node_kind = .element, .kind = .atomic_inline, .style = &style, .replaced = .text_input };
-    try testing.expectApproxEqAbs(@as(f64, 177), contentSize(&box, natural, 800, null, 0, 0, false)[0], 0.5);
+    try testing.expectEqual(@as(f64, 177), contentSize(&box, natural, 800, null, 0, 0, false)[0]);
 }

@@ -4930,7 +4930,7 @@ fn isHtmlLegend(element: *runtime.Instance) bool {
 fn appearanceSupport(element: *runtime.Instance, pseudo: ?[]const u8) css.cascade.AppearanceSupport {
     const kind = selectKind(element);
     if (kind == .none) return .none;
-    const p = pseudo orelse return .select;
+    const p = pseudo orelse return if (kind == .drop_down) .drop_down else .list_box;
     return if (kind == .drop_down and std.mem.eql(u8, p, "picker")) .picker else .none;
 }
 

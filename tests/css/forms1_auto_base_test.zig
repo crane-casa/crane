@@ -54,7 +54,7 @@ test "author style cannot use -internal-auto-base()" {
     // Nor through a custom property: there it is an ordinary function
     // token, and display's grammar rejects the substituted text.
     const style = try styleOf(testing.allocator, .{
-        .support = .select,
+        .support = .drop_down,
         .author = "--x: -internal-auto-base(1px, 2px); appearance: base-select; min-width: var(--x)",
     }, null);
     defer style.destroy();
@@ -78,20 +78,20 @@ test "a UA declaration's -internal-auto-base() needs exactly two non-empty argum
         };
     }
     // A {}-wrapped argument may hold commas (Values 5 §3.1.1).
-    const style = try styleOf(testing.allocator, .{ .support = .select, .ua = "font-family: -internal-auto-base({serif, monospace}, sans-serif)" }, null);
+    const style = try styleOf(testing.allocator, .{ .support = .drop_down, .ua = "font-family: -internal-auto-base({serif, monospace}, sans-serif)" }, null);
     defer style.destroy();
     try expectResolved(style, .font_family, "serif, monospace");
 }
 
 test "a select without base appearance takes the native argument" {
-    const style = try styleOf(testing.allocator, .{ .support = .select, .ua = "appearance: auto; " ++ switch_display }, null);
+    const style = try styleOf(testing.allocator, .{ .support = .drop_down, .ua = "appearance: auto; " ++ switch_display }, null);
     defer style.destroy();
     try expectResolved(style, .min_width, "1px");
     try testing.expect(!style.flags.in_base_appearance);
 }
 
 test "a base-select select takes the base argument and is in base appearance" {
-    const style = try styleOf(testing.allocator, .{ .support = .select, .ua = "appearance: auto; " ++ switch_display, .author = "appearance: base-select" }, null);
+    const style = try styleOf(testing.allocator, .{ .support = .drop_down, .ua = "appearance: auto; " ++ switch_display, .author = "appearance: base-select" }, null);
     defer style.destroy();
     try expectResolved(style, .min_width, "2px");
     try expectResolved(style, .appearance, "base-select");
@@ -106,13 +106,13 @@ test "base-select on an element that does not support it is not base appearance"
 }
 
 test "the bit is inherited and cleared on a nested select without base appearance" {
-    const select = try styleOf(testing.allocator, .{ .support = .select, .author = "appearance: base-select" }, null);
+    const select = try styleOf(testing.allocator, .{ .support = .drop_down, .author = "appearance: base-select" }, null);
     defer select.destroy();
     const option = try styleOf(testing.allocator, .{ .ua = switch_display }, select);
     defer option.destroy();
     try expectResolved(option, .min_width, "2px");
     try testing.expect(option.flags.in_base_appearance);
-    const nested = try styleOf(testing.allocator, .{ .support = .select, .ua = "appearance: auto; " ++ switch_display }, option);
+    const nested = try styleOf(testing.allocator, .{ .support = .drop_down, .ua = "appearance: auto; " ++ switch_display }, option);
     defer nested.destroy();
     try expectResolved(nested, .min_width, "1px");
     try testing.expect(!nested.flags.in_base_appearance);
@@ -122,14 +122,14 @@ test "the bit is inherited and cleared on a nested select without base appearanc
 }
 
 test "a picker has base appearance only when its select has it" {
-    const native_select = try styleOf(testing.allocator, .{ .support = .select }, null);
+    const native_select = try styleOf(testing.allocator, .{ .support = .drop_down }, null);
     defer native_select.destroy();
     const picker_of_native = try styleOf(testing.allocator, .{ .support = .picker, .ua = switch_display, .author = "appearance: base-select" }, native_select);
     defer picker_of_native.destroy();
     try expectResolved(picker_of_native, .min_width, "1px");
     try testing.expect(!picker_of_native.flags.in_base_appearance);
 
-    const base_select = try styleOf(testing.allocator, .{ .support = .select, .author = "appearance: base-select" }, null);
+    const base_select = try styleOf(testing.allocator, .{ .support = .drop_down, .author = "appearance: base-select" }, null);
     defer base_select.destroy();
     const auto_picker = try styleOf(testing.allocator, .{ .support = .picker, .ua = switch_display }, base_select);
     defer auto_picker.destroy();
@@ -144,7 +144,7 @@ test "a picker has base appearance only when its select has it" {
 test "an appearance that asks for its own base appearance is invalid at computed-value time" {
     // Blink's DetectCycle: the substitution fails; appearance takes its
     // initial value and the element has no base appearance.
-    const style = try styleOf(testing.allocator, .{ .support = .select, .ua = "appearance: -internal-auto-base(base-select, auto); " ++ switch_display }, null);
+    const style = try styleOf(testing.allocator, .{ .support = .drop_down, .ua = "appearance: -internal-auto-base(base-select, auto); " ++ switch_display }, null);
     defer style.destroy();
     try expectResolved(style, .appearance, "none");
     try expectResolved(style, .min_width, "1px");
@@ -160,14 +160,14 @@ test "revert-rule as the chosen argument rolls back to the UA rule before it" {
     defer author.deinit();
     const parent = try styleOf(testing.allocator, .{ .author = "letter-spacing: 7px" }, null);
     defer parent.destroy();
-    const native = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = parent, .appearance_support = .select }, &.{
+    const native = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = parent, .appearance_support = .drop_down }, &.{
         .{ .block = &earlier, .source = .{ .origin = .user_agent, .order = 1 } },
         .{ .block = &later, .source = .{ .origin = .user_agent, .order = 2 } },
     });
     defer native.destroy();
     try expectResolved(native, .display, "inline-block");
     try expectResolved(native, .letter_spacing, "3px");
-    const base = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = parent, .appearance_support = .select }, &.{
+    const base = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = parent, .appearance_support = .drop_down }, &.{
         .{ .block = &earlier, .source = .{ .origin = .user_agent, .order = 1 } },
         .{ .block = &later, .source = .{ .origin = .user_agent, .order = 2 } },
         .{ .block = &author, .source = .{ .origin = .author, .order = 3 } },

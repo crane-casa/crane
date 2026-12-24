@@ -55,6 +55,7 @@ const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
 const control_labels = @import("control_labels.zig");
+const option_list = @import("option_list.zig");
 const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
@@ -701,7 +702,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return .empty;
     switch (resolved.pseudo) {
-        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse buttonLabel(resolved.node)),
+        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse buttonLabel(resolved.node) orelse optionLabels(source, resolved)),
         .marker, .backdrop => return .empty,
         .before, .after => {},
     }
@@ -727,9 +728,9 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
 
 /// What a button made with `<input>` says (HTML 15.5.12): "the text of the
 /// element's value attribute, if any, or text derived from the element's type
-/// attribute". Empty for any other node.
-fn buttonLabel(node: *Instance) []const u8 {
-    if (node.stateAs(interfaces.HTMLInputElement.State) == null) return "";
+/// attribute". Null for any other node, empty for any other input.
+fn buttonLabel(node: *Instance) ?[]const u8 {
+    if (node.stateAs(interfaces.HTMLInputElement.State) == null) return null;
     const button_type = a11y.attribute(node, "type") orelse return "";
     const derived = if (std.ascii.eqlIgnoreCase(button_type, "submit"))
         control_labels.submit
@@ -737,6 +738,27 @@ fn buttonLabel(node: *Instance) []const u8 {
         control_labels.reset
     else if (std.ascii.eqlIgnoreCase(button_type, "button")) "" else return "";
     return a11y.attribute(node, "value") orelse derived;
+}
+
+/// What a select shows its list by (HTML 15.5.16), a line for each option and
+/// group with what it is in front (platform.LayoutLabel). Empty for any other node.
+fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
+    const select = resolved.nodeBase() orelse return "";
+    if (!option_list.isSelect(select)) return "";
+    source.scratch.clearRetainingCapacity();
+    option_list.writeLabels(select, markOf, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        return "";
+    };
+    return source.scratch.items;
+}
+
+fn markOf(what: option_list.Of) u8 {
+    return switch (what) {
+        .option => platform.LayoutLabel.option,
+        .option_in_group => platform.LayoutLabel.option_in_group,
+        .group => platform.LayoutLabel.group,
+    };
 }
 
 fn pseudoName(pseudo: Pseudo) []const u8 {
