@@ -16,10 +16,13 @@ const Log = std.ArrayListUnmanaged(u8);
 const Ordinary = struct {
     log: *Log,
     name: u8,
+    loop: *WorkerEventLoop,
 
     fn run(context: ?*anyopaque) void {
         const self: *Ordinary = @ptrCast(@alignCast(context.?));
         self.log.append(testing.allocator, self.name) catch {};
+        // (A turn ends with a wait for news, for good where none comes: here is some.)
+        self.loop.sink.notify();
     }
 
     fn task(self: *Ordinary) runtime.EventLoopTask {
@@ -39,6 +42,7 @@ const Scheduled = struct {
     fn ran(entry: *runtime.ScheduledTask) void {
         const self: *Scheduled = @fieldParentPtr("entry", entry);
         self.log.append(testing.allocator, self.name) catch {};
+        self.loop.sink.notify();
         if (self.then) |next| next.schedule(.user_blocking) catch {};
     }
 
@@ -88,7 +92,7 @@ test "evt657 s1: a worker's loop runs what its scheduler raised first, a user-vi
     const log = &worker.log;
     const queue = worker.loop.eventLoop();
     var ordinary: [3]Ordinary = undefined;
-    for (&ordinary, "abc") |*each, name| each.* = .{ .log = log, .name = name };
+    for (&ordinary, "abc") |*each, name| each.* = .{ .log = log, .name = name, .loop = &worker.loop };
     var tasks: [8]Scheduled = undefined;
     for (&tasks, "1234567g") |*each, name| each.* = .{ .log = log, .name = name, .loop = &worker.loop };
     var timer: Scheduled = .{ .log = log, .name = 't', .loop = &worker.loop };
@@ -120,7 +124,7 @@ test "evt657 s1: what a worker's tasks and timers raise goes in front of the oth
     defer worker.end();
     const log = &worker.log;
     const queue = worker.loop.eventLoop();
-    var ordinary: Ordinary = .{ .log = log, .name = 'a' };
+    var ordinary: Ordinary = .{ .log = log, .name = 'a', .loop = &worker.loop };
     var chain: [3]Scheduled = undefined;
     for (&chain, "123", 0..) |*each, name, i| each.* = .{ .log = log, .name = name, .loop = &worker.loop, .then = if (i + 1 < chain.len) &chain[i + 1] else null };
     queue.queueTask(ordinary.task());
