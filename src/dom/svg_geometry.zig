@@ -808,15 +808,11 @@ pub const Drawing = struct {
 
     /// A computed length in px, a percentage of `whole`; null for `auto`.
     fn used(self: *const Drawing, value: Value, whole: Whole) Error!?f64 {
-        _ = self;
         return switch (value) {
             .keyword => null,
             .number => |n| n,
             .length => |length| if (length.unit == .percent) length.value / 100 * try whole.get() else length.value,
-            else => {
-                const length = layout_source.size(value);
-                return length.px + length.percent / 100 * try whole.get();
-            },
+            else => layout_source.usedLength(self.allocator, value, try whole.get()),
         };
     }
 
