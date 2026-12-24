@@ -111,7 +111,7 @@ pub const DeadObjects = struct {
             if (vtable.keeps_storage == 0) return null;
             if (collection != self.collection) {
                 self.collection = collection;
-                self.busy.giveBack();
+                self.busy.giveBackOld();
             }
             const objects = realm.dead_objects orelse self.create(allocator, realm) orelse return null;
             const place = vtable.keeps_storage - 1;
