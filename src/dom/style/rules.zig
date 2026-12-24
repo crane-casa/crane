@@ -198,6 +198,8 @@ pub const Data = union(Kind) {
         source: ?*SheetSource = null,
         from: u32 = 0,
         to: u32 = 0,
+        /// How many bytes behind the selector's text, in the same block of the heap, are the names in it that are written with an escape.
+        names: u32 = 0,
     },
     nested_declarations: struct { selectors: selector.SelectorList, block: DeclarationBlock },
     container: struct { conditions: css.container_queries.List, children: std.ArrayList(*Rule) = .empty },
@@ -384,10 +386,16 @@ pub const Rule = struct {
             },
             .starting_style => |*s| releaseChildren(a, &s.children),
         }
-        a.free(self.prelude);
+        self.freePrelude();
         const bytes: [*]align(@alignOf(Rule)) u8 = @ptrCast(self);
         // (Allocator.free writes over it first. The heap clears what it gets back.)
         a.rawFree(bytes[0 .. @sizeOf(Rule) + self.behind], .of(Rule), @returnAddress());
+    }
+
+    /// The prelude's memory, and what is behind it.
+    fn freePrelude(self: *Rule) void {
+        const behind: usize = if (self.data == .style) self.data.style.names else 0;
+        self.allocator.free(self.prelude.ptr[0 .. self.prelude.len + behind]);
     }
 
     /// A group rule's child CSS rules; null for every other kind.
@@ -880,7 +888,8 @@ pub fn replaceStyleSelector(rule: *Rule, parsed: selector.CssomSelector) Allocat
     try plan.prepare(rule, context, &parsed.selectors);
     plan.apply();
     rule.data.style.selectors.deinit();
-    a.free(rule.prelude);
+    rule.freePrelude();
+    rule.data.style.names = 0;
     rule.prelude = parsed.text;
     rule.data.style.selectors = parsed.selectors;
     if (rule.sheet()) |record| record.ruleChanged(rule);

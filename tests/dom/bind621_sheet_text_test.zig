@@ -120,6 +120,7 @@ const texts = [_][]const u8{
     ".a{width:100px\\9;top:0}",                                                                      ".a{c\\olor:red;to\\p:0}",
     ".a{COLOR:RED;Top:1PX;-WEBKIT-user-select:none}",                                                ".md\\:flex{display:flex}.w-1\\/2{width:50%}.\\31 a{top:0}",
     "[type=button],[data-x='a]b{'],a[href^=\"#\" i]{top:0}",                                         "a:not(.b):nth-child(2n+1)::before,:is(a,b) c{top:0}",
+    "#\\31{top:0}.\\31 {top:0}.a#\\32,b{top:0}",                                                     ".\\32xl\\:p-0\\.5:hover>.\\[a\\&b\\]{top:0;.\\61 b\\-c &{left:0}}",
     "::-moz-focus-inner{border:0}a{top:0}",                                                          "a:nope{top:0}b{top:0}",
     "a,,b{top:0}c{top:0}",                                                                           "a{top:0}b{}c{;}d{;;top:0;;left:0}",
     "a:hover{top:0}",                                                                                "a{b:hover{top:0}}",
@@ -161,14 +162,15 @@ test "the user agent's sheets are made as their tokens make them" {
 
 test "whatever is put together of a sheet's parts, its rules are the ones that its tokens make" {
     const parts = [_][]const u8{
-        ".a",             ".b",            "a",            "b:hover", "#i",                 "*",      "&",      ">",        ",",             " ",
-        " ",              "\n",            "{",            "{",       "{",                  "{",      "}",      "}",        "}",             "}",
-        ";",              ";",             ";",            ":",       ":",                  "color:", "red",    "top:",     "1px",           "margin:0 auto",
-        "color:red",      "top:0;",        "left:0",       "(",       ")",                  "[",      "]",      "\"x\"",    "'",             "\"",
-        "\\",             "/*",            "*/",           "/* c */", "!important",         "!",      "--x:",   "--y",      "@media print{", "@media all",
-        "@layer l{",      "@layer l;",     "@import 'i';", "@nope",   "@supports (top:0){", "url(",   "url(a)", "url('a')", "rgb(1,2,3)",    "var(--x)",
-        "[c=d]",          ":not(.e)",      "::before",     "<!--",    "-->",                "@",      "1a",     "-",        "\u{e9}",        "calc(1px + 2%)",
-        "font:1em a,'b'", "@keyframes k{", "to{",          "zoom:1",  "{}",                 "/",      "%",      "=",        "|",             "background:none",
+        ".a",        ".b",        "a",            "b:hover",         "#i",                 "*",             "&",        ">",        ",",             " ",
+        " ",         "\n",        "{",            "{",               "{",                  "{",             "}",        "}",        "}",             "}",
+        ";",         ";",         ";",            ":",               ":",                  "color:",        "red",      "top:",     "1px",           "margin:0 auto",
+        "color:red", "top:0;",    "left:0",       "(",               ")",                  "[",             "]",        "\"x\"",    "'",             "\"",
+        "\\",        "/*",        "*/",           "/* c */",         "!important",         "!",             "--x:",     "--y",      "@media print{", "@media all",
+        "@layer l{", "@layer l;", "@import 'i';", "@nope",           "@supports (top:0){", "url(",          "url(a)",   "url('a')", "rgb(1,2,3)",    "var(--x)",
+        "[c=d]",     ".a\\:b",    ".\\32x\\/y",   "\\&",             "#\\31 z",            ":not(.e)",      "::before", "<!--",     "-->",           "@",
+        "1a",        "-",         "\u{e9}",       "calc(1px + 2%)",  "font:1em a,'b'",     "@keyframes k{", "to{",      "zoom:1",   "{}",            "/",
+        "%",         "=",         "|",            "background:none",
     };
     var random = std.Random.DefaultPrng.init(0x621);
     const r = random.random();

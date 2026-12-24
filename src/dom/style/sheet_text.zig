@@ -393,21 +393,25 @@ const Reader = struct {
         const behind: Behind = .of(counts, self.declared.length());
         const bytes = try behind.block(a);
         errdefer a.free(bytes);
-        const text = try a.alloc(u8, counts.text);
-        errdefer a.free(text);
+        const block = try a.alloc(u8, counts.text + counts.names);
+        errdefer a.free(block);
+        const text = block[0..counts.text];
         const list = selector.plain.write(prelude, nested, .{
             .text = text,
+            .names = block[counts.text..],
             .complexes = behind.slice(selector.ComplexSelector, bytes, behind.complexes, counts.complexes),
             .pairs = behind.slice(selector.parser.CombinatorPair, bytes, behind.pairs, counts.pairs),
             .simples = behind.slice(selector.SimpleSelector, bytes, behind.simples, counts.simples),
         }) orelse {
-            a.free(text);
+            a.free(block);
             a.free(bytes);
             return null;
         };
         if (comptime builtin.mode == .debug) selector.plain.check(a, prelude, nested, &list, text);
         const resolved = if (nested or more) try rules.resolveIfNeeded(a, &list, options.nesting, more) else null;
-        return self.write(a, bytes, &behind, text, list, resolved);
+        const rule = self.write(a, bytes, &behind, text, list, resolved);
+        rule.data.style.names = counts.names;
+        return rule;
     }
 
     fn write(self: *Reader, a: Allocator, bytes: []align(@alignOf(Rule)) u8, behind: *const Behind, text: []u8, selectors: selector.SelectorList, resolved: ?*selector.SelectorList) *Rule {

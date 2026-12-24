@@ -1,7 +1,7 @@
 //! Lane bind621 (GitHub #1011): the selector of a rule that a script inserts, read where it stands (src/selector/plain.zig).
 //!
 //! - what it takes is what the parser reads, text and all, and what it takes and then refuses is no selector to the parser either;
-//! - it takes the selectors that style libraries write, and leaves the others to the parser;
+//! - it takes the selectors that style libraries write, a utility library's with their escapes, and leaves the others to the parser;
 //! - the list stands whole in the room it is given, of which nothing is left over, and asks for no other memory.
 const std = @import("std");
 const testing = std.testing;
@@ -17,6 +17,7 @@ const Read = struct {
         const counts = plain.Counts.of(source, nested) orelse return null;
         const room: plain.Room = .{
             .text = try testing.allocator.alloc(u8, counts.text),
+            .names = try testing.allocator.alloc(u8, counts.names),
             .complexes = try testing.allocator.alloc(selector.ComplexSelector, counts.complexes),
             .pairs = try testing.allocator.alloc(selector.parser.CombinatorPair, counts.pairs),
             .simples = try testing.allocator.alloc(selector.SimpleSelector, counts.simples),
@@ -34,6 +35,7 @@ const Read = struct {
 
     fn release(room: plain.Room) void {
         testing.allocator.free(room.text);
+        testing.allocator.free(room.names);
         testing.allocator.free(room.complexes);
         testing.allocator.free(room.pairs);
         testing.allocator.free(room.simples);
@@ -51,6 +53,14 @@ test "a plain selector's text is CSSOM's, and what is not plain is the parser's"
         .{ "h1#-x.a_b.C:First-Child", "h1#-x.a_b.C:First-Child", "& h1#-x.a_b.C:First-Child" },
         .{ ":root{", ":root", "& :root" },
         .{ ".css-1x2y3z:focus-visible .Button-root { top: 0 }", ".css-1x2y3z:focus-visible .Button-root", "& .css-1x2y3z:focus-visible .Button-root" },
+        // A name with escapes: CSSOM writes the ones it needs, in its own way.
+        .{ ".md\\:w-1\\/2:hover>.b", ".md\\:w-1\\/2:hover > .b", "& .md\\:w-1\\/2:hover > .b" },
+        .{ ".\\32xl\\:p-0\\.5", ".\\32 xl\\:p-0\\.5", "& .\\32 xl\\:p-0\\.5" },
+        .{ ".\\32 xl\\:a .b", ".\\32 xl\\:a .b", "& .\\32 xl\\:a .b" },
+        .{ ".\\[\\&_p\\]\\:mt-4,#\\#a", ".\\[\\&_p\\]\\:mt-4, #\\#a", "& .\\[\\&_p\\]\\:mt-4, & #\\#a" },
+        .{ ".a\\,b,.\\61 b\\-c", ".a\\,b, .ab-c", "& .a\\,b, & .ab-c" },
+        .{ ".x\\000031.y", ".x1.y", "& .x1.y" },
+        .{ "*.sm\\:a *.b,*:hover .\\32", ".sm\\:a .b, :hover .\\32 ", "& .sm\\:a .b, & :hover .\\32 " },
         // CSSOM writes a pseudo-element with two colons, and an attribute's value as a string.
         .{ "a::before, .b:after", "a::before, .b::after", "& a::before, & .b::after" },
         .{ "*::first-line,*:first-letter", "::first-line, ::first-letter", "& ::first-line, & ::first-letter" },
@@ -74,7 +84,7 @@ test "a plain selector's text is CSSOM's, and what is not plain is the parser's"
         plain.check(testing.allocator, row[0], true, &nested.list, nested.room.text);
     }
 
-    for ([_][]const u8{ "", " ", "{", ".", "a.", ".a,", ",.a", ".a,,b", "> a", "a >", "a > > b", "A", "aB", "a|b", "*|*", ":is(a)", "::part(a)", "::before a", "::before:hover", "::before::after", "a:after b", ":::before", ": :before", "[a", "[]", "[1]", "[A]", "[a|b]", "[*|a]", "[|a]", "[a=]", "[a=1]", "[a=b c]", "[a='b]", "[a='\\62']", "[a='b\n']", "[a='\"']", "[a=b x]", "[a=b i i]", "[a=b i=]", "[a~b]", "[a~ =b]", "[a]b", "[a]*", "a b)", ".1", "#1", ".-1", ".--a", "--x:hover", "-", "a*", "**", ".a*", "&", ".a &", ".\\31", ".\u{e9}", "a/**/b", "a;b", "a}", "a\"b\"", "50%", "a -1" }) |text| {
+    for ([_][]const u8{ "", " ", "{", ".", "a.", ".a,", ",.a", ".a,,b", "> a", "a >", "a > > b", "A", "aB", "a|b", "*|*", ":is(a)", "::part(a)", "::before a", "::before:hover", "::before::after", "a:after b", ":::before", ": :before", "[a", "[]", "[1]", "[A]", "[a|b]", "[*|a]", "[|a]", "[a=]", "[a=1]", "[a=b c]", "[a='b]", "[a='\\62']", "[a='b\n']", "[a='\"']", "[a=b x]", "[a=b i i]", "[a=b i=]", "[a~b]", "[a~ =b]", "[a]b", "[a]*", "a b)", ".1", "#1", ".-1", ".--a", "--x:hover", "-", "a*", "**", ".a*", "&", ".a &", ".\\e9", ".a\\\n", ".a\\", ".\\-", ".\\-1", ".-\\31", ".a\\:\u{e9}", ".\\0", "\\61", ":ho\\ver", "::be\\fore", "[a\\:b]", ".\u{e9}", "a/**/b", "a;b", "a}", "a\"b\"", "50%", "a -1" }) |text| {
         errdefer std.debug.print("{s}\n", .{text});
         try testing.expect(plain.Counts.of(text, false) == null);
     }
@@ -83,7 +93,7 @@ test "a plain selector's text is CSSOM's, and what is not plain is the parser's"
 }
 
 test "whatever the text, a plain selector is what the parser reads" {
-    const pieces = [_][]const u8{ "a", "div", ".a", ".b", "#a", "#b", ":hover", ":active", ":root", ":scope", ":nope", ":first-child", "::before", ":after", "::-webkit-x", "::cue", "[", "]", "[a]", "[b=c]", "[type='d e' i]", "[lang|=\"f\"]", "=", "'", ":", ".", "#", "*", "*", "&", "&", ">", "+", "~", ",", ",", " ", " ", " ", "\n", "\t ", "-a", "-", "--", "1", "x-y", "_", "A", "." };
+    const pieces = [_][]const u8{ "a", "div", ".a", ".b", "#a", "#b", ":hover", ":active", ":root", ":scope", ":nope", ":first-child", "::before", ":after", "::-webkit-x", "::cue", "[", "]", "[a]", "[b=c]", "[type='d e' i]", "[lang|=\"f\"]", "=", "'", ":", ".", "#", "*", "*", "&", "&", ">", "+", "~", ",", ",", " ", " ", " ", "\n", "\t ", "-a", "-", "--", "1", "x-y", "_", "A", ".", "\\", "\\:", "\\&", "\\/2", "\\31 ", "\\32", "\\-", "\\e9 ", ".sm\\:b" };
     var prng = std.Random.DefaultPrng.init(testing.random_seed);
     const random = prng.random();
     var taken: usize = 0;

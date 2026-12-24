@@ -1,6 +1,6 @@
 //! A selector list of names and marks alone, read where it stands (GitHub #1011, #1042).
 //!
-//! `.card > .title:hover, #a b::before, [type="button"]`: type selectors in lower case, `*`, classes, IDs, attributes, the pseudo-classes and
+//! `.card > .title:hover, #a b::before, [type="button"], .md\:w-1\/2`: type selectors in lower case, `*`, classes, IDs, attributes, the pseudo-classes and
 //! pseudo-elements that are a word, and combinators. That is what nearly every rule is that a script inserts, and a style library inserts them by the
 //! hundred, and nineteen of twenty in a sheet. The parser makes tokens of a text, lists of them in memory of its own, and then the lists that stay,
 //! each a block of the heap. Here the text is gone over twice: `Counts.of` says how many of each kind it is made of, so that who keeps the selectors
@@ -8,7 +8,8 @@
 //!
 //! In a rule that stands in another, `&` too (CSS Nesting 1), written or implied.
 //!
-//! For any other text the answer is null, and the parser's: an invalid one, an escape, a letter that is not ASCII in a name, a function, a namespace.
+//! For any other text the answer is null, and the parser's: an invalid one, an escape in any other name than a class's or an ID's or of what is not ASCII, a
+//! letter that is not ASCII in a name, a function, a namespace.
 //! What is read is what the parser reads, and its text what the parser writes for CSSOM (`parser.parseCssomOwned`); Debug compares them.
 //!
 //! Spec: https://drafts.csswg.org/selectors-4/#grammar
@@ -26,6 +27,8 @@ pub const Counts = struct {
     simples: u32 = 0,
     /// Its text, as CSSOM writes it, in bytes.
     text: u32 = 0,
+    /// The names that are written with an escape, as they are, in bytes: the text has every other name as it is.
+    names: u32 = 0,
     /// Where the list ends in the text that was read: at a `{`, or behind the last byte.
     end: u32 = 0,
 
@@ -41,6 +44,7 @@ pub const Counts = struct {
 /// Room for a list, each slice as long as its `Counts` say. BORROWED by the list: its owner's, and the owner ends it.
 pub const Room = struct {
     text: []u8,
+    names: []u8,
     complexes: []parser.ComplexSelector,
     pairs: []parser.CombinatorPair,
     simples: []parser.SimpleSelector,
@@ -69,26 +73,49 @@ pub fn check(general: Allocator, source: []const u8, nested: bool, list: *const 
         a.free(read.text);
         read.selectors.deinit();
     }
+    if (!same(list, &read.selectors)) std.debug.panic("a plain selector is not what the parser reads: {s}", .{source});
     // (The text of a rule has white space around its selector, which is no part of it.)
-    if (!std.mem.eql(u8, std.mem.trim(u8, read.text, white_space), text) or !same(list, &read.selectors))
-        std.debug.panic("a plain selector is not what the parser reads: {s}, and {s}", .{ text, read.text });
+    if (std.mem.indexOfScalar(u8, source, '\\') == null) {
+        if (!std.mem.eql(u8, std.mem.trim(u8, read.text, white_space), text)) std.debug.panic("a plain selector's text is not what the parser writes: {s}, and {s}", .{ text, read.text });
+        return;
+    }
+    // The parser leaves an escape as it is given, and is given what the tokens are written as (css.rules.serializeComponentValues). What is written here is
+    // read back as the same.
+    const again = a.dupe(u8, text) catch return;
+    var written = parser.parseCssomOwned(a, again, .{ .nesting = if (nested) .style else null }) catch |err| switch (err) {
+        error.OutOfMemory => return,
+        else => std.debug.panic("a plain selector's text is none: {s}", .{text}),
+    };
+    defer {
+        a.free(written.text);
+        written.selectors.deinit();
+    }
+    if (!sameWith(list, &written.selectors, .left_out)) std.debug.panic("a plain selector's text is another's: {s}, and {s}", .{ source, text });
 }
 
 /// Whether two lists select the same, part by part. (Of the pseudo-classes with an argument those alone whose argument is one list.)
 pub fn same(a: *const parser.SelectorList, b: *const parser.SelectorList) bool {
+    return sameWith(a, b, .kept);
+}
+
+/// `stars`: CSSOM leaves the `*` out of a compound that has more.
+fn sameWith(a: *const parser.SelectorList, b: *const parser.SelectorList, stars: enum { kept, left_out }) bool {
     if (a.selectors.len != b.selectors.len) return false;
     for (a.selectors, b.selectors) |*x, *y| {
-        if (!sameCompound(&x.compound, &y.compound) or x.combinators.len != y.combinators.len) return false;
-        for (x.combinators, y.combinators) |*m, *n| if (m.combinator != n.combinator or !sameCompound(&m.compound, &n.compound)) return false;
+        if (!sameCompound(&x.compound, &y.compound, stars == .kept) or x.combinators.len != y.combinators.len) return false;
+        for (x.combinators, y.combinators) |*m, *n| if (m.combinator != n.combinator or !sameCompound(&m.compound, &n.compound, stars == .kept)) return false;
         if (x.is_relative != y.is_relative or x.initial_combinator != y.initial_combinator or x.has_outside_subject != y.has_outside_subject) return false;
         if (!std.meta.eql(x.ancestor_hashes, y.ancestor_hashes) or !std.meta.eql(x.backtracking, y.backtracking)) return false;
     }
     return true;
 }
 
-fn sameCompound(a: *const parser.CompoundSelector, b: *const parser.CompoundSelector) bool {
-    if (a.active_hover_quirk != b.active_hover_quirk or a.simple_selectors.len != b.simple_selectors.len) return false;
-    for (a.simple_selectors, b.simple_selectors) |*x, *y| {
+fn sameCompound(a: *const parser.CompoundSelector, b: *const parser.CompoundSelector, with_star: bool) bool {
+    const left_out = !with_star and a.simple_selectors.len > 1 and a.simple_selectors[0] == .Universal;
+    const its = a.simple_selectors[@intFromBool(left_out)..];
+    // (`:hover` is not what `*:hover` is, Quirks 4.)
+    if (its.len != b.simple_selectors.len or (a.active_hover_quirk != b.active_hover_quirk and !left_out)) return false;
+    for (its, b.simple_selectors) |*x, *y| {
         if (std.meta.activeTag(x.*) != std.meta.activeTag(y.*)) return false;
         if (!switch (x.*) {
             .Nesting => true,
@@ -176,6 +203,87 @@ inline fn nameLength(source: []const u8, start: usize) ?usize {
     return if (std.ascii.isAlphabetic(letter) or letter == '_') at - start else null;
 }
 
+/// A name with an escape in it, `.md\:w-1\/2`: a utility library's, whose classes are named after what they do.
+const Escaped = struct {
+    /// How long it is in the source, how long it is, and how long CSSOM writes it.
+    length: usize = 0,
+    count: usize = 0,
+    written: usize = 0,
+
+    /// The name at `start`. Null where none stands that is ASCII all through, or where it begins as a custom property does.
+    fn at(source: []const u8, start: usize) ?Escaped {
+        // "Would start an ident sequence" (CSS Syntax 3 4.3.9), of the bytes that no escape is.
+        const second = start + @intFromBool(start < source.len and source[start] == '-');
+        if (second >= source.len or (source[second] != '\\' and !std.ascii.isAlphabetic(source[second]) and source[second] != '_')) return null;
+        var name: Escaped = .{};
+        while (true) {
+            const from = start + name.length;
+            var end = from;
+            while (kindAt(source, end) == .name) end += 1;
+            name.count += end - from;
+            name.written += end - from;
+            name.length += end - from;
+            if (end == source.len or source[end] != '\\') return if (end < source.len and source[end] >= 0x80) null else name;
+            const escape = Escape.at(source, end) orelse return null;
+            // (An escaped `-` at the start makes the digit behind it one that is written with an escape.)
+            if (name.count == 0 and escape.byte == '-') return null;
+            name.written += escape.writtenAs(source, start, name.count).len;
+            name.count += 1;
+            name.length += escape.length;
+        }
+    }
+
+    /// Itself into `own` and what CSSOM writes into `text`, which are as long as `at` said.
+    fn write(self: *const Escaped, source: []const u8, start: usize, own: []u8, text: []u8) void {
+        const end = start + self.length;
+        var from = start;
+        var count: usize = 0;
+        var written: usize = 0;
+        while (from < end) {
+            if (source[from] != '\\') {
+                own[count] = source[from];
+                text[written] = source[from];
+                from += 1;
+                written += 1;
+            } else {
+                const escape = Escape.at(source, from).?;
+                own[count] = escape.byte;
+                const as = escape.writtenAs(source, start, count);
+                for (text[written..][0..as.len], as.bytes[0..as.len]) |*to, c| to.* = c;
+                from += escape.length;
+                written += as.len;
+            }
+            count += 1;
+        }
+    }
+
+    /// "Consume an escaped code point" (CSS Syntax 3 4.3.7): the character, and how long it is in the source.
+    const Escape = struct {
+        byte: u8,
+        length: usize,
+
+        /// Null for one that is none, and for one of what is not a printing character of ASCII.
+        fn at(source: []const u8, from: usize) ?Escape {
+            var i = from + 1;
+            if (i == source.len) return null;
+            if (!std.ascii.isHex(source[i])) return if (std.ascii.isPrint(source[i]) and source[i] != ' ') .{ .byte = source[i], .length = 2 } else null;
+            var value: u32 = 0;
+            while (i < source.len and i < from + 7 and std.ascii.isHex(source[i])) : (i += 1) value = value * 16 + (std.fmt.charToDigit(source[i], 16) catch return null);
+            if (i + 1 < source.len and source[i] == '\r' and source[i + 1] == '\n') i += 1;
+            if (kindAt(source, i) == .space) i += 1;
+            return if (value > ' ' and value < 0x7f) .{ .byte = @intCast(value), .length = i - from } else null;
+        }
+
+        /// CSSOM "serialize an identifier", of the character at `index` of the name at `start` of the source.
+        fn writtenAs(self: *const Escape, source: []const u8, start: usize, index: usize) struct { bytes: [4]u8, len: usize } {
+            const c = self.byte;
+            // "Escaped as code point": a digit where a name cannot have one.
+            if (std.ascii.isDigit(c) and (index == 0 or (index == 1 and source[start] == '-'))) return .{ .bytes = .{ '\\', '3', c, ' ' }, .len = 4 };
+            return if (kinds[c] == .name) .{ .bytes = .{ c, 0, 0, 0 }, .len = 1 } else .{ .bytes = .{ '\\', c, 0, 0 }, .len = 2 };
+        }
+    };
+};
+
 /// Tell `to` what `source` is made of, in its order; where it ends, or null for a text that is no such list. The two that hear it hear the same.
 inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
     var at = afterSpace(source, 0);
@@ -211,7 +319,15 @@ inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
                 .mark => {
                     const doubled = source[at] == ':' and at + 1 < source.len and source[at + 1] == ':';
                     const from = at + 1 + @intFromBool(doubled);
-                    const length = nameLength(source, from) orelse return null;
+                    const length = nameLength(source, from) orelse 0;
+                    if (from + length < source.len and source[from + length] == '\\') {
+                        if (source[at] == ':') return null;
+                        const name = Escaped.at(source, from) orelse return null;
+                        to.escaped(source[at], from, &name);
+                        at = from + name.length;
+                        continue;
+                    }
+                    if (length == 0) return null;
                     if (doubled or (source[at] == ':' and isOldElement(source[from..][0..length]))) {
                         if (!to.pseudoElement(at, from, length)) return null;
                         at = from + length;
@@ -358,6 +474,7 @@ fn names(source: []const u8, start: usize) bool {
         .comma, .end => return false,
         // (There may be one in its value. For one that is not read here the rest is of no use.)
         .attribute => at = (Attribute.at(source, at) orelse return false).end - 1,
+        .other => at += @intFromBool(source[at] == '\\'),
         else => {},
     };
 }
@@ -400,6 +517,14 @@ const Counter = struct {
         return true;
     }
 
+    fn escaped(self: *Counter, _: u8, start: usize, name: *const Escaped) void {
+        self.counts.simples += 1;
+        self.ends(start);
+        self.counts.text += @intCast(name.written);
+        self.counts.names += @intCast(name.count);
+        self.from = start + name.length;
+    }
+
     /// The pseudo-element whose colon is at `colon`: CSSOM writes two.
     inline fn pseudoElement(self: *Counter, colon: usize, start: usize, _: usize) bool {
         self.counts.simples += 1;
@@ -438,6 +563,7 @@ const Writer = struct {
     room: Room,
     /// How much of each of the room's slices is written.
     text: usize = 0,
+    names: usize = 0,
     complexes: usize = 0,
     pairs: usize = 0,
     simples: usize = 0,
@@ -511,6 +637,17 @@ const Writer = struct {
         }
         self.pointed = false;
         return true;
+    }
+
+    fn escaped(self: *Writer, mark: u8, start: usize, name: *const Escaped) void {
+        self.pointed = false;
+        self.say(self.source[self.from..start]);
+        self.from = start + name.length;
+        const own = self.room.names[self.names..][0..name.count];
+        self.names += name.count;
+        name.write(self.source, start, own, self.room.text[self.text..][0..name.written]);
+        self.text += name.written;
+        self.put(if (mark == '.') .{ .Class = .{ .class_name = own } } else .{ .Id = .{ .id = own } });
     }
 
     inline fn pseudoElement(self: *Writer, colon: usize, start: usize, length: usize) bool {
