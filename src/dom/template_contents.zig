@@ -42,9 +42,14 @@ pub const FragmentState = struct {
 
 const FragmentRegistry = runtime.OwnState(interfaces.DocumentFragment.State, FragmentState);
 
+/// Whether `instance` is a DocumentFragment, and no ShadowRoot. (Its vtable would bring the engine into every program that has the counts.)
+inline fn isFragment(instance: *const runtime.Instance) bool {
+    return instance.vtable.interface_key == comptime runtime.interfaceKey(interfaces.DocumentFragment.Meta.name);
+}
+
 /// `node`'s, a DocumentFragment that is no ShadowRoot; null for any other node, and once its teardown let go of it.
 inline fn fragmentState(node: *const NodeBase, instance: *const runtime.Instance) ?*FragmentState {
-    if (instance.vtable != &interfaces.DocumentFragment.vtable) return null;
+    if (!isFragment(instance)) return null;
     const state: *interfaces.DocumentFragment.State = @ptrFromInt(@intFromPtr(node) - node_base.offset_in_state);
     return @constCast(FragmentRegistry.ofState(state));
 }
@@ -165,8 +170,7 @@ pub fn contentOf(node: *runtime.Instance) ?*runtime.Instance {
 /// that is not a template's contents - an ordinary fragment, a shadow root, a
 /// non-node - is not owned this way (tests/v8/template_owns_predicate_test.zig).
 pub fn ownedByLiveTemplate(fragment: *runtime.Instance) bool {
-    if (fragment.vtable != &interfaces.DocumentFragment.vtable) return false;
-    return host(fragment) != null;
+    return isFragment(fragment) and host(fragment) != null;
 }
 
 /// The host of `fragment`, a DocumentFragment that stands: its template, or a shadow root's own; null for one that has none.
