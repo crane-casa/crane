@@ -91,16 +91,17 @@ fn others() !void {
     );
     const Case = struct { []const u8, []const u8, []const u8 };
     const cases = [_]Case{
-        .{ "link", "ArrowDown", "0 40" },        .{ "link", " ", "0 728" },          .{ "plain", "PageUp", "0 -500" },
+        .{ "link", "ArrowDown", "0 40" },           .{ "link", " ", "0 728" },          .{ "plain", "PageUp", "0 -500" },
         // A control takes Space, and the page the others.
-        .{ "button", " ", "0 0 button" },        .{ "button", "ArrowDown", "0 40" }, .{ "box", " ", "0 0 box" },
-        .{ "box", "PageDown", "0 728" },         .{ "summary", " ", "0 0 summary" }, .{ "summary", "ArrowUp", "0 -40" },
-        .{ "radio", "ArrowDown", "0 0 second" }, .{ "radio", "PageDown", "0 728" },
+        .{ "button", " ", "0 0 button" },           .{ "button", "ArrowDown", "0 40" }, .{ "box", " ", "0 0 box" },
+        .{ "box", "PageDown", "0 728" },            .{ "summary", " ", "0 0 summary" }, .{ "summary", "ArrowUp", "0 -40" },
+        // (The next button of a group takes the focus, so it is brought into view.)
+        .{ "radio", "ArrowDown", "0 -500 second" }, .{ "radio", "PageDown", "0 728" },
         // One where it writes, or that goes by keys, takes them all.
          .{ "text", " ", "0 0" },
-        .{ "text", "PageDown", "0 0" },          .{ "area", "ArrowDown", "0 0" },    .{ "slider", "PageDown", "0 0" },
-        .{ "slider", "ArrowUp", "0 0" },         .{ "host", "PageDown", "0 0" },     .{ "host", "ArrowDown", "0 0" },
-        .{ "select", "ArrowDown", "0 0" },       .{ "day", "ArrowUp", "0 0" },
+        .{ "text", "PageDown", "0 0" },             .{ "area", "ArrowDown", "0 0" },    .{ "slider", "PageDown", "0 0" },
+        .{ "slider", "ArrowUp", "0 0" },            .{ "host", "PageDown", "0 0" },     .{ "host", "ArrowDown", "0 0" },
+        .{ "select", "ArrowDown", "0 0" },          .{ "day", "ArrowUp", "0 0" },
     };
     for (cases) |case| {
         errdefer std.debug.print("{s} with {s}\n", .{ case[1], case[0] });

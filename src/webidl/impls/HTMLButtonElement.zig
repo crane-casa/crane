@@ -452,8 +452,7 @@ pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    // HTML reportValidity steps 1–2; a headless host has no validation UI.
-    return forms.checkValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    return forms.reportValidity(instance, try get_willValidate(instance), constraintFlags(instance));
 }
 
 /// Operation: setCustomValidity

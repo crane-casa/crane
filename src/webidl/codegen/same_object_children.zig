@@ -1,7 +1,8 @@
 //! The [SameObject] children a generated cache is the ONE owner of - the
-//! impl makes the child on each cache miss and keeps nothing - and those of
-//! them that are LIVE COLLECTIONS of their owner (lane keptchild1, queue 116 /
-//! GitHub #77 and #83; rulings keptchild1-1, -5, -6). And the [SameObject]
+//! impl makes the child on each cache miss and keeps nothing - and those
+//! that HOLD THEIR OWNER: a live collection (lane keptchild1, queue 116 /
+//! GitHub #77 and #83; rulings keptchild1-1, -5, -6) and an SVG element's
+//! reflecting objects (`owner_holders`, GitHub #282). And the [SameObject]
 //! values that need no cache at all: a node its object holds (`held_nodes`).
 //!
 //! A generated [SameObject] getter draws the edge that keeps its child FIRST
@@ -38,7 +39,7 @@
 //! getTokenList makes one per call) is made per miss by construction:
 //! codegen declares it so itself, no entry needed.
 //!
-//! `collection` marks a child that holds its owner - a live collection
+//! `holds_owner` marks a child that holds its owner - a live collection
 //! rooted at it (dom.node_holds.MemberHold) - which the owner keeps as
 //! WebKit keeps one (same_object_cache.keepCollection): weakly, its cache
 //! read through the child's generation (`cached_<name>_generation`,
@@ -63,8 +64,9 @@ pub const Entry = struct {
     /// generated getter finds it by its mixin.
     definer: []const u8,
     attribute: []const u8,
-    /// The child holds its owner: a live collection rooted at it.
-    collection: bool = false,
+    /// The child holds its owner: a live collection rooted at it. The
+    /// objects of an interface in `owner_holders` need no word here.
+    holds_owner: bool = false,
     /// Which impl makes the child on each call: the evidence.
     made_by: []const u8,
 };
@@ -72,22 +74,23 @@ pub const Entry = struct {
 pub const entries = [_]Entry{
     .{ .definer = "Element", .attribute = "classList", .made_by = "impls/Element.zig get_classList: a new DOMTokenList (interfaces.DOMTokenList.init)" },
     .{ .definer = "Element", .attribute = "part", .made_by = "impls/Element.zig get_part: a new DOMTokenList (interfaces.DOMTokenList.init)" },
-    .{ .definer = "ParentNode", .attribute = "children", .collection = true, .made_by = "impls/ParentNode.zig get_children: a new HTMLCollection made live over the node's children (dom.live_collections.elementChildren)" },
+    .{ .definer = "ParentNode", .attribute = "children", .holds_owner = true, .made_by = "impls/ParentNode.zig get_children: a new HTMLCollection made live over the node's children (dom.live_collections.elementChildren)" },
     .{ .definer = "HTMLOrSVGOrMathMLElement", .attribute = "dataset", .made_by = "impls/HTMLOrSVGOrMathMLElement.zig get_dataset: a new DOMStringMap (interfaces.DOMStringMap.initWith)" },
     .{ .definer = "ElementCSSInlineStyle", .attribute = "attributeStyleMap", .made_by = "impls/ElementCSSInlineStyle.zig get_attributeStyleMap: a new StylePropertyMap (dom.style.typed_om.inlineMap)" },
     .{ .definer = "ElementCSSInlineStyle", .attribute = "style", .made_by = "impls/ElementCSSInlineStyle.zig get_style: a new CSSStyleProperties for an SVG or MathML element (an HTML element's is impl-kept: writer.zig impl_kept_same_object, no generated cache)" },
     .{ .definer = "SVGElement", .attribute = "className", .made_by = "impls/SVGElement.zig get_className: a new SVGAnimatedString (interfaces.SVGAnimatedString.initWith)" },
-    .{ .definer = "Node", .attribute = "childNodes", .collection = true, .made_by = "impls/Node.zig get_childNodes: a new NodeList made live over the node's children (dom.node_lists.childNodes)" },
+    .{ .definer = "Node", .attribute = "childNodes", .holds_owner = true, .made_by = "impls/Node.zig get_childNodes: a new NodeList made live over the node's children (dom.node_lists.childNodes)" },
     .{ .definer = "Document", .attribute = "implementation", .made_by = "impls/Document.zig get_implementation: a new DOMImplementation (interfaces.DOMImplementation.initWith; the impl keeps no copy since lane keptchild1)" },
     .{ .definer = "Document", .attribute = "applets", .made_by = "impls/Document.zig get_applets: a new, empty HTMLCollection (no root: it holds nothing)" },
-    .{ .definer = "Document", .attribute = "anchors", .collection = true, .made_by = "impls/Document.zig get_anchors: documentCollection, a new HTMLCollection live over the document" },
-    .{ .definer = "Document", .attribute = "embeds", .collection = true, .made_by = "impls/Document.zig get_embeds: documentCollection, a new HTMLCollection live over the document (plugins returns this object: no entry, impl_keeps)" },
-    .{ .definer = "Document", .attribute = "forms", .collection = true, .made_by = "impls/Document.zig get_forms: documentCollection, a new HTMLCollection live over the document" },
-    .{ .definer = "Document", .attribute = "images", .collection = true, .made_by = "impls/Document.zig get_images: documentCollection, a new HTMLCollection live over the document" },
-    .{ .definer = "Document", .attribute = "links", .collection = true, .made_by = "impls/Document.zig get_links: documentCollection, a new HTMLCollection live over the document" },
-    .{ .definer = "Document", .attribute = "scripts", .collection = true, .made_by = "impls/Document.zig get_scripts: documentCollection, a new HTMLCollection live over the document" },
-    .{ .definer = "HTMLMapElement", .attribute = "areas", .collection = true, .made_by = "impls/HTMLMapElement.zig get_areas: dom.live_collections.newCollection, a new HTMLCollection live over the map" },
-    .{ .definer = "HTMLDataListElement", .attribute = "options", .collection = true, .made_by = "impls/HTMLDataListElement.zig get_options: dom.live_collections.newCollection, a new HTMLCollection live over the datalist" },
+    .{ .definer = "Document", .attribute = "anchors", .holds_owner = true, .made_by = "impls/Document.zig get_anchors: documentCollection, a new HTMLCollection live over the document" },
+    .{ .definer = "Document", .attribute = "embeds", .holds_owner = true, .made_by = "impls/Document.zig get_embeds: documentCollection, a new HTMLCollection live over the document (plugins returns this object: no entry, impl_keeps)" },
+    .{ .definer = "Document", .attribute = "forms", .holds_owner = true, .made_by = "impls/Document.zig get_forms: documentCollection, a new HTMLCollection live over the document" },
+    .{ .definer = "Document", .attribute = "images", .holds_owner = true, .made_by = "impls/Document.zig get_images: documentCollection, a new HTMLCollection live over the document" },
+    .{ .definer = "Document", .attribute = "links", .holds_owner = true, .made_by = "impls/Document.zig get_links: documentCollection, a new HTMLCollection live over the document" },
+    .{ .definer = "Document", .attribute = "scripts", .holds_owner = true, .made_by = "impls/Document.zig get_scripts: documentCollection, a new HTMLCollection live over the document" },
+    .{ .definer = "Document", .attribute = "all", .holds_owner = true, .made_by = "impls/Document.zig get_all: a new HTMLAllCollection that holds the document (interfaces.HTMLAllCollection.initWith)" },
+    .{ .definer = "HTMLMapElement", .attribute = "areas", .holds_owner = true, .made_by = "impls/HTMLMapElement.zig get_areas: dom.live_collections.newCollection, a new HTMLCollection live over the map" },
+    .{ .definer = "HTMLDataListElement", .attribute = "options", .holds_owner = true, .made_by = "impls/HTMLDataListElement.zig get_options: dom.live_collections.newCollection, a new HTMLCollection live over the datalist" },
     // Second caches dropped (lane keptchild1): each impl kept a copy only its
     // getter read, and freed it never.
     .{ .definer = "HTMLAnchorElement", .attribute = "relList", .made_by = "impls/HTMLAnchorElement.zig get_relList: a new DOMTokenList associated with rel (dom.token_lists.associate)" },
@@ -392,6 +395,7 @@ pub const in_fields = [_]InFields{
     .{ .definer = "Request", .attribute = "headers" },
     .{ .definer = "Response", .attribute = "headers" },
     .{ .definer = "URL", .attribute = "searchParams" },
+    .{ .definer = "CSSStyleSheet", .attribute = "cssRules" },
 };
 
 /// The fields of `definer`'s `attribute`, or null.
@@ -411,6 +415,48 @@ pub fn isHeldNode(interface: []const u8, attribute: []const u8) bool {
     for (held_nodes) |held| {
         if (std.mem.eql(u8, held.interface, interface) and std.mem.eql(u8, held.attribute, attribute)) return true;
     }
+    return false;
+}
+
+/// The interfaces whose every object a [SameObject] attribute answers holds
+/// the element that it reflects (dom.node_holds.MemberHold; its impl's
+/// `InternalState.element`, `translate_of` or `core`): an SVGAnimated* object,
+/// its baseVal and animVal, and the lists of an SVG element. Such a child is
+/// kept as a live collection is: an edge from an owner with no wrapper holds
+/// the child strongly until the owner has one, and the child kept the owner
+/// from ever ending, with its whole document (GitHub #282; script wraps the
+/// owner first, so only a native read made that cycle). By the interface, not
+/// by the attribute: a new attribute of one of them is right by itself.
+pub const owner_holders = [_][]const u8{
+    "SVGAnimatedAngle",
+    "SVGAnimatedBoolean",
+    "SVGAnimatedEnumeration",
+    "SVGAnimatedInteger",
+    "SVGAnimatedLength",
+    "SVGAnimatedLengthList",
+    "SVGAnimatedNumber",
+    "SVGAnimatedNumberList",
+    "SVGAnimatedPreserveAspectRatio",
+    "SVGAnimatedRect",
+    "SVGAnimatedString",
+    "SVGAnimatedTransformList",
+    "SVGAngle",
+    "SVGLength",
+    "SVGLengthList",
+    "SVGNumberList",
+    "SVGPoint",
+    "SVGPointList",
+    "SVGPreserveAspectRatio",
+    "SVGRect",
+    "SVGStringList",
+    "SVGTransformList",
+};
+
+/// Whether the child that `definer`'s [SameObject] `attribute`, of the
+/// interface `child`, answers holds its owner.
+pub fn holdsOwner(definer: []const u8, attribute: []const u8, child: []const u8) bool {
+    if (lookup(definer, attribute)) |entry| if (entry.holds_owner) return true;
+    for (owner_holders) |holder| if (std.mem.eql(u8, holder, child)) return true;
     return false;
 }
 
@@ -521,6 +567,20 @@ test "a held node names a regular [SameObject] attribute that returns a platform
             try testing.expect(!(std.mem.eql(u8, held.interface, other.interface) and std.mem.eql(u8, held.attribute, other.attribute)));
         }
     }
+}
+
+test "a live collection and an SVG element's reflecting object hold their owner, and no other child is said to" {
+    try testing.expect(holdsOwner("Document", "forms", "HTMLCollection"));
+    try testing.expect(holdsOwner("SVGRectElement", "x", "SVGAnimatedLength"));
+    try testing.expect(holdsOwner("SVGAnimatedLength", "baseVal", "SVGLength"));
+    // One that no entry names.
+    try testing.expect(holdsOwner("SVGNewElement", "extent", "SVGAnimatedLength"));
+    // No root, and no element.
+    try testing.expect(!holdsOwner("Document", "applets", "HTMLCollection"));
+    try testing.expect(!holdsOwner("Element", "classList", "DOMTokenList"));
+    // It names its transform to the collector, and holds nothing.
+    try testing.expect(!holdsOwner("SVGTransform", "matrix", "SVGMatrix"));
+    for (owner_holders, 0..) |holder, i| for (owner_holders[i + 1 ..]) |other| try testing.expect(!std.mem.eql(u8, holder, other));
 }
 
 test "every entry names its definer and attribute, says which impl makes it, and is listed once" {

@@ -523,12 +523,13 @@ fn setEditorSelection(instance: *runtime.Instance, selection: dom.form_controls.
     if (!std.meta.eql(previous, next)) dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
 }
 
-/// "Set the selection range": changes queue selectionchange and select.
+/// "Set the selection range": changes queue select and selectionchange, in the
+/// order in which Chrome 160 and Firefox 162 fire them (no text orders the two).
 fn setSelectionRange(instance: *runtime.Instance, start: ?u32, end: ?u32, direction: ?[]const u8) !void {
     const internal = try ownState(instance);
     if (internal.selection.setRange(start, end, direction, apiValueLength(instance))) {
-        dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
         form_associated.queueSelectEvent(instance, &pendingSelectTasks);
+        dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
     }
 }
 
@@ -653,8 +654,7 @@ pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    // HTML reportValidity steps 1–2; a headless host has no validation UI.
-    return forms.checkValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    return forms.reportValidity(instance, try get_willValidate(instance), constraintFlags(instance));
 }
 
 /// Operation: setCustomValidity

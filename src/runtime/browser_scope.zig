@@ -203,6 +203,14 @@ pub const BrowserScope = struct {
     /// realm (Browser.init, Profile.create), and only read after - on every
     /// thread of the Browser, each worker's started after the write.
     test_utils: bool = false,
+    /// How many hold up WebDriver's webdriver-active flag for this Browser
+    /// (WebDriver 4: "set to true when the user agent is under remote
+    /// control"), which `navigator.webdriver` answers: a host that runs the
+    /// Browser for a program (BrowserConfig.enable_automation, crane's
+    /// --enable-automation), and each session that drives it
+    /// (webdriver.RemoteEnd). Read and written on the window agent's thread:
+    /// no worker has the member.
+    automation_holds: u32 = 0,
     /// Whether this scope's heap is a general heap (heap.Config.general_heap):
     /// a Profile's, which only the general allocator uses until it hosts a
     /// worker realm, and which never makes a node (GH #413, lane conc1

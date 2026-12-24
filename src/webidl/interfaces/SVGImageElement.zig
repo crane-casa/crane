@@ -407,7 +407,7 @@ pub const SVGImageElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x(state)) |cached| return cached;
         const value = try SVGImageElementImpl.get_x(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x", .per_miss);
         state.own.cached_x = value;
         state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -425,7 +425,7 @@ pub const SVGImageElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y(state)) |cached| return cached;
         const value = try SVGImageElementImpl.get_y(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y", .per_miss);
         state.own.cached_y = value;
         state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -443,7 +443,7 @@ pub const SVGImageElement = struct {
         // [SameObject] - Return cached instance
         if (kept_width(state)) |cached| return cached;
         const value = try SVGImageElementImpl.get_width(instance);
-        try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "width", .per_miss);
         state.own.cached_width = value;
         state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -461,7 +461,7 @@ pub const SVGImageElement = struct {
         // [SameObject] - Return cached instance
         if (kept_height(state)) |cached| return cached;
         const value = try SVGImageElementImpl.get_height(instance);
-        try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "height", .per_miss);
         state.own.cached_height = value;
         state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -479,7 +479,7 @@ pub const SVGImageElement = struct {
         // [SameObject] - Return cached instance
         if (kept_preserveAspectRatio(state)) |cached| return cached;
         const value = try SVGImageElementImpl.get_preserveAspectRatio(instance);
-        try @import("dom").same_object_cache.made(instance, value, "preserveAspectRatio", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "preserveAspectRatio", .per_miss);
         state.own.cached_preserveAspectRatio = value;
         state.own.cached_preserveAspectRatio_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -516,7 +516,7 @@ pub const SVGImageElement = struct {
         // [SameObject] - Return cached instance
         if (kept_href(state)) |cached| return cached;
         const value = try mixins.SVGURIReference.get_href(instance);
-        try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "href", .per_miss);
         state.own.cached_href = value;
         state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;

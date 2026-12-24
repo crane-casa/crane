@@ -38,7 +38,7 @@ test "lazy sheet parsing captures response policy and values retain it after she
     // Delivery can set the response policy after creating the lazy sheet.
     record.referrer_policy = .no_referrer;
     const list = try record.rulesWith(.{ .allocator = a });
-    const declaration = list.items[0].block().?.get(.background_image).?;
+    const declaration = list.items[0].blockPlace().?.get(.background_image).?;
     const value: css.style_values.Value = declaration.value.value;
     value.retain();
     defer value.release();
@@ -229,9 +229,9 @@ test "compiled font rules retain nested conditions and skip false supports" {
     const first = contents.font_rules.items[0];
     const wide = contents.font_rules.items[1];
     const print = contents.font_rules.items[2];
-    try std.testing.expectEqualStrings("first", fonts.descriptorValue(first.rule.block().?, "font-family"));
-    try std.testing.expectEqualStrings("wide", fonts.descriptorValue(wide.rule.block().?, "font-family"));
-    try std.testing.expectEqualStrings("print", fonts.descriptorValue(print.rule.block().?, "font-family"));
+    try std.testing.expectEqualStrings("first", fonts.descriptorValue(first.rule.blockPlace().?, "font-family"));
+    try std.testing.expectEqualStrings("wide", fonts.descriptorValue(wide.rule.blockPlace().?, "font-family"));
+    try std.testing.expectEqualStrings("print", fonts.descriptorValue(print.rule.blockPlace().?, "font-family"));
     try std.testing.expect(first.condition == null);
     try std.testing.expect(contents.conditionHolds(wide.condition, &.{ .width = 800 }));
     try std.testing.expect(!contents.conditionHolds(wide.condition, &.{ .width = 600 }));

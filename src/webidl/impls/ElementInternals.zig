@@ -136,7 +136,7 @@ fn formAssociatedTarget(instance: *runtime.Instance) !*runtime.Instance {
 }
 
 pub fn installHooks() void {
-    ce.installInternals(.{ .set_target = &setTarget, .states = &statesIfCreated, .validity_flags = &validityFlags, .refresh_form = &refreshForm, .append_form_entries = &appendFormEntries, .validation_state = &form_associated.validationState, .disabled_state = &form_associated.customDisabledState });
+    ce.installInternals(.{ .set_target = &setTarget, .states = &statesIfCreated, .validity_flags = &validityFlags, .refresh_form = &refreshForm, .append_form_entries = &appendFormEntries, .validation_state = &form_associated.validationState, .disabled_state = &form_associated.customDisabledState, .validation_anchor = &validationAnchor });
     @import("dom").form_controls.install(.{ .is = &ce.isFormAssociated, .reset = &resetControl });
     // CE2-S1: the mutations that can change a form-associated custom
     // element's owner or disabled state reset just the elements they reach.
@@ -188,6 +188,10 @@ fn statesIfCreated(instance: *runtime.Instance) ?*runtime.Instance {
 
 fn validityFlags(instance: *runtime.Instance) ce.ValidityFlags {
     return (getInternal(instance) catch return .{}).validity_flags;
+}
+
+fn validationAnchor(instance: *runtime.Instance) ?*runtime.Instance {
+    return (getInternal(instance) catch return null).validation_anchor.get();
 }
 
 fn flagsAreValid(flags: ce.ValidityFlags) bool {
@@ -610,19 +614,13 @@ pub fn call_setValidity(instance: *runtime.Instance, flags: webidl.Opt(dictionar
 /// Operation: checkValidity
 pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
     const target = try formAssociatedTarget(instance);
-    // HTML 4.10.21.3 check-validity steps 1–2.
-    if (!(try get_willValidate(instance)) or flagsAreValid((try getInternal(instance)).validity_flags)) return true;
-    const event = try interfaces.Event.call_constructor(instance.ctx, runtime.DOMString.initInterned("invalid"), .passed(.{ .cancelable = true }));
-    const generation = runtime.SlabAllocator.generationOf(event);
-    defer event.releaseIfUnwrapped(generation);
-    _ = try @import("dom").fire_event.dispatchTrusted(target, event);
-    return false;
+    return @import("html").forms.checkValidity(target, try get_willValidate(instance), (try getInternal(instance)).validity_flags);
 }
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    // Same observable result/event; the host supplies any validation UI.
-    return call_checkValidity(instance);
+    const target = try formAssociatedTarget(instance);
+    return @import("html").forms.reportValidity(target, try get_willValidate(instance), (try getInternal(instance)).validity_flags);
 }
 
 /// Operation: setFormValue

@@ -21,8 +21,8 @@ pub const InternalState = struct {};
 
 /// Operation: getBoxQuads
 pub fn call_getBoxQuads(instance: *runtime.Instance, options: webidl.Opt(dictionaries.BoxQuadOptions)) anyerror!runtime.JSValue {
+    _ = instance;
     _ = options;
-    if (instance.stateAs(interfaces.CSSPseudoElement.State) != null) return error.NotImplemented;
     // Requires layout engine - return undefined
     return runtime.JSValue.jsUndefined;
 }

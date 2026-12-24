@@ -10,14 +10,15 @@
 //! adapter's: the generated binding marks the template undetectable and
 //! callable, and the call runs `call_item`.
 //!
-//! The collection names its root Document by a link (instance and slab
-//! generation), not a hold: the Document keeps the collection
-//! (Document.get_all's `all_collection_kept`, for its whole life), so a
-//! counted hold back on the Document would be a native cycle neither could
-//! leave (leak2_fresh_result_wrap_failure_test's sweep found it: a
-//! `new Document().all` whose wrap failed was owned by nothing). This is the
-//! ownership the collection had before it had a root; a collection whose
-//! Document is gone answers as an empty one. It reads the root's descendants
+//! The collection HOLDS its root Document, as an HTMLCollection holds its
+//! root (GitHub #312): script that keeps only `d.all` keeps `d`. The Document
+//! has no copy of its own. Its generated [SameObject] cache names the
+//! collection weakly, and the Document's wrapper keeps it by an edge once
+//! script has read it (dom.same_object_cache.madeHolder; codegen
+//! same_object_children.zig), so the two are no cycle that neither could
+//! leave. WebKit's HTMLCollection has a `Ref<ContainerNode> m_ownerNode`,
+//! Blink's a traced `Member<ContainerNode> owner_node_`, Gecko's
+//! HTMLAllCollection a `RefPtr<Document> mDocument`. It reads the root's descendants
 //! through a live_collections.IndexCache, so an indexed loop over an
 //! unchanged tree is linear (Blink's CollectionIndexCache).
 
@@ -41,11 +42,17 @@ pub const ImplError = error{ InvalidStateError, IndexSizeError, OutOfMemory };
 pub const construction_args = .{"all_root"};
 
 pub const InternalState = struct {
-    /// The root Document, while it is the object at that address.
-    root: ?live_collections.Link = null,
+    /// The root Document, held for the collection's life.
+    root: dom.node_holds.NodeMemberHold = .{},
     /// The root's descendant elements' count and the last element read, valid
     /// while the root's tree version is unmoved.
     cache: live_collections.IndexCache = .{},
+
+    /// runtime.VTable.trace_held_nodes: the root, as HTMLCollection's.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const self = getInternal(instance) orelse return;
+        self.root.trace(tracer);
+    }
 };
 
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
@@ -60,21 +67,21 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     const internal = try runtime.arenaOf(instance).create(InternalState);
     internal.* = .{};
     state.own._internal = internal;
-    if (@hasField(@TypeOf(args), "all_root")) internal.root = live_collections.Link.to(args.all_root);
+    if (@hasField(@TypeOf(args), "all_root")) internal.root.take(instance, args.all_root, live_collections.root_slot);
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.stateAs(State) orelse return;
     const internal = state.own._internal orelse return;
     state.own._internal = null;
+    internal.root.release(instance, live_collections.root_slot);
     runtime.arenaOf(instance).destroy(InternalState, internal);
 }
 
 /// The root Document, while it lives.
 fn rootOf(instance: *runtime.Instance) ?*runtime.Instance {
     const internal = getInternal(instance) orelse return null;
-    const link = internal.root orelse return null;
-    return link.get();
+    return internal.root.get();
 }
 
 /// The elements the collection represents, in tree order: the root's

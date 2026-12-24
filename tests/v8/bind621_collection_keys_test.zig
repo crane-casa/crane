@@ -259,6 +259,52 @@ test "a script property a supported name later covers is listed once, as the nam
     );
 }
 
+test "a name that is a number is listed once, and not at all where it is an index of the collection" {
+    // WebIDL 3.9.6 step 3 lists the visible names, and an index of the collection is an own property of it, which hides a name
+    // (3.9.7 step 2). V8 takes a name that is an array index for a number in the indexed enumerator's answer, and for a string
+    // in the named one's: two keys of the one name (GitHub #966). Chrome 160 lists "7" once and "0" twice.
+    var page = try Page.make();
+    defer page.end();
+    try page.expectOk(
+        \\(() => {
+        \\  const failures = [], box = make('div');
+        \\  // An attribute with such a name is the parser's to make.
+        \\  box.innerHTML = '<p id=d 7=x a=y 0=z 07=v 4294967294=t 4294967295=u></p>';
+        \\  const paragraphs = ids => make('div', {}, ...ids.map(id => make('p', { id }))).children;
+        \\  const kinds = {
+        \\    attributes: [box.firstChild.attributes, 7, ['id', '7', 'a', '07', '4294967294', '4294967295']],
+        \\    children: [paragraphs(['7', 'a', '0', '07', '2']), 5, ['7', 'a', '07']],
+        \\    // A text with half a surrogate pair sends the names the other way.
+        \\    'half a pair': [paragraphs(['7', '\ud800', '0', '2']), 4, ['7', '\ud800']],
+        \\    'one index alone': [paragraphs(['0']), 1, []],
+        \\    'one name alone': [paragraphs(['1']), 1, ['1']],
+        \\    elements: [make('form', {}, make('input', { name: '9' }), make('input', { id: '1' })).elements, 2, ['9']],
+        \\    options: [make('select', {}, make('option', { id: '5' })).options, 1, ['5']],
+        \\  };
+        \\  for (const kind in kinds) {
+        \\    const [list, count, names] = kinds[kind], indices = Array.from({ length: count }, (_, i) => String(i));
+        \\    const check = (own, symbols) => {
+        \\      const same = (what, got, want) => { if (show(got) !== show(want)) failures.push(kind + ', ' + what + ': [' + show(got) + '] is not [' + show(want) + ']'); };
+        \\      const seen = [];
+        \\      for (const key in list) seen.push(key);
+        \\      same('Reflect.ownKeys', Reflect.ownKeys(list), [...indices, ...names, ...own, ...symbols]);
+        \\      same('Object.getOwnPropertyNames', Object.getOwnPropertyNames(list), [...indices, ...names, ...own]);
+        \\      same('Object.keys', Object.keys(list), [...indices, ...own.filter(k => k !== 'hidden')]);
+        \\      same('for-in', seen.filter(k => !(k in Object.getPrototypeOf(list))), [...indices, ...own.filter(k => k !== 'hidden')]);
+        \\      same('ownKeys of a Proxy', Reflect.ownKeys(new Proxy(list, {})), [...indices, ...names, ...own, ...symbols]);
+        \\    };
+        \\    check([], []);
+        \\    const symbol = dress(list);
+        \\    check(['own', 'hidden', 'last'], [symbol]);
+        \\    // A read of another collection between two of this one.
+        \\    Object.keys(kinds.children[0]);
+        \\    check(['own', 'hidden', 'last'], [symbol]);
+        \\  }
+        \\  return failures.join('\n') || 'ok';
+        \\})()
+    );
+}
+
 /// What a session's channel received, in order.
 const Received = struct {
     messages: std.ArrayListUnmanaged([]u8) = .empty,

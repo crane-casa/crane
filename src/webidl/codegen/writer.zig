@@ -5748,6 +5748,16 @@ pub fn writeDirectMembers(
         try writeDirectMember(writer, impl_name, op.mixin, "", name, "_run", &any);
         try writeDirectMember(writer, impl_name, op.mixin, "", name, "_place", &any);
     }
+    for (own_operations) |op| {
+        if (!op.static or op.mixin != null or !direct_members.has(&direct_members.statics, definer, op.name orelse continue)) continue;
+        var overloads: usize = 0;
+        for (overload_ops) |other| overloads += @intFromBool(other.static and other.mixin == null and std.mem.eql(u8, other.name orelse continue, op.name.?));
+        if (direct_members.staticRefusal(op, overloads)) |why| {
+            std.debug.print("codegen: direct_members.zig: {s}.{s} cannot be a direct static: {s}\n", .{ definer, op.name.?, why });
+            return error.DirectMember;
+        }
+        try writeDirectMember(writer, impl_name, null, "static_", op.name.?, "", &any);
+    }
     if (any) try writer.writeAll("\n");
 }
 
@@ -6587,7 +6597,7 @@ pub fn writeDelegateFunctions(
         // `answerKept`): of the node, for a cache in its rare data, else of the
         // State. A nullable attribute's cache holds null as a value, so its
         // getter reads it alone.
-        const collection = if (same_object_children.lookup(attr.mixin orelse options.owner.interface_name, attr.name)) |entry| entry.collection else false;
+        const holds_owner = same_object_children.holdsOwner(attr.mixin orelse options.owner.interface_name, attr.name, attr.idlType.type);
         const keeps = caches and !is_nullable and std.mem.eql(u8, return_type, "*runtime.Instance");
         // One its impl keeps itself: the impl says where, or a read of it is the getter's whole.
         if (place == .impl) try writer.print("    pub const kept_{s} = if (@hasDecl({s}, \"kept_{s}\")) {s}.kept_{s} else {{}};\n\n", .{ sanitized_name, member_impl, sanitized_name, member_impl, sanitized_name });
@@ -6664,8 +6674,8 @@ pub fn writeDelegateFunctions(
             // [SameObject] - Cache the result and return same instance every time
             const child_entry = same_object_children.lookup(attr.mixin orelse options.owner.interface_name, attr.name);
             const names_child = std.mem.eql(u8, return_type, "*runtime.Instance");
-            if (collection and is_nullable) {
-                std.debug.print("codegen: {s}.{s}: a live collection's [SameObject] cache is never nullable\n", .{ options.owner.interface_name, attr.name });
+            if (holds_owner and is_nullable) {
+                std.debug.print("codegen: {s}.{s}: the [SameObject] cache of a child that holds its owner is never nullable\n", .{ options.owner.interface_name, attr.name });
                 return error.SameObjectChild;
             }
             try writer.writeAll("        const state = instance.getState(State);\n");
@@ -6700,7 +6710,7 @@ pub fn writeDelegateFunctions(
             // to its owner (dom.same_object_cache.made, Made; codegen
             // same_object_children.zig).
             if (std.mem.eql(u8, return_type, "*runtime.Instance")) {
-                const keep = if (collection) "madeCollection" else "made";
+                const keep = if (holds_owner) "madeHolder" else "made";
                 if (same_object_children.inFieldsOf(attr.mixin orelse options.owner.interface_name, attr.name)) |fields| {
                     try writer.print("        try @import(\"dom\").same_object_cache.madeInFields(instance, value, \"{s}\", {d}, {d}, ", .{ sanitized_name, fields.owner, fields.object });
                 } else if (is_nullable) {
