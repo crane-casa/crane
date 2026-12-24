@@ -86,6 +86,23 @@ test "bst598 edited rules: a rule that comes, goes or is written to has the elem
     try helpers.onFreshThread(counted);
 }
 
+/// A rule goes in, then the element that it is for, and both stay: what CSS-in-JS libraries do for each new component. Nothing else changed since the
+/// page's styles were read, so nobody has asked yet what the sheets' selectors name.
+fn staying() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup);
+    try countOf(page, "five rules, each with its element", "for (let i = 0; i < 5; i++) { own.insertRule('.stay' + i + ' { height: 9px }', 1); const e = document.createElement('div'); e.className = 'stay' + i; main.append(e); is('its height', getComputedStyle(e).height, '9px'); }", 30);
+    const tree = try helpers.Page.open();
+    defer tree.close();
+    try tree.run(setup);
+    try countOf(tree, "five of a tree", "for (let i = 0; i < 5; i++) { inner.insertRule('.stay' + i + ' { height: 9px }', 1); const e = document.createElement('p'); e.className = 'stay' + i; root.append(e); is('its height', getComputedStyle(e).height, '9px'); }", 30);
+}
+
+test "bst598 edited rules: a rule and the element that it is for come one after another, and no other element is resolved" {
+    try helpers.onFreshThread(staying);
+}
+
 fn measured() !void {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const page = try helpers.Page.open();
@@ -106,6 +123,24 @@ fn measured() !void {
     const again = platform.adapter.layoutFullPasses(bp) - whole;
     if (again != 0) std.debug.print("{d} layouts of the whole page in {d} passes\n", .{ again, platform.adapter.layoutPasses(bp) - passes });
     try testing.expectEqual(@as(u64, 0), again);
+}
+
+/// `staying`, measured.
+fn stayingMeasured() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup);
+    try page.run("main.style.padding = '1px'; globalThis.high = main.offsetHeight;");
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const bp = html.platform_state.of(realm) orelse return error.NoBrowserPlatform;
+    const whole = platform.adapter.layoutFullPasses(bp);
+    try page.run("for (let i = 1; i < 6; i++) { own.insertRule('.stay' + i + ' { height: 20px }', 1); const e = document.createElement('div'); e.className = 'stay' + i; main.append(e); is('its height', e.offsetHeight, 20); is('the page', main.offsetHeight, high + 20 * i); }");
+    try testing.expectEqual(@as(u64, 0), platform.adapter.layoutFullPasses(bp) - whole);
+}
+
+test "bst598 edited rules: a rule and the element that it is for are laid out with no other box" {
+    try helpers.onFreshThread(stayingMeasured);
 }
 
 test "bst598 edited rules: the layout after an edit is of the boxes that it reaches" {

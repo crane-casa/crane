@@ -8634,6 +8634,18 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
     if (!engine.declaresAnimations() and record.mayAnimate()) engine.noteAnimationDeclaration(document);
 }
 
+/// A rule of `record` is about to come, go or be written to, the first since the
+/// sheet was compiled: what the selectors of the active sheets name is read now,
+/// if nobody had it read, while what was compiled of them is whole. Libraries that
+/// write CSS from script insert a rule and then the element that it is for, and
+/// that element asks before the sheets are built again (`invalidationFeatures`).
+/// The names stay for the next such rule, which adds its own (`extendFeatures`).
+pub fn sheetAboutToChange(record: *SheetRecord) void {
+    const document = sheetDocument(record) orelse return;
+    const engine = hooks.engineOf(document) orelse return;
+    if (engine.active != null) _ = engine.invalidationFeatures() catch return;
+}
+
 /// DOM "handle attribute changes" (the Element interface's owner calls it
 /// for every attribute change, after the node document's tree version
 /// moved for it): the style invalidation's (invalidation.zig), in a document
