@@ -65,7 +65,7 @@ pub const StyleBlock = struct {
         self.sheet = null;
         const document = self.sheet_document;
         self.sheet_document = null;
-        if (record.owner_node) |element| releaseSweptSheet(element, record, document, self.sheet_document_generation);
+        if (record.owner_node != null) releaseSweptSheet(record, document, self.sheet_document_generation);
     }
 };
 
@@ -84,10 +84,10 @@ pub const StyleBlock = struct {
 /// document's realm, which a Browser's end has freed; nor the CSSOM
 /// object's owner edge (`ownerReleased`), an engine edge that ends with the
 /// agent.
-pub fn releaseSweptSheet(owner: *runtime.Instance, record: *dom_module.style.SheetRecord, document: ?*runtime.Instance, generation: u64) void {
+pub fn releaseSweptSheet(record: *dom_module.style.SheetRecord, document: ?*runtime.Instance, generation: u64) void {
     if (document) |registered| {
         if (runtime.SlabAllocator.generationOf(registered) == generation) {
-            if (dom_module.style.engine.engineOf(registered)) |engine| engine.ownerSwept(owner);
+            if (dom_module.style.engine.engineOf(registered)) |engine| engine.ownerSwept(record);
         }
     }
     record.detach();
@@ -179,7 +179,7 @@ fn createSheet(element: *runtime.Instance, internal: *StyleBlock, document: *run
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
-    if (dom_module.style.engine.engineOf(document)) |engine| try engine.addOwner(document, element);
+    if (dom_module.style.engine.engineOf(document)) |engine| try engine.addOwner(document, record);
 }
 
 /// HTML step 2, "remove the CSS style sheet in question" (CSSOM "remove a
@@ -189,7 +189,7 @@ pub fn removeSheet(element: *runtime.Instance, internal: *StyleBlock) void {
     internal.sheet = null;
     if (internal.sheet_document) |document| {
         if (runtime.SlabAllocator.generationOf(document) == internal.sheet_document_generation) {
-            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(document, element);
+            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(document, record);
         }
     }
     internal.sheet_document = null;

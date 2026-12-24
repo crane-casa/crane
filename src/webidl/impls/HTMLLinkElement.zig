@@ -116,7 +116,7 @@ fn sweepLive(scope: *runtime.BrowserScope) void {
         const internal = state.own._internal orelse continue;
         if (internal.sheet) |record| {
             internal.sheet = null;
-            style_block.releaseSweptSheet(instance, record, internal.sheet_document, internal.sheet_document_generation);
+            style_block.releaseSweptSheet(record, internal.sheet_document, internal.sheet_document_generation);
             internal.sheet_document = null;
         }
         runtime.arenaOf(instance).destroy(InternalState, internal);
@@ -541,7 +541,7 @@ fn sheetArrived(element: *runtime.Instance, text: []const u8, url: []const u8, o
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
-    if (dom_module.style.engine.engineOf(document)) |engine| engine.addOwner(document, element) catch {};
+    if (dom_module.style.engine.engineOf(document)) |engine| engine.addOwner(document, record) catch {};
 }
 
 /// CSSOM "remove a CSS style sheet" of the element's sheet, if it has one.
@@ -550,7 +550,7 @@ fn removeSheet(element: *runtime.Instance, internal: *InternalState) void {
     internal.sheet = null;
     if (internal.sheet_document) |document| {
         if (runtime.SlabAllocator.generationOf(document) == internal.sheet_document_generation) {
-            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(document, element);
+            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(document, record);
         }
     }
     internal.sheet_document = null;

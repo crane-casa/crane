@@ -94,6 +94,10 @@ pub const SheetRecord = struct {
     /// CSSOM "owner node": the element the sheet is associated with, a raw
     /// back link (the element holds this record); null once removed.
     owner_node: ?*runtime.Instance = null,
+    /// Where the sheet is among those of its document's owners: its entry's
+    /// rank in the style engine's list (engine.zig `SheetOwner`), which holds
+    /// a count of it; 0 while it is in none.
+    owner_rank: u64 = 0,
     /// CSSOM "owner CSS rule": the @import rule whose sheet this is, a raw
     /// back link (the rule holds this record); its parent sheet is this
     /// sheet's "parent CSS style sheet".
