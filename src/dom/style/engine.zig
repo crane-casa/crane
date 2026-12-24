@@ -7886,6 +7886,57 @@ fn activeDeclaresAnimations(active: *const Active) bool {
     return false;
 }
 
+/// Whether `target` may have a scroll-margin or a scroll-padding: it is an element, and
+/// a rule of its document's sets one, its own style attribute does, or something is
+/// animated.
+/// Where none does they are the initial values (the user agent's sheets set none, a
+/// test in ua_sheet.zig holds), and nobody needs its style to know:
+/// what brings an element into view asks for both, and focus() has just given it
+/// another state, so that its style would be made anew for the question (GitHub
+/// #1020).
+pub fn maySetScrollSides(target: *runtime.Instance) bool {
+    const node = instance_bridge.getNodeBase(target) orelse return true;
+    // A text is brought into view too (CDP's DOM.scrollIntoViewIfNeeded).
+    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
+    const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return true;
+    const engine = hooks.engineOf(document) orelse return true;
+    const active = engine.ensureActive(document) catch return true;
+    for (active.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
+    for (active.scopes.items) |scope| for (scope.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
+    const registry = @import("../animations/registry.zig").of(document.ctx) orelse return true;
+    if (registry.animations.items.len != 0) return true;
+    const state = element_style.existingOfNode(node) orelse return element_style.hasStyleAttribute(target);
+    if (state.inline_state != .parsed) return element_style.hasStyleAttribute(target);
+    return if (state.inline_block) |*block| setsScrollSides(block) else false;
+}
+
+pub fn setsScrollSides(block: *const css.declarations.DeclarationBlock) bool {
+    for (block.entries.items) |*entry| if (entry.* == .typed) switch (entry.typed.longhand) {
+        .scroll_margin_top, .scroll_margin_right, .scroll_margin_bottom, .scroll_margin_left, .scroll_margin_block_start, .scroll_margin_block_end, .scroll_margin_inline_start, .scroll_margin_inline_end, .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom, .scroll_padding_left, .scroll_padding_block_start, .scroll_padding_block_end, .scroll_padding_inline_start, .scroll_padding_inline_end => return true,
+        else => {},
+    };
+    return false;
+}
+
+pub fn ruleSetsScrollSides(rule: *style_rules.Rule) bool {
+    if (rule.block()) |block| if (setsScrollSides(block)) return true;
+    if (rule.data == .import) if (rule.data.import.child) |child| {
+        if (sheetSetsScrollSides(child)) return true;
+    };
+    if (rule.children()) |children| for (children.items) |child| {
+        if (ruleSetsScrollSides(child)) return true;
+    };
+    return false;
+}
+
+/// Every rule asked: `SheetRecord.maySetScrollSides` keeps the answer. One whose
+/// text is not parsed yet may.
+pub fn sheetSetsScrollSides(record: *SheetRecord) bool {
+    const rules = if (record.rules) |list| list.items else return record.text != null;
+    for (rules) |rule| if (ruleSetsScrollSides(rule)) return true;
+    return false;
+}
+
 /// The document a change to `record` is reported to (animationsSheetChanged
 /// moves that document's sheets version): its outermost sheet's owner
 /// node's document, else that sheet's constructor document; null for a

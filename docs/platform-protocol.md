@@ -674,6 +674,13 @@ the adapters; `check-impls-boundary` rejects any other import) implements every 
 built-in platform aliases it (the user, 2026-12-15: on in every build; `-Dplatform-without=layout` compiles
 its consumers out).
 
+**The top layer** (CSS Position 4 3; GitHub #1048). A popover that shows, a modal dialog and a fullscreen element have
+their box where the element is in the tree, with `LayoutStyle.top_layer`, and so does their `::backdrop`, a node of its
+own (`LayoutNodeKind.backdrop`) that `children` lists first. Such a box is in the viewport or the initial containing
+block whatever is around it, nothing around it clips or moves it, and it is painted after the page. In which order,
+the source's optional `topLayer(document)` says: a change of that moves no box and is reported by nobody, so a
+renderer asks each time that it needs the order.
+
 **A pass that ran out of memory is not kept** (GitHub #635, [ruling lazy635-20]). A read Crane cannot make
 for lack of memory answers as if its node had nothing: a style read answers "no style" (so no box), the
 generated text answers empty, the pseudo-elements answer none. The source's optional

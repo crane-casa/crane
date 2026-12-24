@@ -113,6 +113,9 @@ pub const OutOfFlow = enum(u8) {
     absolute,
     fixed,
     fixed_held,
+    /// In the top layer, `position: absolute`: its containing block is the
+    /// initial one (CSS Position 4 3.1), whatever is around it.
+    page,
 
     /// Absolutely positioned (CSS 2 9.6), a fixed box too.
     pub fn isPositioned(self: OutOfFlow) bool {
@@ -308,10 +311,10 @@ pub const Box = struct {
         return @bitCast(std.hash.Wyhash.hash(0, text));
     }
 
-    /// Whether its element's children have no box: it is replaced, or a button
-    /// whose contents are its label.
+    /// Whether its element's children have no box: it is replaced, a button
+    /// whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
-        return self.replaced != .no or self.html_role == .input_button;
+        return self.replaced != .no or self.html_role == .input_button or self.html_role == .drawing;
     }
 
     pub fn isBlockLevel(self: *const Box) bool {
@@ -387,6 +390,9 @@ pub const HtmlRole = enum(u8) {
     /// An `<input>` that is a button (`type` submit, reset or button), whose
     /// label is its text (LayoutSource.text).
     input_button,
+    /// The svg element that is the root of its document: sized by its style, as
+    /// any root is, and what is in it is drawn, not laid out (SVG 2 7.2).
+    drawing,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -465,6 +471,10 @@ pub const Tree = struct {
     /// A `fixed_held` one was: few pages have one, and the extents look for
     /// one between it and what holds it only then.
     has_fixed_held: bool = false,
+    /// A box in the top layer was made in this tree.
+    has_top_layer: bool = false,
+    /// Those there are, in the order that `paint_order` has them.
+    top_order: std.ArrayList(LayoutNode) = .empty,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
     /// Each node's box.
@@ -520,6 +530,7 @@ pub const Tree = struct {
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
         self.styles.deinit(allocator);
+        self.top_order.deinit(allocator);
         if (self.paint_order) |order| allocator.free(order);
         self.* = .{};
     }
@@ -540,6 +551,7 @@ pub const Tree = struct {
         self.has_rtl = false;
         self.has_fixed = false;
         self.has_fixed_held = false;
+        self.has_top_layer = false;
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
         self.fragments.clearRetainingCapacity();
@@ -629,6 +641,7 @@ pub const Tree = struct {
     pub fn invalidatePaintOrder(self: *Tree, allocator: Allocator) void {
         if (self.paint_order) |order| allocator.free(order);
         self.paint_order = null;
+        self.top_order.clearRetainingCapacity();
     }
 
     /// Append `child` (unlinked) as `parent`'s last child.
@@ -789,6 +802,18 @@ pub const Tree = struct {
         return none;
     }
 
+    /// Whether nothing that is in the flow of `index`'s parent is before it there.
+    pub fn isFirstInFlow(self: *const Tree, index: Index) bool {
+        const parent = self.get(index).parent;
+        if (parent == none) return true;
+        var it = self.children(parent);
+        while (it.next()) |child| {
+            if (child == index) return true;
+            if (self.get(child).inFlow()) return false;
+        }
+        return true;
+    }
+
     /// The box whose overflow and whose clipping `index` is subject to first
     /// (CSS 2 10.1's containing block, CSS Overflow 3 2's "containing block
     /// chain"): its parent, for a box in the flow and a float; for an
@@ -801,7 +826,7 @@ pub const Tree = struct {
         const box = self.get(index);
         switch (box.out_of_flow) {
             .no, .float_left, .float_right => return box.parent,
-            .fixed => return none,
+            .fixed, .page => return none,
             .absolute => {
                 var at = box.parent;
                 while (at != none and !self.get(at).holdsPositioned()) at = self.get(at).parent;
@@ -999,8 +1024,13 @@ pub const StyleStore = struct {
     };
 
     pub fn deinit(self: *StyleStore, allocator: Allocator) void {
-        for (self.set.keys()) |shared| allocator.destroy(shared);
+        for (self.set.keys()) |shared| destroy(allocator, shared);
         self.set.deinit(allocator);
+    }
+
+    fn destroy(allocator: Allocator, shared: *Shared) void {
+        if (shared.style.step_count != 0) allocator.free(style_mod.stepsOf(&shared.style));
+        allocator.destroy(shared);
     }
 
     /// The kept style equal to `value`, one reference more.
@@ -1010,11 +1040,12 @@ pub const StyleStore = struct {
             entry.key_ptr.*.refs += 1;
             return &entry.key_ptr.*.style;
         }
-        const shared = allocator.create(Shared) catch |err| {
-            self.set.swapRemoveAt(entry.index);
-            return err;
-        };
+        errdefer self.set.swapRemoveAt(entry.index);
+        const shared = try allocator.create(Shared);
+        errdefer allocator.destroy(shared);
         shared.* = .{ .style = value.*, .refs = 1 };
+        // Its own: the source's are the next style's (LayoutStyle.steps).
+        if (value.step_count != 0) shared.style.steps = (try allocator.dupe(platform.LayoutStep, style_mod.stepsOf(value))).ptr;
         entry.key_ptr.* = shared;
         return &shared.style;
     }
@@ -1029,7 +1060,7 @@ pub const StyleStore = struct {
         shared.refs -= 1;
         if (shared.refs != 0) return;
         _ = self.set.swapRemoveAdapted(style, Adapted{});
-        allocator.destroy(shared);
+        destroy(allocator, shared);
     }
 
     pub fn count(self: *const StyleStore) usize {
@@ -1305,7 +1336,7 @@ pub const Builder = struct {
     /// declared [...] inline" (CSS Tables 3 2.1), as a button is in the browsers.
     pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, what: enum { other, line_break, button }) struct { Kind, OutOfFlow } {
         const out_of_flow: OutOfFlow = switch (style.position) {
-            .absolute => .absolute,
+            .absolute => if (style.top_layer) .page else .absolute,
             .fixed => .fixed,
             else => switch (style.float) {
                 .left => .float_left,
@@ -1358,7 +1389,9 @@ pub const Builder = struct {
         const is_br = html and std.mem.eql(u8, local, "br");
         const is_input = html and std.mem.eql(u8, local, "input");
         var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else .other;
-        const foreign_svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg") and parent != none;
+        const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
+        const foreign_svg = svg and parent != none;
+        if (svg and parent == none) role = .drawing;
         const reads_attributes = (html and readsAttributes(local)) or foreign_svg;
         // A customizable select (appearance: base-select) is no replaced
         // box: it lays out its own children (HTML 15.5.16).
@@ -1366,9 +1399,10 @@ pub const Builder = struct {
         const replaced: Replaced = if (base_select) .no else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
         if (is_input and replaced == .no and role == .other) role = .input_button;
         const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other);
+        if (style.top_layer) self.tree.has_top_layer = true;
         if (out_of_flow == .fixed) {
             self.tree.has_fixed = true;
-            if (self.tree.holderOfFixed(parent) != none) {
+            if (!style.top_layer and self.tree.holderOfFixed(parent) != none) {
                 out_of_flow = .fixed_held;
                 self.tree.has_fixed_held = true;
             }
@@ -1388,7 +1422,7 @@ pub const Builder = struct {
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
             return index;
         }
-        if (style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
+        if (role == .drawing or style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
         if (node_kind != .element or role == .input_button) {
             // A pseudo-element's generated text, or a button's label, read when
             // laid out.
@@ -1515,7 +1549,7 @@ pub const Builder = struct {
         // ::marker and ::before stand first, ::after last (LayoutSource.children).
         var first: usize = 0;
         while (first < children.len) : (first += 1) switch (self.reader.kind(children[first])) {
-            .marker, .before => parts[first] = children[first],
+            .backdrop, .marker, .before => parts[first] = children[first],
             else => break,
         };
         const last = if (children.len > first and self.reader.kind(children[children.len - 1]) == .after) children.len - 1 else children.len;
@@ -1589,7 +1623,7 @@ pub const Builder = struct {
                 const index = try self.append(parent, .{ .node = child, .node_kind = .text, .kind = .text, .style = parent_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
             },
-            .element, .before, .after, .marker => |kind| {
+            .element, .backdrop, .before, .after, .marker => |kind| {
                 if (self.depth >= max_depth) {
                     self.noBox(child);
                     return null;
@@ -1912,6 +1946,10 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.letter_spacing = parent.letter_spacing;
     style.word_spacing = parent.word_spacing;
     style.text_indent = parent.text_indent;
+    if (parent.text_indent.step_count != 0) {
+        style.steps = parent.steps;
+        style.step_count = parent.step_count;
+    }
     style.text_align = parent.text_align;
     style.text_transform = parent.text_transform;
     style.white_space_collapse = parent.white_space_collapse;

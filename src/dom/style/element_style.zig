@@ -320,8 +320,8 @@ pub const ElementStyle = struct {
 
     /// Whether a value the platform's layout reads of the element may have
     /// moved since its LayoutSource last answered it (GitHub #637): the
-    /// element's own style, each of its ::before, ::after and ::marker
-    /// boxes', and the HTML state its box takes (dom.layout_source
+    /// element's own style, each of its ::before, ::after, ::marker and
+    /// ::backdrop boxes', and the HTML state its box takes (dom.layout_source
     /// `elementState`). A resolution moves a bit when its values differ
     /// where the layout reads (dom.layout_source.layoutValuesDiffer) - Blink
     /// decides the same at its style recalc (ComputedStyle::
@@ -329,6 +329,8 @@ pub const ElementStyle = struct {
     /// and WebKit (Style::difference) too; the layout source's answers
     /// clear them. Every bit starts set: unknown is changed.
     pub const LayoutRead = packed struct(u8) {
+        /// The element's own, or its ::backdrop's: few have one, and there is no
+        /// room for its bit.
         own: bool = true,
         before: bool = true,
         after: bool = true,
@@ -376,11 +378,11 @@ pub const ElementStyle = struct {
 
         /// Pseudo-element `name`'s bit as it is in `was`.
         pub fn restorePseudo(self: *LayoutRead, name: []const u8, was: LayoutRead) void {
-            self.setPseudo(name, was.pseudoChanged(name));
+            if (std.mem.eql(u8, name, "backdrop")) self.own = was.own else self.setPseudo(name, was.pseudoChanged(name));
         }
 
         fn setPseudo(self: *LayoutRead, name: []const u8, value: bool) void {
-            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value;
+            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value else if (value and std.mem.eql(u8, name, "backdrop")) self.own = true;
         }
     };
 

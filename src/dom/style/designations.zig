@@ -13,7 +13,8 @@
 //! say here what moves from where to where. The elements whose state changes are those
 //! above the one that was designated, up to the first that is above the new one too, and the
 //! new one's. For each that a selector may ask for the state (style.invalidation.StateReads)
-//! the layout hears of it and of what the sheets reach from it.
+//! the layout hears of it and of what the sheets reach from it, when a rule for the state
+//! sets more than colours, a shadow or an outline (painted.zig).
 //!
 //! No style is marked for it. A mark says that a style may be another, and whoever waits for
 //! a change of the page would need an update to find that none is; the key says whether what
@@ -81,8 +82,8 @@ const Moving = struct {
     base: *NodeBase,
     engine: *StyleEngine,
     reads: invalidation.StateReads,
-    /// The document's layout is kept, and hears of the elements.
-    is_laid_out: bool,
+    /// The document's layout is kept, and hears of the elements: a box may be another one.
+    is_told: bool,
     /// The style of some element may be another for it.
     reached: bool = false,
 
@@ -90,7 +91,7 @@ const Moving = struct {
     fn begin(base: *NodeBase, state: Designation) ?Moving {
         const engine = invalidation.engineOfNode(base) orelse return null;
         const reads = invalidation.StateReads.of(engine, state) orelse return null;
-        return .{ .base = base, .engine = engine, .reads = reads, .is_laid_out = isLaidOut(base) };
+        return .{ .base = base, .engine = engine, .reads = reads, .is_told = reads.moves_boxes and isLaidOut(base) };
     }
 
     /// `element` has come to the state or lost it. One of another document, or of none, has no
@@ -99,13 +100,13 @@ const Moving = struct {
         const node = instance_bridge.getNodeBase(element) orelse return;
         if (!node.is_connected or node.getNodeDocument() != self.base or !self.reads.mayAsk(node)) return;
         self.reached = true;
-        if (self.is_laid_out and !self.reads.tell(self.base, node)) self.engine.layoutReadsAll();
+        if (self.is_told and !self.reads.tell(self.base, node)) self.engine.layoutReadsAll();
     }
 
     /// What moved cannot be told element by element: every style of the document may be another.
     fn everything(self: *Moving) void {
         self.reached = true;
-        if (self.is_laid_out) self.engine.layoutReadsAll();
+        if (self.is_told) self.engine.layoutReadsAll();
     }
 };
 

@@ -3,6 +3,7 @@
 //! same but where it shows the middle of an element that is in view by a small part.
 const std = @import("std");
 const testing = std.testing;
+const dom = @import("dom");
 const html = @import("html");
 const interfaces = @import("interfaces");
 const platform = @import("platform");
@@ -79,6 +80,13 @@ fn places() !void {
         .{ "return focused('', 'scroll-padding:30px 0 0 0', 0, 0)", "220,895 | t" },
         .{ "return focused('scroll-margin:0 0 50px 0', '', 0, 0)", "220,935 | t" },
         .{ "return focused('scroll-margin:0 0 50px 0', '', 290, 820)", "290,870 | t" },
+        // The same where a rule says so, and nothing has been said of it before: in a sheet that comes and goes, as a rule of one, as a declaration
+        // of a rule, in an adopted sheet, for the box around it; and in an animation.
+        .{ "const made = document.createElement('style'); made.textContent = '#t { scroll-margin-bottom: 50px }'; document.head.append(made); const said = focused('', '', 0, 0)[0]; made.remove(); return [said, focused('', '', 0, 0)[0]]", "220,935 | 220,910" },
+        .{ "const sheet = document.styleSheets[0]; sheet.insertRule('@media all { #t { scroll-margin-block-end: 50px } }', 0); const said = focused('', '', 0, 0)[0]; sheet.deleteRule(0); return [said, focused('', '', 0, 0)[0]]", "220,935 | 220,910" },
+        .{ "const sheet = document.styleSheets[0]; sheet.insertRule('#t { color: red }', 0); const was = focused('', '', 0, 0)[0]; sheet.cssRules[0].style.scrollMarginBottom = '50px'; const said = focused('', '', 0, 0)[0]; sheet.deleteRule(0); return [was, said]", "220,910 | 220,935" },
+        .{ "const sheet = new CSSStyleSheet(); sheet.replaceSync('#o { scroll-padding-top: 30px }'); document.adoptedStyleSheets = [sheet]; const said = focused('', '', 0, 0)[0]; document.adoptedStyleSheets = []; return [said, focused('', '', 0, 0)[0]]", "220,895 | 220,910" },
+        .{ "const o = box(); $('t').animate([{ scrollMarginBottom: '50px' }, { scrollMarginBottom: '50px' }], 1000).pause(); $('t').focus(); return [pos(o)]", "220,935" },
         // The page itself.
         .{ "put('<div style=\"height:2000px\"></div>' + button('t')); $('t').focus(); const a = scrollY; scrollTo(0, 2020 - innerHeight - 5); $('t').blur(); $('t').focus(); return [a == 2010 - innerHeight / 2, scrollY == 2020 - innerHeight]", "true | true" },
         .{ "put(button('t', 'position:fixed;top:5000px')); $('t').focus(); return [scrollY]", "0" },
@@ -180,24 +188,37 @@ test "the Tab key brings what it focuses into view, and a press does not move wh
     try helpers.onFreshThread(keys);
 }
 
-fn readsNothingAgain() !void {
+fn readsNothing() !void {
     const page = try helpers.Page.open();
     defer page.close();
     // Everything has had the focus once, and is in view.
     try page.run(
-        \\document.body.innerHTML = '<style>:focus { outline: 1px solid red; color: green }</style><input id=a value=x><input id=b type=submit><textarea id=c>x</textarea><button id=d>x</button><a id=e href="#">x</a>';
+        \\document.body.innerHTML = '<style id=s>:focus { outline: 1px solid red; color: green }</style><input id=a value=x><input id=b type=submit><textarea id=c>x</textarea><button id=d>x</button><a id=e href="#">x</a>';
         \\globalThis.around = () => { for (const id of 'abcdedcba') document.getElementById(id).focus(); };
         \\around(); around();
     );
-    const browser = html.platform_state.of(page.browser.getRealm() orelse return error.NoRealm) orelse return error.NoPlatform;
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const browser = html.platform_state.of(realm) orelse return error.NoPlatform;
+    const styles = dom.animations.registry.of(realm) orelse return error.NoRegistry;
     const before = platform.adapter.layoutStyleRechecks(browser);
-    try page.run("around(); around();");
+    var made: [2]u64 = undefined;
+    for (&made, [_][]const u8{ "for (let i = 0; i < 5; i++) around();", "for (let i = 0; i < 50; i++) around();" }) |*count, source| {
+        const serial = styles.style_serial;
+        try page.run(source);
+        count.* = styles.style_serial - serial;
+    }
     const after = platform.adapter.layoutStyleRechecks(browser);
-    try testing.expect(after.skipped > before.skipped);
-    try testing.expectEqual(before.full, after.full);
+    // What the rules for the focus set is painted: no layout is told, and no focus() makes a style (the next update makes the one of the
+    // element that has it then).
+    try testing.expectEqual(before, after);
+    try testing.expectEqual(made[0], made[1]);
+    // A rule that sets a length: each of the two is read again, and the boxes are where it has them.
+    try page.run("document.getElementById('s').textContent = ':focus { height: 60px }'; around();");
+    try expect(page, "const tall = () => ['a', 'b', 'c', 'd'].map(id => document.getElementById(id).offsetHeight >= 60).join(); document.getElementById('b').focus(); const one = tall(); document.getElementById('d').focus(); one + ' ' + tall()", "false,true,false,false false,false,false,true");
+    try testing.expect(platform.adapter.layoutStyleRechecks(browser).full > after.full);
 }
 
-test "focus() among fields asks what their styles are to the layout, and reads none again where nothing is another" {
+test "focus() among fields asks nothing of their styles where its rules only paint, and asks again where one sets a length (GitHub #1020)" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
-    try helpers.onFreshThread(readsNothingAgain);
+    try helpers.onFreshThread(readsNothing);
 }

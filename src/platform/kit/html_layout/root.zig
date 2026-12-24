@@ -562,6 +562,7 @@ pub const Layout = struct {
                         .before => "::before",
                         .after => "::after",
                         .marker => "::marker",
+                        .backdrop => "::backdrop",
                         else => names.src.name(names.src.context, node, &namespace).slice(),
                     };
                 }
@@ -734,12 +735,33 @@ pub const Layout = struct {
         return null;
     }
 
+    /// `tree`'s painting order as it is now. Nobody reports that the top layer
+    /// has another order, which moves no box: the source is asked where a box is
+    /// in it.
+    fn bringOrder(self: *Layout, document: LayoutNode, tree: *box_tree.Tree) Allocator.Error!void {
+        var few: [16]LayoutNode = undefined;
+        var top_layer: []LayoutNode = few[0..0];
+        defer if (top_layer.len > few.len) self.allocator.free(top_layer);
+        if (tree.has_top_layer) if (self.source) |src| if (src.topLayer) |ask| {
+            const count = ask(src.context, document, &few, few.len);
+            top_layer = if (count <= few.len) few[0..count] else many: {
+                const all = try self.allocator.alloc(LayoutNode, count);
+                break :many all[0..@min(count, ask(src.context, document, all.ptr, count))];
+            };
+            if (tree.paint_order != null and !std.mem.eql(u64, std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(top_layer)), std.mem.bytesAsSlice(u64, std.mem.sliceAsBytes(tree.top_order.items)))) tree.invalidatePaintOrder(self.allocator);
+        };
+        if (tree.paint_order != null) return;
+        tree.top_order.clearRetainingCapacity();
+        try tree.top_order.appendSlice(self.allocator, top_layer);
+        tree.paint_order = try hit_test.paintOrder(tree, top_layer, self.allocator);
+    }
+
     pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
         const doc = self.ensure(document) orelse return allocator.alloc(LayoutNode, 0);
         // CSSOM View 5 step 1: a point outside the viewport hits nothing.
         if (point.x < 0 or point.y < 0 or point.x >= doc.frame.viewport.width or point.y >= doc.frame.viewport.height or doc.tree.root == box_tree.none)
             return allocator.alloc(LayoutNode, 0);
-        if (doc.tree.paint_order == null) doc.tree.paint_order = hit_test.paintOrder(&doc.tree, self.allocator) catch return error.OutOfMemory;
+        self.bringOrder(document, &doc.tree) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
         hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;

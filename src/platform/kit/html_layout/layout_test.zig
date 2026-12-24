@@ -271,6 +271,32 @@ test "text-align and text-indent place a line; line-height sets its height aroun
     try testing.expectEqual(@as(f64, 15), (try f.rect(span2)).x);
 }
 
+test "an indent is of the first line of a block, not of one after a block in it, and is in a width from its text (CSS Text 3 8.1; GitHub #1091)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var around = test_tree.block();
+    around.text_indent = LayoutLength.fixed(15);
+    const div = try f.tree.element(body, "div", around);
+    const first = try f.tree.element(div, "span", test_tree.inlineBox());
+    _ = try f.tree.text(first, "X");
+    _ = try f.tree.element(div, "p", sized(test_tree.block(), 10, 10));
+    const after = try f.tree.element(div, "span", test_tree.inlineBox());
+    _ = try f.tree.text(after, "X");
+    var float = around;
+    float.float = .left;
+    const wide = try f.tree.element(body, "div", float);
+    _ = try f.tree.text(wide, "XX X");
+    float.text_indent = LayoutLength.fixed(-35);
+    const narrow = try f.tree.element(body, "div", float);
+    _ = try f.tree.text(narrow, "XX X");
+    f.start();
+    try testing.expectEqual(@as(f64, 15), (try f.rect(first)).x);
+    try testing.expectEqual(@as(f64, 0), (try f.rect(after)).x);
+    try testing.expectEqual(@as(f64, 55), (try f.rect(wide)).width);
+    try testing.expectEqual(@as(f64, 5), (try f.rect(narrow)).width);
+}
+
 test "an inline-block shrinks to fit and sits on the baseline; an image takes its natural size (CSS 2 10.3.9, 10.8.1)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -2671,6 +2697,33 @@ test "a button made with <input> is as large as what it says (HTML 15.5.12; GitH
     try testing.expectEqual(@as(?u64, button), try f.hit(25, 5));
 }
 
+test "the root of a drawing has a box, and nothing in it has; its client box is the viewport's (SVG 2 7.2, CSSOM View 6; GitHub #1118)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const root_node = try f.tree.element(TestTree.document.id, "svg", sized(test_tree.block(), 200, 100));
+    f.tree.at(root_node).namespace = .svg;
+    var shapes: [2]u64 = undefined;
+    for (&shapes) |*shape| {
+        shape.* = try f.tree.element(root_node, "g", test_tree.inlineBox());
+        f.tree.at(shape.*).namespace = .svg;
+        _ = try f.tree.text(shape.*, "XXXX");
+    }
+    f.start();
+    try expectRect(.{ .x = 0, .y = 0, .width = 200, .height = 100 }, try f.rect(root_node));
+    for (shapes) |shape| try testing.expectError(error.NoBox, f.rect(shape));
+    try testing.expectEqual(@as(usize, 1), f.layout.documents.get(TestTree.document.id).?.tree.liveCount());
+    const box = f.layout.layoutBox(TestTree.document, .{ .id = root_node }).?;
+    try testing.expectEqual(f.tree.viewport.width, box.client.width);
+    try testing.expectEqual(f.tree.viewport.height, box.client.height);
+    // A shape that comes, and one that goes, make no box either.
+    const more = try f.tree.element(root_node, "rect", test_tree.block());
+    f.layout.invalidate(TestTree.document, .{ .id = root_node }, .inserted, .{ .id = more });
+    f.tree.remove(shapes[0]);
+    f.layout.invalidate(TestTree.document, .{ .id = root_node }, .removed, .{ .id = shapes[0] });
+    try expectRect(.{ .x = 0, .y = 0, .width = 200, .height = 100 }, try f.rect(root_node));
+    try testing.expectEqual(@as(usize, 1), f.layout.documents.get(TestTree.document.id).?.tree.liveCount());
+}
+
 test "boxes that white-space keeps on one line are on one line, and count as one in the width of what is around them (CSS Text 3 5.1, CSS Sizing 3 5.1)" {
     for ([_]bool{ false, true }) |wraps| {
         var f = try Fixture.init();
@@ -2782,4 +2835,46 @@ test "an absolutely positioned box without insets stands from the right in a rig
         // The line is 150 wide, from 50 on: 10 of it for the indent, and half of the rest.
         try expectRect(.{ .x = if (ltr) 130 else 100, .y = 100, .width = 20, .height = 5 }, try f.rect(alone));
     }
+}
+
+test "the boxes of the top layer are above the page, in the order that the source has their elements in, each on its backdrop (CSS Position 4 3; GitHub #1048)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = sized(test_tree.block(), 100, 100);
+    style.position = .absolute;
+    style.z_index_auto = false;
+    style.z_index = 9;
+    const page = try f.tree.element(body, "div", style);
+    // A box that clips, holds what is absolute in it and is moved.
+    var holder = sized(test_tree.block(), 10, 10);
+    holder.position = .fixed;
+    holder.inset[3] = LayoutLength.fixed(300);
+    holder.overflow_x = .hidden;
+    holder.overflow_y = .hidden;
+    const around = try f.tree.element(body, "div", holder);
+    var top = sized(test_tree.block(), 50, 50);
+    top.position = .fixed;
+    top.top_layer = true;
+    top.inset[3] = LayoutLength.fixed(20);
+    const one = try f.tree.element(around, "div", top);
+    top.position = .absolute;
+    const two = try f.tree.element(around, "div", top);
+    var behind = sized(test_tree.block(), 90, 90);
+    behind.position = .fixed;
+    behind.top_layer = true;
+    try f.tree.insertBefore(two, try f.tree.create(.{ .kind = .backdrop, .style = behind }), 0);
+    // The first of them has no insets down: zero, not where it was met.
+    try f.tree.top_layer.appendSlice(testing.allocator, &.{ one, two });
+    f.start();
+    try expectRect(.{ .x = 20, .y = 0, .width = 50, .height = 50 }, try f.rect(one));
+    try expectRect(.{ .x = 20, .y = 0, .width = 50, .height = 50 }, try f.rect(two));
+    try testing.expectEqual(@as(?u64, two), try f.hit(25, 5));
+    // Beside both, on the second one's backdrop.
+    try testing.expectEqual(@as(?u64, two), try f.hit(5, 5));
+    try testing.expectEqual(@as(?u64, page), try f.hit(95, 95));
+    // Another order, which nothing reports.
+    std.mem.swap(u64, &f.tree.top_layer.items[0], &f.tree.top_layer.items[1]);
+    try testing.expectEqual(@as(?u64, one), try f.hit(25, 5));
+    try testing.expectEqual(@as(?u64, two), try f.hit(5, 5));
 }

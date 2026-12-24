@@ -240,7 +240,7 @@ test "a write to an element's state moves the stamp: focus, target, form control
     defer p.close();
     try p.run("customElements.define('x-s', class extends HTMLElement { constructor() { super(); window.internals = this.attachInternals(); } })");
     // The page is laid out: focus() and a fragment lay it out, to bring an element into view (GitHub #1019, #1020), and from then on what a state
-    // reaches is told to the layout, which `state_changes` counts.
+    // reaches is told to the layout, where its rules set more than what is painted: `state_changes` counts that, and each element that a state goes to.
     try p.run("document.body.offsetHeight");
     try p.expectRows(&.{
         .{ .id = "r1", .before = red, .write = "$('r1').focus()", .after = blue, .moves = "singletons focused focus_matches state_changes" },

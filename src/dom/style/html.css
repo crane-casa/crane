@@ -94,6 +94,13 @@ dialog:modal {
  max-width: calc(100% - 6px - 2em);
  max-height: calc(100% - 6px - 2em);
 }
+/* CSS Position 4 §3.2: "User agents should contain the following rules in a
+   UA-level style sheet". Of an svg and a math element, which are in the top
+   layer in fullscreen alone, in fullscreen.css. */
+::backdrop {
+ position: fixed;
+ inset: 0;
+}
 dialog::backdrop {
  background: rgba(0,0,0,0.1);
 }
