@@ -407,6 +407,7 @@ touched: both its sides run the harness of one tree.
 | `style.rule-insert-nested` | the same with four rules that have rules in them | |
 | `style.rule-change` | `rule.style.color =` of one of the 1,000, two values in turn | |
 | `style.rule-insert-read` | the rule of `style.rule-insert`, an element's `getComputedStyle().display`, and the rule's end: the sheet's index is made again at each | |
+| `style.rules-read` | `selectorText` and `style.length` of each of the 1,000 rules, as a tool reads a page's styles (GitHub #621) | |
 | `style.sheet-text` | `new CSSStyleSheet()`, `replaceSync()` of a text of three rules and `cssRules.length`: the parser of every `<style>` and `<link>` (GitHub #1042) | |
 | `style.sheet-text-1000` | the same with 1,000 rules as three widely used sheets have them, two of five in an `@media`: the parse of 62 KB | |
 | `style.adopted-set` | `document.adoptedStyleSheets =` one of two 4-sheet arrays, in turn: the observable array attribute's setter (the sequence conversion, then set the length to 0 and the set steps per sheet; lanes hleakcss1 and oarray2, 2026-11-29) | |

@@ -242,13 +242,14 @@ const Reader = struct {
         // Past the bound a rule's block is the enclosing one's (css.rules).
         if (self.depth >= css.rules.max_nested_blocks) return .tokens;
         const a = options.parse.allocator;
-        const counts = if (readsPlainly(&options)) selector.plain.Counts.of(self.text[at..], options.nesting != null) else null;
+        // (The bound counts the selector's own brackets.)
+        const plainly = readsPlainly(&options) and self.depth + selector.plain.most_open < css.rules.max_nested_blocks;
+        const counts = if (plainly) selector.plain.Counts.of(self.text[at..], options.nesting != null) else null;
         const brace = if (counts) |known| at + known.end else css.block_text.blockOf(self.text, at) orelse return .tokens;
         if (brace == self.text.len) return .tokens;
         const prelude = self.text[at..brace];
         var parsed: ?selector.CssomSelector = null;
         if (counts == null) {
-            // (The bound counts the selector's own brackets.)
             if (self.depth + std.mem.countScalar(u8, prelude, '(') + std.mem.countScalar(u8, prelude, '[') >= css.rules.max_nested_blocks) return .tokens;
             parsed = try selectorOf(&options, prelude) orelse return self.dropped(brace + 1);
         }
@@ -391,12 +392,13 @@ const Reader = struct {
         errdefer a.free(block);
         const text = block[0..counts.text];
         if (counts.names != 0) std.mem.writeInt(u32, block[counts.text..][0..4], counts.names, .little);
-        const list = selector.plain.write(prelude, nested, .{
+        const list = selector.plain.write(prelude, nested, &counts, .{
             .text = text,
             .names = if (counts.names == 0) &.{} else block[counts.text + 4 ..],
-            .complexes = behind.slice(selector.ComplexSelector, bytes, behind.complexes, counts.complexes),
-            .pairs = behind.slice(selector.parser.CombinatorPair, bytes, behind.pairs, counts.pairs),
-            .simples = behind.slice(selector.SimpleSelector, bytes, behind.simples, counts.simples),
+            .complexes = behind.slice(selector.ComplexSelector, bytes, behind.complexes, counts.all.complexes),
+            .pairs = behind.slice(selector.parser.CombinatorPair, bytes, behind.pairs, counts.all.pairs),
+            .simples = behind.slice(selector.SimpleSelector, bytes, behind.simples, counts.all.simples),
+            .lists = behind.slice(selector.SelectorList, bytes, behind.lists, counts.lists),
             .attributes = behind.slice(selector.AttributeSelector, bytes, behind.attributes, counts.attributes),
             .elements = behind.slice(selector.parser.PseudoElementSelector, bytes, behind.elements, counts.elements),
         }) orelse {
@@ -585,6 +587,7 @@ const Behind = struct {
     complexes: usize,
     pairs: usize,
     simples: usize,
+    lists: usize,
     attributes: usize,
     elements: usize,
     entries: usize,
@@ -593,9 +596,10 @@ const Behind = struct {
     fn of(counts: selector.plain.Counts, entries: usize, what: What) Behind {
         var self: Behind = undefined;
         self.end = @sizeOf(Rule);
-        self.complexes = self.room(selector.ComplexSelector, counts.complexes);
-        self.pairs = self.room(selector.parser.CombinatorPair, counts.pairs);
-        self.simples = self.room(selector.SimpleSelector, counts.simples);
+        self.complexes = self.room(selector.ComplexSelector, counts.all.complexes);
+        self.pairs = self.room(selector.parser.CombinatorPair, counts.all.pairs);
+        self.simples = self.room(selector.SimpleSelector, counts.all.simples);
+        self.lists = self.room(selector.SelectorList, counts.lists);
         self.attributes = self.room(selector.AttributeSelector, counts.attributes);
         self.elements = self.room(selector.parser.PseudoElementSelector, counts.elements);
         self.entries = self.room(Entry, entries);

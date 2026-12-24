@@ -189,6 +189,8 @@ pub const Entry = struct {
     setter: bool = false,
     /// The member is an indexed getter whose impl answers for its whole list as well: `direct_<member>_run` and `direct_<member>_place`.
     whole: bool = false,
+    /// Of a namespace's operation: its second overload, with another count of arguments, is a direct member too, `direct_<member>__1`.
+    second_overload: bool = false,
 };
 
 /// Several members of `definer`.
@@ -202,12 +204,13 @@ fn of(comptime definer: []const u8, comptime members: []const []const u8) [membe
 /// direct_members.zig `answerWithNoObject`; GitHub #971). The namespace's impl declares `direct_<operation>`:
 ///
 ///     fn (text: *dom.CallText, other: *dom.CallText) error{AskGeneric}!bool
+///     fn (text: *dom.CallText) error{AskGeneric}!bool
 ///     fn (data: dom.CallCharacters) error{AskGeneric}!T       T writes itself where the binding has room, as an object's member's does
 ///
-/// `error.AskGeneric` is the generic callback's to answer, and so is a call with another number of arguments, which is of another overload.
+/// `error.AskGeneric` is the generic callback's to answer, and so is a call with a number of arguments that no direct member has.
 pub const of_namespaces = [_]Entry{
     .{ .definer = "CSS", .member = "escape" },
-    .{ .definer = "CSS", .member = "supports" },
+    .{ .definer = "CSS", .member = "supports", .second_overload = true },
 };
 
 /// The static operations that the binding answers of the realm the call runs in and its argument, a list of objects (engines/v8
@@ -388,6 +391,7 @@ pub const entries = [_]Entry{
     of("Performance", &.{ "now", "timeOrigin" }) ++
     of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{ "encode", "encodeInto" }) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++
     of("MediaQueryList", &.{ "media", "matches" }) ++
+    of("CSSStyleSheet", &.{ "cssRules", "rules" }) ++ of("CSSRuleList", &.{ "length", "item" }) ++ of("CSSRule", &.{ "type", "parentRule", "parentStyleSheet" }) ++ of("CSSStyleRule", &.{ "selectorText", "style" }) ++
     of("Location", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
     of("Navigator", &.{"maxTouchPoints"}) ++
     of("NavigatorCookies", &.{"cookieEnabled"}) ++
@@ -595,7 +599,7 @@ const result_types = [_][]const u8{
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
 /// The direct member of an operation that returns a union returns an object of it.
-const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
+const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "CSSRule", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -684,7 +688,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (listOf(op.idlType)) |item| for (listed_types) |name| if (std.mem.eql(u8, name, item))
         return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
-    return "its result is not a boolean, an `unsigned short`, a string, a list of strings, of targets or of records, a node, a NodeList, an HTMLCollection or nothing";
+    return "its result is not a boolean, an `unsigned short`, a string, a list of strings, of targets or of records, a node, a style rule, a NodeList, an HTMLCollection or nothing";
 }
 
 /// Whether `op` is EventTarget's `boolean dispatchEvent(Event event)` (DOM 2.7). The one direct member that runs script: it is
@@ -892,8 +896,8 @@ fn refusalOf(entry: Entry, own_attributes: []const types.Attribute, every_operat
     for (own_attributes) |attr| {
         if (attr.mixin != null or !std.mem.eql(u8, attr.name, member)) continue;
         if (entry.setter) return setterRefusal(attr);
-        // [SameObject] asks for a step where codegen caches the child. A node the object holds is cached nowhere.
-        if (same_object_children.isHeldNode(entry.definer, member)) return typeRefusal(types_of.returnType(attr));
+        // [SameObject] asks for a step where codegen caches the child. A node the object holds is cached nowhere, nor an object its model names.
+        if (same_object_children.needsNoCache(entry.definer, member)) return typeRefusal(types_of.returnType(attr));
         return if (entry.makes) "an attribute makes no node" else refusal(attr, types_of.returnType(attr));
     }
     var found: ?types.Operation = null;
