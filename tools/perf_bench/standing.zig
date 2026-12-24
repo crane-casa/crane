@@ -4,10 +4,11 @@
 //! A browser's figures for a page are as good as on the day they were made
 //! while nothing has moved that they rest on: the browser (its version, its
 //! binary, its flags), the machine, the files that the page was served, and
-//! the settings of the run. A row says all of that of itself (journal.zig
-//! `Record`), so a round asks the rounds before it, and runs a browser again
-//! on the pages where one of these moved and on no other. A machine that
-//! drifts moves none of them: once a week a browser runs on every page.
+//! the settings of the run, the code that measures it among them. A row says
+//! all of that of itself (journal.zig `Record`), so a round asks the rounds
+//! before it, and runs a browser again on the pages where one of these moved
+//! and on no other. A machine that drifts moves none of them: once a week a
+//! browser runs on every page.
 //!
 //! Crane's own builds are not asked. A round is about them, and each of them
 //! runs on every page. Nor is a page that a browser never runs (`--skip`, an
@@ -19,6 +20,8 @@ const Io = std.Io;
 const window_common = @import("window_common");
 const journal = @import("journal.zig");
 const chart = @import("chart.zig");
+const report = @import("report.zig");
+const stats = @import("stats.zig");
 
 /// After so many days a browser runs on every page again, changed or not.
 pub const full_days = 7;
@@ -39,7 +42,7 @@ pub const Why = enum {
             .unmeasured => "no figure yet",
             .browser => "another browser",
             .machine => "another machine",
-            .settings => "other settings",
+            .settings => "the settings or the measuring changed",
             .files => "the page changed",
             .week => "the weekly round",
         };
@@ -103,30 +106,218 @@ pub const Plan = struct {
 
 /// The plan of each of `today`'s browsers, over the rows of the rounds before.
 pub fn plan(arena: Allocator, records: []const journal.Record, today: *const Today) ![]const Plan {
-    _ = records;
+    // A page's newest row of each browser. The rows of one round say the same of what they rest on, but for a launch that
+    // ended before the page had asked for all of it.
+    var newest: std.StringHashMapUnmanaged(std.EnumArray(journal.EngineName, ?*const journal.Record)) = .empty;
+    for (records) |*r| {
+        if (r.engine.name.isCrane() or r.round >= today.round) continue;
+        const page = try newest.getOrPut(arena, r.page);
+        if (!page.found_existing) page.value_ptr.* = .initFill(null);
+        const held = page.value_ptr.getPtr(r.engine.name);
+        if (held.*) |h| if (r.round < h.round or (r.round == h.round and served(r) <= served(h))) continue;
+        held.* = r;
+    }
     const plans = try arena.alloc(Plan, today.browsers.len);
-    for (today.browsers, plans) |b, *p| {
+    for (today.browsers, plans) |*b, *p| {
         var pages: std.ArrayList(Verdict) = .empty;
-        for (today.pages) |page| if (!today.leavesOut(b.name, page.page)) try pages.append(arena, .{ .page = page.page, .round = null, .why = .unmeasured });
+        var oldest = today.day;
+        for (today.pages) |*page| {
+            if (today.leavesOut(b.name, page.page)) continue;
+            const r = if (newest.getPtr(page.page)) |of| of.get(b.name) else null;
+            const why = if (r) |x| whyAgain(x, b, page, today) else Why.unmeasured;
+            if (why == null) oldest = @min(oldest, easternDay(r.?.time) orelse today.day);
+            try pages.append(arena, .{ .page = page.page, .round = if (r) |x| x.round else null, .why = why });
+        }
+        if (today.day - oldest >= full_days) for (pages.items) |*v| {
+            if (v.why == null) v.why = .week;
+        };
         p.* = .{ .browser = b.name, .pages = pages.items };
     }
     return plans;
 }
 
-/// How many runs a round makes: `runs`, or fewer, `least` at least, where it
-/// would make more than `launches` launches. A day on which every browser
-/// runs on every page has three times the launches of one of Crane alone.
-pub fn runsOf(runs: u32, least: u32, launches: u32, a_run: usize) u32 {
-    _ = least;
-    _ = launches;
-    _ = a_run;
-    return runs;
+fn served(r: *const journal.Record) usize {
+    return if (r.inputs) |inputs| inputs.len else 0;
 }
+
+/// What of `r` is not as it was, for a browser that would run its page now;
+/// null where nothing moved. A test that the browser failed is no reason: it
+/// would fail again, and a timeout costs ten minutes.
+fn whyAgain(r: *const journal.Record, b: *const Browser, page: *const Today.Page, today: *const Today) ?Why {
+    const inputs = r.inputs orelse return .unmeasured;
+    const settings = r.settings orelse return .unmeasured;
+    if (!std.mem.eql(u8, r.engine.version, b.version) or !std.mem.eql(u8, r.engine.binary_sha256, b.binary_sha256) or !sameList(r.engine.flags, b.flags)) return .browser;
+    if (!sameMachine(&r.host, &today.host)) return .machine;
+    if (!std.mem.eql(u8, settings, page.settings)) return .settings;
+    // A launch that ended before the page was asked for measured nothing.
+    const asked = for (inputs) |in| {
+        if (std.mem.eql(u8, in.file, page.page)) break true;
+    } else false;
+    if (!asked) return .unmeasured;
+    for (inputs) |in| {
+        const now = today.files.digest(today.files.ctx, in.file) orelse return .files;
+        if (!std.mem.eql(u8, now, in.sha)) return .files;
+    }
+    return null;
+}
+
+fn sameList(a: []const []const u8, b: []const []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (!std.mem.eql(u8, x, y)) return false;
+    return true;
+}
+
+/// Whether two hosts are one machine as it was. The memory that a kernel
+/// leaves for use is a few MB more or less after each start: that is not one.
+pub fn sameMachine(a: *const journal.Host, b: *const journal.Host) bool {
+    for ([_][2][]const u8{ .{ a.name, b.name }, .{ a.os, b.os }, .{ a.arch, b.arch }, .{ a.cpu, b.cpu }, .{ a.tuning orelse "", b.tuning orelse "" } }) |pair| {
+        if (!std.mem.eql(u8, pair[0], pair[1])) return false;
+    }
+    const apart = if (a.memory_bytes > b.memory_bytes) a.memory_bytes - b.memory_bytes else b.memory_bytes - a.memory_bytes;
+    return a.cores == b.cores and apart <= a.memory_bytes / 100;
+}
+
+/// How many runs a round makes: `runs`, or fewer, `least` at least, where it
+/// would make more than `launches` launches (0: no limit). A day on which
+/// every browser runs on every page has three times the launches of one of
+/// Crane alone.
+pub fn runsOf(runs: u32, least: u32, launches: u32, a_run: usize) u32 {
+    if (launches == 0 or a_run == 0) return runs;
+    return @max(@as(u32, @intCast(@min(launches / a_run, runs))), @min(least, runs));
+}
+
+/// As many pages of one reason are named; more are counted.
+const named_pages = 6;
 
 /// The plan as the round's log says it, a line a browser.
 pub fn write(w: *Io.Writer, plans: []const Plan) Io.Writer.Error!void {
-    _ = w;
-    _ = plans;
+    for (plans) |*p| {
+        const again = p.again();
+        try w.print("{s}: ", .{p.browser.label()});
+        if (again == 0) {
+            try w.writeAll("no page again.");
+        } else {
+            if (again == p.pages.len) try w.writeAll("every page again:") else try w.print("{d} of {d} pages again:", .{ again, p.pages.len });
+            // Each reason once, where its first page is.
+            var first = true;
+            for (p.pages, 0..) |v, i| {
+                const why = v.why orelse continue;
+                const said = for (p.pages[0..i]) |before| {
+                    if (before.why == why) break true;
+                } else false;
+                if (said) continue;
+                try w.print("{s} {s}", .{ if (first) "" else ";", why.text() });
+                first = false;
+                var n: usize = 0;
+                for (p.pages) |x| if (x.why == why) {
+                    n += 1;
+                };
+                if (n == p.pages.len) continue;
+                if (n > named_pages) {
+                    try w.print(" ({d} pages)", .{n});
+                    continue;
+                }
+                var sep: []const u8 = " (";
+                for (p.pages) |x| if (x.why == why) {
+                    try w.print("{s}{s}", .{ sep, x.page });
+                    sep = ", ";
+                };
+                try w.writeByte(')');
+            }
+            try w.writeByte('.');
+        }
+        if (again < p.pages.len) {
+            try w.print(" {d} stand:", .{p.pages.len - again});
+            // Each round once, the oldest first.
+            var after: ?u32 = null;
+            while (true) {
+                var round: ?u32 = null;
+                for (p.pages) |v| if (v.why == null and (after == null or v.round.? > after.?)) {
+                    round = @min(round orelse v.round.?, v.round.?);
+                };
+                const r = round orelse break;
+                var n: usize = 0;
+                for (p.pages) |v| if (v.why == null and v.round.? == r) {
+                    n += 1;
+                };
+                try w.print("{s} {d} from round {d}", .{ if (after == null) "" else ",", n, r });
+                after = r;
+            }
+            try w.writeByte('.');
+        }
+        try w.writeByte('\n');
+    }
+}
+
+/// What a browser's figures did in a round where nothing that they rest on
+/// had moved: the round's over the ones that stood before it, as geometric
+/// means over `tests`. That is the machine's drift, for the week's round.
+pub const Drift = struct {
+    browser: journal.EngineName,
+    /// The oldest round among those it is held against.
+    since: u32,
+    tests: usize,
+    instructions: ?f64,
+    cycles: ?f64,
+    time: ?f64,
+};
+
+/// Each browser's drift in `round`; none of one that ran only what had moved.
+pub fn drift(arena: Allocator, m: *const report.Model, round: u32) ![]const Drift {
+    var out: std.ArrayList(Drift) = .empty;
+    for (std.enums.values(journal.EngineName)) |browser| {
+        if (browser.isCrane()) continue;
+        var ratios: [3]std.ArrayList(f64) = @splat(.empty);
+        var since = round;
+        var tests: usize = 0;
+        for (m.cells) |*now| {
+            if (now.round != round or now.engine != browser or now.ok == 0) continue;
+            var before: ?*const report.Cell = null;
+            for (m.cells) |*c| {
+                if (c.engine != browser or c.round >= round or !std.mem.eql(u8, c.workload, now.workload)) continue;
+                if (before == null or c.round > before.?.round) before = c;
+            }
+            const was = before orelse continue;
+            if (was.ok == 0 or !unmoved(was, now)) continue;
+            tests += 1;
+            since = @min(since, was.round);
+            for (&ratios, [_][2]?f64{
+                .{ now.instr_per_sample, was.instr_per_sample },
+                .{ now.cycles_per_sample, was.cycles_per_sample },
+                .{ now.time_ms, was.time_ms },
+            }) |*list, pair| {
+                const x = pair[0] orelse continue;
+                const y = pair[1] orelse continue;
+                if (x > 0 and y > 0) try list.append(arena, x / y);
+            }
+        }
+        if (tests == 0) continue;
+        try out.append(arena, .{
+            .browser = browser,
+            .since = since,
+            .tests = tests,
+            .instructions = stats.geometricMean(ratios[0].items),
+            .cycles = stats.geometricMean(ratios[1].items),
+            .time = stats.geometricMean(ratios[2].items),
+        });
+    }
+    return out.items;
+}
+
+/// Whether two rows of a browser rest on the same.
+fn unmoved(a: *const report.Cell, b: *const report.Cell) bool {
+    const x = a.inputs orelse return false;
+    const y = b.inputs orelse return false;
+    if (!std.mem.eql(u8, a.version, b.version) or !std.mem.eql(u8, a.engine_info.binary_sha256, b.engine_info.binary_sha256)) return false;
+    if (!sameList(a.engine_info.flags, b.engine_info.flags) or !sameMachine(&a.host, &b.host)) return false;
+    if (!std.mem.eql(u8, a.settings orelse return false, b.settings orelse return false) or x.len != y.len) return false;
+    for (x) |in| {
+        const same = for (y) |other| {
+            if (std.mem.eql(u8, in.file, other.file)) break std.mem.eql(u8, in.sha, other.sha);
+        } else false;
+        if (!same) return false;
+    }
+    return true;
 }
 
 /// The US Eastern day of a row's time.
@@ -376,4 +567,40 @@ test "the round's log says of each browser which pages it runs again and why, an
         \\Lightpanda: every page again: the weekly round.
         \\
     , out.written());
+}
+
+test "the week's round says how a browser's figures moved where nothing they rest on had: the machine's drift" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var records: std.ArrayList(journal.Record) = .empty;
+    // Round 27: both browsers on three pages. Round 33: Chrome on all of them, a tenth more of everything, and Firefox on
+    // two.html alone, which is another page by then.
+    for (everyPage(), 0..) |r, i| {
+        var x = r;
+        x.workload = ([_][]const u8{ "t.a", "t.b", "t.c" })[i % 3];
+        x.ops = 1;
+        x.wall_ms = &.{ 10, 10 };
+        x.cpu_ms = 10;
+        x.instructions = 1_000_000;
+        x.cycles = 400_000;
+        try records.append(a, x);
+        if (x.engine.name == .firefox and i % 3 != 1) continue;
+        x.round = 33;
+        x.time = "2026-12-31T10:00:00Z";
+        x.wall_ms = &.{ 11, 11 };
+        x.instructions = 1_100_000;
+        x.cycles = 440_000;
+        if (x.engine.name == .firefox) x.inputs = &.{ .{ .file = "two.html", .sha = "ffffffffffffffff" }, .{ .file = "harness.js", .sha = "0000000000000000" }, .{ .file = "shared.js", .sha = "0000000000000000" } };
+        try records.append(a, x);
+    }
+    const m = try report.build(a, records.items);
+    const drifts = try drift(a, &m, 33);
+    try testing.expectEqual(@as(usize, 1), drifts.len);
+    try testing.expectEqual(journal.EngineName.chrome, drifts[0].browser);
+    try testing.expectEqual(@as(usize, 3), drifts[0].tests);
+    try testing.expectEqual(@as(u32, 27), drifts[0].since);
+    for ([_]?f64{ drifts[0].instructions, drifts[0].cycles, drifts[0].time }) |ratio| try testing.expectApproxEqAbs(@as(f64, 1.1), ratio.?, 1e-9);
+    // The first round of a series has nothing before it.
+    try testing.expectEqual(@as(usize, 0), (try drift(a, &m, 27)).len);
 }

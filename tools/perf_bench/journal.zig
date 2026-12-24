@@ -365,6 +365,7 @@ pub const ValidationError = error{
     PeakBelowSample,
     HeldBelowFootprint,
     BadWarmup,
+    BadInput,
 };
 
 /// What the types alone cannot say about a record.
@@ -392,6 +393,9 @@ pub fn validate(r: Record) ValidationError!void {
         if (wu.runs < wu.min_runs or wu.ms < wu.min_ms) return error.BadWarmup;
     }
     if (r.launch_ms) |v| try nonNegative(v);
+    if (r.inputs) |inputs| for (inputs) |in| {
+        if (in.file.len == 0 or in.file[0] == '/' or std.mem.indexOf(u8, in.file, "..") != null or !isHex(in.sha, 16)) return error.BadInput;
+    };
     if (r.memory) |m| {
         if (m.footprint_peak < m.footprint_end or m.footprint_peak < m.footprint_start) return error.PeakBelowSample;
         if (m.held) |h| if (h.end < m.footprint_end or h.peak < h.end) return error.HeldBelowFootprint;
@@ -460,7 +464,12 @@ pub fn isWorkloadName(s: []const u8) bool {
 }
 
 pub fn isSha256(s: []const u8) bool {
-    if (s.len != 64) return false;
+    return isHex(s, 64);
+}
+
+/// `digits` lower-case hex digits.
+fn isHex(s: []const u8, digits: usize) bool {
+    if (s.len != digits) return false;
     for (s) |c| if (!std.ascii.isDigit(c) and !(c >= 'a' and c <= 'f')) return false;
     return true;
 }
@@ -574,6 +583,31 @@ test "a timed record is written as exactly the pinned line" {
     defer out.deinit();
     try writeLine(&out.writer, sampleTimed());
     try testing.expectEqualStrings(golden_timed, out.written());
+}
+
+test "a row says what it rests on, after all its figures; every other line is what it was (GitHub #1162)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const plain = try parseLine(a, std.mem.trimEnd(u8, golden_timed, "\n"));
+    try testing.expect(plain.inputs == null and plain.settings == null and plain.host.tuning == null);
+    var r = sampleTimed();
+    r.host.tuning = "smt=1 governor=powersave";
+    r.inputs = &.{ .{ .file = "workloads/attributes.html", .sha = "0123456789abcdef" }, .{ .file = "harness.js", .sha = "fedcba9876543210" } };
+    r.settings = "timed iterations=10";
+    var out: Io.Writer.Allocating = .init(a);
+    try writeLine(&out.writer, r);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\"memory_bytes\":68719476736,\"tuning\":\"smt=1 governor=powersave\"}") != null);
+    try testing.expect(std.mem.endsWith(u8, out.written(), "\"launch_ms\":310.5,\"inputs\":[{\"file\":\"workloads/attributes.html\",\"sha\":\"0123456789abcdef\"},{\"file\":\"harness.js\",\"sha\":\"fedcba9876543210\"}],\"settings\":\"timed iterations=10\"}\n"));
+    const back = try parseLine(a, std.mem.trimEnd(u8, out.written(), "\n"));
+    try testing.expectEqual(@as(usize, 2), back.inputs.?.len);
+    try testing.expectEqualStrings("harness.js", back.inputs.?[1].file);
+    try testing.expectEqualStrings("timed iterations=10", back.settings.?);
+    // A digest that is none, and a file that is not below the root.
+    for ([_]Input{ .{ .file = "harness.js", .sha = "0123" }, .{ .file = "harness.js", .sha = "0123456789ABCDEF" }, .{ .file = "/harness.js", .sha = "0123456789abcdef" }, .{ .file = "../harness.js", .sha = "0123456789abcdef" } }) |bad| {
+        r.inputs = &.{bad};
+        try testing.expectError(error.BadInput, validate(r));
+    }
 }
 
 test "a collected pass's row carries the footprint after a collection; every other line is what it was" {

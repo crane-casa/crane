@@ -17,7 +17,9 @@
 //!   window, so the series goes on by ratios taken within it, and the page
 //!   marks the round as a bridged band.
 //! Against the anchor it prints the trimmed means for the long view and
-//! judges nothing. Engine-free and file-free: records in, text out.
+//! judges nothing; nor does it judge how the browsers' own figures moved
+//! where nothing they rest on had (standing.zig `drift`), which the week's
+//! round over every page shows. Engine-free and file-free: records in, text out.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -27,6 +29,7 @@ const cost = @import("cost.zig");
 const fences = @import("fences.zig");
 const tripwire = @import("tripwire.zig");
 const stats = @import("stats.zig");
+const standing = @import("standing.zig");
 
 /// A waiting subsystem: the workload groups read together.
 pub const Group = struct { name: []const u8, prefixes: []const []const u8 };
@@ -69,7 +72,7 @@ fn inGroup(g: Group, workload: []const u8) bool {
 
 /// The checks of today's pass against the last round's (`pass`: `crane`
 /// against `crane_control`), written to `w`.
-pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *const fences.Store, fingerprint: ?[]const u8, previous_fingerprint: ?[]const u8, anchor: ?*const cost.Pass) !Result {
+pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *const fences.Store, fingerprint: ?[]const u8, previous_fingerprint: ?[]const u8, anchor: ?*const cost.Pass, drifts: []const standing.Drift) !Result {
     var alerts: std.ArrayList([]const u8) = .empty;
     const trip: cost.TripwireOptions = .{ .regime = .quiet, .store = store, .suite_bar = trimmed_bar, .all_rows = true };
     const rows = try cost.tripwireStats(arena, pass, .{ .tripwire = trip });
@@ -140,6 +143,14 @@ pub fn check(arena: Allocator, w: *Io.Writer, pass: *const cost.Pass, store: *co
         if (try tripwire.trimmedGeomean(arena, aw.items, tripwire.suite_trim)) |g| try w.print("{d:.4}", .{g}) else try w.writeAll("not measured");
         try w.writeByte('\n');
     }
+    // 6. The browsers beside themselves.
+    for (drifts) |d| {
+        try w.print("  {s} beside its own figures since round {d}, where nothing they rest on has moved (judged by nothing):", .{ d.browser.label(), d.since });
+        for ([_]struct { []const u8, ?f64 }{ .{ "instructions", d.instructions }, .{ "cycles", d.cycles }, .{ "wall", d.time } }) |part| {
+            if (part[1]) |x| try w.print(" {s} {d:.4},", .{ part[0], x });
+        }
+        try w.print(" over {d} tests\n", .{d.tests});
+    }
     if (alerts.items.len == 0) {
         try w.writeAll("DAILY CHECK: within\n");
     } else try w.print("DAILY CHECK: ALERT - {s}\n", .{try std.mem.join(arena, "; ", alerts.items)});
@@ -200,7 +211,7 @@ test "#692 daily: a quiet round reads within; a 4% wait on one three-row subsyst
     const store: fences.Store = .{};
     const calm = try cost.passOfEngines(a, try round(a, rows.items), .crane, .crane_control);
     var out: Io.Writer.Allocating = .init(a);
-    const r0 = try check(a, &out.writer, &calm, &store, "linux-1 6.8.0 AMD", "linux-1 6.8.0 AMD", null);
+    const r0 = try check(a, &out.writer, &calm, &store, "linux-1 6.8.0 AMD", "linux-1 6.8.0 AMD", null, &.{});
     try testing.expect(!r0.alert());
     try testing.expect(std.mem.indexOf(u8, out.written(), "DAILY CHECK: within\n") != null);
     try testing.expect(std.mem.indexOf(u8, out.written(), "fetch + xhr 1.0000 (2)") != null);
@@ -213,7 +224,7 @@ test "#692 daily: a quiet round reads within; a 4% wait on one three-row subsyst
     };
     const wait = try cost.passOfEngines(a, try round(a, rows.items), .crane, .crane_control);
     var out2: Io.Writer.Allocating = .init(a);
-    const r1 = try check(a, &out2.writer, &wait, &store, null, null, null);
+    const r1 = try check(a, &out2.writer, &wait, &store, null, null, null, &.{});
     try testing.expect(r1.alert());
     try testing.expectEqual(@as(usize, 0), r1.tripped_rows);
     try testing.expect(r1.trimmed_wall.? <= trimmed_bar);
@@ -234,7 +245,10 @@ test "#692 daily: a 2% shift over the whole suite alerts on the trimmed means; a
     const pass = try cost.passOfEngines(a, records, .crane, .crane_control);
     const anchor = try cost.passOfEngines(a, records, .crane, .crane_base);
     var out: Io.Writer.Allocating = .init(a);
-    const r = try check(a, &out.writer, &pass, &store, "linux-1 6.8.1 AMD", "linux-1 6.8.0 AMD", &anchor);
+    const r = try check(a, &out.writer, &pass, &store, "linux-1 6.8.1 AMD", "linux-1 6.8.0 AMD", &anchor, &.{
+        .{ .browser = .chrome, .since = 27, .tests = 364, .instructions = 1.0021, .cycles = 1.0043, .time = 1.012 },
+    });
+    try testing.expect(std.mem.indexOf(u8, out.written(), "Chrome beside its own figures since round 27, where nothing they rest on has moved (judged by nothing): instructions 1.0021, cycles 1.0043, wall 1.0120, over 364 tests\n") != null);
     const text = out.written();
     try testing.expect(r.alert());
     try testing.expectEqual(@as(usize, 1), r.tripped_rows);
