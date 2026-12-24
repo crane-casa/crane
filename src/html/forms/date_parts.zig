@@ -31,7 +31,7 @@ const interfaces = @import("interfaces");
 const dom = @import("dom");
 const platform = @import("platform");
 const form_associated = @import("../form_associated.zig");
-const host_overrides = @import("../window/host_overrides.zig");
+const host_overrides = @import("html_core").window.host_overrides;
 const platform_state = @import("../platform_state.zig");
 const user_input = @import("../user_input.zig");
 
