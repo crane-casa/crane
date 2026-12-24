@@ -833,7 +833,7 @@ inline fn tryConstruct(comptime Interface: type, comptime make: anytype, info: *
         runtime.gc.releaseFailedConstruction(instance);
         return error.AskGeneric;
     };
-    if (comptime interface.instancesHaveAStack(Interface)) ffi.v8_FunctionCallbackInfo_CaptureStack(info);
+    if (comptime interface.instancesHaveAStack(Interface)) @import("exception_stacks.zig").keep(info, instance);
     protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 

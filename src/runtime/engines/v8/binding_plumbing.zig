@@ -394,7 +394,7 @@ pub const Construction = struct {
             if (interface.adoptExistingWrapperIn(self.info, self.handle(), instance, self.constructor_context, self.realm)) return;
             self.bind(instance) catch |err| return self.failed(instance, current_context, err);
         }
-        if (self.constructor.gets_a_stack) v8.v8_FunctionCallbackInfo_CaptureStack(self.info);
+        if (self.constructor.gets_a_stack) @import("exception_stacks.zig").keep(self.info, instance);
     }
 
     /// A receiver that cannot be bound - no API object, which V8 never makes

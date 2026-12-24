@@ -3327,11 +3327,27 @@ pub extern fn v8_Exception_SyntaxErrorInContext(context: *Context, message: *Str
 /// Create Error in a specific context (for cross-realm errors).
 pub extern fn v8_Exception_ErrorInContext(context: *Context, message: *String) ?*Value;
 
-/// The `stack` of a DOMException: an own property of `wrapper` from the stack as it is now, in `context`'s realm
+/// The `stack` of a DOMException that the browser makes: an own property of `wrapper` from the stack as it is now, in `context`'s realm
 /// (v8::Exception::CaptureStackTrace; Blink V8ThrowDOMException::AttachStackProperty). Both BORROWED.
 pub extern fn v8_PlatformWrapper_CaptureStack(isolate: *Isolate, context: *Context, wrapper: *Value) void;
-/// The same for the object that the construct call `info` makes, in the constructor's realm.
-pub extern fn v8_FunctionCallbackInfo_CaptureStack(info: *const FunctionCallbackInfo) void;
+/// The calls that led to the construct call `info`, for the exception that it makes: COUNTED, the caller's. Null when there are none to tell
+/// of (v8_wrapper.cpp, "WHERE A SCRIPT MADE AN EXCEPTION").
+pub extern fn v8_FunctionCallbackInfo_TakeTrace(info: *const FunctionCallbackInfo) ?*@import("runtime").ScriptTrace;
+/// v8_wrapper.cpp's CraneExceptionTexts, field for field: what the `stack` of an exception is made of, BORROWED.
+pub const ExceptionTexts = extern struct {
+    name: [*]const u8,
+    name_length: usize,
+    message: [*]const u8,
+    message_length: usize,
+    trace: ?*const @import("runtime").ScriptTrace,
+};
+/// Who says that of a platform object's instance: false for one that is no exception.
+pub extern fn v8_Isolate_SetExceptionTexts(isolate: *Isolate, texts: *const fn (instance: *anyopaque, texts: *ExceptionTexts) callconv(.c) bool) void;
+/// `context`'s Error.prototype has the accessor `stack` from here: once a realm, before its first script.
+pub extern fn v8_Realm_InstallErrorStack(isolate: *Isolate, context: *Context) void;
+/// Tests: the traces that V8 made for exceptions of `isolate`'s scripts (0), the exceptions that took one that was there (1), and the traces
+/// that live (2).
+pub extern fn v8_Debug_ScriptTraces(isolate: *Isolate, which: c_int) u64;
 
 /// Get the creation context of an object's prototype.
 /// This walks up the prototype chain to find the context where the method/property
