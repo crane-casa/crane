@@ -775,19 +775,20 @@ const StoreKey = struct {
 fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomReport) Allocator.Error!*ComputedStyle {
     const allocator = ctx.allocator;
     if (ctx.custom_reads) |reads| reads.begin();
-    var candidates = try collectCandidates(allocator, matched, if (ctx.highlight) &highlight_settable else appliesTo(ctx.pseudo));
-    defer candidates.deinit(allocator);
-    var stack_links: [64]usize = undefined;
-    const links = if (candidates.items.len <= stack_links.len)
-        stack_links[0..candidates.items.len]
-    else
-        try allocator.alloc(usize, candidates.items.len);
-    defer if (links.len > stack_links.len) allocator.free(links);
+    // What only this cascade needs is on the stack as long as it fits: its
+    // lists were a third of the memory asked for by an element of few
+    // declarations, 750 instructions each to ask for and to give back.
+    var scratch: owned_room.Scratch(6 * 1024) = .init();
+    const lists = scratch.over(allocator);
+    var candidates = try collectCandidates(lists, matched, if (ctx.highlight) &highlight_settable else appliesTo(ctx.pseudo));
+    defer candidates.deinit(lists);
+    const links = try lists.alloc(usize, candidates.items.len);
+    defer lists.free(links);
     // Custom properties: only when a matched block declares one - from the
     // store cache when an element with the same inputs resolved them already
     // (GH #426), else collected here.
     var custom_candidates: std.ArrayList(CustomCandidate) = .empty;
-    defer custom_candidates.deinit(allocator);
+    defer custom_candidates.deinit(lists);
     var declares_custom = false;
     for (matched) |*m| if (m.block.custom_count != 0) {
         declares_custom = true;
@@ -799,9 +800,10 @@ fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomRepo
         k.use.cache.find(k.use.generation, k.hash, ctx.parent.?, ctx.registered, matched)
     else
         null;
-    if (declares_custom and stored == null) custom_candidates = try collectCustomCandidates(allocator, matched);
+    if (declares_custom and stored == null) custom_candidates = try collectCustomCandidates(lists, matched);
     var builder: Builder = .{
         .ctx = ctx,
+        .lists = lists,
         .candidates = candidates.items,
         .index = CandidateIndex.init(candidates.items, links),
         .custom_candidates = custom_candidates.items,
@@ -994,6 +996,8 @@ pub const default_path: [Longhand.count]DefaultPath = blk: {
 
 const Builder = struct {
     ctx: Context,
+    /// For what goes when the cascade ends; null for the general allocator.
+    lists: ?Allocator = null,
     candidates: []const Candidate,
     index: CandidateIndex,
     style: *ComputedStyle = undefined,
@@ -1224,11 +1228,16 @@ const Builder = struct {
     };
 
     fn deinit(self: *Builder) void {
+        const lists = self.listAllocator();
+        self.guards.deinit(lists);
         for (self.pending.items) |*entry| entry.deinit(self);
-        self.pending.deinit(self.ctx.allocator);
+        self.pending.deinit(lists);
         for (self.custom_states.items) |state| if (state.value) |v| v.release();
-        self.custom_states.deinit(self.ctx.allocator);
-        self.guards.deinit(self.ctx.allocator);
+        self.custom_states.deinit(lists);
+    }
+
+    fn listAllocator(self: *const Builder) Allocator {
+        return self.lists orelse self.ctx.allocator;
     }
 
     // ------------------------------------------------------------------------
@@ -1256,7 +1265,7 @@ const Builder = struct {
                 first = end;
                 continue;
             };
-            try self.custom_states.append(self.ctx.allocator, .{ .name = name, .first = first, .end = end });
+            try self.custom_states.append(self.listAllocator(), .{ .name = name, .first = first, .end = end });
             first = end;
         }
     }
@@ -1315,14 +1324,15 @@ const Builder = struct {
         // The records: the values this cascade changed over what the
         // element would take by default - the parent's inherited record, or
         // for an `inherits: false` registered property its initial value.
-        var changes: std.ArrayList(custom_mod.CustomProperties.Entry) = .empty;
-        defer changes.deinit(allocator);
+        const lists = self.listAllocator();
         var own: std.ArrayList(custom_mod.CustomProperties.Entry) = .empty;
-        defer own.deinit(allocator);
+        defer own.deinit(lists);
+        var changes: std.ArrayList(custom_mod.CustomProperties.Entry) = .empty;
+        defer changes.deinit(lists);
         for (self.custom_states.items) |state| {
             const reg = self.registration(state.name.bytes);
             if (reg != null and !reg.?.inherits) {
-                if (!sameText(state.value, reg.?.initial)) try own.append(allocator, .{ .name = state.name, .value = state.value });
+                if (!sameText(state.value, reg.?.initial)) try own.append(lists, .{ .name = state.name, .value = state.value });
                 continue;
             }
             const inherited: ?*custom_mod.Text = if (parent_record) |r| switch (r.lookupHashed(state.name.bytes, state.name.hash)) {
@@ -1330,7 +1340,7 @@ const Builder = struct {
                 .invalid => null,
                 .absent => if (reg) |g| g.initial else null,
             } else if (reg) |g| g.initial else null;
-            if (!sameText(state.value, inherited)) try changes.append(allocator, .{ .name = state.name, .value = state.value }) else self.noteParentRead(.customs, state.name.hash);
+            if (!sameText(state.value, inherited)) try changes.append(lists, .{ .name = state.name, .value = state.value }) else self.noteParentRead(.customs, state.name.hash);
         }
         // The states are in hash order (collectCustomCandidates); a record's
         // entries are in code-point order.
@@ -1565,7 +1575,8 @@ const Builder = struct {
     fn guardOwned(self: *Builder, kind: GuardKind, name: []const u8, owner: usize) Allocator.Error!usize {
         self.markIfCyclicOwned(kind, name, owner);
         const at = self.guards.items.len;
-        try self.guards.append(self.ctx.allocator, .{ .kind = kind, .name = name, .owner = owner });
+        if (self.guards.capacity == 0) try self.guards.ensureTotalCapacityPrecise(self.listAllocator(), 8);
+        try self.guards.append(self.listAllocator(), .{ .kind = kind, .name = name, .owner = owner });
         return at;
     }
 
@@ -1642,7 +1653,7 @@ const Builder = struct {
             hidden += 1;
         };
         if (hidden == 0) return .{};
-        const allocator = self.ctx.allocator;
+        const allocator = self.listAllocator();
         const kept = self.guards.items.len - hidden;
         const origin = try allocator.alloc(usize, kept);
         errdefer allocator.free(origin);
@@ -1661,9 +1672,9 @@ const Builder = struct {
         for (self.guards.items[0..saved.origin.len], saved.origin) |g, k| if (g.cyclic) {
             outer.items[k].cyclic = true;
         };
-        self.guards.deinit(self.ctx.allocator);
+        self.guards.deinit(self.listAllocator());
         self.guards = outer;
-        self.ctx.allocator.free(saved.origin);
+        self.listAllocator().free(saved.origin);
     }
 
     fn resolveCustomGuarded(self: *Builder, i: usize) Allocator.Error!void {
@@ -2173,7 +2184,8 @@ const Builder = struct {
             if (self.unguard(guarded)) made.become(self, .invalid);
             if (unavailableContainerInput(note, false)) made.become(self, .unavailable);
             const at = self.pending.items.len;
-            try self.pending.append(self.ctx.allocator, made);
+            if (self.pending.capacity == 0) try self.pending.ensureTotalCapacityPrecise(self.listAllocator(), 8);
+            try self.pending.append(self.listAllocator(), made);
             break :blk at;
         };
         return switch (self.pending.items[index].outcome) {
