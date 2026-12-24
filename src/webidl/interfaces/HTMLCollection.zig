@@ -227,4 +227,28 @@ pub const HTMLCollection = struct {
             return error.NotImplemented;
         }
     }
+
+    /// This interface's members for an object with no native half that a node
+    /// keeps (codegen held_results.zig, "Kept objects"; engines/v8
+    /// held_objects.zig): functions of the node.
+    pub const kept_children = struct {
+        /// The number of the kind of object this is a view of.
+        pub const kept_view = 7;
+        pub const Meta = HTMLCollection.Meta;
+        pub const State = HTMLCollection.State;
+        pub const implemented = HTMLCollection.implemented;
+        pub const get_length = HTMLCollectionImpl.kept_children.kept_get_length;
+        pub const call_item = HTMLCollectionImpl.kept_children.kept_call_item;
+        pub const call_namedItem = HTMLCollectionImpl.kept_children.kept_call_namedItem;
+        pub const getSupportedPropertyNames = HTMLCollectionImpl.kept_children.kept_getSupportedPropertyNames;
+        pub const isSupportedPropertyName = if (@hasDecl(HTMLCollectionImpl, "isSupportedPropertyName")) HTMLCollectionImpl.kept_children.kept_isSupportedPropertyName else {};
+        pub const direct_length = HTMLCollectionImpl.kept_children.kept_direct_length;
+        pub const direct_item = HTMLCollectionImpl.kept_children.kept_direct_item;
+        pub const direct_item_run = HTMLCollectionImpl.kept_children.kept_direct_item_run;
+        pub const direct_item_place = HTMLCollectionImpl.kept_children.kept_direct_item_place;
+        pub const direct_namedItem = HTMLCollectionImpl.kept_children.kept_direct_namedItem;
+    };
+
+    /// The views of kept objects above, each a kind of its own.
+    pub const kept_views = .{kept_children};
 };

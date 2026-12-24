@@ -85,6 +85,8 @@ const direct_members = [_][]const u8{
     "if (attrs[1] === attr) k++;",
     "if (classes.length === 1) k++;",
     "if (classes.contains('x')) k++;",
+    "if (classes[0] === 'x') k++;",
+    "if (classes.item(9) === null) k++;",
     "if (!classes.contains('y')) k++;",
     "if (!classes.contains('')) k++;",
     "if (event.type === 'hello') k++;",
@@ -161,7 +163,6 @@ const generic_calls = [_][]const u8{
     // An index no list has is no property: nothing is answered, and the prototype chain is asked.
     "if (kids[3] === undefined) k++;",
     "if (list[4294967294] === undefined) k++;",
-    "if (classes[0] === 'x') k++;",
 };
 
 test "a call an object's direct member does not know never counts" {

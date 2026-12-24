@@ -107,6 +107,8 @@ pub const SelectorList = struct {
     }
 
     fn deinitContents(self: *SelectorList) void {
+        // Its owner's block goes with all of it (plain.zig).
+        if (self.allocator.vtable == owners_memory.vtable) return;
         for (self.selectors) |*selector| {
             selector.deinit();
         }
@@ -115,6 +117,14 @@ pub const SelectorList = struct {
         if (self.strings.len != 0) self.allocator.free(self.strings);
     }
 };
+
+/// The allocator of a list that stands, with all that is in it, in a block of its owner's (plain.zig): nothing is made with it, and nothing given
+/// back.
+pub const owners_memory: Allocator = .{
+    .ptr = @constCast(&owners_vtable),
+    .vtable = &owners_vtable,
+};
+const owners_vtable: Allocator.VTable = .{ .alloc = Allocator.noAlloc, .resize = Allocator.noResize, .remap = Allocator.noRemap, .free = Allocator.noFree };
 
 /// CSS Specificity (a, b, c) tuple per Selectors Level 4
 /// a = ID selectors count
@@ -1868,42 +1878,39 @@ pub const Parser = struct {
     /// Selectors 4 3.5). Null for one Crane does not support, which makes the
     /// selector invalid (3.9: "UAs must treat as invalid any pseudo-classes
     /// ... for which they have no usable level of support").
-    fn simplePseudoClass(name: []const u8) ?PseudoClassKind {
-        const Entry = struct { []const u8, PseudoClassKind };
-        const table = [_]Entry{
-            .{ "first-child", .FirstChild },             .{ "last-child", .LastChild },
-            .{ "only-child", .OnlyChild },               .{ "first-of-type", .FirstOfType },
-            .{ "last-of-type", .LastOfType },            .{ "only-of-type", .OnlyOfType },
-            .{ "empty", .Empty },                        .{ "root", .Root },
-            .{ "scope", .Scope },                        .{ "any-link", .AnyLink },
-            .{ "link", .Link },                          .{ "visited", .Visited },
-            .{ "hover", .Hover },                        .{ "active", .Active },
-            .{ "focus", .Focus },                        .{ "focus-visible", .FocusVisible },
-            .{ "focus-within", .FocusWithin },           .{ "enabled", .Enabled },
-            .{ "disabled", .Disabled },                  .{ "read-only", .ReadOnly },
-            .{ "read-write", .ReadWrite },               .{ "checked", .Checked },
-            .{ "valid", .Valid },                        .{ "invalid", .Invalid },
-            .{ "default", .Default },                    .{ "indeterminate", .Indeterminate },
-            .{ "required", .Required },                  .{ "optional", .Optional },
-            .{ "in-range", .InRange },                   .{ "out-of-range", .OutOfRange },
-            .{ "placeholder-shown", .PlaceholderShown }, .{ "autofill", .Autofill },
-            // Appendix B: a legacy selector alias of :autofill.
-            .{ "-webkit-autofill", .Autofill },          .{ "user-valid", .UserValid },
-            .{ "user-invalid", .UserInvalid },           .{ "open", .Open },
-            .{ "popover-open", .PopoverOpen },           .{ "modal", .Modal },
-            .{ "fullscreen", .Fullscreen },              .{ "playing", .Playing },
-            .{ "paused", .Paused },                      .{ "seeking", .Seeking },
-            .{ "buffering", .Buffering },                .{ "stalled", .Stalled },
-            .{ "muted", .Muted },                        .{ "volume-locked", .VolumeLocked },
-            .{ "heading", .{ .Heading = 0b111111111 } }, .{ "target", .Target },
-            .{ "defined", .Defined },                    .{ "host", .{ .Host = null } },
-            .{ "-internal-list-box", .InternalListBox },
-        };
-        for (table) |entry| {
-            if (std.ascii.eqlIgnoreCase(name, entry[0])) return entry[1];
-        }
-        return null;
+    pub fn simplePseudoClass(name: []const u8) ?PseudoClassKind {
+        return simple_pseudo_classes.get(name);
     }
+
+    const simple_pseudo_classes: std.StaticStringMapWithEql(PseudoClassKind, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime([_]struct { []const u8, PseudoClassKind }{
+        .{ "first-child", .FirstChild },             .{ "last-child", .LastChild },
+        .{ "only-child", .OnlyChild },               .{ "first-of-type", .FirstOfType },
+        .{ "last-of-type", .LastOfType },            .{ "only-of-type", .OnlyOfType },
+        .{ "empty", .Empty },                        .{ "root", .Root },
+        .{ "scope", .Scope },                        .{ "any-link", .AnyLink },
+        .{ "link", .Link },                          .{ "visited", .Visited },
+        .{ "hover", .Hover },                        .{ "active", .Active },
+        .{ "focus", .Focus },                        .{ "focus-visible", .FocusVisible },
+        .{ "focus-within", .FocusWithin },           .{ "enabled", .Enabled },
+        .{ "disabled", .Disabled },                  .{ "read-only", .ReadOnly },
+        .{ "read-write", .ReadWrite },               .{ "checked", .Checked },
+        .{ "valid", .Valid },                        .{ "invalid", .Invalid },
+        .{ "default", .Default },                    .{ "indeterminate", .Indeterminate },
+        .{ "required", .Required },                  .{ "optional", .Optional },
+        .{ "in-range", .InRange },                   .{ "out-of-range", .OutOfRange },
+        .{ "placeholder-shown", .PlaceholderShown }, .{ "autofill", .Autofill },
+        // Appendix B: a legacy selector alias of :autofill.
+        .{ "-webkit-autofill", .Autofill },          .{ "user-valid", .UserValid },
+        .{ "user-invalid", .UserInvalid },           .{ "open", .Open },
+        .{ "popover-open", .PopoverOpen },           .{ "modal", .Modal },
+        .{ "fullscreen", .Fullscreen },              .{ "playing", .Playing },
+        .{ "paused", .Paused },                      .{ "seeking", .Seeking },
+        .{ "buffering", .Buffering },                .{ "stalled", .Stalled },
+        .{ "muted", .Muted },                        .{ "volume-locked", .VolumeLocked },
+        .{ "heading", .{ .Heading = 0b111111111 } }, .{ "target", .Target },
+        .{ "defined", .Defined },                    .{ "host", .{ .Host = null } },
+        .{ "-internal-list-box", .InternalListBox },
+    });
 
     /// 3.6.3: "This specification allows any pseudo-element to be followed
     /// by any combination of the logical combination pseudo-classes and the

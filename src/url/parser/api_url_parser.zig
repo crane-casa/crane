@@ -15,6 +15,8 @@ const infra = @import("infra");
 /// A parsed URL: what a caller keeps to parse against it again
 /// (`encodingParseAndSerializeAgainstRecord`).
 pub const URLRecord = @import("url_record").URLRecord;
+/// Where a parsed URL's text is put.
+pub const URLMemory = @import("url_record").Memory;
 /// A part of a url that script reads.
 pub const URLPart = @import("url_serializer").Part;
 const basic_parser = @import("basic_parser");
@@ -47,14 +49,16 @@ pub fn parseURL(
 
 /// Parse a URL string given `encoding`, the encoding its query is
 /// percent-encoded after encoding with (URL "URL parser" with an encoding;
-/// HTML "encoding-parse a URL" passes the document's).
-pub fn parseURLWithEncoding(
-    allocator: std.mem.Allocator,
+/// HTML "encoding-parse a URL" passes the document's): the record to `out`,
+/// its text in `memory`. An error for failure, and nothing is there to deinit.
+pub fn parseURLInto(
+    out: *URLRecord,
+    memory: URLMemory,
     input: []const u8,
     base: ?*const URLRecord,
     encoding: *const basic_parser.Encoding,
-) !URLRecord {
-    return basic_parser.parseWithEncoding(allocator, input, base, encoding);
+) !void {
+    return basic_parser.parseInto(out, memory, input, base, encoding);
 }
 
 /// `input` parsed against the base URL string `base` (none when null or

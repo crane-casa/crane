@@ -238,13 +238,14 @@ fn deadEntriesDoNotPileUp() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(big_rule_script);
-    // Each change of a custom property on the root makes a new root record:
-    // the entry keyed by the previous one can serve no element any more, and
+    // Each change of a custom property on the root makes a new root record,
+    // and the rows, which read it, resolve theirs below that one: the entry
+    // keyed by the previous one can serve no element any more, and
     // its result is that record. Kept until least-recently-used order
     // reached it, every walk's entry held a dead root record (style.custom-
     // shared-3000: 260 walks, ~1 MB).
     try page.run(
-        \\document.head.insertAdjacentHTML('beforeend', '<style>' + cprop1BigRule + ' #list > div { padding-left: var(--v5); transition: opacity 1s; }</style>');
+        \\document.head.insertAdjacentHTML('beforeend', '<style>' + cprop1BigRule + ' #list > div { padding-left: var(--v5); order: var(--x); transition: opacity 1s; }</style>');
         \\document.body.innerHTML = '<div id="list"></div>';
         \\const list = document.getElementById('list');
         \\for (let i = 0; i < 50; i++) {
@@ -257,7 +258,7 @@ fn deadEntriesDoNotPileUp() !void {
         \\for (let w = 0; w < 30; w++) {
         \\  document.documentElement.style.setProperty('--x', String(w));
         \\  list.lastChild.clientHeight;
-        \\  if (getComputedStyle(list.lastChild).getPropertyValue('--v71') !== 'calc(1px + 71px)') throw new Error('walk ' + w);
+        \\  if (getComputedStyle(list.lastChild).getPropertyValue('--v71') !== 'calc(1px + 71px)' || getComputedStyle(list.lastChild).order !== String(w)) throw new Error('walk ' + w);
         \\}
     );
     const store = try storeOf(page);
@@ -266,6 +267,6 @@ fn deadEntriesDoNotPileUp() !void {
     try testing.expect(store.live <= 4);
 }
 
-test "30 changes of a custom property on the root leave the store holding the live walk's entries, not one dead entry per walk" {
+test "30 changes of a custom property on the root that the rows read leave the store holding the live walk's entries, not one dead entry per walk" {
     try helpers.onFreshThread(deadEntriesDoNotPileUp);
 }

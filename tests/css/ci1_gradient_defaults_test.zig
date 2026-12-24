@@ -77,7 +77,7 @@ fn checkCase(case: Case) !void {
     var parent_block = css.declarations.DeclarationBlock.init(allocator);
     defer parent_block.deinit();
     try testing.expect(try parent_block.setProperty(.{ .allocator = allocator }, "color", case.parent_color, ""));
-    const parent = try css.cascade.cascade(.{ .allocator = allocator, .parent = root, .page_color_scheme = root.used_color_scheme }, &.{.{ .block = &parent_block, .source = .{ .origin = .author } }});
+    const parent = try css.cascade.cascade(.{ .allocator = allocator, .parent = root, .page_color_scheme = root.flags.used_color_scheme }, &.{.{ .block = &parent_block, .source = .{ .origin = .author } }});
     defer parent.destroy();
     for ([_][]const u8{ "srgb", "oklab" }) |method| {
         var block = css.declarations.DeclarationBlock.init(allocator);
@@ -90,9 +90,9 @@ fn checkCase(case: Case) !void {
         defer out.deinit(allocator);
         try block.getPropertyValue("background-image", &out);
         try testing.expectEqual(case.specified_legacy != std.mem.eql(u8, method, "srgb"), try hasMethod(out.items, method));
-        const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = parent, .page_color_scheme = root.used_color_scheme }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+        const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = parent, .page_color_scheme = root.flags.used_color_scheme }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
         defer style.destroy();
-        try testing.expectEqualStrings(case.scheme, @tagName(style.used_color_scheme));
+        try testing.expectEqualStrings(case.scheme, @tagName(style.flags.used_color_scheme));
         block.clear();
         out.clearRetainingCapacity();
         try style.serializeResolved(.background_image, &out, allocator);

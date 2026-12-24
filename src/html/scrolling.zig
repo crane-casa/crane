@@ -1,0 +1,269 @@
+//! Scrolling boxes - a page's viewport, and the elements that are scroll
+//! containers (CSS Overflow 3 3.1) - and the step that every caller shares:
+//! scrolling the ones around something until it is in view (CSSOM View 1,
+//! "scroll a target into view"; GitHub #640).
+//!
+//! The renderer keeps the positions (platform 6.9 scrollPosition); the events
+//! are the document's (dom.scroll_events).
+
+const std = @import("std");
+const runtime = @import("runtime");
+const platform = @import("platform");
+const interfaces = @import("interfaces");
+const css = @import("css");
+const dom = @import("dom");
+const focus = @import("focus.zig");
+const layout_reads = @import("layout_reads.zig");
+const pointer_point = @import("pointer_point.zig");
+
+const Instance = runtime.Instance;
+const Point = platform.Point;
+
+/// CSSOM View 1 "scroll an element" of `element` to (`left`, `top`) - on an axis
+/// with none, where it is: clamped to its scrolling area, at once whatever
+/// `scroll-behavior` says, as the viewport's scrolls are. Whether it moved, and
+/// so gets its scroll events; an element with no box that scrolls does not.
+pub fn scrollElement(element: *Instance, left: ?f64, top: ?f64) bool {
+    const before = layout_reads.scrollPosition(element);
+    const to: Point = .{ .x = left orelse before.x, .y = top orelse before.y };
+    if (to.x == before.x and to.y == before.y) return false;
+    layout_reads.setScrollPosition(element, to);
+    const after = layout_reads.scrollPosition(element);
+    if (after.x == before.x and after.y == before.y) return false;
+    if (documentOf(element)) |document| dom.scroll_events.queueTargetScroll(document, element, true);
+    return true;
+}
+
+/// Where `reveal` puts something along one axis of a scrolling box.
+pub const Align = enum {
+    start,
+    end,
+    center,
+    nearest,
+    /// Nowhere else where it is in view, else to the nearest edge where a part of
+    /// it is, else to the middle (Blink's scroll_into_view_util.cc,
+    /// CenterIfNeeded): what a debugger asks for.
+    if_needed,
+
+    /// The same with the edges in the other order.
+    fn mirrored(self: Align) Align {
+        return switch (self) {
+            .start => .end,
+            .end => .start,
+            .center, .nearest, .if_needed => self,
+        };
+    }
+};
+
+pub const Reveal = struct {
+    x: Align,
+    y: Align,
+    /// No scrolling box but the nearest (ScrollIntoViewOptions `container`).
+    nearest_only: bool = false,
+    /// The pages around a frame of another origin too: for no script.
+    across_origins: bool = false,
+    /// This part of it, from its border box's place, and not `scroll-margin`'s.
+    part: ?platform.Rect = null,
+};
+
+/// "Scroll a target into view" for `target`, an element, with `along` its block
+/// axis and `across` its inline axis ("determine the scroll-into-view position").
+///
+/// Its steps take the edges from the direction of the scrolling box. Chrome 159,
+/// Firefox 161 and Safari 27.3 all take the element's own (Blink's
+/// ResolveToPhysicalAlignment has the element's style), and so does Crane:
+/// `inline: "start"` shows where the element's lines begin, on a page of the
+/// other direction too (docs/deviations.md).
+pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bool) void {
+    var how: Reveal = .{ .x = across, .y = along, .nearest_only = nearest_only };
+    if (dom.style.computedStyle(target, null) catch null) |held| {
+        defer held.release();
+        const rtl = held.style.keyword(.direction) == .rtl;
+        switch (held.style.keyword(.writing_mode)) {
+            .vertical_rl, .sideways_rl => how = .{ .x = along.mirrored(), .y = if (rtl) across.mirrored() else across, .nearest_only = nearest_only },
+            .vertical_lr => how = .{ .x = along, .y = if (rtl) across.mirrored() else across, .nearest_only = nearest_only },
+            .sideways_lr => how = .{ .x = along, .y = if (rtl) across else across.mirrored(), .nearest_only = nearest_only },
+            else => if (rtl) {
+                how.x = across.mirrored();
+            },
+        }
+    }
+    _ = reveal(target, how);
+}
+
+/// An area of a page, in its viewport's coordinates.
+const Area = struct {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+
+    fn moveBy(self: *Area, x: f64, y: f64) void {
+        self.left += x;
+        self.right += x;
+        self.top += y;
+        self.bottom += y;
+    }
+};
+
+/// Scroll the scrolling boxes around `node`, the innermost first, until it is
+/// where `how` says in each: those in its containing block chain, the viewport
+/// of its page - which a box in a `position: fixed` one does not move in - and
+/// the same around the frame that the page is in, while that is of its origin.
+/// False for a node with no box.
+pub fn reveal(node: *Instance, how: Reveal) bool {
+    const allocator = node.ctx.allocator;
+    const rects = layout_reads.clientRects(node, allocator) catch return false;
+    defer allocator.free(rects);
+    if (rects.len == 0) return false;
+    // "Let target bounding border box be the box represented by the return value
+    // of invoking Element's getBoundingClientRect()", and its scroll margin
+    // (CSS Scroll Snap 1 4.3 and 5.1).
+    const bounds = dom.client_rects.boundingRect(rects);
+    var area: Area = .{ .left = bounds.x, .top = bounds.y, .right = bounds.x + bounds.width, .bottom = bounds.y + bounds.height };
+    if (how.part) |part| {
+        area = .{ .left = bounds.x + part.x, .top = bounds.y + part.y, .right = bounds.x + part.x + part.width, .bottom = bounds.y + part.y + part.height };
+    } else if (sidesOf(node, .margin, .{})) |margin| {
+        area = .{ .left = area.left - margin.left, .top = area.top - margin.top, .right = area.right + margin.right, .bottom = area.bottom + margin.bottom };
+    }
+    var at = node;
+    for (0..frame_depth) |_| {
+        while (layout_reads.clipAround(at, null)) |clip| : (at = clip.element) {
+            if (!clip.scroll_container) continue;
+            const port = lessPadding(clip.element, .{ .left = clip.left, .top = clip.top, .right = clip.right, .bottom = clip.bottom });
+            const before = layout_reads.scrollPosition(clip.element);
+            if (scrollElement(clip.element, before.x + distance(how.x, area.left, area.right, port.left, port.right, 32), before.y + distance(how.y, area.top, area.bottom, port.top, port.bottom, null))) {
+                const after = layout_reads.scrollPosition(clip.element);
+                area.moveBy(before.x - after.x, before.y - after.y);
+            }
+            if (how.nearest_only) return true;
+        }
+        const document = documentOf(at) orelse return true;
+        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return true;
+        if (!inFixedBox(at)) {
+            var port: Area = .{ .left = 0, .top = 0, .right = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0), .bottom = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0) };
+            // CSS Scroll Snap 1 4.2: the viewport's is the root element's.
+            if (interfaces.Document.get_documentElement(document) catch null) |root| port = lessPadding(root, port);
+            const before = layout_reads.viewportScrollPosition(document) orelse return true;
+            const x = before.x + distance(how.x, area.left, area.right, port.left, port.right, 32);
+            const y = before.y + distance(how.y, area.top, area.bottom, port.top, port.bottom, null);
+            if (x != before.x or y != before.y) {
+                dom.window_globals.performScroll(window, x, y);
+                const after = layout_reads.viewportScrollPosition(document) orelse return true;
+                area.moveBy(before.x - after.x, before.y - after.y);
+            }
+            if (how.nearest_only) return true;
+        }
+        // Step 1: "if the Document associated with target is not same origin with
+        // the Document associated with the element or viewport associated with
+        // scrolling box, terminate" - as Blink asks it (scroll_into_view_util.cc
+        // AllowedToPropagateToParent), with document.domain.
+        const container = focus.containerOf(document) orelse return true;
+        const around = documentOf(container) orelse return true;
+        if (!how.across_origins) {
+            const outer = (interfaces.Document.get_defaultView(around) catch null) orelse return true;
+            if (!dom.global_settings.sameOriginDomain(window, outer)) return true;
+        }
+        const origin = pointer_point.contentBoxOrigin(container) orelse return true;
+        area.moveBy(origin.x, origin.y);
+        at = container;
+    }
+    return true;
+}
+
+/// How deep frames go here, as in `focus.topLevelDocumentOf`.
+const frame_depth = 64;
+
+/// "Determine the scroll-into-view position" step 10 on one axis: how far the
+/// scrolling box's position moves to align what is from `from` to `to` with what
+/// it shows, from `start` to `end`. `enough`: how much of it in view counts as
+/// all, where it is asked for only if needed (Blink's kMinIntersectForReveal,
+/// across).
+fn distance(position: Align, from: f64, to: f64, start: f64, end: f64, enough: ?f64) f64 {
+    const near = from - start;
+    const far = to - start;
+    const size = end - start;
+    const length = far - near;
+    switch (position) {
+        // "Align element edge A with scrolling box edge A."
+        .start => return near,
+        // "Align element edge B with scrolling box edge B."
+        .end => return far - size,
+        // "Align the center of target bounding border box with the center of
+        // scrolling box."
+        .center => return (near + far) / 2 - size / 2,
+        .nearest => {
+            // "If element edge A and element edge B are both outside scrolling
+            // box edge A and scrolling box edge B: do nothing." (Both before A
+            // and after B: the element spans the box.)
+            if (near < 0 and far > size) return 0;
+            // "If element edge A is outside scrolling box edge A and element
+            // height is less than scrolling box height, or element edge B is
+            // outside scrolling box edge B and element height is greater than
+            // scrolling box height: align element edge A with scrolling box edge
+            // A."
+            if ((near < 0 and length < size) or (far > size and length > size)) return near;
+            // "If element edge A is outside scrolling box edge A and element
+            // height is greater than scrolling box height, or element edge B is
+            // outside scrolling box edge B and element height is less than
+            // scrolling box height: align element edge B with scrolling box edge
+            // B."
+            if ((near < 0 and length > size) or (far > size and length < size)) return far - size;
+            // Inside the box already (or as tall as it): stay.
+            return 0;
+        },
+        .if_needed => {
+            if (near >= 0 and far <= size) return 0;
+            const shown = @min(far, size) - @max(near, 0);
+            if (shown >= size) return 0;
+            if (enough) |least| if (shown >= least) return 0;
+            if (shown <= 0) return (near + far - size) / 2;
+            return if ((far > size) == (length < size)) far - size else near;
+        },
+    }
+}
+
+/// `port` less the `scroll-padding` of `element` ("the optimal viewing region",
+/// CSS Scroll Snap 1 4.2).
+fn lessPadding(element: *Instance, port: Area) Area {
+    const padding = sidesOf(element, .padding, .{ .x = port.right - port.left, .y = port.bottom - port.top }) orelse return port;
+    return .{ .left = port.left + padding.left, .top = port.top + padding.top, .right = port.right - padding.right, .bottom = port.bottom - padding.bottom };
+}
+
+/// The px of an element's `scroll-margin` or `scroll-padding`, percentages of
+/// `basis`; null where it has none.
+fn sidesOf(element: *Instance, which: enum { margin, padding }, basis: Point) ?Area {
+    const held = (dom.style.computedStyle(element, null) catch return null) orelse return null;
+    defer held.release();
+    const names: [4]css.properties.Longhand = switch (which) {
+        .margin => .{ .scroll_margin_left, .scroll_margin_top, .scroll_margin_right, .scroll_margin_bottom },
+        .padding => .{ .scroll_padding_left, .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom },
+    };
+    var sides: [4]f64 = undefined;
+    var any = false;
+    for (&sides, names, 0..) |*side, name, i| {
+        const length = dom.layout_source.size(held.style.get(name));
+        side.* = if (length.kind == .length) length.px + length.percent / 100 * (if (i % 2 == 0) basis.x else basis.y) else 0;
+        any = any or side.* != 0;
+    }
+    return if (any) .{ .left = sides[0], .top = sides[1], .right = sides[2], .bottom = sides[3] } else null;
+}
+
+/// Whether `node` is in a box that is fixed to the viewport, which no scroll of
+/// the viewport moves (css/cssom-view/scrollIntoView-fixed.html, -fixed-outside-
+/// of-viewport.html) [ruling lazy635-12].
+fn inFixedBox(node: *Instance) bool {
+    var at: ?*Instance = node;
+    while (at) |element| : (at = dom.style.engine.flatTreeParentElement(element)) {
+        const held = (dom.style.computedStyle(element, null) catch return false) orelse continue;
+        defer held.release();
+        if (held.style.keyword(.position) != .fixed) continue;
+        if (layout_reads.layoutBox(element)) |box| if (box.flags.fixed_position) return true;
+    }
+    return false;
+}
+
+fn documentOf(node: *Instance) ?*Instance {
+    const base = dom.instance_bridge.getNodeBase(node) orelse return null;
+    return if (base.documentIsLive()) base.documentInstance() else null;
+}

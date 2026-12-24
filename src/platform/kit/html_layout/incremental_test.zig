@@ -188,7 +188,7 @@ pub const Fixture = struct {
 fn dumpContentEnds(tree: *root.box_tree.Tree) void {
     for (tree.content_ends.keys(), tree.content_ends.values()) |index, end| {
         const box = tree.get(index);
-        std.debug.print("  box {d}, node {d}, {s}{s}, {d}x{d}, laid out {}: its content ends at {d}\n", .{ index, box.node.id, @tagName(box.kind), if (box.flags.promoted) " (an inline box)" else if (box.flags.free) " (free)" else "", box.width, box.height, box.flags.laid_out, end });
+        std.debug.print("  box {d}, node {d}, {s}{s}, {d}x{d}, laid out {}: its content ends at {d}, its lines at {d}\n", .{ index, box.node.id, @tagName(box.kind), if (box.flags.free) " (free)" else "", box.width, box.height, box.flags.laid_out, end.all, end.lines });
     }
 }
 
@@ -1354,7 +1354,86 @@ test "display: none to block generates the element's boxes; back to none frees t
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
-test "a block inserted into an inline box makes it a block-in-inline and wraps its parent's inline runs" {
+test "a block in an inline box follows the block container around them: its direction, its width and its lines" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const p = try f.tree.element(body, "p", sized(test_tree.block(), 200, null));
+    const span = try f.tree.element(p, "span", test_tree.inlineBox());
+    const block = try f.tree.element(span, "div", sized(test_tree.block(), 50, 10));
+    // Beside another block, the span is in an anonymous one.
+    const q = try f.tree.element(body, "div", sized(test_tree.block(), 200, null));
+    _ = try f.tree.element(q, "div", sized(test_tree.block(), null, 5));
+    const other_span = try f.tree.element(q, "span", test_tree.inlineBox());
+    const other = try f.tree.element(other_span, "div", sized(test_tree.block(), 50, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    for ([_]u64{ p, q }, [_]u64{ block, other }) |container, inner| {
+        try testing.expectEqual(@as(f64, 0), (try f.rect(inner)).x);
+        f.tree.at(container).style.direction = .rtl;
+        f.restyled(container);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 150), (try f.rect(inner)).x);
+        f.tree.at(container).style.width = LayoutLength.fixed(120);
+        f.restyled(container);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 70), (try f.rect(inner)).x);
+    }
+    // An edge of the span makes a line before the block, and lets it go again.
+    const y = (try f.rect(block)).y;
+    f.tree.at(span).style.padding[3] = LayoutLength.fixed(3);
+    f.restyled(span);
+    try f.expectWhole();
+    try testing.expect((try f.rect(block)).y > y);
+    f.tree.at(span).style.padding[3] = LayoutLength.fixed(0);
+    f.restyled(span);
+    try f.expectWhole();
+    try testing.expectEqual(y, (try f.rect(block)).y);
+    // What the block gives the lines after it.
+    f.tree.at(block).style.margin[2] = LayoutLength.fixed(7);
+    f.restyled(block);
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "a block in an inline box follows the block that comes to be around them, and goes: a display: contents element" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const outer = try f.tree.element(body, "div", sized(test_tree.block(), 200, null));
+    f.tree.at(outer).style.direction = .rtl;
+    const holder = try f.tree.element(outer, "div", test_tree.contents());
+    const span = try f.tree.element(holder, "span", test_tree.inlineBox());
+    const bold = try f.tree.element(span, "b", test_tree.inlineBox());
+    const block = try f.tree.element(bold, "div", sized(test_tree.block(), 50, 10));
+    // Beside another block, the span is in an anonymous one, which each change makes again.
+    const other = try f.tree.element(outer, "div", test_tree.contents());
+    _ = try f.tree.element(other, "div", sized(test_tree.block(), null, 5));
+    const other_span = try f.tree.element(other, "span", test_tree.inlineBox());
+    const inner = try f.tree.element(other_span, "div", sized(test_tree.block(), 50, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    for (0..2) |_| {
+        try testing.expectEqual(@as(f64, 150), (try f.rect(block)).x);
+        try testing.expectEqual(@as(f64, 150), (try f.rect(inner)).x);
+        // As wide, and of the other direction: nothing that the blocks were offered is another.
+        for ([_]u64{ holder, other }) |around| {
+            f.tree.at(around).style = test_tree.block();
+            f.restyled(around);
+            try f.expectWhole();
+        }
+        try testing.expectEqual(@as(f64, 0), (try f.rect(block)).x);
+        try testing.expectEqual(@as(f64, 0), (try f.rect(inner)).x);
+        for ([_]u64{ holder, other }) |around| {
+            f.tree.at(around).style = test_tree.contents();
+            f.restyled(around);
+            try f.expectWhole();
+        }
+    }
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "a block inserted into an inline box stands among its lines, and goes again" {
     var f = try Fixture.init();
     defer f.deinit();
     _, const body = try test_tree.page(&f.tree);
@@ -2318,6 +2397,10 @@ test "fuzz (version 12): boxes that scroll, clip and are right-to-left, with det
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 12);
 }
 
+test "a fuzz round that once differed (version 12): a relatively positioned block in a details element that had no box is moved by the side its new container says (GitHub #640)" {
+    try fuzzRound(0x99250075ca1ecfda, 12);
+}
+
 test "fuzz rounds that once differed (versions 13 and 9): a fixed box is made again when a box around it comes to hold it, or holds it no more (GitHub #959)" {
     try fuzzRound(0xf8340112340dd00a, 13);
     try fuzzRound(0xfa304fed8297e5c6, 9);
@@ -2353,6 +2436,11 @@ test "fuzz rounds that once differed (versions 4, 5, 7 and 11): a right-to-left 
     try fuzzRound(0x39d3e5788f4bd44b, 5);
     try fuzzRound(0x9a0e2ae87c1b5111, 7);
     try fuzzRound(0x45247b06879eb40, 11);
+}
+
+test "fuzz rounds that once differed (versions 4 and 8): a block in an inline box whose container is another one now (GitHub #993)" {
+    try fuzzRound(0x3ac56acf4089cc2d, 4);
+    try fuzzRound(0x9d6c1f41c2a0b49, 8);
 }
 
 test "a relatively positioned inline-block with both sides set, in an inline box, is moved by the other one when its block's direction changes (GitHub #647)" {
@@ -2395,6 +2483,37 @@ test "a relatively positioned float with both sides set is moved by the other on
     try f.expectWhole();
     try testing.expectEqual(full, f.layout.full_passes);
     try testing.expectEqual(@as(f64, -30), (try f.rect(moved)).x);
+}
+
+test "a relatively positioned block with both sides set, in a details element that comes to have a box with another direction, is moved by the other one (GitHub #640)" {
+    // The box that holds the element's contents is made again, and the new one may have the old one's place in the tree's list: it has beside one
+    // of these numbers of anonymous blocks.
+    for (0..4) |others| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const level = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+        var style = test_tree.contents();
+        style.details = true;
+        style.details_open = true;
+        const details = try f.tree.element(level, "details", style);
+        const moved = try f.tree.element(details, "p", movedBySide(test_tree.block()));
+        for (0..others) |_| {
+            _ = try f.tree.text(details, "XX");
+            _ = try f.tree.element(details, "div", sized(test_tree.block(), null, 10));
+        }
+        try f.start();
+        const full = f.layout.full_passes;
+        try testing.expectEqual(@as(f64, 10), (try f.rect(moved)).x);
+        style.display = test_tree.block().display;
+        style.direction = .rtl;
+        f.tree.at(details).style = style;
+        f.restyled(details);
+        try f.expectWhole();
+        try testing.expectEqual(full, f.layout.full_passes);
+        // At the right edge, 280, then 30 to the left.
+        try testing.expectEqual(@as(f64, 250), (try f.rect(moved)).x);
+    }
 }
 
 test "a fuzz round that once differed (version 5): relatively positioned boxes under an element that is a block with its own direction now (GitHub #647; launch seed 0xe938f34f3cad8a86)" {

@@ -131,6 +131,17 @@ const Page = struct {
         ffi.v8_Isolate_RequestGarbageCollection(self.isolate());
     }
 
+    /// All that nobody holds goes, as handle_rounds.zig has it: a critical memory notice, which ends the compiles under way
+    /// and lets go of what is kept between calls, then a collection that takes no word of the stack for a reference, then the
+    /// one that a host may ask for. Two of `fullGC`'s left an array that the page had dropped, twice (GitHub #85, #1092).
+    fn collectAll(self: Page) void {
+        protocol.notifyMemoryPressure(self.agent, .critical);
+        const entered = self.enter();
+        ffi.v8_test_Isolate_CollectWithoutDrain(self.isolate());
+        self.leave(entered);
+        protocol.requestGarbageCollection(self.agent);
+    }
+
     /// V8's used heap bytes after full collections.
     fn heapUsed(self: Page) usize {
         self.fullGC();
@@ -226,7 +237,7 @@ const objects =
     \\  relations: Object.assign(doc.createElement("output"), { htmlFor: "a b" }).htmlFor,  // DOMTokenList: indexed properties, no proxy
     \\  tokens: div.classList,                     // a DOMTokenList with no instance (GitHub #945), as are the next two:
     \\  list: doc.querySelectorAll("p"),           // a static NodeList: a holder of nodes, no proxy
-    \\  children: div.children,                    // HTMLCollection: a holder behind a proxy
+    \\  children: div.getElementsByTagName("p"),   // HTMLCollection: a holder of a node (div.children has no instance)
     \\  attrs: div.attributes,                     // a NamedNodeMap
     \\  dataset: div.dataset,                      // a DOMStringMap
     \\};
@@ -299,7 +310,7 @@ test "members still reach their receivers' and arguments' instances, a proxy's t
         \\check("a class list's [1]", o.tokens[1], "b");
         \\check("NodeList length", o.list.length, 1);
         \\check("NodeList[0]", o.list[0], o.div.firstChild);
-        \\check("HTMLCollection length, through its proxy", o.children.length, 1);
+        \\check("HTMLCollection length, with a named getter", o.children.length, 1);
         \\check("HTMLCollection[0]", o.children[0], o.div.firstChild);
         \\check("HTMLCollection item()", o.children.item(0), o.div.firstChild);
         \\check("NamedNodeMap length", o.attrs.length, 2);
@@ -317,7 +328,7 @@ test "members still reach their receivers' and arguments' instances, a proxy's t
         \\throwsTypeError("Node nodeName on an Event", () => get(Node, "nodeName").call(o.event));
         \\throwsTypeError("Event type on a div", () => get(Event, "type").call(o.div));
         \\throwsTypeError("HTMLCollection length on a NodeList", () => get(HTMLCollection, "length").call(o.list));
-        \\throwsTypeError("NodeList length on an HTMLCollection's proxy", () => get(NodeList, "length").call(o.children));
+        \\throwsTypeError("NodeList length on an HTMLCollection", () => get(NodeList, "length").call(o.children));
         \\throwsTypeError("URL href on a plain object", () => get(URL, "href").call({}));
         \\throwsTypeError("URL href on Object.create(URL.prototype)", () => get(URL, "href").call(Object.create(URL.prototype)));
         \\throwsTypeError("URL href on URL.prototype", () => URL.prototype.href);
@@ -366,25 +377,36 @@ test "a kept holder of nodes costs one cppgc object, as a plain platform object 
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
-test "a kept non-node wrapper is a 16-byte object on V8's heap, and an Event's one of 24" {
+test "a kept non-node wrapper is a 16-byte object on V8's heap, an Event's one of 24, and a rectangle one of 56 with nothing beside it" {
     // 12 B of header and the 4 B CppHeap pointer handle (Blink's wrapper: design 1.1); an internal field is 8
-    // more, which an Event has for its target and a URLSearchParams for its URL (above). Kept in an array made at its full length before the first
-    // reading, so the difference between the readings is the wrappers alone.
+    // more, which an Event has for its target and a URLSearchParams for its URL (above). A DOMRect has five: what says that it is
+    // one, and its four numbers, which are its whole state (GitHub #1041, engines/v8 number_objects.zig). Kept in an array made at
+    // its full length before the first reading, so the difference between the readings is the wrappers alone.
     const page = try Page.open();
     defer page.close();
     const n = 20000;
-    const kinds = [_]struct { make: []const u8, bytes: f64 }{
-        .{ .make = "new DOMRect()", .bytes = if (non_node_wrappers_use_object_wrap) 16 else 24 },
+    const kinds = [_]struct { make: []const u8, bytes: f64, alone: bool = false }{
+        .{ .make = "new EventTarget()", .bytes = if (non_node_wrappers_use_object_wrap) 16 else 24 },
         .{ .make = "new URLSearchParams('a=b')", .bytes = 24 },
         .{ .make = "new Event('x')", .bytes = 24 },
+        // Small integers: another number is a box of 12 B more.
+        .{ .make = "new DOMRect(1, 2, 3, 4)", .bytes = 56, .alone = true },
     };
     var wrong: usize = 0;
     for (kinds) |kind| {
         var source: [200]u8 = undefined;
         try page.run(try std.fmt.bufPrint(&source, "globalThis.keep = new Array({d}); for (let i = 0; i < 64; i++) void {s}; 0", .{ n, kind.make }));
         const before = page.heapUsed();
+        const anchors = page.cppHeapUsed();
+        const cache: *@import("v8").WrapperCache = @ptrCast(@alignCast(page.realm.getV8WrapperCacheStorage() orelse return error.NoCache));
+        const records = cache.size();
         try page.run(try std.fmt.bufPrint(&source, "for (let i = 0; i < {d}; i++) keep[i] = {s}; keep.length", .{ n, kind.make }));
         const after = page.heapUsed();
+        // An instance, a record of its wrapper and an anchor are beside every other one.
+        if (kind.alone) {
+            try testing.expect(cache.size() <= records + 8);
+            try testing.expect(page.cppHeapUsed() <= anchors + 4096);
+        } else try testing.expect(cache.size() >= records + n);
         const per = @as(f64, @floatFromInt(after -| before)) / @as(f64, n);
         std.debug.print("a kept {s}: {d:.1} B of V8 heap per wrapper ({d} -> {d})\n", .{ kind.make, per, before, after });
         if (@abs(per - kind.bytes) > 4) wrong += 1;
@@ -494,10 +516,10 @@ const KeptShape = struct {
 
 /// Every wrapper shape the binding makes for a non-node platform object (lesson
 /// testing-measure-a-kept-object-of-every-wrapper-shape-not-one-representative.md): a constructor's receiver, an
-/// object Crane wrapped, one with indexed properties, a holder of nodes, and one behind a legacy platform
-/// object's proxy. The DOMTokenList and the HTMLCollection each come with the element they hang from (its node
-/// anchor: 32 B). An element's class list is no such object: it has no anchor (GitHub #945), so the element's is
-/// all there is, and the hold it is kept by is one more traced reference.
+/// object Crane wrapped, one with indexed properties, a holder of nodes, and one with a named getter. The
+/// DOMTokenList and the HTMLCollection each come with the element they hang from (its node anchor: 32 B). An
+/// element's class list is no such object: it has no anchor (GitHub #945), so the element's is all there is, and
+/// the hold it is kept by is one more traced reference. Nor are its childNodes and its children.
 const kept_shapes = [_]KeptShape{
     .{ .name = "Event (a constructor's receiver; born with an own property: a weak handle)", .make = "o.keep.push(new Event('x'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 32.5 },
     .{ .name = "URLSearchParams (a constructor's receiver)", .make = "o.keep.push(new URLSearchParams('a=b'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
@@ -506,7 +528,7 @@ const kept_shapes = [_]KeptShape{
     .{ .name = "an output's DOMTokenList (indexed properties; a [SameObject] edge: a weak handle; with its output)", .make = "o.keep.push(doc2.createElement('output').htmlFor)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
     .{ .name = "a div's class list (no instance; with its div)", .make = "o.keep.push(doc2.createElement('div').classList)", .cpp_least = 16.0, .cpp_most = 36.0, .handles_most = 32.5, .entries = 0 },
     .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
-    .{ .name = "a div's HTMLCollection (a holder; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').children)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
+    .{ .name = "a fieldset's HTMLCollection (a holder; a [SameObject] edge: a weak handle; with its fieldset)", .make = "o.keep.push(doc2.createElement('fieldset').elements)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
     // The two other holders lane wrap1's brief named (lane wrap2; figures of 2026-11-16, chat2.local: each 16.0 B
     // of V8 handles, 24.0 B of CppHeap, one cache entry - a traced reference and ONE anchor, as a NodeList). A
     // MutationRecord comes from an observer's queue. getComputedStyle of a pseudo-element - an element's own has no
@@ -539,7 +561,7 @@ test "the four holders the wrapper batches named are holders: each one's type tr
         \\h.observer.observe(h.doc.body, { childList: true, subtree: true });
         \\h.div.firstChild.textContent = "x";
         \\h.list = h.doc.querySelectorAll("p");
-        \\h.children = h.div.children;
+        \\h.children = h.div.getElementsByTagName("p");
         \\h.record = h.observer.takeRecords()[0];
         \\h.style = getComputedStyle(h.div, "::before");
         \\h.params = new URLSearchParams("a=b");
@@ -1121,7 +1143,7 @@ test "a wrapper the cache holds by a weak handle costs no callback record: the h
     const shapes = [_]struct { name: []const u8, make: []const u8, weak_records: f64 }{
         .{ .name = "an Event (born with an own property)", .make = "o.keep.push(new Event('x'))", .weak_records = 1 },
         .{ .name = "a URL whose searchParams was read (the binding's edge: the URL and its URLSearchParams)", .make = "{ const u = new URL('https://wrap1.test/?a=1'); void u.searchParams; o.keep.push(u); }", .weak_records = 2 },
-        .{ .name = "a div's HTMLCollection (behind a proxy)", .make = "o.keep.push(doc2.createElement('div').children)", .weak_records = 1 },
+        .{ .name = "a fieldset's HTMLCollection (a [SameObject] edge)", .make = "o.keep.push(doc2.createElement('fieldset').elements)", .weak_records = 1 },
         .{ .name = "a URLSearchParams (a traced reference: never had one)", .make = "o.keep.push(new URLSearchParams('a=b'))", .weak_records = 0 },
     };
     var wrong: usize = 0;
@@ -1262,7 +1284,7 @@ test "what the instances behind live non-node wrappers hold is in the figure V8 
         try testing.expect(reported >= 128 * 1024 and reported <= base + live + dead);
         try testing.expect(base + live + dead - reported < 128 * 1024 + 4096);
         try page.run("globalThis.keep = null; 0");
-        page.fullGC();
+        page.collectAll();
         // Dropped and collected, they are out of it, and V8 holds no more than a step over the figure.
         try testing.expect(try page.counter("wrapped_instance_bytes_live") < base + 4096);
         try testing.expect(try page.counter("wrapped_instance_bytes_reported") < base + 4096 + 128 * 1024);
