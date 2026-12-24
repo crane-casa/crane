@@ -38,7 +38,7 @@ const body =
     \\<div id=far class=row style="top: 260px"><label id=second for=check>far</label></div>
 ;
 
-const Action = enum { hover_button, hover_label, hover_away, press_button, press_label, remove_label, hover_second, press_second, remove_second, let_go, focus_field, blur, focus_deep, remove_deep, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
+const Action = enum { hover_button, hover_label, hover_away, press_button, press_away, press_label, remove_label, hover_second, press_second, remove_second, let_go, focus_field, blur, focus_deep, remove_deep, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
 
 const Hand = struct {
     page: helpers.Page,
@@ -58,6 +58,11 @@ const Hand = struct {
             .press_button => {
                 try self.over("button");
                 user_input.pointerDown(&self.mouse, 0, .{});
+            },
+            // Let go where it is, so that the press alone has moved.
+            .press_away => {
+                user_input.pointerUp(&self.mouse, 0, .{});
+                try self.over("button");
             },
             .press_label => {
                 try self.over("label");
@@ -239,6 +244,48 @@ fn goesByUnread(comptime rule: []const u8, actions: []const Action) !void {
         for (actions) |action| try hand.do(action);
         for (0..4) |_| try expectColour(page, "rgb(0, 0, 0)");
     }
+}
+
+test "a style that was made again while a state had moved is not the one that was read before, once the state is back" {
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            for ([_]Between{ .layout, .update }) |between| {
+                errdefer std.debug.print("made again by a {t}\n", .{between});
+                try goesByRead("#button:hover { color: red; padding: 1px }", .hover_button, .hover_away, between);
+                try goesByRead("#outer:hover > #button { color: red; padding: 1px }", .hover_label, .hover_away, between);
+                try goesByRead("#button:active { color: red; padding: 1px }", .press_button, .press_away, between);
+                try goesByRead("#outer:focus-within #button { color: red; padding: 1px }", .focus_field, .blur, between);
+                try goesByRead("#target:target ~ #button, #outer:has(:target) > #button { color: red; padding: 1px }", .target, .no_target, between);
+            }
+        }
+    }.run);
+}
+
+/// Who makes the styles again in between, without a script that asks for one: a layout, or the update of the
+/// rendering in a page that declares a transition and that nobody has laid out.
+const Between = enum { layout, update };
+
+/// The colour of a button is read until nothing of its style is looked at any more; the state comes, and the
+/// style is made again; the state goes, and the colour is read.
+fn goesByRead(comptime rule: []const u8, there: Action, back: Action, between: Between) !void {
+    errdefer std.debug.print("{s}\n", .{rule});
+    const page = try helpers.Page.open();
+    defer page.close();
+    const more = if (between == .update) " #far { transition: margin-left 1ms }" else "";
+    const markup = try std.fmt.allocPrint(testing.allocator, "document.body.innerHTML = `<style>" ++ styles ++ rule ++ "{s}</style>" ++ body ++ "`; globalThis.colour = () => getComputedStyle(button).color;", .{more});
+    defer testing.allocator.free(markup);
+    try page.run(markup);
+    var hand: Hand = .{ .page = page };
+    if (between == .layout) try testing.expectEqualStrings("under", try hit(page));
+    try hand.do(back);
+    try page.settle();
+    for (0..2) |_| {
+        for (0..4) |_| try expectColour(page, "rgb(0, 0, 0)");
+        try hand.do(there);
+        if (between == .layout) _ = try hit(page) else try page.settle();
+        try hand.do(back);
+    }
+    try expectColour(page, "rgb(0, 0, 0)");
 }
 
 fn expectColour(page: helpers.Page, expected: []const u8) !void {
