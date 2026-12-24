@@ -543,7 +543,7 @@ const EditedRules = struct {
     /// address has another there now.
     blocks_go: bool = false,
 
-    const One = struct { record: *const SheetRecord, contents: *Contents };
+    const One = struct { record: *const SheetRecord, version: u64, contents: *Contents };
 
     fn deinit(self: *EditedRules, allocator: Allocator) void {
         for (self.list.items) |*one| one.contents.destroy();
@@ -555,14 +555,14 @@ const EditedRules = struct {
     /// one that is found by a name, or gives the layers their order.
     fn of(self: *EditedRules, allocator: Allocator, record: *const SheetRecord, version: u64) ?*Contents {
         // Most often each tree that has the sheet asks.
-        for (self.list.items) |*one| if (one.record == record) return one.contents;
+        for (self.list.items) |*one| if (one.record == record and one.version == version) return one.contents;
         const edits = record.editsSince(version) orelse return null;
         const contents = Contents.compile(allocator, edits.rules.items, .{ .quirks = record.mode.quirks }) catch return null;
         if (contents.facts().named or contents.layers.items.len != 0 or contents.imports.items.len != 0) {
             contents.destroy();
             return null;
         }
-        self.list.append(allocator, .{ .record = record, .contents = contents }) catch {
+        self.list.append(allocator, .{ .record = record, .version = version, .contents = contents }) catch {
             contents.destroy();
             return null;
         };
