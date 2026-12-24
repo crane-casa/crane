@@ -427,6 +427,10 @@ pub const StyleEngine = struct {
         /// (matchContents) while this Rare exists. A test reads it
         /// (tests/html/load119_ancestor_filter_walk_test.zig).
         ancestor_filter_rejections: usize = 0,
+        /// Debug builds (GitHub #1087): the candidate rules that a sheet's
+        /// buckets gave for an element while this Rare exists. A test reads
+        /// it (tests/html/sel667_quirks_candidates_test.zig).
+        candidate_rules: usize = 0,
         /// Debug builds (lane sel667, GitHub #667, [rulings sel667-1, -2]
         /// B2c): the candidate rules bucket coverage took without matching
         /// their subject compound (matchContents, sheet.Cover) while this
@@ -6439,13 +6443,16 @@ const ContainerEvaluation = struct {
 /// `data`'s class tokens - its class value's distinct tokens, from the
 /// values table's token list (attribute_values.Table.classNames, made on the
 /// value's first class read; a one-token value is its own token) - in
-/// `buffer`, for the rule buckets (sheet.ElementKeys.classes). Null when
-/// there is no token list to read (no values table, no memory to make one)
-/// or more tokens than `buffer` holds: the buckets split the value then.
-fn classTokensOf(data: element_data.View, buffer: [][]const u8) ?[]const []const u8 {
-    const id = data.classId();
-    if (id == .empty) return buffer[0..0];
+/// `buffer`, for the rule buckets (sheet.ElementKeys.classes); in ASCII
+/// lower case for a document in quirks mode. Null when there is no token list
+/// to read (no values table, no memory to make one) or more tokens than
+/// `buffer` holds: the buckets split the value then, or, in quirks mode, every
+/// class rule is a candidate.
+fn classTokensOf(data: element_data.View, buffer: [][]const u8, quirks: bool) ?[]const []const u8 {
+    const given = data.classId();
+    if (given == .empty) return buffer[0..0];
     const table = attribute_values.classTable(data.scope) orelse return null;
+    const id = if (quirks) table.foldedOf(given) catch return null else given;
     if (id.isOneToken()) {
         buffer[0] = table.get(id).bytes();
         return buffer[0..1];
@@ -6455,6 +6462,15 @@ fn classTokensOf(data: element_data.View, buffer: [][]const u8) ?[]const []const
     if (tokens.len > buffer.len) return null;
     for (tokens, 0..) |token, i| buffer[i] = table.get(token).bytes();
     return buffer[0..tokens.len];
+}
+
+/// `data`'s ID for the rule buckets (sheet.ElementKeys.id): in ASCII lower
+/// case for a document in quirks mode, and null where there is no memory for it.
+fn idKeyOf(data: element_data.View, quirks: bool) ?[]const u8 {
+    const id = data.idValueId();
+    if (!quirks or id == .empty or id.isLowercase()) return data.idValue();
+    const table = attribute_values.classTable(data.scope) orelse return null;
+    return table.bytesOf(table.foldedOf(id) catch return null);
 }
 
 /// Whether a rule can make `element`'s pseudo-element `name` - ::before,
@@ -6841,18 +6857,21 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     // generated-content request of this resolution: its class value's token
     // list (Blink's ElementRuleCollector reads element.ClassNames(); GitHub
     // #119). A value of more tokens than the buffer is split by each sheet.
-    const class_tokens = classTokensOf(data, &scratch.class_tokens);
+    // In quirks mode both kinds of names are in lower case here, as the
+    // buckets of such a document's sheets have them (sheet.Contents.folds).
+    const quirks = res.active.quirks;
+    const class_tokens = classTokensOf(data, &scratch.class_tokens, quirks);
     // Each key hashed once for every sheet's buckets (lane sel667, GitHub
     // #667, [ruling sel667-1] B2a): the bucket maps of the user agent's
     // sheets and the author's were each probed with a hash of the key's
     // bytes, 10.2 M instructions of a documentation page's restyle.
-    const id = data.idValue();
+    const id_key = idKeyOf(data, quirks);
+    const id = id_key orelse "";
     const class_hashes: ?[]const u64 = if (class_tokens) |tokens| hashes: {
         for (tokens, 0..) |token, i| scratch.class_hashes[i] = sheet_mod.keyHash(token);
         break :hashes scratch.class_hashes[0..tokens.len];
     } else null;
     for (names_storage[0..name_count], 0..) |name, i| scratch.name_hashes[i] = sheet_mod.keyHash(name);
-    const quirks = res.active.quirks;
     // What bucket coverage may take for this element (sheet.Cover, B2c).
     const local_lowercase = for (local) |c| {
         if (std.ascii.isUpper(c)) break false;
@@ -6861,6 +6880,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         .id = id,
         .class_name = data.classValue(),
         .classes = class_tokens,
+        .names_unread = quirks and (id_key == null or class_tokens == null),
         .local_name_lower = local_lower,
         .attribute_names = names_storage[0..name_count],
         .all_attribute_names = all_attribute_names,
@@ -6871,7 +6891,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         // The heading bucket's rules (B2b): an HTML h1-h6, the elements
         // :heading can match (html.pseudo_classes `heading`).
         .is_heading = pseudo == null and is_html and local.len == 2 and local[0] == 'h' and local[1] >= '1' and local[1] <= '6',
-        .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(quirks, local_lowercase, is_html) else 0,
+        .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(local_lowercase, is_html) else 0,
         .is_focused = pseudo == null and res.isFocused(element, node),
         .is_root = is_root,
         // The link bucket's rules, by what matches :link and :any-link.
@@ -7148,7 +7168,8 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
     // sheets): nothing to collect (lane sel667, GitHub #667).
     if (contents.buckets.generated.filed == 0) return;
     res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
-    try contents.buckets.generated.collect(keys, quirks, &res.candidates, res.allocator);
+    try contents.buckets.generated.collect(keys, contents.findsByName(keys, quirks), &res.candidates, res.allocator);
+    noteCandidates(res, res.candidates.items);
     for (res.candidates.items) |index| {
         const rule = &contents.rules.items[index];
         const name = rule.pseudo orelse continue;
@@ -7227,6 +7248,7 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
         const shadow = custom_elements.shadowRootOf(host) orelse return;
         try beginScopes(res, contents, active_sheet, instance_bridge.getNodeBase(shadow) orelse return);
     }
+    noteCandidates(res, candidates);
     for (candidates) |index| {
         const rule = &contents.rules.items[index];
         // CSS Transitions 2 3.3: "Style rules in @starting-style do not
@@ -7283,6 +7305,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             };
         }
     };
+    noteCandidates(res, candidates);
     for (candidates) |index| {
         const rule = &contents.rules.items[index];
         // CSS Transitions 2 3.3: "Style rules in @starting-style do not
@@ -7325,7 +7348,7 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     const generated = if (pseudo) |name| sheet_mod.isGenerated(name) else false;
     if (pseudo != null and !generated) return;
     for (contents.buckets.argument_keyed.items) |entry| {
-        if (entry.generated != generated or keys.carries(entry.key, quirks)) continue;
+        if (entry.generated != generated or keys.carries(entry.key, contents.findsByName(keys, quirks))) continue;
         const rule = &contents.rules.items[entry.index];
         if (rule.scope != null) continue;
         var check = matcher.*;
@@ -7334,21 +7357,29 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     }
 }
 
+/// Debug: `candidates`, rules that a sheet's buckets gave for an element, are looked at.
+inline fn noteCandidates(res: *Resolution, candidates: []const u32) void {
+    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
+        rare.candidate_rules += candidates.len;
+    };
+}
+
 fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, in_place: *sheet_mod.CandidateLists) Error!void {
     if (contents.html_only and !is_html) return;
-    // The candidates: an element's (no pseudo-element, no quirks mode) read
-    // in place from the bucket lists (lane sel667, GitHub #667, [ruling
-    // sel667-3] B3c); otherwise copied into res.candidates. The lists'
+    // The candidates: an element's (no pseudo-element) read in place from
+    // the bucket lists (lane sel667, GitHub #667, [ruling sel667-3] B3c);
+    // otherwise copied into res.candidates. The lists'
     // array is collectMatched's (KeyScratch: no ReleaseSafe fill per sheet,
     // [ruling sel667-9] R3-1).
     in_place.len = 0;
-    if (pseudo != null or quirks or !contents.candidateLists(keys, in_place)) {
+    if (pseudo != null or !contents.candidateLists(keys, quirks, in_place)) {
         res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
         try contents.collectCandidates(keys, pseudo, quirks, &res.candidates, res.allocator);
         in_place.len = 0;
         _ = in_place.add(res.candidates.items);
     }
     if (builtin.mode == .debug) checkArgumentKeyed(matcher, element, keys, contents, pseudo, quirks);
+    for (in_place.lists()) |candidates| noteCandidates(res, candidates);
     // Cascade 6 3.5: only a sheet with @scope rules pays for scoping - a
     // length test here, and one null test per candidate below.
     var subject: ScopeRoot = undefined;
@@ -7366,6 +7397,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
     // ancestor hashes.
     var filter: ?*const ancestor_filter.Filter = null;
     var filter_asked = false;
+    const cover_allows = coverAllowed(keys, contents, quirks);
     for (in_place.lists()) |candidates| for (candidates) |index| {
         const rule = &contents.rules.items[index];
         // The walk's ancestor filter: a hash of the rule's ancestor
@@ -7391,7 +7423,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
         if (rule.starting and !res.starting) continue;
         if (recording) {
             if (rule.scope == null) {
-                try recordRule(res, matcher, node, keys, contents, rule, base, active_sheet, specificity);
+                try recordRule(res, matcher, node, cover_allows, contents, rule, base, active_sheet, specificity);
                 continue;
             }
             // A scoped rule's answer is its scoping roots'.
@@ -7404,7 +7436,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             proximity = (try scopedProximity(res, matcher, subject, contents, scope_index, Args{ .element = element, .complex = rule.complex, .pseudo = pseudo }, Run.run)) orelse continue;
-        } else if (sheet_mod.Cover.covers(rule.cover, keys.cover_allows)) {
+        } else if (sheet_mod.Cover.covers(rule.cover, cover_allows)) {
             // Bucket coverage (lane sel667, GitHub #667, [ruling sel667-1]
             // B2c; sheet.Cover): the bucket proved the subject compound, so
             // only its combinators are matched - none for `.a`, `#b`, `span`
@@ -7429,6 +7461,12 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
     };
 }
 
+/// What bucket coverage may take of `contents` for the element of `keys`: a
+/// class or an ID where the element was found by its names.
+inline fn coverAllowed(keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool) u8 {
+    return if (contents.findsByName(keys, quirks)) keys.cover_allows else keys.cover_allows & ~sheet_mod.Cover.class_or_id;
+}
+
 /// Where a rule's declarations enter the cascade.
 inline fn ruleSource(rule: *const RuleData, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, proximity: u16) css.cascade.Source {
     var source = base;
@@ -7451,12 +7489,12 @@ fn matchesUnscoped(matcher: *selector_matching.StyleMatcher, node: *NodeBase, ru
 /// matchContents' work for one candidate of an element whose answers its
 /// path keeps (match_sharing): matched as any element's, then noted with
 /// whether the match read more than the path.
-fn recordRule(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, rule: *const RuleData, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
+fn recordRule(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, cover_allows: u8, contents: *const Contents, rule: *const RuleData, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
     const sharing = res.sharing.?;
     const reads = matcher.matcher.state_reads.?;
     reads.beyond_path = false;
     res.container_read = false;
-    const covered = sheet_mod.Cover.covers(rule.cover, keys.cover_allows);
+    const covered = sheet_mod.Cover.covers(rule.cover, cover_allows);
     const holds = (rule.condition == null or contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) and
         matchesUnscoped(matcher, node, rule, covered);
     const retest = reads.beyond_path or res.container_read;

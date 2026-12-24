@@ -115,7 +115,7 @@ fn parseRules(a: std.mem.Allocator) std.mem.Allocator.Error!*Contents {
         tree.appendSliceAssumeCapacity(part.items);
         part.clearRetainingCapacity();
     }
-    const contents = try Contents.compile(a, tree.items);
+    const contents = try Contents.compile(a, tree.items, .{});
     contents.owned_tree = tree;
     tree_owned = false;
     return contents;
