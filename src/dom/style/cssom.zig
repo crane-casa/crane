@@ -157,7 +157,7 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
     }
     inserted = true;
     promotion.apply();
-    if (record) |r| r.ruleChanged(new_rule);
+    if (record) |r| r.ruleCame(new_rule);
     // An inserted @import is fetched (CSS Cascade "fetch an @import"; all
     // three browsers fetch one insertRule() inserts).
     if (kind == .import) if (record) |r| importInserted(r, new_rule);
@@ -178,7 +178,7 @@ fn insertPlain(record: *SheetRecord, list: *std.ArrayList(*Rule), text: []const 
     // 8.
     try list.insert(record.allocator, index, rule);
     rule.parent_sheet = record;
-    record.ruleChanged(rule);
+    record.ruleCame(rule);
     return true;
 }
 

@@ -539,6 +539,9 @@ const TreeChange = struct {
 /// they were one (`SheetRecord.Edits`).
 const EditedRules = struct {
     list: std.ArrayList(One) = .empty,
+    /// Some block of declarations went, or was written to: what holds one by its
+    /// address has another there now.
+    blocks_go: bool = false,
 
     const One = struct { record: *const SheetRecord, contents: *Contents };
 
@@ -553,8 +556,8 @@ const EditedRules = struct {
     fn of(self: *EditedRules, allocator: Allocator, record: *const SheetRecord, version: u64) ?*Contents {
         // Most often each tree that has the sheet asks.
         for (self.list.items) |*one| if (one.record == record) return one.contents;
-        const rules = record.editsSince(version) orelse return null;
-        const contents = Contents.compile(allocator, rules, .{ .quirks = record.mode.quirks }) catch return null;
+        const edits = record.editsSince(version) orelse return null;
+        const contents = Contents.compile(allocator, edits.rules.items, .{ .quirks = record.mode.quirks }) catch return null;
         if (contents.facts().named or contents.layers.items.len != 0 or contents.imports.items.len != 0) {
             contents.destroy();
             return null;
@@ -563,6 +566,7 @@ const EditedRules = struct {
             contents.destroy();
             return null;
         };
+        if (!edits.only_came) self.blocks_go = true;
         return contents;
     }
 };
@@ -664,6 +668,10 @@ pub const StyleEngine = struct {
         /// block it names. One where a sheet came to a tree or left it that
         /// others have too does not.
         blocks_epoch: u64 = 0,
+        /// Moves at every build of the active sheets that gave the document's own tree
+        /// others, or other rules: what was read of its selectors is of that build
+        /// (`mentionsEpoch`).
+        own_epoch: u64 = 0,
         /// The document's face set: each unconditional @font-face of the
         /// active sheets by key (`faceKey`: family, src and every
         /// descriptor, with the base URL its src resolves against), with how
@@ -1185,6 +1193,11 @@ pub const StyleEngine = struct {
     fn rulesEpoch(self: *const StyleEngine) u64 {
         const epoch: u64 = if (self.rare) |rare| rare.blocks_epoch else 0;
         return self.generation +% epoch;
+    }
+
+    /// What the names in the document's own sheets are kept by (`Rare.mentions`).
+    fn mentionsEpoch(self: *const StyleEngine) u64 {
+        return self.rulesEpoch() +% if (self.rare) |rare| rare.own_epoch else 0;
     }
 
     fn ensureRare(self: *StyleEngine) Error!*Rare {
@@ -2105,8 +2118,8 @@ pub const StyleEngine = struct {
             self.stylesStand();
             break :stands true;
         };
-        // (A block that was written to is another at its address.)
-        var rules_go = own_moved or edited.list.items.len != 0;
+        if (own_moved) rare.own_epoch +%= 1;
+        var rules_go = edited.blocks_go;
         for ([_][]const TreeChange{ trees.items, own[0..@intFromBool(own_moved)] }) |changes| {
             for (changes) |*tree| {
                 // What found a rule by a name, or none, may find another now.
@@ -2126,6 +2139,7 @@ pub const StyleEngine = struct {
         }
         if (changed.document_tree) {
             active.answersAfter(.{ .sheets = active.sheets.items, .watched = active.watched.list.items }, .{ .sheets = sheets.items, .watched = watched.list.items });
+            if (uncount(active.sheets.items)) rules_go = true;
             // The old ones are freed where the new are now.
             std.mem.swap(std.ArrayList(ActiveSheet), &sheets, &active.sheets);
             std.mem.swap(Watches, &watched, &active.watched);
@@ -4994,7 +5008,7 @@ fn hasInlineDeclarations(state: *const ElementStyle) bool {
 /// to be worth making: an element for eight of the rules it reads.
 fn sharingOf(reader: *TreeStyleReader, res: *const Resolution, node: *NodeBase, path_out: *match_sharing.Path) Error!?Sharing {
     const rare = res.engine.rare orelse return null;
-    if (rare.mentions == null or rare.mentions.?.epoch != res.engine.rulesEpoch()) {
+    if (rare.mentions == null or rare.mentions.?.epoch != res.engine.mentionsEpoch()) {
         const least = match_sharing.start_after + namingRules(res) / 8;
         if (reader.memo.resolved < least) {
             reader.memo.lookAfter(least);
@@ -5082,7 +5096,7 @@ noinline fn buildMentions(res: *const Resolution, rare: *StyleEngine.Rare) Error
     mentions.begin();
     var sheets: ElementSheets = .{ .res = res };
     while (sheets.next()) |contents| try mentions.addContents(contents);
-    mentions.epoch = res.engine.rulesEpoch();
+    mentions.epoch = res.engine.mentionsEpoch();
 }
 
 /// A read a TreeStyleReader answers by pointer (`readerCachedRead`): the

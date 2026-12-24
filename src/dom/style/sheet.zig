@@ -201,6 +201,8 @@ pub const SheetRecord = struct {
         /// Rules of the sheet's own list, or that were. Each held: one that went
         /// is asked for what it named.
         rules: std.ArrayList(*Rule) = .empty,
+        /// Every one of them came: no block of declarations went, or was written to.
+        only_came: bool = true,
 
         /// For more than so many every style is made again.
         const most = 512;
@@ -216,7 +218,7 @@ pub const SheetRecord = struct {
 
     /// `rule` came to the sheet, or has other declarations, or `rule`, of the
     /// sheet's own list, went: the version has not moved for it yet.
-    fn noteEdit(self: *SheetRecord, rule: *Rule) void {
+    fn noteEdit(self: *SheetRecord, rule: *Rule, came: bool) void {
         const version = self.contents_version;
         if (self.edits) |edits| if (edits.to != version or self.compiled_version == version) self.dropEdits();
         // Nobody read the sheet as it was before: there is nothing to compare with.
@@ -234,6 +236,7 @@ pub const SheetRecord = struct {
             break :made made;
         };
         edits.to = version +% 1;
+        if (!came) edits.only_came = false;
         // Script writes to one rule over and over. (One that is there twice does no
         // harm.)
         const noted = edits.rules.items;
@@ -245,9 +248,9 @@ pub const SheetRecord = struct {
 
     /// The rules that make the difference between the contents of `version` and
     /// those there are, or null where it is more than that.
-    pub fn editsSince(self: *const SheetRecord, version: u64) ?[]const *Rule {
+    pub fn editsSince(self: *const SheetRecord, version: u64) ?*const Edits {
         const edits = self.edits orelse return null;
-        return if (edits.from == version and edits.to == self.contents_version) edits.rules.items else null;
+        return if (edits.from == version and edits.to == self.contents_version) edits else null;
     }
 
     pub const Options = struct {
@@ -385,7 +388,14 @@ pub const SheetRecord = struct {
     /// twice at every one of these: the last rule of 500 took 168,000
     /// instructions to come and go, and Chrome's 7,000 (GitHub #1011).
     pub fn ruleChanged(self: *SheetRecord, rule: *Rule) void {
-        self.noteEdit(rule);
+        self.noteEdit(rule, false);
+        self.askAlone(rule);
+        self.tellOfChange();
+    }
+
+    /// `ruleChanged` for one that was not there: insertRule().
+    pub fn ruleCame(self: *SheetRecord, rule: *Rule) void {
+        self.noteEdit(rule, true);
         self.askAlone(rule);
         self.tellOfChange();
     }
@@ -411,12 +421,12 @@ pub const SheetRecord = struct {
 
     fn noteGone(self: *SheetRecord, rule: ?*Rule) void {
         const own = rule orelse return self.dropEdits();
-        if (!mayBeWritten(own)) return self.noteEdit(own);
+        if (!mayBeWritten(own)) return self.noteEdit(own, false);
         // Script has its object, and may give it another selector now, of which the
         // sheet would not hear: one with the selector that it has is noted.
         const same = self.withSelectorOf(own) orelse return self.dropEdits();
         defer same.unref();
-        self.noteEdit(same);
+        self.noteEdit(same, false);
     }
 
     /// A rule of the same selector as `rule` and nothing else; null for a rule that is
