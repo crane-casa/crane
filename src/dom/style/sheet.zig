@@ -405,10 +405,27 @@ pub const SheetRecord = struct {
     /// `changed` where a rule went, and nothing came: deleteRule(). `rule` is that
     /// one, of the sheet's own list; null for one out of another rule.
     pub fn ruleWent(self: *SheetRecord, rule: ?*Rule) void {
-        // One that script holds may be given another selector now, and the sheet
-        // would not hear of it.
-        if (if (rule) |own| !mayBeWritten(own) else false) self.noteEdit(rule.?) else self.dropEdits();
+        self.noteGone(rule);
         self.tellOfChange();
+    }
+
+    fn noteGone(self: *SheetRecord, rule: ?*Rule) void {
+        const own = rule orelse return self.dropEdits();
+        if (!mayBeWritten(own)) return self.noteEdit(own);
+        // Script has its object, and may give it another selector now, of which the
+        // sheet would not hear: one with the selector that it has is noted.
+        const same = self.withSelectorOf(own) orelse return self.dropEdits();
+        defer same.unref();
+        self.noteEdit(same);
+    }
+
+    /// A rule of the same selector as `rule` and nothing else; null for a rule that is
+    /// more than one style rule.
+    fn withSelectorOf(self: *SheetRecord, rule: *Rule) ?*Rule {
+        if (rule.data != .style or rule.data.style.children.items.len != 0) return null;
+        const text = std.mem.concat(self.allocator, u8, &.{ rule.prelude, " {}" }) catch return null;
+        defer self.allocator.free(text);
+        return @import("sheet_text.zig").one(.{ .parse = .{ .allocator = self.allocator, .quirks = self.mode.quirks } }, text) catch null;
     }
 
     /// Whether script has the object of `rule`, or of one in it.

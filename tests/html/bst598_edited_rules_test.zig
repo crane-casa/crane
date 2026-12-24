@@ -57,7 +57,7 @@ fn counted() !void {
     try countOf(page, "it goes", "own.deleteRule(1);", 8);
     try countOf(page, "a rule for a tenth", "own.insertRule('.r3 { color: rgb(2, 0, 0) }', own.cssRules.length); is('its rows', color(main.children[3]), rgb(2)); is('others', color(main.children[4]), 'rgb(0, 0, 0)');", 80);
     try countOf(page, "its declarations", "own.cssRules[1].style.color = 'rgb(3, 0, 0)'; is('its rows', color(main.children[13]), rgb(3)); is('their text', color(main.children[13].firstChild), rgb(3)); own.cssRules[1].style.setProperty('height', '7px');", 160);
-    try countOf(page, "it goes", "own.deleteRule(1); is('its rows', color(main.children[3]), 'rgb(0, 0, 0)');", 80);
+    try countOf(page, "it goes, and is another then", "const gone = own.cssRules[1]; own.deleteRule(1); gone.selectorText = '.other'; gone.style.color = 'red'; is('its rows', color(main.children[3]), 'rgb(0, 0, 0)');", 80);
     try countOf(page, "inside a media rule", "own.insertRule('@media (min-width: 1px) { .r4 { color: rgb(5, 0, 0) } }', 1); is('its rows', color(main.children[4]), rgb(5)); own.cssRules[1].insertRule('.r5 { color: rgb(6, 0, 0) }', 0); is('the other rows', color(main.children[5]), rgb(6));", 160);
     try countOf(page, "a new element and its rule", "own.insertRule('.late { height: 9px }', 1); const e = document.createElement('div'); e.className = 'late'; main.append(e); is('its height', getComputedStyle(e).height, '9px'); e.remove(); own.deleteRule(1);", 12);
     try countOf(page, "a rule of a tree", "inner.insertRule('.line > b { color: rgb(7, 0, 0) }', 1); is('in the tree', color(root.querySelector('b')), rgb(7)); is('out of it', color(main.children[0].firstChild), 'rgb(0, 0, 0)');", 100);
