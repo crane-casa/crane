@@ -44,19 +44,19 @@ fn asked(f: *Fixture) ![]const u8 {
     return out.items;
 }
 
-test "an address that the user gives while a frame's own reload waits for its turn: the reload is not run" {
+test "an address that the user gives for a frame that reloads, while another frame's Back waits for its page: neither the reload nor the address waits for that (GitHub #1007)" {
     var f: Fixture = .{};
     try start(&f);
     defer f.stop();
     try f.navigate("/pair");
     try f.run("frames[0].location.href = '/f2'");
     _ = try asked(&f);
-    // The first frame's Back waits for its page, and the other's reload for the
-    // Back.
+    // The first frame's Back waits for its page.
     f.site.hold("/f1");
     _ = try f.evaluate("frames[0].history.back(), ''");
     try testing.expect(f.site.awaitHeld());
     _ = try f.evaluate("frames[1].location.reload(), ''");
+    try testing.expect(f.site.awaitAsked("/g1"));
     const tree = try f.call("Page.getFrameTree", "{}");
     const frame = cdp.at(tree, "frameTree.childFrames").?.array.items[1].object.get("frame").?.object.get("id").?.string;
     const answer = try f.call("Page.navigate", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"url\":\"{s}/c\",\"frameId\":\"{s}\"}}", .{ f.origin, frame }));
@@ -64,8 +64,10 @@ test "an address that the user gives while a frame's own reload waits for its tu
     f.site.letGo();
     try f.settle();
     try testing.expectEqualStrings("/f1 /c", try f.evaluate("frames[0].location.pathname + ' ' + frames[1].location.pathname"));
-    try testing.expectEqualStrings("/pair pair, */pair pair", try f.history());
-    try testing.expectEqualStrings("/f1 /c", try asked(&f));
+    // The page that the first frame showed until then is one forward, beside the
+    // address (docs/deviations.md, "apply the history step").
+    try testing.expectEqualStrings("/pair pair, */pair pair, /pair pair", try f.history());
+    try testing.expectEqualStrings("/f1 /g1 /c", try asked(&f));
 }
 
 test "an address that the user gives while a frame's Back waits for its page: the Back goes with the page, as in Chrome" {
