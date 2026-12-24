@@ -7,12 +7,29 @@
 //!
 //! And what those images keep (GitHub #1175). "User agents may also remove
 //! images from such lists at any time (e.g. to save memory)" (HTML
-//! 4.8.4.3.9). Here a document's list has room for `Cache.most_unheld` bytes of
-//! the images that nothing else holds. Decoded pixels have room of their own in
-//! each Browser (`Pixels`): an image keeps its encoded bytes, and gets its
-//! pixels from them again when something needs them after they went. And the
-//! engine is told of what elements hold (`Image.tell`), so that it collects what
-//! a page dropped.
+//! 4.8.4.3.9). Read on 2026-12-24, the engines differ:
+//!
+//! - WebKit has one capacity for what pages use and what they do not. Over it,
+//!   the pixels of what is in use go, those read longest ago first and none
+//!   that was read in the last second (loader/cache/MemoryCache.cpp
+//!   `pruneLiveResourcesToSize`, `cMinDelayBeforeLiveDecodedPrune`); of what is
+//!   not in use first the pixels, then the entry (`pruneDeadResourcesToSize`).
+//! - Gecko keeps 20 MB of encoded images that nothing uses (`image.cache.size`,
+//!   image/imgLoader.cpp `CheckCacheLimits`), and pixels apart, up to a quarter
+//!   of the machine's memory: the locked ones, of images that are shown, stay;
+//!   the others go a minute after their last use (image/SurfaceCache.cpp).
+//! - Blink's cache holds its resources weakly (platform/loader/fetch/
+//!   memory_cache.h), so an image that nothing uses goes with a collection;
+//!   pixels are the compositor's (cc/tiles/software_image_decode_cache.cc).
+//!
+//! Crane paints nothing, so no image is on show and pixels are asked for by
+//! decode() and by canvases alone. It takes Gecko's separation and WebKit's
+//! order: a document's list has room for `Cache.most_unheld` encoded bytes of
+//! the images that nothing else holds, the ones let go of last; a Browser has
+//! room for `Pixels.most` bytes of pixels, those asked for last and those in
+//! use; and an image gets its pixels from its encoded bytes again. The engine is
+//! told of what elements hold (`Image.tell`), so that it collects what a page
+//! dropped.
 const std = @import("std");
 const platform = @import("platform");
 const fetch = @import("fetch");
@@ -365,7 +382,8 @@ pub const Image = struct {
 /// A canvas may draw more than that in each of its frames, and would then
 /// decode every one of them for every frame. So an image that is drawn twice
 /// within a second is in use, and keeps its pixels for a second from then on,
-/// whatever they take.
+/// whatever they take. (WebKit spares what was read once in the last second;
+/// here that would spare all that a page decodes in one go.)
 pub const Pixels = struct {
     /// What the images in it have, and the room.
     bytes: usize = 0,
