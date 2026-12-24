@@ -626,6 +626,9 @@ pub const Header = packed struct(u64) {
 
 const block_align: std.mem.Alignment = .of(Listener);
 
+/// The bytes of a list's first block, which has room for one listener (dom.listener_blocks).
+pub const first_block_bytes = @sizeOf(Header) + @sizeOf(Listener);
+
 comptime {
     if (@sizeOf(Header) % @alignOf(Listener) != 0) @compileError("listeners after the header would be misaligned");
 }
@@ -923,6 +926,22 @@ pub const List = struct {
         var wanted: usize = @max(header.capacity, 1);
         while (wanted < needed) wanted *= 2;
         try self.grow(allocator, wanted, numbers);
+    }
+
+    /// The list with no listener yet in `memory`, a block of its own for one (`first_block_bytes`).
+    pub inline fn inBlock(memory: []align(16) u8) List {
+        const header: *Header = @ptrCast(memory.ptr);
+        header.* = .{ .len = 0, .capacity = 1, .watched = false };
+        return .{ .header = header };
+    }
+
+    /// The list's block, when it is one for one listener, to be kept for another list (dom.listener_blocks): then the list is
+    /// empty. Null, and nothing done, for any other.
+    pub inline fn leaveFirstBlock(self: *List) ?[]align(@alignOf(Listener)) u8 {
+        const header = self.header orelse return null;
+        if (header.capacity != 1) return null;
+        self.header = null;
+        return block(header);
     }
 
     fn make(allocator: std.mem.Allocator, capacity: usize) error{OutOfMemory}!*Header {

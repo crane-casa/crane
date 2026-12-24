@@ -82,6 +82,7 @@ const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const cascade_mod = @import("cascade.zig");
 const custom_properties = @import("custom_properties.zig");
+const custom_reads = @import("custom_reads.zig");
 const registered_properties = @import("registered_properties.zig");
 const ComputedStyle = @import("computed_style.zig").ComputedStyle;
 
@@ -199,17 +200,20 @@ pub const StoreCache = struct {
         /// The resolution took an `inherits: false` registered property's
         /// value from the parent (`inherit`): a hit records it too.
         parent_non_inherited: bool = false,
+        /// Which of the parent's custom properties the resolution read.
+        reads: custom_reads.Id = .all,
         in_use: bool = false,
         /// The entry answered a lookup (what the admission rule weighs).
         served: bool = false,
     };
 
     /// The records a hit hands out, borrowed: the caller retains what it
-    /// keeps.
+    /// keeps. And what a resolution made, for `add`, which retains them.
     pub const Found = struct {
         custom: ?*CustomProperties,
         custom_own: ?*CustomProperties,
         parent_non_inherited: bool,
+        reads: custom_reads.Id = .all,
     };
 
     pub fn init(allocator: Allocator) StoreCache {
@@ -384,7 +388,7 @@ pub const StoreCache = struct {
             self.hits +%= 1;
             e.served = true;
             self.noteLookup(true);
-            return .{ .custom = e.custom, .custom_own = e.custom_own, .parent_non_inherited = e.parent_non_inherited };
+            return .{ .custom = e.custom, .custom_own = e.custom_own, .parent_non_inherited = e.parent_non_inherited, .reads = e.reads };
         }
         self.noteMiss();
         return null;
@@ -399,10 +403,9 @@ pub const StoreCache = struct {
         self.noteOperation();
     }
 
-    /// Keep what a resolution with these inputs made: `custom` and
-    /// `custom_own` (each retained). Never fails: out of memory, nothing is
-    /// kept.
-    pub fn add(self: *StoreCache, generation: u64, hash: u64, parent: *const ComputedStyle, registered: ?*Snapshot, matched: []const Matched, custom: ?*CustomProperties, custom_own: ?*CustomProperties, parent_non_inherited: bool) void {
+    /// Keep what a resolution with these inputs made (its records are
+    /// retained). Never fails: out of memory, nothing is kept.
+    pub fn add(self: *StoreCache, generation: u64, hash: u64, parent: *const ComputedStyle, registered: ?*Snapshot, matched: []const Matched, made: Found) void {
         self.enter(generation);
         self.sweep();
         if (!self.admits(hash)) {
@@ -433,18 +436,19 @@ pub const StoreCache = struct {
         hold(parent.custom);
         hold(parent.custom_own);
         if (registered) |r| r.retain();
-        hold(custom);
-        hold(custom_own);
+        hold(made.custom);
+        hold(made.custom_own);
         self.slots[at] = .{
             .hash = hash,
             .parent_custom = parent.custom,
             .parent_own = parent.custom_own,
             .registered = registered,
-            .custom = custom,
-            .custom_own = custom_own,
+            .custom = made.custom,
+            .custom_own = made.custom_own,
             .blocks = blocks,
             .chain = chain,
-            .parent_non_inherited = parent_non_inherited,
+            .parent_non_inherited = made.parent_non_inherited,
+            .reads = made.reads,
             .in_use = true,
         };
         self.block_bytes += need;

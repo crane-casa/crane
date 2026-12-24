@@ -2415,7 +2415,7 @@ pub fn getFrameOwner(session: *PageSession, params: D.getFrameOwner.Params) !D.g
 
 const layout_reads = @import("html").layout_reads;
 const pointer_point = @import("html").pointer_point;
-const containerOf = @import("html").focus.containerOf;
+const scrolling = @import("html").scrolling;
 
 /// The rectangles of the node's own box, one for each of its fragments, where
 /// the page's viewport has them; empty with no box - always, without a
@@ -2552,56 +2552,14 @@ pub fn getNodeForLocation(session: *PageSession, params: D.getNodeForLocation.Pa
 }
 
 /// InspectorDOMAgent::scrollIntoViewIfNeeded: the node's rectangle, or `rect` of
-/// it, scrolled into the viewport of its frame, and of each frame around that
-/// (scroll_into_view_util::ScrollRectToVisible). (Element scroll containers do
-/// not scroll yet, GitHub #640.)
+/// it, scrolled into each scrolling box around it, in its frame and in the ones
+/// around that (scroll_into_view_util::ScrollRectToVisible).
 pub fn scrollIntoViewIfNeeded(session: *PageSession, params: D.scrollIntoViewIfNeeded.Params) !D.scrollIntoViewIfNeeded.Result {
     const node = try nodeNamed(session, params.nodeId, params.backendNodeId, params.objectId);
     if (!(interfaces.Node.get_isConnected(node) catch false)) return session.fail("Node is detached from document");
-    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
-    defer arena_state.deinit();
-    const rects = try layout_reads.clientRects(node, arena_state.allocator());
-    if (rects.len == 0) return session.fail("Node does not have a layout object");
-    const bounds = dom.client_rects.boundingRect(rects);
-    var rect: platform.Rect = .{ .x = bounds.x, .y = bounds.y, .width = bounds.width, .height = bounds.height };
-    if (params.rect) |part| rect = .{ .x = rect.x + part.x, .y = rect.y + part.y, .width = part.width, .height = part.height };
-    var document = nodeDocumentOf(node) orelse return .{};
-    while (true) {
-        const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .{};
-        const before = layout_reads.viewportScrollPosition(document) orelse return .{};
-        const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0);
-        const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
-        // Across, 32 px of it in view are enough (kMinIntersectForReveal).
-        const x = before.x + revealBy(rect.x, rect.width, width, 32);
-        const y = before.y + revealBy(rect.y, rect.height, height, null);
-        if (x != before.x or y != before.y) {
-            dom.window_globals.performScroll(window, x, y);
-            const after = layout_reads.viewportScrollPosition(document) orelse return .{};
-            rect.x -= after.x - before.x;
-            rect.y -= after.y - before.y;
-        }
-        // The frame's viewport is somewhere in the one around it.
-        const container = containerOf(document) orelse return .{};
-        const origin = pointer_point.contentBoxOrigin(container) orelse return .{};
-        rect.x += origin.x;
-        rect.y += origin.y;
-        document = nodeDocumentOf(container) orelse return .{};
-    }
-}
-
-/// How far a viewport of `size` scrolls along one axis to show `length` pixels
-/// that begin at `start` of it, "centre if needed" (scroll_into_view_util.cc
-/// CalculateScrollAlignment and GetScrollOffsetToExpose): not at all where they
-/// are in view or fill it, to the nearest edge where a part of them is in view,
-/// else to its middle. `enough`: how much of them counts as all.
-fn revealBy(start: f64, length: f64, size: f64, enough: ?f64) f64 {
-    const end = start + length;
-    if (start >= 0 and end <= size) return 0;
-    const shown = @min(end, size) - @max(start, 0);
-    if (shown >= size) return 0;
-    if (enough) |least| if (shown >= least) return 0;
-    if (shown <= 0) return (start + end - size) / 2;
-    return if ((end > size) == (length < size)) end - size else start;
+    if (!scrolling.reveal(node, .{ .x = .if_needed, .y = .if_needed, .across_origins = true, .part = if (params.rect) |part| .{ .x = part.x, .y = part.y, .width = part.width, .height = part.height } else null }))
+        return session.fail("Node does not have a layout object");
+    return .{};
 }
 
 // ============================================================================

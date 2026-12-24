@@ -1,9 +1,10 @@
 //! Lane forms1 batch 2: the arrow keys move a focused textarea's caret, as
 //! they move an input's (batch 1, C7a). A user's caret movement changes the
 //! text control selection and schedules selectionchange (Selection API
-//! 3.1); it fires no select event - that is "set the selection range" step 6,
-//! for script's setSelectionRange() - so the move does not go through that
-//! algorithm. ArrowLeft and ArrowRight move one grapheme cluster (Blink
+//! 3.1); a caret fires no select event, a range does, once for each key that
+//! makes one (HTML's index of events: "when their text selection is adjusted
+//! (whether by an API or by the user)"; Chrome 160, GitHub #995).
+//! ArrowLeft and ArrowRight move one grapheme cluster (Blink
 //! FrameSelection::Modify by character, WebKit the same); with Shift they
 //! extend from the anchor; without it, a range collapses to its start or end
 //! (Blink SelectionModifier::ModifyMovingLeft/Right). Typing then inserts at
@@ -103,7 +104,8 @@ fn shiftExtendsAndArrowCollapses() !void {
     try press(page, "ArrowRight", null, false);
     try expectScript(page, selection_of, "5,5,none");
     try page.turn();
-    try expectScript(page, "String(globalThis.selects)", "0");
+    // Four of the keys left a range.
+    try expectScript(page, "String(globalThis.selects)", "4");
 }
 
 test "Shift with an arrow key extends a textarea's selection from its anchor; an arrow alone collapses it" {

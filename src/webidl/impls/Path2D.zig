@@ -25,30 +25,41 @@ pub const ImplError = error{
 };
 
 /// A Path2D's path: "a list of zero or more subpaths", OWNED.
-pub const InternalState = canvas_path.Owned;
+pub const InternalState = struct {
+    /// Kept by value in this interface's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
+    owned: canvas_path.Owned,
+
+    /// runtime.VTable.ends_plainly: nothing was ever added to its path.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(canvas_path.Owned, &.{ "allocator", "path" });
+            runtime.endKnowsFields(canvas_path.Path, &.{"commands"});
+        }
+        return state._embedded.owned.path.commands.capacity == 0;
+    }
+};
+
+const Own = runtime.OwnState(State, InternalState);
 
 /// Path2D's own construction steps: an empty path - "When an object
 /// implementing the CanvasPath interface is created, its path must be
 /// initialized to zero subpaths."
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
     _ = args;
-    const internal = try allocator.create(InternalState);
-    internal.* = .{ .allocator = allocator };
-    instance.getState(State).own._internal = internal;
+    Own.createFor(StateType, instance).* = .{ .owned = .{ .allocator = allocator } };
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.stateAs(State) orelse return;
-    const internal = state.own._internal orelse return;
-    state.own._internal = null;
-    internal.deinit();
-    internal.allocator.destroy(internal);
+    const internal = Own.get(instance) orelse return;
+    internal.owned.deinit();
+    Own.remove(instance);
 }
 
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+fn getInternal(instance: *runtime.Instance) ?*canvas_path.Owned {
+    return &(Own.get(instance) orelse return null).owned;
 }
 
 /// The hooks this type owns: its path, which the CanvasPath and

@@ -576,6 +576,20 @@ pub const CustomProperties = struct {
         };
     }
 
+    /// The places in `entries` of the names with this hash.
+    pub fn placesOf(self: *const CustomProperties, hash: u32) []const u32 {
+        const n = self.entries.len;
+        const hashes = self.index[0..n];
+        var lo: usize = 0;
+        var hi = n;
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (hashes[mid] < hash) lo = mid + 1 else hi = mid;
+        }
+        while (hi < n and hashes[hi] == hash) hi += 1;
+        return self.index[n + lo .. n + hi];
+    }
+
     /// The entry for `name` (whose hash is `hash`): a binary search of the
     /// sorted hashes, the bytes compared only where a hash matches.
     fn find(self: *const CustomProperties, name: []const u8, hash: u32) ?*const Entry {

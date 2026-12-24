@@ -26,13 +26,33 @@ pub const ImplError = error{
 pub const construction_args = .{"sheet_record"};
 
 pub const InternalState = struct {
-    /// Held.
-    record: *dom.style.SheetRecord,
+    /// Kept by value in this interface's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
+    /// Held, from the object's construction to its end.
+    record: ?*dom.style.SheetRecord = null,
+
+    /// runtime.VTable.ends_plainly: a sheet that a page made and nobody asked anything goes with its object (`letGo`), as long as
+    /// that never showed its media.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "cached_media", "cached_media_generation" });
+            runtime.endKnowsFields(InternalState, &.{"record"});
+        }
+        const record = state._embedded.record orelse return true;
+        return state.own.cached_media == null and record.isUnread();
+    }
+
+    pub fn letGo(state: anytype) void {
+        if (state._embedded.record) |record| record.endUnread();
+        state._embedded.record = null;
+    }
 };
 
+const Own = runtime.OwnState(State, InternalState);
+
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+    return Own.get(instance);
 }
 
 fn recordOf(instance: *runtime.Instance) ?*dom.style.SheetRecord {
@@ -46,23 +66,20 @@ pub fn installHooks() void {
 }
 
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
     _ = allocator;
     const record: *dom.style.SheetRecord = args.sheet_record;
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = .{ .record = record };
+    Own.createFor(StateType, instance).* = .{ .record = record };
     record.ref();
-    instance.getState(State).own._internal = internal;
 }
 
 /// The object goes: it lets its sheet go.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return;
-    state.own._internal = null;
-    internal.record.object.clearIf(instance);
-    internal.record.unref();
-    runtime.arenaOf(instance).destroy(InternalState, internal);
+    const internal = getInternal(instance) orelse return;
+    const held = internal.record;
+    Own.remove(instance);
+    const record = held orelse return;
+    record.object.clearIf(instance);
+    record.unref();
 }
 
 /// "The type attribute must return the type": "text/css".

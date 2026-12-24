@@ -148,6 +148,23 @@ comptime {
         else => {},
     }
     if (builtin.fuzz) @compileError("fuzzing runs under Zig's own test runner; build without the Crane test runner");
+    if (builtin.sanitize_thread and builtin.os.tag == .linux) @export(&refuseMremap, .{ .name = "mremap" });
+}
+
+/// libc's `mremap()` in a thread-checked test program on Linux: it always
+/// says that there is no room (GitHub #1039). ThreadSanitizer intercepts
+/// `mmap()` and `munmap()`, and forgets what it knew of the addresses that
+/// they give and take; it has no interceptor for `mremap()`. Of an allocation
+/// that moved it still knows who last wrote to the old address, and takes the
+/// next allocation that is moved there, by another thread, for a race with
+/// that writer. Refused, the allocators grow the other way they have (new
+/// pages, a copy, the old pages given back), which it sees whole.
+/// A suppression would hide every race with an allocator in its stack.
+/// Pinned by tests/infra/thread_checked_pages_test.zig.
+fn refuseMremap(old_address: ?*anyopaque, old_len: usize, new_len: usize, flags: c_int) callconv(.c) ?*anyopaque {
+    _ = .{ old_address, old_len, new_len, flags };
+    std.c._errno().* = @backingInt(std.c.E.NOMEM);
+    return std.c.MAP_FAILED;
 }
 
 pub fn main(init: std.process.Init.Minimal) void {
