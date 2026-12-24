@@ -1,6 +1,7 @@
 //! What a range holds is copied by a direct member where nobody is told of a copy (GitHub #1063): `cloneContents()` makes the fragment and
 //! what is in it in one pass over the range, a text that the range begins or ends in with its part of the data. `splitText()` makes the
-//! new text, links it and shortens the old one the same way, and `commonAncestorContainer` is a read.
+//! new text, links it and shortens the old one the same way, `toString()` joins the texts in the call's own frame, and
+//! `commonAncestorContainer` is a read.
 //!
 //! The first test counts that each is answered at once; the second gives random ranges, in every kind of tree, to the member and to the
 //! standard's steps written out in script; the third names what stays the generic callback's, with what it gives; the last two are
@@ -42,6 +43,12 @@ const page =
     \\  for (const n of contained) fragment.append(n.cloneNode(true));
     \\  if (last instanceof CharacterData) part(en, 0, eo); else if (last) within(last, last, 0, en, eo);
     \\  return fragment;
+    \\};
+    \\// "The stringification behavior": the texts, each with the part of it that is in the range.
+    \\globalThis.said = (tree, sn, so, en, eo) => {
+    \\  if (sn === en && sn.nodeType === 3) return sn.data.slice(so, eo);
+    \\  const within = tree.filter((n) => n.nodeType === 3 && order([n, 0], [sn, so]) > 0 && order([n, length(n)], [en, eo]) < 0);
+    \\  return (sn.nodeType === 3 ? sn.data.slice(so) : '') + within.map((n) => n.data).join('') + (en.nodeType === 3 ? en.data.slice(0, eo) : '');
     \\};
     \\globalThis.r = document.createRange(); globalThis.set = (sn, so, en, eo) => { r.setStart(sn, so); r.setEnd(en, eo); };
     \\'ok'
@@ -134,6 +141,7 @@ test "random ranges are copied as the standard's steps copy them, in every tree"
             \\    try {{ copy = range.cloneContents(); got = written(copy); }} catch (e) {{ got = e.name; }}
             \\    const say = (what) => which + ': ' + tree.indexOf(sn) + ',' + so + ' to ' + tree.indexOf(en) + ',' + eo + ': ' + what;
             \\    if (got !== wanted) return say(got + ', not ' + wanted);
+            \\    if (String(range) !== said(tree, sn, so, en, eo)) return say('says ' + String(range) + ', not ' + said(tree, sn, so, en, eo));
             \\    if (!copy) continue;
             \\    if (!copy.isEqualNode(literal) || !literal.isEqualNode(copy)) return say('not equal');
             \\    if (below(copy).some((n) => n.ownerDocument !== (sn.ownerDocument ?? sn) || tree.includes(n) || n.isConnected)) return say('a copy of another document, or no copy');
@@ -175,7 +183,7 @@ test "a range with a node that a clone has a step for, one that throws and one t
     try std.testing.expect(!failed);
 }
 
-test "a text is split by a direct member, and the ancestor that two points share is one's answer" {
+test "a text is split by a direct member, and what a range says and where its points meet are one's answers" {
     if (!bind621_page.counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
@@ -187,6 +195,9 @@ test "a text is split by a direct member, and the ancestor that two points share
         .{ "t = t.splitText(1)", "globalThis.t = new Text('x'.repeat(300));", "t.length === 197 && !t.parentNode && t.ownerDocument === document" },
         .{ "globalThis.common = r.commonAncestorContainer", "set(p.firstChild, 1, ul.firstChild.firstChild, 2);", "common === document.body" },
         .{ "globalThis.common = r.commonAncestorContainer", "set(p.firstChild, 1, p.firstChild, 2);", "common === p.firstChild" },
+        .{ "globalThis.text = r.toString()", "set(p.firstChild, 1, p.lastChild.firstChild, 2);", "text === 'ne two th'" },
+        .{ "globalThis.text = r.toString()", "set(p.firstChild, 1, p.firstChild, 2);", "text === 'n'" },
+        .{ "globalThis.text = r.toString()", "r.selectNode(p);", "text === 'one two three'" },
     }) |case| {
         try fixture.expectOk(case[1] ++ " 'ok'");
         const calls = try atOnce(&fixture, case[0]);
