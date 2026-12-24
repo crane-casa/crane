@@ -142,11 +142,10 @@ pub const InternalState = struct {
         .moving = &imgMovingSteps,
         .adopting = &adoptingSteps,
         .attribute_changed = .of(Stepped, attributeChangeSteps),
-        .bytes_beside = &pictureBytes,
     };
     /// An img that was never given a source is its attributes: nothing was asked of its requests (dom.plain_teardown,
     /// dom.prepared_elements). `getOrCreateInternal` makes the state.
-    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .counted_when_made = &pictureBytes };
 
     /// Generation counter for load cancellation
     /// Each set_src call increments this; older loads check and abort if superseded
@@ -519,8 +518,8 @@ pub fn set_crossOrigin(instance: *runtime.Instance, value: ?runtime.DOMString) a
 }
 
 /// What of its Browser's figure goes with the element: its requests' pictures
-/// that nothing else holds. In the collector's pause (dom.node_steps
-/// `BytesBeside`).
+/// that nothing else holds. In the collector's pause (dom.plain_teardown
+/// `Level.counted_when_made`).
 fn pictureBytes(instance: *const runtime.Instance) usize {
     const internal = Registry.get(instance) orelse return 0;
     var bytes: usize = 0;

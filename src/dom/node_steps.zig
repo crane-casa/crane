@@ -93,10 +93,6 @@ pub const ChildMoving = *const fn (child: *NodeBase, old_parent: ?*NodeBase) boo
 /// DOM attribute change steps for an element of the declaring kind, with the attributes they are for: in no namespace,
 /// and for an SVG kind in one too (dom.attribute_change_steps).
 pub const AttributeChanged = @import("attribute_change_steps.zig").TypeSteps;
-/// The bytes that a node of the declaring kind has in its Browser's figure (runtime.BrowserScope.dom_memory) beside what
-/// every node has there, and that leave it with the node: an img's picture that nothing else holds. dom.dying_trees asks
-/// inside the collector's pause, so it reads and does nothing else.
-pub const BytesBeside = *const fn (node: *const runtime.Instance) usize;
 
 /// A node type's steps. Every field is optional; a level of a State chain declares the ones it
 /// defines, and `compose` joins the levels' declarations base first.
@@ -128,8 +124,6 @@ pub const Steps = struct {
     child_moving: ?ChildMoving = null,
     /// One level of a chain declares it, at most: `Composed` has no case for two.
     attribute_changed: ?AttributeChanged = null,
-    /// One level of a chain declares it, at most, as `attribute_changed`.
-    bytes_beside: ?BytesBeside = null,
     /// `attribute_changed` finds nothing to do for a copy that is made from its source (dom.node_copy): its state is born with
     /// what those steps would write, for its attributes are the source's. Said by the level that declares them.
     copies_are_born_changed: bool = false,
@@ -165,7 +159,7 @@ pub const Steps = struct {
                 @field(out, name) = switch (list.len) {
                     0 => null,
                     1 => list[0],
-                    else => if (std.mem.eql(u8, name, "attribute_changed") or std.mem.eql(u8, name, "bytes_beside") or std.mem.eql(u8, name, "adopting") or std.mem.eql(u8, name, "cloning_contents"))
+                    else => if (std.mem.eql(u8, name, "attribute_changed") or std.mem.eql(u8, name, "adopting") or std.mem.eql(u8, name, "cloning_contents"))
                         @compileError("node_steps: two levels of one type declare " ++ name)
                     else
                         &Composed(name, list[0..list.len].*).run,
