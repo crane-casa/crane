@@ -354,6 +354,19 @@ pub fn write(w: *Io.Writer, arena: Allocator, io: Io, entry: Entry, program: *Pr
     }
 }
 
+/// What a process stood at when one of V8's checks ended it.
+pub const Here = struct {
+    function: []const u8,
+    check: Check,
+};
+
+/// The same for the process that asks, of itself: the check whose trap is at
+/// `pc`, from the list at `checks_path`. Null when `pc` stands at none.
+pub fn ownCheck(arena: Allocator, io: Io, pc: usize, checks_path: []const u8) !?Here {
+    _ = .{ arena, io, pc, checks_path };
+    return null;
+}
+
 fn usage() noreturn {
     std.debug.print("usage: zig build crash-symbols -- <program> [--checks=<" ++ checks_name ++ ">] [<crash entry>]\n", .{});
     std.process.exit(2);
@@ -536,4 +549,23 @@ test "an entry of this program: a frame's function and line, and a frame of V8's
         try write(&told.writer, a, io, entry, &program, list);
         try testing.expect(std.mem.indexOf(u8, told.written(), "a check of V8's failed: src/heap/heap.cc:7: CHECK(kept);") != null);
     }
+}
+
+test "ownCheck: the check that a process stands at, by its own symbols" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const name = if (builtin.os.tag.isDarwin()) "_crash_lines_stands_here" else "crash_lines_stands_here";
+    try tmp.dir.writeFile(io, .{ .sub_path = "checks.tsv", .data = try std.fmt.allocPrint(a, "# a list\n{s}\t64\n\t0x2\tsrc/heap/heap.cc:7\tCHECK(kept);\tsrc/api/api.cc:9\n", .{name}) });
+    const list = try tmp.dir.realPathFileAlloc(io, "checks.tsv", a);
+
+    try testing.expect(standsHere() != 0);
+    const found = (try ownCheck(a, io, @intFromPtr(&standsHere) + 2, list)) orelse return error.NothingFound;
+    try testing.expectEqualStrings("src/heap/heap.cc:7", found.check.place);
+    try testing.expectEqualStrings("CHECK(kept);", found.check.statement);
+    // Four bytes on, no check stands.
+    try testing.expect(try ownCheck(a, io, @intFromPtr(&standsHere) + 6, list) == null);
 }
