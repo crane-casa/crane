@@ -678,6 +678,25 @@ pub fn inheritedChanged(element: *Instance, node: *NodeBase, generated: element_
     changed(element, .inherited);
 }
 
+/// The style of `element`, whose base is `node`, was made again by an update of the document's styles, which comes to each element that is
+/// shown below it as well: the layout is told where a value that its box is made from is another one (`moved`), and of no element for what
+/// another one got. So do the browsers: Blink's LayoutObject::SetStyle marks the box of the element whose styles differ
+/// (ComputedStyle::VisualInvalidationDiff), WebKit's RenderElement::setStyle and Gecko's RestyleManager theirs. (It was told of the
+/// children of each element whose style was made again, whatever came out: a list and a style for each of them, GitHub #1086.)
+///
+/// `below`: what inherits from it may have another style. What an update does not come to is asked about from here, as before: the contents
+/// of a closed details, which have boxes once one is asked for, and what is in a slot of another tree. And what a box takes from its
+/// element's state (`elementState`) is nothing that a style says.
+pub fn restyled(element: *Instance, node: *NodeBase, moved: bool, below: bool, generated: element_style.Generated) void {
+    if (moved or mayHaveState(node)) changed(element, .style);
+    if (below and (slots.isSlot(node) or details_contents.isDetails(node) and !details_contents.isOpen(node))) inheritedChanged(element, node, generated);
+}
+
+fn mayHaveState(node: *const NodeBase) bool {
+    const data = element_data.ofNode(node) orelse return false;
+    return data.name.is(.html, "select") or data.name.is(.html, "details") or !cannotBeEditingRoot(node, data);
+}
+
 /// `child` was inserted into `parent` (`.inserted`) or removed from it
 /// (`.removed`; DOM insert and remove, refcount.linkChild / unlinkChild):
 /// the change told with both, as Blink's ContainerNode::ChildrenChanged and

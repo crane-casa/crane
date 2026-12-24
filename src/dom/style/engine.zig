@@ -3414,6 +3414,8 @@ const Resolution = struct {
     /// It is read for a layout, which says how large the containers are as it
     /// comes to them.
     in_layout: bool = false,
+    /// The read is an update's, of the element that it is at (`TreeStyleReader.at`).
+    in_walk: bool = false,
 
     /// Whether a container that has no size has no box: the document's layout says
     /// how large the others are.
@@ -4243,6 +4245,10 @@ pub const TreeStyleReader = struct {
     /// next, whatever the number. A probe an element was 300 instructions
     /// (GitHub #598).
     in_update: bool = false,
+    /// The element that an update is at, where it goes on to what is shown below
+    /// that one (`UpdateWalk.update`): the layout is told of each by itself
+    /// (layout_source.restyled).
+    at: ?*const NodeBase = null,
     /// Where the reads are a layout pass's (dom.layout_source): the style
     /// recalculation that the first one to resolve a style begins, one for all
     /// of them, which the pass ends (GitHub #847).
@@ -4735,6 +4741,9 @@ const LineageState = struct {
     /// large those are: for a script's reads (`LoneRun`), a walk's have them laid
     /// out before it.
     in_container: bool = false,
+    /// An update came to it, and it is shown and was not before: the layout makes
+    /// what is in it with it (`told_alone`).
+    came: bool = false,
     /// The entry's path in the reader's memo, once an element below it asked
     /// (`memoPath`).
     path: match_sharing.Path = match_sharing.unknown,
@@ -5142,6 +5151,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         .top_layer_read = true,
         .registry = prepared.registry,
         .in_layout = if (reader) |r| r.recalculation != null else false,
+        .in_walk = if (reader) |r| r.at == node else false,
     };
     // The flat-tree lineage, the element first - with a reader, up to the
     // nearest ancestor it walked and may start below (`reuse`, its index in
@@ -5252,6 +5262,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         const animated = animation_reader.component(e, null);
         const is_focused_now = res.isFocused(e, entry.node);
         var path: match_sharing.Path = match_sharing.unknown;
+        var came = false;
         const must_resolve = parent_volatile or blk: {
             const cached = if (state.cached) |*c| c else break :blk true;
             break :blk cached.@"volatile" or !cached.validFor(res.key, is_focused_now) or cached.animations != animated or cached.parent_serial != parent_serial;
@@ -5351,11 +5362,12 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // GitHub #547: a laid-out document's layout reads the children's
             // styles again when the values they read moved (the serial: no
             // style is compared here; one bit test where nothing is laid
-            // out). A narrower test - the inherited values a box reads -
-            // left styles stale under stylerecalc1's forced-read fuzz, so
-            // every serial move counts until that gap is found.
+            // out). No narrower test would do: a child may have another style by
+            // the rules alone, and nobody else comes to it - but in an update,
+            // which tells of each (`told_alone`, GitHub #1086).
             const laid_out = @import("../refcount.zig").layoutWatched(res.document);
             const reaches_layout = laid_out and serial != serial_before;
+            const told_alone = res.in_walk and i == 0 and pseudo == null;
             // GitHub #637: whether a value the layout reads moved, decided
             // here, where the old and the new style are both at hand - Blink's
             // LayoutObject::SetStyle (ComputedStyle::VisualInvalidationDiff),
@@ -5369,6 +5381,12 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 old.rendered == resolved.rendered and old.generated == res.generated and !@import("../layout_source.zig").layoutValuesDiffer(old.style, resolved.style)
             else
                 false;
+            // (One that is not displayed, and was not, has no box. One that never
+            // had a style never had a box, and below an element that is shown now,
+            // and was not, it gets its own with that one's.)
+            const was_shown = if (state.cached) |*old| old.rendered else false;
+            const alone = told_alone and laid_out and (was_shown or resolved.rendered and !(state.cached == null and cameAbove(reader.?)));
+            came = told_alone and !was_shown and resolved.rendered;
             const layout_was = state.layout;
             // The images and fonts that it uses are looked for at the next
             // rendering turn, unless it is the style that it was, to itself and
@@ -5406,7 +5424,13 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // (Walk.resolved). A kept one is, so they stand.
             if (subtree_marked and state.cached.?.serial != serial_before) state.walk.resolved = true;
             if (layout_same) state.layout.own = layout_was.own;
-            if (reaches_layout) @import("../layout_source.zig").inheritedChanged(e, entry.node, res.generated);
+            if (alone) @import("../layout_source.zig").restyled(e, entry.node, !layout_same, reaches_layout, res.generated);
+            if (laid_out and !told_alone) {
+                // A read by itself: no update comes to it again. (A layout's own
+                // is of the element that it asks about.)
+                if (!layout_same and !res.in_layout) @import("../layout_source.zig").changed(e, .style);
+                if (reaches_layout) @import("../layout_source.zig").inheritedChanged(e, entry.node, res.generated);
+            }
         }
         const cached = &state.cached.?;
         const is_container = contained_asks and css.container_values.sizeType(cached.style.get(.container_type)) != null;
@@ -5457,6 +5481,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 .parent_rendered = parent_rendered,
                 .parent_state = parent_state,
                 .in_container = in_container or is_container,
+                .came = came,
                 .path = path,
             });
         }
@@ -5504,6 +5529,11 @@ fn checkLoneRead(prepared: *const Prepared, node: *NodeBase) void {
             .root, .none => return,
         }
     }
+}
+
+/// Whether the element above the one that `reader` reads now is `LineageState.came`.
+fn cameAbove(reader: *const TreeStyleReader) bool {
+    return if (reader.lineage.getLastOrNull()) |above| above.came else false;
 }
 
 fn hasInlineDeclarations(state: *const ElementStyle) bool {
@@ -6038,7 +6068,8 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
     };
     // GitHub #637: as an element's resolution (resolvedStyleWith), whether a
     // value the layout reads of the pseudo-element's box moved.
-    const layout_same = @import("../refcount.zig").layoutWatched(res.document) and if (had) |prev|
+    const laid_out = @import("../refcount.zig").layoutWatched(res.document);
+    const layout_same = laid_out and if (had) |prev|
         prev.rendered == resolved.rendered and !@import("../layout_source.zig").layoutValuesDiffer(prev.style, resolved.style)
     else
         false;
@@ -6056,7 +6087,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .parent_base_serial = own.base_serial,
         .rendered = resolved.rendered,
     });
-    if (layout_same) state.layout.restorePseudo(p, layout_was);
+    if (layout_same) state.layout.restorePseudo(p, layout_was) else if (laid_out and !res.in_layout) @import("../layout_source.zig").changed(element, .style);
     if (res.engine.resourceState()) |resources| if (resources.interested()) resources.touch(element, false);
     return &state.pseudoCached(p).?.cached;
 }
@@ -10196,6 +10227,10 @@ const UpdateWalk = struct {
             noted = state.walk.below_hidden and if (state.cached) |*cached| !cached.rendered else false;
             state.walk = .{};
         }
+        if (self.reader) |reader| reader.at = node;
+        defer if (self.reader) |reader| {
+            reader.at = null;
+        };
         _ = resolvedStyleWith(element, null, self.filter, self.reader) catch |err| return if (err == error.Unsized) err else .{};
         if (self.generated == null) self.generated = generatedPseudoRules(node);
         const state = element_style.existingOf(element) orelse return .{};
