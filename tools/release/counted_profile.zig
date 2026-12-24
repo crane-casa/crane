@@ -315,6 +315,12 @@ pub const Fit = struct {
     functions_kept: usize = 0,
     counts: u64 = 0,
     counts_kept: u64 = 0,
+    /// The functions that it has no longer as they were counted, those with the
+    /// most counts first, up to `named`.
+    gone: []const Counted = &.{},
+
+    /// How many of them a report names.
+    pub const named = 10;
 
     pub fn percent(kept: Fit) f64 {
         if (kept.counts == 0) return 0;
@@ -324,17 +330,25 @@ pub const Fit = struct {
 
 /// What is left of `profile` when the optimizer refused the counts of the
 /// functions in `refused`, whose shape is another one today.
-pub fn measure(profile: Profile, fitted: Fitted, refused: *const std.StringHashMapUnmanaged(void)) Fit {
+pub fn measure(arena: Allocator, profile: Profile, fitted: Fitted, refused: *const std.StringHashMapUnmanaged(void)) Allocator.Error!Fit {
     var all: Fit = .{ .functions = profile.functions.len };
+    var gone: std.ArrayList(Counted) = .empty;
     for (profile.functions, fitted.given) |counted, names| {
         const weight = counted.total();
         all.counts +|= weight;
-        for (names) |name| if (!refused.contains(name)) {
+        for (names) |name| {
+            if (refused.contains(name)) continue;
             all.functions_kept += 1;
             all.counts_kept +|= weight;
             break;
-        };
+        } else try gone.append(arena, counted);
     }
+    std.mem.sort(Counted, gone.items, {}, struct {
+        fn heavier(_: void, a: Counted, b: Counted) bool {
+            return a.total() > b.total();
+        }
+    }.heavier);
+    all.gone = gone.items[0..@min(gone.items.len, Fit.named)];
     return all;
 }
 
@@ -794,7 +808,7 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
         else => 1,
     };
     if (code != 0) return code;
-    if (profile) |p| write(io, need(args, "report"), try reportText(arena, p, measure(p, fitted, &refused)));
+    if (profile) |p| write(io, need(args, "report"), try reportText(arena, p, try measure(arena, p, fitted, &refused)));
     return 0;
 }
 
@@ -868,7 +882,11 @@ fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, ta
 }
 
 fn reportText(arena: Allocator, profile: Profile, kept: Fit) Allocator.Error![]const u8 {
-    return std.fmt.allocPrint(arena, "{d:.1} percent of the counts are of functions that this program has as they were counted: {d} of {d} functions, counted on {s} at {s}\n", .{ kept.percent(), kept.functions_kept, kept.functions, profile.target, profile.commit });
+    var text: std.ArrayList(u8) = .empty;
+    try text.print(arena, "{d:.1} percent of the counts are of functions that this program has as they were counted: {d} of {d} functions, counted on {s} at {s}\n", .{ kept.percent(), kept.functions_kept, kept.functions, profile.target, profile.commit });
+    if (kept.gone.len > 0) try text.print(arena, "the most of the others, in percent of all counts:\n", .{});
+    for (kept.gone) |counted| try text.print(arena, "{d:>6.2}  {s}\n", .{ 100.0 * @as(f64, @floatFromInt(counted.total())) / @as(f64, @floatFromInt(kept.counts)), counted.bare[0..@min(counted.bare.len, 150)] });
+    return text.items;
 }
 
 /// The share that a report names, or null when it names none.
@@ -1001,14 +1019,20 @@ test "what is left of a profile: neither the functions that are gone nor those o
     const arena = state.allocator();
     const fitted = try fit(arena, small, &try functionsNamed(arena, &.{ "same", "end__struct_1", "end__struct_2" }));
     var refused: std.StringHashMapUnmanaged(void) = .empty;
-    const whole = measure(small, fitted, &refused);
+    const whole = try measure(arena, small, fitted, &refused);
     try testing.expectEqual(4, whole.functions);
     try testing.expectEqual(3, whole.functions_kept);
     try testing.expectEqual(10 + 8 + 100 + 2000, whole.counts);
     try testing.expectEqual(10 + 8 + 2000, whole.counts_kept);
+    try testing.expectEqual(1, whole.gone.len);
+    try testing.expectEqualStrings("gone", whole.gone[0].bare);
     try refused.put(arena, "same", {});
-    const less = measure(small, fitted, &refused);
+    const less = try measure(arena, small, fitted, &refused);
     try testing.expectEqual(2, less.functions_kept);
+    // The heavier one first.
+    try testing.expectEqual(2, less.gone.len);
+    try testing.expectEqualStrings("same", less.gone[0].bare);
+    try testing.expectEqualStrings("gone", less.gone[1].bare);
     try testing.expectApproxEqAbs(100.0 * 18.0 / 2118.0, less.percent(), 0.0001);
     try testing.expectEqual(0, (Fit{}).percent());
 }
@@ -1173,8 +1197,9 @@ test "a file that is no recording program is refused" {
 test "a report says its share, and another text says none" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
-    const text = try reportText(state.allocator(), small, .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = 987 });
+    const text = try reportText(state.allocator(), small, .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = 987, .gone = &.{.{ .bare = "gone", .shape = 7, .counts = &.{ 9, 4 } }} });
     try testing.expectEqual(98.7, reportedPercent(text).?);
+    try testing.expect(std.mem.endsWith(u8, text, "\nthe most of the others, in percent of all counts:\n  1.30  gone\n"));
     try testing.expectEqual(null, reportedPercent("no such report\n"));
 }
 
