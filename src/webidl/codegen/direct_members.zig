@@ -434,6 +434,7 @@ pub const entries = [_]Entry{
     of("CloseEvent", &.{"reason"}) ++
     of("CompositionEvent", &.{"data"}) ++
     of("CustomEvent", &.{"detail"}) ++
+    of("DataTransfer", &.{"types"}) ++
     of("DOMException", &.{ "name", "message", "code" }) ++
     of("ErrorEvent", &.{ "message", "filename", "lineno", "colno" }) ++
     of("FocusEvent", &.{"relatedTarget"}) ++

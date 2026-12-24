@@ -270,8 +270,7 @@ pub const DataTransfer = struct {
     }
 
     pub fn get_types(instance: *runtime.Instance) anyerror!runtime.JSValue {
-        if (comptime !implemented.get_types) @compileError("DataTransferImpl declares no get_types: DataTransfer.types is not implemented");
-        return try DataTransferImpl.get_types(instance);
+        return if (comptime @hasDecl(DataTransferImpl, "get_types")) try DataTransferImpl.get_types(instance) else try @import("dom").direct_getter.value(runtime.JSValue, instance, direct_types);
     }
 
     /// Extended attributes: [SameObject]
@@ -316,6 +315,10 @@ pub const DataTransfer = struct {
         return try DataTransferImpl.call_setDragImage(instance, image, x, y);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_types = DataTransferImpl.direct_types;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,
@@ -334,7 +337,7 @@ pub const DataTransfer = struct {
         .get_effectAllowed = @hasDecl(DataTransferImpl, "get_effectAllowed"),
         .set_effectAllowed = @hasDecl(DataTransferImpl, "set_effectAllowed"),
         .get_items = @hasDecl(DataTransferImpl, "get_items"),
-        .get_types = @hasDecl(DataTransferImpl, "get_types"),
+        .get_types = true,
         .get_files = @hasDecl(DataTransferImpl, "get_files"),
         .call_getData = @hasDecl(DataTransferImpl, "call_getData"),
         .call_clearData = @hasDecl(DataTransferImpl, "call_clearData"),
