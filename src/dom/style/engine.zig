@@ -124,7 +124,41 @@ pub const Error = Allocator.Error;
 pub const MediaQueryLists = @import("../live_range_list.zig").LiveList(*runtime.Instance);
 const media_texts = @import("media_texts.zig");
 
-/// A registered sheet owner: an element that may have a sheet.
+/// The style sheet of an element or a processing instruction that is in the
+/// document, at its owner's place among the others (GitHub #1119).
+const SheetOwner = struct {
+    /// Held by a count while the entry is here. Its owner is `owner_node`.
+    record: *SheetRecord,
+    /// The root of the tree the owner is in: the document, or a shadow root.
+    root: *NodeBase,
+    /// Grows along the list. The record has it too (`SheetRecord.owner_rank`):
+    /// by it the entry is found, wherever in the list it is by now.
+    rank: u64,
+
+    /// The rank of the first entry a list is given, and what is between two
+    /// that come one after the other: room for 2^30 more before, and for 30
+    /// one inside the other between any two.
+    const first_rank: u64 = 1 << 62;
+    const rank_step: u64 = 1 << 32;
+
+    /// The owner, as a node of the tree. Null between its removal and its
+    /// removing steps, which take the entry out.
+    fn connected(self: SheetOwner) ?*NodeBase {
+        const node = instance_bridge.getNodeBase(self.record.owner_node orelse return null) orelse return null;
+        return if (node.is_connected) node else null;
+    }
+
+    /// Whether the owner is inside `node`, or in a shadow tree there.
+    fn isInside(self: SheetOwner, node: *NodeBase) bool {
+        return shadowIncludingInclusiveAncestor(node, self.connected() orelse return false);
+    }
+
+    fn compareRank(rank: u64, self: SheetOwner) std.math.Order {
+        return std.math.order(rank, self.rank);
+    }
+};
+
+/// A shadow root that adopted a sheet.
 const Owner = struct {
     element: *runtime.Instance,
     generation: u64,
@@ -270,7 +304,9 @@ const Active = struct {
 
 pub const StyleEngine = struct {
     allocator: Allocator,
-    owners: std.ArrayList(Owner) = .empty,
+    /// The sheets of the elements in the document, in shadow-including tree
+    /// order.
+    owners: std.ArrayList(SheetOwner) = .empty,
     /// The state few documents use, made on first use (WebKit's
     /// DocumentRareData pattern): the engine is embedded in Document's state,
     /// which sits just under its allocation size class.
@@ -791,6 +827,10 @@ pub const StyleEngine = struct {
         self.matched_properties = null;
         if (self.active) |*a| a.deinit(self.allocator);
         self.active = null;
+        for (self.owners.items) |owner| {
+            owner.record.owner_rank = 0;
+            owner.record.unref();
+        }
         self.owners.deinit(self.allocator);
         if (self.rare) |rare| {
             rare.deinit(self.allocator);
@@ -799,14 +839,11 @@ pub const StyleEngine = struct {
         }
     }
 
-    /// Whether the registered `owner` precedes `node`. `addOwner` drops the
-    /// dead ones before an insertion; one that is not connected (between its
-    /// removal and its removing steps) has no place: it counts as before.
-    fn ownerPrecedes(owner: Owner, node: *NodeBase, steps: ?*usize) bool {
-        if (!owner.live()) return true;
-        const owner_node = instance_bridge.getNodeBase(owner.element) orelse return true;
-        if (!owner_node.is_connected) return true;
-        return precedes(owner_node, node, steps);
+    /// Whether the registered `owner` precedes `node`. One that is not
+    /// connected (between its removal and its removing steps) has no place: it
+    /// counts as before.
+    fn ownerPrecedes(owner: SheetOwner, node: *NodeBase, steps: ?*usize) bool {
+        return precedes(owner.connected() orelse return true, node, steps);
     }
 
     /// Where the tree-order bookkeeping counts its steps: the Rare state's
@@ -1095,8 +1132,7 @@ pub const StyleEngine = struct {
     /// persistent sheets are not in a named set and keep their flags.
     fn enableStyleSheetSet(self: *StyleEngine, name: []const u8) void {
         for (self.owners.items) |owner| {
-            if (!owner.live()) continue;
-            const record = hooks.sheetOf(owner.element) orelse continue;
+            const record = owner.record;
             if (record.title.len != 0) record.disabled = !std.mem.eql(u8, record.title, name);
         }
     }
@@ -1128,29 +1164,19 @@ pub const StyleEngine = struct {
         rare.media_query_lists.remove(link);
     }
 
-    /// `element` (a style or link element of `document`, whose engine this
-    /// is) may own a sheet. Idempotent.
-    pub fn addOwner(self: *StyleEngine, document: *runtime.Instance, element: *runtime.Instance) Error!void {
-        if (hooks.sheetOf(element)) |record| {
-            resource_loading.sheetChanged(record);
-            animationsSheetChanged(record);
-        }
+    /// `record`, the sheet an element or a processing instruction of
+    /// `document` (whose engine this is) was given, is one of the document's.
+    /// Idempotent.
+    pub fn addOwner(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) Error!void {
+        resource_loading.sheetChanged(record);
+        animationsSheetChanged(record);
         // Registered already: taken out and put back, in case it moved.
-        var i: usize = 0;
-        while (i < self.owners.items.len) {
-            const o = self.owners.items[i];
-            if (o.element == element or !o.live()) {
-                _ = self.owners.orderedRemove(i);
-                continue;
-            }
-            i += 1;
-        }
-        try self.insertOwner(.{ .element = element, .generation = runtime.SlabAllocator.generationOf(element) });
+        self.forgetOwner(record);
+        try self.insertOwner(record);
         self.sheetsChanged(document);
         // CSSOM 6.2 "add a CSS style sheet", steps 3–6. Registration
         // order establishes the preferred name; cascade order remains tree
         // order. Removing the first sheet never selects a different name.
-        const record = hooks.sheetOf(element) orelse return;
         if (record.disabled) return;
         const preferred = if (self.rare) |rare| rare.preferred_set_name orelse "" else "";
         if (record.title.len != 0 and !record.alternate and preferred.len == 0)
@@ -1159,40 +1185,72 @@ pub const StyleEngine = struct {
         record.disabled = record.title.len != 0 and !std.mem.eql(u8, record.title, current);
     }
 
-    /// `element` no longer owns a sheet in `document`, whose engine this is.
-    pub fn removeOwner(self: *StyleEngine, document: *runtime.Instance, element: *runtime.Instance) void {
-        var i: usize = 0;
-        while (i < self.owners.items.len) {
-            const o = self.owners.items[i];
-            if (o.element == element or !o.live()) {
-                _ = self.owners.orderedRemove(i);
-                continue;
-            }
-            i += 1;
-        }
+    /// `record`'s owner lets it go: it is no sheet of `document`, whose
+    /// engine this is, from here on.
+    pub fn removeOwner(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) void {
+        self.forgetOwner(record);
         self.sheetsChanged(document);
     }
 
-    /// The final sweep's exit for `element`, a sheet owner of this document
-    /// that no deinit reached (an orphan held past every realm's end, GH
-    /// #414): its entry goes, and any dead one, as `removeOwner` drops them -
-    /// and nothing else. No `sheetsChanged`: its resource invalidation reads
-    /// the document's realm (document_activity), which a Browser's end has
-    /// freed. The sheets will never be read again; the engine ends with its
-    /// document's sweep. Reads only `owners` and the entries' slab stamps.
-    pub fn ownerSwept(self: *StyleEngine, element: *runtime.Instance) void {
-        var i: usize = 0;
-        while (i < self.owners.items.len) {
-            const o = self.owners.items[i];
-            if (o.element == element or !o.live()) {
-                _ = self.owners.orderedRemove(i);
-                continue;
-            }
-            i += 1;
-        }
+    /// The final sweep's exit for an owner of this document's that no deinit
+    /// reached (an orphan held past every realm's end, GH #414): the entry of
+    /// `record`, its sheet, goes, and nothing else. No `sheetsChanged`: its
+    /// resource invalidation reads the document's realm (document_activity),
+    /// which a Browser's end has freed. The sheets will never be read again;
+    /// the engine ends with its document's sweep. Reads only `owners`.
+    pub fn ownerSwept(self: *StyleEngine, record: *SheetRecord) void {
+        self.forgetOwner(record);
     }
 
-    /// `owner` into `owners` at its place in shadow-including tree order, so
+    /// The entry of `record` goes, if it has one, and the count it held. It
+    /// is found by its rank. Until GitHub #1119 each element that came went
+    /// over all of them for an entry of its own, and so did each that went: a
+    /// page of components that have a style element each paid for the next
+    /// one by how many it had. (Blink's candidates are in a linked hash set,
+    /// TreeOrderedList: one goes in a step, and one that is not the last is
+    /// placed by a walk back from the end.)
+    fn forgetOwner(self: *StyleEngine, record: *SheetRecord) void {
+        _ = self.owners.orderedRemove(self.placeOf(record) orelse return);
+        record.owner_rank = 0;
+        record.unref();
+    }
+
+    /// Where `record` is in `owners`.
+    fn placeOf(self: *const StyleEngine, record: *const SheetRecord) ?usize {
+        if (record.owner_rank == 0) return null;
+        const at = std.sort.binarySearch(SheetOwner, self.owners.items, record.owner_rank, SheetOwner.compareRank) orelse
+            invariant.fail(@src(), "a sheet with a rank is in its document's list of owners");
+        invariant.assert(self.owners.items[at].record == record, @src());
+        return at;
+    }
+
+    /// Where in `owners` the entry of `node`, a new owner, comes when a node
+    /// beside it is an owner too: beside that one's, with no walk between two
+    /// nodes. Libraries that write CSS put each style element behind the last
+    /// of theirs, and others of the page's follow those.
+    fn besideSibling(self: *const StyleEngine, node: *NodeBase) ?usize {
+        const items = self.owners.items;
+        if (node.previousSibling()) |previous| if (self.placeOfNode(previous)) |place| {
+            // What is inside the one before comes before `node` as well.
+            var at = place + 1;
+            while (at < items.len and items[at].isInside(previous)) at += 1;
+            return at;
+        };
+        if (node.next_sibling) |next| if (self.placeOfNode(next)) |place| {
+            // And what is inside `node` comes behind it.
+            var at = place;
+            while (at > 0 and items[at - 1].isInside(node)) at -= 1;
+            return at;
+        };
+        return null;
+    }
+
+    fn placeOfNode(self: *const StyleEngine, node: *NodeBase) ?usize {
+        if (node.node_type != NodeBase.ELEMENT_NODE and node.node_type != NodeBase.PROCESSING_INSTRUCTION_NODE) return null;
+        return self.placeOf(hooks.sheetOf(instanceOf(node) orelse return null) orelse return null);
+    }
+
+    /// `record` into `owners` at its owner's place in shadow-including tree order, so
     /// collecting the active sheets sorts nothing (GitHub #119, [ruling
     /// load119-12]): sorting every owner at each rebuild was 10-12% of
     /// techcrunch.com's window agent before load. Blink keeps its style
@@ -1200,25 +1258,62 @@ pub const StyleEngine = struct {
     /// party/blink/renderer/core/dom/tree_ordered_list.h, TreeOrderedList::
     /// Add, read for the design: it walks back from the end comparing
     /// document positions, shadow trees as composed). Here the end is tried
-    /// first - a parser's sheets and appended ones follow the last owner -
-    /// and any other place is found by a binary search, each comparison
+    /// first - a parser's sheets and appended ones follow the last owner -,
+    /// or, before that, the place beside a sibling's (`besideSibling`), and
+    /// any other place is found by a binary search, each comparison
     /// costing the distance between two nodes (`precedes`), so a sheet a
     /// script puts at the front of n siblings costs O(n) steps, not the
     /// O(n) comparisons of a walk back from the end.
-    fn insertOwner(self: *StyleEngine, owner: Owner) Error!void {
+    fn insertOwner(self: *StyleEngine, record: *SheetRecord) Error!void {
         self.orderOwners();
-        const node = instance_bridge.getNodeBase(owner.element) orelse return self.owners.append(self.allocator, owner);
-        const steps = self.orderSteps();
+        const node = instance_bridge.getNodeBase(record.owner_node orelse return) orelse return;
+        const at = self.besideSibling(node) orelse place: {
+            const steps = self.orderSteps();
+            const items = self.owners.items;
+            if (items.len == 0 or ownerPrecedes(items[items.len - 1], node, steps)) break :place items.len;
+            // items[hi] does not precede `node`; every item before lo does.
+            var lo: usize = 0;
+            var hi: usize = items.len - 1;
+            while (lo < hi) {
+                const mid = lo + (hi - lo) / 2;
+                if (ownerPrecedes(items[mid], node, steps)) lo = mid + 1 else hi = mid;
+            }
+            break :place lo;
+        };
+        try self.owners.ensureUnusedCapacity(self.allocator, 1);
+        const rank = self.rankAt(at);
+        self.owners.insertAssumeCapacity(at, .{ .record = record, .root = treeRoot(node), .rank = rank });
+        record.owner_rank = rank;
+        record.ref();
+    }
+
+    /// A rank for an entry that comes to `at`: between those of its two
+    /// neighbours. An entry at either end is given the next step from there,
+    /// so a parser's sheets, and those a script puts one before the other,
+    /// never leave the others without room. Where two neighbours have no
+    /// number between them, after 32 that came each between the last one and
+    /// the one before it, all are given ranks again.
+    fn rankAt(self: *StyleEngine, at: usize) u64 {
         const items = self.owners.items;
-        if (items.len == 0 or ownerPrecedes(items[items.len - 1], node, steps)) return self.owners.append(self.allocator, owner);
-        // items[hi] does not precede `node`; every item before lo does.
-        var lo: usize = 0;
-        var hi: usize = items.len - 1;
-        while (lo < hi) {
-            const mid = lo + (hi - lo) / 2;
-            if (ownerPrecedes(items[mid], node, steps)) lo = mid + 1 else hi = mid;
+        if (items.len == 0) return SheetOwner.first_rank;
+        if (at == items.len) {
+            if (items[at - 1].rank <= std.math.maxInt(u64) - SheetOwner.rank_step) return items[at - 1].rank + SheetOwner.rank_step;
+        } else if (at == 0) {
+            if (items[0].rank > SheetOwner.rank_step) return items[0].rank - SheetOwner.rank_step;
+        } else {
+            const before = items[at - 1].rank;
+            if (items[at].rank - before > 1) return before + (items[at].rank - before) / 2;
         }
-        try self.owners.insert(self.allocator, lo, owner);
+        self.rankOwners();
+        return self.rankAt(at);
+    }
+
+    /// Every entry's rank anew, a step from one to the next.
+    fn rankOwners(self: *StyleEngine) void {
+        for (self.owners.items, 0..) |*owner, i| {
+            owner.rank = SheetOwner.first_rank + i * SheetOwner.rank_step;
+            owner.record.owner_rank = owner.rank;
+        }
     }
 
     /// A registered owner was moved by DOM "move" (`movingSteps`): the
@@ -1229,32 +1324,25 @@ pub const StyleEngine = struct {
         self.sheetsChanged(document);
     }
 
-    /// `owners` back in tree order after a move (`ownerMoved`): one stable
-    /// sort, the dead entries dropped and the unconnected ones last. Blink
-    /// takes a moved candidate out of its TreeOrderedList and adds it back
-    /// (HTMLLinkElement::RemovedFrom and InsertedInto during an atomic move);
-    /// a moved subtree's owners move together here, so they are placed once
-    /// for all, after the move.
+    /// `owners` back in tree order after a move (`ownerMoved`), each with the
+    /// root of the tree that it is in now: one stable sort, the unconnected
+    /// ones last. Blink takes a moved candidate out of its TreeOrderedList and
+    /// adds it back (HTMLLinkElement::RemovedFrom and InsertedInto during an
+    /// atomic move); a moved subtree's owners move together here, so they are
+    /// placed once for all, after the move.
     fn orderOwners(self: *StyleEngine) void {
         if (!self.owners_unordered) return;
         self.owners_unordered = false;
-        var i: usize = 0;
-        while (i < self.owners.items.len) {
-            if (!self.owners.items[i].live()) {
-                _ = self.owners.orderedRemove(i);
-                continue;
-            }
-            i += 1;
-        }
-        sorting.stable(Owner, self.owners.items, self.orderSteps(), struct {
-            fn lessThan(steps: ?*usize, a: Owner, b: Owner) bool {
-                const na = instance_bridge.getNodeBase(a.element) orelse return false;
-                const nb = instance_bridge.getNodeBase(b.element) orelse return false;
-                if (na.is_connected != nb.is_connected) return na.is_connected;
-                if (!na.is_connected) return false;
-                return precedes(na, nb, steps);
+        for (self.owners.items) |*owner| if (owner.connected()) |node| {
+            owner.root = treeRoot(node);
+        };
+        sorting.stable(SheetOwner, self.owners.items, self.orderSteps(), struct {
+            fn lessThan(steps: ?*usize, a: SheetOwner, b: SheetOwner) bool {
+                const na = a.connected() orelse return false;
+                return precedes(na, b.connected() orelse return true, steps);
             }
         }.lessThan);
+        self.rankOwners();
     }
 
     /// HTML 4.2.5.1's re-run trigger for the page's supported color schemes
@@ -1782,22 +1870,18 @@ pub const StyleEngine = struct {
         // Owners in tree order: `owners` keeps them so (`insertOwner`,
         // `orderOwners` after a move).
         self.orderOwners();
-        var owners: std.ArrayList(*runtime.Instance) = .empty;
+        var owners: std.ArrayList(SheetOwner) = .empty;
         defer owners.deinit(self.allocator);
         // A sheet in a shadow tree is that tree's, not the document's.
-        var shadow_owners: std.ArrayList(*runtime.Instance) = .empty;
+        var shadow_owners: std.ArrayList(SheetOwner) = .empty;
         defer shadow_owners.deinit(self.allocator);
         for (self.owners.items) |o| {
-            if (!o.live()) continue;
-            const node = instance_bridge.getNodeBase(o.element) orelse continue;
-            if (!node.is_connected) continue;
-            var root = node;
-            while (root.parent_node) |p| root = p;
-            if (root.node_type != NodeBase.DOCUMENT_NODE) {
-                if (isShadowRoot(root)) try shadow_owners.append(self.allocator, o.element);
+            if (o.connected() == null) continue;
+            if (o.root.node_type != NodeBase.DOCUMENT_NODE) {
+                if (isShadowRoot(o.root)) try shadow_owners.append(self.allocator, o);
                 continue;
             }
-            try owners.append(self.allocator, o.element);
+            try owners.append(self.allocator, o);
         }
         if (builtin.mode == .debug) checkTreeOrder(owners.items);
         try self.buildScopes(document, active, shadow_owners.items);
@@ -1807,7 +1891,7 @@ pub const StyleEngine = struct {
         var pending: std.ArrayList(Pending) = .empty;
         defer pending.deinit(self.allocator);
         for (owners.items) |owner| {
-            const record = hooks.sheetOf(owner) orelse continue;
+            const record = owner.record;
             try active.watch(self.allocator, record);
             if (record.disabled) continue;
             if (!record.mediaMatches(&active.media)) continue;
@@ -1859,13 +1943,11 @@ pub const StyleEngine = struct {
     /// no style sheet sets (HTML gives a sheet a title only in a document
     /// tree) - then its adoptedStyleSheets. Each tree has its own layer
     /// order (Cascade 5 6.4.3: layers are per tree context).
-    fn buildScopes(self: *StyleEngine, document: *runtime.Instance, active: *Active, owners: []const *runtime.Instance) Error!void {
+    fn buildScopes(self: *StyleEngine, document: *runtime.Instance, active: *Active, owners: []const SheetOwner) Error!void {
         var roots: std.ArrayList(*NodeBase) = .empty;
         defer roots.deinit(self.allocator);
         for (owners) |owner| {
-            var root = instance_bridge.getNodeBase(owner).?;
-            while (root.parent_node) |p| root = p;
-            if (std.mem.indexOfScalar(*NodeBase, roots.items, root) == null) try roots.append(self.allocator, root);
+            if (std.mem.indexOfScalar(*NodeBase, roots.items, owner.root) == null) try roots.append(self.allocator, owner.root);
         }
         if (self.rare) |rare| {
             var i: usize = 0;
@@ -1888,10 +1970,8 @@ pub const StyleEngine = struct {
             var pending: std.ArrayList(Pending) = .empty;
             defer pending.deinit(self.allocator);
             for (owners) |owner| {
-                var owner_root = instance_bridge.getNodeBase(owner).?;
-                while (owner_root.parent_node) |p| owner_root = p;
-                if (owner_root != root) continue;
-                const record = hooks.sheetOf(owner) orelse continue;
+                if (owner.root != root) continue;
+                const record = owner.record;
                 try active.watch(self.allocator, record);
                 if (record.disabled or !record.mediaMatches(&active.media)) continue;
                 try self.addSheet(document, record, null, &active.media, &layers, &pending, 0);
@@ -2057,15 +2137,22 @@ fn precedes(a: *NodeBase, b: *NodeBase, steps: ?*usize) bool {
 }
 
 /// Debug builds: `owners` (one tree's, connected) are in tree order - the
-/// order `insertOwner` keeps and the cascade reads. A miss is a bookkeeping
-/// bug: a registered owner moved without its removing and insertion steps.
-fn checkTreeOrder(owners: []const *runtime.Instance) void {
+/// order `insertOwner` keeps and the cascade reads - and each in the tree its
+/// entry says. A miss is a bookkeeping bug: a registered owner moved without
+/// its removing and insertion steps.
+fn checkTreeOrder(owners: []const SheetOwner) void {
+    for (owners) |owner| if (treeRoot(owner.connected().?) != owner.root) @panic("dom.style: a sheet owner is in another tree than its entry says");
     if (owners.len < 2) return;
     for (owners[0 .. owners.len - 1], owners[1..]) |a, b| {
-        const na = instance_bridge.getNodeBase(a) orelse continue;
-        const nb = instance_bridge.getNodeBase(b) orelse continue;
-        if (!precedes(na, nb, null)) @panic("dom.style: a document's sheet owners are out of tree order");
+        if (!precedes(a.connected().?, b.connected().?, null)) @panic("dom.style: a document's sheet owners are out of tree order");
     }
+}
+
+/// The root of the tree `node` is in, a shadow tree's its shadow root.
+fn treeRoot(node: *NodeBase) *NodeBase {
+    var root = node;
+    while (root.parent_node) |parent| root = parent;
+    return root;
 }
 
 /// `node`'s parent, a shadow root's its host.
@@ -9270,19 +9357,7 @@ pub fn scopeSheets(scope: *runtime.Instance, out: *std.ArrayList(*SheetRecord), 
     const document = if (scope_node.node_type == NodeBase.DOCUMENT_NODE) scope else ((interfaces.Node.get_ownerDocument(scope) catch null) orelse return);
     const engine = hooks.engineOf(document) orelse return;
     engine.orderOwners();
-    var owners: std.ArrayList(*runtime.Instance) = .empty;
-    defer owners.deinit(allocator);
-    for (engine.owners.items) |o| {
-        if (!o.live()) continue;
-        const node = instance_bridge.getNodeBase(o.element) orelse continue;
-        if (!node.is_connected) continue;
-        var root = node;
-        while (root.parent_node) |p| root = p;
-        if (root != scope_node) continue;
-        if (hooks.sheetOf(o.element) == null) continue;
-        try owners.append(allocator, o.element);
-    }
-    for (owners.items) |owner| try out.append(allocator, hooks.sheetOf(owner).?);
+    for (engine.owners.items) |o| if (o.root == scope_node and o.connected() != null) try out.append(allocator, o.record);
 }
 
 /// CSS Font Loading 3 §4.2: discover CSS-connected faces from the same
