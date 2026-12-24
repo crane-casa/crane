@@ -536,8 +536,8 @@ const EveryFloat = struct {
         var l = left_edge;
         var r = right_edge;
         for (self.items.items) |f| {
-            // No position is within both.
-            if (!f.hasArea() or @max(y0, f.y0) >= @min(y1, f.y1)) continue;
+            // No position is within both, but for a rounding.
+            if (!f.hasArea() or @max(y0, f.y0) >= @min(y1, f.y1) - 0.001) continue;
             switch (f.side) {
                 .left => l = @max(l, f.x1),
                 .right => r = @min(r, f.x0),
@@ -585,6 +585,16 @@ const EveryFloat = struct {
     }
 };
 
+/// Positions that are one but for their last digits: of two floats that end at one place by two sums, either is the lowest.
+fn expectSamePlaces(expected: []const ?f64, actual: []const ?f64) !void {
+    for (expected, actual) |e, a| {
+        if (e == null and a == null) continue;
+        if (e != null and a != null and @abs(e.? - a.?) < 0.002) continue;
+        std.debug.print("{any} expected, not {any}\n", .{ expected, actual });
+        return error.TestExpectedEqual;
+    }
+}
+
 test "a formatting context's floats answer what a reading of every one of them does (CSS 2 9.5)" {
     for (0..300) |round| {
         var prng: std.Random.DefaultPrng = .init(round);
@@ -614,14 +624,15 @@ test "a formatting context's floats answer what a reading of every one of them d
             const met = @max(0, cursor - step(random, unit, 0, 3));
             const expected = try every.place(side, w, h, met, l, r);
             const x, const y = try floats.place(testing.allocator, side, w, h, met, l, r);
-            try testing.expectEqual(expected, [2]f64{ x, y });
-            for ([_]platform.LayoutStyle.Clear{ .none, .left, .right, .both }) |clear| try testing.expectEqual(every.clearance(clear), floats.clearance(clear));
-            try testing.expectEqual(every.clearance(.both), floats.lowest());
+            try expectSamePlaces(&.{ expected[0], expected[1] }, &.{ x, y });
+            for ([_]platform.LayoutStyle.Clear{ .none, .left, .right, .both }) |clear| try expectSamePlaces(&.{every.clearance(clear)}, &.{floats.clearance(clear)});
+            try expectSamePlaces(&.{every.clearance(.both)}, &.{floats.lowest()});
             for (0..4) |_| {
                 const from = step(random, unit, -2, 2 + @as(i32, @intFromFloat(@max(0, floats.lowest().?) / unit)));
                 const to = from + ([_]f64{ 0.5, 1, 20, 90 })[random.uintLessThan(usize, 4)];
                 const answer_l, const answer_r = floats.band(from, to, l, r);
-                try testing.expectEqual(every.band(from, to, l, r), [2]f64{ answer_l, answer_r });
+                const read_l, const read_r = every.band(from, to, l, r);
+                try expectSamePlaces(&.{ read_l, read_r }, &.{ answer_l, answer_r });
             }
         }
     }

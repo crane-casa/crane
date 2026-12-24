@@ -181,6 +181,25 @@ pub const Available = struct {
     baseline: box_tree.AskedBaseline = .first,
 };
 
+/// By how much two positions near `y` that are one may differ: each is a sum of
+/// lengths with fractions, and the same place by two ways differs in its last
+/// digits, 2.9 and 0.8 + (2.9 - 0.8). So a thousandth of a px is none here, or
+/// more where the digits of `y` end before that. (The browsers count in whole
+/// 64ths and 60ths of a px, which add up exactly.)
+fn rounding(y: f64) f64 {
+    return @max(0.001, @abs(y) * (4 * std.math.floatEps(f64)));
+}
+
+/// Where a loop that goes down from float to float goes on from `y`: at `next`.
+/// Null ends it, where that is not below `y`: such a loop comes back to `y`
+/// without end (GitHub #1126). `rounding` keeps it from that, so in a Debug build
+/// it is a mistake of the caller's.
+pub fn goingDown(y: f64, next: f64) ?f64 {
+    if (next > y) return next;
+    if (builtin.mode == .debug) std.debug.panic("html_layout: a loop from float to float goes from {d} to {d}, which is not below it", .{ y, next });
+    return null;
+}
+
 /// A block formatting context's floats (CSS 2 9.5), as the line each side's
 /// draw, in the coordinates of the context root's content box: its stretches
 /// from the top down, and how far in the floats reach there. A float is never
@@ -226,7 +245,7 @@ pub const FloatContext = struct {
             inner: f64,
 
             fn isAbove(y: f64, stretch: Stretch) bool {
-                return stretch.y1 <= y;
+                return stretch.y1 <= y + rounding(y);
             }
         };
 
@@ -238,11 +257,11 @@ pub const FloatContext = struct {
         /// How far in a float reaches within [y0, y1); null when none is there.
         fn innermost(self: *const Edge, context: *const FloatContext, y0: f64, y1: f64) ?f64 {
             const bottom_edge = self.bottom orelse return null;
-            if (bottom_edge <= y0) return null;
+            if (bottom_edge <= y0 + rounding(y0)) return null;
             var inner: ?f64 = null;
             for (self.stretches.items[self.at(y0)..]) |stretch| {
                 context.look(1);
-                if (stretch.y0 >= y1) break;
+                if (stretch.y0 >= y1 - rounding(y1)) break;
                 inner = @max(inner orelse stretch.inner, stretch.inner);
             }
             return inner;
@@ -253,7 +272,7 @@ pub const FloatContext = struct {
             const stretches = self.stretches.items;
             // Those that reach in as far as it does stay, and are the first.
             var from = self.at(y0);
-            var begin = y0;
+            var begin = if (from > 0) @max(y0, stretches[from - 1].y1) else y0;
             while (from < stretches.len and stretches[from].inner >= inner) : (from += 1) {
                 context.look(1);
                 begin = stretches[from].y1;
@@ -286,7 +305,8 @@ pub const FloatContext = struct {
         self.right.stretches.deinit(allocator);
     }
 
-    /// The room between the floats beside [y0, y1), within [left, right). One
+    /// The room between the floats beside [y0, y1), within [left, right), but for
+    /// one that ends or begins there but for a `rounding`. One
     /// with no height is beside nothing: a line box is next to a float when a
     /// position is below the float's top margin edge and above its bottom one
     /// (CSS 2 9.5, which adds "floats with zero outer height or negative outer
@@ -308,7 +328,7 @@ pub const FloatContext = struct {
             const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
             x = if (side == .left) l else r - w;
             if (r - l >= w - 0.001) break;
-            y = self.widerBelow(y) orelse break;
+            y = goingDown(y, self.widerBelow(y) orelse break) orelse break;
         }
         const edge = switch (side) {
             .left => &self.left,
@@ -324,7 +344,8 @@ pub const FloatContext = struct {
     }
 
     /// The first position below `y`, which no float begins below, where there
-    /// is more room; null when no float is beside it.
+    /// is more room; null when no float is beside it. It is below `y` by more
+    /// than a `rounding`.
     pub fn widerBelow(self: *const FloatContext, y: f64) ?f64 {
         var next: ?f64 = null;
         for ([_]*const Edge{ &self.left, &self.right }) |edge| {
