@@ -18,77 +18,6 @@ const networkError = response_mod.networkError;
 const abortedNetworkError = response_mod.abortedNetworkError;
 
 // =============================================================================
-// Task Destination
-// =============================================================================
-
-/// Parallel queue for task execution.
-/// Note: This is a simplified stub. Real implementation would use thread pool.
-pub const ParallelQueue = struct {
-    allocator: Allocator,
-
-    const Self = @This();
-
-    pub fn init(allocator: Allocator) !*Self {
-        const queue = try allocator.create(Self);
-        queue.* = .{ .allocator = allocator };
-        return queue;
-    }
-
-    pub fn deinit(self: *Self) void {
-        self.allocator.destroy(self);
-    }
-
-    /// Enqueue a task for execution.
-    pub fn enqueue(self: *Self, task: *const fn () void) void {
-        _ = self;
-        // In a real implementation, this would queue the task
-        // For now, execute immediately (synchronous)
-        task();
-    }
-};
-
-/// Task destination for queuing fetch tasks.
-///
-/// Spec: "A task destination is either null, a global object, or a parallel queue."
-/// KEEP: global_object uses *anyopaque because per the Fetch spec, "global object"
-/// is an abstract concept referring to any realm's global (Window, Worker, etc.).
-/// The actual type depends on the embedding environment and is not a single WebIDL interface.
-pub const TaskDestination = union(enum) {
-    /// No destination (null).
-    none,
-    /// A global object (for task queuing in event loop).
-    /// KEEP: Abstract "global object" per HTML spec, not a specific WebIDL type.
-    global_object: *anyopaque,
-    /// A parallel queue (for parallel execution).
-    parallel_queue: *ParallelQueue,
-};
-
-/// Queue a fetch task to the given task destination.
-///
-/// Spec: "To queue a fetch task, given an algorithm algorithm and a task destination
-/// taskDestination, queue a task on the networking task source to run algorithm,
-/// with the task's document equal to taskDestination if it is a global object."
-pub fn queueFetchTask(
-    algorithm: *const fn () void,
-    task_destination: TaskDestination,
-) void {
-    switch (task_destination) {
-        .none => {
-            // No destination - execute immediately
-            algorithm();
-        },
-        .global_object => {
-            // In a real implementation, queue to event loop
-            // For now, execute immediately
-            algorithm();
-        },
-        .parallel_queue => |queue| {
-            queue.enqueue(algorithm);
-        },
-    }
-}
-
-// =============================================================================
 // Fetch Params
 // =============================================================================
 
@@ -137,11 +66,6 @@ pub const FetchParams = struct {
     /// Extension for XHR: Called when a chunk of the response body is received.
     /// This enables progress events during download.
     process_response_body_chunk: ?ProcessResponseBodyChunkFn = null,
-
-    /// Task destination.
-    /// Spec: "A fetch params has an associated task destination (default null),
-    /// which is null, a global object, or a parallel queue."
-    task_destination: TaskDestination = .none,
 
     /// Cross-origin isolated capability.
     /// Spec: "A fetch params has an associated cross-origin isolated capability
@@ -470,51 +394,4 @@ test "createAppropriateNetworkError for terminated" {
 
     try std.testing.expect(!err.aborted);
     try std.testing.expectEqual(response_mod.ResponseType.@"error", err.response_type);
-}
-
-test "queueFetchTask with none destination" {
-    const Test = struct {
-        var executed = false;
-        fn steps() void {
-            executed = true;
-        }
-    };
-    queueFetchTask(Test.steps, .none);
-    try std.testing.expect(Test.executed);
-}
-
-test "ParallelQueue.init and deinit" {
-    const allocator = std.testing.allocator;
-
-    const queue = try ParallelQueue.init(allocator);
-    defer queue.deinit();
-
-    // Verify queue was created
-    try std.testing.expect(queue.allocator.ptr == allocator.ptr);
-}
-
-test "TaskDestination union" {
-    const allocator = std.testing.allocator;
-
-    // Test none
-    const dest_none: TaskDestination = .none;
-    try std.testing.expectEqual(TaskDestination.none, dest_none);
-
-    // Test global_object
-    var dummy: u8 = 0;
-    const dest_global = TaskDestination{ .global_object = &dummy };
-    switch (dest_global) {
-        .global_object => |ptr| try std.testing.expectEqual(&dummy, @as(*u8, @ptrCast(@alignCast(ptr)))),
-        else => return error.UnexpectedValue,
-    }
-
-    // Test parallel_queue
-    const queue = try ParallelQueue.init(allocator);
-    defer queue.deinit();
-
-    const dest_queue = TaskDestination{ .parallel_queue = queue };
-    switch (dest_queue) {
-        .parallel_queue => |q| try std.testing.expectEqual(queue, q),
-        else => return error.UnexpectedValue,
-    }
 }

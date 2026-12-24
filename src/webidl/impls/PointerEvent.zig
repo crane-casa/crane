@@ -81,6 +81,10 @@ fn newSynthetic(realm: runtime.Context, event_type: []const u8, view: ?*runtime.
     state.own.height = 1.0;
     state.own.altitudeAngle = std.math.pi / 2.0;
     state.own.pointerType = runtime.DOMString.initInterned("");
+    // Pointer Events 4, 3.3.12.1: of a click that no pointing device made, a script's
+    // among them, "pointerId MUST be -1 and pointerType MUST be an empty string"
+    // (Chrome 160 and Firefox 162; GitHub #998).
+    state.own.pointerId = -1;
     return event;
 }
 
