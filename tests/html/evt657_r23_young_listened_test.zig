@@ -4,9 +4,8 @@
 //! A node's wrapper may go in a young collection once script has let go of it, and a lone node goes with its wrapper. Not one
 //! that a page listens to, or observes: the collector's walk of a tree goes by its wrappers, and has to find the listeners of a
 //! node in it (dom.wrapper_tracing.stay). So every element that was listened to lived till the next full collection: it was
-//! copied twice, and old when it died; of the 9,200 instructions of an element made, listened to and dropped a third was that.
-//! The walk begins at a tree's root, wrapped or not, so a root's wrapper may go: that is every element not put anywhere yet. Once
-//! it has a parent, or a host, its wrapper stays as it did.
+//! copied twice, and old when it died. The walk begins at a tree's root, wrapped or not, so a root's wrapper may go: that is
+//! every element not put anywhere yet. Once it has a parent, or a host, its wrapper stays as it did.
 //!
 //! The first test counts the nodes that one young collection lets go of, and those with listeners that are left. The second
 //! gets nodes that are listened to into trees and among a tree's holders, each way there is, lets go of them, and hears each

@@ -356,8 +356,8 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
 /// Ask the processor for what the ends of the nodes before the last of `dead` will read and write, each address out of what
 /// was asked for before it: a node's slot and State, then its rare block, or the listeners it has alone. A page that makes
 /// tens of thousands of nodes between two collections used each of them last that long ago, and each read waited for the one
-/// before: an element that a page had listened to took three reads of main memory, 600 cycles, with its end. (Of the ones that
-/// are alike `Slice.freeAlike` asks for more, and earlier: they have no more than their State.)
+/// before: an element that a page had listened to took three reads of main memory with its end. (Of the ones that are alike
+/// `Slice.freeAlike` asks for more, and earlier: they have no more than their State.)
 ///
 /// Each is a hint. The State of an instance that stands is there to be read; one freed since is not asked further.
 inline fn askAhead(dead: []const runtime.lifetime.DeadWrapper) void {
