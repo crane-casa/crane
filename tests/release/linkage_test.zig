@@ -162,6 +162,48 @@ test "an ELF binary's DT_NEEDED sonames are read in the file's order" {
     try testing.expectEqual(@as(?std.SemanticVersion, null), l.max_glibc);
 }
 
+/// `bytes`, an ELF file, with program headers: a segment of data, and one of
+/// code at `address` that lies at `offset` in the file.
+fn withCode(allocator: std.mem.Allocator, bytes: []const u8, address: u64, offset: u64) ![]u8 {
+    const phoff = std.mem.alignForward(usize, bytes.len, 8);
+    const out = try allocator.alloc(u8, phoff + 2 * 56);
+    @memset(out, 0);
+    @memcpy(out[0..bytes.len], bytes);
+    std.mem.writeInt(u64, out[0x20..][0..8], phoff, .little);
+    std.mem.writeInt(u16, out[0x36..][0..2], 56, .little);
+    std.mem.writeInt(u16, out[0x38..][0..2], 2, .little);
+    const Segment = struct { flags: u32, offset: u64, address: u64 };
+    for ([_]Segment{ .{ .flags = 4, .offset = 0, .address = 0x100_1000 }, .{ .flags = 5, .offset = offset, .address = address } }, 0..) |segment, i| {
+        const at = phoff + i * 56;
+        std.mem.writeInt(u32, out[at..][0..4], 1, .little); // PT_LOAD
+        std.mem.writeInt(u32, out[at + 4 ..][0..4], segment.flags, .little); // R, and R + X
+        std.mem.writeInt(u64, out[at + 8 ..][0..8], segment.offset, .little);
+        std.mem.writeInt(u64, out[at + 16 ..][0..8], segment.address, .little);
+    }
+    return out;
+}
+
+test "code whose address does not agree with its place in the file, modulo a large page, fails the check" {
+    // The release crane of 2026-12-23 had its code at 0x2ab5000, from 0x1ab4000
+    // in the file: 0x1001000 apart, so that no two of its pages could be mapped
+    // as one (GitHub #790).
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const plain = try elf(arena.allocator(), &.{"libc.so.6"}, &.{});
+    const l = try linkage.read(arena.allocator(), try withCode(arena.allocator(), plain, 0x2ab5000, 0x1ab4000));
+    try testing.expectEqual(0x1000, l.code_apart);
+    const p = try problems(l, .{});
+    defer testing.allocator.free(p.text);
+    try testing.expectEqual(@as(usize, 1), p.count);
+    try testing.expect(std.mem.indexOf(u8, p.text, "its code lies 0x1000 bytes apart from its place in the file, modulo 2 MB") != null);
+
+    const agreed = try linkage.read(arena.allocator(), try withCode(arena.allocator(), plain, 0x2cb4000, 0x1ab4000));
+    try testing.expectEqual(0, agreed.code_apart);
+    const none = try problems(agreed, .{});
+    defer testing.allocator.free(none.text);
+    try testing.expectEqual(@as(usize, 0), none.count);
+}
+
 test "the 2026-11-27 nightly's libsqlite3.so.0 fails the check: it is not glibc's" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

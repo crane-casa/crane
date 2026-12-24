@@ -46,7 +46,14 @@ pub const Linkage = struct {
     /// minos, or LC_VERSION_MIN_MACOSX's version) - dyld refuses to start it
     /// on an older one; null when it names none, or ELF.
     min_macos: ?std.SemanticVersion = null,
+    /// ELF: how far the address of its code and the code's place in the file
+    /// stand apart, modulo `large_page`. Nought: the kernel can map it, and
+    /// the processor keep its addresses, in pieces larger than a page.
+    code_apart: u64 = 0,
 };
+
+/// The large page of both processors Crane is built for.
+pub const large_page = 2 << 20;
 
 pub const ReadError = error{ NotAnObject, Truncated, Unsupported } || Allocator.Error;
 
