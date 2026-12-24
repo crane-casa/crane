@@ -838,9 +838,10 @@ pub fn bindWindowToGlobal(
     // (WebIDL 3.3.13): cookieStore, caches, showOpenFilePicker...
     interface_bindings.Window.hideSecureContextMembers(isolate, context, global);
 
-    // HTML 7.3.3, named access on the Window: WindowProperties on the chain,
-    // wrapped with the realm's anchor (Blink SetupWindowPrototypeChain 434-437).
-    _ = window_properties.insertIntoPrototypeChain(isolate, context);
+    // HTML 7.3.3, named access on the Window: WindowProperties, on the chain
+    // since its template, wrapped with the realm's anchor (Blink
+    // SetupWindowPrototypeChain 434-437).
+    window_properties.attach(isolate, context);
 
     // A Window that has its document already - set before its global was
     // bound, which windowDocumentChanged could not follow (the realm did not

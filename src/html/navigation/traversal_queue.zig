@@ -35,6 +35,10 @@
 //!   nested item never waits and never runs script (lane nav2 E: "finalize a
 //!   same-document navigation" applies its push/replace step inline,
 //!   apply_history_step.zig says why); it is finished when it returns.
+//! - An item that waits may let the first one behind it by (`lets_by`; STATED
+//!   DEVIATION, apply_history_step.zig, GitHub #1007). It steps aside then: all
+//!   that is left of it is what it waits for, and it is finished once that is
+//!   over. HTML's queue runs nothing behind an item that waits.
 //! - A task that reads what the queue's steps write, and that the spec has
 //!   run after them, first lets the queue catch up (`catchUp`): the steps
 //!   appended before now run, as far as they go without waiting. The spec's
@@ -131,6 +135,12 @@ pub const Item = struct {
     /// jump it - run nested now - rather than wait behind it. Null: none
     /// ever does.
     accepts_sync: ?*const fn (item: *Item, target: u64) bool = null,
+    /// Whether `next`, the first of the queue, may run while this one waits. Null:
+    /// nothing ever does.
+    lets_by: ?*const fn (item: *Item, next: *Item) bool = null,
+    /// It has let one by, and is not the running one any more. It has no `proceed`
+    /// steps from now on.
+    steps_aside: ?*const fn (item: *Item) void = null,
 };
 
 /// Queue one service task - `TraversalQueue.service(navigables, id)` - on the
@@ -150,6 +160,8 @@ pub const TraversalQueue = struct {
     items: std.ArrayListUnmanaged(*Item) = .empty,
     /// The item whose run started and has not completed.
     running: ?*Item = null,
+    /// Those that let another one by, and still wait: the first to do so first.
+    aside: std.ArrayListUnmanaged(*Item) = .empty,
     /// "Running nested apply history step": synchronous navigation steps are
     /// running from inside a waiting traversal (apply step 14.1, `jumpAhead`).
     running_nested_apply: bool = false,
@@ -174,11 +186,17 @@ pub const TraversalQueue = struct {
                 item.orphaned = true;
             } else self.release(item);
         }
-        const items = self.items;
-        self.items = .empty;
-        for (items.items) |item| self.release(item);
-        var list = items;
-        list.deinit(self.allocator);
+        for ([_]*std.ArrayListUnmanaged(*Item){ &self.aside, &self.items }) |kept| {
+            var list = kept.*;
+            kept.* = .empty;
+            for (list.items) |item| self.release(item);
+            list.deinit(self.allocator);
+        }
+    }
+
+    /// Whether nothing runs, waits or is queued.
+    pub fn isIdle(self: *const TraversalQueue) bool {
+        return self.running == null and self.aside.items.len == 0 and self.items.items.len == 0;
     }
 
     /// Destroy `item`, and what the queue keeps for it.
@@ -211,14 +229,89 @@ pub const TraversalQueue = struct {
     }
 
     /// Ask for a service task if one is wanted and none is queued: for the
-    /// first queued item when none runs, or for the running item's proceed
-    /// steps.
+    /// first queued item when none runs, or when those that wait let it by, or for
+    /// the running item's proceed steps.
     fn wake(self: *TraversalQueue) void {
-        if (self.service_queued) return;
-        if (self.running) |item| {
-            if (!item.proceed_pending and self.firstJumpable(item) == null) return;
-        } else if (self.items.items.len == 0) return;
+        if (self.service_queued or self.nextStep() == .none) return;
         if (self.schedule(self.navigables, self.traversable_id)) self.service_queued = true;
+    }
+
+    /// What a service task has to do.
+    pub const NextStep = union(enum) {
+        none,
+        /// The proceed steps of the running item, whose waits have ended.
+        proceed: *Item,
+        /// Synchronous navigation steps that the running item lets through.
+        jump,
+        /// The first item of the queue.
+        first: *Item,
+    };
+
+    pub fn nextStep(self: *const TraversalQueue) NextStep {
+        if (self.running) |item| {
+            if (item.in_run) return .none;
+            if (item.proceed_pending) return .{ .proceed = item };
+        }
+        if (self.items.items.len == 0) return .none;
+        const first = self.items.items[0];
+        if (self.letsBy(first)) return .{ .first = first };
+        if (self.running) |item| if (self.firstJumpable(item) != null) return .jump;
+        return .none;
+    }
+
+    /// Whether every item that waits lets `next` by.
+    fn letsBy(self: *const TraversalQueue, next: *Item) bool {
+        var items = self.waiting();
+        while (items.next()) |item| if (!(item.lets_by orelse return false)(item, next)) return false;
+        return true;
+    }
+
+    /// The items that have begun and have not ended, the running one first.
+    pub fn waiting(self: *const TraversalQueue) Waiting {
+        return .{ .queue = self };
+    }
+
+    pub const Waiting = struct {
+        queue: *const TraversalQueue,
+        /// How many of those that stepped aside are still to come.
+        left: ?usize = null,
+
+        /// The next one, the last to step aside before the others. The one before
+        /// it may have ended: those still to come have their places.
+        pub fn next(self: *Waiting) ?*Item {
+            const aside = self.queue.aside.items;
+            const left = self.left orelse {
+                self.left = aside.len;
+                return self.queue.running orelse self.next();
+            };
+            const at = @min(left, aside.len);
+            if (at == 0) return null;
+            self.left = at - 1;
+            return aside[at - 1];
+        }
+    };
+
+    /// The item `token`, if it has begun and has not ended.
+    fn waitingItem(self: *const TraversalQueue, token: u64) ?*Item {
+        var items = self.waiting();
+        while (items.next()) |item| if (item.token == token) return item;
+        return null;
+    }
+
+    /// The running item, which waits, lets another one by. False out of memory.
+    fn stepAside(self: *TraversalQueue) bool {
+        const item = self.running orelse return true;
+        self.aside.append(self.allocator, item) catch return false;
+        self.running = null;
+        if (item.steps_aside) |tell| tell(item);
+        return true;
+    }
+
+    /// Something that an item of `traversable_id`'s queue lets others by for has
+    /// changed.
+    pub fn stirred(navigables: *Navigables, traversable_id: u64) void {
+        const self = queueOf(navigables, traversable_id) orelse return;
+        self.wake();
     }
 
     /// The index of the first synchronous navigation steps that the waiting
@@ -258,20 +351,25 @@ pub const TraversalQueue = struct {
     pub fn service(navigables: *Navigables, traversable_id: u64) void {
         const self = queueOf(navigables, traversable_id) orelse return;
         self.service_queued = false;
-        const item = if (self.running) |running| blk: {
-            if (!running.proceed_pending) {
+        const item = switch (self.nextStep()) {
+            .none => return,
+            .jump => {
                 // Woken by synchronous navigation steps appended while it
                 // waits (step 14.1).
-                self.jumpAhead(running);
-                return;
-            }
-            running.proceed_pending = false;
-            break :blk running;
-        } else blk: {
-            if (self.items.items.len == 0) return;
-            const first = self.items.orderedRemove(0);
-            self.running = first;
-            break :blk first;
+                self.jumpAhead(self.running.?);
+                return self.wake();
+            },
+            .proceed => |running| blk: {
+                running.proceed_pending = false;
+                break :blk running;
+            },
+            .first => |first| blk: {
+                // (Out of memory it waits for its turn.)
+                if (!self.stepAside()) return;
+                _ = self.items.orderedRemove(0);
+                self.running = first;
+                break :blk first;
+            },
         };
         item.in_run = true;
         item.uses_waits = false;
@@ -297,6 +395,7 @@ pub const TraversalQueue = struct {
             // It waits: the synchronous navigation steps it lets through jump
             // it now, from this task (step 14.1).
             self.jumpAhead(item);
+            self.wake();
         }
     }
 
@@ -346,21 +445,20 @@ pub const TraversalQueue = struct {
             if (!self.service_queued) return;
             // No re-entrancy: one of the queue's steps is on the stack.
             if (self.running_nested_apply) return;
-            if (self.running) |running| {
-                if (running.in_run) return;
-            } else {
-                if (self.items.items.len == 0) return;
-                if (self.items.items[0].token >= limit) return;
+            switch (self.nextStep()) {
+                .none => return,
+                .proceed, .jump => {},
+                .first => |item| if (item.token >= limit) return,
             }
             service(navigables, traversable_id);
         }
     }
 
-    /// The running `item`'s last wait ended, outside its run: its proceed
-    /// steps run from the next service task, or - with none - it is
+    /// `item`'s last wait ended, outside its run: its proceed steps run from
+    /// the next service task, or - with none, or having stepped aside - it is
     /// finished.
     fn waitsOver(self: *TraversalQueue, item: *Item) void {
-        if (item.proceed == null) return completeById(self.navigables, self.traversable_id, item.token);
+        if (item.proceed == null or self.running != item) return completeById(self.navigables, self.traversable_id, item.token);
         item.proceed_pending = true;
         self.wake();
     }
@@ -387,17 +485,15 @@ pub const TraversalQueue = struct {
     /// Nothing happens when the traversable or the item is gone.
     pub fn populationEnded(navigables: *Navigables, traversable_id: u64, token: u64, navigable: u64) void {
         const self = queueOf(navigables, traversable_id) orelse return;
-        const item = self.running orelse return;
-        if (item.token != token) return;
-        self.stopWaiting(item, navigable);
+        self.stopWaiting(self.waitingItem(token) orelse return, navigable);
     }
 
-    /// `navigable` was destroyed: the running item of `traversable_id`'s
-    /// queue no longer waits for its population.
+    /// `navigable` was destroyed: no item of `traversable_id`'s queue waits
+    /// for its population any more.
     pub fn navigableGone(navigables: *Navigables, traversable_id: u64, navigable: u64) void {
         const self = queueOf(navigables, traversable_id) orelse return;
-        const item = self.running orelse return;
-        self.stopWaiting(item, navigable);
+        var items = self.waiting();
+        while (items.next()) |item| self.stopWaiting(item, navigable);
     }
 
     fn stopWaiting(self: *TraversalQueue, item: *Item, navigable: u64) void {
@@ -405,11 +501,12 @@ pub const TraversalQueue = struct {
         _ = item.waiting_on.swapRemove(index);
         // Its population is over: the navigable's view of the history is
         // written again (JointHistory.holdView), if its commit did not.
-        if (self.history()) |h| h.releaseView(navigable);
+        if (self.history()) |h| h.waitOver(item.token, navigable);
+        if (item.in_run) return;
         // Its last wait: finished or proceeding - by the service, once its
         // run returns, if the wait ended inside the run (more waits may
-        // follow there).
-        if (item.waiting_on.items.len == 0 and !item.in_run) self.waitsOver(item);
+        // follow there). What it waits for still may let the next one by.
+        if (item.waiting_on.items.len == 0) self.waitsOver(item) else self.wake();
     }
 
     /// The traversable's session history, if it has one.
@@ -420,21 +517,27 @@ pub const TraversalQueue = struct {
 
     /// The waiting item `token` of `traversable_id`'s queue is finished: it
     /// is destroyed and the queue moves on. Nothing happens when the
-    /// traversable or the item is gone, or `token` is not the running item's.
+    /// traversable or the item is gone, or `token` is no waiting item's.
     pub fn completeById(navigables: *Navigables, traversable_id: u64, token: u64) void {
         const self = queueOf(navigables, traversable_id) orelse return;
-        const item = self.running orelse return;
-        if (item.token != token) return;
+        const item = self.waitingItem(token) orelse return;
         if (item.in_run) {
             // Completed from inside its own run: the service finishes it
             // once the run returns.
             item.completed = true;
             return;
         }
-        self.running = null;
-        self.release(item);
-        // Whatever views the item held are written again.
-        if (self.history()) |h| h.releaseAllViews();
+        // It may end before its waits do (apply_history_step.giveUp).
+        if (self.history()) |h| for (item.waiting_on.items) |navigable| h.waitOver(token, navigable);
+        if (self.running == item) {
+            self.running = null;
+            self.release(item);
+            // Whatever views the item held are written again.
+            if (self.history()) |h| h.releaseAllViews();
+        } else {
+            _ = self.aside.orderedRemove(std.mem.indexOfScalar(*Item, self.aside.items, item).?);
+            self.release(item);
+        }
         self.wake();
     }
 

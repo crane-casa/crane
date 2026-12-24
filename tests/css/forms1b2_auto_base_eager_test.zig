@@ -122,7 +122,7 @@ fn parseAndCascade(allocator: Allocator) !void {
     defer block.deinit();
     var author = try Block.parse(.{ .allocator = allocator }, "appearance: base-select");
     defer author.deinit();
-    const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = null, .appearance_support = .select }, &.{
+    const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = null, .appearance_support = .drop_down }, &.{
         .{ .block = &block, .source = .{ .origin = .user_agent, .order = 1 } },
         .{ .block = &author, .source = .{ .origin = .author, .order = 2 } },
     });

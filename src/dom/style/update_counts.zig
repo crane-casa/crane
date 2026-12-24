@@ -54,8 +54,6 @@ pub const GenerationCause = enum(u4) {
     environment,
     /// The top layer's revision (observeTopLayer).
     top_layer,
-    /// :focus-visible's inputs (observeFocusVisible).
-    focus_visible,
     /// A dynamic pseudo-class state change the invalidation did not handle
     /// (notifyDynamicStateChanged: :defined, form control states, media).
     dynamic_state,
@@ -102,7 +100,6 @@ pub const Cause = enum(u8) {
     sheets_rebuilt,
     environment,
     top_layer,
-    focus_visible,
     dynamic_state,
     svg_animation,
     registered_property,

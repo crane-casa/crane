@@ -7,6 +7,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const sorting = @import("sorting");
 const invariant = @import("invariant");
+const calculation = @import("calculation");
 const tokens = @import("tokenizer.zig");
 const owned_room = @import("owned_room.zig");
 const Room = owned_room.Room;
@@ -73,7 +74,7 @@ pub const Type = struct {
         return result;
     }
 
-    fn is(self: Type, base: ?Base) bool {
+    pub fn is(self: Type, base: ?Base) bool {
         for (self.powers, 0..) |power, i| {
             const expected: i32 = if (base != null and i == @backingInt(base.?)) 1 else 0;
             if (power != expected) return false;
@@ -326,8 +327,9 @@ pub const UnavailableNote = struct {
     scalar: bool = false,
 };
 
-/// Lazy physical-axis eligibility and a borrowed note for this computation.
-/// Neither the provider nor the note escapes into an Expression or a value.
+/// Lazy physical-axis eligibility, or size, and a borrowed note for this
+/// computation. Neither the provider nor the note escapes into an Expression or
+/// a value.
 pub const ContainerInput = struct {
     context: *anyopaque,
     get: *const fn (*anyopaque, Context.ContainerAxis) Context.ContainerEligibility,
@@ -362,7 +364,10 @@ pub const Context = struct {
     container: ?ContainerInput = null,
 
     pub const ContainerAxis = enum { width, height, inline_axis, block_axis };
-    pub const ContainerEligibility = enum { no_eligible_container, eligible_geometry_unavailable };
+    /// The query container of an axis, for a unit: none, which leaves the small
+    /// viewport; one whose content box is so many px long there; or one of which
+    /// that is not known, where nothing lays the document out.
+    pub const ContainerEligibility = union(enum) { no_eligible_container, eligible_geometry_unavailable, size: f64 };
 
     /// Conditional 5 §7: logical units use the consumer's writing mode,
     /// then select a container independently for each physical axis.
@@ -378,16 +383,20 @@ pub const Context = struct {
     }
 
     fn containerScale(self: Context, axis: ContainerAxis, length_result: bool) ?f64 {
-        if (self.containerEligibility(axis) == .eligible_geometry_unavailable) {
-            const note = self.container.?.note;
-            if (length_result) {
-                note.retained_length = true;
-                return null;
-            }
-            // Q95: scalar consumers require a number. This placeholder is
-            // discarded by the cascade's shared unavailable-input decision
-            // before it can enter computed or custom-property storage.
-            note.scalar = true;
+        switch (self.containerEligibility(axis)) {
+            .no_eligible_container => {},
+            .size => |size| return size / 100,
+            .eligible_geometry_unavailable => {
+                const note = self.container.?.note;
+                if (length_result) {
+                    note.retained_length = true;
+                    return null;
+                }
+                // Q95: scalar consumers require a number. This placeholder is
+                // discarded by the cascade's shared unavailable-input decision
+                // before it can enter computed or custom-property storage.
+                note.scalar = true;
+            },
         }
         return switch (axis) {
             .width => self.viewport_width,
@@ -492,50 +501,23 @@ const Anchor = struct {
     }
 };
 
-const Function = enum {
-    round,
-    mod,
-    rem,
-    sin,
-    cos,
-    tan,
-    asin,
-    acos,
-    atan,
-    atan2,
-    pow,
-    sqrt,
-    hypot,
-    log,
-    exp,
-    abs,
-    sign,
-    progress,
+const Function = calculation.Function;
+const functions_by_name = tokens.NameTable(Function, &tokens.namesOf(Function));
 
-    fn parse(name: []const u8) ?Function {
-        return names.get(name);
-    }
+const Rounding = calculation.Rounding;
 
-    const names = tokens.NameTable(Function, &tokens.namesOf(Function));
-};
-const Rounding = enum {
-    nearest,
-    up,
-    down,
-    to_zero,
+fn roundingName(self: Rounding) []const u8 {
+    return if (self == .to_zero) "to-zero" else @tagName(self);
+}
 
-    fn name(self: Rounding) []const u8 {
-        return if (self == .to_zero) "to-zero" else @tagName(self);
+fn parseRounding(token: tokens.Token) ?Rounding {
+    if (token.token_type != .ident) return null;
+    inline for (@typeInfo(Rounding).@"enum".field_values) |field_value| {
+        const value: Rounding = @fromBackingInt(@intCast(field_value));
+        if (tokens.nameEql(token.value, roundingName(value))) return value;
     }
-    fn parse(token: tokens.Token) ?Rounding {
-        if (token.token_type != .ident) return null;
-        inline for (@typeInfo(Rounding).@"enum".field_values) |field_value| {
-            const value: Rounding = @fromBackingInt(@intCast(field_value));
-            if (tokens.nameEql(token.value, value.name())) return value;
-        }
-        return null;
-    }
-};
+    return null;
+}
 
 const Random = struct {
     // The arena owns both the descriptor and all key strings. Child zero
@@ -1204,7 +1186,7 @@ const Parser = struct {
             try self.require(.right_paren);
             return self.checkedFunction(result);
         }
-        if (Function.parse(token.value)) |kind| return self.numericFunction(kind);
+        if (functions_by_name.get(token.value)) |kind| return self.numericFunction(kind);
         const clamp = tokens.nameEql(token.value, "clamp");
         var list: std.ArrayList(*Node) = .empty;
         var missing: [3]bool = @splat(false);
@@ -1295,7 +1277,7 @@ const Parser = struct {
     /// simplification, then derive the output type and its percentage hint.
     fn numericFunction(self: *Parser, kind: Function) Error!*Node {
         var rounding: Rounding = .nearest;
-        if (kind == .round) if (Rounding.parse(self.peek())) |strategy| {
+        if (kind == .round) if (parseRounding(self.peek())) |strategy| {
             rounding = strategy;
             _ = self.next();
             try self.require(.comma);
@@ -1729,33 +1711,16 @@ const Builder = struct {
             if (child.tag != .numeric or child.numeric.unit.absoluteScale() == null or
                 !self.comparable(child.numeric) or child.numeric.unit != first.numeric.unit) return root;
         }
-        const a = first.numeric.value;
-        const b = if (root.children.len > 1) root.children[1].numeric.value else @as(f64, 0);
         const kind = root.function_kind;
         var unit = first.numeric.unit;
-        const value: f64 = switch (kind) {
-            .round, .mod, .rem => stepped(kind, root.rounding, a, b),
-            .sin, .cos, .tan => trig(kind, a, unit == .deg),
-            .asin => std.math.asin(a) * (180.0 / std.math.pi),
-            .acos => std.math.acos(a) * (180.0 / std.math.pi),
-            .atan => std.math.atan(a) * (180.0 / std.math.pi),
-            .atan2 => std.math.atan2(a, b) * (180.0 / std.math.pi),
-            .pow => evaluatePower(a, b),
-            .sqrt => @sqrt(a),
-            .exp => @exp(a),
-            .log => logarithm(a, if (root.children.len == 1) std.math.e else b),
-            .abs => @abs(a),
-            .sign => if (std.math.isNan(a) or a == 0) a else std.math.copysign(@as(f64, 1), a),
-            .progress => calculateProgress(a, b, root.children[2].numeric.value, root.no_clamp),
-            .hypot => hypot: {
-                var result: f64 = 0;
-                // Q65: NaN is infectious, including alongside infinity.
-                // Accumulate with hypot's rescaling, not a sum of squares
-                // that can overflow before taking the square root.
-                for (root.children) |child| if (std.math.isNan(child.numeric.value)) break :hypot std.math.nan(f64);
-                for (root.children) |child| result = std.math.hypot(result, child.numeric.value);
-                break :hypot result;
-            },
+        const options: calculation.Options = .{ .rounding = root.rounding, .degrees = unit == .deg, .no_clamp = root.no_clamp };
+        var arguments: [3]f64 = undefined;
+        const count = @min(root.children.len, arguments.len);
+        for (root.children[0..count], arguments[0..count]) |child, *argument| argument.* = child.numeric.value;
+        const value = if (kind != .hypot) calculation.apply(kind, options, arguments[0..count]) else hypot: {
+            var result: f64 = 0;
+            for (root.children) |child| result = calculation.apply(.hypot, options, &.{ result, child.numeric.value });
+            break :hypot result;
         };
         switch (kind) {
             .sin, .cos, .tan, .pow, .sqrt, .log, .exp, .sign, .progress => unit = .number,
@@ -1812,7 +1777,7 @@ const Builder = struct {
             const c = root.children[2];
             if (a.tag == .numeric and b.tag == .numeric and c.tag == .numeric and
                 a.numeric.unit == b.numeric.unit and a.numeric.unit == c.numeric.unit and self.comparable(a.numeric))
-                return self.numeric(.{ .value = maximum(a.numeric.value, minimum(b.numeric.value, c.numeric.value)), .unit = a.numeric.unit });
+                return self.numeric(.{ .value = calculation.maximum(a.numeric.value, calculation.minimum(b.numeric.value, c.numeric.value)), .unit = a.numeric.unit });
             return root;
         }
         var list = std.ArrayList(*Node){ .items = root.children, .capacity = root.children.len, .pointer_stability = .{} };
@@ -1824,7 +1789,7 @@ const Builder = struct {
             while (j < list.items.len) {
                 const other = list.items[j];
                 if (other.tag == .numeric and other.numeric.unit == child.numeric.unit) {
-                    child.numeric.value = if (root.tag == .min) minimum(child.numeric.value, other.numeric.value) else maximum(child.numeric.value, other.numeric.value);
+                    child.numeric.value = if (root.tag == .min) calculation.minimum(child.numeric.value, other.numeric.value) else calculation.maximum(child.numeric.value, other.numeric.value);
                     _ = list.orderedRemove(j);
                 } else j += 1;
             }
@@ -1833,107 +1798,6 @@ const Builder = struct {
         return if (list.items.len == 1) list.items[0] else root;
     }
 };
-
-/// Values5 §5: calculating a progress function, including equal endpoints.
-fn calculateProgress(value: f64, start: f64, end: f64, no_clamp: bool) f64 {
-    if (std.math.isNan(value) or std.math.isNan(start) or std.math.isNan(end)) return std.math.nan(f64);
-    if (start == end) {
-        if (!no_clamp or value == start) return 0;
-        return if (value < start) -std.math.inf(f64) else std.math.inf(f64);
-    }
-    const result = (value - start) / (end - start);
-    return if (no_clamp or std.math.isNan(result)) result else std.math.clamp(result, 0, 1);
-}
-
-/// Values 4 §10.3.1: special values precede arithmetic. The finite round
-/// path uses remainders to avoid overflowing A/B; this is also the design
-/// used by Blink platform/geometry/math_functions.h, independently written.
-fn stepped(kind: Function, strategy: Rounding, a: f64, b: f64) f64 {
-    const nan = std.math.nan(f64);
-    if (std.math.isNan(a) or std.math.isNan(b) or b == 0) return nan;
-    if (kind != .round) {
-        if (std.math.isInf(a)) return nan;
-        const opposite = std.math.signbit(a) != std.math.signbit(b);
-        if (std.math.isInf(b)) return if (kind == .mod and opposite) nan else a;
-        const rem = @rem(a, b);
-        if (kind == .rem) return if (rem == 0) std.math.copysign(@as(f64, 0), a) else rem;
-        if (rem == 0) return std.math.copysign(@as(f64, 0), b);
-        return if (opposite) rem + b else rem;
-    }
-    if (std.math.isInf(a)) return if (std.math.isInf(b)) nan else a;
-    if (a == 0) return a;
-    if (std.math.isInf(b)) return switch (strategy) {
-        .nearest, .to_zero => std.math.copysign(@as(f64, 0), a),
-        .up => if (a > 0) std.math.inf(f64) else -@as(f64, 0),
-        .down => if (a < 0) -std.math.inf(f64) else @as(f64, 0),
-    };
-    const remainder = @rem(a, @abs(b));
-    if (remainder == 0) return a;
-    const towards_zero = a - remainder;
-    // Add the small quantities before A to preserve the step's fraction.
-    const away_zero = a + (std.math.copysign(@abs(b), a) - remainder);
-    const lo = if (a < 0) away_zero else towards_zero;
-    const hi = if (a < 0) towards_zero else away_zero;
-    const result = switch (strategy) {
-        .up => hi,
-        .down => lo,
-        .to_zero => towards_zero,
-        .nearest => if (a - lo < hi - a) lo else hi,
-    };
-    return if (result == 0) std.math.copysign(@as(f64, 0), a) else result;
-}
-
-/// §10.4: exact quadrants preserve zero and the specified degree asymptotes;
-/// other inputs use the platform trigonometry, with radians for numbers.
-fn trig(kind: Function, a: f64, angle: bool) f64 {
-    if (!std.math.isFinite(a)) return std.math.nan(f64);
-    if (a == 0) return if (kind == .cos) 1 else a;
-    if (angle) {
-        const degrees = @rem(a, 360);
-        if (@rem(degrees, 90) == 0) {
-            if (kind == .sin) return if (degrees == 90 or degrees == -270) 1 else if (degrees == -90 or degrees == 270) -1 else 0;
-            if (kind == .cos) return if (degrees == 0) 1 else if (@abs(degrees) == 180) -1 else 0;
-            return if (degrees == 90 or degrees == -270) std.math.inf(f64) else if (degrees == -90 or degrees == 270) -std.math.inf(f64) else 0;
-        }
-        if (kind == .tan and @rem(degrees, 45) == 0) return if (@rem(degrees, 180) == 45 or @rem(degrees, 180) == -135) 1 else -1;
-    }
-    const radians = if (angle) @rem(a, 360) * (std.math.pi / 180.0) else a;
-    return switch (kind) {
-        .sin => @sin(radians),
-        .cos => @cos(radians),
-        .tan => std.math.tan(radians),
-        else => invariant.fail(@src(), "only sin, cos and tan call trig"),
-    };
-}
-
-fn evaluatePower(a: f64, b: f64) f64 {
-    // Q65: aligned C156/F158/S27 agree on these 1 results despite the
-    // infectious-NaN rule, csswg-drafts bfdc89260c (2019-07-30), tested by
-    // wpt ab1720909f (2026-09-25). Recheck as browser results change:
-    // Chromium main math_functions.h has since adopted the spec rule.
-    if (b == 0 or a == 1 or (@abs(a) == 1 and std.math.isInf(b))) return 1;
-    return std.math.pow(f64, a, b);
-}
-
-fn logarithm(a: f64, base: f64) f64 {
-    // Q68: C156/F158/S27 agree on ordinary log(A)/log(B), including
-    // base 1 and the sign of zero for A=1, 0<B<1. The spec tables are
-    // from 2019 (f1a62a0805, e9e7587b7d), not a newer-rule lag.
-    // Recheck when two shipping browsers adopt the spec special values.
-    if (std.math.isNan(a) or std.math.isNan(base) or a < 0 or base <= 0) return std.math.nan(f64);
-    return @log(a) / @log(base);
-}
-
-fn minimum(a: f64, b: f64) f64 {
-    if (std.math.isNan(a) or std.math.isNan(b)) return std.math.nan(f64);
-    if (a == 0 and b == 0) return if (std.math.signbit(a) or std.math.signbit(b)) -@as(f64, 0.0) else 0;
-    return @min(a, b);
-}
-fn maximum(a: f64, b: f64) f64 {
-    if (std.math.isNan(a) or std.math.isNan(b)) return std.math.nan(f64);
-    if (a == 0 and b == 0) return if (std.math.signbit(a) and std.math.signbit(b)) -@as(f64, 0.0) else 0;
-    return @max(a, b);
-}
 
 fn serializeNumeric(number: Numeric, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
     const values = @import("style_values.zig");
@@ -1954,7 +1818,7 @@ fn serializeFunction(root: *const Node, out: *std.ArrayList(u8), allocator: Allo
         if (root.tag == .function and root.function_kind == .progress and root.no_clamp)
             try out.appendSlice(allocator, "no-clamp ");
         if (root.tag == .function and root.function_kind == .round and root.rounding != .nearest) {
-            try out.appendSlice(allocator, root.rounding.name());
+            try out.appendSlice(allocator, roundingName(root.rounding));
             try out.appendSlice(allocator, ", ");
         }
         for (root.children, 0..) |child, i| {

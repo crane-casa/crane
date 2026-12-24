@@ -131,9 +131,11 @@ pub const SheetRecord = struct {
     constructed: bool = false,
     disallow_modification: bool = false,
     /// Every rule in it was asked, and none can load a resource (`mayLoad`),
-    /// or none declares a transition or an animation (`mayAnimate`).
+    /// none declares a transition or an animation (`mayAnimate`), or none sets a
+    /// scroll-margin or a scroll-padding (`maySetScrollSides`).
     loads_nothing: bool = false,
     animates_nothing: bool = false,
+    no_scroll_sides: bool = false,
     constructor_document: ?*runtime.Instance = null,
     constructor_document_generation: u64 = 0,
     mode: ParseMode = .{},
@@ -285,6 +287,7 @@ pub const SheetRecord = struct {
     pub fn changed(self: *SheetRecord) void {
         self.loads_nothing = false;
         self.animates_nothing = false;
+        self.no_scroll_sides = false;
         self.tellOfChange();
     }
 
@@ -295,6 +298,7 @@ pub const SheetRecord = struct {
     pub fn ruleChanged(self: *SheetRecord, rule: *Rule) void {
         if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
         if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
+        if (self.no_scroll_sides and @import("engine.zig").ruleSetsScrollSides(rule)) self.no_scroll_sides = false;
         self.tellOfChange();
     }
 
@@ -342,6 +346,18 @@ pub const SheetRecord = struct {
         }
         if (@import("engine.zig").sheetDeclaresAnimations(self)) return true;
         self.animates_nothing = self.keepsAnswers();
+        return false;
+    }
+
+    /// Whether a rule of the sheet sets a scroll-margin or a scroll-padding, as
+    /// `mayLoad`.
+    pub fn maySetScrollSides(self: *SheetRecord) bool {
+        if (self.no_scroll_sides) {
+            if (builtin.mode == .debug and self.isSmall() and @import("engine.zig").sheetSetsScrollSides(self)) invariant.fail(@src(), "a sheet that is said to set no scroll margin does");
+            return false;
+        }
+        if (@import("engine.zig").sheetSetsScrollSides(self)) return true;
+        self.no_scroll_sides = self.keepsAnswers();
         return false;
     }
 

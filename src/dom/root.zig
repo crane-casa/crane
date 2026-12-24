@@ -514,6 +514,8 @@ pub const image_sources = @import("image_sources.zig");
 /// the flat tree and computed values a renderer reads, and node ids that
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
+/// A select's list of options, and the labels that it shows them by.
+pub const option_list = @import("option_list.zig");
 pub const details_contents = @import("details_contents.zig");
 /// A Browser's image decodes: the pixel decodes of its image resources and
 /// the thread that runs them ([ruling imgdecode1-1]).
