@@ -2148,7 +2148,7 @@ fn expectParagraphs(cases: []const Paragraph) !void {
         for (case.parts) |part| try case.make(part, &f.tree, box, &made);
         f.start();
         const metrics = f.layout.layoutBox(TestTree.document, .{ .id = box }).?;
-        var same = metrics.offset.height == case.height and metrics.scroll_width == case.scroll_width;
+        var same = @abs(metrics.offset.height - case.height) < 0.01 and metrics.scroll_width == case.scroll_width;
         if (!same) std.debug.print("{s}: {d} high, {d} to scroll; {d} and {d} expected\n", .{ case.what, metrics.offset.height, metrics.scroll_width, case.height, case.scroll_width });
         for (made.items, 0..) |one, i| {
             const rects = try f.layout.clientRects(TestTree.document, .{ .id = one.node }, testing.allocator);
@@ -2225,6 +2225,39 @@ test "a line whose first word has no room beside a float begins below it, in a b
         .{ .what = "the same after another word", .height = 40, .scroll_width = 200, .parts = &.{ .span("XXX XXXXXXXXXXXX", &.{ xywh(0, 5, 30, 10), xywh(30, 25, 120, 10) }), floatAt(.left, 30, &.{xywh(0, 20, 30, 15)}), .span("XXXXX", &.{xywh(150, 25, 50, 10)}) } },
         .{ .what = "a block that does not wrap", .wrap = .nowrap, .height = 20, .scroll_width = 220, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span(twelve, &.{xywh(100, 5, 120, 10)}) } },
     });
+}
+
+test "a line with no room beside a float is beside it no more below it, whatever the heights are (CSS 2 9.5; GitHub #1126)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var context = sized(test_tree.block(), 180, null);
+    context.display = .{ .outer = .block, .inner = .flow_root };
+    const Pair = struct { bottom: f64, top: f64, box: u64, word: u64 };
+    var pairs: std.ArrayList(Pair) = .empty;
+    defer pairs.deinit(testing.allocator);
+    // Tenths of a px, thirds of one and lines of 1.15em, in the two orders.
+    for ([_]f64{ 0.1, 1.0 / 3.0, 18.4 }) |unit| for (1..24) |i| for (1..40) |k| {
+        const top = unit * @as(f64, @floatFromInt(i));
+        const bottom = 0.1 * @as(f64, @floatFromInt(i + 7 * k));
+        const box = try f.tree.element(body, "div", context);
+        _ = try f.tree.element(box, "i", floated(sized(test_tree.block(), 100, bottom), .left));
+        _ = try f.tree.element(box, "div", sized(test_tree.block(), null, top));
+        const p = try f.tree.element(box, "p", lineHeight(test_tree.block(), 20));
+        const word = try f.tree.element(p, "span", lineHeight(test_tree.inlineBox(), 20));
+        _ = try f.tree.text(word, "XXXXXXXXXXXX");
+        try pairs.append(testing.allocator, .{ .bottom = bottom, .top = top, .box = box, .word = word });
+    };
+    f.start();
+    var wrong: usize = 0;
+    for (pairs.items) |pair| {
+        const box = try f.rect(pair.box);
+        const word = try f.rect(pair.word);
+        if (@abs(word.x) < 0.01 and @abs(word.y - box.y - 5 - @max(pair.bottom, pair.top)) < 0.01) continue;
+        if (wrong < 10) std.debug.print("a float {d} high, a block {d} down: the word is at {d}, {d}\n", .{ pair.bottom, pair.top, word.x, word.y - box.y });
+        wrong += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
 }
 
 test "an inline box that ends where the line wraps ends on that line, and so does an empty one after the space; one that begins after the space begins on the next line (CSS Text 3 5.1; as Chrome 159, Firefox 161 and Safari 27.3; GitHub #907)" {
