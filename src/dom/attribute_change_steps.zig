@@ -83,6 +83,25 @@ pub const TypeSteps = struct {
         namespace: ?[]const u8,
     ) void,
 
+    /// Whether the steps that a change of the attribute `key` names, one of theirs in no namespace, has on `element` run no script, change no
+    /// attribute and tell nobody, as things stand before it. A direct writer (Element `tellsNobody`) makes such a change and runs them
+    /// itself; null: it makes none of theirs.
+    quiet: ?*const fn (element: *runtime.Instance, key: Key) bool = null,
+
+    /// `of`, with `quiet` for each of the names.
+    pub fn ofQuiet(comptime Name: type, comptime steps: fn (*runtime.Instance, Name, ?[]const u8, ?[]const u8) void, comptime quiet: fn (*runtime.Instance, Name) bool) TypeSteps {
+        var made: TypeSteps = .of(Name, steps);
+        made.quiet = &struct {
+            fn ask(element: *runtime.Instance, key: Key) bool {
+                inline for (comptime std.enums.values(Name)) |name| {
+                    if (key.index == comptime @as(u16, @intCast(@backingInt(attribute_names.comptimeLocalId(@tagName(name)))))) return quiet(element, name);
+                }
+                return false;
+            }
+        }.ask;
+        return made;
+    }
+
     /// For attributes in no namespace, as all of an HTML element's are.
     pub fn of(comptime Name: type, comptime steps: fn (*runtime.Instance, Name, ?[]const u8, ?[]const u8) void) TypeSteps {
         return inAnyNamespace(Name, struct {
@@ -630,7 +649,8 @@ pub inline fn auditIdle(audit: *Audit, own: OwnSteps, element: *const element_na
         const entry = &tables.attributes.slice()[@ctz(bits)];
         if (entry.takes(element.namespace, element.namespace_uri) and !entry.steps.quiet and entry.steps.onlyWhere() != any_document) audit.ran(.installed, @ptrCast(entry.steps.change));
     }
-    if (type_steps) |*steps| if (!steps.takes(key)) audit.ran(.element_type, @ptrCast(steps.run));
+    // (Those that are for it are quiet, and the writer's to run: `TypeSteps.quiet`.)
+    if (type_steps) |*steps| if (!steps.takes(key) or steps.quiet != null) audit.ran(.element_type, @ptrCast(steps.run));
     if (own.form_past_names) audit.ran(.form_past_names, null);
     if (own.form_owner) audit.ran(.form_owner, null);
 }

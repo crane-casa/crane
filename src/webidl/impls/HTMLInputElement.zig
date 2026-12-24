@@ -202,7 +202,7 @@ pub const InternalState = struct {
     pub const embedded_in_state = true;
     /// The input's insertion and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .ofQuiet(Stepped, attributeChangeSteps, changesQuietly) };
     /// An input that nobody wrote a value to, checked, edited or asked for an object is its attributes (`untouched`;
     /// dom.plain_teardown, dom.prepared_elements). `getInternal` makes the state for who writes it.
     pub const plain_teardown: dom.plain_teardown.Level = .{ .ended_by = &endState };
@@ -733,6 +733,17 @@ fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?
         // Chrome 157, Firefox 160, Safari 27.2 pass.)
         if (internal.checkedness and typeOf(instance) == .radio) uncheckOthersInGroup(instance);
     }
+}
+
+/// Whether a change of `name` is the element's own affair (dom.attribute_change_steps TypeSteps.quiet): a type that changes the value, the
+/// files or the edit of an input somebody wrote to sets another attribute and lets go of objects, and an image is looked for.
+fn changesQuietly(instance: *runtime.Instance, name: Stepped) bool {
+    return switch (name) {
+        .src => false,
+        .type => madeState(instance) == null and dom.element_data.ofElement(dom.node_base.ofState(instance.state)).indexOfStatic(comptime dom.attribute_names.comptimeLocalId("src")) == null,
+        .multiple, .alpha, .colorspace => madeState(instance) == null,
+        .checked, .name, .form => true,
+    };
 }
 
 /// The value sanitization algorithm of the state `now`, on a value of the element's own (a clean one is sanitized when read).
@@ -2312,6 +2323,11 @@ pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!
     // `el.type` reads back "text". The type change steps run from the
     // attribute change.
     try interfaces.Element.call_setAttribute(instance, runtime.DOMString.initInterned("type"), .{ .domstring = value });
+}
+
+/// The same, a direct member (codegen direct_members.zig).
+pub fn direct_set_type(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
+    return dom.element_attributes.setDirectly(element, comptime dom.attribute_names.comptimeLocalId("type"), value);
 }
 
 /// Getter for valueAsDate
