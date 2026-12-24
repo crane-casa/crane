@@ -146,7 +146,6 @@ const forest =
     \\  .passes { --d: calc(var(--y, 1px) * 2); --e: var(--d) } .takes { padding-top: var(--e, 3px); width: var(--d, 4px) }
     \\  .same { --y: 3px } .other { --x: rgb(9, 9, 9); --z: own } .reset { --x: initial; --y: inherit } .many { --a1: 1; --a2: 2; --a3: 3; --a4: 4; --a5: 5; --a6: 6; --a7: 7; --a8: 8; --a9: 9; --y: 5px }
     \\  .asks { height: if(style(--y: 5px): 50px; else: 5px); --f: if(style(--z): yes; else: no) } .above { --up: inherit(--y, 6px); margin-top: var(--up) }
-    \\  @container style(--y: 5px) { .query { margin-right: 5px } } @container style(--z) { .query::after { content: 'z' } }
     \\  .boxed::before { content: var(--c, 'b'); color: var(--x, rgb(0, 0, 8)); --own: var(--y) } .boxed::after { content: 'a'; padding-left: var(--y, 7px) }
     \\  .marked::selection { color: var(--x, rgb(0, 0, 9)); --s: var(--y) }
     \\  .typed { width: calc(var(--len, 1px) + 1px) } .set { --len: calc(1em + 1px) } .big { font-size: 20px }
@@ -166,6 +165,8 @@ const forest =
     \\  const asked = ['color', 'padding-left', 'margin-left', 'margin-right', 'margin-top', 'padding-top', 'width', 'height', 'font-size', '--x', '--y', '--z', '--w', '--c', '--none', '--len', '--alone', '--d', '--e', '--f', '--up', '--h', '--slotted', '--a1'];
     \\  const ofBoxes = ['color', 'content', 'padding-left', '--x', '--y', '--own', '--s'];
     \\  const say = (e) => boxes.map((p) => { const s = getComputedStyle(e, p); return (p ? ofBoxes : asked).map((name) => s.getPropertyValue(name)).join('|'); });
+    \\  // Rules that ask an element's container, which decide by some of the names what every element below has.
+    \\  const ask = () => { const sheet = document.createElement('style'); sheet.textContent = "@container style(--y: 5px) { .query { margin-right: 5px } } @container style(--z) { .query::after { content: 'z' } }"; document.head.append(sheet); return 'asked'; };
     \\  // The pseudo-elements that are read: with a highlight among them every new value resolves what is below it.
     \\  let boxes = [null, '::before', '::after'];
     \\  const root = document.documentElement;
@@ -213,13 +214,20 @@ test "bst598 root variable: every element answers what a copy of it made after t
     const carried = try page.carried();
     errdefer std.debug.print("{d} styles took a value\n", .{carried});
     if (builtin.mode == .debug) try testing.expect(carried > 1000);
-    // With the highlights, which inherit from one another.
-    try page.expect("boxes = [null, '::selection']; 'read'", "read");
-    for (1..6) |seed| {
+    try page.expect("ask()", "asked");
+    for (1..7) |seed| {
         var source: [40]u8 = undefined;
         try page.expect(try std.fmt.bufPrint(&source, "play({d}, 10)", .{seed * 104729}), "the same");
     }
-    try testing.expectEqual(carried, try page.carried());
+    if (builtin.mode == .debug) try testing.expect(try page.carried() > carried);
+    // With the highlights, which inherit from one another.
+    try page.expect("boxes = [null, '::selection']; play(7, 1)", "the same");
+    const before = try page.carried();
+    for (1..5) |seed| {
+        var source: [40]u8 = undefined;
+        try page.expect(try std.fmt.bufPrint(&source, "play({d}, 10)", .{seed * 15485863}), "the same");
+    }
+    try testing.expectEqual(before, try page.carried());
 }
 
 test "bst598 root variable: what is not a var() of an element's own follows the value too" {
