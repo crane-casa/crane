@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const tokenizer = @import("tokenizer.zig");
+const value_text = @import("value_text.zig");
 
 pub const BlockText = struct {
     text: []const u8,
@@ -333,8 +334,8 @@ fn takesResource(before: []const u8) bool {
     };
 }
 
-/// Whether a declaration in `text`, a block's, may be one of transition-* or animation-*: it has the word "transition" or "animation" in it, in any case,
-/// or the shorthand of them all, `all`.
+/// Whether a declaration in `text`, a block's or a sheet's, may be one of transition-* or animation-*: it has the word "transition" or "animation" in it,
+/// in any case, or declares the shorthand of them all, `all`. (A name with an escape in it is not seen here.)
 pub fn mayAnimate(text: []const u8) bool {
     const animation = "animation";
     const transition = "transition";
@@ -350,11 +351,92 @@ pub fn mayAnimate(text: []const u8) bool {
             found &= found - 1;
             if (i >= 1 and std.ascii.startsWithIgnoreCase(text[i - 1 ..], animation)) return true;
             if (i >= 3 and std.ascii.startsWithIgnoreCase(text[i - 3 ..], transition)) return true;
-            // (`x-all: 1` and `overflow: all` too: it is no word that a value has often.)
-            if (i >= 1 and std.ascii.startsWithIgnoreCase(text[i - 1 ..], "all") and (i == 1 or marks[text[i - 2]] != .name) and (i + 2 == text.len or marks[text[i + 2]] != .name)) return true;
+            if (i >= 1 and declaresAll(text, i - 1)) return true;
         }
     }
     return false;
+}
+
+/// Whether a declaration of `all` begins at `start`.
+fn declaresAll(text: []const u8, start: usize) bool {
+    const word = "all";
+    if (!std.ascii.startsWithIgnoreCase(text[start..], word)) return false;
+    // (`x-all:` and `.all:hover` are other names.)
+    if (start != 0) switch (marks[text[start - 1]]) {
+        .name, .escape => return false,
+        else => if (std.mem.indexOfScalar(u8, ".#:", text[start - 1]) != null) return false,
+    };
+    var at = start + word.len;
+    while (at < text.len and marks[text[at]] == .space) at += 1;
+    // (A comment may stand before the colon.)
+    return at < text.len and (text[at] == ':' or text[at] == '/');
+}
+
+/// Whether the tokens of `text`, a sheet's, have a function that names a resource or may stand for one - url(), src(), an image-set(), and any that is
+/// replaced at computed-value time, var() - or an @font-face: found sixteen bytes at a time, what is in strings and comments stepped over. Null where the
+/// tokens have to say: an escape in such a name, a letter that is not ASCII or a `!` before it, a string or a comment with no end.
+pub fn namesResource(text: []const u8) ?bool {
+    var at: usize = 0;
+    // As far as the last escape reaches: six digits, and a space.
+    var escaped: usize = 0;
+    while (at < text.len) {
+        const bytes = bytesAt(text, at);
+        // (`'` and `(` stand side by side.)
+        var found: u16 = @bitCast((bytes -% @as(Bytes, @splat('\'')) <= @as(Bytes, @splat(1))) | (bytes == @as(Bytes, @splat('"'))) | (bytes == @as(Bytes, @splat('/'))) |
+            (bytes == @as(Bytes, @splat('@'))) | (bytes == @as(Bytes, @splat('\\'))));
+        var next = at + 16;
+        while (found != 0) {
+            const i = at + @ctz(found);
+            found &= found - 1;
+            const behind = switch (text[i]) {
+                '(' => {
+                    const start = nameBefore(text, i);
+                    if (start == i) continue;
+                    if (start != 0) {
+                        // (`<!--url(`)
+                        if (start <= escaped or text[start - 1] >= 0x80 or text[start - 1] == 0 or text[start - 1] == '!') return null;
+                        // `#var(` is a hash and a bracket, `@var(` an at-rule's name and one.
+                        if (text[start - 1] == '#' or text[start - 1] == '@') continue;
+                    }
+                    const name = text[start..i];
+                    if (tokenizer.startsPlainIdent(name) and value_text.mayNameResource(name)) return true;
+                    continue;
+                },
+                '@' => {
+                    const word = "font-face";
+                    if (!std.ascii.startsWithIgnoreCase(text[i + 1 ..], word)) continue;
+                    const end = i + 1 + word.len;
+                    if (end == text.len) return true;
+                    if (text[end] >= 0x80 or text[end] == 0) return null;
+                    switch (marks[text[end]]) {
+                        .name => continue,
+                        .escape => return null,
+                        else => return true,
+                    }
+                },
+                '\\' => behind: {
+                    const start = nameBefore(text, i);
+                    if (start != 0 and text[start - 1] == '@') return null;
+                    escaped = i + 8;
+                    break :behind i + 2;
+                },
+                '/' => if (i + 1 < text.len and text[i + 1] == '*') afterComment(text, i) orelse return null else continue,
+                else => afterString(text, i) orelse return null,
+            };
+            next = @max(at + 16, behind);
+            if (behind - at >= 16) break;
+            found &= @as(u16, 0xffff) << @intCast(behind - at);
+        }
+        at = next;
+    }
+    return false;
+}
+
+/// Where the letters, digits, `-` and `_` begin that stand right before `end`.
+fn nameBefore(text: []const u8, end: usize) usize {
+    var start = end;
+    while (start > 0 and marks[text[start - 1]] == .name) start -= 1;
+    return start;
 }
 
 /// Whether the `(` at `paren` opens a url that is one token ("consume a url token"), and where that ends. (`url("a")` is a function with a string.)

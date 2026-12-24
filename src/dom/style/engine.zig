@@ -7698,33 +7698,6 @@ fn viewportRules(active: *Active) bool {
     return found;
 }
 
-/// Whether CSS text mentions a transition or an animation, or declares `all`,
-/// which stands for their properties too: one scan, ASCII case-insensitive. A
-/// mention in a URL or a string opens the gate too, which costs only the update.
-fn textMentionsAnimation(text: []const u8) bool {
-    const transition = "transition";
-    const animation = "animation";
-    var i: usize = 0;
-    // (The shortest there is: `all:unset`, as long as the shorter word.)
-    while (i + animation.len <= text.len) : (i += 1) {
-        switch (text[i] | 0x20) {
-            't' => if (i + transition.len <= text.len and std.ascii.eqlIgnoreCase(text[i..][0..transition.len], transition)) return true,
-            'a' => if (std.ascii.eqlIgnoreCase(text[i..][0..animation.len], animation) or declaresAll(text, i)) return true,
-            else => {},
-        }
-    }
-    return false;
-}
-
-/// Whether the declaration of `all` begins at `start` of `text`.
-fn declaresAll(text: []const u8, start: usize) bool {
-    if (!std.ascii.startsWithIgnoreCase(text[start..], "all")) return false;
-    // (`x-all:` and `.all:hover` are other names.)
-    if (start != 0 and (std.ascii.isAlphanumeric(text[start - 1]) or std.mem.indexOfScalar(u8, "-_.#:\\", text[start - 1]) != null)) return false;
-    const behind = std.mem.trimStart(u8, text[start + "all".len ..], " \t\n\r\x0c");
-    return behind.len != 0 and behind[0] == ':';
-}
-
 /// Whether `block` has a declaration of transition-* or animation-*.
 fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool {
     for (block.entries.items) |*entry| if (entry.animates()) return true;
@@ -7750,7 +7723,7 @@ pub fn sheetDeclaresAnimations(record: *SheetRecord) bool {
         }
         return false;
     }
-    if (record.text) |text| if (textMentionsAnimation(text)) return true;
+    if (record.text) |text| if (css.block_text.mayAnimate(text)) return true;
     return false;
 }
 
@@ -7838,7 +7811,7 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
 /// `element`'s, is what the steps of a changed style attribute read in its
 /// `text`, asked where the text is made.
 pub fn checkInlineText(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock, text: []const u8) void {
-    if (blockDeclaresAnimations(block) and !textMentionsAnimation(text)) invariant.fail(@src(), "a style attribute's declarations animate, and its text does not say so");
+    if (blockDeclaresAnimations(block) and !css.block_text.mayAnimate(text)) invariant.fail(@src(), "a style attribute's declarations animate, and its text does not say so");
     if (resource_loading.mayHaveResources(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text may name a resource that its declarations do not");
 }
 
@@ -7902,7 +7875,7 @@ pub fn textReplaced(node: *NodeBase, old: *const NodeBase, document: *NodeBase) 
 /// only.
 fn styleAttributeChanged(element: *runtime.Instance, value: ?[]const u8) void {
     const text = value orelse return;
-    if (!textMentionsAnimation(text)) return;
+    if (!css.block_text.mayAnimate(text)) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     const engine = hooks.engineOf(document) orelse return;
     engine.noteAnimationDeclaration(document);

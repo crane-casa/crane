@@ -321,6 +321,9 @@ test "what may animate says so before it is read" {
         .{ false, "color:red;position:relative" },
         .{ false, "transform:none;font-size:small;content:'x'" },
         .{ false, "--all-of-it:1;x-all:2;overflow:scroll" },
+        .{ true, "all/* of them */:unset" },
+        .{ false, "user-select:all" },
+        .{ false, "@media all and (color){.all:hover,#all:hover{top:0}}.md\\:all:hover{top:0}" },
         .{ false, "" },
     }) |row| for (0..34) |before| {
         errdefer std.debug.print("{s}, {d} behind the start\n", .{ row[1], before });
@@ -329,6 +332,69 @@ test "what may animate says so before it is read" {
         defer testing.allocator.free(text);
         try testing.expectEqual(row[0], css.block_text.mayAnimate(text));
     };
+}
+
+test "a sheet's text says of the resources in it what its tokens do" {
+    const loading = dom.style.engine.resource_loading;
+    // Whether it may load one, and whether the bytes say so by themselves.
+    for ([_]struct { bool, bool, []const u8 }{
+        .{ false, true, "a{color:red}b{color:rgb(1,2,3);width:calc(1px + (2px * 3))}" },
+        .{ true, true, "a{background:url(b.png)}" },
+        .{ true, true, "a{background:URL('b.png')}" },
+        .{ true, true, "a{background:-webkit-image-set('b.png' 1x)}" },
+        .{ true, true, "a{--x:src('b.png')}" },
+        .{ true, true, "a{color:Var(--x)}" },
+        .{ true, true, "a{width:--mine(1px)}" },
+        .{ true, true, "@font-face{font-family:x}" },
+        .{ true, true, "@FONT-FACE {}" },
+        .{ true, true, "a{}@font-face" },
+        .{ false, true, "@font-face-of-another{}@font-feature-values x{}@media (x){a{top:0}}" },
+        // None of these is a function of that name.
+        .{ false, true, "a{b:myurl(1) 1var(2) #var(3) --(4) -url(5) 2.5src(6)}@var(7);" },
+        .{ false, true, "a{content:'url(b.png)'}/* url(b.png) @font-face */b{content:\"var(--x) \\\" url(1)\"}" },
+        .{ false, true, ".md\\:w-1\\/2{top:0}.\\@font-face{left:0}.a\\(b{width:calc(1px)}" },
+        // The tokens' to say.
+        .{ true, false, "a{background:u\\72l(b.png)}" },
+        .{ true, false, "a{color:\\76 ar(--x)}" },
+        .{ true, false, "@f\\6fnt-face{}" },
+        .{ true, false, "@font-f\\61 ce{}" },
+        .{ false, false, "@font-face\\73{}" },
+        .{ false, false, "a{b:\u{e9}url(c)}" },
+        .{ false, false, "a{b:\x00url(c)}" },
+        .{ false, false, "<!--a(b)" },
+        .{ true, false, "<!--url(b)" },
+        .{ false, false, "a{content:'b" },
+        .{ true, false, "a{content:'b\n;color:var(--x)" },
+        .{ false, false, "/* url(b.png)" },
+    }) |row| for (0..34) |before| {
+        const may, const certain, const text = row;
+        errdefer std.debug.print("{s}, {d} behind the start\n", .{ text, before });
+        const space: [34]u8 = @splat(' ');
+        const moved = try std.mem.concat(testing.allocator, u8, &.{ space[0..before], text });
+        defer testing.allocator.free(moved);
+        try testing.expectEqual(may, loading.mayHaveResources(moved));
+        try testing.expectEqual(may, loading.sheetTextMayHaveResources(moved));
+        try testing.expectEqual(@as(?bool, if (certain) may else null), css.block_text.namesResource(moved));
+    };
+}
+
+test "whatever is put together, a sheet's text says of the resources in it what its tokens do" {
+    const loading = dom.style.engine.resource_loading;
+    const pieces = [_][]const u8{ "url", "src", "image-set", "-webkit-", "var", "VAR", "env", "font-face", "a", "x-", "--", "-", "(", "(", "(", ")", "@", "@", "#", ".", ":", ";", "{", "}", " ", "\n", "'", "\"", "\\", "\\76 ar", "\\72 l", "\\66", "/", "/*", "*/", "<!--", "-->", "!", "1", "2e3", "\u{e9}", "\x00", "a long name of letters", "                " };
+    var random = std.Random.DefaultPrng.init(testing.random_seed);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    var said: usize = 0;
+    for (0..20_000) |_| {
+        text.clearRetainingCapacity();
+        for (0..random.random().uintLessThan(usize, 14)) |_| try text.appendSlice(testing.allocator, pieces[random.random().uintLessThan(usize, pieces.len)]);
+        errdefer std.debug.print("{f}\n", .{std.json.fmt(text.items, .{})});
+        const known = css.block_text.namesResource(text.items) orelse continue;
+        said += 1;
+        try testing.expectEqual(loading.mayHaveResources(text.items), known);
+    }
+    // Most of them are said with no token made.
+    try testing.expect(said > 5_000);
 }
 
 test "a sheet gives its text to its rules, and the last that is read gives it back" {

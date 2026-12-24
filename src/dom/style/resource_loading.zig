@@ -563,6 +563,13 @@ pub fn mayHaveResources(text: []const u8) bool {
     return lookMayHaveResources(&.at(text));
 }
 
+/// `mayHaveResources` of a sheet's text, which is asked when the sheet arrives: its tokens say it where its bytes do not (css.block_text.namesResource).
+pub fn sheetTextMayHaveResources(text: []const u8) bool {
+    const may = css.block_text.namesResource(text) orelse return mayHaveResources(text);
+    if (builtin.mode == .debug and text.len <= 4096) invariant.assert(may == mayHaveResources(text), @src());
+    return may;
+}
+
 /// Whether `text` has a '(', a '@' or a '\\'.
 fn opensAny(text: []const u8) bool {
     // (Sixteen bytes and more are looked at together.)
@@ -808,7 +815,7 @@ pub fn insertionSteps(node: *NodeBase) bool {
 /// Sheet creation/CSSOM changes only mark interest. The actual rules and
 /// cascade decide which URLs are used at the rendering opportunity.
 pub fn sheetMayHaveResources(record: *@import("sheet.zig").SheetRecord) bool {
-    if (record.text) |text| if (mayHaveResources(text)) return true;
+    if (record.text) |text| if (sheetTextMayHaveResources(text)) return true;
     if (record.rules) |rules| for (rules.items) |rule| {
         if (ruleMayHaveResources(rule)) return true;
     };
