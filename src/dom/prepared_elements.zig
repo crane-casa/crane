@@ -66,6 +66,7 @@ const element_name = @import("element_name.zig");
 const node_base = @import("node_base.zig");
 const plain_teardown = @import("plain_teardown.zig");
 const refcount = @import("refcount.zig");
+const SlotState = @import("slot_helpers.zig").SlotState;
 const NodeBase = node_base.NodeBase;
 
 /// A document's prepared elements: a field of its state (document_state.InternalState), made with the first.
@@ -211,6 +212,12 @@ const named = [_]Named{
     .{ .Owner = NodeBase, .field = "child_or_leaf", .null_when_new = true },
     // The name's one static record (isAsMade asks that it is static: an interned one counts its elements).
     .{ .Owner = ElementData, .field = "name" },
+    // A slot's own state, which is there from the start: its Browser's allocator, its lists, which are empty while they own nothing (isAsMade asks
+    // the word that says so), and no slot after it.
+    .{ .Owner = SlotState, .field = "satellite" },
+    .{ .Owner = SlotState, .field = "assigned_nodes" },
+    .{ .Owner = SlotState, .field = "manually_assigned_nodes" },
+    .{ .Owner = SlotState, .field = "next_first" },
 };
 
 /// Where a State keeps the pointers that are null in a new element, in bytes from its start; null when a field of it is
