@@ -2327,10 +2327,11 @@ pub fn get_capture(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return reflection.get(runtime.DOMString, instance, .{ .name = "capture" });
 }
 
-/// Getter for webkitdirectory
+/// File and Directory Entries API 5: "The webkitdirectory IDL attribute must
+/// reflect the content attribute", which says that a file chooser picks a
+/// directory (html file_selection.zig).
 pub fn get_webkitdirectory(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    return error.NotImplemented;
+    return reflection.get(bool, instance, .{ .name = "webkitdirectory" });
 }
 
 /// Getter for webkitEntries
@@ -2372,11 +2373,9 @@ pub fn set_capture(instance: *runtime.Instance, value: runtime.DOMString) anyerr
     try reflection.set(runtime.DOMString, instance, .{ .name = "capture" }, value);
 }
 
-/// Setter for webkitdirectory
+/// Setter for webkitdirectory: see its getter.
 pub fn set_webkitdirectory(instance: *runtime.Instance, value: bool) anyerror!void {
-    _ = instance;
-    _ = value;
-    return error.NotImplemented;
+    return reflection.set(bool, instance, .{ .name = "webkitdirectory" }, value);
 }
 
 /// Operation: showPicker

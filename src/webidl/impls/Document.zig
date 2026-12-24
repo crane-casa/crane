@@ -2836,10 +2836,13 @@ fn globalOfRealm(realm: runtime.Context) ?*runtime.Instance {
     return @ptrCast(@alignCast(engine_realm.global_object orelse return null));
 }
 
-/// Operation: exitPictureInPicture
-pub fn call_exitPictureInPicture(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+/// Picture-in-Picture 4.2: "run the exit Picture-in-Picture algorithm", whose
+/// step 1 is "If pictureInPictureElement is null, throw a InvalidStateError and
+/// abort these steps" (the binding rejects the promise with it). It is null in
+/// every document: no request is granted
+/// (HTMLVideoElement.requestPictureInPicture).
+pub fn call_exitPictureInPicture(_: *runtime.Instance) anyerror!runtime.JSValue {
+    return error.InvalidStateError;
 }
 
 /// Operation: elementFromPoint (CSSOM View 5): "1. If either argument is
