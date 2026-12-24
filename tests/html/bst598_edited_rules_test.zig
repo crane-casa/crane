@@ -1,0 +1,155 @@
+//! Lane bst598 (GitHub #1136): a rule that script inserts, deletes or writes to restyles what it names, and nothing else.
+//!
+//! Libraries that write CSS from script insert each rule into one sheet, often between two reads of a size. A sheet with other
+//! contents than the last build saw made every style of the page anew, and the whole page was laid out again: 45.7 million
+//! instructions with 1,000 rows there, where Chrome 160 takes 4.5 million.
+//!
+//! Held here: how many styles are resolved for a rule that comes, goes or has other declarations, in the document and in a shadow
+//! tree, that no such change lays the page out as a whole, and that after any of them, in any order, every style is the one that a
+//! page read for the first time has.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const testing = std.testing;
+const dom = @import("dom");
+const html = @import("html");
+const platform = @import("platform");
+const helpers = @import("edges_node_holders_helpers.zig");
+
+fn documentOf(page: helpers.Page) !*@import("runtime").Instance {
+    return page.browser.current_context.?.document_instance orelse error.NoDocument;
+}
+
+/// How many styles (elements and pseudo-elements) were resolved so far, in no order that matters.
+fn stylesResolved(page: helpers.Page) !u64 {
+    return dom.animations.effect_stack.nextStyleSerial((try documentOf(page)).ctx);
+}
+
+const setup =
+    \\globalThis.color = (e, pseudo) => getComputedStyle(e, pseudo).color;
+    \\globalThis.rgb = (n) => 'rgb(' + n + ', 0, 0)';
+    \\globalThis.is = (what, got, want) => { if (got !== want) throw new Error(what + ': ' + got + ', not ' + want); };
+    \\document.head.innerHTML = '<style>div { display: block } .row { margin: 1px } .row > b { font-weight: bold } .row i { color: rgb(4, 5, 6) }</style><style id="own">.none { color: red }</style>';
+    \\document.body.innerHTML = '<main id="main">' + Array.from({ length: 200 }, (_, i) => '<div class="row r' + (i % 10) + '"><b>one</b> <i>two</i></div>').join('') + '</main><section id="after">text</section><div id="host"></div>';
+    \\globalThis.main = document.getElementById('main'); globalThis.after = document.getElementById('after'); globalThis.own = document.getElementById('own').sheet;
+    \\globalThis.root = document.getElementById('host').attachShadow({ mode: 'open' }); root.innerHTML = '<style>p { margin: 0 }</style>' + '<p class="line"><b>text</b></p>'.repeat(40);
+    \\globalThis.inner = root.querySelector('style').sheet; globalThis.all = () => { for (const e of document.querySelectorAll('*')) color(e); for (const e of root.querySelectorAll('*')) color(e); };
+    \\all(); all();
+;
+
+fn countOf(page: helpers.Page, comptime what: []const u8, comptime source: []const u8, most: u64) !void {
+    const before = try stylesResolved(page);
+    try page.run("{\n" ++ source ++ "\n}\nall();");
+    const made = try stylesResolved(page) - before;
+    if (made > most) std.debug.print("{s}: {d} styles resolved, {d} would do\n", .{ what, made, most });
+    try testing.expect(made <= most);
+}
+
+fn counted() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup);
+    // Of 600 elements in the document and 80 in the tree. A rule that names nothing that is there; one of 20 rows, whose two children inherit from
+    // them; one element's; and the head, whose style element is written to.
+    try countOf(page, "a rule for nothing", "own.insertRule('.k0 { color: rgb(1, 0, 0) }', 1);", 8);
+    try countOf(page, "it goes", "own.deleteRule(1);", 8);
+    try countOf(page, "a rule for a tenth", "own.insertRule('.r3 { color: rgb(2, 0, 0) }', own.cssRules.length); is('its rows', color(main.children[3]), rgb(2)); is('others', color(main.children[4]), 'rgb(0, 0, 0)');", 80);
+    try countOf(page, "its declarations", "own.cssRules[1].style.color = 'rgb(3, 0, 0)'; is('its rows', color(main.children[13]), rgb(3)); is('their text', color(main.children[13].firstChild), rgb(3)); own.cssRules[1].style.setProperty('height', '7px');", 160);
+    try countOf(page, "it goes", "own.deleteRule(1); is('its rows', color(main.children[3]), 'rgb(0, 0, 0)');", 80);
+    try countOf(page, "inside a media rule", "own.insertRule('@media (min-width: 1px) { .r4 { color: rgb(5, 0, 0) } }', 1); is('its rows', color(main.children[4]), rgb(5)); own.cssRules[1].insertRule('.r5 { color: rgb(6, 0, 0) }', 0); is('the other rows', color(main.children[5]), rgb(6));", 160);
+    try countOf(page, "a new element and its rule", "own.insertRule('.late { height: 9px }', 1); const e = document.createElement('div'); e.className = 'late'; main.append(e); is('its height', getComputedStyle(e).height, '9px'); e.remove(); own.deleteRule(1);", 12);
+    try countOf(page, "a rule of a tree", "inner.insertRule('.line > b { color: rgb(7, 0, 0) }', 1); is('in the tree', color(root.querySelector('b')), rgb(7)); is('out of it', color(main.children[0].firstChild), 'rgb(0, 0, 0)');", 100);
+    try countOf(page, "it goes", "inner.deleteRule(1); is('in the tree', color(root.querySelector('b')), 'rgb(0, 0, 0)');", 100);
+    // What reaches further is every style's, as before.
+    try page.run("own.insertRule('@property --bst598 { syntax: \"<length>\"; inherits: false; initial-value: 7px }', 1); is('registered', getComputedStyle(after).getPropertyValue('--bst598'), '7px'); own.deleteRule(1); is('no more', getComputedStyle(after).getPropertyValue('--bst598'), '');");
+    try page.run("own.insertRule('.r1 { color: rgb(8, 0, 0) }', 1); is('r1', color(main.children[1]), rgb(8)); own.cssRules[1].selectorText = '.r2'; is('r1 then', color(main.children[1]), 'rgb(0, 0, 0)'); is('r2', color(main.children[2]), rgb(8)); own.deleteRule(1);");
+    try page.run("own.insertRule('* { letter-spacing: 1px }', 1); is('all', getComputedStyle(after).letterSpacing, '1px'); own.deleteRule(1); is('none', getComputedStyle(after).letterSpacing, 'normal');");
+    // The first of many: every rule behind it has another place in the sheet, and none another among the others.
+    try page.run("document.getElementById('own').textContent = Array.from({ length: 1000 }, (_, i) => '.row.m' + i + ' { margin: ' + (i % 9) + 'px }').join(''); globalThis.many = document.getElementById('own').sheet; main.children[7].classList.add('m7', 'm500'); all(); is('the last of two', getComputedStyle(main.children[7]).marginTop, '5px');");
+    try countOf(page, "before a thousand", "many.insertRule('.m500 { color: rgb(9, 0, 0); margin: 8px }', 0); is('its colour', color(main.children[7]), rgb(9)); is('the last of two still', getComputedStyle(main.children[7]).marginTop, '5px'); is('a thousand and one', many.cssRules.length, 1001);", 10);
+    // Names and states that no rule had: a rule that brings the first makes no other element's style anew, and is heard of from then on.
+    try countOf(page, "the first of a name", "many.insertRule('.r6[data-x] { color: rgb(10, 0, 0) }', 0); many.insertRule('.r6[data-x] + .r7 { color: rgb(11, 0, 0) }', 0);", 170);
+    try countOf(page, "the name itself", "main.children[16].setAttribute('data-x', ''); is('it has it', color(main.children[16]), rgb(10)); is('the next', color(main.children[17]), rgb(11)); main.children[16].removeAttribute('data-x'); is('it has not', color(main.children[16]), 'rgb(0, 0, 0)');", 30);
+    try countOf(page, "the first of a state", "many.insertRule('.r8:checked, .r8:hover { color: rgb(12, 0, 0) }', 0);", 80);
+}
+
+test "bst598 edited rules: a rule that comes, goes or is written to has the elements that it names resolved" {
+    try helpers.onFreshThread(counted);
+}
+
+fn measured() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup);
+    try page.run("globalThis.high = main.offsetHeight; globalThis.top0 = after.offsetTop;");
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const bp = html.platform_state.of(realm) orelse return error.NoBrowserPlatform;
+    const whole = platform.adapter.layoutFullPasses(bp);
+    const passes = platform.adapter.layoutPasses(bp);
+    try page.run(
+        \\for (let i = 0; i < 5; i++) {
+        \\  own.insertRule('.k' + i + ' { height: 20px; margin: 0 }', 1); is('nothing named', main.offsetHeight, high); const e = document.createElement('div'); e.className = 'k' + i; main.append(e); is('its height', e.offsetHeight, 20);
+        \\  own.cssRules[1].style.height = '30px'; is('another height', e.offsetHeight, 30); is('below it', after.offsetTop > top0, true); own.deleteRule(1); is('none', e.offsetHeight, 0); e.remove(); is('the page then', main.offsetHeight, high);
+        \\  inner.insertRule('.line { height: 21px }', 1); is('in the tree', root.querySelector('p').offsetHeight, 21); inner.deleteRule(1);
+        \\}
+    );
+    const again = platform.adapter.layoutFullPasses(bp) - whole;
+    if (again != 0) std.debug.print("{d} layouts of the whole page in {d} passes\n", .{ again, platform.adapter.layoutPasses(bp) - passes });
+    try testing.expectEqual(@as(u64, 0), again);
+}
+
+test "bst598 edited rules: the layout after an edit is of the boxes that it reaches" {
+    try helpers.onFreshThread(measured);
+}
+
+/// Edits of every kind in an order of chance, each followed by a read of some styles or none. `state()` says what every element's style is.
+const chance =
+    \\let seed = 598; globalThis.pick = (n) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; };
+    \\const names = ['a', 'b', 'c', 'd'], one = () => '.' + names[pick(4)];
+    \\globalThis.selector = () => { switch (pick(16)) {
+    \\  case 0: return one() + ' ' + one(); case 1: return one() + ' > ' + one(); case 2: return one() + ' + ' + one(); case 3: return one() + ' ~ i'; case 4: return one() + ':first-child'; case 5: return '#x' + pick(5);
+    \\  case 6: return '[data-q]'; case 7: return ':is(' + one() + ', ' + one() + ') i'; case 8: return one() + ':not(' + one() + ')'; case 9: return ':has(' + one() + ')'; case 10: return one() + '::before'; case 11: return 'i';
+    \\  case 12: return ':host ' + one(); case 13: return one() + ', ' + one() + ' b'; case 14: return 'div:nth-child(2n) ' + one(); default: return one(); } };
+    \\let count = 0; globalThis.declarations = () => ['color: rgb(' + (++count % 250) + ', 1, 2)', 'margin-top: ' + (count % 40) + 'px', '--v: ' + count, 'height: ' + (count % 30) + 'px !important', 'color: var(--v, rgb(9, 9, 9)); content: "' + count + '"'][pick(5)];
+    \\globalThis.rule = () => { const plain = selector() + ' { ' + declarations() + ' }'; switch (pick(12)) {
+    \\  case 0: return '@media (min-width: 1px) { ' + plain + ' }'; case 1: return '@media print { ' + plain + ' }'; case 2: return '@supports (display: block) { ' + plain + one() + ' { ' + declarations() + ' } }';
+    \\  case 3: return '@layer l' + pick(2) + ' { ' + plain + ' }'; case 4: return one() + ' { ' + declarations() + '; & b { ' + declarations() + ' } }'; case 5: return '@keyframes k' + pick(2) + ' { to { top: 1px } }'; default: return plain; } };
+    \\document.head.innerHTML = '<style id="s0">.a { color: rgb(1, 1, 1) } b { font-weight: bold }</style><style id="s1">.b { margin-top: 1px }</style>';
+    \\const nodes = () => Array.from({ length: 8 }, (_, i) => '<div class="' + names[i % 4] + '" id="x' + i + '"><b class="' + names[(i + 1) % 4] + '">t</b><i data-q class="' + names[(i + 2) % 4] + ' ' + names[i % 3] + '">t<i>u</i></i></div>').join('');
+    \\document.body.innerHTML = '<main id="main">' + nodes() + '</main><div id="host"></div>'; globalThis.root = document.getElementById('host').attachShadow({ mode: 'open' }); root.innerHTML = '<style>.c { color: rgb(3, 3, 3) }</style>' + nodes();
+    \\globalThis.sheets = [document.styleSheets[0], document.styleSheets[1], root.styleSheets[0]]; const extra = new CSSStyleSheet(); extra.replaceSync('.d { color: rgb(5, 5, 5) }'); document.adoptedStyleSheets = [extra]; root.adoptedStyleSheets = [extra]; sheets.push(extra);
+    \\globalThis.elements = () => [...document.querySelectorAll('body, body *'), ...root.querySelectorAll('div, b, i')];
+    \\globalThis.say = (e) => { const s = getComputedStyle(e), p = getComputedStyle(e, '::before'); return [s.color, s.marginTop, s.height, s.getPropertyValue('--v'), p.content, p.color].join(); };
+    \\globalThis.state = () => elements().map(say).join('\n');
+    \\globalThis.edit = () => { const sheet = sheets[pick(4)], rules = sheet.cssRules, at = pick(rules.length || 1); switch (pick(12)) {
+    \\  case 0: case 1: case 2: sheet.insertRule(rule(), pick(rules.length + 1)); break; case 3: case 4: if (rules.length > 1) sheet.deleteRule(at); break;
+    \\  case 5: case 6: { const r = rules[at]; if (r && r.style) r.style.cssText = declarations(); break; } case 7: { const r = rules[at]; if (r && r.cssRules && r.insertRule && !(r instanceof CSSStyleRule)) { if (r.cssRules.length > 1) r.deleteRule(0); else r.insertRule(rule().replace(/^@layer.*/, '.a { color: rgb(7, 7, 7) }'), 0); } break; }
+    \\  case 8: { const r = rules[at]; if (r && 'selectorText' in r) r.selectorText = selector(); break; } case 9: sheet.disabled = !sheet.disabled; break;
+    \\  case 10: { const list = elements(), e = list[1 + pick(list.length - 1)]; e.classList.toggle(names[pick(4)]); break; }
+    \\  default: { const list = elements(), e = list[1 + pick(list.length - 1)]; if (pick(2) && e.tagName === 'B') e.remove(); else e.append(document.createElement('b')); } } };
+    \\globalThis.turn = () => { const n = 1 + pick(3); for (let i = 0; i < n; i++) try { edit(); } catch (e) { if (!(e instanceof DOMException)) throw e; } const list = elements(); for (let i = pick(4); i > 0; i--) say(list[pick(list.length)]); };
+    \\state();
+;
+
+fn anyOrder() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run("{" ++ chance ++ "}");
+    const style_engine = dom.style.engine.engineOf(try documentOf(page)) orelse return error.NoStyleEngine;
+    for (0..if (builtin.mode == .debug) 160 else 600) |turn| {
+        try page.run("turn()");
+        const kept = try page.evaluate("state()");
+        defer testing.allocator.free(kept);
+        // Every style of the document is stale from here on.
+        style_engine.animatedOverrideStyleChanged();
+        const made = try page.evaluate("state()");
+        defer testing.allocator.free(made);
+        errdefer std.debug.print("turn {d}\n", .{turn});
+        try testing.expectEqualStrings(made, kept);
+    }
+}
+
+test "bst598 edited rules: after edits of every kind in any order each style is what a first read makes" {
+    try helpers.onFreshThread(anyOrder);
+}
