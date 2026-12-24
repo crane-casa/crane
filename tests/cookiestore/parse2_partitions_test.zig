@@ -64,3 +64,30 @@ test "a page's cookies are those of its partition too, for a driver (GitHub #235
     try testing.expectEqual(2, cookiestore.webdriverDeleteCookies(&jar, url, null, own));
     try testing.expectEqual(1, jar.count());
 }
+
+test "a site's cookies go with its name and every host below it, a partitioned one from its partition alone (GitHub #1169)" {
+    var jar: CookieJar = .init(testing.allocator);
+    defer jar.deinit();
+    const own = below("https://b.test", false);
+    _ = try set(&jar, "open=1; Secure; HttpOnly", null);
+    _ = try set(&jar, "wide=1; Domain=b.test; Path=/deep", null);
+    _ = try set(&jar, "own=1; Secure; Partitioned", own);
+    _ = try set(&jar, "other=1; Secure; Partitioned", below("https://a.test", true));
+    for ([_]struct { []const u8, usize }{
+        // Nothing of a site that only ends like it.
+        .{ "https://ab.test/", 0 },
+        .{ "https://test/", 0 },
+        .{ "https://10.0.0.1/", 0 },
+        .{ "https://deep.www.b.test/", 3 },
+        .{ "https://b.test/", 0 },
+    }) |row| try testing.expectEqual(row[1], try cookiestore.clearSiteCookies(testing.allocator, &jar, row[0], own));
+    try testing.expectEqual(1, jar.count());
+    try testing.expectEqual(1, try cookiestore.clearSiteCookies(testing.allocator, &jar, url, below("https://a.test", true)));
+    // An address is a site of its own.
+    _ = try cookiestore.parseAndStoreCookie(testing.allocator, &jar, "address=1", "/", .{ .is_secure = true, .host = "10.0.0.1", .http_only_allowed = true });
+    try testing.expectEqual(1, try cookiestore.clearSiteCookies(testing.allocator, &jar, "https://10.0.0.1:8443/x", null));
+    // Nor is what somebody has below a public suffix the business of who has that.
+    _ = try cookiestore.parseAndStoreCookie(testing.allocator, &jar, "theirs=1", "/", .{ .is_secure = true, .host = "bucket.s3.amazonaws.com", .http_only_allowed = true });
+    try testing.expectEqual(0, try cookiestore.clearSiteCookies(testing.allocator, &jar, "https://amazonaws.com/", null));
+    try testing.expectEqual(1, try cookiestore.clearSiteCookies(testing.allocator, &jar, "https://bucket.s3.amazonaws.com/", null));
+}

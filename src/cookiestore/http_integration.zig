@@ -541,6 +541,22 @@ pub fn webdriverAssociatedCookies(jar: *CookieJar, url: []const u8, name: ?[]con
     return jar.retrieve(options);
 }
 
+/// Clear Site Data 4.2.4 "clear cookies for origin", for the origin of `url`: "1. Let registered be the registered domain of origin's host. 2.
+/// Let cookie list be the set of cookies from the cookie store whose domain attribute is a domain-match with registered. 3. (...) Remove cookie
+/// from the cookie store." "Otherwise, if the top-document is not same-site with the cookie's partition-key then remove the cookie from
+/// cookie-list" (partitioned cookies 4.3): of the partitioned ones those of `partition` go. Returns how many did.
+///
+/// Of the domains that match, a public suffix below `registered` is somebody else's site: amazonaws.com does not clear the cookies of what is on
+/// compute.amazonaws.com (Chromium's CookieDeletionInfo compares each cookie's own registered domain).
+pub fn clearSiteCookies(allocator: std.mem.Allocator, jar: *CookieJar, url: []const u8, partition: ?PartitionKey) std.mem.Allocator.Error!usize {
+    const parts = RequestUrl.of(url) orelse return 0;
+    const domain = try domain_matching.siteDomain(allocator, parts.host);
+    defer allocator.free(domain);
+    jar.lock();
+    defer jar.unlock();
+    return jar.removeSite(domain, partition);
+}
+
 /// WebDriver "delete cookies" for the document whose URL is `url`: every one
 /// of its associated cookies (only those named `name` when it is given) gets
 /// an expiry time in the past, and so leaves the store. Returns how many.

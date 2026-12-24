@@ -531,6 +531,22 @@ pub const CookieJar = struct {
         return expired;
     }
 
+    /// Remove every cookie of the site whose domain is `domain` (`domain_matching.siteDomain`), whoever may read it, that is in no partition
+    /// or in `partition`: the change hook hears each as `deleted`. Returns how many went. (http_integration.clearSiteCookies.)
+    pub fn removeSite(self: *Self, domain: []const u8, partition: ?PartitionKey) std.mem.Allocator.Error!usize {
+        var gone: usize = 0;
+        var i: usize = 0;
+        while (i < self.cookies.items.len) {
+            const cookie = &self.cookies.items[i];
+            const among = if (cookie.partition_key) |its| if (partition) |own| its.eql(own) else false else true;
+            if (among and try domain_matching.isOfSite(self.allocator, cookie.domain orelse "", domain)) {
+                self.collectAt(i);
+                gone += 1;
+            } else i += 1;
+        }
+        return gone;
+    }
+
     /// Remove all expired cookies (layered cookies "Remove Expired Cookies").
     pub fn removeExpired(self: *Self) void {
         var i: usize = 0;
