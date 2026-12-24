@@ -76,11 +76,11 @@ fn moves() !void {
         \\document.styleSheets[0].cssRules[0].style.left = '5px'; is('3px 30px block');
         \\document.styleSheets[0].cssRules[0].style.setProperty('left', '5px', 'important'); is('5px 30px block');
         \\box.style.setProperty('left', '6px', 'important'); is('6px 30px block');
-        \\box.style.left = 'inherit'; is('auto 30px block');
-        \\document.body.style.left = '8px'; is('auto 30px block');
-        \\document.styleSheets[0].cssRules[0].style.left = ''; is('8px 30px block');
+        \\box.style.left = 'inherit'; is('5px 30px block');
+        \\document.body.style.left = '8px'; is('5px 30px block');
+        \\document.styleSheets[0].cssRules[0].style.left = '11px'; is('8px 30px block');
         \\document.body.style.left = '9px'; is('9px 30px block');
-        \\box.removeAttribute('style'); is('auto 30px block');
+        \\box.removeAttribute('style'); is('11px 30px block');
     );
 }
 
@@ -108,7 +108,7 @@ fn whatever() !void {
         \\for (const p of parents) { parent.style.cssText = p; for (const r of rules) {
         \\  sheet.textContent = '.c { ' + r + ' }';
         \\  for (const t of texts) {
-        \\    parent.innerHTML = '<span class="c" style="' + t + '"></span>'.repeat(3) + '<span class="c"></span>';
+        \\    parent.innerHTML = ('<span class="c" style="' + t + '"></span>').repeat(3) + '<span class="c"></span>';
         \\    const [one, , three, plain] = parent.children;
         \\    const read = (e) => { const s = getComputedStyle(e); return names.map((n) => n + ' ' + s[n]).join('; '); };
         \\    const first = read(one); read(parent.children[1]);
