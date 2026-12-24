@@ -159,16 +159,6 @@ fn scriptTextStep(element: *runtime.Instance) ?*dom_module.script_elements.Scrip
     return &internal.script_text;
 }
 
-/// HTMLScriptElement's own construction steps: the generated chain runs HTMLElement's first.
-pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = allocator;
-    _ = StateType;
-    _ = args;
-    // Set node type to ELEMENT_NODE (already set by Element.init)
-    // Set local name to "script"
-    try dom_module.node_creation.setNodeLocalName(instance, runtime.DOMString.initInterned("script"));
-}
-
 /// HTMLScriptElement's own teardown: the generated chain runs HTMLElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     if (endState(instance)) return;
@@ -548,7 +538,6 @@ fn scriptRemovingStepsCallback(node: *NodeBase, _: ?*NodeBase) bool {
 fn scriptPostConnectionStepsCallback(node: *NodeBase) bool {
     // ELEMENT_NODE only.
     if (node.node_type != 1) return false;
-    if (!std.ascii.eqlIgnoreCase(node.nodeName(), "script")) return false;
 
     // HTML element post-connection steps run only while the element is still
     // connected. An earlier script in the atomically inserted batch may have
@@ -601,7 +590,6 @@ fn scriptChildrenChangedCallback(parent: *NodeBase, change: dom_module.mutation.
     // (dom/nodes/moveBefore/script-move-before.html).
     if (change == .removed or change == .moved) return false;
     if (parent.node_type != 1) return false;
-    if (!std.ascii.eqlIgnoreCase(parent.nodeName(), "script")) return false;
     // Step 1.
     if (!parent.is_connected) return false;
 

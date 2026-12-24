@@ -1004,7 +1004,7 @@ pub const NodeBase = extern struct {
     }
 
     /// The node name a node type gave its NodeBase, or "" - every node but
-    /// the HTML and SVG script, iframe, embed, object and frame elements.
+    /// the SVG script, iframe, embed, object and frame elements.
     /// Not DOM's nodeName: a brand the
     /// insertion, removing and post-connection steps dispatch on. Read only
     /// through here, so a tag of its own (Z4/R12) changes only this.

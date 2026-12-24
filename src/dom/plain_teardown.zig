@@ -1044,8 +1044,6 @@ pub const Slice = struct {
                 .element => |fields| fields,
                 .text, .fragment, .shadow_root => return null,
             };
-            // The loop reads one word.
-            if (plain.second != 0) return null;
             return .{
                 .state_bytes = state_bytes,
                 .style = fields.style,

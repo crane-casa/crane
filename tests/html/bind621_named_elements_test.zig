@@ -206,12 +206,12 @@ fn expectAllWords(comptime Interface: type) !void {
     }
 }
 
-/// The three types of HTML's whose State keeps two: a fieldset its `validity` and its state, a form its `relList` and its state, an
-/// output its `htmlFor` and its state (GitHub #963). Both are asked of each. The loop that frees dead elements of one kind together reads
-/// one word of each (dom.plain_teardown Slice.freeAlike), so these go one at a time: no page makes them by the thousand.
-const keep_two = [_][]const u8{ "HTMLFieldSetElement", "HTMLFormElement", "HTMLOutputElement" };
+/// The four types of HTML's whose State keeps more: a fieldset its `validity` and its state, a form its `relList` and its state, an
+/// output its `htmlFor` and its state, a link its `relList`, its `sizes` and its `blocking` (GitHub #963). All are asked of each, and the loop
+/// that frees dead elements of one kind together asks them of these too (dom.plain_teardown Slice.freeAlike).
+const keep_more = [_]struct { []const u8, usize }{ .{ "HTMLFieldSetElement", 2 }, .{ "HTMLFormElement", 2 }, .{ "HTMLOutputElement", 2 }, .{ "HTMLLinkElement", 3 } };
 
-test "a type that ends the plain way is asked for every object its State can keep, and an HTML one for one at most, but for three" {
+test "a type that ends the plain way is asked for every object its State can keep, and an HTML one for one at most, but for four" {
     @setEvalBranchQuota(1_000_000);
     inline for (tables.svg_tag_names) |name| {
         errdefer std.debug.print("{s}\n", .{name});
@@ -227,11 +227,10 @@ test "a type that ends the plain way is asked for every object its State can kee
         plain_types += 1;
         // A slot's one word is in its own state, and says by itself that the slot owns something (dom.plain_teardown.Level.nothing_until_marked).
         if (comptime !std.mem.eql(u8, name, "HTMLSlotElement")) try expectAllWords(@field(interfaces, name));
-        const two = for (keep_two) |one| {
-            if (std.mem.eql(u8, one, name)) break true;
-        } else false;
-        try testing.expectEqual(two, ends.second != 0);
-        try testing.expectEqual(@as(usize, 0), ends.more.len);
+        const kept = for (keep_more) |one| {
+            if (std.mem.eql(u8, one[0], name)) break one[1];
+        } else @intFromBool(ends.object != 0);
+        try testing.expectEqual(kept, @as(usize, @intFromBool(ends.object != 0)) + @intFromBool(ends.second != 0) + ends.more.len);
     };
     try testing.expect(plain_types > 40);
 }
