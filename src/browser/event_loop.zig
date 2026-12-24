@@ -494,6 +494,33 @@ pub const EventLoop = struct {
         self.promise_arena.deinit();
     }
 
+    /// The process ends behind this loop, which runs nothing any more
+    /// (Browser.leave, GitHub #1106): other threads post nothing more to it,
+    /// and what they posted is dropped - also what the loop had taken and not
+    /// come to, as in the turn that the agent was killed in. Who posted it may
+    /// wait for it: a host's command (BrowserHost.call), whose caller hears
+    /// that the Browser is gone. The page's own tasks stand as they are.
+    pub fn leave(self: *Self) void {
+        self.sink.close();
+        dropPosted(&self.tasks);
+        dropPosted(&self.input_tasks);
+        dropPosted(&self.between_tasks);
+        for (0..self.suspended.items.len) |at| dropPosted(&self.suspended.items[at].tasks);
+    }
+
+    /// Each once: a build that looks for leaks ends the loop behind `leave`.
+    fn dropPosted(tasks: *std.ArrayListUnmanaged(Task)) void {
+        var at: usize = 0;
+        // (By their places: what one frees may queue another.)
+        while (at < tasks.items.len) : (at += 1) {
+            const task = tasks.items[at];
+            if (!task.posted) continue;
+            tasks.items[at].posted = false;
+            tasks.items[at].drop = null;
+            if (task.drop) |drop| drop(task.context);
+        }
+    }
+
     /// The sink other threads post this loop's tasks to. BORROWED: a holder
     /// that keeps it past the call takes a reference (`retain`).
     pub fn taskSink(self: *Self) *runtime.TaskSink {
@@ -1352,7 +1379,7 @@ pub const EventLoop = struct {
     /// the poster): it becomes the task's document, so the drain classifies
     /// it as any task queued here (runtime.global_tasks, lane queuetask1).
     fn taskOfPosted(item: runtime.CrossThreadTask) Task {
-        return .{ .callback = item.run, .context = item.data, .drop = item.drop, .document = item.global, .document_generation = item.global_generation, .settles = item.settles, .source = item.source };
+        return .{ .callback = item.run, .context = item.data, .drop = item.drop, .document = item.global, .document_generation = item.global_generation, .settles = item.settles, .posted = true, .source = item.source };
     }
 
     /// Move what other threads posted to the end of the task queue, in the
@@ -3243,6 +3270,37 @@ test "a posted batch drops its rest once a task in it kills the agent: none of i
     // carries.
     try testing.expect(b.dropped and c.dropped);
     try testing.expect(!a.ordered.dropped);
+}
+
+test "a loop that leaves with its process drops what other threads posted, taken or not, once, and none of the page's own tasks" {
+    var log: std.ArrayListUnmanaged(u8) = .empty;
+    defer log.deinit(testing.allocator);
+    var taken: Ordered = .{ .log = &log, .name = 't' };
+    var urgent: Ordered = .{ .log = &log, .name = 'u' };
+    var posted: Ordered = .{ .log = &log, .name = 'p' };
+    var own: Ordered = .{ .log = &log, .name = 'o' };
+    {
+        var loop = try testLoop();
+        defer endTestLoop(&loop);
+        _ = loop.taskSink().post(taken.posted());
+        _ = loop.taskSink().postUrgent(urgent.posted());
+        loop.takePosted();
+        loop.takeUrgent();
+        _ = loop.taskSink().post(posted.posted());
+        loop.eventLoop().queueTask(own.task(null));
+        loop.leave();
+        try testing.expect(taken.dropped and urgent.dropped and posted.dropped);
+        try testing.expect(!own.dropped);
+        var late: Ordered = .{ .log = &log, .name = 'l' };
+        try testing.expect(!loop.taskSink().post(late.posted()) and late.dropped);
+        // What the loop's end behind it would drop again.
+        taken.dropped = false;
+        urgent.dropped = false;
+        posted.dropped = false;
+    }
+    try testing.expect(own.dropped);
+    try testing.expect(!taken.dropped and !urgent.dropped and !posted.dropped);
+    try testing.expectEqualStrings("", log.items);
 }
 
 test "the steps between tasks stop once one of them kills the agent: the urgent posts behind it stay for the loop's end to drop" {

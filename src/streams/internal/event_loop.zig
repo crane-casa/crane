@@ -289,6 +289,12 @@ pub const Task = struct {
     /// is dropped with one that the cache lets go.
     settles: bool = false,
 
+    /// Another thread posted it (runtime.CrossThreadTask), and may wait until
+    /// it has run or never will, which its `drop` says: a loop that ends with
+    /// its process drops these and leaves the page's own as they stand
+    /// (src/browser/event_loop.zig `leave`).
+    posted: bool = false,
+
     /// HTML 8.1.7.1: the task source this task comes from - what its spec's
     /// "queue a task on the X task source" names. The page's sources share
     /// one queue, so a source orders nothing by itself; `user_input` and

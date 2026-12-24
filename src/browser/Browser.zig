@@ -903,8 +903,9 @@ pub const Browser = struct {
         // As at `deinit`: this Browser's own writes, then its stores'.
         @import("dom").storage_checkpoint.finish(self.scope);
         @import("profile_stores.zig").flush(self.scope);
-        // What other threads posted is dropped, and they post nothing more.
-        if (self.event_loop) |event_loop| event_loop.taskSink().close();
+        // What other threads posted is dropped, whose posters may wait for it,
+        // and they post nothing more.
+        if (self.event_loop) |event_loop| event_loop.leave();
         if (self.config.profile) |profile| profile.leave();
         self.config.profile = null;
     }
