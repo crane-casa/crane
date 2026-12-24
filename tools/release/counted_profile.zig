@@ -544,9 +544,7 @@ fn summaryOf(gpa: Allocator, records: []const Record) Allocator.Error![2 + index
 
 /// Where a recording program keeps its counters, read from its file.
 pub const Program = struct {
-    /// How far into a page of memory the first counter stands, and how many
-    /// bytes they all take: a process leaves whole pages (counted_runtime.zig).
-    into_page: usize,
+    /// How many bytes all its counters take.
     bytes: usize,
     functions: []const Function,
 
@@ -581,10 +579,8 @@ comptime {
 
 pub const ProgramError = error{ NotAProgram, NoCounters } || Allocator.Error;
 
-/// Reads `file`, a recording program (ELF).
-/// `page` is the page of memory of the system that its processes ran on, this
-/// one's: wherever the loader puts a program, it moves it by whole pages.
-pub fn readProgram(arena: Allocator, file: []const u8, page: usize) ProgramError!Program {
+/// Reads `file`, a recording program.
+pub fn readProgram(arena: Allocator, file: []const u8) ProgramError!Program {
     const counters = try sectionOf(file, "__llvm_prf_cnts") orelse return error.NoCounters;
     const data = try sectionOf(file, "__llvm_prf_data") orelse return error.NoCounters;
     if (data.bytes.len % @sizeOf(FunctionData) != 0) return error.NotAProgram;
@@ -603,7 +599,7 @@ pub fn readProgram(arena: Allocator, file: []const u8, page: usize) ProgramError
             .len = record.counters_len,
         });
     }
-    return .{ .into_page = @intCast(counters.address % page), .bytes = @intCast(counters.len), .functions = functions.items };
+    return .{ .bytes = @intCast(counters.len), .functions = functions.items };
 }
 
 const Section = struct { address: u64, len: u64, bytes: []const u8 };
@@ -655,6 +651,14 @@ fn bytesOf(file: []const u8, offset: u64, len: u64) error{NotAProgram}![]const u
     return file[@intCast(offset)..][0..@intCast(len)];
 }
 
+/// Where in a process's file its first counter stands, as the file's name says,
+/// or null: it is no such name (counted_runtime.zig
+/// `<process>-<n>-<first counter>.counters`).
+fn firstCounter(name: []const u8) ?usize {
+    const stem = std.mem.cutSuffix(u8, name, ".counters") orelse return null;
+    return std.fmt.parseInt(usize, stem[(std.mem.lastIndexOfScalar(u8, stem, '-') orelse return null) + 1 ..], 10) catch null;
+}
+
 /// What processes of a recording program passed, added up.
 pub const Tally = struct {
     sums: []f64,
@@ -668,13 +672,14 @@ pub const Tally = struct {
         return .{ .sums = sums };
     }
 
-    /// Adds one process's file. Whatever it ran, it counts for `weight`: a page
-    /// that runs one loop a million times says no more than any other about
-    /// what pages do. False: the file is another program's, or a process that
-    /// did nothing.
-    pub fn add(tally: *Tally, program: Program, file: []const u8, weight: f64) bool {
-        if (file.len < program.into_page + program.bytes) return false;
-        const counters = file[program.into_page..][0..program.bytes];
+    /// Adds one process's file, whose name is `name`. Whatever it ran, it
+    /// counts for `weight`: a page that runs one loop a million times says no
+    /// more than any other about what pages do. False: the file is another
+    /// program's, or a process that did nothing.
+    pub fn add(tally: *Tally, program: Program, name: []const u8, file: []const u8, weight: f64) bool {
+        const first = firstCounter(name) orelse return false;
+        if (file.len < program.bytes or first > file.len - program.bytes) return false;
+        const counters = file[first..][0..program.bytes];
         var all: f64 = 0;
         for (0..tally.sums.len) |i| all += @floatFromInt(std.mem.readInt(u64, counters[i * 8 ..][0..8], .little));
         if (all < least) return false;
@@ -936,7 +941,7 @@ fn runRecord(init: std.process.Init, args: []const []const u8) !u8 {
 /// Writes the profile of what `directories` hold, each `<path>[:<weight>]`.
 fn merge(arena: Allocator, io: Io, args: []const []const u8, directories: []const []const u8) !u8 {
     const program_path = need(args, "program");
-    const program = readProgram(arena, read(arena, io, program_path), std.heap.pageSize()) catch |err| fail("{s}: no recording program ({t})", .{ program_path, err });
+    const program = readProgram(arena, read(arena, io, program_path)) catch |err| fail("{s}: no recording program ({t})", .{ program_path, err });
     const functions = try parseFunctions(arena, read(arena, io, need(args, "functions")));
     var tally: Tally = try .init(arena, program);
     for (directories) |arg| {
@@ -964,10 +969,10 @@ fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, ta
     var found: usize = 0;
     var it = dir.iterate();
     while (try it.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".counters")) continue;
+        if (entry.kind != .file or firstCounter(entry.name) == null) continue;
         const file = dir.readFileAlloc(io, entry.name, std.heap.smp_allocator, .limited(1 << 30)) catch |err| fail("{s}/{s}: {t}", .{ path, entry.name, err });
         defer std.heap.smp_allocator.free(file);
-        if (alone.add(program, file, 1)) found += 1;
+        if (alone.add(program, entry.name, file, 1)) found += 1;
     }
     if (found == 0) return 0;
     // A whole directory's counts add up to this much.
@@ -1276,27 +1281,28 @@ test "the counters of two processes are added up, each counting for as much as t
         record.counters_len = len;
         record.counters = @as(i64, @intCast(address + first * 8)) - @as(i64, @intCast(address + 5 * 8 + i * @sizeOf(FunctionData)));
     }
-    const page_len = 16 * 1024;
-    const program = try readProgram(arena, try programFile(arena, .elf, address, 5, &records), page_len);
-    try testing.expectEqual(0x2340, program.into_page);
+    const program = try readProgram(arena, try programFile(arena, .elf, address, 5, &records));
     try testing.expectEqual(5 * 8, program.bytes);
     try testing.expectEqual(3, program.functions.len);
     // A Mach-O program says the same.
-    try testing.expectEqualDeep(program, try readProgram(arena, try programFile(arena, .macho, address, 5, &records), page_len));
-    // The same program where a page is a quarter as large.
-    try testing.expectEqual(0x340, (try readProgram(arena, try programFile(arena, .elf, address, 5, &records), 4096)).into_page);
+    try testing.expectEqualDeep(program, try readProgram(arena, try programFile(arena, .macho, address, 5, &records)));
 
     var tally: Tally = try .init(arena, program);
-    const page = try arena.alloc(u8, page_len);
-    for ([_][5]u64{ .{ 3_000_000, 0, 1_000_000, 0, 0 }, .{ 0, 0, 0, 500_000_000, 0 } }) |counters| {
-        @memset(page, 0xaa);
-        for (counters, 0..) |c, i| std.mem.writeInt(u64, page[program.into_page + i * 8 ..][0..8], c, .little);
-        try testing.expect(tally.add(program, page, 1000));
+    // The pages of a process say themselves where in them the counters stand:
+    // an arm64 Mac has pages four times as large as those of an Intel Mac's
+    // program that runs on it.
+    const pages = try arena.alloc(u8, 16 * 1024);
+    for ([_][5]u64{ .{ 3_000_000, 0, 1_000_000, 0, 0 }, .{ 0, 0, 0, 500_000_000, 0 } }, [_]usize{ 0x2340, 0x340 }, [_][]const u8{ "81-0-9024.counters", "82-0-832.counters" }) |counters, first, name| {
+        @memset(pages, 0xaa);
+        for (counters, 0..) |c, i| std.mem.writeInt(u64, pages[first + i * 8 ..][0..8], c, .little);
+        try testing.expect(tally.add(program, name, pages, 1000));
     }
-    // One that did nothing, and a file of another program.
-    @memset(page, 0);
-    try testing.expect(!tally.add(program, page, 1000));
-    try testing.expect(!tally.add(program, page[0..100], 1000));
+    // One that did nothing, a file of another program, and what is no such file.
+    @memset(pages, 0);
+    try testing.expect(!tally.add(program, "83-0-832.counters", pages, 1000));
+    try testing.expect(!tally.add(program, "84-0-832.counters", pages[0..840], 1000));
+    try testing.expect(!tally.add(program, "84-0-90000.counters", pages, 1000));
+    for ([_][]const u8{ "crane.functions", "85.counters", "85-0-x.counters", "85-0-8" }) |name| try testing.expectEqual(null, firstCounter(name));
 
     const functions = try functionsNamed(arena, &.{ "hot", "never", "step__anon_12", "step__anon_9" });
     const counted = try tally.functionsOf(arena, program, &functions);

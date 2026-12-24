@@ -4,9 +4,8 @@
 //! each of them leaves what it counted.
 //!
 //! CRANE_COUNTERS names the directory; without it nothing is kept. The file is
-//! `<process>-<n>.counters`: the pages of memory that the counters stand in,
-//! from the first on. A loader moves a program by whole pages, so the recorder
-//! finds them by the program's own headers.
+//! `<process>-<n>-<first counter>.counters`: the pages of memory that the
+//! counters stand in, and how many bytes into them the first one does.
 //!
 //! LLVM's runtime for instrumented programs is not in the toolchain. It would
 //! write the same counters when a program exits, and not when one is killed.
@@ -57,7 +56,7 @@ fn keepCounters() callconv(.c) void {
     var path: [1024]u8 = undefined;
     var n: u32 = 0;
     const file = while (n < 100) : (n += 1) {
-        const name = std.fmt.bufPrintSentinel(&path, "{s}/{d}-{d}.counters", .{ directory, c.getpid(), n }, 0) catch return;
+        const name = std.fmt.bufPrintSentinel(&path, "{s}/{d}-{d}-{d}.counters", .{ directory, c.getpid(), n, bounds.first() - from }, 0) catch return;
         const fd = c.open(name, .{ .ACCMODE = .RDWR, .CREAT = true, .EXCL = true, .CLOEXEC = true }, @as(c.mode_t, 0o600));
         if (fd >= 0) break fd;
     } else return;
