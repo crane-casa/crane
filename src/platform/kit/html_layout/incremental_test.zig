@@ -2285,6 +2285,28 @@ test "a list in what becomes a size container, read before the report that says 
     try testing.expectEqual(@as(f64, 100), (try f.rect(pseudo)).width);
 }
 
+test "a row moved into what was display: contents and is a size container now, in one batch: it is read there, and not in the level that its old box is in (GitHub #1046)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const around = try f.tree.element(body, "div", test_tree.contents());
+    _ = try f.tree.element(around, "div", sized(test_tree.block(), null, 2));
+    const row = try f.tree.element(body, "div", test_tree.block());
+    const pseudo = try f.tree.pseudo(row, .before, "X", test_tree.inlineBlock());
+    f.tree.at(pseudo).of_container = 50;
+    try f.start();
+    try f.expectWhole();
+    f.tree.at(around).style = sizeContainer(200);
+    f.restyled(around);
+    f.tree.remove(row);
+    f.removed(body, row);
+    try f.tree.insertBefore(around, row, 0);
+    f.inserted(around, row);
+    f.restyled(row);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(pseudo)).width);
+}
+
 test "a pass that the source finds outdated is made again, whole (GitHub #1046)" {
     var f = try Fixture.init();
     defer f.deinit();
