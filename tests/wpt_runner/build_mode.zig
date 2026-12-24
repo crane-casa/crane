@@ -563,9 +563,10 @@ pub fn runnerBuild(build: RunnerBuild, release: ?Release, runner_option: ?Mode, 
 /// build.zig installs it beside the release crane, as the `optimize` line of
 /// zig-out/bin/crane.modes (`writeModesFile`), so the pin is written from
 /// what was built. A counting console's begin with its name, so that nothing
-/// takes them for the release build's.
+/// takes them for the release build's, and those of a build with a counted
+/// profile end in it: what such a build runs in, no build without one does.
 pub fn describe(buf: []u8, modes: RunnerModes) error{NoSpaceLeft}![]const u8 {
-    return std.fmt.bufPrint(buf, "{s}root {s}, Crane modules {s}, C libraries {s}, sanitize_c {s}, {s}", .{
+    return std.fmt.bufPrint(buf, "{s}root {s}, Crane modules {s}, C libraries {s}, sanitize_c {s}, {s}{s}", .{
         if (modes.counting_console) counting_console_name ++ ", never a release: " else "",
         modeName(modes.root),
         modeName(modes.crane_modules),
@@ -575,8 +576,13 @@ pub fn describe(buf: []u8, modes: RunnerModes) error{NoSpaceLeft}![]const u8 {
             .production => "libc malloc",
             .debug => "the leak-checking allocator",
         },
+        if (modes.counted_profile) ", " ++ counted_profile_name else "",
     });
 }
+
+/// What a counted profile is called there (tools/perf_bench/journal.zig
+/// `counted_profile`).
+pub const counted_profile_name = "counted profile";
 
 /// Whether a target query takes its CPU from the build host: no `-Dcpu`, and
 /// no `-Dtarget` naming an architecture - Zig then detects the host's CPU
@@ -967,6 +973,9 @@ test "what ships is optimized with a counted profile, and nothing that is measur
     // The counts are of ReleaseSafe's code.
     try testing.expect(!releaseCrane(.fast).modes.counted_profile);
     try testing.expect(!runnerBuild(.bug_finding, null, null, .Debug, false).modes.counted_profile);
+    // And it says so.
+    var buf: [160]u8 = undefined;
+    try testing.expectEqualStrings("root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc, counted profile", try describe(&buf, crane));
     // gc_bench's, the counting console's and the library's.
     try testing.expect(!releaseRunner(.safe).counted_profile);
     try testing.expect(!countingConsole(crane).counted_profile);

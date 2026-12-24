@@ -169,6 +169,19 @@ pub const Engine = struct {
 /// what makes one of those refuses it by this name.
 pub const counting_console = "counting console";
 
+/// What the modes of a build end in whose optimizer was told how often each
+/// block of Crane runs (GitHub #790, tests/wpt_runner/build_mode.zig
+/// `counted_profile_name`). What ships has a counted profile, and so has what
+/// a published round times. A pair that times a change has none on either side:
+/// a function that the change touches has no counts any more, and the pair
+/// would charge the change for them.
+pub const counted_profile = "counted profile";
+
+/// Whether `modes`, a build's, say that it has one.
+pub fn hasCountedProfile(modes: []const u8) bool {
+    return std.mem.endsWith(u8, std.mem.trimEnd(u8, modes, "\n"), ", " ++ counted_profile);
+}
+
 /// Whether `text` - a build's modes, or a BUILD_INFO - is a counting console's.
 pub fn isCountingConsole(text: []const u8) bool {
     return std.mem.indexOf(u8, text, counting_console) != null;

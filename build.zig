@@ -3377,7 +3377,7 @@ pub fn build(b: *std.Build) void {
         "Optimize mode of the bug-finding WPT runner's root and of gc_bench (default: ReleaseSafe, or -Doptimize when given; Debug for a diagnosis). The production runner is always the release console's",
     );
     const optimize_given = b.user_input_options.contains("optimize") or b.graph.release_mode != .off;
-    const production_build = runner_build_mode.runnerBuild(.production, runner_release, runner_optimize_option, optimize, optimize_given);
+    var production_build = runner_build_mode.runnerBuild(.production, runner_release, runner_optimize_option, optimize, optimize_given);
     const bug_finding_build = build: {
         var made = runner_build_mode.runnerBuild(.bug_finding, runner_release, runner_optimize_option, optimize, optimize_given);
         // With the kit's system library a runner is built on the shared graph
@@ -3405,6 +3405,8 @@ pub fn build(b: *std.Build) void {
         "counted-profile",
         "How often each block of Crane runs, for the optimizer of the release crane and the production WPT runner: 'pinned' (the default), 'none' - what a comparison of two builds takes, for both - or a file (docs/releasing.md, \"The counted profile\")",
     ) orelse "pinned");
+    // The modes say what the programs have, not what they would have.
+    production_build.modes.counted_profile = release_counts != .none;
     // gc_bench keeps the runner rule it was built with: the bug-finding
     // root's mode, or the release build under -Dwpt-runner-release.
     const gc_bench_modes = if (runner_release) |release| runner_build_mode.releaseRunner(release) else bug_finding_build.modes;
