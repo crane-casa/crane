@@ -14,7 +14,9 @@
 //! A hit (lane style1 b2; design tmp/redesign/style-memory-design.md 3.2) is
 //! Blink's full hit: `find` answers an entry whose
 //! - matched declarations are the element's, block by block, each with the
-//!   same cascade Source (WebKit compares property sets by pointer, as here:
+//!   same cascade Source - but for the tree that a rule is of, unless the
+//!   cascade found something by it (Dependencies.tree_scope; "Trees" below) -
+//!   (WebKit compares property sets by pointer, as here:
 //!   a rule's block is stable for the engine generation the cache was filled
 //!   under, and every change to sheets, rules, media, environment variables,
 //!   registrations or page color schemes moves the generation and clears the
@@ -104,6 +106,17 @@
 //! Neither browser has the rule: Blink declines only an inline set modified
 //! after it was hashed (MatchResult::AddMatchedProperties). It decides which
 //! entries exist, never what a hit holds.
+//!
+//! Trees (GitHub #1086). The instances of a component have the same rules, each
+//! in a shadow tree of its own, and a Source says which tree. That was in the key,
+//! so no two instances shared a style: each element of each was a cascade, one with
+//! no rule but the user agent's too. What a cascade makes of a block differs with
+//! the tree only where a name is found from it: the key leaves it out, and a style
+//! whose cascade found one by its tree is kept, and looked up, under a key with
+//! the trees in it (`ofTrees`). Blink had the tree in its key as well, took it out
+//! for the same reason (crbug.com/1473836), and keeps no style with such a name
+//! (MatchedPropertiesCache::IsCacheable, HasTreeScopedReference; read for the
+//! design).
 //!
 //! One per Document's StyleEngine, used on its Browser's window-agent thread
 //! only, as the groups it holds are (css/computed_style.zig, "Storage").
@@ -298,6 +311,9 @@ pub const MatchedPropertiesCache = struct {
         inputs: Inputs,
         /// The cascade took a non-inherited value from the parent.
         parent_non_inherited: bool,
+        /// The cascade found something by the tree of a rule: the entry is under the
+        /// key with the trees (`ofTrees`), and stands for elements of the same.
+        of_trees: bool,
         /// What a style attribute computed over this style has to know of it.
         facts: css.cascade.RulesFacts,
         /// The parent value that rejected the last lookup this entry did not
@@ -489,22 +505,30 @@ pub const MatchedPropertiesCache = struct {
     fn findEntry(self: *MatchedPropertiesCache, lookup: Lookup) ?*const Entry {
         self.enter(lookup.generation);
         // No parent (the root): no entry stands for it.
-        if (lookup.parent) |parent| if (self.buckets.getPtr(lookup.key)) |bucket| {
-            var i = bucket.len;
-            while (i > 0) {
-                i -= 1;
-                const entry = &bucket.items[i];
-                const hit = entry.hit orelse continue;
-                if (hit.rejected_at) |place| if (!hit.parent.identicalAt(parent, place)) continue;
-                self.correspondences +%= 1;
-                if (!corresponds(hit, lookup, parent)) continue;
-                entry.last_used = self.tick();
-                hit.served = true;
-                self.hits +%= 1;
-                return entry;
-            }
-        };
+        if (lookup.parent) |parent| {
+            if (self.entryUnder(lookup.key, lookup, parent)) |entry| return entry;
+            const of_trees = ofTrees(lookup.key, lookup.matched);
+            if (of_trees != lookup.key) if (self.entryUnder(of_trees, lookup, parent)) |entry| return entry;
+        }
         self.misses +%= 1;
+        return null;
+    }
+
+    fn entryUnder(self: *MatchedPropertiesCache, key: u64, lookup: Lookup, parent: *const ComputedStyle) ?*const Entry {
+        const bucket = self.buckets.getPtr(key) orelse return null;
+        var i = bucket.len;
+        while (i > 0) {
+            i -= 1;
+            const entry = &bucket.items[i];
+            const hit = entry.hit orelse continue;
+            if (hit.rejected_at) |place| if (!hit.parent.identicalAt(parent, place)) continue;
+            self.correspondences +%= 1;
+            if (!corresponds(hit, lookup, parent)) continue;
+            entry.last_used = self.tick();
+            hit.served = true;
+            self.hits +%= 1;
+            return entry;
+        }
         return null;
     }
 
@@ -515,8 +539,19 @@ pub const MatchedPropertiesCache = struct {
     /// element's own, else for adoption while it holds a group of its own -
     /// while the key has room. Never fails: running out of memory only
     /// leaves `style` holding its own groups and the cache without it.
-    pub fn add(self: *MatchedPropertiesCache, lookup: Lookup, dependencies: ?css.cascade.Dependencies, style: *ComputedStyle) void {
+    pub fn add(self: *MatchedPropertiesCache, of: Lookup, dependencies: ?css.cascade.Dependencies, style: *ComputedStyle) void {
+        var lookup = of;
         if (lookup.last) |last| self.shareWith(last, style);
+        // One of its rules' trees is kept under the key with the trees, where no
+        // other instance's is: first it takes what the others have the same.
+        if (dependencies) |d| if (d.tree_scope) {
+            lookup.key = ofTrees(of.key, of.matched);
+            if (lookup.key != of.key and of.shape == null) {
+                var by_rules = of;
+                by_rules.last = null;
+                self.add(by_rules, null, style);
+            }
+        };
         // A resolution with an own block: first adopt among the elements
         // whose own blocks have the same shape, whatever their content (the
         // path every such resolution took before lane style1 b5, when it was
@@ -652,6 +687,7 @@ pub const MatchedPropertiesCache = struct {
             .pseudo = lookup.pseudo,
             .inputs = lookup.inputs,
             .parent_non_inherited = read.parent_non_inherited,
+            .of_trees = read.tree_scope,
             .facts = .of(lookup.matched, read),
         };
         parent.keep();
@@ -723,8 +759,8 @@ pub const MatchedPropertiesCache = struct {
 fn corresponds(hit: *MatchedPropertiesCache.Correspondence, lookup: Lookup, parent: *const ComputedStyle) bool {
     if (hit.pseudo != lookup.pseudo or !hit.inputs.eql(lookup.inputs)) return false;
     if (hit.matched.len != lookup.matched.len) return false;
-    for (hit.matched, lookup.matched) |a, b| {
-        if (!std.meta.eql(a.source, b.source)) return false;
+    for (hit.matched, lookup.matched) |*a, *b| {
+        if (!a.source.standsFor(&b.source) or (hit.of_trees and a.source.tree_scope.serial != b.source.tree_scope.serial)) return false;
         // An element's own block: by content, against the entry's snapshot.
         if (a.source.per_element) {
             if (!a.block.interchangeable(b.block)) return false;
@@ -828,8 +864,8 @@ pub fn differenceBetween(allocator: Allocator, style: *const ComputedStyle, fres
 
 /// The cache key of an element's matched declarations (in cascade order) for
 /// `pseudo` under `parent`: each block - a rule's by address, an element's
-/// own by its content hash - with its Source, and the parent's
-/// custom property record and inherited groups by address (WebKit's
+/// own by its content hash - with its Source but for the tree (`ofTrees`), and the
+/// parent's custom property record and inherited groups by address (WebKit's
 /// MatchedDeclarationsCache::computeHash hashes &inheritedCustomProperties;
 /// Blink's key hashes the parent's inherited variables and inherited fields).
 /// Equal parents hold the same objects - a hit hands an element the entry's,
@@ -864,12 +900,21 @@ fn keyFor(comptime own: enum { content, shape }, matched: []const Matched, pseud
         h = mix(h, (@as(u64, @backingInt(s.origin)) << 56) | (@as(u64, s.layer) << 40) | (@as(u64, s.tree_depth) << 24) |
             (@as(u64, s.scope_proximity) << 3) | (@as(u64, @intFromBool(s.per_element)) << 2) | (@as(u64, @intFromBool(s.element_attached)) << 1) | @intFromBool(s.tree_count_allowed));
         h = mix(h, (@as(u64, s.order) << 32) ^ (@as(u64, s.specificity.a) << 20) ^ (@as(u64, s.specificity.b) << 10) ^ s.specificity.c);
-        h = mix(h, s.tree_scope.serial);
     }
     const p = parent orelse return h;
     h = mix(h, @intFromPtr(p.custom));
     inline for (0..css.computed_style.groups.count) |g| if (comptime css.computed_style.groups.inherited[g]) {
         h = mix(h, @intFromPtr(p.slots[g]));
+    };
+    return h;
+}
+
+/// `key`, of `matched`, for a style that a name found from the tree of a rule is in:
+/// of these trees and no others. The key itself where all are the document's.
+fn ofTrees(key: u64, matched: []const Matched) u64 {
+    var h = key;
+    for (matched) |*m| if (m.source.tree_scope.serial != 0) {
+        h = mix(h, m.source.tree_scope.serial);
     };
     return h;
 }
@@ -1297,6 +1342,29 @@ test "the key carries the parent's custom property record and inherited groups b
     record.style.custom.?.retain();
     swapped.custom = record.style.custom;
     try testing.expect(keyOf(&scene.matched, null, scene.parent) != keyOf(&scene.matched, null, swapped));
+}
+
+test "a style stands for the same rules in another tree, unless a name in it is found from the tree" {
+    const allocator = testing.allocator;
+    const cache = try MatchedPropertiesCache.create(allocator);
+    defer cache.destroy();
+    const root = try styleOf(allocator, null, "");
+    defer root.release();
+    const Case = struct { []const u8, bool };
+    for ([_]Case{ .{ "margin-left: 3px; font-family: Some, serif", true }, .{ "margin-left: 3px; animation-name: turn", false } }, 1..) |case, generation| {
+        var block = try css.declarations.DeclarationBlock.parse(.{ .allocator = allocator }, case[0]);
+        defer block.deinit();
+        var matched = [1]Matched{.{ .block = &block, .source = .{ .origin = .author, .tree_depth = 1, .tree_scope = .{ .serial = 7 } } }};
+        var dependencies: css.cascade.Dependencies = .{};
+        const style = try css.cascade.cascade(.{ .allocator = allocator, .parent = root, .dependencies = &dependencies, .families_keep_trees = false }, &matched);
+        defer style.release();
+        const lookup: Lookup = .{ .key = keyOf(&matched, null, root), .generation = generation, .matched = &matched, .parent = root };
+        cache.add(lookup, dependencies, style);
+        try testing.expect(cache.find(lookup) == style);
+        matched[0].source.tree_scope.serial = 8;
+        try testing.expectEqual(lookup.key, keyOf(&matched, null, root));
+        try testing.expectEqual(case[1], cache.find(lookup) != null);
+    }
 }
 
 test "a full key keeps its entries, for styles that can serve hits too: parents that share the key differ only in what explicit inheritance reads" {

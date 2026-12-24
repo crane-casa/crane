@@ -6145,6 +6145,7 @@ inline fn contextOf(res: *Resolution, providers: *Providers, element: *runtime.I
         .registered = res.registered,
         // CSS Mixins 1 §3: the custom functions, tree-scoped.
         .custom_functions = .{ .context = &providers.functions, .find = FunctionLookup.find },
+        .families_keep_trees = false,
         // HTML 15.5.16: a select and its picker support base appearance.
         .appearance_support = appearanceSupport(element, pseudo),
         // A legend's computed display is blockified (css.cascade adjust).
