@@ -571,6 +571,8 @@ pub const RuleData = struct {
     /// What its bucket proves of its subject compound (`Cover`): 0 when
     /// the compound is matched in full.
     cover: u8 = 0,
+    /// The states that its subject has to be in.
+    own_states: @import("../selector_matching.zig").OwnStates = .{},
 };
 
 /// Bucket coverage (lane sel667, GitHub #667, [ruling sel667-1] B2c;
@@ -1654,6 +1656,7 @@ const Compiler = struct {
                 .starting = self.starting,
                 .scope = self.scope,
                 .ancestor_hashes = .ofComplex(complex),
+                .own_states = .of(&complex.compound),
             });
             if (self.starting) self.contents.starting_rules = true;
             if (namesAny(complex)) {

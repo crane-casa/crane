@@ -6739,7 +6739,7 @@ noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.
         const rule = again.rule;
         if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
         if (made == null) made = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
-        if (matchesUnscoped(&made.?, node, rule, again.covered)) try res.matched.append(res.allocator, answers.matched[again.at]);
+        if (made.?.isIn(node, rule.own_states) and matchesUnscoped(&made.?, node, rule, again.covered)) try res.matched.append(res.allocator, answers.matched[again.at]);
     }
     try res.matched.appendSlice(res.allocator, answers.matched[from..]);
     for (answers.generated) |step| {
@@ -6747,7 +6747,7 @@ noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.
         if (generated.has(name)) continue;
         if (step.retest) {
             if (made == null) made = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
-            if (!made.?.matchesCandidate(node, step.rule.complex, name)) continue;
+            if (!made.?.isIn(node, step.rule.own_states) or !made.?.matchesCandidate(node, step.rule.complex, name)) continue;
         }
         noteGenerated(&generated, name);
     }
@@ -7236,7 +7236,7 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         // otherwise give every element both).
         if (!std.mem.eql(u8, name, "marker") and !declaresContent(rule.block)) continue;
         if (recording) matcher.matcher.state_reads.?.beyond_path = false;
-        const holds = rule.scope != null or matcher.matchesCandidate(node, rule.complex, name);
+        const holds = matcher.isIn(node, rule.own_states) and (rule.scope != null or matcher.matchesCandidate(node, rule.complex, name));
         if (recording) {
             const retest = matcher.matcher.state_reads.?.beyond_path;
             if (holds or retest) try noteGeneratedStep(res, rule, retest);
@@ -7511,6 +7511,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
             // A scoped rule's answer is its scoping roots'.
             res.sharing.?.memo.refuse = true;
         }
+        if (!matcher.isIn(node, rule.own_states)) continue;
         if (res.container_probe) |probe| probe.pending = false;
         // A rule with no @media or @container around it - most - holds with
         // no call (lane sel667, GitHub #667, [ruling sel667-1] B1b).
@@ -7577,7 +7578,8 @@ fn recordRule(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: 
     reads.beyond_path = false;
     res.container_read = false;
     const covered = sheet_mod.Cover.covers(rule.cover, cover_allows);
-    const holds = (if (rule.condition) |condition| contents.candidateHolds(condition, &res.active.media, res.containerQueries()) else true) and
+    const holds = matcher.isIn(node, rule.own_states) and
+        (if (rule.condition) |condition| contents.candidateHolds(condition, &res.active.media, res.containerQueries()) else true) and
         matchesUnscoped(matcher, node, rule, covered);
     const retest = reads.beyond_path or res.container_read;
     if (!holds and !retest) return;

@@ -2693,6 +2693,30 @@ pub const Languages = struct {
     }
 };
 
+/// States that few elements are in, of those that a subject compound requires
+/// by a pseudo-class of its own: `a.x:hover`, not `a:not(:hover)`
+/// (`StyleMatcher.isIn`).
+pub const OwnStates = packed struct(u8) {
+    hover: bool = false,
+    active: bool = false,
+    visited: bool = false,
+    _: u5 = 0,
+
+    pub fn of(compound: *const CompoundSelector) OwnStates {
+        var states: OwnStates = .{};
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .PseudoClass => |*pseudo| switch (pseudo.kind) {
+                .Hover => states.hover = true,
+                .Active => states.active = true,
+                .Visited => states.visited = true,
+                else => {},
+            },
+            else => {},
+        };
+        return states;
+    }
+};
+
 /// The :has() results of one extent in which no element's tree, attributes
 /// or states can change (GitHub #622): a document's style update and every
 /// TreeStyleReader scope open on it (a layout pass, a whole-tree read).
@@ -3221,6 +3245,10 @@ noinline fn recordStructure(reads: *StateReads, node: *NodeBase, read: Structure
 /// is the root element, as for a style sheet's rules).
 pub const StyleMatcher = struct {
     matcher: Matcher,
+    /// Of the element whose rules are matched: the states that it was asked
+    /// for, and those that it is in (`isIn`).
+    asked: OwnStates = .{},
+    in_states: OwnStates = .{},
 
     /// For `element`, in the tree it is in - its document, or the shadow
     /// tree it is in (whose host is featureless to it, CSS Scoping 3.1.1).
@@ -3241,6 +3269,34 @@ pub const StyleMatcher = struct {
         matcher.state_reads = reads;
         matcher.has_cache = has_cache;
         return .{ .matcher = matcher };
+    }
+
+    /// Whether `node`, the element whose rules this matches, is in `states`,
+    /// which a rule's subject requires: asked before anything else of the
+    /// rule, whose other parts are matched in the order they are written in.
+    /// A sheet has a rule for a link under the pointer, one for a pressed one
+    /// and one for a visited one beside every rule for a link, and no element
+    /// is in one of these but a few (GitHub #1086).
+    pub inline fn isIn(self: *StyleMatcher, node: *NodeBase, states: OwnStates) bool {
+        return @as(u8, @bitCast(states)) == 0 or self.askStates(node, states);
+    }
+
+    /// Each state is read from the document once for all the rules, and noted
+    /// as read for each of them, as its pseudo-class does.
+    noinline fn askStates(self: *StyleMatcher, node: *NodeBase, states: OwnStates) bool {
+        const matcher = &self.matcher;
+        inline for (.{ "visited", "hover", "active" }, .{ .Visited, .Hover, .Active }) |name, kind| {
+            if (@field(states, name)) {
+                if (matcher.state_reads) |reads| recordPseudoClassRead(reads, node, kind);
+                if (!@field(self.asked, name)) {
+                    const data = matcher.dataOfIn(node) orelse return false;
+                    @field(self.asked, name) = true;
+                    @field(self.in_states, name) = matcher.matchesPseudoClass(node, data, kind);
+                }
+                if (!@field(self.in_states, name)) return false;
+            }
+        }
+        return true;
     }
 
     /// For the shadow host `host`, matched against the rules of its shadow
