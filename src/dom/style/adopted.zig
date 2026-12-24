@@ -31,9 +31,6 @@ pub const AdoptedSheets = struct {
     /// WebKit's has its array in a member (adopted_style_sheets_,
     /// m_adoptedStyleSheets), whose list both of them keep natively.
     array: ?*engine.ObservableArray = null,
-    /// There was no memory for a change of the backing list: these are not its
-    /// records, of which no change says that any stayed.
-    behind: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) AdoptedSheets {
         return .{ .allocator = allocator };
@@ -52,15 +49,12 @@ pub const AdoptedSheets = struct {
     /// are held. The list's buffer is kept (GitHub #659: a set allocated a new one
     /// every time): the new records are held first, after the old ones, so a sheet
     /// in both never drops to no reference; then the old ones are let go and the
-    /// new moved down.
+    /// new moved down. With no memory for them it has none, so that the next change
+    /// finds each of the list's again.
     fn replace(self: *AdoptedSheets, owner: *runtime.Instance, values: []const *runtime.Instance, first: usize, left: *const fn (owner: *runtime.Instance, old: []const *SheetRecord, now: [2][]const *SheetRecord) void) bool {
         const old_len = self.records.items.len;
-        const stay = if (self.behind) 0 else @min(first, old_len, values.len);
-        self.records.ensureUnusedCapacity(self.allocator, values.len - stay) catch {
-            self.behind = true;
-            return false;
-        };
-        self.behind = false;
+        const stay = @min(first, old_len, values.len);
+        self.records.ensureUnusedCapacity(self.allocator, values.len - stay) catch return self.replace(owner, &.{}, 0, left);
         // Each sheet's record is found once (GitHub #678).
         for (values[stay..]) |value| if (hooks.sheetRecordOf(value)) |record| self.records.appendAssumeCapacity(record);
         const old = self.records.items[stay..old_len];
