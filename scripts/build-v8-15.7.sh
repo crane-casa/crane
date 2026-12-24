@@ -125,8 +125,14 @@
 # reads the traps out of the machine code, asks the line tables where they are from - file, line, the text there, what
 # it was inlined into - and then takes the line tables out of the archives, which are as large as without them.
 # checks.tsv is that list, about 60,000 places; it lies beside the archives and in the symbols package of a release, and
-# `zig build crash-symbols` reads it (tools/crash_lines.zig; docs/building.md, "A crash of a release"). No unwind table is
-# left out, as that switch has it in Chrome: Crane's own traces walk through V8's frames.
+# `zig build crash-symbols` reads it (tools/crash_lines.zig; docs/building.md, "A crash of a release").
+#
+# UNWIND TABLES. Crane's own traces walk through V8's frames - a panic's, a crash's, a leak's in a test - so each
+# function has its entry in the table. That switch of Chrome's leaves the tables out: not here (exclude_unwind_tables).
+# And clang makes none for arm64 Macs where C++ has no exceptions, in no build of V8's: Chrome's crash reporter walks
+# by the frame pointers there. Zig's Mach-O linker gives a function without an entry that of the function before it, so
+# that a trace which met V8's C++ said one frame ten thousand times, or was right by luck. Hence -funwind-tables there;
+# step verify counts the entries. They are data that nothing but a trace reads.
 #
 # HIDDEN SYMBOLS. A monolith's own objects are compiled with every symbol visible to other libraries (gni/v8.gni), so
 # that each read of one of V8's variables goes through a table. Chrome's V8 is compiled with them hidden, and so is
@@ -285,6 +291,9 @@ fi
 
 # V8's own symbols hidden, as in Chrome ("HIDDEN SYMBOLS").
 [ "$V8_PROFILE" != published ] || export CCC_OVERRIDE_OPTIONS="${CCC_OVERRIDE_OPTIONS:-#} s/-fvisibility=default/-fvisibility=hidden/"
+
+# An entry in the unwind table for each function ("UNWIND TABLES").
+[ "$HOST_OS-$TARGET_CPU" != mac-arm64 ] || export CCC_OVERRIDE_OPTIONS="${CCC_OVERRIDE_OPTIONS:-#} +-funwind-tables"
 
 # The profiles ("THE PROFILES"): what each file is called, and its SHA-256 as it is served.
 BUILTINS_PROFILE_URL="https://storage.googleapis.com/chromium-v8-builtins-pgo/by-version/$V8_TAG/x64.profile"
@@ -945,6 +954,17 @@ icu_major() {
   sed -n 's/^#define U_ICU_VERSION_MAJOR_NUM \([0-9][0-9]*\)$/\1/p' "$V8/third_party/icu/source/common/unicode/uvernum.h"
 }
 
+# On a Mac each function of the monolith has its entry in the unwind table ("UNWIND TABLES"), 32 bytes in its object. The
+# builtins have none: they are one piece of machine code, which its own object leaves without an entry, and a trace goes on
+# by the frame pointers there.
+unwind_entries() {
+  local functions entries
+  functions=$("$LLVM/bin/llvm-nm" --defined-only libv8_monolith.a 2> /dev/null | grep -E ' [Tt] ' | grep -v -c -E ' _?(Builtins_|ltmp)' || true)
+  entries=$("$LLVM/bin/llvm-objdump" --section-headers libv8_monolith.a | awk '$2 == "__compact_unwind" {print $3}' | python3 -I -c 'import sys; print(sum(int(size, 16) for size in sys.stdin) // 32)')
+  echo "   libv8_monolith.a: $functions functions, $entries entries in the unwind table"
+  [ $(( entries * 100 )) -ge $(( functions * 95 )) ] || die "functions of the monolith have no entry in the unwind table (UNWIND TABLES)"
+}
+
 step_verify() {
   check_stop verify
   if [ "$V8_LINK" = dynamic ]; then
@@ -1007,6 +1027,7 @@ step_verify() {
   done
   [ "$crel_bad" = 0 ] || die "an archive member carries CREL relocations, which Zig's ELF linker does not apply (ELF RELOCATIONS)"
   [ "$bad" = 0 ] || die "an archive names another C++ library than Chromium's std::__Cr"
+  [ "$HOST_OS" != mac ] || unwind_entries
   libcxx_consumer_flags > "$V8/$OUT/libcxx-flags.txt"
   log "libc++ consumer flags ($(wc -l < "$V8/$OUT/libcxx-flags.txt" | tr -d ' ') lines):"
   sed 's/^/   /' "$V8/$OUT/libcxx-flags.txt"
