@@ -1,7 +1,7 @@
-//! The optimize mode of the V8 snapshot generator: one fixed mode, whatever
-//! -Doptimize says. A helper of the V8 adapter's build side
-//! (../engine_build.zig `addStartupData`, which declares
-//! -Dsnapshot-generator-optimize).
+//! How the V8 snapshot generator is built: one fixed optimize mode, whatever
+//! -Doptimize says, and no debug information. A helper of the V8 adapter's
+//! build side (../engine_build.zig `addStartupData`, whose options are
+//! -Dsnapshot-generator-optimize and -Dsnapshot-generator-strip).
 //!
 //! The generator (src/runtime/engines/v8/snapshot_generator.zig) is a
 //! build-time tool that runs once per build and writes crane_snapshot.bin.
@@ -31,6 +31,27 @@
 //! (external-reference-encoder.cc), where the Debug generator names every
 //! callback by its own. `-Dsnapshot-generator-optimize` builds another for a
 //! diagnosis.
+//!
+//! It has no debug information (lane nightly1, 2026-12-24). Every build that
+//! makes a program or runs the tests compiles this one first, runs it once
+//! and never again, and where LLVM compiles it - every Debug build but
+//! x86-64's, which has Zig's own backend - most of the work was to describe
+//! the program to a debugger that nobody starts. Its compile, in seconds of
+//! processor time and peak memory:
+//!
+//!                     with debug information      without
+//!   arm64 Linux       861 s, 17 GB                105 s, 8.6 GB
+//!   arm64 macOS       579 s, 14 GB                 82 s, 6.5 GB
+//!   x86-64 Linux       94 s, 4.3 GB               101 s, 2.5 GB
+//!
+//! The blob is the same byte for byte in both forms on each of the three:
+//! V8 names a callback by its place in the table, and debug information
+//! moves none. What is lost is the line numbers of a generator that fails;
+//! its log names the step that failed all the same
+//! (../snapshot_generator_log.zig), and -Dsnapshot-generator-strip=false
+//! brings the numbers back. A -Dsanitize-thread build keeps them, because a
+//! race report names lines (its tests keep theirs too, whatever
+//! -Dstrip-tests says).
 //!
 //! std-only, so the test step pins it (v8-build-snapshot_generator_mode:
 //! the adapter's `facts.build_tests`).
@@ -63,8 +84,7 @@ pub fn sanitizeC(mode: Mode) ?std.zig.SanitizeC {
 /// -Dsnapshot-generator-strip, if given. `thread_checked`: the build is a
 /// -Dsanitize-thread one.
 pub fn strips(option: ?bool, thread_checked: bool) bool {
-    _ = thread_checked;
-    return option orelse false;
+    return option orelse !thread_checked;
 }
 
 const testing = std.testing;
