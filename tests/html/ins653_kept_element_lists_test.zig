@@ -103,7 +103,7 @@ test "a table's lists say what the tree is after each change of it" {
         \\  const named = now.find((n) => n.id === 'y');
         \\  if (list.y !== named || list.namedItem('y') !== (named ?? null)) throw new Error(`${what}: name`);
         \\};
-        \\let seed = 11; const draw = (n) => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) % n;
+        \\let seed = 11; const draw = (n) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >>> 12) % n;
         \\const names = ['thead', 'tbody', 'tbody', 'tfoot', 'tr', 'tr', 'tr', 'td', 'th', 'caption', 'i'];
         \\const make2 = () => { const name = names[draw(names.length)], e = draw(12) ? document.createElement(name) : document.createElementNS('urn:x', name); if (!draw(5)) e.id = 'y'; return e; };
         \\const tables = [document.createElement('table'), document.createElement('table')], all = [...tables];
@@ -137,7 +137,7 @@ test "labels says which labels are its control's after each change" {
         \\const roots = [place, shadow, document.createElement('section')], ids = ['x', 'y', ''], tags = ['input', 'select', 'button', 'input', 'span'];
         \\const labels = Array.from({ length: 5 }, () => document.createElement('label')), controls = tags.map((t) => document.createElement(t));
         \\const kept = controls.map((c) => c.labels);
-        \\let seed = 5; const draw = (n) => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) % n;
+        \\let seed = 5; const draw = (n) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >>> 12) % n;
         \\let some = 0;
         \\for (let step = 0; step < 2000; step++) {
         \\  const c = controls[draw(controls.length)], l = labels[draw(labels.length)];

@@ -59,7 +59,7 @@ test "childNodes and children have no instance, on whatever kind of node" {
         try page.expectText(try std.fmt.bufPrint(&buffer, "((n) => [n.children === n.children, n.children instanceof HTMLCollection, n.children !== n.childNodes, n.children.length === n.childElementCount].join())({s})", .{node}), "true,true,true,true");
     }
     // Every other list of the two interfaces has one.
-    for ([_][]const u8{ "p.querySelectorAll('b')", "p.getElementsByTagName('b')", "document.forms", "document.createElement('input').labels" }) |list| try testing.expect(try page.hasInstance(list));
+    for ([_][]const u8{ "p.querySelectorAll('b')", "p.getElementsByTagName('b')", "document.forms", "document.createElement('select').options" }) |list| try testing.expect(try page.hasInstance(list));
 }
 
 test "what script reads of either is what it reads of a list with an instance" {

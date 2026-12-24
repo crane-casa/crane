@@ -1818,11 +1818,20 @@ pub const LayoutNodeKind = enum(u8) { none = 0, document = 1, element = 2, text 
 /// An element's namespace, for HTML's rendering section (LayoutSource.name).
 pub const LayoutNamespace = enum(u8) { other = 0, html = 1, svg = 2, mathml = 3 };
 
+/// The longest length of a layout, in px. CSS Values 4 10.9.2: infinities are
+/// "clamped to the minimum or maximum value allowed in the context", and which one
+/// that is, is the renderer's to say (5.1: "implementations have finite
+/// capacity"). 2^25, as in Blink and WebKit, whose LayoutUnit ends there (Gecko's
+/// nscoord does at 17,895,697); an f64 of that size is exact to a millionth of a
+/// pixel, and so are the sums and differences of positions.
+pub const max_layout_length: f64 = 1 << 25;
+
 /// A computed size, margin, padding or inset (CSS Values 4 <length-percentage>,
 /// CSS Sizing 3's keywords): `.length` is `px + percent% of the basis` - a
 /// length has no percentage, a percentage no px, a computed calc() both, and
 /// `has_percent` says whether the value depends on its basis at all (a
-/// calc(10px + 0%) does: CSS 2 10.5 treats it as a percentage).
+/// calc(10px + 0%) does: CSS 2 10.5 treats it as a percentage). Both numbers are
+/// finite and within `max_layout_length`, as every length of a LayoutStyle is.
 pub const LayoutLength = extern struct {
     kind: Kind = .auto,
     has_percent: bool = false,

@@ -33,20 +33,23 @@ const Kind = struct {
     makes: []const []const u8 = &.{ "doc.createElement('div')", "doc.createElementNS('http://www.w3.org/2000/svg', 'g')", "doc.createElementNS('http://www.w3.org/1998/Math/MathML', 'mi')" },
     /// A change made through `object`, one of this kind that is all the page has of its element, and what `element` says then.
     change: []const u8,
+    /// Its hold is the element's own word while the element has nothing else (dom.node_rare_data `lone_holds`).
+    alone: bool = true,
 };
 const kinds = [_]Kind{
     .{ .attribute = "classList", .interface = "DOMTokenList", .field = .class_list_object, .change = "object.add('y'), element.className === 'y'" },
     .{ .attribute = "attributes", .interface = "NamedNodeMap", .field = .attributes_object, .change = "object.removeNamedItem('id').value === 'x' && element.id === ''" },
     .{ .attribute = "dataset", .interface = "DOMStringMap", .field = .dataset_object, .change = "object.y = 1, element.getAttribute('data-y') === '1'" },
-    .{ .attribute = "relList", .interface = "DOMTokenList", .field = .rel_list_object, .tag = "a", .makes = &.{ "doc.createElement('a')", "doc.createElement('area')", "doc.createElement('link')", "doc.createElement('form')", "doc.createElementNS('http://www.w3.org/2000/svg', 'a')" }, .change = "object.add('y'), element.rel === 'y'" },
+    .{ .attribute = "relList", .interface = "DOMTokenList", .field = .own_list_object, .tag = "a", .makes = &.{ "doc.createElement('a')", "doc.createElement('area')", "doc.createElement('link')", "doc.createElement('form')", "doc.createElementNS('http://www.w3.org/2000/svg', 'a')" }, .change = "object.add('y'), element.rel === 'y'" },
     .{ .attribute = "part", .interface = "DOMTokenList", .field = .part_object, .change = "object.add('y'), element.getAttribute('part') === 'y'" },
     // A node's lists of its children, which say what the tree is (lane sel667).
     .{ .attribute = "childNodes", .interface = "NodeList", .field = .child_nodes_object, .change = "element.append('t'), object.length === 1 && object[0] === element.firstChild" },
     .{ .attribute = "children", .interface = "HTMLCollection", .field = .children_object, .change = "element.append('t', doc.createElement('i')), object.length === 1 && object.item(0) === element.lastChild" },
     // The lists that one kind of element has, each in the word that is for what is of one kind of element (lane ins653, GitHub #963).
-    .{ .attribute = "rows", .interface = "HTMLCollection", .field = .rel_list_object, .tag = "table", .makes = &.{ "doc.createElement('table')", "doc.createElement('tbody')" }, .change = "element.append('t', doc.createElement('tr')), object.length === 1 && object[0] === element.lastChild" },
-    .{ .attribute = "cells", .interface = "HTMLCollection", .field = .rel_list_object, .tag = "tr", .makes = &.{"doc.createElement('tr')"}, .change = "element.append('t', doc.createElement('td')), object.length === 1 && object.item(0) === element.lastChild" },
-    .{ .attribute = "labels", .interface = "NodeList", .field = .rel_list_object, .tag = "input", .makes = &.{ "doc.createElement('input')", "doc.createElement('button')", "doc.createElement('meter')", "doc.createElement('output')", "doc.createElement('progress')", "doc.createElement('select')", "doc.createElement('textarea')" }, .change = "doc.createElement('label').append(element), object.length === 1 && object[0] === element.parentNode" },
+    .{ .attribute = "rows", .interface = "HTMLCollection", .field = .own_list_object, .tag = "table", .makes = &.{ "doc.createElement('table')", "doc.createElement('tbody')" }, .change = "element.append('t', doc.createElement('tr')), object.length === 1 && object[0] === element.lastChild" },
+    .{ .attribute = "cells", .interface = "HTMLCollection", .field = .own_list_object, .tag = "tr", .makes = &.{"doc.createElement('tr')"}, .change = "element.append('t', doc.createElement('td')), object.length === 1 && object.item(0) === element.lastChild" },
+    .{ .attribute = "tBodies", .interface = "HTMLCollection", .field = .more_list_object, .tag = "table", .makes = &.{"doc.createElement('table')"}, .change = "element.append(doc.createElement('tr'), doc.createElement('tbody')), object.length === 1 && object[0] === element.lastChild", .alone = false },
+    .{ .attribute = "labels", .interface = "NodeList", .field = .own_list_object, .tag = "input", .makes = &.{ "doc.createElement('input')", "doc.createElement('button')", "doc.createElement('meter')", "doc.createElement('output')", "doc.createElement('progress')", "doc.createElement('select')", "doc.createElement('textarea')" }, .change = "doc.createElement('label').append(element), object.length === 1 && object[0] === element.parentNode" },
 };
 
 const WindowHost = struct {
@@ -230,7 +233,7 @@ test "node650 kept: each is one object with no instance, whatever family the ele
             try testing.expect(!try page.hasInstance(comptime of(kind, "e.@")));
             try testing.expectEqual(before + 1, page.holds());
             try testing.expect(!holdOf(element, kind).?.isEmpty());
-            try testing.expectEqual(@as(usize, 0), blockBytes(element));
+            try testing.expectEqual(kind.alone, blockBytes(element) == 0);
             try page.expect("e." ++ kind.attribute ++ " === e." ++ kind.attribute ++ " && e." ++ kind.attribute ++ " instanceof " ++ kind.interface ++
                 " && Object.getPrototypeOf(e." ++ kind.attribute ++ ") === " ++ kind.interface ++ ".prototype");
             try testing.expectEqual(before + 1, page.holds());

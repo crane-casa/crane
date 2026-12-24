@@ -326,6 +326,18 @@ static int start_hanging(crane_c_test *t, crane_c_server *server, crane_c_events
     return 0;
 }
 
+/* The same, asked for by the page: what it asks for after that takes its
+ * place. An address of the embedder's is the user's, and does not give way to
+ * a page's script (GitHub #985). */
+static int page_starts_hanging(crane_c_test *t, crane_c_events *events, crane_browser_t *b, crane_tab_id tab,
+                               size_t *from) {
+    char json[256];
+    *from = crane_c_event_count(events);
+    CHECK_OK(crane_c_eval(b, tab, "location.href = '/hang'; 1", 0, json, sizeof json));
+    WAIT_ANY(events, CRANE_EVENT_NAVIGATION_STARTED, tab, *from);
+    return 0;
+}
+
 CRANE_C_CASE(events_aborted_superseded_by_the_page) {
     crane_c_server *server = NULL;
     crane_c_events *events = NULL;
@@ -333,9 +345,31 @@ CRANE_C_CASE(events_aborted_superseded_by_the_page) {
     crane_tab_id tab = 0;
     CHECK_OK(page_tab(t, &server, &events, &b, &tab));
     size_t from = 0;
-    if (start_hanging(t, server, events, b, tab, &from)) return 1;
+    if (page_starts_hanging(t, events, b, tab, &from)) return 1;
     char json[256];
     CHECK_OK(crane_c_eval(b, tab, "location.href = '/a'; 1", 0, json, sizeof json));
+    WAIT_DETAIL_ANY(events, CRANE_EVENT_NAVIGATION_ABORTED, tab, CRANE_ABORT_SUPERSEDED, from);
+    WAIT_ANY(events, CRANE_EVENT_LOAD, tab, from);
+    CHECK_EVAL(b, tab, "document.title", "{\"type\":\"string\",\"value\":\"a\"}");
+    return 0;
+}
+
+CRANE_C_CASE(events_embedders_navigation_and_the_pages_script) {
+    crane_c_server *server = NULL;
+    crane_c_events *events = NULL;
+    crane_browser_t *b = NULL;
+    crane_tab_id tab = 0;
+    CHECK_OK(page_tab(t, &server, &events, &b, &tab));
+    size_t from = 0;
+    if (start_hanging(t, server, events, b, tab, &from)) return 1;
+    /* On its own the page ends nothing (GitHub #985). The evaluation after it
+     * runs behind whatever it would have queued. */
+    char json[256];
+    CHECK_OK(crane_c_eval(b, tab, "location.href = '/a'; history.back(); window.stop(); 1", 0, json, sizeof json));
+    CHECK_OK(crane_c_eval(b, tab, "new Promise(done => setTimeout(done))", CRANE_EVAL_AWAIT_PROMISE, json, sizeof json));
+    CHECK(crane_c_find(events, CRANE_EVENT_NAVIGATION_ABORTED, tab, from) < 0);
+    /* What the user makes it do takes the address's place. */
+    CHECK_OK(crane_c_eval(b, tab, "location.href = '/a'; 1", CRANE_EVAL_USER_ACTIVATION, json, sizeof json));
     WAIT_DETAIL_ANY(events, CRANE_EVENT_NAVIGATION_ABORTED, tab, CRANE_ABORT_SUPERSEDED, from);
     WAIT_ANY(events, CRANE_EVENT_LOAD, tab, from);
     CHECK_EVAL(b, tab, "document.title", "{\"type\":\"string\",\"value\":\"a\"}");
@@ -369,7 +403,7 @@ CRANE_C_CASE(events_aborted_superseded_by_a_traversal) {
     char url[128];
     CHECK_OK(crane_tab_navigate(b, tab, crane_c_server_url(server, "/a", url, sizeof url), CRANE_READY_COMPLETE, NULL));
     size_t from = 0;
-    if (start_hanging(t, server, events, b, tab, &from)) return 1;
+    if (page_starts_hanging(t, events, b, tab, &from)) return 1;
     char json[256];
     CHECK_OK(crane_c_eval(b, tab, "history.back(); 1", 0, json, sizeof json));
     WAIT_DETAIL_ANY(events, CRANE_EVENT_NAVIGATION_ABORTED, tab, CRANE_ABORT_SUPERSEDED, from);
@@ -383,7 +417,7 @@ CRANE_C_CASE(events_aborted_stopped) {
     crane_tab_id tab = 0;
     CHECK_OK(page_tab(t, &server, &events, &b, &tab));
     size_t from = 0;
-    if (start_hanging(t, server, events, b, tab, &from)) return 1;
+    if (page_starts_hanging(t, events, b, tab, &from)) return 1;
     char json[256];
     CHECK_OK(crane_c_eval(b, tab, "window.stop(); 'stopped'", 0, json, sizeof json));
     WAIT_DETAIL_ANY(events, CRANE_EVENT_NAVIGATION_ABORTED, tab, CRANE_ABORT_STOPPED, from);

@@ -144,5 +144,6 @@ test "an absent owner algorithm fails without dereferencing an instance" {
     defer override.restore();
     var document: runtime.Instance = undefined;
     try std.testing.expectError(error.InvalidStateError, ownerDocument(&document));
-    try std.testing.expectError(error.InvalidStateError, setHost(&document, &document));
+    var node: NodeBase = undefined;
+    try std.testing.expectError(error.InvalidStateError, setHost(&node, &node));
 }
