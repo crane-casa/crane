@@ -62,6 +62,7 @@ const MediaQueryList = css.media_queries.MediaQueryList;
 const MediaValues = css.media_queries.MediaValues;
 pub const Rule = rules_mod.Rule;
 pub const ObjectLink = rules_mod.ObjectLink;
+const objects = @import("objects.zig");
 
 /// What a sheet is parsed with, captured when it is created.
 pub const ParseMode = struct {
@@ -96,6 +97,10 @@ pub const SheetRecord = struct {
     /// CSSOM "owner node": the element the sheet is associated with, a raw
     /// back link (the element holds this record); null once removed.
     owner_node: ?*runtime.Instance = null,
+    /// Where the sheet is among those of its document's owners: its entry's
+    /// rank in the style engine's list (engine.zig `SheetOwner`), which holds
+    /// a count of it; 0 while it is in none.
+    owner_rank: u64 = 0,
     /// CSSOM "owner CSS rule": the @import rule whose sheet this is, a raw
     /// back link (the rule holds this record); its parent sheet is this
     /// sheet's "parent CSS style sheet".
@@ -133,9 +138,11 @@ pub const SheetRecord = struct {
     constructed: bool = false,
     disallow_modification: bool = false,
     /// Every rule in it was asked, and none can load a resource (`mayLoad`),
-    /// or none declares a transition or an animation (`mayAnimate`).
+    /// none declares a transition or an animation (`mayAnimate`), or none sets a
+    /// scroll-margin or a scroll-padding (`maySetScrollSides`).
     loads_nothing: bool = false,
     animates_nothing: bool = false,
+    no_scroll_sides: bool = false,
     constructor_document: ?*runtime.Instance = null,
     constructor_document_generation: u64 = 0,
     mode: ParseMode = .{},
@@ -159,6 +166,12 @@ pub const SheetRecord = struct {
     contents_version: u64 = 1,
     /// The CSSStyleSheet object made for this sheet.
     object: ObjectLink = .{},
+    /// A walk names that object's wrapper to the collector (objects.zig `View.enterSheet`).
+    object_is_named: bool = false,
+    /// The object that lists its rules, `cssRules` (objects.zig `sheetRules`).
+    list: ?*objects.View = null,
+    /// The objects of its rules, with that one, that live, in no order: each holds the sheet.
+    views: std.ArrayList(*objects.View) = .empty,
     /// The number DevTools names this sheet by (its CSS.StyleSheetId,
     /// "style-sheet-<process>-<n>": src/devtools/style_sheet_ids.zig), given
     /// the first time DevTools names it; 0 until then. Blink keeps it in a
@@ -244,6 +257,9 @@ pub const SheetRecord = struct {
         self.refs -= 1;
         if (self.refs > 0) return;
         self.dropCompiled();
+        // (Each object of the sheet's held it.)
+        invariant.assert(self.views.items.len == 0 and self.list == null, @src());
+        self.views.deinit(self.allocator);
         for (self.import_slots.items) |slot| if (slot) |r| r.unref();
         self.import_slots.deinit(self.allocator);
         if (self.rules) |*list| {
@@ -287,6 +303,7 @@ pub const SheetRecord = struct {
     pub fn changed(self: *SheetRecord) void {
         self.loads_nothing = false;
         self.animates_nothing = false;
+        self.no_scroll_sides = false;
         self.tellOfChange();
     }
 
@@ -297,6 +314,7 @@ pub const SheetRecord = struct {
     pub fn ruleChanged(self: *SheetRecord, rule: *Rule) void {
         if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
         if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
+        if (self.no_scroll_sides and @import("engine.zig").ruleSetsScrollSides(rule)) self.no_scroll_sides = false;
         self.tellOfChange();
     }
 
@@ -344,6 +362,18 @@ pub const SheetRecord = struct {
         }
         if (@import("engine.zig").sheetDeclaresAnimations(self)) return true;
         self.animates_nothing = self.keepsAnswers();
+        return false;
+    }
+
+    /// Whether a rule of the sheet sets a scroll-margin or a scroll-padding, as
+    /// `mayLoad`.
+    pub fn maySetScrollSides(self: *SheetRecord) bool {
+        if (self.no_scroll_sides) {
+            if (builtin.mode == .debug and self.isSmall() and @import("engine.zig").sheetSetsScrollSides(self)) invariant.fail(@src(), "a sheet that is said to set no scroll margin does");
+            return false;
+        }
+        if (@import("engine.zig").sheetSetsScrollSides(self)) return true;
+        self.no_scroll_sides = self.keepsAnswers();
         return false;
     }
 

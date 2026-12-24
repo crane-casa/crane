@@ -187,6 +187,13 @@ pub const InternalState = struct {
         value: *runtime.Instance,
         edge: @import("dom").same_object.Traced = .{ .slot = .{ .name = "crypto" } },
     } = null,
+    /// Prioritized Task Scheduling 4.1.1: this global's Scheduler, traced for
+    /// its whole lifetime.
+    scheduler: ?struct {
+        owner: *runtime.Instance,
+        value: *runtime.Instance,
+        edge: @import("dom").same_object.Traced = .{ .slot = .{ .name = "scheduler" } },
+    } = null,
     /// Trusted Types 4.1: this global's trusted type policy factory, traced
     /// for its whole lifetime.
     trusted_types: ?struct {
@@ -304,6 +311,7 @@ pub const InternalState = struct {
         // (dom.deferred_fetches: the unloading cleanup steps sent them).
         self.fetch_group.deinit();
         if (self.crypto) |*crypto| crypto.edge.release(crypto.owner);
+        if (self.scheduler) |*scheduler| scheduler.edge.release(scheduler.owner);
         if (self.own_performance) |*performance| performance.edge.release(performance.owner);
         if (self.trusted_types) |*factory| factory.edge.release(factory.owner);
         // The children traced from the global object need nothing here: the
@@ -455,8 +463,10 @@ pub fn installHooks() void {
             .performance = &settingsPerformance,
             .crypto = &settingsCrypto,
             .trusted_types = &settingsTrustedTypes,
+            .scheduler = &settingsScheduler,
         },
         .time_origin = &settingsTimeOrigin,
+        .made_scheduler = &madeScheduler,
         .cookie_jar = &settingsCookieJar,
         .policy_container = &settingsPolicyContainer,
         .referrer_source = &settingsReferrerSource,
@@ -1058,6 +1068,28 @@ fn settingsCrypto(instance: *runtime.Instance) anyerror!*runtime.Instance {
         return err;
     };
     return crypto;
+}
+
+/// Prioritized Task Scheduling 4.1.1: one Scheduler per global, reached
+/// through the settings hook. "Initialized as a new Scheduler", it is made
+/// when it is first asked for: nobody can tell.
+fn settingsScheduler(instance: *runtime.Instance) anyerror!*runtime.Instance {
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    if (internal.scheduler) |scheduler| return scheduler.value;
+    const scheduler = try interfaces.Scheduler.init(internal.allocator, instance.ctx);
+    internal.scheduler = .{ .owner = instance, .value = scheduler };
+    // Kept only once the edge is drawn (lane traceerr1).
+    internal.scheduler.?.edge.hold(instance, scheduler) catch |err| {
+        internal.scheduler = null;
+        runtime.gc.releaseOwned(scheduler);
+        return err;
+    };
+    return scheduler;
+}
+
+fn madeScheduler(instance: *runtime.Instance) ?*runtime.Instance {
+    const internal = getInternal(instance) orelse return null;
+    return if (internal.scheduler) |scheduler| scheduler.value else null;
 }
 
 /// Trusted Types 4.1: one trusted type policy factory per global, reached
@@ -3252,10 +3284,8 @@ fn fireTransferEvent(target: *runtime.Instance, event_type: []const u8, data: ru
         runtime.DOMString.initInterned(event_type),
         webidl.Opt(dictionaries.MessageEventInit).passed(init_dict),
     ) catch return;
-    const generation = runtime.SlabAllocator.generationOf(event);
     // Fired by the user agent: trusted (DOM 2.10).
-    _ = @import("dom").fire_event.dispatchTrusted(target, event) catch {};
-    event.releaseIfUnwrapped(generation);
+    _ = @import("dom").fire_event.dispatchForgotten(target, event, .{}) catch {};
 }
 
 /// Steps 8.4 and 8.7: fire a UA MessageEvent with the sender's actual origin.
@@ -3274,20 +3304,7 @@ fn fireMessageEvent(target: *runtime.Instance, event_type: []const u8, data: run
         },
         .message_origin_record = origin_record,
     }) catch return;
-    const generation = runtime.SlabAllocator.generationOf(event);
-
-    _ = @import("dom").fire_event.dispatchTrusted(target, event) catch {};
-
-    // Who owns the event now. A GC during the dispatch may already have
-    // collected it, once the last listener let go of the wrapper - then its
-    // slot has moved on. A listener that kept it left a wrapper in the cache,
-    // and V8 frees it when that dies. Only an event nothing ever wrapped is
-    // still ours. Freeing it regardless is what this code used to do, and
-    // `await new Promise(r => addEventListener("message", r))` then read the
-    // event after it was gone.
-    if (runtime.SlabAllocator.generationOf(event) != generation) return;
-    if (engine.hasWrapper(event)) return;
-    runtime.Instance.deinit(event);
+    _ = @import("dom").fire_event.dispatchForgotten(target, event, .{}) catch {};
 }
 
 /// Operation: showDirectoryPicker
@@ -3927,7 +3944,16 @@ const InvokeIdleCallbacks = struct {
             // 3.2-3.3. "Let deadlineArg be a new IdleDeadline whose get
             // deadline time algorithm is getDeadline." "Invoke callback with
             // « deadlineArg » and "report"."
-            invokeIdleCallback(realm, entry.callback, .{ .period = self.period });
+            //
+            // Before and after it, Prioritized Task Scheduling 4.2.1: what a
+            // `scheduler.yield()` in the callback comes back to is background
+            // work, as the callback is. (Not for one whose timeout is over,
+            // which the page wants run whether anything is idle or not.)
+            {
+                const state: @import("dom").scheduling_state.Scope = .enter(realm, null, ._background_);
+                defer state.leave();
+                invokeIdleCallback(realm, entry.callback, .{ .period = self.period });
+            }
             entry.callback.release();
             // 3.4. "If window's list of runnable idle callbacks is not
             // empty, queue a task which performs the steps in the invoke

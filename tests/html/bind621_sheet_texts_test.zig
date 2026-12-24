@@ -41,6 +41,12 @@ test "a sheet's text asks the heap for what its rules are made of" {
         .{ 2, "/* one */ .a { /* two */ margin: 1px 2px; /* three */ }" },
         // A utility library names its classes after what they do: nine of ten of its rules have an escape in their selector.
         .{ 2, ".md\\\\:w-1\\\\/2:hover { width: 50% }" },
+        // A third of Pico's rules have a `:not()`; what is in it, and in `:is()` and `:where()`, is in the rule's own block too.
+        .{ 2, "a:not(.b, [c]):hover > d:is(e, .f) { color: red }" },
+        .{ 2, ":where(.a, .b:not(:last-child)) p { top: 0 }" },
+        // And what a component says of itself and of what is put into it.
+        .{ 2, ":host(.a[b]) .c { top: 0 }" },
+        .{ 2, "slot[name=d]::slotted(e.f) { top: 0 }" },
         // What a page has beside: colors are of the declaration, and a list of transforms, a text is a block more.
         .{ 2, ".a { color: rgba(1, 2, 3, .5); border-color: rgb(1 2 3) }" },
         .{ 3, ".a { transform: translate(1px, 2px) rotate(3deg) }" },

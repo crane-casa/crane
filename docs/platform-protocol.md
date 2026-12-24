@@ -674,6 +674,30 @@ the adapters; `check-impls-boundary` rejects any other import) implements every 
 built-in platform aliases it (the user, 2026-12-15: on in every build; `-Dplatform-without=layout` compiles
 its consumers out).
 
+**The top layer** (CSS Position 4 3; GitHub #1048). A popover that shows, a modal dialog and a fullscreen element have
+their box where the element is in the tree, with `LayoutStyle.top_layer`, and so does their `::backdrop`, a node of its
+own (`LayoutNodeKind.backdrop`) that `children` lists first. Such a box is in the viewport or the initial containing
+block whatever is around it, nothing around it clips or moves it, and it is painted after the page. In which order,
+the source's optional `topLayer(document)` says: a change of that moves no box and is reported by nobody, so a
+renderer asks each time that it needs the order.
+
+**Size containers** (CSS Conditional 5 5.1; GitHub #1046). `@container (width > 400px)` and `10cqw` are answered by the
+content box of a container, which is laid out by the styles around it and decides those in it. Nothing in the container
+makes its box another one (`size_containment` holds the axes that can be asked for), so there is an order, and a
+renderer keeps it within one pass. The box of an element with `LayoutStyle.size_container` is laid out as if it were
+empty, or with the boxes that it had; the renderer tells the source how large its content box is
+(`containerSized(document, node, has_box, width, height)`), when it is new, when it is another size, and when there is
+none any more; and only then it reads what is in the element: its children, their styles and text, its
+pseudo-elements. The source reports what another size makes different (`invalidateLayout`) before that call returns, and the
+pass goes on with that, a container in a container after the one around it, until nothing is left. So each style is
+computed once in an update, with the size that it is for, and a transition starts from what the page had. A node whose
+style the source cannot answer yet has none until then. Asked when nothing is left (`passEnds(document)`), the source says
+that nothing is, or that it reported what still waits, because the container that it waits for has no box; or that the
+whole document is to be read again: once in a document, when a style asks for a container's size for the first time.
+Until then no box is said to be a container, so that a page without such a style pays nothing. A source that sets no
+`size_container` leaves both null; a renderer calls both where they are set. Crane's side:
+src/dom/style/container_sizes.zig.
+
 **A pass that ran out of memory is not kept** (GitHub #635, [ruling lazy635-20]). A read Crane cannot make
 for lack of memory answers as if its node had nothing: a style read answers "no style" (so no box), the
 generated text answers empty, the pseudo-elements answer none. The source's optional
@@ -701,7 +725,7 @@ answers. Decision 19b's stopgap, which sized an img's box from facts Crane hande
 | `clientRects` | `(browser, document, node, allocator) Error![]Rect` | agent | getClientRects / getBoundingClientRect (union); empty with no box. |
 | `clipAround` | `(browser, document, node, within: LayoutNode) ?Clip` | agent, sync | The nearest box around the node's, in its containing block chain and before `within`'s (`.none`: the viewport), that does not show all of what is in it: its node, what it shows, in viewport coordinates, and whether it is a scroll container. IntersectionObserver and lazy loading clip a target to it; scrollIntoView(), a turn of the wheel and a key go through the scroll containers (GitHub #640). Null: there is none, or the node has no box. |
 | `scrollPosition`, `setScrollPosition` | `(browser, document, node) Point`, `(browser, document, node, point, behavior) void` | agent | scrollTop/Left, scrollTo; the viewport when node is the document. The renderer keeps the position (as Blink, Gecko and WebKit keep it on the rendering side), clamps a set to the scrolling area (CSSOM View "scroll an element" steps 2-3), keeps it across layouts and clamps it again to each, and gives client rects in viewport coordinates. Window's scrollX/scrollY and scroll()/scrollTo()/scrollBy() read and write the viewport's through it, Element's scrollTop/scrollLeft and scroll methods an element's own (GitHub #640): the origin for one whose box is no scroll container. It keeps an element's position while the element is in the document, over boxes that come and go, and tells Crane of one that a layout moved (`LayoutSource.scrolled`), which fires the events. |
-| `hitTest` | `(browser, document, point, targets: HitTargets, allocator) Error![]LayoutNode` | agent | elementFromPoint / elementsFromPoint (CSSOM View), and a pointer: `targets` `.pointer`. `.all` finds what a pointer passes through as well (`pointer-events: none`), which CDP's DOM.getNodeForLocation may ask for (GitHub #719). Empty with no layout. |
+| `hitTest` | `(browser, document, point, targets: HitTargets, allocator) Error![]LayoutNode` | agent | elementFromPoint / elementsFromPoint (CSSOM View), and a pointer: `targets` `.pointer`. `.all` finds what a pointer passes through as well (`pointer-events: none`), which CDP's DOM.getNodeForLocation may ask for (GitHub #719). An svg element whose box is at the point is among them whatever its `pointer-events` and its `visibility` are: a shape in it may take the pointer where it does not, and what is in a drawing Crane knows (GitHub #1096). Empty with no layout. |
 | `isRendered` | `(browser, document, node) bool` | agent | "being rendered" (HTML), innerText's rendered-text steps; false with no layout. |
 | `renderedText` | `(browser, document, node, allocator) Error!?[]u8` | agent | innerText's rendered text; null: Crane uses the spec's not-rendered steps (textContent). |
 | `viewport` | `(browser, tab) Viewport` | agent | width, height, devicePixelRatio, visual viewport - CSSOM View, media queries. Default: today's constants. |

@@ -86,7 +86,7 @@ pub fn byKey(document: *Instance, from: ?*Instance, key: []const u8, ctrl: bool,
 /// How much of a scrolling box `size` pixels long one page of it goes on by:
 /// what was at its end is at its start then (Blink's ScrollableArea: seven
 /// eighths, or all but 40 pixels where that is more, in whole pixels).
-fn pageStep(size: f64) f64 {
+pub fn pageStep(size: f64) f64 {
     return @floor(@max(size * 0.875, size - 40, 1));
 }
 

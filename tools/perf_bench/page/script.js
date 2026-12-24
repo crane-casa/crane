@@ -1,15 +1,18 @@
 // /performance/'s own script (tools/perf_bench/linux_report.zig puts it in the page). The page is whole without it: it
-// finds a test in the tables and shows a bar's exact number.
+// finds a test in the tables, by its name or its plain words, and shows a bar's exact number and a test's words.
 (() => {
   const $ = (id) => document.getElementById(id), tools = $("test-tools"), q = $("test-filter"), only = $("test-behind"), count = $("test-count");
   const tables = [...document.querySelectorAll("table.tests")];
-  for (const t of tables) t.order = [...t.tBodies[0].rows];
+  for (const t of tables) {
+    t.order = [...t.tBodies[0].rows];
+    for (const r of t.order) r.said = (r.cells[0].dataset.tip ?? r.cells[0].textContent).toLowerCase(); // its name and its words
+  }
   function show() {
     const text = q.value.trim().toLowerCase();
     for (const t of tables) {
       let n = 0;
       const rows = only.checked ? [...t.order].sort((a, b) => (b.dataset.gap ?? 0) - (a.dataset.gap ?? 0)) : t.order;
-      for (const r of rows) { r.hidden = !(r.cells[0].textContent.includes(text) && (!only.checked || r.dataset.gap > 1)); if (!r.hidden) n++; }
+      for (const r of rows) { r.hidden = !(r.said.includes(text) && (!only.checked || r.dataset.gap > 1)); if (!r.hidden) n++; }
       t.tBodies[0].append(...rows);
       if (t.offsetParent) count.textContent = n === 1 ? "1 test" : `${n} tests`;
     }

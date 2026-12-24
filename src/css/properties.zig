@@ -413,6 +413,10 @@ pub const Longhand = enum(u16) {
     scroll_marker_group,
     scroll_target_group,
     _webkit_box_orient,
+    _webkit_box_align,
+    _webkit_box_flex,
+    _webkit_box_ordinal_group,
+    _webkit_box_pack,
 
     // CSS Transforms 1/2: typed values, with host geometry left unresolved.
     transform,
@@ -1105,6 +1109,13 @@ const infos: [Longhand.count]Info = blk: {
         .{ .longhand = .scroll_marker_group, .inherited = false, .initial = Value.kw(.none), .grammar = .box_overflow },
         .{ .longhand = .scroll_target_group, .inherited = false, .initial = Value.kw(.none), .grammar = .keywords, .keywords = &.{ .none, .auto } },
         .{ .longhand = ._webkit_box_orient, .inherited = false, .initial = Value.kw(.horizontal), .grammar = .keywords, .keywords = &.{ .horizontal, .vertical, .inline_axis, .block_axis } },
+        // The old flexible box's others (GitHub #1094). Compat 3.4.4 maps them to align-items, flex-grow, order and justify-content, and says itself that
+        // this is not what the web needs (whatwg/compat#87): in Chrome, Firefox and Safari each is a property of its own, with its own values
+        // (docs/deviations.md).
+        .{ .longhand = ._webkit_box_align, .inherited = false, .initial = Value.kw(.stretch), .grammar = .keywords, .keywords = &.{ .stretch, .start, .end, .center, .baseline } },
+        .{ .longhand = ._webkit_box_flex, .inherited = false, .initial = .{ .number = 0 }, .grammar = .flex_factor },
+        .{ .longhand = ._webkit_box_ordinal_group, .inherited = false, .initial = .{ .integer = 1 }, .grammar = .positive_integer },
+        .{ .longhand = ._webkit_box_pack, .inherited = false, .initial = Value.kw(.start), .grammar = .keywords, .keywords = &.{ .start, .end, .center, .justify } },
         .{ .longhand = .translate, .inherited = false, .initial = Value.kw(.none), .grammar = .individual_transform },
         .{ .longhand = .rotate, .inherited = false, .initial = Value.kw(.none), .grammar = .individual_transform },
         .{ .longhand = .scale, .inherited = false, .initial = Value.kw(.none), .grammar = .individual_transform },
@@ -1881,6 +1892,36 @@ const legacy_aliases = .{
     .{ "-webkit-transition-duration", Property{ .longhand = .transition_duration } },
     .{ "-webkit-transition-property", Property{ .longhand = .transition_property } },
     .{ "-webkit-transition-timing-function", Property{ .longhand = .transition_timing_function } },
+    // The rest of Compat §3.4.1, and §3.4.2's one (GitHub #1094). Old sheets have these names alone, and scripts look for them in a style.
+    .{ "-webkit-animation", Property{ .shorthand = .animation } },
+    .{ "-webkit-animation-delay", Property{ .longhand = .animation_delay } },
+    .{ "-webkit-animation-direction", Property{ .longhand = .animation_direction } },
+    .{ "-webkit-animation-duration", Property{ .longhand = .animation_duration } },
+    .{ "-webkit-animation-fill-mode", Property{ .longhand = .animation_fill_mode } },
+    .{ "-webkit-animation-iteration-count", Property{ .longhand = .animation_iteration_count } },
+    .{ "-webkit-animation-name", Property{ .longhand = .animation_name } },
+    .{ "-webkit-animation-play-state", Property{ .longhand = .animation_play_state } },
+    .{ "-webkit-animation-timing-function", Property{ .longhand = .animation_timing_function } },
+    .{ "-webkit-background-clip", Property{ .longhand = .background_clip } },
+    .{ "-webkit-background-origin", Property{ .longhand = .background_origin } },
+    .{ "-webkit-background-size", Property{ .longhand = .background_size } },
+    .{ "-webkit-box-shadow", Property{ .longhand = .box_shadow } },
+    .{ "-webkit-box-sizing", Property{ .longhand = .box_sizing } },
+    .{ "-webkit-mask", Property{ .shorthand = .mask } },
+    .{ "-webkit-mask-clip", Property{ .longhand = .mask_clip } },
+    .{ "-webkit-mask-composite", Property{ .longhand = .mask_composite } },
+    .{ "-webkit-mask-image", Property{ .longhand = .mask_image } },
+    .{ "-webkit-mask-origin", Property{ .longhand = .mask_origin } },
+    .{ "-webkit-mask-position", Property{ .longhand = .mask_position } },
+    .{ "-webkit-mask-repeat", Property{ .longhand = .mask_repeat } },
+    .{ "-webkit-mask-size", Property{ .longhand = .mask_size } },
+    .{ "-webkit-mask-box-image", Property{ .shorthand = .mask_border } },
+    .{ "-webkit-mask-box-image-outset", Property{ .longhand = .mask_border_outset } },
+    .{ "-webkit-mask-box-image-repeat", Property{ .longhand = .mask_border_repeat } },
+    .{ "-webkit-mask-box-image-slice", Property{ .longhand = .mask_border_slice } },
+    .{ "-webkit-mask-box-image-source", Property{ .longhand = .mask_border_source } },
+    .{ "-webkit-mask-box-image-width", Property{ .longhand = .mask_border_width } },
+    .{ "-webkit-text-size-adjust", Property{ .longhand = .text_size_adjust } },
 };
 
 /// Names exposed by CSSStyleProperties as attributes, but not as separate

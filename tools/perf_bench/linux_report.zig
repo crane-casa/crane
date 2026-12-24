@@ -383,12 +383,12 @@ fn whole(arena: Allocator, m: Measure, values: []const f64) !f64 {
 // ---------------------------------------------------------------------------
 // Numbers
 
-const powers = [_]u128{ 1, 10, 100, 1000 };
+const powers = [_]u128{ 1, 10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000 };
 
 /// `x` times ten to the `decimals`, as the nearest whole number, a tie as the
 /// even one: from the exact value of `x`, as printf rounds. (`{d:.2}` rounds
 /// the shortest digits that name `x`, a tie always up.)
-fn rounded(x: f64, decimals: u2) u128 {
+fn rounded(x: f64, decimals: usize) u128 {
     const bits: u64 = @bitCast(@max(x, 0));
     const exponent = @as(i32, @intCast(bits >> 52)) - 1075;
     // Nothing on the page is near either end: 1e-300 of a unit is none, and no figure has 30 digits.
@@ -402,16 +402,22 @@ fn rounded(x: f64, decimals: u2) u128 {
     return if (rest > half or (rest == half and down % 2 == 1)) down + 1 else down;
 }
 
-/// `x` with `decimals` places and a comma between the thousands: "4,143.21".
+/// `x` with `decimals` places and a comma between the thousands: "4,143.21". A number above zero never reads as none: one
+/// below one has the places that its first digit needs, "0.3", "0.004" (GitHub #1161).
 fn num(w: W, x: f64, decimals: u2) !void {
-    const n = rounded(x, decimals);
+    var places: usize = decimals;
+    if (x > 0) {
+        var digit = x * @as(f64, @floatFromInt(powers[places]));
+        while (digit < 1 and places + 1 < powers.len) : (places += 1) digit *= 10;
+    }
+    const n = rounded(x, places);
     var buf: [48]u8 = undefined;
-    const before = std.fmt.bufPrint(&buf, "{d}", .{n / powers[decimals]}) catch unreachable;
+    const before = std.fmt.bufPrint(&buf, "{d}", .{n / powers[places]}) catch unreachable;
     for (before, 0..) |d, i| {
         if (i > 0 and (before.len - i) % 3 == 0) try w.writeByte(',');
         try w.writeByte(d);
     }
-    if (decimals > 0) try w.print(".{d:0>[1]}", .{ n % powers[decimals], @as(usize, decimals) });
+    if (places > 0) try w.print(".{d:0>[1]}", .{ n % powers[places], places });
 }
 
 /// `x` in as many places as say its size: "136", "24.3", "1.82", "0.004".
@@ -570,7 +576,7 @@ fn writeTotals(w: W, p: *const Page, m: Measure, set: []const []const u8, big: b
 
 /// One call of a test on two sides, in one unit, under its plain words.
 fn writePair(w: W, arena: Allocator, level: u8, m: Measure, workload: []const u8, who: [2][]const u8, value: [2]f64, ours: usize) !void {
-    if (words.of(workload)) |plain| try openFigure(w, "pair", level, plain, workload, .note) else try openFigure(w, "pair", level, workload, "", .title);
+    if (try words.of(arena, workload)) |plain| try openFigure(w, "pair", level, plain, workload, .note) else try openFigure(w, "pair", level, workload, "", .title);
     const u: Unit = .of(m, @min(value[0], value[1]), @max(value[0], value[1]));
     var bars: [2]Bar = undefined;
     for (&bars, who, value, 0..) |*b, name, v, i| {
@@ -948,7 +954,16 @@ fn writeTests(w: W, p: *const Page, m: Measure) anyerror!void {
         // How far behind Chrome Crane is, for the script's own filter and its order.
         try w.writeAll("<tr");
         if (p.value(m, .crane, row.workload)) |a| if (p.value(m, .chrome, row.workload)) |b| try w.print(" data-gap=\"{d:.4}\"", .{(a / calls(p.cell(.crane, row.workload).?, m)) / (b / calls(p.cell(.chrome, row.workload).?, m))});
-        try w.writeAll("><th scope=\"row\"><code>");
+        // Its plain words, for a pointer and for the script's filter.
+        try w.writeAll("><th scope=\"row\"");
+        if (try words.of(p.arena, row.workload)) |plain| {
+            try w.writeAll(" data-tip=\"");
+            try html.text(w, row.workload);
+            try w.writeByte('|');
+            try html.text(w, plain);
+            try w.writeByte('"');
+        }
+        try w.writeAll("><code>");
         try html.text(w, row.workload);
         try w.print("</code></th><td class=\"u\">{s}</td>", .{u.name});
         for (p.engines, values) |e, value| {
@@ -1120,16 +1135,41 @@ fn hasFlag(c: *const Cell, flag: []const u8) bool {
     return listHas(c.engine_info.flags, flag);
 }
 
+/// "once", "twice", "three times".
+fn timesText(arena: Allocator, n: usize) ![]const u8 {
+    return if (n == 1) "once" else if (n == 2) "twice" else std.fmt.allocPrint(arena, "{s} times", .{try countWord(arena, n)});
+}
+
+/// How often a test ran: as often in each browser, or in Crane and in the others, where these are not as many. A round of
+/// Crane alone takes more runs than the one from which the others' rows stand.
+fn runsText(p: *const Page) ![]const u8 {
+    var crane: usize = 0;
+    var least: usize = std.math.maxInt(usize);
+    var most: usize = 0;
+    var others: usize = 0;
+    for (shown) |e| {
+        var runs: usize = 0;
+        for (p.tests) |t| if (p.cell(e, t)) |c| {
+            runs = @max(runs, c.runs);
+        };
+        if (e == .crane) crane = runs else if (runs > 0) {
+            others += 1;
+            least = @min(least, runs);
+            most = @max(most, runs);
+        }
+    }
+    if (others == 0) return std.fmt.allocPrint(p.arena, "Crane runs every test {s}", .{try timesText(p.arena, crane)});
+    if (least == crane and most == crane) return std.fmt.allocPrint(p.arena, "Each browser runs every test {s}", .{try timesText(p.arena, crane)});
+    const often = if (least == most) try timesText(p.arena, most) else try std.fmt.allocPrint(p.arena, "{s} to {s} times", .{ try countWord(p.arena, least), try countWord(p.arena, most) });
+    return std.fmt.allocPrint(p.arena, "Crane runs every test {s}, the other browser{s} {s},", .{ try timesText(p.arena, crane), if (others == 1) "" else "s", often });
+}
+
 /// 5. How it is measured.
 fn writeMethod(w: W, p: *const Page) !void {
     const arena = p.arena;
     try w.writeAll("<section id=\"method\"><h2>How it is measured</h2>\n<ul class=\"facts\">\n");
     if (buildOf(p.rows.m, p.round, .crane)) |c| {
-        var runs: usize = 0;
-        for (p.tests) |t| if (p.cell(.crane, t)) |row| {
-            runs = @max(runs, row.runs);
-        };
-        try w.print("<li>Each browser runs every test {s} on one idle machine: ", .{if (runs == 1) "once" else if (runs == 2) "twice" else try std.fmt.allocPrint(arena, "{s} times", .{try countWord(arena, runs)})});
+        try w.print("<li>{s} on one idle machine: ", .{try runsText(p)});
         try html.text(w, c.host.cpu);
         try w.print(", {d} cores, ", .{c.host.cores});
         try html.text(w, c.host.os);
@@ -1527,6 +1567,31 @@ test "one call's numbers: the unit that reads best, one for the whole row, and a
     try testing.expectEqualStrings("4.4", out.written());
 }
 
+test "a figure above zero never reads as none: it has the places that its first digit needs" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cases = [_]struct { f64, u2, []const u8 }{
+        .{ 0.254, 0, "0.3" }, .{ 0.62, 0, "0.6" },  .{ 0.96, 0, "1.0" },     .{ 0.0321, 1, "0.03" },    .{ 0.004, 2, "0.004" },
+        .{ 0.2, 2, "0.20" },  .{ 0.05, 2, "0.05" }, .{ 0.0034, 1, "0.003" }, .{ 0.00031, 3, "0.0003" }, .{ 1.4, 0, "1" },
+        .{ 0, 1, "0.0" },
+    };
+    for (cases) |c| {
+        var out: Io.Writer.Allocating = .init(a);
+        try num(&out.writer, c[0], c[1]);
+        try testing.expectEqualStrings(c[2], out.written());
+    }
+    // On the page: a call that costs Chrome a quarter of a nanosecond, beside one that costs Lightpanda 254.
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for ([_]struct { EngineName, f64, u64 }{ .{ .crane, 0.02, 30_000 }, .{ .chrome, 0.000254, 2 }, .{ .lightpanda, 0.254, 900_000_000 } }) |e| {
+        try recs.append(a, try rec(a, .{ .round = 26, .name = e[0], .workload = "dom.document-named-miss", .ms = e[1], .instr = e[2] }));
+    }
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    try expectSays(try textOf(a, try panelOf(try sectionOf(page, "round"), "t")), "dom.document-named-miss ns 20 0.3 254");
+    try expectSays(try textOf(a, try panelOf(try sectionOf(page, "behind"), "t")), "Crane 20 ns Chrome 0.3 ns");
+}
+
 test "a number is rounded from its exact value, a tie to the even digit, and a sum does not depend on its order" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -1535,7 +1600,7 @@ test "a number is rounded from its exact value, a tie to the even digit, and a s
         .{ 0, 0, "0" },                        .{ 0, 2, "0.00" },           .{ 576.5, 0, "576" },        .{ 577.5, 0, "578" },
         .{ 158.50001, 0, "159" },              .{ 0.004, 3, "0.004" },      .{ 0.0625, 3, "0.062" },     .{ 9.85, 1, "9.8" },
         .{ 1821.765, 2, "1,821.77" },          .{ 4143.21, 2, "4,143.21" }, .{ 999.999, 2, "1,000.00" }, .{ 90_016_781_065.4, 0, "90,016,781,065" },
-        .{ 1e15, 0, "1,000,000,000,000,000" }, .{ 1e-300, 3, "0.000" },
+        .{ 1e15, 0, "1,000,000,000,000,000" },
     };
     for (cases) |c| {
         var out: Io.Writer.Allocating = .init(a);
@@ -1926,6 +1991,41 @@ test "a round that timed only Crane: each browser's figures stand from the last 
     const method = try textOf(a, try sectionOf((try render(a, .{ .linux = &all }, .{})).index_html, "method"));
     try testing.expect(!has(method, "last on"));
     try expectSays(method, "add up the tests that all five browsers finished.");
+}
+
+test "how often each browser ran: one number for all of them, and Crane's own beside the others' where a round timed Crane alone" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for (0..3) |run| for (five[0..4]) |b| try recs.append(a, try rec(a, .{ .round = 27, .name = b[0], .version = b[1], .run = @intCast(run) }));
+    const all = try report.build(a, recs.items);
+    try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &all }, .{})).index_html, "method")), "Each browser runs every test three times on one idle machine: AMD");
+    // The next day no browser and no test has changed: Crane runs alone, and more often.
+    for (0..5) |run| try recs.append(a, try rec(a, .{ .round = 28, .name = .crane, .version = "0123456789a", .run = @intCast(run), .time = "2026-12-25T10:00:00Z" }));
+    const alone = try report.build(a, recs.items);
+    const method = try textOf(a, try sectionOf((try render(a, .{ .linux = &alone }, .{})).index_html, "method"));
+    try expectSays(method, "Crane runs every test five times, the other browsers three times, on one idle machine: AMD");
+    try testing.expect(!has(method, "Each browser runs"));
+    // A browser that came new the day after, and ran twice there.
+    for (0..2) |run| for ([_]EngineName{ .crane, .lightpanda }) |name| try recs.append(a, try rec(a, .{ .round = 29, .name = name, .version = "1", .run = @intCast(run), .time = "2026-12-26T10:00:00Z" }));
+    const mixed = try report.build(a, recs.items);
+    try expectSays(try textOf(a, try sectionOf((try render(a, .{ .linux = &mixed }, .{})).index_html, "method")), "Crane runs every test twice, the other browsers two to three times, on one idle machine: AMD");
+}
+
+test "a row of every test says its plain words to a pointer, and its name alone where it has none" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for ([_][]const u8{ "query.xpath-id", "dom.no-such-test" }) |name| for (five[0..2]) |b| try recs.append(a, try rec(a, .{ .round = 27, .name = b[0], .version = b[1], .workload = name }));
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    inline for (.{ "t", "m", "i" }) |key| {
+        const panel = try panelOf(try sectionOf(page, "round"), key);
+        try testing.expect(has(panel, "<th scope=\"row\" data-tip=\"query.xpath-id|Finding an id by XPath\"><code>query.xpath-id</code></th>"));
+        try testing.expect(has(panel, "<th scope=\"row\"><code>dom.no-such-test</code></th>"));
+    }
 }
 
 test "every test: a row of one call's numbers in one unit, and in words why a browser has none; a test that only Crane ran counts nowhere else" {

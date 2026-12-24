@@ -32,7 +32,7 @@ pub fn set_name(instance: *runtime.Instance, value: typedefs.CSSOMString) anyerr
 
 pub fn get_cssRules(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const rule = keyframesOf(instance) orelse return error.InvalidStateError;
-    return dom.style.objects.ruleList(.{ .rule = rule }, instance);
+    return dom.style.objects.ruleList(rule, instance);
 }
 
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
@@ -45,7 +45,7 @@ pub fn call_getter(instance: *runtime.Instance, index: u32) anyerror!*runtime.In
     // The generated indexed binding checks get_length before invoking a
     // non-null getter, so an absent index is JavaScript undefined.
     if (index >= rule.data.keyframes.children.items.len) return error.InvalidStateError;
-    return dom.style.objects.listRuleObject(instance.ctx, rule.data.keyframes.children.items[index]);
+    return dom.style.objects.ruleObject(rule.data.keyframes.children.items[index], instance.ctx);
 }
 
 pub fn call_appendRule(instance: *runtime.Instance, rule: typedefs.CSSOMString) anyerror!void {
@@ -61,5 +61,5 @@ pub fn call_deleteRule(instance: *runtime.Instance, select: typedefs.CSSOMString
 pub fn call_findRule(instance: *runtime.Instance, select: typedefs.CSSOMString) anyerror!?*runtime.Instance {
     const parent = keyframesOf(instance) orelse return error.InvalidStateError;
     const index = try dom.style.cssom.keyframeIndex(parent, select.asSlice()) orelse return null;
-    return dom.style.objects.listRuleObject(instance.ctx, parent.data.keyframes.children.items[index]);
+    return dom.style.objects.ruleObject(parent.data.keyframes.children.items[index], instance.ctx);
 }

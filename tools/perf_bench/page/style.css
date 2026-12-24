@@ -58,8 +58,9 @@
 .perf .cols, .perf .names { display: grid; grid-template-columns: repeat(var(--slots), minmax(0, 1fr)); column-gap: 2px; }
 .perf .cols { position: absolute; inset: 0; }
 .perf .col { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 0.2rem; min-width: 0; }
-/* Paper around the digits, not a box: a line across the days stops at them, and a neighbour's bar keeps its edge. */
-.perf .col .num { position: relative; z-index: 2; text-shadow: 2px 0 var(--paper), -2px 0 var(--paper), 0 2px var(--paper), 0 -2px var(--paper), 1px 1px var(--paper), -1px 1px var(--paper), 1px -1px var(--paper), -1px -1px var(--paper); }
+/* Paper around the digits, not a box: a line across the days stops at them, and a neighbour's bar keeps its edge. More of
+   it to their sides, where the line would show between two of them. */
+.perf .col .num { position: relative; z-index: 2; text-shadow: 2px 0 var(--paper), -2px 0 var(--paper), 0 2px var(--paper), 0 -2px var(--paper), 1px 1px var(--paper), -1px 1px var(--paper), 1px -1px var(--paper), -1px -1px var(--paper), 3px 0 var(--paper), -3px 0 var(--paper), 4px 0 var(--paper), -4px 0 var(--paper); }
 .perf .stick { width: min(100%, 3.25rem); height: calc((100% - 1.6rem) * var(--y)); border-radius: 3px 3px 0 0; background: var(--crane-2); }
 .perf .col.now .stick { background: var(--crane); }
 .perf .col.now .num { color: var(--ink); font-weight: 700; font-size: 1rem; }

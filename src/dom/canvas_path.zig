@@ -36,7 +36,7 @@ pub const Point = struct {
     x: f64,
     y: f64,
 
-    fn eql(self: Point, other: Point) bool {
+    pub fn eql(self: Point, other: Point) bool {
         return self.x == other.x and self.y == other.y;
     }
 };
@@ -1043,10 +1043,10 @@ pub fn flatten(allocator: Allocator, commands: []const Command, flattening: Flat
 }
 
 /// Whether `p` lies on the segment from `a` to `b`, to within a relative
-/// 1e-9 of its coordinates (a point on the path is inside it). False when
-/// the arithmetic is not finite.
-fn onSegment(a: Point, b: Point, p: Point) bool {
-    const epsilon = 1e-9 * @max(1, @max(@abs(p.x), @abs(p.y)));
+/// 1e-9 of its coordinates (a point on the path is inside it), or within
+/// `near`. False when the arithmetic is not finite.
+fn onSegment(a: Point, b: Point, p: Point, near: f64) bool {
+    const epsilon = @max(near, 1e-9 * @max(1, @max(@abs(p.x), @abs(p.y))));
     const dx = b.x - a.x;
     const dy = b.y - a.y;
     const length_squared = dx * dx + dy * dy;
@@ -1070,7 +1070,13 @@ fn side(a: Point, b: Point, p: Point) f64 {
 /// `commands` (open subpaths implicitly closed) under `rule`; a point on
 /// the path itself is inside.
 pub fn contains(allocator: Allocator, commands: []const Command, p: Point, rule: FillRule) Allocator.Error!bool {
-    var lines = try flatten(allocator, commands, .{});
+    return isInside(allocator, commands, p, rule, .{}, 0);
+}
+
+/// `contains` with curves as fine as `flattening` says, which are taken for as wide as `near`: the lines that stand for a curve are not
+/// quite where it is.
+pub fn isInside(allocator: Allocator, commands: []const Command, p: Point, rule: FillRule, flattening: Flattening, near: f64) Allocator.Error!bool {
+    var lines = try flatten(allocator, commands, flattening);
     defer lines.deinit(allocator);
     var winding: i64 = 0;
     for (lines.subpaths.items) |span| {
@@ -1079,8 +1085,9 @@ pub fn contains(allocator: Allocator, commands: []const Command, p: Point, rule:
         if (vertices.len < 2) continue;
         for (vertices, 0..) |vertex, i| {
             const a = vertex.point;
-            const b = vertices[(i + 1) % vertices.len].point;
-            if (onSegment(a, b, p)) return true;
+            const next = vertices[(i + 1) % vertices.len];
+            const b = next.point;
+            if (onSegment(a, b, p, if (vertex.smooth or next.smooth) near else 0)) return true;
             // The nonzero winding number: an edge crossing the half-line to
             // the right of p upwards counts +1, downwards -1.
             if (a.y <= p.y) {
@@ -1129,19 +1136,7 @@ pub fn strokeContains(allocator: Allocator, commands: []const Command, p: Point,
     const half = style.width / 2;
     const tolerance = 1e-9 * @max(1, @max(@abs(p.x), @abs(p.y)));
     for (lines.subpaths.items) |span| {
-        // 2. Prune all zero-length line segments.
-        pruned.clearRetainingCapacity();
-        for (lines.of(span)) |vertex| {
-            if (pruned.items.len > 0 and pruned.items[pruned.items.len - 1].point.eql(vertex.point)) {
-                // The vertex kept is a corner if either was.
-                pruned.items[pruned.items.len - 1].smooth = pruned.items[pruned.items.len - 1].smooth and vertex.smooth;
-                continue;
-            }
-            try pruned.append(allocator, vertex);
-        }
-        // 5. A closed subpath's closing line ends at its first point; a
-        //    last point that is the first already closes it.
-        if (span.closed and pruned.items.len > 1 and pruned.items[pruned.items.len - 1].point.eql(pruned.items[0].point)) _ = pruned.pop();
+        try prune(allocator, lines.of(span), span.closed, &pruned);
         // 3. Remove subpaths containing no lines.
         if (pruned.items.len < 2) continue;
         const closed = span.closed and pruned.items.len > 1;
@@ -1152,6 +1147,187 @@ pub fn strokeContains(allocator: Allocator, commands: []const Command, p: Point,
         }
     }
     return false;
+}
+
+/// The trace's step 2, "prune all zero-length line segments", and of a closed
+/// subpath the last point where that is the first one, which closes it already
+/// (step 5): `vertices` into `out`, emptied before.
+fn prune(allocator: Allocator, vertices: []const Vertex, closed: bool, out: *std.ArrayList(Vertex)) Allocator.Error!void {
+    out.clearRetainingCapacity();
+    for (vertices) |vertex| {
+        if (out.items.len > 0 and out.items[out.items.len - 1].point.eql(vertex.point)) {
+            // The vertex kept is a corner if either was.
+            out.items[out.items.len - 1].smooth = out.items[out.items.len - 1].smooth and vertex.smooth;
+            continue;
+        }
+        try out.append(allocator, vertex);
+    }
+    if (closed and out.items.len > 1 and out.items[out.items.len - 1].point.eql(out.items[0].point)) _ = out.pop();
+}
+
+/// How far the stroke of `commands` reaches, its dashes left out (SVG 2 8.10): `to.point` is told of points that are all the corners of
+/// it, `to.circle` of the circles of round caps and joins. The ends and corners go by the curves themselves, not by the lines that stand
+/// for them.
+pub fn strokeExtent(allocator: Allocator, commands: []const Command, style: LineStyle, flattening: Flattening, to: anytype) Allocator.Error!void {
+    const half = style.width / 2;
+    var lines = try flatten(allocator, commands, flattening);
+    defer lines.deinit(allocator);
+    for (lines.subpaths.items) |span| {
+        const vertices = lines.of(span);
+        if (vertices.len < 2) continue;
+        for (vertices[0 .. vertices.len - 1], vertices[1..]) |a, b| {
+            if (!(a.smooth or b.smooth) or a.point.eql(b.point)) continue;
+            const way = direction(a.point, b.point);
+            for ([_]Vertex{ a, b }) |end| if (end.smooth) bothSides(to, end.point, way, half);
+        }
+    }
+    const meetings = try meetingsOf(allocator, commands, .without_empty);
+    defer allocator.free(meetings);
+    for (meetings) |at| {
+        for ([_]?Point{ at.in, at.out }) |way| if (way) |w| bothSides(to, at.point, unit(w), half);
+        if (at.in != null and at.out != null) {
+            switch (style.join) {
+                .bevel => {},
+                .round => to.circle(at.point, half),
+                .miter => if (miterTip(at.point, unit(at.in.?), unit(at.out.?), half, style.miter_limit)) |tip| to.point(tip),
+            }
+            continue;
+        }
+        switch (style.cap) {
+            .butt => {},
+            .round => to.circle(at.point, half),
+            .square => {
+                // One whose lines have no length has both caps, as if it went to the right (SVG 2 13.5.2).
+                const ways: [2]?Point = .{ if (at.in) |w| unit(w) else if (at.out == null) .{ .x = 1, .y = 0 } else null, if (at.out) |w| unit(.{ .x = -w.x, .y = -w.y }) else if (at.in == null) .{ .x = -1, .y = 0 } else null };
+                for (ways) |way| if (way) |w| bothSides(to, .{ .x = at.point.x + w.x * half, .y = at.point.y + w.y * half }, w, half);
+            },
+        }
+    }
+}
+
+/// The two points `half` to the sides of `at` on the way `way`, of length 1.
+fn bothSides(to: anytype, at: Point, way: Point, half: f64) void {
+    for ([_]f64{ -half, half }) |across| to.point(.{ .x = at.x - way.y * across, .y = at.y + way.x * across });
+}
+
+/// Where two segments of a path meet, or where an open subpath begins or ends: the way in and the way out, null where there is none.
+const Meeting = struct { point: Point, in: ?Point = null, out: ?Point = null };
+
+/// Those of `commands`, in order, OWNED. `with_empty`: a segment of no length counts, and a closed subpath has its first point twice, at
+/// both ends. `without_empty`: neither, and a subpath of nothing but such segments is one point with no way at all.
+fn meetingsOf(allocator: Allocator, commands: []const Command, comptime which: enum { with_empty, without_empty }) Allocator.Error![]Meeting {
+    var out: std.ArrayList(Meeting) = .empty;
+    errdefer out.deinit(allocator);
+    var at: Point = .{ .x = 0, .y = 0 };
+    // The subpath's first point, once it has a segment.
+    var first: ?usize = null;
+    for (commands) |command| switch (command) {
+        .move => |p| {
+            at = p;
+            first = null;
+        },
+        .close => if (first) |index| {
+            const start = out.items[index].point;
+            const last = out.items.len - 1;
+            if (!at.eql(start)) {
+                const back = sub(start, at);
+                out.items[last].out = back;
+                if (which == .with_empty) try out.append(allocator, .{ .point = start, .in = back }) else out.items[index].in = back;
+            } else if (which == .without_empty and last != index) {
+                out.items[index].in = out.pop().?.in;
+            }
+            if (which == .with_empty) {
+                out.items[index].in = out.items[out.items.len - 1].in;
+                out.items[out.items.len - 1].out = out.items[index].out;
+            }
+            at = start;
+            first = null;
+        },
+        else => {
+            if (first == null) {
+                first = out.items.len;
+                try out.append(allocator, .{ .point = at });
+            }
+            if (which == .without_empty and isEmpty(command, at)) continue;
+            const ways = tangents(command, at);
+            out.items[out.items.len - 1].out = ways[0];
+            at = command.end() orelse at;
+            try out.append(allocator, .{ .point = at, .in = ways[1] });
+        },
+    };
+    return out.toOwnedSlice(allocator);
+}
+
+/// Whether the segment `command` from `at` goes nowhere.
+fn isEmpty(command: Command, at: Point) bool {
+    return switch (command) {
+        .line => |p| p.eql(at),
+        .quad => |q| q[0].eql(at) and q[1].eql(at),
+        .cubic => |c| c[0].eql(at) and c[1].eql(at) and c[2].eql(at),
+        .arc => |arc| arc.sweep == 0,
+        .move, .close => true,
+    };
+}
+
+/// A vertex of a path as a marker stands on it: where it is, and which way the path goes there, in radians (SVG 2 13.7.5): along its one
+/// segment at an open end, halfway between the two elsewhere.
+pub const Corner = struct { point: Point, angle: f64 };
+
+/// The vertices of `commands`, in order, OWNED. A closed subpath has its first point twice.
+pub fn verticesOf(allocator: Allocator, commands: []const Command) Allocator.Error![]Corner {
+    const meetings = try meetingsOf(allocator, commands, .with_empty);
+    defer allocator.free(meetings);
+    const out = try allocator.alloc(Corner, meetings.len);
+    for (meetings, out) |vertex, *corner| {
+        const way: Point = if (vertex.in) |in| if (vertex.out) |leaving| between: {
+            const a = unit(in);
+            const b = unit(leaving);
+            const middle: Point = .{ .x = a.x + b.x, .y = a.y + b.y };
+            // Straight back: a quarter turn from where it came.
+            break :between if (length(middle) > 1e-12) middle else .{ .x = -a.y, .y = a.x };
+        } else in else vertex.out orelse .{ .x = 1, .y = 0 };
+        corner.* = .{ .point = vertex.point, .angle = std.math.atan2(way.y, way.x) };
+    }
+    return out;
+}
+
+/// Which way the segment `command` from `at` goes at its two ends.
+fn tangents(command: Command, at: Point) [2]Point {
+    const points: []const Point = switch (command) {
+        .line => |p| &.{ at, p },
+        .quad => |q| &.{ at, q[0], q[1] },
+        .cubic => |c| &.{ at, c[0], c[1], c[2] },
+        .arc => |arc| {
+            const forward: f64 = if (arc.sweep < 0) -1 else 1;
+            var ways: [2]Point = undefined;
+            for (&ways, [_]f64{ arc.start, arc.start + arc.sweep }) |*way, angle| {
+                const dx = -@sin(angle) * forward;
+                const dy = @cos(angle) * forward;
+                way.* = .{ .x = arc.transform.a * dx + arc.transform.c * dy, .y = arc.transform.b * dx + arc.transform.d * dy };
+            }
+            return ways;
+        },
+        .move, .close => return @splat(.{ .x = 1, .y = 0 }),
+    };
+    // A control point on its end says nothing: the next one does.
+    var ways: [2]Point = @splat(.{ .x = 1, .y = 0 });
+    for (points[1..]) |p| if (!p.eql(points[0])) {
+        ways[0] = sub(p, points[0]);
+        break;
+    };
+    var i = points.len - 1;
+    while (i > 0) {
+        i -= 1;
+        if (points[i].eql(points[points.len - 1])) continue;
+        ways[1] = sub(points[points.len - 1], points[i]);
+        break;
+    }
+    return ways;
+}
+
+fn unit(v: Point) Point {
+    const len = length(v);
+    return if (len > 0) .{ .x = v.x / len, .y = v.y / len } else v;
 }
 
 fn sub(a: Point, b: Point) Point {
@@ -1229,17 +1405,26 @@ fn inJoin(at: Point, in_direction: Point, out_direction: Point, p: Point, half: 
     if (join == .bevel) return false;
     // "miter": the second triangle, out to where the outside edges meet,
     // unless the miter length exceeds miterLimit times half the width.
+    const tip = miterTip(at, in_direction, out_direction, half, style.miter_limit) orelse return false;
+    return inTriangle(corner1, tip, corner2, p, tolerance);
+}
+
+/// Where the outside edges of two lines of half-width `half` meet that join at `at`; null where they do not turn, or the miter is longer
+/// than `limit` lets it be.
+fn miterTip(at: Point, in_direction: Point, out_direction: Point, half: f64, limit: f64) ?Point {
+    const turn = in_direction.x * out_direction.y - in_direction.y * out_direction.x;
+    if (turn == 0) return null;
+    const outward: f64 = if (turn > 0) -1 else 1;
     const cos_theta = std.math.clamp(-(in_direction.x * out_direction.x + in_direction.y * out_direction.y), -1, 1);
     // theta: the angle between the two lines at the join.
     const sin_half = @sqrt((1 - cos_theta) / 2);
-    if (sin_half == 0) return false;
+    if (sin_half == 0) return null;
     const miter_ratio = 1 / sin_half;
-    if (miter_ratio > style.miter_limit) return false;
-    const bisector = sub(n1, .{ .x = -n2.x, .y = -n2.y });
+    if (miter_ratio > limit) return null;
+    const bisector: Point = .{ .x = -(in_direction.y + out_direction.y) * outward, .y = (in_direction.x + out_direction.x) * outward };
     const bisector_length = length(bisector);
-    if (!(bisector_length > 0)) return false;
-    const tip: Point = .{ .x = at.x + bisector.x / bisector_length * half * miter_ratio, .y = at.y + bisector.y / bisector_length * half * miter_ratio };
-    return inTriangle(corner1, tip, corner2, p, tolerance);
+    if (!(bisector_length > 0)) return null;
+    return .{ .x = at.x + bisector.x / bisector_length * half * miter_ratio, .y = at.y + bisector.y / bisector_length * half * miter_ratio };
 }
 
 fn direction(a: Point, b: Point) Point {

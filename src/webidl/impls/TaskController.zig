@@ -1,56 +1,33 @@
 //! Implementation for TaskController interface
+//!
+//! Spec: https://wicg.github.io/scheduling-apis/#sec-task-controller
+//!
+//! An AbortController whose signal is a TaskSignal: it aborts the tasks that a page gave its scheduler with the signal, or changes their
+//! priority. The signal is AbortController's state (dom.controller_signals), the priority the signal's (dom.task_signals).
 
-const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const TaskController = interfaces.TaskController;
+const dom = @import("dom");
+const TaskController = @import("interfaces").TaskController;
 
 pub const State = TaskController.State;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
+/// None of its own.
 pub const InternalState = struct {};
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// "The new TaskController(init) constructor steps are":
 pub fn call_constructor(instance: *runtime.Instance, init_data: webidl.Opt(dictionaries.TaskControllerInit)) !void {
-    _ = instance;
-    _ = init_data;
-    // TODO: Implement constructor logic with parameters
+    // Steps 1 and 2: "Let signal be a new TaskSignal object. Set signal's priority to init["priority"]."
+    const priority: enums.TaskPriority = (if (init_data.was_passed) init_data.value.priority else null) orelse ._user_visible_;
+    const signal = try dom.task_signals.make(instance.ctx, priority);
+    errdefer runtime.gc.releaseOwned(signal);
+    // Step 3: "Set this's signal to signal."
+    try dom.controller_signals.give(instance, signal);
 }
 
-/// Operation: setPriority
+/// "The setPriority(priority) method steps are to signal priority change on this's signal given priority."
 pub fn call_setPriority(instance: *runtime.Instance, priority: enums.TaskPriority) anyerror!void {
-    _ = instance;
-    _ = priority;
-    return error.NotImplemented;
+    try dom.task_signals.change(dom.controller_signals.of(instance) orelse return, priority);
 }

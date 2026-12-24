@@ -151,6 +151,13 @@ src/webidl/*/NavigatorLocks.zig	web-locks	locks
 src/webidl/*/Performance*.zig	performance-timeline,user-timing,resource-timing,navigation-timing,event-timing,long-animation-frame,hr-time	timing
 src/webidl/*/EventCounts.zig	event-timing	timing
 src/webidl/*/TaskAttributionTiming.zig	long-animation-frame	timing
+src/webidl/*/Scheduler*.zig	scheduler	the page's own scheduler
+src/webidl/*/TaskController*.zig	scheduler	the page's own scheduler
+src/webidl/*/TaskSignal*.zig	scheduler,dom/abort	the page's own scheduler
+src/webidl/*/TaskPriority*.zig	scheduler	the page's own scheduler
+src/dom/task_signals.zig	scheduler,dom/abort	the page's own scheduler
+src/dom/scheduling_state.zig	scheduler	the page's own scheduler
+src/streams/internal/scheduled_tasks.zig	scheduler,html/webappapis	the page's own scheduler
 src/webidl/*/Animation*.zig	web-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions	animations
 src/webidl/*/Animatable.zig	web-animations,css/css-animations,css/css-transitions	animations
 src/webidl/*/KeyframeEffect*.zig	web-animations,css/css-animations,css/css-transitions	animations
@@ -555,6 +562,7 @@ src/html/popover.zig	html/semantics/popovers,html/semantics/interactive-elements
 src/html/close_watchers.zig	html/semantics/interactive-elements,html/semantics/popovers,html/interaction	close watchers
 src/html/details.zig	html/semantics/interactive-elements	details
 src/html/fullscreen.zig	fullscreen	fullscreen
+src/html/pointer_lock.zig	pointerlock,fullscreen	the pointer lock
 src/html/geolocation.zig	geolocation	geolocation
 src/html/screen_orientation.zig	screen-orientation	screen
 src/html/screen_info.zig	css/mediaqueries,css/cssom-view,screen-orientation	screen
@@ -571,7 +579,7 @@ src/html/focus*.zig	html/interaction,html/semantics,shadow-dom,css/selectors,edi
 src/html/pseudo_classes.zig	css/selectors,html/semantics	pseudo-classes
 src/html/reading_flow.zig	css,html/interaction	reading flow
 src/html/user_activation.zig	html/interaction,fullscreen,clipboard-apis,html/browsers,editing	user activation
-src/html/user_input.zig	html/interaction,editing,dom/events,html/semantics/forms	user input
+src/html/user_input.zig	html/interaction,editing,dom/events,html/semantics/forms,pointerlock	user input
 src/html/serialization.zig	domparsing,html/webappapis/dynamic-markup-insertion,html/syntax,dom/nodes,shadow-dom	serialization
 src/html/html_insertion.zig	domparsing,html/webappapis/dynamic-markup-insertion,dom/nodes,shadow-dom,trusted-types	innerHTML
 src/html/dom_parser.zig	domparsing,trusted-types	DOMParser

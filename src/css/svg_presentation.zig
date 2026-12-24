@@ -79,10 +79,15 @@ pub fn parse(options: properties.ParseOptions, namespace: []const u8, element: [
         // SVG 2 §9.3.2: the d attribute's value is path data, which the d
         // property holds as path(<string>) (Blink's SVGPathElement maps the
         // attribute to a CSSPathValue; Gecko's d presentation hint the same).
+        // §9.5.4: "render a path element up to (but not including) the path
+        // command containing the first error".
+        const valid = try @import("path_values.zig").parsePrefix(options.allocator, text);
+        defer options.allocator.free(valid);
+        if (valid.len == 0) return false;
         var wrapped: std.ArrayList(u8) = .empty;
         defer wrapped.deinit(options.allocator);
         try wrapped.appendSlice(options.allocator, "path(");
-        try @import("style_values.zig").appendString(text, &wrapped, options.allocator);
+        try @import("style_values.zig").appendString(valid, &wrapped, options.allocator);
         try wrapped.append(options.allocator, ')');
         return properties.parseDeclaration(context, property, wrapped.items, out);
     }

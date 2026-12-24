@@ -217,12 +217,9 @@ test "a write to the DOM moves the stamp: inline style, class, attribute, id, tr
         .{ .id = "r13", .before = red, .write = "$('a13').dir = 'rtl'", .after = blue, .moves = "dom_version" },
         .{ .id = "r14", .before = red, .write = "$('b14').appendChild($('r14'))", .after = blue, .moves = "dom_version" },
         .{ .id = "r16", .before = red, .write = "$('f16').disabled = true", .after = blue, .moves = "dom_version" },
-        // No style reads a container's size today: a size feature is an
-        // unknown query (css.container_queries.Node), so the answer
-        // stays. When one is read, this row fails - and a layout can move a
-        // container with no write to the DOM, so its size then needs a field
-        // of its own in the stamp.
-        .{ .id = "r17", .before = red, .write = "$('a17').style.width = '400px'", .after = red, .moves = "dom_version" },
+        // A container's size: the layout that the read asks for says it, and
+        // what is in the container is told as of a state (GitHub #1046).
+        .{ .id = "r17", .before = red, .write = "$('a17').style.width = '400px'", .after = blue, .moves = "dom_version state_changes" },
         // The id last: the row's element is found by it.
         .{ .id = "r15", .property = "fontSize", .before = "10px", .write = "$('a15').id = 'z15'", .after = "10px", .moves = "dom_version" },
     });
@@ -243,13 +240,13 @@ test "a write to an element's state moves the stamp: focus, target, form control
     defer p.close();
     try p.run("customElements.define('x-s', class extends HTMLElement { constructor() { super(); window.internals = this.attachInternals(); } })");
     // The page is laid out: focus() and a fragment lay it out, to bring an element into view (GitHub #1019, #1020), and from then on what a state
-    // reaches is told to the layout, which `state_changes` counts.
+    // reaches is told to the layout, where its rules set more than what is painted: `state_changes` counts that, and each element that a state goes to.
     try p.run("document.body.offsetHeight");
     try p.expectRows(&.{
         .{ .id = "r1", .before = red, .write = "$('r1').focus()", .after = blue, .moves = "singletons focused focus_matches state_changes" },
         .{ .id = "r1", .before = blue, .write = "$('r1').blur()", .after = red, .moves = "singletons focused focus_matches state_changes" },
         .{ .id = "r2", .before = red, .write = "$('i2').focus()", .after = blue, .moves = "singletons focused focus_matches state_changes" },
-        .{ .id = "r17", .before = red, .write = "$('r17').focus({ focusVisible: true })", .after = blue, .moves = "generation singletons focused state_changes" },
+        .{ .id = "r17", .before = red, .write = "$('r17').focus({ focusVisible: true })", .after = blue, .moves = "singletons focused state_changes" },
         // The fragment's element cannot have the focus, so nothing has it from then on (GitHub #1019).
         .{ .id = "r3", .before = red, .write = "location.hash = '#r3'", .after = blue, .moves = "singletons focused focus_matches state_changes" },
         .{ .id = "r4", .before = red, .write = "$('c4').checked = true", .after = blue, .moves = "state_changes" },
@@ -264,8 +261,8 @@ test "a write to an element's state moves the stamp: focus, target, form control
         .{ .id = "p11", .before = blue, .write = "$('p11').hidePopover()", .after = red, .moves = "generation state_changes" },
         .{ .id = "r13", .before = red, .write = "$('v13').muted = true", .after = blue, .moves = "state_changes" },
         .{ .id = "r16", .before = red, .write = "$('s16').selectedIndex = 1", .after = blue, .moves = "state_changes" },
-        .{ .id = "r12", .before = red, .write = "document.designMode = 'on'", .after = blue, .moves = "generation state_changes" },
-        .{ .id = "r12", .before = blue, .write = "document.designMode = 'off'", .after = red, .moves = "generation state_changes" },
+        .{ .id = "r12", .before = red, .write = "document.designMode = 'on'", .after = blue, .moves = "generation singletons state_changes" },
+        .{ .id = "r12", .before = blue, .write = "document.designMode = 'off'", .after = red, .moves = "generation singletons state_changes" },
     });
     // :hover and :active, from the host's input. The press moves the focus
     // too, off the element that has it: none does here.
@@ -277,8 +274,8 @@ test "a write to an element's state moves the stamp: focus, target, form control
     html.user_input.pointerMove(&pointer, try p.element("r15"), .{});
     const active = try p.prove("r15", "color", red);
     html.user_input.pointerDown(&pointer, 0, .{});
-    // The press is the last input, which :focus-visible reads.
-    try p.expectMoved(active, "r15", "color", blue, "generation singletons state_changes");
+    // The press is the last input, which :focus-visible reads of an element that has the focus: none has.
+    try p.expectMoved(active, "r15", "color", blue, "singletons state_changes");
     const released = try p.prove("r15", "color", blue);
     html.user_input.pointerUp(&pointer, 0, .{});
     try p.expectMoved(released, "r15", "color", red, "singletons state_changes");
