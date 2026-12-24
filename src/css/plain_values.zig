@@ -115,6 +115,12 @@ const takes_of: [Longhand.count]Takes = blk: {
 /// The value `text` gives `l`, whichever way it is written: it holds nothing
 /// that is counted, and neither quirks mode nor a base URL changes it.
 pub fn read(l: Longhand, text: []const u8) ?Value {
+    return readHere(l, text);
+}
+
+/// `read` in the caller's own code, for the write of one declaration by a script
+/// (declarations.zig `setPlainText`): the value goes from the text to its place.
+pub inline fn readHere(l: Longhand, text: []const u8) ?Value {
     const value = look(l, text) orelse return null;
     if (builtin.mode == .debug) properties.checkPlain(l, text, value);
     return value;
@@ -145,24 +151,30 @@ pub const Over = union(enum) { new: Value, written, same };
 ///
 /// `was` is the value that the declaration has now, if it has one.
 pub fn readOver(allocator: std.mem.Allocator, l: Longhand, text: []const u8, was: ?Value) std.mem.Allocator.Error!?Over {
+    if (read(l, text)) |plain| return .{ .new = plain };
+    return readBlock(allocator, l, text, was);
+}
+
+/// `readOver` of a text that `read` says nothing about: what takes a block of `allocator`.
+pub fn readBlock(allocator: std.mem.Allocator, l: Longhand, text: []const u8, was: ?Value) std.mem.Allocator.Error!?Over {
     const over: Over = switch (l) {
-        .transform => if (text.len != 0 and text[text.len - 1] == ')')
+        .transform => if (endsAsFunction(text))
             overOf(.transform_list, try box_transform_values.readPlain(allocator, text, if (was) |value| if (value == .transform_list) value.transform_list else null else null) orelse return null)
         else
-            return newOf(read(l, text)),
+            return null,
         .translate, .rotate, .scale => if (text.len != 0 and text[0] < 'A')
             overOf(.transform, try transform_values.readPlain(allocator, if (l == .translate) .translate else if (l == .rotate) .rotate else .scale, text, if (was) |value| if (value == .transform) value.transform else null else null) orelse return null)
         else
-            return newOf(read(l, text)),
-        .filter, .backdrop_filter => if (text.len != 0 and text[text.len - 1] == ')')
+            return null,
+        .filter, .backdrop_filter => if (endsAsFunction(text))
             .{ .new = .{ .filter = try filter_values.readPlain(allocator, text) orelse return null } }
         else
-            return newOf(read(l, text)),
+            return null,
         .font_family => overOf(.font_family, try font_family.readPlain(allocator, text, if (was) |value| if (value == .font_family) value.font_family else null else null) orelse return null),
-        .background_image => if (text.len != 0 and text[text.len - 1] == ')')
+        .background_image => if (endsAsFunction(text))
             .{ .new = try gradient(allocator, text) orelse return null }
         else
-            return newOf(read(l, text)),
+            return null,
         .border_top_left_radius, .border_top_right_radius, .border_bottom_right_radius, .border_bottom_left_radius => .{ .new = try radius(allocator, text) orelse return null },
         // A shadow has two lengths, and so a space.
         .box_shadow => if (std.mem.indexOfScalar(u8, text, ' ') != null) shadow: {
@@ -170,19 +182,23 @@ pub fn readOver(allocator: std.mem.Allocator, l: Longhand, text: []const u8, was
             const items = shadows(box_shadow_values.Shadow, text, &room) orelse return null;
             if (was) |value| if (value == .box_shadow) if (value.box_shadow.writeOver(items)) |changed| break :shadow if (changed) .written else .same;
             break :shadow .{ .new = .{ .box_shadow = try box_shadow_values.BoxShadow.create(allocator, items) } };
-        } else return newOf(read(l, text)),
+        } else return null,
         .text_shadow => if (std.mem.indexOfScalar(u8, text, ' ') != null) shadow: {
             var room = owned_room.unfilled([4]text_shadow_values.Shadow);
             const items = shadows(text_shadow_values.Shadow, text, &room) orelse return null;
             if (was) |value| if (value == .text_shadow) if (value.text_shadow.writeOver(items)) |changed| break :shadow if (changed) .written else .same;
             break :shadow .{ .new = .{ .text_shadow = try text_shadow_values.Shadows.create(allocator, items, false) } };
-        } else return newOf(read(l, text)),
+        } else return null,
         else => if (calculationsOf(l, text)) |grammar|
             overOf(.calculation, try math_values.readPlain(allocator, text, grammar, if (was) |value| if (value == .calculation) value.calculation else null else null) orelse return null)
         else
-            return newOf(read(l, text)),
+            return null,
     };
     return checked(l, text, was, over);
+}
+
+fn endsAsFunction(text: []const u8) bool {
+    return text.len != 0 and text[text.len - 1] == ')';
 }
 
 /// What `l` takes of a calculation, when `text` begins and ends as one and the property
@@ -209,10 +225,6 @@ pub fn readIn(allocator: std.mem.Allocator, l: Longhand, text: []const u8) std.m
     if (read(l, text)) |value| return value;
     const over = try readOver(allocator, l, text, null) orelse return null;
     return over.new;
-}
-
-inline fn newOf(value: ?Value) ?Over {
-    return if (value) |plain| .{ .new = plain } else null;
 }
 
 /// What a reader says of the `kind` of value, about a value of it.
@@ -462,7 +474,7 @@ const Parts = struct {
 };
 
 fn numeric(takes: *const Takes, text: []const u8) ?Value {
-    const decimal = tokenizer.Decimal.at(text) orelse return null;
+    const decimal = tokenizer.Decimal.ofDigits(text) orelse tokenizer.Decimal.at(text) orelse return null;
     const n = decimal.value;
     const unit = text[decimal.len..];
     if (unit.len == 0) return alone(takes, n, decimal.is_integer);

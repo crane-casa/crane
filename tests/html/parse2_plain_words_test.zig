@@ -177,11 +177,12 @@ test "a node an undelivered mutation record names is refused by its counts" {
 }
 
 fn transientObserver() !void {
-    // And, removed under a subtree observer, each has a registered observer of its own.
-    try observed("{ childList: true, subtree: true }", Words.initMany(&.{ .counts, .rare }), 2);
+    // And, removed under a subtree observer, each has a registered observer of its own, which is all that its rare data has
+    // and goes with it (dom.node_rare_data.hasListAlone).
+    try observed("{ childList: true, subtree: true }", only(.counts), 0);
 }
 
-test "a node with a transient registered observer goes through its chain" {
+test "a node with a transient registered observer is freed the plain way" {
     try h.onFreshThread(transientObserver);
 }
 

@@ -1891,37 +1891,77 @@ pub const legacy_alias_names = blk: {
     break :blk names;
 };
 
-/// Every supported property's name, and the legacy ones, with the property each is of.
-const named = blk: {
+/// Every supported property's name, and the legacy name aliases', each with its property.
+const named_properties = blk: {
     @setEvalBranchQuota(100_000);
-    // Zig 0.17: @typeInfo is struct-of-arrays; rebuild the old field list.
-    const l_fields = zig017_fields: {
-        const zig017_info = @typeInfo(Longhand).@"enum";
-        var zig017_out: [zig017_info.field_names.len]struct { name: [:0]const u8, value: comptime_int } = undefined;
-        for (zig017_info.field_names, zig017_info.field_values, 0..) |zig017_n, zig017_v, zig017_i| zig017_out[zig017_i] = .{ .name = zig017_n, .value = zig017_v };
-        break :zig017_fields zig017_out;
-    };
-    // Zig 0.17: @typeInfo is struct-of-arrays; rebuild the old field list.
-    const s_fields = zig017_fields: {
-        const zig017_info = @typeInfo(Shorthand).@"enum";
-        var zig017_out: [zig017_info.field_names.len]struct { name: [:0]const u8, value: comptime_int } = undefined;
-        for (zig017_info.field_names, zig017_info.field_values, 0..) |zig017_n, zig017_v, zig017_i| zig017_out[zig017_i] = .{ .name = zig017_n, .value = zig017_v };
-        break :zig017_fields zig017_out;
-    };
-    var entries: [l_fields.len + s_fields.len + legacy_aliases.len]struct { []const u8, Property } = undefined;
-    for (l_fields, 0..) |f, i| entries[i] = .{ dashedName(f.name), .{ .longhand = @fromBackingInt(@intCast(f.value)) } };
-    for (s_fields, 0..) |f, i| entries[l_fields.len + i] = .{ dashedName(f.name), .{ .shorthand = @fromBackingInt(@intCast(f.value)) } };
-    for (legacy_aliases, 0..) |alias, i| entries[l_fields.len + s_fields.len + i] = .{ alias[0], alias[1] };
-    break :blk entries;
+    const longhand_names = @typeInfo(Longhand).@"enum".field_names;
+    const longhand_values = @typeInfo(Longhand).@"enum".field_values;
+    const shorthand_names = @typeInfo(Shorthand).@"enum".field_names;
+    const shorthand_values = @typeInfo(Shorthand).@"enum".field_values;
+    const count = longhand_names.len + shorthand_names.len + legacy_aliases.len;
+    var names: [count][]const u8 = undefined;
+    var properties: [count]Property = undefined;
+    for (longhand_names, longhand_values, 0..) |name, value, i| {
+        names[i] = dashedName(name);
+        properties[i] = .{ .longhand = @fromBackingInt(@intCast(value)) };
+    }
+    for (shorthand_names, shorthand_values, longhand_names.len..) |name, value, i| {
+        names[i] = dashedName(name);
+        properties[i] = .{ .shorthand = @fromBackingInt(@intCast(value)) };
+    }
+    for (legacy_aliases, longhand_names.len + shorthand_names.len..) |alias, i| {
+        names[i] = alias[0];
+        properties[i] = alias[1];
+    }
+    break :blk .{ .names = names, .properties = properties };
 };
 
-const by_name = blk: {
-    @setEvalBranchQuota(100_000);
-    break :blk std.StaticStringMap(Property).initComptime(named);
-};
+/// Where a name is in `named_properties`, found by what it begins and ends with and how long it is: a sheet asks it for every
+/// declaration, and a search among the names of the same length was a quarter of what `style="color: red"` takes to read (GitHub #918).
+/// Blink hashes a name too (css_property_names.gperf), Gecko and WebKit likewise.
+const name_places = struct {
+    const none = std.math.maxInt(u16);
+    const bits = 11;
+    const longest = blk: {
+        var most: usize = 0;
+        for (named_properties.names) |name| most = @max(most, name.len);
+        break :blk most;
+    };
 
-/// `by_name` in any case, which each declaration is asked of (name_table.zig).
-const by_any_name: @import("name_table.zig").NameTable(Property, 40) = .of(named);
+    const table: [1 << bits]u16 = blk: {
+        @setEvalBranchQuota(1_000_000);
+        var out: [1 << bits]u16 = @splat(none);
+        for (named_properties.names, 0..) |name, i| {
+            var place = placeOf(name);
+            while (out[place] != none) place = (place + 1) % out.len;
+            out[place] = i;
+        }
+        break :blk out;
+    };
+
+    /// The same for a name in any case. A letter's bit 0x20 is its case, and `-` and a digit have it set.
+    inline fn placeOf(name: []const u8) usize {
+        const lower = 0x2020_2020_2020_2020;
+        const first: u64, const last: u64 = if (name.len >= 8)
+            .{ std.mem.readInt(u64, name[0..8], .little), std.mem.readInt(u64, name[name.len - 8 ..][0..8], .little) }
+        else if (name.len >= 4)
+            .{ std.mem.readInt(u32, name[0..4], .little), std.mem.readInt(u32, name[name.len - 4 ..][0..4], .little) }
+        else
+            .{ name[0], @as(u64, name[name.len / 2]) << 8 | name[name.len - 1] };
+        const mixed = ((first | lower) *% 0x9E37_79B9_7F4A_7C15) ^ ((last | lower) *% 0xC2B2_AE3D_27D4_EB4F) ^ name.len;
+        return @intCast((mixed *% 0x9FB2_1C65_1E98_DF25) >> (64 - bits));
+    }
+
+    fn indexOf(name: []const u8) ?usize {
+        if (name.len == 0 or name.len > longest) return null;
+        var place = placeOf(name);
+        while (table[place] != none) : (place = (place + 1) % table.len) {
+            const known = named_properties.names[table[place]];
+            if (known.len == name.len and (std.mem.eql(u8, known, name) or std.ascii.eqlIgnoreCase(known, name))) return table[place];
+        }
+        return null;
+    }
+};
 
 test "a legacy name alias is the property it names" {
     try std.testing.expectEqual(Property{ .longhand = .appearance }, lookup("-webkit-appearance").?);
@@ -1934,13 +1974,42 @@ test "a legacy name alias is the property it names" {
 /// The supported property named `property_name`, ASCII case-insensitively;
 /// null for an unsupported one (and for a custom property).
 pub fn lookup(property_name: []const u8) ?Property {
-    return by_any_name.get(property_name);
+    return named_properties.properties[name_places.indexOf(property_name) orelse return null];
 }
 
 /// The name of a supported property that `text` is, in lower case: the same text, which
 /// lives as long as the process does. A legacy alias's is its own.
 pub fn nameOf(text: []const u8) ?[]const u8 {
-    return by_name.keys()[by_name.getIndex(text) orelse return null];
+    const name = named_properties.names[name_places.indexOf(text) orelse return null];
+    return if (std.mem.eql(u8, name, text)) name else null;
+}
+
+test "every name is found, in any case, and nothing near it" {
+    @setEvalBranchQuota(100_000);
+    for (named_properties.names, named_properties.properties) |name, property| {
+        var room: [64]u8 = undefined;
+        try std.testing.expectEqual(property, lookup(name).?);
+        try std.testing.expectEqual(property, lookup(std.ascii.upperString(&room, name)).?);
+        try std.testing.expectEqualStrings(name, nameOf(name).?);
+        try std.testing.expect(nameOf(room[0..name.len]) == null);
+        // One byte of it is another, which one of its bits makes, the bit of a letter's case in a `-` among them.
+        for (0..name.len) |at| for ([_]u8{ 0x01, 0x20, 0x80 }) |bit| {
+            const text = room[0..name.len];
+            @memcpy(text, name);
+            text[at] ^= bit;
+            const found = lookup(text) orelse continue;
+            const same = for (named_properties.names, named_properties.properties) |other, its| {
+                if (std.ascii.eqlIgnoreCase(other, text)) break std.meta.eql(its, found);
+            } else false;
+            try std.testing.expect(same);
+        };
+        const longer = try std.fmt.bufPrint(&room, "{s}s", .{name});
+        if (lookup(longer)) |_| try std.testing.expect(for (named_properties.names) |other| {
+            if (std.mem.eql(u8, other, longer)) break true;
+        } else false);
+    }
+    try std.testing.expectEqual(null, lookup(""));
+    try std.testing.expectEqual(null, lookup(&@as([200]u8, @splat('a'))));
 }
 
 // ============================================================================

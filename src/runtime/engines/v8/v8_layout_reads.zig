@@ -266,6 +266,12 @@ pub fn Reads(comptime moved: ?Moved) type {
             return if (construct) frameOf(info)[receiver_index] else null;
         }
 
+        /// `FunctionCallbackInfo::This`, an object always (`receiverNodeSlot`): a tagged address, valid until the next thing that can
+        /// collect.
+        pub inline fn receiverObject(info: *const FunctionCallbackInfo) Tagged {
+            return frameOf(info)[receiver_index];
+        }
+
         /// Whether NewTarget of the construct call `info` (`constructed`) is the object that `handle` holds: `FunctionCallbackInfo::
         /// NewTarget`, which is in the slot before the first of the frame's others. False for an empty handle.
         pub inline fn newTargetIs(info: *const FunctionCallbackInfo, handle: *const anyopaque) bool {
@@ -365,6 +371,37 @@ pub fn Reads(comptime moved: ?Moved) type {
             const value = taggedField(frameOf(info)[receiver_index], placed("internal_fields_offset") + index * placed("internal_field_size"));
             if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugReceiverField(info, index) == value, @src());
             return value;
+        }
+
+        /// `receiverField` of the object of a fast call (`objectOfLocal`), for whose map V8 compiled it.
+        pub inline fn objectField(object: Tagged, comptime index: u32) Tagged {
+            return taggedField(object, placed("internal_fields_offset") + index * placed("internal_field_size"));
+        }
+
+        /// `Object::SetInternalField` of `this` with the small integer `value`: the tagged half of field `index`'s slot, which the object's
+        /// template has (`receiverField`). V8's collector has nothing to be told of a small integer.
+        pub inline fn setReceiverField(info: *const FunctionCallbackInfo, comptime index: u32, value: Smi) void {
+            setField(frameOf(info)[receiver_index], index, value);
+            if (comptime compared) agree(smiOf(receiverField(info, index)) == value, @src());
+        }
+
+        /// `setReceiverField` of the object that is the call's result, whose template has the field.
+        pub inline fn setReturnedField(info: *const FunctionCallbackInfo, comptime index: u32, value: Smi) void {
+            const object = frameOf(info)[return_value_index];
+            setField(object, index, value);
+            if (comptime compared) agree(smiOf(objectField(object, index)) == value, @src());
+        }
+
+        inline fn setField(object: Tagged, comptime index: u32, value: Smi) void {
+            const word: *align(1) u32 = @ptrFromInt(object +% (placed("internal_fields_offset") + index * placed("internal_field_size") -% heap_object_tag));
+            word.* = @bitCast(@as(i32, value) << smi_shift);
+        }
+
+        /// The small integer that `value` is a Number of, or null: -0 is none, and NaN.
+        pub inline fn smallInteger(value: f64) ?Smi {
+            if (!(value >= std.math.minInt(Smi) and value <= std.math.maxInt(Smi))) return null;
+            const whole: Smi = @intFromFloat(value);
+            return if (@as(u64, @bitCast(@as(f64, @floatFromInt(whole)))) == @as(u64, @bitCast(value))) whole else null;
         }
 
         /// Argument `index` when it is a heap object: its tagged address, compared by a caller and never kept past a collection
@@ -632,7 +669,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// CppHeap pointer (Object::Wrap was never called): no other object of ours with an interceptor is without one but
         /// those a template made and nothing linked. The size: the field is there - an API object has nothing after its
         /// header but its fields, a template gives it no property of its own.
-        inline fn heldOf(isolate: *Isolate, object: Tagged) ?Held {
+        pub inline fn heldOf(isolate: *Isolate, object: Tagged) ?Held {
             const held: ?Held = held: {
                 if (instanceType(object) != placed("js_special_api_object_type")) break :held null;
                 if (load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) != 0) break :held null;
@@ -643,8 +680,7 @@ pub fn Reads(comptime moved: ?Moved) type {
                 if (!isHeapObject(field)) break :held null;
                 const slot = nodeSlotOf(isolate, field) orelse break :held null;
                 if (!kept) break :held .{ .slot = slot, .kind = 0 };
-                const second = load(u32, object, placed("internal_fields_offset") + placed("internal_field_size") - heap_object_tag);
-                break :held .{ .slot = slot, .kind = @as(@Int(.unsigned, ffi.kept_kind_bits), @truncate(second >> smi_shift)) };
+                break :held .{ .slot = slot, .kind = keptKind(object) };
             };
             if (comptime compared) {
                 var kind: u32 = 0;
@@ -652,6 +688,35 @@ pub fn Reads(comptime moved: ?Moved) type {
                 agree(kind == if (held) |is| is.kind else 0, @src());
             }
             return held;
+        }
+
+        /// `receiverHeld` of a `this` that V8 checked for the v8::Signature of a member (`signedHeldOf`).
+        pub inline fn signedReceiverHeld(isolate: *Isolate, info: *const FunctionCallbackInfo) ?Held {
+            return signedHeldOf(isolate, frameOf(info)[receiver_index]);
+        }
+
+        /// `heldOf` of an object that V8 checked for the v8::Signature of a member of an interface that has held objects: it was made
+        /// from the interface's template or from an heir's. Two questions are left: whether an anchor wraps it, and - an object
+        /// that a constructor which throws was called for has neither - whether it has the fields. The first one has a
+        /// platform object's own wrapper from before the object was handed out.
+        pub inline fn signedHeldOf(isolate: *Isolate, object: Tagged) ?Held {
+            const held: ?Held = held: {
+                if (load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) != 0) break :held null;
+                const words = load(u8, taggedField(object, placed("object_map_offset")), placed("map_object_words_offset") - heap_object_tag);
+                const kept = words == comptime wordsWithFields(2);
+                if (!kept and words != comptime wordsWithFields(1)) break :held null;
+                const slot = nodeSlotOfEntry(ownEntry(isolate, taggedField(object, placed("internal_fields_offset")))) orelse break :held null;
+                if (!kept) break :held .{ .slot = slot, .kind = 0 };
+                break :held .{ .slot = slot, .kind = keptKind(object) };
+            };
+            if (comptime compared) agree(std.meta.eql(held, heldOf(isolate, object)), @src());
+            return held;
+        }
+
+        /// The number of the kind of a kept object, in its second field.
+        inline fn keptKind(object: Tagged) u8 {
+            const second = load(u32, object, placed("internal_fields_offset") + placed("internal_field_size") - heap_object_tag);
+            return @as(@Int(.unsigned, ffi.kept_kind_bits), @truncate(second >> smi_shift));
         }
 
         /// The size, as its map says it, of an API object with `fields` internal fields.
@@ -866,6 +931,11 @@ pub fn Reads(comptime moved: ?Moved) type {
         pub inline fn returnArgument(info: *const FunctionCallbackInfo, comptime index: c_int) void {
             if (comptime compared) agree(argumentCount(info) > index, @src());
             setReturn(info, frameOf(info)[first_argument_index + index]);
+        }
+
+        /// `ReturnValue::Set` of what field `index` of `this` has (`receiverField`).
+        pub inline fn returnReceiverField(info: *const FunctionCallbackInfo, comptime index: u32) void {
+            setReturn(info, receiverField(info, index));
         }
 
         /// `ReturnValue::Set(bool)`: the true or false root.

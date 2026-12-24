@@ -31,6 +31,7 @@ pub const member_values = @import("member_values.zig");
 pub const used_values = @import("used_values.zig");
 pub const inspect = @import("inspect.zig");
 pub const invalidation = @import("invalidation.zig");
+pub const designations = @import("designations.zig");
 pub const text_facts = @import("text_facts.zig");
 pub const custom_names = @import("custom_names.zig");
 

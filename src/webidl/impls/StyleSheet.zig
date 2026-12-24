@@ -26,16 +26,36 @@ pub const ImplError = error{
 pub const construction_args = .{"sheet_record"};
 
 pub const InternalState = struct {
-    /// In the object's own State (runtime.OwnState).
+    /// Kept by value in this interface's own State (runtime.OwnState).
     pub const embedded_in_state = true;
     /// Every sheet's wrapper has a place for that of its `cssRules`, CSSStyleSheet's attribute (codegen same_object_children.zig, `in_fields`).
     pub const traced_fields: u8 = 1;
 
-    /// Held.
-    record: *dom.style.SheetRecord,
+    /// Held, from the object's construction to its end.
+    record: ?*dom.style.SheetRecord = null,
+
+    /// runtime.VTable.ends_plainly: a sheet that a page made and nobody asked anything goes with its object (`letGo`), as long as
+    /// that never showed its media.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "cached_media", "cached_media_generation" });
+            runtime.endKnowsFields(InternalState, &.{"record"});
+        }
+        const record = state._embedded.record orelse return true;
+        return state.own.cached_media == null and record.isUnread();
+    }
+
+    pub fn letGo(state: anytype) void {
+        if (state._embedded.record) |record| record.endUnread();
+        state._embedded.record = null;
+    }
 };
 
 const Own = runtime.OwnState(State, InternalState);
+
+fn getInternal(instance: *runtime.Instance) ?*InternalState {
+    return Own.get(instance);
+}
 
 fn recordOf(instance: *runtime.Instance) ?*dom.style.SheetRecord {
     const internal = Own.get(instance) orelse return null;
@@ -56,9 +76,10 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 
 /// The object goes: it lets its sheet go.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const internal = Own.get(instance) orelse return;
-    const record = internal.record;
+    const internal = getInternal(instance) orelse return;
+    const held = internal.record;
     Own.remove(instance);
+    const record = held orelse return;
     record.object.clearIf(instance);
     record.unref();
 }

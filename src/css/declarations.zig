@@ -26,6 +26,7 @@ const computed_style = @import("computed_style.zig");
 const pending_values = @import("pending_values.zig");
 const plain_values = @import("plain_values.zig");
 const BlockText = @import("block_text.zig").BlockText;
+const owned_room = @import("owned_room.zig");
 
 const Longhand = properties.Longhand;
 const Shorthand = properties.Shorthand;
@@ -128,7 +129,7 @@ pub const DeclarationBlock = struct {
     /// directly (page descriptors, font faces, font requests, animation
     /// effect blocks) never writes an element's own block, the only blocks
     /// whose hash is read; Debug builds recompute every cached hash read.
-    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "addWritten", "moveTo", "moveOut", "setProperty", "setSupportedProperty", "setPlain", "setPlainText", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
+    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "addWritten", "moveTo", "moveOut", "setProperty", "setSupportedProperty", "setPlain", "setPlainText", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText", "setPlainCssText" };
 
     pub const Kind = packed struct(u8) {
         /// Anchor Position 1 §6.4 limits position-try descriptors at every
@@ -219,12 +220,16 @@ pub const DeclarationBlock = struct {
     }
 
     /// Room for `more` declarations than there are.
-    fn makeRoom(self: *DeclarationBlock, more: usize) Allocator.Error!void {
-        if (!self.kind.in_place) return self.entries.ensureUnusedCapacity(self.allocator, more);
+    inline fn makeRoom(self: *DeclarationBlock, more: usize) Allocator.Error!void {
+        if (self.entries.capacity - self.entries.items.len < more) try self.grow(more);
+    }
+
+    noinline fn grow(self: *DeclarationBlock, more: usize) Allocator.Error!void {
         const count = self.entries.items.len;
-        if (self.entries.capacity - count >= more) return;
+        if (!self.kind.in_place) return self.entries.ensureUnusedCapacity(self.allocator, more);
+        // The second declaration of a style that script made: four fill a block of the heap (224 bytes of 256).
         var own: std.ArrayList(Entry) = .empty;
-        try own.ensureTotalCapacity(self.allocator, count + more);
+        try own.ensureTotalCapacityPrecise(self.allocator, @max(4, count + more));
         own.appendSliceAssumeCapacity(self.entries.items);
         self.entries = own;
         self.kind.in_place = false;
@@ -243,6 +248,14 @@ pub const DeclarationBlock = struct {
                 self.kind.animated = true;
             },
         }
+    }
+
+    /// `append` of a declaration of `l`, written where it stands.
+    inline fn appendTyped(self: *DeclarationBlock, l: Longhand, value: Assigned, important: bool) Allocator.Error!void {
+        try self.makeRoom(1);
+        self.entries.addOneAssumeCapacity().* = .{ .typed = .{ .longhand = l, .value = value, .important = important } };
+        if (animation_longhands[@backingInt(l)]) self.kind.animated = true;
+        if (logical_longhands[@backingInt(l)]) self.kind.logical = true;
     }
 
     /// The list's memory, its entries freed or another's by now.
@@ -301,6 +314,70 @@ pub const DeclarationBlock = struct {
         const parsed = try rules.parseDeclarationList(options.allocator, text);
         defer rules.freeDeclarationList(options.allocator, parsed);
         for (parsed) |d| try self.addParsed(options, d.name, d.value, d.important);
+    }
+
+    /// `setCssText` of a text whose every value is read at one look
+    /// (plain_values), `width: 50%; color: red`, as nearly every one is: with no
+    /// list in memory for up to eight longhands, and nothing asked of the
+    /// element's document, for such a text has no address and no number that
+    /// quirks mode reads another way. False, and nothing is done, for any other
+    /// text. An element's own block, which allows every property.
+    pub fn setPlainCssText(self: *DeclarationBlock, text: []const u8) Allocator.Error!bool {
+        invariant.assert(self.kind.context == .style, @src());
+        const plain = rules.PlainDeclarations.withFunctions(text) orelse return false;
+        var room = owned_room.unfilled([8]Entry);
+        var parsed: DeclarationBlock = .initIn(self.allocator, &room);
+        errdefer parsed.deinit();
+        if (!try parsed.declareAtOneLook(plain)) {
+            parsed.deinit();
+            return false;
+        }
+        const count = parsed.entries.items.len;
+        if (!parsed.kind.in_place) {
+            self.clear();
+            self.freeEntries();
+            self.entries = parsed.entries;
+        } else {
+            // Room first: with an error the declarations are what they were.
+            if (self.entries.capacity < count) {
+                var own: std.ArrayList(Entry) = .empty;
+                try own.ensureTotalCapacityPrecise(self.allocator, @max(4, count));
+                self.clear();
+                self.freeEntries();
+                self.entries = own;
+            } else self.clear();
+            self.entries.appendSliceAssumeCapacity(parsed.entries.items);
+        }
+        self.kind.animated = parsed.kind.animated;
+        self.kind.logical = parsed.kind.logical;
+        self.contentChanged();
+        return true;
+    }
+
+    /// The declarations of `plain` into this block, which has none yet, when every value is read at one look. False for any
+    /// other text, with some of them there.
+    fn declareAtOneLook(self: *DeclarationBlock, plain: rules.PlainDeclarations) Allocator.Error!bool {
+        var declarations = plain;
+        while (declarations.next()) |d| switch (properties.lookup(d.name) orelse return false) {
+            .longhand => |l| try self.putParsed(l, .{ .value = try plain_values.readIn(self.allocator, l, d.value) orelse return false }, d.important, null),
+            .shorthand => |s| {
+                const set = try plain_values.readSet(self.allocator, s, d.value) orelse return false;
+                defer set.release();
+                try self.putSet(s, &set, d.important, null);
+            },
+        };
+        if (builtin.mode == .debug and !(declaresAsTokens(self.allocator, plain) catch true))
+            std.debug.panic("a text read at one look does not declare what its tokens do: {s}", .{plain.text});
+        return true;
+    }
+
+    /// `putParsed` of each longhand of `s`, whose values `set` has.
+    fn putSet(self: *DeclarationBlock, s: Shorthand, set: *const plain_values.Set, important: bool, seen: ?*Seen) Allocator.Error!void {
+        for (s.longhands(), 0..) |l, i| {
+            const value = set.valueAt(l, i);
+            if (set.counted != 0) value.retain();
+            try self.putParsed(l, .{ .value = value }, important, seen);
+        }
     }
 
     /// `declare` of a plain text, read declaration by declaration where it
@@ -477,12 +554,7 @@ pub const DeclarationBlock = struct {
         }
         if (try plain_values.readSet(self.allocator, property.shorthand, value_text)) |set| {
             defer set.release();
-            for (property.shorthand.longhands(), 0..) |l, i| {
-                const value = set.valueAt(l, i);
-                if (set.counted != 0) value.retain();
-                try self.putParsed(l, .{ .value = value }, important, seen);
-            }
-            return;
+            return self.putSet(property.shorthand, &set, important, seen);
         }
         var assignments: std.ArrayList(Assignment) = .empty;
         defer assignments.deinit(self.allocator);
@@ -509,7 +581,7 @@ pub const DeclarationBlock = struct {
             var old = self.entries.orderedRemove(i);
             self.freeEntry(&old);
         };
-        try self.append(.{ .typed = .{ .longhand = l, .value = value, .important = important } });
+        try self.appendTyped(l, value, important);
     }
 
     /// Which longhands a block that is being read has, or had: a longhand that is new to it needs no look through the others. A `border` has seventeen,
@@ -853,19 +925,21 @@ pub const DeclarationBlock = struct {
     }
 
     /// `setSupportedProperty` of the longhand `l` to `value_text`, with no importance,
-    /// when that is read at one look (plain_values.readOver), written over the value
+    /// when that is read at one look (plain_values `read`, `readBlock`), written over the value
     /// that is there where that can be: whether it changed the block. Null, and nothing
     /// is done, for a text that the grammar is to read. An element's own block.
     pub fn setPlainText(self: *DeclarationBlock, l: Longhand, value_text: []const u8) Allocator.Error!?bool {
         invariant.assert(self.kind.context == .style, @src());
         const found = self.indexOf(l);
+        // One word, one number or one colour, as nearly every value is.
+        if (plain_values.readHere(l, value_text)) |value| return try self.setFound(found, l, .{ .value = value }, false);
         const was: ?values.Value = if (found) |i| was: {
             // One that is to stand behind another from here on is a new one there.
             if (self.mappingConflictAfter(l, i)) break :was null;
             const declaration = &self.entries.items[i].typed;
             break :was if (!declaration.important and declaration.value == .value) declaration.value.value else null;
         } else null;
-        switch (try plain_values.readOver(self.allocator, l, value_text, was) orelse return null) {
+        switch (try plain_values.readBlock(self.allocator, l, value_text, was) orelse return null) {
             .new => |value| return try self.setFound(found, l, .{ .value = value }, false),
             .same => return false,
             // Its place in the block is what it was.
@@ -990,7 +1064,7 @@ pub const DeclarationBlock = struct {
             self.freeEntry(&old);
         }
         errdefer value.release();
-        try self.append(.{ .typed = .{ .longhand = l, .value = value, .important = important } });
+        try self.appendTyped(l, value, important);
         self.contentChanged();
         return true;
     }

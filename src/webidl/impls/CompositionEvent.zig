@@ -26,7 +26,8 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const event_construction = @import("dom").event_construction;
+const dom = @import("dom");
+const event_construction = dom.event_construction;
 const CompositionEvent = interfaces.CompositionEvent;
 
 pub const State = CompositionEvent.State;
@@ -36,60 +37,58 @@ pub const ImplError = error{
 };
 
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-    /// Owned.
-    data: []u8 = &.{},
+    /// Kept by value in this interface's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
 
-    fn setData(self: *InternalState, value: []const u8) !void {
-        const copy = try self.allocator.dupe(u8, value);
-        self.allocator.free(self.data);
-        self.data = copy;
+    data: dom.KeptText = .{},
+
+    /// runtime.VTable.ends_plainly: a short text is here.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{"data"});
+        }
+        return state._embedded.data.isInPlace();
     }
 };
 
+const Own = runtime.OwnState(State, InternalState);
+
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+    return Own.get(instance);
 }
 
-/// Initialize instance: the UIEvent part, then CompositionEvent's own state.
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try interfaces.UIEvent.initWithState(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-    const internal = try allocator.create(InternalState);
-    internal.* = .{ .allocator = allocator };
-    instance.getState(StateType).own._internal = internal;
-    return instance;
+/// Construction: the UIEvent part is made (the generated chain); CompositionEvent's own state.
+pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = allocator;
+    _ = args;
+    Own.createFor(StateType, instance).* = .{};
 }
 
-/// Deinitialize instance: its own state, then the UIEvent part.
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.allocator.free(internal.data);
-        internal.allocator.destroy(internal);
-        state.own._internal = null;
-    }
-    interfaces.UIEvent.deinit(instance);
+/// Its text, where it is longer than the object has room for; the UIEvent part's end follows.
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const internal = getInternal(instance) orelse return;
+    internal.data.deinit(instance.ctx.allocator);
+    Own.remove(instance);
 }
 
 /// Constructor: inner event creation steps, UIEventInit's members, then data.
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.CompositionEventInit)) !void {
-    const dict: dictionaries.CompositionEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{ .base = .{} } };
-    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(dict.base.base));
-    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(dict.base));
+    const dict = event_construction.optionsOf(&eventInitDict);
+    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(&dict.base.base));
+    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(&dict.base));
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    try internal.setData(if (dict.data) |d| d.asSlice() else "");
+    if (dict.data) |data| try internal.data.set(instance.ctx.allocator, data.asSlice());
+}
+
+/// `new CompositionEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const dom.CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(CompositionEvent, realm, event_type);
 }
 
 /// data: what the event was initialized to. A direct member (codegen direct_members.zig) and nothing more.
 pub fn direct_data(state: *const State) []const u8 {
-    return if (state.own._internal) |internal| internal.data else "";
+    return if (Own.ofState(state)) |internal| internal.data.slice() else "";
 }
 
 /// Operation: initCompositionEvent (legacy)
@@ -101,5 +100,5 @@ pub fn call_initCompositionEvent(instance: *runtime.Instance, typeArg: runtime.D
     if (event_construction.dispatchFlag(instance)) return;
     try interfaces.UIEvent.call_initUIEvent(instance, typeArg, bubblesArg, cancelableArg, if (viewArg.was_passed) webidl.Opt(?*runtime.Instance).passed(viewArg.value) else webidl.Opt(?*runtime.Instance).notPassed(), webidl.Opt(i32).notPassed());
     const internal = getInternal(instance) orelse return;
-    try internal.setData(if (dataArg.was_passed) dataArg.value.asSlice() else "");
+    try internal.data.set(instance.ctx.allocator, if (dataArg.was_passed) dataArg.value.asSlice() else "");
 }

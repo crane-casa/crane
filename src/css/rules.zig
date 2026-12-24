@@ -225,6 +225,22 @@ pub const PlainDeclarations = struct {
         return .{ .text = text };
     }
 
+    /// `of` for a text with functions in it too, `color: rgb(1, 2, 3)`, for a caller that takes a value only when it reads
+    /// all of it (declarations.zig `declareAtOneLook`). Null as well where a `;` is in one, which ends no declaration there,
+    /// and where one is not closed.
+    pub fn withFunctions(text: []const u8) ?PlainDeclarations {
+        var depth: usize = 0;
+        for (text) |c| {
+            if (plain_bytes[c] and (depth == 0 or c != ';')) continue;
+            if (c == '(') {
+                depth += 1;
+            } else if (c == ')' and depth != 0) {
+                depth -= 1;
+            } else return null;
+        }
+        return if (depth == 0) .{ .text = text } else null;
+    }
+
     pub fn next(self: *PlainDeclarations) ?Item {
         const text = self.text;
         while (true) {

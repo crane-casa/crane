@@ -47,6 +47,7 @@ const declarations_mod = @import("declarations.zig");
 const computed_mod = @import("computed_style.zig");
 const color_scheme_mod = @import("color_scheme.zig");
 const custom_mod = @import("custom_properties.zig");
+const custom_reads = @import("custom_reads.zig");
 const registered_mod = @import("registered_properties.zig");
 const substitution = @import("substitution.zig");
 const custom_store_cache = @import("custom_store_cache.zig");
@@ -244,6 +245,11 @@ pub const Context = struct {
     /// matched-properties miss path. Null: every custom property is
     /// resolved here.
     custom_store: ?custom_store_cache.StoreCache.Use = null,
+    /// GitHub #1043: where the cascade notes which of its parent's custom
+    /// properties it reads (custom_reads.zig); the style it makes has the
+    /// set's number (ComputedStyle.custom_reads). Null: every one, as far as
+    /// the style says.
+    custom_reads: ?*custom_reads.Sets = null,
     /// CSS Mixins 1 §3: the custom functions a <dashed-function> can call
     /// (the style engine's tree-scoped lookup), borrowed for the call. Null:
     /// none is defined, every call is the guaranteed-invalid value.
@@ -765,6 +771,7 @@ const StoreKey = struct {
 
 fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomReport) Allocator.Error!*ComputedStyle {
     const allocator = ctx.allocator;
+    if (ctx.custom_reads) |reads| reads.begin();
     var candidates = try collectCandidates(allocator, matched, if (ctx.highlight) &highlight_settable else appliesTo(ctx.pseudo));
     defer candidates.deinit(allocator);
     var stack_links: [64]usize = undefined;
@@ -832,12 +839,19 @@ fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomRepo
         if (found.parent_non_inherited) builder.record("parent_non_inherited");
     }
     try builder.run();
+    const read_by_customs: custom_reads.Id = if (stored) |found| found.reads else if (ctx.custom_reads) |reads| reads.customs() else .all;
+    if (ctx.custom_reads) |reads| style.custom_reads = reads.end(read_by_customs);
     if (report) |r| r.shareable = builder.custom_tracking and builder.custom_shareable;
     if (store_key) |k| if (stored == null) {
         const cache = k.use.cache;
         cache.resolved +%= @intCast(builder.custom_states.items.len);
         cache.restated +%= builder.custom_restated;
-        if (builder.custom_shareable) cache.add(k.use.generation, k.hash, ctx.parent.?, ctx.registered, matched, style.custom, style.custom_own, builder.custom_parent_non_inherited);
+        if (builder.custom_shareable) cache.add(k.use.generation, k.hash, ctx.parent.?, ctx.registered, matched, .{
+            .custom = style.custom,
+            .custom_own = style.custom_own,
+            .parent_non_inherited = builder.custom_parent_non_inherited,
+            .reads = read_by_customs,
+        });
     };
     if (comptime builtin.mode == .debug) if (stored != null) storeCheck(ctx, matched, style);
     return style;
@@ -855,6 +869,7 @@ fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomRepo
 fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyle) void {
     var full = ctx;
     full.custom_store = null;
+    full.custom_reads = null;
     var dependencies: Dependencies = .{};
     full.dependencies = &dependencies;
     var report: CustomReport = .{};
@@ -863,7 +878,7 @@ fn storeCheck(ctx: Context, matched: []const Matched, style: *const ComputedStyl
     if (!report.shareable) std.debug.panic("custom-property store hit for a resolution whose custom properties read the element's own inputs", .{});
     if (style.firstDifference(fresh)) |l| std.debug.panic("custom-property store hit differs from the cascade in {s}", .{@tagName(l)});
     if (style.firstObservableDifference(fresh, ctx.allocator) catch return) |l| std.debug.panic("custom-property store hit differs from the cascade in {s} (serialized)", .{@tagName(l)});
-    if (style.used_color_scheme != fresh.used_color_scheme or style.box_context != fresh.box_context or
+    if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or style.registered != fresh.registered)
@@ -1064,6 +1079,12 @@ const Builder = struct {
         }
     }
 
+    /// The parent's value of the custom property with this hash was read, or
+    /// decided what the element's own record holds (custom_reads.zig).
+    fn noteParentRead(self: *const Builder, by: custom_reads.Sets.By, hash: u32) void {
+        if (self.ctx.custom_reads) |reads| reads.note(by, hash);
+    }
+
     /// The store cache's allowlist for a custom property candidate the
     /// cascade visits: a CSS-wide keyword, a plain text, or a value whose
     /// only substitution functions are var() and env() (env() reads the
@@ -1179,6 +1200,7 @@ const Builder = struct {
             while (end < self.custom_candidates.len and sameName(self.custom_candidates[end].decl.name, name)) end += 1;
             if (parent_record) |r| if (self.restatesInherited(r, self.custom_candidates[first])) {
                 self.custom_restated += 1;
+                self.noteParentRead(.customs, name.hash);
                 first = end;
                 continue;
             };
@@ -1256,7 +1278,7 @@ const Builder = struct {
                 .invalid => null,
                 .absent => if (reg) |g| g.initial else null,
             } else if (reg) |g| g.initial else null;
-            if (!sameText(state.value, inherited)) try changes.append(allocator, .{ .name = state.name, .value = state.value });
+            if (!sameText(state.value, inherited)) try changes.append(allocator, .{ .name = state.name, .value = state.value }) else self.noteParentRead(.customs, state.name.hash);
         }
         // The states are in hash order (collectCustomCandidates); a record's
         // entries are in code-point order.
@@ -1436,10 +1458,12 @@ const Builder = struct {
     /// at the root. Borrowed.
     fn parentCustom(self: *const Builder, name: []const u8) ?*custom_mod.Text {
         const parent = self.ctx.parent orelse return self.initialCustom(name);
+        const hash = custom_mod.nameHash(name);
+        self.noteParentRead(if (self.custom_depth > 0) .customs else .longhands, hash);
         // An `inherits: false` property's parent value is the parent's own
         // (custom_own): a non-inherited input (Blink HasExplicitInheritance).
         if (self.registration(name)) |reg| if (!reg.inherits) self.record("parent_non_inherited");
-        return parent.customValueIn(name, self.ctx.registered);
+        return parent.customValueHashed(name, hash, self.ctx.registered);
     }
 
     /// What `name` computes to when no declaration applies, and for
@@ -1716,10 +1740,13 @@ const Builder = struct {
     fn customValueCallback(context: *anyopaque, name: []const u8) substitution.Error!?substitution.Computed {
         const self: *Builder = @ptrCast(@alignCast(context));
         // A store hit: the records are the element's computed values, every
-        // custom property resolved.
+        // custom property resolved. One with another value than the parent's is
+        // the element's own; what that one read, the store's entry says.
         if (self.custom_stored) {
-            const value = self.style.customValueIn(name, self.ctx.registered) orelse return null;
-            return value.computed();
+            const hash = custom_mod.nameHash(name);
+            const value = self.style.customValueHashed(name, hash, self.ctx.registered);
+            if (self.ctx.custom_reads != null and sameText(value, self.ctx.parent.?.customValueHashed(name, hash, self.ctx.registered))) self.noteParentRead(.longhands, hash);
+            return (value orelse return null).computed();
         }
         if (self.findCustom(name)) |i| {
             switch (self.custom_states.items[i].status) {
@@ -2265,7 +2292,7 @@ const Builder = struct {
         else
             try self.computeAndStore(.color_scheme);
         self.used_scheme = self.elementColorScheme(scheme_value);
-        self.style.used_color_scheme = self.used_scheme;
+        self.style.flags.used_color_scheme = self.used_scheme;
         try self.ensureFontSize();
         try self.ensureLineHeight();
         // The custom properties not yet reached by a var(): after font-size
@@ -2898,8 +2925,8 @@ const Builder = struct {
         // serialization. No layout state or allocation is needed here.
         const containment = s.get(.contain).containment.computed();
         try s.set(.contain, .{ .containment = containment });
-        const parent_box = if (self.ctx.parent) |p| p.box_context else .other;
-        s.box_context = if (parent_box == .suppressed or display.box == .none)
+        const parent_box = if (self.ctx.parent) |p| p.flags.box_context else .other;
+        s.flags.box_context = if (parent_box == .suppressed or display.box == .none)
             .suppressed
         else if (display.box == .contents)
             parent_box
@@ -2912,7 +2939,7 @@ const Builder = struct {
         // 3.5 and §4: layout/paint containment, including content-visibility.
         const content_visibility = s.keyword(.content_visibility);
         const independent = containment.layout or containment.paint or content_visibility == .auto or content_visibility == .hidden;
-        s.flags.subgrid_ineligible = s.box_context != .suppressed and display.box == .normal and display.inner == .grid and
+        s.flags.subgrid_ineligible = s.flags.box_context != .suppressed and display.box == .normal and display.inner == .grid and
             (parent_box != .grid or out_of_flow or independent);
 
         // Overflow 3 §3.1: visible computes to auto when either axis is
@@ -3398,7 +3425,7 @@ test "system colors compute against the element's used color scheme" {
     try expectResolved(light, .background_color, "rgb(255, 255, 255)");
     const dark = try cascadeText(null, "color: CanvasText; background-color: Canvas; border-top: 1px solid; color-scheme: only dark", .{ .is_root = true });
     defer dark.destroy();
-    try testing.expectEqual(color_scheme_mod.Scheme.dark, dark.used_color_scheme);
+    try testing.expectEqual(color_scheme_mod.Scheme.dark, dark.flags.used_color_scheme);
     try expectResolved(dark, .color, "rgb(255, 255, 255)");
     try expectResolved(dark, .background_color, "rgb(18, 18, 18)");
     // currentcolor follows the element's color.
@@ -3417,7 +3444,7 @@ test "an inherited system color is the parent's resolved color" {
     defer parent.destroy();
     const child = try cascadeText(parent, "color-scheme: dark", .{});
     defer child.destroy();
-    try testing.expectEqual(color_scheme_mod.Scheme.dark, child.used_color_scheme);
+    try testing.expectEqual(color_scheme_mod.Scheme.dark, child.flags.used_color_scheme);
     try expectResolved(child, .color, "rgb(0, 0, 0)");
 }
 
@@ -3427,7 +3454,7 @@ test "color's initial value is CanvasText in the element's own scheme" {
     // Firefox answers black).
     const root = try cascadeText(null, "", .{ .is_root = true, .page = .dark });
     defer root.destroy();
-    try testing.expectEqual(color_scheme_mod.Scheme.dark, root.used_color_scheme);
+    try testing.expectEqual(color_scheme_mod.Scheme.dark, root.flags.used_color_scheme);
     try expectResolved(root, .color, "rgb(255, 255, 255)");
     const light_root = try cascadeText(null, "", .{ .is_root = true });
     defer light_root.destroy();
@@ -3454,7 +3481,7 @@ test "the element color scheme: normal is the page's, a list is resolved against
     for (cases) |case| {
         const style = try cascadeText(null, case[0], .{ .is_root = true, .page = case[1], .preferred = case[2] });
         defer style.destroy();
-        testing.expectEqual(case[3], style.used_color_scheme) catch |err| {
+        testing.expectEqual(case[3], style.flags.used_color_scheme) catch |err| {
             std.debug.print("{s} page {s} preferred {s}\n", .{ case[0], @tagName(case[1]), @tagName(case[2]) });
             return err;
         };

@@ -6,6 +6,7 @@ const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const style_mod = @import("style.zig");
+const scroll_mod = @import("scroll.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -22,8 +23,29 @@ pub const Frame = struct {
     viewport: platform.Size,
     quirks: platform.QuirksMode,
     /// The viewport's scroll position: client rects are in viewport
-    /// coordinates (phase 4 scrolls; 0 until then).
+    /// coordinates.
     scroll: platform.Point = .{},
+    /// The scroll containers' own; null while none is scrolled.
+    positions: ?*const scroll_mod.Positions = null,
+
+    /// What a place in the layout of `index`'s box, or of what is on its
+    /// lines, is less by in viewport coordinates: the viewport's scroll
+    /// position and those of the scroll containers around it.
+    ///
+    /// A box in a position: fixed subtree is placed against the viewport, not
+    /// the document: the viewport's scroll does not move it (CSS 2 9.6.1;
+    /// Blink, Gecko and WebKit report its client rects at the same place
+    /// whatever the scroll). Fixed positioning is approximated (block.zig), so
+    /// every fixed box's containing block is the viewport.
+    pub fn scrolledBy(self: Frame, tree: *const Tree, index: Index) platform.Point {
+        var by: platform.Point = if (inFixedSubtree(tree, index)) .{} else self.scroll;
+        if (self.positions) |positions| {
+            const own = scroll_mod.moved(tree, positions, index);
+            by.x += own.x;
+            by.y += own.y;
+        }
+        return by;
+    }
 };
 
 /// getClientRects (CSSOM View 6): the border box of each fragment of the
@@ -31,12 +53,7 @@ pub const Frame = struct {
 /// line; empty with no box.
 pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
     const box = tree.get(index);
-    // A box in a position: fixed subtree is placed against the viewport, not
-    // the document: the viewport's scroll does not move it (CSS 2 9.6.1;
-    // Blink, Gecko and WebKit report its client rects at the same place
-    // whatever the scroll). Fixed positioning is approximated (block.zig),
-    // so every fixed box's containing block is the viewport.
-    const scroll: platform.Point = if (inFixedSubtree(tree, index)) .{} else frame.scroll;
+    const scroll = frame.scrolledBy(tree, index);
     if (box.kind == .inline_box or box.kind == .text) {
         // Fragments and the box's own position are its frame's.
         const origin_x, const origin_y = tree.flowOrigin(index);
@@ -76,7 +93,15 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     const box = tree.get(index);
     const parent = offsetParent(tree, index);
     var offset: Rect = .{ .width = box.width, .height = box.height };
-    const x, const y = tree.absolute(index);
+    var x, var y = tree.absolute(index);
+    // An inline box is where its first line has it, though a later one begins
+    // further left (offsetLeft step 3: "the first CSS layout box associated
+    // with the element"); it is as large as its lines together.
+    if (box.fragment_count > 1) {
+        const first = tree.fragmentsOf(box)[0];
+        x += first.x - box.x;
+        y += first.y - box.y;
+    }
     if (box.html_role == .body) {
         // offsetTop and offsetLeft step 1: zero for the body.
     } else if (parent) |p| {
@@ -148,7 +173,7 @@ pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
 pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
     const box = tree.get(index);
     const style = box.style;
-    const inline_box = isInline(box) or box.kind == .line_break or box.flags.promoted;
+    const inline_box = isInline(box) or box.kind == .line_break;
     const around = basisOf(tree, frame.viewport, index);
     const content = contentBox(box);
     // A margin has no effect on the boxes in a table (CSS 2 8.3).
@@ -182,7 +207,7 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
     if (around == box_tree.none) return .{ .width = viewport.width, .height = viewport.height };
     const container = tree.get(around);
     const content = contentBox(container);
-    const definite: ?f64 = if (container.kind == .anonymous_block or container.flags.promoted)
+    const definite: ?f64 = if (container.kind == .anonymous_block)
         given(container.cache.height)
     else if (!style_mod.isAuto(container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(container)))
         content.height
@@ -292,6 +317,13 @@ pub fn viewportScrollingArea(tree: *Tree, frame: Frame) struct { f64, f64 } {
     return scrollSize(tree, tree.root, clientBox(tree, frame, tree.root));
 }
 
+/// The same of `index`'s box, a scroll container, and its client box.
+pub fn scrollingArea(tree: *Tree, frame: Frame, index: Index) struct { f64, f64, Rect } {
+    const client = clientBox(tree, frame, index);
+    const width, const height = scrollSize(tree, index, client);
+    return .{ width, height, client };
+}
+
 /// Whether `index`'s box is a scroll container: its used overflow is not
 /// visible (CSS Overflow 3 3.1), after "Overflow Viewport Propagation" (CSS
 /// Overflow 3 3.1.4) - what overflows the element it propagates from is the
@@ -316,8 +348,9 @@ pub fn viewportScrollingArea(tree: *Tree, frame: Frame) struct { f64, f64 } {
 pub inline fn isScrollContainer(tree: *const Tree, index: Index) bool {
     // The common case, overflow visible, is one test where it is asked: a
     // read's metrics and every child of an extent walk [ruling lazy635-36].
-    if (!style_mod.isScrollContainer(tree.get(index).style)) return false;
-    return !propagatesToViewport(tree, index);
+    const box = tree.get(index);
+    if (!style_mod.isScrollContainer(box.style)) return false;
+    return takesOverflow(box) and !propagatesToViewport(tree, index);
 }
 
 /// Whether the overflow of `index`'s box, a box whose overflow is not
@@ -465,7 +498,7 @@ fn flatReach(tree: *const Tree, index: Index) Reach {
 /// floated.
 inline fn isFlat(box: *const Box) bool {
     if (hasArea(box) or !box.isBlockLevel()) return false;
-    return !box.out_of_flow.isPositioned() and !box.flags.promoted;
+    return !box.out_of_flow.isPositioned();
 }
 
 /// Where the positions of `box`'s children are from, from its border box's
@@ -518,7 +551,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     var max_right, var max_bottom = nowhere;
     // Those of the children with no area (`flatReach`).
     var flat_right, var flat_bottom = nowhere;
-    const scrolls = takesOverflow(box) and isScrollContainer(tree, index);
+    const scrolls = isScrollContainer(tree, index);
     // The end of a scroll container's content, which its end padding follows.
     var end_right, var end_bottom = nowhere;
     // Line boxes are in this box itself, not in an anonymous one.
@@ -537,7 +570,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         const moved = tree.offsetOf(child);
         if (!c.out_of_flow.isPositioned() or held.counts(c.out_of_flow)) {
             const own_right, const own_bottom = reach(tree, child, contents);
-            const flow_right, const flow_bottom = inFlowReach(tree, c, contents);
+            const flow_right, const flow_bottom = inFlowReach(tree, child, c, contents);
             max_right = @max(max_right, x + @max(moved.x + own_right, flow_right));
             max_bottom = @max(max_bottom, y + @max(moved.y + own_bottom, flow_bottom));
             if (c.out_of_flow == .no and c.isInlineLevel()) holds_lines = true;
@@ -565,8 +598,8 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     if ((scrolls or holds_lines) and takesOverflow(box)) if (tree.contentEnd(index)) |below| {
         // Of a box that is no scroll container, the margins under the last
         // child are no content; its lines are.
-        if (holds_lines) max_bottom = @max(max_bottom, child_y + below);
-        end_bottom = @max(end_bottom, child_y + below);
+        if (holds_lines) max_bottom = @max(max_bottom, child_y + below.lines);
+        end_bottom = @max(end_bottom, child_y + below.all);
     };
     if (scrolls) {
         max_right = @max(max_right, end_right + box.padding[right]);
@@ -610,7 +643,7 @@ noinline fn leftReach(tree: *const Tree, index: Index, scrolls: bool, held: Held
         const moved = x + tree.offsetOf(child).x;
         if (held.counts(c.out_of_flow)) {
             const contents = tree.lefts.items[child];
-            min_left = @min(min_left, moved + ownLeft(tree, child, contents), x + inFlowLeft(tree, c, contents));
+            min_left = @min(min_left, moved + ownLeft(tree, child, contents), x + inFlowLeft(tree, child, c, contents));
             if (ends_left) end_left = @min(end_left, x + flowEndLeft(tree, box, child));
         }
         if (held.absolute and c.flags.escapes) min_left = @min(min_left, moved + escapedLeft(tree, child, held));
@@ -638,7 +671,10 @@ fn escapedLeft(tree: *const Tree, index: Index, up: Held) f64 {
 fn ownLeft(tree: *const Tree, index: Index, contents: f64) f64 {
     const box = tree.get(index);
     const in_left = if (letsAllOut(box.style)) contents else clippedLeft(tree, index, contents);
-    if (box.flags.promoted) return in_left;
+    if (box.flags.block_line) {
+        const own = linesOf(tree, index, box) orelse return in_left;
+        return @min(own.x, in_left);
+    }
     if (in_left == no_left and !hasArea(box)) return no_left;
     return @min(0, in_left);
 }
@@ -654,14 +690,14 @@ fn clippedLeft(tree: *const Tree, index: Index, contents: f64) f64 {
 }
 
 /// `inFlowReach` to the left.
-fn inFlowLeft(tree: *const Tree, box: *const Box, contents: f64) f64 {
+fn inFlowLeft(tree: *const Tree, index: Index, box: *const Box, contents: f64) f64 {
     if (box.out_of_flow.isPositioned()) return no_left;
     return switch (box.kind) {
         .text => if (hasArea(box)) 0 else no_left,
         .line_break => no_left,
         .atomic_inline => if (box.margin[left] + box.width + box.margin[right] > 0) -box.margin[left] else no_left,
-        .inline_box => if (hasArea(box)) @min(inlineStart(tree, box), contents) else contents,
-        .block, .anonymous_block => if (box.flags.promoted) contents else no_left,
+        .inline_box => if (linesOf(tree, index, box)) |own| @min(own.x, inlineStart(tree, box), contents) else contents,
+        .block, .anonymous_block => no_left,
     };
 }
 
@@ -670,7 +706,18 @@ fn inFlowLeft(tree: *const Tree, box: *const Box, contents: f64) f64 {
 fn inlineStart(tree: *const Tree, box: *const Box) f64 {
     const own = tree.fragmentsOf(box);
     if (own.len == 0) return 0;
-    return @min(0, own[0].x - box.x - box.margin[left]);
+    return own[0].x - box.x - box.margin[left];
+}
+
+/// Where the lines of inline box `box` are, from its origin: its rectangle, but
+/// for the lines that a block in it has (`Tree.line_areas`). Null with no area.
+fn linesOf(tree: *const Tree, index: Index, box: *const Box) ?Rect {
+    if (!box.flags.block_line) return if (hasArea(box)) .{ .width = box.width, .height = box.height } else null;
+    var own = tree.line_areas.get(index).?;
+    if (own.width <= 0 or own.height <= 0) return null;
+    own.x -= box.x;
+    own.y -= box.y;
+    return own;
 }
 
 /// `flowEnd` to the left, where the content of a right-to-left `container` ends.
@@ -682,7 +729,6 @@ fn flowEndLeft(tree: *const Tree, container: *const Box, child: Index) f64 {
         .no => {},
     }
     if (box.isInlineLevel()) return lineStart(tree, child);
-    if (box.flags.promoted) return 0;
     const border = container.border();
     const room = container.width - border[left] - border[right] - container.padding[left] - container.padding[right];
     return -style_mod.resolveOr(box.style.margin[left], room, 0);
@@ -695,7 +741,7 @@ fn lineStart(tree: *const Tree, index: Index) f64 {
         .text => return if (hasArea(box)) 0 else no_left,
         .atomic_inline => return -box.margin[left],
         .inline_box => {
-            var start = if (hasArea(box)) inlineStart(tree, box) else no_left;
+            var start = if (linesOf(tree, index, box)) |own| @min(own.x, inlineStart(tree, box)) else no_left;
             var it = tree.children(index);
             while (it.next()) |child| {
                 const c = tree.get(child);
@@ -776,24 +822,28 @@ fn escaped(tree: *Tree, index: Index, up: Held) Reach {
 /// (`clippedContents`).
 /// "Border boxes with zero area do not affect the scrollable overflow
 /// area", but the overflow of what is in them does, and the box's own edges
-/// with it, as in Chrome, Firefox and Safari. An inline box laid out as a
-/// block, for the block it holds, has no box there itself: the block is a
-/// sibling of the anonymous boxes around the inline box's pieces (CSS 2
-/// 9.2.1.1).
+/// with it, as in Chrome, Firefox and Safari.
 inline fn reach(tree: *const Tree, index: Index, contents: Reach) Reach {
     const box = tree.get(index);
     const in_right, const in_bottom = if (letsAllOut(box.style)) contents else clippedContents(tree, index, contents);
     const holds = in_right != nothing and in_bottom != nothing;
-    if (box.flags.promoted) return if (holds) .{ in_right, in_bottom } else nowhere;
+    if (box.flags.block_line) return reachAroundBlocks(tree, index, contents);
     if (!holds and !hasArea(box)) return nowhere;
     return .{ @max(box.width, in_right), @max(box.height, in_bottom) };
 }
 
+/// `reach` of an inline box that has a block's line: its other lines, and its
+/// contents. The block stands in the anonymous box around the inline box's
+/// pieces (CSS 2 9.2.1.1), and nothing of the inline box is there.
+noinline fn reachAroundBlocks(tree: *const Tree, index: Index, contents: Reach) Reach {
+    const own = linesOf(tree, index, tree.get(index)) orelse return contents;
+    return .{ @max(own.x + own.width, contents[0]), @max(own.y + own.height, contents[1]) };
+}
+
 /// Whether `overflow` applies to `box`: to "block containers, flex containers,
-/// and grid containers" (CSS Overflow 3 3.1), so to no text and no inline box,
-/// one that is laid out as a block for the block it holds neither.
-inline fn takesOverflow(box: *const Box) bool {
-    return box.isFrame() and !box.flags.promoted;
+/// and grid containers" (CSS Overflow 3 3.1), so to no text and no inline box.
+pub inline fn takesOverflow(box: *const Box) bool {
+    return box.isFrame();
 }
 
 /// Whether a box of `style` lets out all that overflows it: `overflow` is
@@ -868,7 +918,7 @@ noinline fn clippedContents(tree: *const Tree, index: Index, contents: Reach) Re
 /// nothing on it makes none, CSS 2 9.4.2; a <br> makes one as high as its
 /// font), and what an inline box holds, a block too. How far down the last line
 /// reaches past what stands on it, `Tree.content_ends` says.
-inline fn inFlowReach(tree: *const Tree, box: *const Box, contents: Reach) Reach {
+inline fn inFlowReach(tree: *const Tree, index: Index, box: *const Box, contents: Reach) Reach {
     if (box.out_of_flow.isPositioned()) return nowhere;
     switch (box.kind) {
         .text => return if (hasArea(box)) .{ box.width, box.height } else nowhere,
@@ -876,9 +926,10 @@ inline fn inFlowReach(tree: *const Tree, box: *const Box, contents: Reach) Reach
         .atomic_inline => return .{ if (box.margin[left] + box.width + box.margin[right] > 0) box.width + box.margin[right] else nothing, box.height },
         .inline_box => {
             const in_right, const in_bottom = contents;
-            return if (hasArea(box)) .{ @max(inlineEnd(tree, box), in_right), @max(box.height, in_bottom) } else contents;
+            const own = linesOf(tree, index, box) orelse return contents;
+            return .{ @max(own.x + own.width, inlineEnd(tree, box), in_right), @max(own.y + own.height, in_bottom) };
         },
-        .block, .anonymous_block => return if (box.flags.promoted) contents else nowhere,
+        .block, .anonymous_block => return nowhere,
     }
 }
 
@@ -886,9 +937,9 @@ inline fn inFlowReach(tree: *const Tree, box: *const Box, contents: Reach) Reach
 /// fragment has its end margin, which those before it have not.
 fn inlineEnd(tree: *const Tree, box: *const Box) f64 {
     const own = tree.fragmentsOf(box);
-    if (own.len == 0) return box.width;
+    if (own.len == 0) return nothing;
     const last = own[own.len - 1];
-    return @max(box.width, last.x - box.x + last.width + box.margin[right]);
+    return last.x - box.x + last.width + box.margin[right];
 }
 
 /// Where `child` ends the content of `container`, a scroll container, from the
@@ -913,7 +964,6 @@ fn flowEnd(tree: *const Tree, container: *const Box, child: Index) Reach {
         .no => {},
     }
     if (box.isInlineLevel()) return .{ lineEnd(tree, child), nothing };
-    if (box.flags.promoted) return .{ box.width, nothing };
     const border = container.border();
     const room = container.width - border[left] - border[right] - container.padding[left] - container.padding[right];
     return .{ box.width + style_mod.resolveOr(box.style.margin[right], room, 0), nothing };
@@ -927,7 +977,7 @@ fn lineEnd(tree: *const Tree, index: Index) f64 {
         .text => return if (hasArea(box)) box.width else nothing,
         .atomic_inline => return box.width + box.margin[right],
         .inline_box => {
-            var end = if (hasArea(box)) inlineEnd(tree, box) else nothing;
+            var end = if (linesOf(tree, index, box)) |own| @max(own.x + own.width, inlineEnd(tree, box)) else nothing;
             var it = tree.children(index);
             while (it.next()) |child| {
                 const c = tree.get(child);

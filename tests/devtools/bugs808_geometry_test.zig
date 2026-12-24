@@ -245,6 +245,32 @@ test "DOM.scrollIntoViewIfNeeded scrolls the page to a node that is not in view,
     try onPage(intoView);
 }
 
+fn intoViewOfElements(tab: *Tab) !void {
+    _ = try tab.run("{s}", .{
+        \\document.querySelector('style').remove(); document.body.style.cssText = 'margin:0;height:3000px';
+        \\document.body.innerHTML = `<div id=o style="width:300px;height:300px;overflow:auto"><div style="height:1000px"></div><div id=i style="width:100px;height:100px;overflow:hidden"><div style="height:400px;width:400px"></div><div id=t style="width:30px;height:20px;margin-left:300px"></div><div style="height:400px"></div></div><div style="height:1000px"></div></div>`;
+        \\globalThis.at = () => [i.scrollLeft, i.scrollTop, o.scrollLeft, o.scrollTop, scrollX, scrollY].join(); 1
+    });
+    const Reveal = struct {
+        fn expect(t: *Tab, before: []const u8, comptime rect: []const u8, position: []const u8) !void {
+            errdefer std.debug.print("{s} {s}\n", .{ before, rect });
+            _ = try t.run("{s}; 1", .{before});
+            const params = try std.fmt.allocPrint(t.arena.allocator(), "{{\"objectId\":\"{s}\"" ++ rect ++ "}}", .{try t.object("t")});
+            _ = try t.rec.result(try t.rec.send("DOM.scrollIntoViewIfNeeded", params, t.session));
+            try testing.expectEqualStrings(position, (cdp.at(try t.run("at()", .{}), "result.value") orelse return error.NoValue).string);
+        }
+    };
+    // To the middle of each, also of one that the user cannot scroll.
+    try Reveal.expect(tab, "", "", "265,360,0,900,0,0");
+    try Reveal.expect(tab, "i.scrollTop = 395", "", "265,395,0,900,0,0");
+    try Reveal.expect(tab, "i.scrollTop = i.scrollLeft = o.scrollTop = 0", ",\"rect\":{{\"x\":0,\"y\":100,\"width\":10,\"height\":10}}", "255,455,0,900,0,0");
+    try Reveal.expect(tab, "scrollTo(0, 500)", "", "255,360,0,900,0,0");
+}
+
+test "DOM.scrollIntoViewIfNeeded scrolls the scroll containers around a node too (GitHub #640)" {
+    try onPage(intoViewOfElements);
+}
+
 fn turned(tab: *Tab) !void {
     _ = try tab.run("{s}", .{"addEventListener('wheel', event => { got = event.deltaY; if (event.shiftKey) event.preventDefault(); }, { passive: false })"});
     const At = struct {

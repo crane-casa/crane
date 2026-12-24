@@ -19,10 +19,11 @@
 //!   data, HTMLElement's inline style object - since lane quick1 the
 //!   ElementCSSInlineStyle mixin's impl keeps it) loses its generated copy:
 //!   the getter calls the impl (or is the mixin module's, by alias).
-//! - Everything else keeps its `cached_<name>`: a non-element (Document's
-//!   children), and a leaf element's own attribute (an anchor's relList).
-//! - Node's childNodes (lane nm2) is in the NODE's rare block - the same
-//!   block, whose word is the node's NodeBase's - through
+//! - Everything else keeps its `cached_<name>`: a leaf element's own
+//!   attribute (an anchor's relList).
+//! - Node's childNodes (lane nm2), and the children of a Document and of a
+//!   DocumentFragment (lane parse2, GitHub #139), are in the NODE's rare block
+//!   - the same block, whose word is the node's NodeBase's - through
 //!   `dom.same_object_cache.node*`.
 //! - The destruction chain ends the edges of the level's rare-block caches
 //!   before the impl's teardown, as it ends the State's.
@@ -109,6 +110,22 @@ fn expectRareGetter(file: []const u8, comptime getter: []const u8, comptime fiel
     try testing.expect(!contains(body, "state.own"));
 }
 
+/// `expectRareGetter` for a cache of any node: through the node accessors,
+/// whose holder is the node's NodeBase's word.
+fn expectNodeGetter(file: []const u8, comptime getter: []const u8, comptime field: []const u8, comptime attribute: []const u8, comptime impl_call: []const u8) !void {
+    const body = try function(file, getter);
+    const hit = std.mem.indexOf(u8, body, "@import(\"dom\").same_object_cache.nodeGet(instance, ." ++ field ++ ")") orelse {
+        std.debug.print("{s}:\n{s}\n", .{ getter, body });
+        return error.NoRareRead;
+    };
+    const reserve = std.mem.indexOf(u8, body, "try @import(\"dom\").same_object_cache.nodeReserve(instance, ." ++ field ++ ");") orelse return error.NoReserve;
+    const make = std.mem.indexOf(u8, body, impl_call) orelse return error.NoImplCall;
+    const keep = std.mem.indexOf(u8, body, "try @import(\"dom\").same_object_cache.nodeMade(instance, ." ++ field ++ ", value, \"" ++ attribute ++ "\", .per_miss);") orelse return error.NoKeep;
+    try testing.expect(hit < reserve and reserve < make and make < keep);
+    try testing.expect(!contains(body, "state.own"));
+    try testing.expect(!contains(body, "element"));
+}
+
 test "Element's classList, part and children are cached in the element's rare data, classList first" {
     var out = try Generated.init();
     defer out.deinit();
@@ -186,36 +203,51 @@ test "HTMLElement's and SVGElement's family-wide caches go to the rare data; SVG
     try testing.expect(!contains(try stateFields(svg), "cached_"));
 }
 
-test "a non-element and a leaf element's own attribute keep their State cache" {
+test "a leaf element's own attribute keeps its State cache" {
     var out = try Generated.init();
     defer out.deinit();
-    const document = try out.file("Document");
-    defer testing.allocator.free(document);
     const anchor = try out.file("HTMLAnchorElement");
     defer testing.allocator.free(anchor);
-    const node = try out.file("Node");
-    defer testing.allocator.free(node);
 
-    // Document's children: ParentNode's member, but no element's.
-    try testing.expect(contains(try stateFields(document), "cached_children"));
-    try testing.expect(contains(try function(document, "get_children"), "state.own.cached_children = value;"));
-    try testing.expect(!contains(document, "elementGet"));
     // An anchor's relList is its own interface's: few elements carry it.
-    try testing.expect(contains(try stateFields(anchor), "cached_relList"));
-    try testing.expect(contains(try function(anchor, "get_relList"), "state.own.cached_relList = value;"));
+    const state = try stateFields(anchor);
+    try testing.expect(contains(state, "cached_relList"));
+    const getter = try function(anchor, "get_relList");
+    try testing.expect(contains(getter, "state.own.cached_relList = value;"));
     // An owner outlives the realm its child was wrapped in, whose end frees
-    // the child (lane bind621): each cache is read through the generation the
+    // the child (lane bind621): the cache is read through the generation the
     // child had, and a dead child is made again.
-    inline for (.{ .{ document, "children" }, .{ anchor, "relList" } }) |cache| {
-        try testing.expect(contains(try stateFields(cache[0]), "cached_" ++ cache[1] ++ "_generation: u64 = 0,"));
-        const kept = try function(cache[0], "kept_" ++ cache[1]);
-        try testing.expect(contains(kept, "return if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_" ++ cache[1] ++ "_generation)) cached else null;"));
-        const getter = try function(cache[0], "get_" ++ cache[1]);
-        try testing.expect(contains(getter, "if (kept_" ++ cache[1] ++ "(state)) |cached| return cached;"));
-        try testing.expect(contains(getter, "state.own.cached_" ++ cache[1] ++ "_generation = runtime.SlabAllocator.generationOf(value);"));
+    try testing.expect(contains(state, "cached_relList_generation: u64 = 0,"));
+    try testing.expect(contains(try function(anchor, "kept_relList"), "return if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_relList_generation)) cached else null;"));
+    try testing.expect(contains(getter, "if (kept_relList(state)) |cached| return cached;"));
+    try testing.expect(contains(getter, "state.own.cached_relList_generation = runtime.SlabAllocator.generationOf(value);"));
+}
+
+test "a Document's and a DocumentFragment's children are cached in the node's rare data, as an element's are" {
+    var out = try Generated.init();
+    defer out.deinit();
+    // GitHub #139: each carried the pointer and its generation in its State, 16
+    // bytes of every fragment and of every shadow root, which most pages never
+    // read. The block is any node's, so the node accessors, never Element's hook.
+    inline for (.{ "Document", "DocumentFragment" }) |name| {
+        const file = try out.file(name);
+        defer testing.allocator.free(file);
+        try expectNodeGetter(file, "get_children", "children", "children", "try mixins.ParentNode.get_children(instance)");
+        // What the binding answers a read with is a read of the node.
+        try testing.expect(contains(try function(file, "kept_children"), "return @import(\"dom\").same_object_cache.keptByNode(node, .children);"));
+        try testing.expect(!contains(try stateFields(file), "cached_"));
+        try testing.expect(!contains(file, "elementGet"));
+        // Its chain walks no State cache.
+        const chain = try function(file, "deinitChain");
+        try testing.expect(contains(chain, "@import(\"dom\").same_object_cache.endNode(instance, &.{.{ .field = .children, .attribute = \"children\" }});"));
+        try testing.expect(!contains(chain, "same_object_cache.end(State, instance)"));
+        try testing.expect(!contains(chain, "endElement"));
     }
-    // Node's childNodes left the State too (lane nm2): the test below.
-    try testing.expect(!contains(try stateFields(node), "cached_childNodes"));
+    // A ShadowRoot's own level has nothing of it: the member is inherited.
+    const root = try out.file("ShadowRoot");
+    defer testing.allocator.free(root);
+    try testing.expect(!contains(root, "get_children"));
+    try testing.expect(!contains(try stateFields(root), "cached_"));
 }
 
 test "Node's childNodes is cached in the node's rare data, through the node accessors, and its edge ended by Node's chain" {
@@ -228,17 +260,7 @@ test "Node's childNodes is cached in the node's rare data, through the node acce
     // reads and keeps it in the node's sparse rare block - any node's, so
     // through the node accessors (the holder is its NodeBase's word), never
     // through Element's hook.
-    const body = try function(node, "get_childNodes");
-    const hit = std.mem.indexOf(u8, body, "@import(\"dom\").same_object_cache.nodeGet(instance, .child_nodes)") orelse {
-        std.debug.print("get_childNodes:\n{s}\n", .{body});
-        return error.NoRareRead;
-    };
-    const reserve = std.mem.indexOf(u8, body, "try @import(\"dom\").same_object_cache.nodeReserve(instance, .child_nodes);") orelse return error.NoReserve;
-    const make = std.mem.indexOf(u8, body, "try NodeImpl.get_childNodes(instance)") orelse return error.NoImplCall;
-    const keep = std.mem.indexOf(u8, body, "try @import(\"dom\").same_object_cache.nodeMade(instance, .child_nodes, value, \"childNodes\", .per_miss);") orelse return error.NoKeep;
-    try testing.expect(hit < reserve and reserve < make and make < keep);
-    try testing.expect(!contains(body, "state.own"));
-    try testing.expect(!contains(body, "element"));
+    try expectNodeGetter(node, "get_childNodes", "child_nodes", "childNodes", "try NodeImpl.get_childNodes(instance)");
     try testing.expect(!contains(try stateFields(node), "cached_"));
 
     // The chain ends the edge before Node's teardown frees the block, and
@@ -301,6 +323,7 @@ test "Meta lists every [SameObject] attribute whose child the owner keeps, where
         .{ .file = "HTMLElement", .names = &.{ "style", "attributeStyleMap", "dataset" } },
         .{ .file = "SVGElement", .names = &.{ "className", "style", "attributeStyleMap", "dataset" } },
         .{ .file = "Document", .names = &.{"children"} },
+        .{ .file = "DocumentFragment", .names = &.{"children"} },
         .{ .file = "Node", .names = &.{"childNodes"} },
         .{ .file = "HTMLAnchorElement", .names = &.{"relList"} },
     };

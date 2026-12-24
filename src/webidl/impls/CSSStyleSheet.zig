@@ -28,7 +28,13 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// runtime.VTable.ends_plainly: its lists of rules, which it shows as one object each, were never asked for.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(@TypeOf(state.own), &.{ "cached_cssRules", "cached_cssRules_generation", "cached_rules", "cached_rules_generation" });
+        return state.own.cached_cssRules == null and state.own.cached_rules == null;
+    }
+};
 
 fn recordOf(instance: *runtime.Instance) !*dom.style.SheetRecord {
     return dom.style.hooks.sheetRecordOf(instance) orelse error.InvalidStateError;
@@ -56,7 +62,7 @@ pub fn call_constructor(ctx: runtime.Context, options: webidl.Opt(dictionaries.C
     const allocator = ctx.allocator;
     const init: dictionaries.CSSStyleSheetInit = if (options.wasPassed()) options.getValue() else .{};
     const document = dom.style.objects.associatedDocument(ctx) orelse return error.NotSupportedError;
-    // 2. (BORROWED: nothing here changes the document's base URL.)
+    // 2. BORROWED: nothing below changes the document.
     const location = dom.document_internals.documentBaseURL(document) orelse return error.InvalidStateError;
     // 3.
     var base: []const u8 = location;
