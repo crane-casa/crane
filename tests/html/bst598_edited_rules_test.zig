@@ -127,15 +127,17 @@ const chance =
     \\document.head.innerHTML = '<style id="s0">.a { color: rgb(1, 1, 1) } b { font-weight: bold }</style><style id="s1">.b { margin-top: 1px }</style>';
     \\const nodes = () => Array.from({ length: 8 }, (_, i) => '<div class="' + names[i % 4] + '" id="x' + i + '"><b class="' + names[(i + 1) % 4] + '">t</b><i data-q class="' + names[(i + 2) % 4] + ' ' + names[i % 3] + '">t<i>u</i></i></div>').join('');
     \\document.body.innerHTML = '<main id="main">' + nodes() + '</main><div id="host"></div>'; globalThis.root = document.getElementById('host').attachShadow({ mode: 'open' }); root.innerHTML = '<style>.c { color: rgb(3, 3, 3) }</style>' + nodes();
-    \\globalThis.sheets = [document.styleSheets[0], document.styleSheets[1], root.styleSheets[0]]; const extra = new CSSStyleSheet(); extra.replaceSync('.d { color: rgb(5, 5, 5) }'); document.adoptedStyleSheets = [extra]; root.adoptedStyleSheets = [extra]; sheets.push(extra);
+    \\globalThis.sheets = [document.styleSheets[0], document.styleSheets[1], root.styleSheets[0]]; const extra = new CSSStyleSheet(), second = new CSSStyleSheet(); extra.replaceSync('.d { color: rgb(5, 5, 5) }'); second.replaceSync('.d, i { color: rgb(6, 6, 6) } @layer l1, l0;'); document.adoptedStyleSheets = [extra]; root.adoptedStyleSheets = [extra]; sheets.push(extra);
     \\globalThis.elements = () => [...document.querySelectorAll('body, body *'), ...root.querySelectorAll('div, b, i')];
     \\globalThis.say = (e) => { const s = getComputedStyle(e), p = getComputedStyle(e, '::before'); return [s.color, s.marginTop, s.height, s.getPropertyValue('--v'), p.content, p.color].join(); };
     \\globalThis.state = () => elements().map(say).join('\n');
-    \\globalThis.edit = () => { const sheet = sheets[pick(4)], rules = sheet.cssRules, at = pick(rules.length || 1); switch (pick(12)) {
+    \\globalThis.edit = () => { const sheet = sheets[pick(4)], rules = sheet.cssRules, at = pick(rules.length || 1); switch (pick(16)) {
     \\  case 0: case 1: case 2: sheet.insertRule(rule(), pick(rules.length + 1)); break; case 3: case 4: if (rules.length > 1) sheet.deleteRule(at); break;
     \\  case 5: case 6: { const r = rules[at]; if (r && r.style) r.style.cssText = declarations(); break; } case 7: { const r = rules[at]; if (r && r.cssRules && r.insertRule && !(r instanceof CSSStyleRule)) { if (r.cssRules.length > 1) r.deleteRule(0); else r.insertRule(rule().replace(/^@layer.*/, '.a { color: rgb(7, 7, 7) }'), 0); } break; }
     \\  case 8: { const r = rules[at]; if (r && 'selectorText' in r) r.selectorText = selector(); break; } case 9: sheet.disabled = !sheet.disabled; break;
     \\  case 10: { const list = elements(), e = list[1 + pick(list.length - 1)]; e.classList.toggle(names[pick(4)]); break; }
+    \\  case 11: (pick(2) ? root : document).adoptedStyleSheets = [[extra], [extra, second], [second, extra], [], [second]][pick(5)]; break; case 12: { const h = root.host; h.remove(); if (pick(2)) say(document.body); document.body.append(h); break; }
+    \\  case 13: { const where = pick(2) ? root : document.head, own = where.querySelectorAll('style'); if (own.length > 3) own[pick(own.length)].remove(); else where.prepend(Object.assign(document.createElement('style'), { textContent: rule() + ' ' + rule() })); break; }
     \\  default: { const list = elements(), e = list[1 + pick(list.length - 1)]; if (pick(2) && e.tagName === 'B') e.remove(); else e.append(document.createElement('b')); } } };
     \\globalThis.turn = () => { const n = 1 + pick(3); for (let i = 0; i < n; i++) try { edit(); } catch (e) { if (!(e instanceof DOMException)) throw e; } const list = elements(); for (let i = pick(4); i > 0; i--) say(list[pick(list.length)]); };
     \\state();
