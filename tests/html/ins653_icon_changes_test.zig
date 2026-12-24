@@ -14,7 +14,7 @@ const h = @import("edges_node_holders_helpers.zig");
 
 const Out = std.ArrayList(u8);
 
-/// The markup of `node`, with what each `use` element in it shows in brackets.
+/// The markup of `node`, with what each `use` element in it shows in brackets. (An element with nothing in it has no end tag.)
 fn print(out: *Out, node: *dom.NodeBase) !void {
     if (node.node_type == dom.NodeBase.TEXT_NODE) return out.appendSlice(testing.allocator, dom.character_data.dataOf(node.instance()).?);
     if (node.node_type != dom.NodeBase.ELEMENT_NODE) return;
@@ -24,6 +24,7 @@ fn print(out: *Out, node: *dom.NodeBase) !void {
     try out.append(testing.allocator, '>');
     var child = node.firstChild();
     while (child) |at| : (child = at.next_sibling) try print(out, at);
+    if (node.firstChild() != null) try out.print(testing.allocator, "</{s}>", .{data.localName()});
     if (std.mem.eql(u8, data.localName(), "use")) try shows(out, node.instance());
 }
 
@@ -174,7 +175,7 @@ fn inAShadowTree() !void {
     try page.run(
         \\globalThis.svg = (name) => document.createElementNS('http://www.w3.org/2000/svg', name);
         \\document.body.innerHTML = '<svg><path id=a d=outer /></svg><svg><use href="#a" /></svg><div></div><div></div>'; globalThis.outer = document.querySelector('use');
-        \\globalThis.host = document.querySelector('div'); globalThis.root = host.attachShadow({ mode: 'open' }); root.innerHTML = '<svg><path id=a d=inner /></svg><svg><use href="#a" /></svg>'; globalThis.own = root.querySelector('use');
+        \\globalThis.host = document.querySelector('div'); globalThis.other = host.nextSibling; globalThis.root = host.attachShadow({ mode: 'open' }); root.innerHTML = '<svg><path id=a d=inner /></svg><svg><use href="#a" /></svg>'; globalThis.own = root.querySelector('use');
     );
     try follow(page, &.{
         .{ "", "outer", "[<path id=a d=outer>]" },
@@ -189,7 +190,7 @@ fn inAShadowTree() !void {
         .{ "host.remove(); root.firstChild.firstChild.setAttribute('x', 1); document.body.append(host);", "own", "[<rect id=a x=1>]" },
         // An icon that comes later, and one that is moved to another tree.
         .{ "document.body.append(own.parentNode); document.querySelector('svg').append(Object.assign(svg('line'), { id: 'a' }));", "own", "[<line id=a>]" },
-        .{ "document.querySelectorAll('div')[1].attachShadow({ mode: 'open' }).append(own.parentNode);", "own", "[]" },
+        .{ "other.attachShadow({ mode: 'open' }).append(own.parentNode);", "own", "[]" },
         // What the document has under the ID is not its tree's, whatever comes and goes there.
         .{ "globalThis.symbol = Object.assign(svg('g'), { id: 'b' }); document.querySelector('svg').append(symbol); own.setAttribute('href', '#b');", "own", "[]" },
         .{ "symbol.setAttribute('x', 1); symbol.remove(); document.querySelector('svg').append(symbol);", "own", "[]" },
