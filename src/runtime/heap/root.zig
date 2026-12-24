@@ -4521,12 +4521,13 @@ pub const Engine = struct {
         return g;
     }
 
-    /// Fill a freed State block. Nearly every one is a node's (96 or 112 bytes):
-    /// a store or two a cache line, where a call to memset costs more than it
-    /// writes.
+    /// Fill a freed State block. Nearly every one is a node's (96 or 112 bytes)
+    /// or a dropped event's (up to 256): a store or two a cache line, where a
+    /// call to memset costs more than it writes (57 instructions for a plain
+    /// event's).
     inline fn fillHeld(block: [*]u8, len: usize, byte: u8) void {
         switch (len / 8) {
-            inline 1...16 => |words| {
+            inline 1...32 => |words| {
                 invariant.assert(len == words * 8, @src());
                 @memset(block[0 .. words * 8], byte);
             },

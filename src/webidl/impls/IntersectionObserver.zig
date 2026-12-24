@@ -959,11 +959,13 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
         const root_width: f64 = root_rect.width;
         const root_height: f64 = root_rect.height;
 
-        // Compute intersection rectangle
-        const intersect_left = @max(target_x, root_x);
-        const intersect_top = @max(target_y, root_y);
-        const intersect_right = @min(target_x + target_width, root_x + root_width);
-        const intersect_bottom = @min(target_y + target_height, root_y + root_height);
+        // "Compute the intersection" steps 2-3: what the boxes around the
+        // target, up to the root, show of it; then step 5, the root's.
+        const shown = shownAround(target, internal, .{ .x = target_x, .y = target_y, .width = target_width, .height = target_height });
+        const intersect_left = @max(shown.left, root_x);
+        const intersect_top = @max(shown.top, root_y);
+        const intersect_right = @min(shown.right, root_x + root_width);
+        const intersect_bottom = @min(shown.bottom, root_y + root_height);
 
         var intersect_width: f64 = 0;
         var intersect_height: f64 = 0;
@@ -984,7 +986,7 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
             // IntersectionObserver::computeIntersectionState
             // (canComputeIntersection stays false). Golden rule 2, all three
             // aligned, no newer spec: user ruling 2026-11-28 (lane io2).
-        } else if (intersect_right >= intersect_left and intersect_bottom >= intersect_top) {
+        } else if (intersect_right >= intersect_left and intersect_bottom >= intersect_top and shown.right >= shown.left and shown.bottom >= shown.top) {
             // 11. "Let isIntersecting be true if targetRect and rootBounds
             // intersect or are edge-adjacent, even if the intersection has
             // zero area (because rootBounds or targetRect have zero area)":
@@ -1082,6 +1084,31 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
 }
 
 const Rect = @import("platform").Rect;
+
+/// The edges of what is left of a rectangle that boxes clip: one past the other
+/// where nothing is.
+const Shown = struct { left: f64, top: f64, right: f64, bottom: f64 };
+
+/// "Compute the intersection" step 3: `rect`, `target`'s, clipped to each box
+/// before the root in its containing block chain that clips what is in it, a
+/// scroll container's moved out by [[scrollMargin]] ("apply scroll margin to a
+/// scrollport": its percentages are of the scrollport). The page alone: Crane
+/// composes no document's boxes into the one around it (`computeIntersections`).
+fn shownAround(target: *runtime.Instance, internal: *const InternalState, rect: Rect) Shown {
+    var out: Shown = .{ .left = rect.x, .top = rect.y, .right = rect.x + rect.width, .bottom = rect.y + rect.height };
+    const layout_reads = @import("html").layout_reads;
+    const root = rootOf(internal);
+    const within = if (root) |r| (if ((interfaces.Node.get_nodeType(r) catch 0) == 9) null else r) else null;
+    var at = target;
+    while (layout_reads.clipAround(at, within)) |clip| : (at = clip.element) {
+        const out_by: [4]f64 = if (clip.scroll_container) margin.resolve(internal.scrollMargin(), clip.right - clip.left, clip.bottom - clip.top) else @splat(0);
+        out.top = @max(out.top, clip.top - out_by[0]);
+        out.right = @min(out.right, clip.right + out_by[1]);
+        out.bottom = @min(out.bottom, clip.bottom + out_by[2]);
+        out.left = @max(out.left, clip.left - out_by[3]);
+    }
+    return out;
+}
 
 /// The root intersection rectangle for `target` (the numbered comment at its
 /// use in `computeIntersections`), in viewport coordinates: a document's

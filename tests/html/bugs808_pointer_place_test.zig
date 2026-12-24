@@ -84,13 +84,15 @@ fn dragIsWhereItIs() !void {
     mouse.place(.{ .origin = Weak.of(a), .x = 12, .y = 5 });
     user_input.pointerMove(&mouse, a, .{});
     user_input.pointerUp(&mouse, 0, .{});
+    // A drag starts where the button went down, and not where the pointer is once the
+    // drag is one (GitHub #1026, Chrome 160 and Firefox 162).
     try expectLog(page,
-        \\dragstart 115 48 115 148 115 48 offset 62 25
+        \\dragstart 103 43 103 143 103 43 offset 50 20
         \\dragend 115 48 115 148 115 48 offset 62 25
     );
 }
 
-test "a drag's events are where the pointer is" {
+test "a drag's events are where the pointer is, and its start where the button went down" {
     try helpers.onFreshThread(dragIsWhereItIs);
 }
 

@@ -1,0 +1,183 @@
+//! The layout that is kept beside one made anew, while the mouse, the focus, the address and
+//! the top layer go about a page whose rules read them (GitHub #1053), and what a move of the
+//! mouse costs it.
+//!
+//! The kept layout hears of an element by a report (dom/style/designations.zig). One that
+//! nobody makes leaves the boxes as they were, and nothing in the layout can tell: so the
+//! same question is asked twice, the second time after a change of a sheet, which has every
+//! style read again.
+
+const std = @import("std");
+const testing = std.testing;
+const runtime = @import("runtime");
+const interfaces = @import("interfaces");
+const platform = @import("platform");
+const html = @import("html");
+const helpers = @import("edges_node_holders_helpers.zig");
+
+const user_input = html.user_input;
+
+fn documentOf(page: helpers.Page) *runtime.Instance {
+    return page.browser.current_context.?.document_instance.?;
+}
+
+fn byId(page: helpers.Page, id: []const u8) !?*runtime.Instance {
+    return interfaces.Document.call_getElementById(documentOf(page), runtime.DOMString.initInterned(id));
+}
+
+/// A page of nested boxes, and a sheet of rules that read the states, `seed`'s choice.
+const world =
+    \\const rand = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    \\const pick = list => list[Math.floor(rand() * list.length)];
+    \\const states = [':hover', ':active', ':focus', ':focus-within', ':focus-visible', ':target', ':popover-open', ':modal', ':is(:hover, :focus)', ':not(:hover)', ':not(:focus-within)', ':where(.a, .b):hover'];
+    \\const names = ['.a', '.b', '.c', 'i', 'label', '#e3', '[tabindex]', '[popover]', 'dialog', 'input', ''];
+    \\const made = {
+    \\  own: s => s, below: s => s + ' ' + pick(names.slice(0, 5)), child: s => s + ' > ' + pick(names.slice(0, 5)), next: s => s + ' + ' + pick(names.slice(0, 5)), later: s => s + ' ~ ' + pick(names.slice(0, 5)),
+    \\  nextBelow: s => s + ' + * ' + pick(names.slice(0, 5)), has: s => pick(names.slice(0, 4)) + ':has(' + s + ')', hasChild: s => '.c:has(> ' + s + ') > .a', nth: s => ':nth-child(2 of ' + s + ')', before: s => s + '::before', belowBefore: s => s + ' .b::before',
+    \\};
+    \\const values = ['display: none', 'display: block', 'display: inline-block', 'width: 70px', 'padding: 3px', 'float: left', 'font-size: 19px', 'height: 11px', 'position: absolute', 'content: "xx"', 'margin-top: 5px', 'color: red', 'visibility: hidden'];
+    \\const rule = () => made[pick(Object.keys(made))](pick(names) + pick(states)) + ' { ' + pick(values) + '; ' + pick(values) + ' }';
+    \\const rules = []; for (let i = 0; i < 9; i++) rules.push(rule());
+    \\let count = 0;
+    \\const element = () => { const e = document.createElement(pick(['div', 'div', 'i', 'label', 'input'])); e.id = 'e' + count++; for (const c of 'abc') if (rand() < 0.4) e.classList.add(c); if (rand() < 0.4) e.tabIndex = 0; if (e.localName === 'label') e.htmlFor = 'e' + Math.floor(rand() * 24); else if (e.localName !== 'input') e.append(pick(['x', 'two words', ''])); return e; };
+    \\document.head.innerHTML = '<style>body { margin: 4px; font: 10px sans-serif } input { width: 40px } [popover], dialog { inset: auto; left: 0; top: 100px }</style><style>' + rules.join('\n') + '</style><style id=other>nothing { color: red }</style>';
+    \\document.body.innerHTML = '<div id=root></div><div id=pop popover>pop<div class="a b" id=p1 tabindex=0>in it</div></div><dialog id=dialog>dialog<input id=d1></dialog>';
+    \\const nodes = () => [...root.querySelectorAll('*')];
+    \\for (let i = 0; i < 24; i++) { const at = pick([root, ...nodes().filter(e => e.localName !== 'input')]); at.append(element()); }
+    \\globalThis.next = () => {
+    \\  const all = nodes(), at = pick(rand() < 0.2 ? [pop, p1, dialog, d1] : all.length ? all : [root]), r = rand();
+    \\  if (r < 0.34) return 'hover ' + at.id;
+    \\  if (r < 0.42) return 'press ' + at.id;
+    \\  if (r < 0.5) return 'release';
+    \\  if (r < 0.54) return 'key';
+    \\  if (r < 0.66) at.focus();
+    \\  else if (r < 0.7) document.activeElement.blur();
+    \\  else if (r < 0.77) location.hash = at.id;
+    \\  else if (r < 0.82) pop.togglePopover();
+    \\  else if (r < 0.87) { if (dialog.open) dialog.close(); else dialog.showModal(); }
+    \\  else if (r < 0.92) at.classList.toggle(pick(['a', 'b', 'c']));
+    \\  else if (r < 0.95 && all.includes(at)) at.remove();
+    \\  else if (all.includes(at)) pick([root, ...all.filter(e => e.localName !== 'input' && !at.contains(e))]).prepend(at);
+    \\  return 'done';
+    \\};
+    \\globalThis.boxes = () => [...document.querySelectorAll('body *')].map(e => { const r = e.getBoundingClientRect(); return e.id + ' ' + [r.x, r.y, r.width, r.height].map(v => Math.round(v * 100) / 100).join(); });
+    \\// What the kept layout says, and how the one made anew differs.
+    \\globalThis.differs = () => {
+    \\  const kept = boxes(); other.sheet.insertRule('nothing { color: blue }'); const anew = boxes(); other.sheet.deleteRule(0);
+    \\  return kept.map((box, i) => box === anew[i] ? '' : 'kept ' + box + ', anew ' + anew[i]).filter(line => line).slice(0, 4).join('; ');
+    \\};
+    \\globalThis.told = () => rules.join('\n') + '\n' + root.innerHTML;
+    \\boxes();
+;
+
+fn walk() !void {
+    const allocator = testing.allocator;
+    // Each seed a page and a sheet of its own.
+    for (0..6) |round| {
+        const seed = @as(u32, @truncate(testing.random_seed)) +% @as(u32, @intCast(round)) *% 7919;
+        const page = try helpers.Page.open();
+        defer page.close();
+        const script = try std.fmt.allocPrint(allocator, "{{ let seed = {d} | 0;\n{s} }}", .{ seed, world });
+        defer allocator.free(script);
+        try page.run(script);
+        var mouse: user_input.Pointer = .{};
+        var keyboard: user_input.Keyboard = .{};
+        var done: std.ArrayList(u8) = .empty;
+        defer done.deinit(allocator);
+        for (1..91) |step| {
+            const action = try page.evaluate("next()");
+            defer allocator.free(action);
+            try done.print(allocator, "{s}, ", .{action});
+            const space = std.mem.indexOfScalar(u8, action, ' ') orelse action.len;
+            const what = action[0..space];
+            if (std.mem.eql(u8, what, "hover") or std.mem.eql(u8, what, "press")) {
+                if (try byId(page, action[space + 1 ..])) |element| {
+                    user_input.pointerMove(&mouse, element, .{});
+                    if (what[0] == 'p') user_input.pointerDown(&mouse, 0, .{});
+                }
+            } else if (std.mem.eql(u8, what, "release")) {
+                user_input.pointerUp(&mouse, 0, .{});
+            } else if (std.mem.eql(u8, what, "key")) {
+                const key: user_input.Key = .{ .key = "Shift", .code = "ShiftLeft", .key_code = 16 };
+                user_input.keyDown(&keyboard, documentOf(page), key, .{ .shift = true });
+                user_input.keyUp(&keyboard, documentOf(page), key, .{});
+            }
+            // Two steps in the layout as it was kept through the one before, and the third
+            // beside one made anew.
+            if (step % 3 != 0) {
+                try page.run("boxes()");
+                continue;
+            }
+            const wrong = try page.evaluate("differs()");
+            defer allocator.free(wrong);
+            if (wrong.len == 0) continue;
+            const told = try page.evaluate("told()");
+            defer allocator.free(told);
+            std.debug.print("seed {d}: {s}\nafter {s}\n{s}\n", .{ seed, wrong, done.items, told });
+            return error.KeptLayoutIsStale;
+        }
+    }
+}
+
+test "fuzz: whatever the mouse, the focus, the address and the top layer do, the kept layout is the one made anew" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(walk);
+}
+
+const Counts = struct {
+    passes: u64,
+    full: u64,
+    boxes: u64,
+
+    fn of(page: helpers.Page) !Counts {
+        const browser = html.platform_state.of(page.browser.getRealm() orelse return error.NoRealm) orelse return error.NoBrowserPlatform;
+        return .{ .passes = platform.adapter.layoutPasses(browser), .full = platform.adapter.layoutFullPasses(browser), .boxes = platform.adapter.layoutBoxLayouts(browser) };
+    }
+};
+
+/// The mouse goes from card to card, of `cards`, and asks where it is each time, as a pointer's
+/// hit test does.
+fn overCards(cards: u32, rule: []const u8) !Counts {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const allocator = testing.allocator;
+    const script = try std.fmt.allocPrint(allocator, "document.head.innerHTML = `<style>.card {{ margin: 4px }} {s}</style>`; document.body.innerHTML = '<div>' + Array.from({{ length: {d} }}, (_, i) => `<div class=card id=c${{i}}><a href=#x>headline</a><p class=text>some text</p></div>`).join('') + '</div>'; document.body.offsetHeight", .{ rule, cards });
+    defer allocator.free(script);
+    try page.run(script);
+    var mouse: user_input.Pointer = .{};
+    // The first of them comes in from nowhere.
+    user_input.pointerMove(&mouse, (try byId(page, "c0")).?, .{});
+    _ = html.pointer_point.elementAt(documentOf(page), .{ .x = 20, .y = 20 });
+    const before = try Counts.of(page);
+    for (1..21) |i| {
+        var buffer: [8]u8 = undefined;
+        user_input.pointerMove(&mouse, (try byId(page, try std.fmt.bufPrint(&buffer, "c{d}", .{i * 2}))).?, .{});
+        _ = html.pointer_point.elementAt(documentOf(page), .{ .x = 20, .y = 20 });
+    }
+    const after = try Counts.of(page);
+    return .{ .passes = after.passes - before.passes, .full = after.full - before.full, .boxes = after.boxes - before.boxes };
+}
+
+fn whatAMoveCosts() !void {
+    // Rules that change a color, of the card and of what is in it: every card's style is
+    // read again, and no box is laid out.
+    const colors = try overCards(50, ".card:hover { background: red } .card:hover .text { color: red } a:hover { text-decoration: underline; color: blue }");
+    try testing.expectEqual(0, colors.full);
+    try testing.expectEqual(0, colors.boxes);
+    // No rule for anything that the mouse is over: nobody is told.
+    const none = try overCards(50, ".menu:hover > ul { display: block }");
+    try testing.expectEqual(0, none.passes);
+    // One that moves boxes: those of the two cards, and what is around them, however many
+    // others move up and down with them.
+    const rule = ".card:hover > .text { padding: 2px }";
+    const few = try overCards(50, rule);
+    try testing.expectEqual(0, few.full);
+    try testing.expectEqual(20, few.passes);
+    try testing.expect(few.boxes > 0);
+    try testing.expectEqual(few, try overCards(200, rule));
+}
+
+test "a move of the mouse lays out what its rules move, and nothing for a color or for no rule" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try helpers.onFreshThread(whatAMoveCosts);
+}
