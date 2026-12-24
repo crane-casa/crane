@@ -153,6 +153,9 @@ fn followsWhatItShows() !void {
         .{ "$('first').firstChild.setAttribute('r', 1);", "u", "[<circle id=a r=1>]" },
         .{ "a.setAttribute('viewBox', '1');", "u", "[<circle id=a r=1>]" },
         .{ "document.body.append($('first'));", "u", "[<symbol id=a viewBox=1><g><path style=fill: red;></g></symbol>]" },
+        // Changed where nobody looks, between its going and its coming back.
+        .{ "const at = a.parentNode; a.remove(); a.setAttribute('viewBox', '2'); at.append(a);", "u", "[<symbol id=a viewBox=2><g><path style=fill: red;></g></symbol>]" },
+        .{ "const at = a.parentNode, svgs = at.parentNode; at.remove(); a.setAttribute('viewBox', '3'); svgs.append(at);", "u", "[<symbol id=a viewBox=3><g><path style=fill: red;></g></symbol>]" },
         .{ "a.remove();", "u", "[<circle id=a r=1>]" },
         .{ "$('first').remove();", "u", "[]" },
         // And its own reference.

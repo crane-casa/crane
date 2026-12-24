@@ -294,6 +294,10 @@ pub const NodeBase = extern struct {
             /// not below it - one that named it, or one the parser gave it
             /// (html.forms.held_elements; never cleared).
             holds_outside: bool,
+            /// On an SVG element: a `use` element was built from it, so a
+            /// change of what it holds may be one of an icon
+            /// (dom.svg_use_shadow; never cleared).
+            shown_by_use: bool,
         } = .{ .html_document = false },
         /// On an element: its style state was made (dom.style.element_style.of), so its removal
         /// has a style and transitions to end. `DocumentBits.element_styles_seen` says that some
@@ -512,8 +516,11 @@ pub const NodeBase = extern struct {
         /// Whether script scrolled an element of the document (dom.layout_source `markScrolled`): what leaves may have a place that ends with it.
         /// Its layout has the places, so not carried on adopt.
         scrolled_seen: bool = false,
+        /// An ID that a `use` element of the document names came to a tree of it, or left one, and nobody has asked yet which element has it now
+        /// (dom.svg_use_shadow `idMoved`, whose next look ends it). About the document's own `use` elements, so not carried on adopt.
+        use_ids_moved: bool = false,
 
-        _unused: u47 = 0,
+        _unused: u46 = 0,
 
         /// The generic steps' six facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u6;

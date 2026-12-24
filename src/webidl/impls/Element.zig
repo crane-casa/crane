@@ -1761,7 +1761,7 @@ inline fn attributeChanges(
             audit.ran(.name, null);
         }
         if (own.installed_quiet) dom.attribute_change_steps.runQuiet(instance, internal.data.name, key, local_name, change.oldValue(), change.newValue(), &audit);
-        if (node.is_connected and if (seen) |bits| bits.use_trees_seen else true) dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
+        if (node.is_connected and if (seen) |bits| bits.use_trees_seen else false) dom.svg_use_shadow.attributeChanged(node, document.?);
         if (dom.inspector_probes.active()) tellAgents(instance, internal, own, name, change.oldValue(), change.newValue());
         if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, own, internal.data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
         return;
@@ -1795,7 +1795,7 @@ inline fn attributeChanges(
     // SVG 2 5.5.1: "all mutations to the referenced document subtree are
     // reflected in the shadow tree" (Blink SVGElement::InvalidateInstances);
     // one bit of the document when it never had a use tree.
-    if (node.is_connected) if (node.getNodeDocument()) |now| if (now.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
+    if (node.is_connected) if (node.getNodeDocument()) |now| if (now.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(node, now);
     // HTML 4.10.18.3 / 4.10.3 / 4.10.19.5: form, id and disabled can change
     // a control's form owner, a form's past names, and a form-associated
     // custom element's owner or disabled state.
@@ -2426,7 +2426,7 @@ inline fn styleSetOf(write: *const dom.element_attributes.StyleWrite, plain: boo
     if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, key.own(), data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
     dom.refcount.attributeChanged(instance, document, data.name, name, dom.attribute_names.staticRecord(name), if (old == no_value) null else old);
     dom.style.engine.inlineStyleChanged(write, plain, old);
-    if (node.is_connected and document.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, "style", null);
+    if (node.is_connected and document.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(node, document);
     // A value CSP blocked: its block is CSSOM's from here.
     if (write.style.*) |state| if (state.inline_state == .blocked) {
         state.inline_state = .parsed;
