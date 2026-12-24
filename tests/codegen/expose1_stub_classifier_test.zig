@@ -9,7 +9,8 @@
 //! after `_ = <expr>;` discards and comments, is only
 //! `return error.NotImplemented;`. Anything else - a NotImplemented on one
 //! branch, a placeholder value, a private function, a helper's name - is not
-//! one.
+//! one, and the first and the last two are refused
+//! (tests/codegen/parse2_partial_stub_test.zig).
 const std = @import("std");
 const codegen = @import("codegen");
 const stubs = codegen.stubs;
@@ -126,10 +127,29 @@ test "a source with no stub, and one that does not parse, have none" {
     try testing.expectEqual(@as(usize, 0), broken.count());
 }
 
+/// An impl that the index takes.
+const whole =
+    \\pub fn get_a(instance: *runtime.Instance) anyerror!u32 {
+    \\    _ = instance;
+    \\    return error.NotImplemented;
+    \\}
+    \\
+    \\pub fn call_b(instance: *runtime.Instance) anyerror!void {
+    \\    _ = instance;
+    \\    return error.NotImplemented;
+    \\}
+    \\
+    \\pub fn get_d(instance: *runtime.Instance) anyerror!?u32 {
+    \\    _ = instance;
+    \\    return null;
+    \\}
+    \\
+;
+
 test "the index reads an impl's file once by its generated alias, and a missing impl has no stubs" {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "Gadget.zig", .data = source });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "Gadget.zig", .data = whole });
     const dir = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
     defer testing.allocator.free(dir);
 

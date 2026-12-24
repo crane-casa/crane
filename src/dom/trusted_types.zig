@@ -9,7 +9,7 @@
 //! TrustedScriptURL make a value and read one's data; TrustedTypePolicy runs
 //! a policy's callback (3.3 "get trusted type policy value"); the factory
 //! answers its default policy. A global's factory is reached through its
-//! settings (`global_settings.Settings.trusted_types`), its CSP list through
+//! settings (`global_settings.Objects.trusted_types`), its CSP list through
 //! its policy container, and violations go to `csp_violations`.
 //!
 //! The CSP halves of the algorithms (4.2.3-4.2.5) are
@@ -317,8 +317,7 @@ pub fn doesSinkTypeRequireTrustedTypes(global: *runtime.Instance, sink_group: []
 /// `global`'s trusted type policy factory (4.1), made on first use.
 pub fn factoryOf(global: *runtime.Instance) ?*runtime.Instance {
     const settings = global_settings.of(global) orelse return null;
-    const factory_of = settings.trusted_types orelse return null;
-    return factory_of(global) catch null;
+    return settings.objects.trusted_types(global) catch null;
 }
 
 /// `global`'s trusted type policy factory's default policy, or null.

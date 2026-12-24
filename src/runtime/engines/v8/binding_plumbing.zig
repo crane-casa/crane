@@ -1339,16 +1339,9 @@ fn isPoisoned(address: usize) bool {
         (address & 0xFFFF000000000000) == 0xaaaa000000000000;
 }
 
-/// A getter's failure: thrown in the getter's realm (`error_realm`), but
-/// NotImplemented reads undefined.
+/// A getter's failure: thrown in the getter's realm (`error_realm`).
 pub fn getterFailed(info: *const v8.FunctionCallbackInfo, err: anyerror, error_realm: *ErrorRealm) void {
     const isolate_inner = info.getIsolate();
-    if (err == error.NotImplemented) {
-        // For WPT constructor tests, don't throw for unimplemented properties
-        // when they are accessed during global object enumeration
-        conv.setReturnUndefined(info);
-        return;
-    }
     // The error is the getter's realm's - a SecurityError
     // too (throwMemberError says why): the cross-origin
     // checks are V8's [cross_origin_objects]. Without them,

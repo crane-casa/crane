@@ -5518,8 +5518,6 @@ pub fn throwWebIDLErrorFromContextFor(
         throwRangeError(isolate, "The encoding label provided is a replacement encoding.");
     } else if (std.mem.eql(u8, error_name, "DecodingError")) {
         throwTypeErrorFromContext(isolate, context, "The encoded data was not valid.");
-    } else if (std.mem.eql(u8, error_name, "NotImplemented")) {
-        throwDOMException(isolate, "NotSupportedError", "This feature is not yet implemented");
     } else {
         throwError(isolate, error_name);
     }
