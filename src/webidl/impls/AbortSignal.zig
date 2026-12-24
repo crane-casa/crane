@@ -276,7 +276,7 @@ fn listenersChanged(target: *runtime.Instance) void {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Nobody can hold a signal to add an algorithm to before one exists.
-    abort_algorithms.install(.{ .add = addAlgorithm, .remove = removeAlgorithm, .remove_listed = removeListedAlgorithm, .create_dependent = createDependentAbortSignal, .signal_abort = signalAbort });
+    abort_algorithms.install(.{ .add = addAlgorithm, .remove = removeAlgorithm, .remove_listed = removeListedAlgorithm, .create_dependent = createDependentAbortSignal, .make_dependent = makeDependent, .signal_abort = signalAbort });
     event_listener_changes.installStep(&listenersChanged);
 }
 
@@ -604,7 +604,7 @@ fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue, kept: abo
     defer if (held) |hold| hold.give();
     setReason(signal, internal, reason);
     // Its listeners alone: step 5's last one.
-    if (!listed) return fireAbort(signal);
+    if (!listed) return fireAbort(signal, kept);
 
     // Step 3: Let dependentSignalsToAbort be a new list. Held as the signal is:
     // the steps of one may let go of the next, whose own are still to come.
@@ -644,7 +644,7 @@ fn setReason(signal: *runtime.Instance, internal: *InternalState, reason: runtim
 
 /// Whether `signal` has a listener for `abort`, `onabort`'s with them.
 fn isHeard(signal: *runtime.Instance) bool {
-    return event_listener_types.hasListenersOfType(signal, "abort");
+    return event_listener_types.hears(signal, event_listener_types.known("abort"));
 }
 
 /// DOM § 3.3 "run the abort steps" for `signal`, which its caller holds.
@@ -666,13 +666,13 @@ fn runAbortSteps(signal: *runtime.Instance) void {
 
     // Step 3: Fire an event named abort at signal. With nobody to hear it
     // there is no event to make.
-    if (isHeard(signal)) fireAbort(signal);
+    if (isHeard(signal)) fireAbort(signal, .unasked);
 }
 
 /// "Fire an event named abort at signal", which has a listener for it: trusted
 /// (DOM 2.10).
-fn fireAbort(signal: *runtime.Instance) void {
-    _ = @import("dom").fire_event.fireHeard(signal, "abort", .{}) catch {};
+fn fireAbort(signal: *runtime.Instance, kept: abort_algorithms.Kept) void {
+    _ = @import("dom").fire_event.fireHeard(signal, "abort", .{}, .{ .target_stays = kept == .by_caller }) catch {};
 }
 
 /// DOM § 3.3 "create a dependent abort signal" from `signals`, using
@@ -681,7 +681,15 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
     // Step 1: Let resultSignal be a new object implementing signalInterface.
     const result = try newSignal(ctx);
     errdefer runtime.gc.releaseOwned(result);
-    const result_internal = getInternal(result).?;
+    try makeDependent(result, signals);
+    // Step 5: Return resultSignal.
+    return result;
+}
+
+/// "Create a dependent abort signal" from `signals`, steps 2 to 4, for
+/// `result`, the new object: an AbortSignal, or an heir's.
+fn makeDependent(result: *runtime.Instance, signals: []const *runtime.Instance) !void {
+    const result_internal = getInternal(result) orelse return error.InvalidState;
     const allocator = runtime.allocatorOf(result);
 
     // Step 2: For each signal of signals: if signal is aborted, set
@@ -691,7 +699,7 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
         if (!internal.aborted) continue;
         result_internal.aborted = true;
         keepReason(result, result_internal, internal.reason.value());
-        return result;
+        return;
     }
 
     // Step 3: Set resultSignal's dependent to true.
@@ -718,8 +726,6 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
     }
     // (What keeps it asks what listens to it: `keepBySources`.)
     if (result_internal.source_signals.len > 0) try event_listener_changes.watch(result);
-    // Step 5: Return resultSignal.
-    return result;
 }
 
 /// Append `source` to `result`'s source signals and `result` to `source`'s

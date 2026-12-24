@@ -604,6 +604,9 @@ pub fn staticId(namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const
     return null;
 }
 
+/// A name that counts nothing: what is written where a counted one was given away, or before one is given.
+pub const uncounted: NameId = .ofStatic(0);
+
 /// The record a static id names.
 pub inline fn staticRecord(id: NameId) *const QualifiedName {
     return &static_records[@backingInt(id)];

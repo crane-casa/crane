@@ -394,7 +394,7 @@ const Late = struct {
         out.* = .{ .tree = f.tree.revision_value, .document = f.tree.document_revision };
         const node = f.late orelse return;
         f.late = null;
-        if (node != 0) f.layout.invalidate(document, .{ .id = node }, .style, .none);
+        if (node != 0) _ = f.layout.invalidate(document, .{ .id = node }, .style, .none);
     }
 
     fn pulledInputs(context: ?*anyopaque, _: platform.LayoutNode) callconv(.c) u64 {
@@ -438,7 +438,7 @@ test "a read lays out again only when the source's revision moved; discardLayout
     try testing.expectEqual(@as(f64, 20), (try f.rect(div)).height);
     // A change no revision sees, reported: laid out again.
     f.tree.at(div).style.height = LayoutLength.fixed(30);
-    f.layout.invalidate(TestTree.document, .{ .id = div }, .style, .none);
+    _ = f.layout.invalidate(TestTree.document, .{ .id = div }, .style, .none);
     try testing.expectEqual(@as(f64, 30), (try f.rect(div)).height);
     f.layout.discard(TestTree.document);
     try testing.expectEqual(@as(u32, 0), f.layout.documents.count());
@@ -2789,9 +2789,9 @@ test "the root of a drawing has a box, and nothing in it has; its client box is 
     try testing.expectEqual(f.tree.viewport.height, box.client.height);
     // A shape that comes, and one that goes, make no box either.
     const more = try f.tree.element(root_node, "rect", test_tree.block());
-    f.layout.invalidate(TestTree.document, .{ .id = root_node }, .inserted, .{ .id = more });
+    _ = f.layout.invalidate(TestTree.document, .{ .id = root_node }, .inserted, .{ .id = more });
     f.tree.remove(shapes[0]);
-    f.layout.invalidate(TestTree.document, .{ .id = root_node }, .removed, .{ .id = shapes[0] });
+    _ = f.layout.invalidate(TestTree.document, .{ .id = root_node }, .removed, .{ .id = shapes[0] });
     try expectRect(.{ .x = 0, .y = 0, .width = 200, .height = 100 }, try f.rect(root_node));
     try testing.expectEqual(@as(usize, 1), f.layout.documents.get(TestTree.document.id).?.tree.liveCount());
 }

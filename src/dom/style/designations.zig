@@ -82,8 +82,9 @@ const Moving = struct {
     base: *NodeBase,
     engine: *StyleEngine,
     reads: invalidation.StateReads,
-    /// The document's layout is kept, and hears of the elements: a box may be another one.
-    is_told: bool,
+    /// The document's layout is kept, and hears of the elements: a rule that asks for the
+    /// state sets more than what is painted (StateReads.movesBoxes).
+    is_laid_out: bool,
     /// The style of some element may be another for it.
     reached: bool = false,
 
@@ -91,7 +92,7 @@ const Moving = struct {
     fn begin(base: *NodeBase, state: Designation) ?Moving {
         const engine = invalidation.engineOfNode(base) orelse return null;
         const reads = invalidation.StateReads.of(engine, state) orelse return null;
-        return .{ .base = base, .engine = engine, .reads = reads, .is_told = isLaidOut(base) and reads.movesBoxes() };
+        return .{ .base = base, .engine = engine, .reads = reads, .is_laid_out = isLaidOut(base) and reads.movesBoxes() };
     }
 
     /// `element` has come to the state or lost it. One of another document, or of none, has no
@@ -100,13 +101,13 @@ const Moving = struct {
         const node = instance_bridge.getNodeBase(element) orelse return;
         if (!node.is_connected or node.getNodeDocument() != self.base or !self.reads.mayAsk(node)) return;
         self.reached = true;
-        if (self.is_told and !self.reads.tell(self.base, node)) self.engine.layoutReadsAll();
+        if (self.is_laid_out and !self.reads.tell(self.base, node)) self.engine.layoutReadsAll();
     }
 
     /// What moved cannot be told element by element: every style of the document may be another.
     fn everything(self: *Moving) void {
         self.reached = true;
-        if (self.is_told) self.engine.layoutReadsAll();
+        if (self.is_laid_out) self.engine.layoutReadsAll();
     }
 };
 

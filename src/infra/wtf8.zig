@@ -178,14 +178,14 @@ fn pairHalves(bytes: []const u8) Halves {
 /// Whether `bytes` ends with a high surrogate's three bytes, ED A0..AF xx.
 /// ED is never a continuation byte, so the last three bytes are a whole
 /// sequence when it starts them.
-fn endsWithHighSurrogate(bytes: []const u8) bool {
+pub fn endsWithHighSurrogate(bytes: []const u8) bool {
     if (bytes.len < 3) return false;
     const tail = bytes[bytes.len - 3 ..];
     return tail[0] == 0xED and tail[1] >= 0xA0 and tail[1] <= 0xAF;
 }
 
 /// Whether `bytes` starts with a low surrogate's three bytes, ED B0..BF xx.
-fn startsWithLowSurrogate(bytes: []const u8) bool {
+pub fn startsWithLowSurrogate(bytes: []const u8) bool {
     return bytes.len >= 3 and bytes[0] == 0xED and bytes[1] >= 0xB0 and bytes[1] <= 0xBF;
 }
 

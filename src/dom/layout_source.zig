@@ -57,6 +57,7 @@ const character_data = @import("character_data.zig");
 const control_labels = @import("control_labels.zig");
 const form_controls = @import("form_controls.zig");
 const option_list = @import("option_list.zig");
+const pointer_states = @import("pointer_states.zig");
 const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
@@ -242,7 +243,7 @@ pub const Source = struct {
             return style_engine.computedStyle(element, null);
         };
         if (pass.last) |last| {
-            if (last.id == id.id) return try held_style.hold(element.ctx, last.held.style);
+            if (last.id == id.id) return held_style.hold(element.ctx, last.held.style);
             last.held.release();
             pass.last = null;
         }
@@ -250,7 +251,7 @@ pub const Source = struct {
         // held-style: the caller releases it, as it does the other two answers
         const held = (try style_engine.computedStyle(element, null)) orelse return null;
         errdefer held.release();
-        const kept = try held_style.hold(element.ctx, held.style);
+        const kept = held_style.hold(element.ctx, held.style);
         pass.last = .{ .id = id.id, .held = kept };
         return held;
     }
@@ -308,6 +309,7 @@ pub const Source = struct {
             .styleChanged = styleChanged,
             .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
+            .heldBack = heldBack,
             .topLayer = topLayer,
             .containerSized = containerSized,
             .passEnds = passEnds,
@@ -594,17 +596,40 @@ pub fn changed(node: *Instance, reason: platform.InvalidationReason) void {
     const document_base = if (base.node_type == NodeBase.DOCUMENT_NODE) base else base.getNodeDocument() orelse return;
     const document = document_base.registeredInstance() orelse return;
     if (!refcount.layoutWatched(document)) return;
-    const send = style_hooks.layoutChanged() orelse return;
-    send(document, node, reason, null);
+    tell(document, base, node, reason, null);
 }
 
 /// `changed` for a caller that has the node's document, which is laid out: its
 /// counts say so.
 pub fn changedIn(document_base: *NodeBase, node: *Instance, reason: platform.InvalidationReason) void {
-    const send = style_hooks.layoutChanged() orelse return;
     const document = document_base.registeredInstance() orelse return;
-    if (builtin.mode == .debug) if (bridge.getNodeBase(node)) |base| if (base != document_base and base.getNodeDocument() != document_base) invariant.fail(@src(), "a layout is told of a node of another document");
-    send(document, node, reason, null);
+    const base = bridge.getNodeBase(node) orelse return;
+    if (builtin.mode == .debug) if (base != document_base and base.getNodeDocument() != document_base) invariant.fail(@src(), "a layout is told of a node of another document");
+    tell(document, base, node, reason, null);
+}
+
+/// Tell the platform's layout, through html's hook, of a change of `node`, whose base is `base`, and note what it answers: a child list, or a
+/// Text's data, that it reads again anyway is told no more until it has (NodeBase.ChildFacts.layout_told; GitHub #1125).
+///
+/// The mark rests on this: a layout that was told keeps boxes made from the list only until its next pass, and that pass reads the list. Where it
+/// does not read it - the node is not displayed, or out of the document, its contents are skipped, its slot has other nodes - it has no box made
+/// from it either, and the pass that makes one reads it then. So the mark of such a node may stand for as long as it has none.
+fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.InvalidationReason, child: ?*Instance) void {
+    const send = style_hooks.layoutChanged() orelse return;
+    if (!send(document, node, reason, child)) return;
+    switch (reason) {
+        // (A Document's children change seldom, and one that leaves may be all there is: `refcount.DocumentCounts.left` asks whether the parent
+        // is connected.)
+        .tree, .inserted, .removed => if (base.child_facts.leaf or base.node_type == NodeBase.DOCUMENT_NODE) return,
+        .text => if (!base.child_facts.leaf) return,
+        .style, .attribute, .inherited, .adopted => return,
+    }
+    base.child_facts.layout_told = true;
+}
+
+/// The layout has read the child list of `base`, or its data if it is a Text: it is told of the next change there again.
+inline fn readNow(base: *NodeBase) void {
+    base.child_facts.layout_told = false;
 }
 
 /// A value the children of `element` inherit or read moved, and `element` has
@@ -632,12 +657,50 @@ pub fn childChanged(parent: *NodeBase, child: *NodeBase, reason: platform.Invali
     const document = document_base.registeredInstance() orelse return;
     if (!refcount.layoutWatched(document)) return;
     const instance = parent.registeredInstance() orelse return;
-    const send = style_hooks.layoutChanged() orelse return;
     const boxed = switch (child.node_type) {
         NodeBase.ELEMENT_NODE, NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE => child.registeredInstance(),
         else => null,
     };
-    send(document, instance, reason, boxed);
+    tell(document, parent, instance, reason, boxed);
+}
+
+/// `element`, of `document`, is scrolled (html.layout_reads setScrollPosition): its removal has a place to end.
+pub fn markScrolled(document: *Instance, element: *Instance) void {
+    pointer_states.markDesignation(document, element);
+    const base = bridge.getNodeBase(document) orelse return;
+    if (base.node_type == NodeBase.DOCUMENT_NODE) base.documentBits().scrolled_seen = true;
+}
+
+/// DOM "remove", for a subtree with an element in it that was scrolled: its place ends when it leaves the document (GitHub #640), so the layout
+/// hears of it, though the children of `old_parent` are ones that it reads again anyway (`tell`). Document registers it with the steps of the
+/// other states that name an element (NodeBase.ChildFacts.designated).
+pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
+    // The removal's root alone, and from a document (the step's filter, dom.node_steps).
+    if (node.parent_node != null or node.node_type != NodeBase.ELEMENT_NODE) return false;
+    const parent = old_parent orelse return false;
+    if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
+    const document = parent.getNodeDocument() orelse return false;
+    if (!document.documentBitsConst().scrolled_seen or !parent.child_facts.layout_told or !holdsDesignated(node)) return false;
+    childChanged(parent, node, .removed);
+    return true;
+}
+
+/// Whether an element of `root`'s subtree, or of a shadow tree in it, was ever scrolled, or named otherwise.
+fn holdsDesignated(root: *NodeBase) bool {
+    var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| if (node.child_facts.designated) return true;
+    return false;
+}
+
+/// `root`, which is in no tree but its own, goes from `document_base`, which is laid out, to another document, with everything in it (`.adopted`).
+pub fn wentElsewhere(document_base: *NodeBase, root: *NodeBase) void {
+    const document = document_base.registeredInstance() orelse return;
+    const send = style_hooks.layoutChanged() orelse return;
+    var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| {
+        // One that had a box has a style state (`style`). (A Text's box is no fact of this bit's.)
+        if (node.child_facts.styled) _ = send(document, node.registeredInstance() orelse continue, .adopted, null);
+    }
 }
 
 /// `changed` for a node the caller has as a NodeBase.
@@ -645,9 +708,7 @@ pub fn changedNode(node: *NodeBase, reason: platform.InvalidationReason) void {
     const document_base = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.getNodeDocument() orelse return;
     const document = document_base.registeredInstance() orelse return;
     if (!refcount.layoutWatched(document)) return;
-    const instance = node.registeredInstance() orelse return;
-    const send = style_hooks.layoutChanged() orelse return;
-    send(document, instance, reason, null);
+    tell(document, node, node.registeredInstance() orelse return, reason, null);
 }
 
 fn sourceOf(context: ?*anyopaque) *Source {
@@ -684,18 +745,43 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         if (pseudos.backdrop) list.add(idOf(node, .backdrop));
         if (pseudos.marker) list.add(idOf(node, .marker));
         if (pseudos.before) list.add(idOf(node, .before));
-        if (shadows.rootForHost(node)) |shadow| {
-            if (bridge.getNodeBase(shadow)) |shadow_base| list.childNodes(shadow_base);
-        } else if (slotted(base)) |slot| {
-            for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| if (a11y.instance(assigned)) |n| list.add(idOf(n, .none));
-        } else {
-            list.childNodes(base);
+        switch (listOf(node, base)) {
+            .children_of => |parent| list.childNodes(parent),
+            .assigned_to => |slot| for (slot.assigned_nodes.items) |ref| if (ref.get()) |assigned| if (a11y.instance(assigned)) |n| list.add(idOf(n, .none)),
+            .nothing => {},
         }
         if (pseudos.after) list.add(idOf(node, .after));
     } else if (base.node_type == NodeBase.DOCUMENT_NODE or base.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE) {
         list.childNodes(base);
     }
     return list.count;
+}
+
+/// What the flat tree has under an element: a host's shadow tree, a slot's
+/// assigned nodes, the children of any other.
+const List = union(enum) { children_of: *NodeBase, assigned_to: *slots.SlotState, nothing };
+
+fn listOf(node: *Instance, base: *NodeBase) List {
+    if (shadows.rootForHost(node)) |shadow| return if (bridge.getNodeBase(shadow)) |of_shadow| .{ .children_of = of_shadow } else .nothing;
+    return if (slotted(base)) |slot| .{ .assigned_to = slot } else .{ .children_of = base };
+}
+
+/// Protocol 6.9 LayoutSource.heldBack: whether the next change of the child list that `children` reads for `id`, or of a Text's data, would be
+/// told nobody (`tell`); with `all`, of anything in it (`labelsRead`).
+fn heldBack(context: ?*anyopaque, id: LayoutNode, all: bool) callconv(.c) bool {
+    const resolved = sourceOf(context).resolveRead(id) orelse return false;
+    if (resolved.pseudo != .none) return false;
+    const base = resolved.nodeBase() orelse return false;
+    if (base.node_type != NodeBase.ELEMENT_NODE) return base.child_facts.layout_told;
+    if (all) {
+        var at: ?*NodeBase = base;
+        while (at) |node| : (at = refcount.nextInTree(base, node)) if (node.child_facts.layout_told) return true;
+        return false;
+    }
+    return switch (listOf(resolved.node, base)) {
+        .children_of => |parent| parent.child_facts.layout_told,
+        .assigned_to, .nothing => false,
+    };
 }
 
 /// A slot with assigned nodes: its flat-tree children are those (CSS
@@ -716,6 +802,7 @@ const Collector = struct {
     }
 
     fn childNodes(self: *Collector, base: *NodeBase) void {
+        readNow(base);
         var at = base.firstChild();
         while (at) |current| : (at = current.next_sibling) {
             if (a11y.instance(current)) |n| self.add(idOf(n, .none));
@@ -748,7 +835,14 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return .empty;
     switch (resolved.pseudo) {
-        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse optionLabels(source, resolved)),
+        .none => {
+            if (character_data.dataOf(resolved.node)) |data| {
+                if (resolved.nodeBase()) |base| readNow(base);
+                return platform.Str.from(data);
+            }
+            noteAttributesRead(resolved);
+            return platform.Str.from(controlText(source, resolved.node) orelse buttonLabel(resolved.node) orelse optionLabels(source, resolved));
+        },
         .marker, .backdrop => return .empty,
         .before, .after => {},
     }
@@ -830,11 +924,23 @@ fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
     const select = resolved.nodeBase() orelse return "";
     if (!option_list.isSelect(select)) return "";
     source.scratch.clearRetainingCapacity();
+    labelsRead(select);
     option_list.writeLabels(select, markOf, source.allocator, &source.scratch) catch {
         noteOutOfMemory(source);
         return "";
     };
     return source.scratch.items;
+}
+
+/// The layout has read what `select` has in it, for one box: it is told of the next change of each list and text there again (`readNow`), and of
+/// an attribute of what is there, one of which is a label (`noteAttributesRead`).
+fn labelsRead(select: *NodeBase) void {
+    const counts = refcount.countsOfDocumentNode(select.documentBase() orelse return) orelse return;
+    var at: ?*NodeBase = select;
+    while (at) |node| : (at = refcount.nextInTree(select, node)) {
+        readNow(node);
+        if (node.node_type == NodeBase.ELEMENT_NODE) counts.boxReads(element_data.ofElement(node).name);
+    }
 }
 
 fn markOf(what: option_list.Of) u8 {
@@ -873,9 +979,19 @@ fn attribute(context: ?*anyopaque, id: LayoutNode, attribute_name: platform.Str,
     present.* = false;
     const resolved = sourceOf(context).resolveRead(id) orelse return .empty;
     if (resolved.pseudo != .none) return .empty;
+    noteAttributesRead(resolved);
     const value = a11y.attribute(resolved.node, attribute_name.slice()) orelse return .empty;
     present.* = true;
     return platform.Str.from(value);
+}
+
+/// The layout reads an attribute of the element, or what one decides, there or not: it hears of a change of an attribute of any element of the
+/// name from here on (refcount.DocumentCounts.boxed_kinds).
+fn noteAttributesRead(resolved: Resolved) void {
+    const base = resolved.nodeBase() orelse return;
+    const data = element_data.ofNode(base) orelse return;
+    const counts = refcount.countsOfDocumentNode(base.documentBase() orelse return) orelse return;
+    counts.boxReads(data.name);
 }
 
 fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) bool {
@@ -893,6 +1009,9 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         return false;
     };
     const state = element_style.existingOf(resolved.node);
+    // The layout is told of an element that comes to the document by its style only if it has a style state (invalidation.markInserted):
+    // any other has no box yet.
+    if (builtin.mode == .debug and resolved.pseudo == .none) invariant.assert(state != null, @src());
     if (resolved.pseudo == .backdrop) out.top_layer = true;
     if (resolved.pseudo == .none) {
         const now = source.stateOf(id, resolved.node, held.style);
@@ -927,14 +1046,12 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
-        const kept = held_style.hold(element.ctx, held.style) catch {
-            pass.numbered.swapRemoveAt(entry.index);
-            return 0;
-        };
-        entry.key_ptr.* = .{ .held = kept, .state = now };
+        entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
     }
-    // The layout has it by its number (`styleChanged`).
-    if (element_style.existingOf(element)) |state| state.layout.answered(now.bits());
+    // The layout has it by its number (`styleChanged`), and so it has a style state (as in `style`).
+    const state = element_style.existingOf(element);
+    if (builtin.mode == .debug) invariant.assert(state != null, @src());
+    if (state) |s| s.layout.answered(now.bits());
     return @intCast(entry.index + 1);
 }
 
@@ -1092,6 +1209,7 @@ fn editingRoot(element: *runtime.Instance) bool {
 fn naturalSize(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.NaturalSize {
     const resolved = sourceOf(context).resolveRead(id) orelse return .{};
     if (resolved.pseudo != .none) return .{};
+    noteAttributesRead(resolved);
     const data = element_data.of(resolved.node) orelse return .{};
     if (std.mem.eql(u8, data.localName(), "object")) return .{ .nested_content = embedded_rendering.representsNestedContent(resolved.node) };
     if (!std.mem.eql(u8, data.localName(), "img")) return .{};
@@ -1123,14 +1241,16 @@ fn quirksMode(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Quirks
 /// parts. `tree`: its DOM tree version, which every mutation of what is in it
 /// moves (refcount.layoutAsks) - and while the document is laid out each
 /// one is reported as it happens (`changed`). `document`: what may change any box and is reported by no
-/// node - its style engine's generation and sheets version (a style sheet,
+/// node - its style engine's generation (a style sheet,
 /// a media query, a font), its slot version (an assignment the style
 /// invalidation could not narrow), its style tree version (a mutation the
 /// style invalidation left to the whole document: StyleEngine.
 /// styleTreeVersion, the tree version less the changes it handled), its
 /// environment revision, the viewport and the host's emulated media and
 /// screen (`pulledFrom`). A style change the invalidation narrowed moves
-/// neither: each element it reaches is reported (`changed`).
+/// neither: each element it reaches is reported (`changed`). Nor does a sheet
+/// that came to one tree or left it: the active sheets are made again now, which
+/// reports whom that reaches (StyleEngine.sheetsForLayout; GitHub #1123).
 fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision) callconv(.c) void {
     out.* = .{};
     const resolved = sourceOf(context).resolveId(id) orelse return;
@@ -1142,7 +1262,9 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     out.tree = refcount.layoutAsks(document) orelse 0;
     var mix: u64 = 0x6c61796f7574;
     const engine = style_hooks.engineOf(document);
+    var sheets: u64 = 0;
     if (engine) |e| {
+        sheets = e.sheetsForLayout(document);
         e.layoutAsks();
         mix = combine(mix, e.styleTreeVersionFrom(version));
     } else {
@@ -1152,7 +1274,7 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     const source = sourceOf(context);
     const environment = if (source.browser) |browser| platform.cssEnvironmentRevision(browser, tabOf(document)) else style_hooks.environmentRevision(document);
     mix = combine(mix, environment);
-    mix = combine(mix, pulledFrom(source, engine));
+    mix = combine(mix, pulledFrom(source, engine, sheets));
     // The viewport: innerWidth and innerHeight, what the media values'
     // width and height are (viewportSize) - read alone, not through the
     // whole media environment, which every read would pay for - and the
@@ -1175,16 +1297,25 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
 /// #585), as one number: a renderer that
 /// kept the document's layout current reads this alone while no report
 /// came, where it read the whole revision on every geometry read.
+///
+/// And whether every style of the document is stale (the style tree version,
+/// as in `revision`): a mutation that the style invalidation left to the whole
+/// document may be one that nobody told the layout of - in a parent whose list
+/// it reads again anyway, of an attribute that no box is made from, a class - and
+/// may change any element's style all the same: that of `body:has(:is(html i))`'s
+/// paragraph, for an `i` that comes into a hidden element (GitHub #1125).
 fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     const source = sourceOf(context);
     const resolved = source.resolveId(id) orelse return 0;
-    const inputs = pulledFrom(source, style_hooks.engineOf(resolved.node));
+    const engine = style_hooks.engineOf(resolved.node);
+    const version = refcount.treeVersion(resolved.node) orelse 0;
+    const inputs = combine(pulledFrom(source, engine, if (engine) |e| e.sheets_version else 0), if (engine) |e| e.styleTreeVersionFrom(version) else version);
     // Not an input of any box: `revision` asks what it moved.
     return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
 }
 
 /// What may change any box of a document that no report names: its style
-/// engine's generation, sheets version and slot version (a style sheet, a
+/// engine's generation, `sheets` and slot version (a style sheet, a
 /// media query, a font; an assignment the style invalidation could not
 /// narrow), read from the engine, and its Browser's layout inputs (Navigables.
 /// layout_inputs: a top-level traversable's viewport, a requested window
@@ -1196,11 +1327,11 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
 /// read again (kit/html_layout `Layout.invalidate`, `passed`). A style
 /// change the invalidation narrowed moves none of these: each element it
 /// reaches is reported (`changed`).
-fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine) u64 {
+fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine, sheets: u64) u64 {
     var mix: u64 = 0x70756c6c6564;
     if (engine) |e| {
         mix = combine(mix, e.layoutGeneration());
-        mix = combine(mix, e.sheets_version);
+        mix = combine(mix, sheets);
         mix = combine(mix, e.slotVersion());
     }
     const navigables = browser_state.existingNavigablesIn(source.scope);

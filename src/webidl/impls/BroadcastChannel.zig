@@ -595,8 +595,6 @@ fn fire(channel: *runtime.Instance, event_type: []const u8, data: ?runtime.JSVal
         runtime.DOMString.initInterned(event_type),
         webidl.Opt(dictionaries.MessageEventInit).passed(init_dict),
     ) catch return;
-    const generation = runtime.SlabAllocator.generationOf(event);
     // Fired by the user agent: trusted.
-    _ = dom.fire_event.dispatchTrusted(channel, event) catch {};
-    event.releaseIfUnwrapped(generation);
+    _ = dom.fire_event.dispatchForgotten(channel, event, .{}) catch {};
 }

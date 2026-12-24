@@ -108,6 +108,7 @@ const selector = @import("selector");
 const NodeBase = @import("../node_base.zig").NodeBase;
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
+const details_contents = @import("../details_contents.zig");
 const attribute_names = @import("../attribute_names.zig");
 const attribute_values = @import("../attribute_values.zig");
 const invariant = @import("invariant");
@@ -328,6 +329,8 @@ const OwnNames = struct {
     /// their numbers: a page changes the same few classes, IDs and attributes
     /// again and again, and asks at each change.
     answers: [64]Answer = @splat(.{}),
+    /// A name brought a bit that was not there (`Features.extend`).
+    grew: bool = false,
 
     const Bits = [2]u14;
 
@@ -365,7 +368,13 @@ const OwnNames = struct {
     }
 
     fn add(self: *OwnNames, kind: Kind, name: []const u8) void {
-        for (bitsOf(kind, name)) |bit| self.words[bit >> 6] |= @as(u64, 1) << @truncate(bit);
+        for (bitsOf(kind, name)) |bit| {
+            const word = &self.words[bit >> 6];
+            const mask = @as(u64, 1) << @as(u6, @truncate(bit));
+            if (word.* & mask != 0) continue;
+            word.* |= mask;
+            self.grew = true;
+        }
     }
 
     inline fn has(self: *const OwnNames, bits: Bits) bool {
@@ -463,9 +472,12 @@ const Designated = struct {
     /// Most rules for :hover, :active and :focus set colours, a shadow or an outline.
     /// Null until the state first moves (`movesBoxes`): a rule's declarations are read
     /// when somebody asks for them (sheet.zig RuleData.declarations), and most of a
-    /// page's states never move.
+    /// page's states never move. False stands for the declarations there were at
+    /// `asked_at`: script writes others into a rule, of which nothing here hears.
     moves_boxes: ?bool = null,
-    /// The rules that read it.
+    /// The sheets' version then (StyleEngine.sheets_version).
+    asked_at: u64 = 0,
+    /// The rules that read it, of the sheets there are and of some that there were.
     rules: std.ArrayList(RuleOf) = .empty,
     /// How the compounds that read it relate to their selector's subject, merged.
     relation: Relation = .{},
@@ -482,19 +494,39 @@ const Designated = struct {
     /// `Features.descendant_sets`.
     subjects: Subjects = .{},
 
-    fn movesBoxes(self: *Designated) bool {
-        if (self.moves_boxes) |known| return known;
-        const moves = for (self.rules.items) |rule| {
-            const block = rule.contents.rules.items[rule.index].declarations(rule.contents) catch return true;
+    /// `version`: the sheets' now.
+    fn movesBoxes(self: *Designated, version: u64) bool {
+        if (self.moves_boxes) |known| if (known or self.asked_at == version) return known;
+        const moves = for (self.rules.items) |of| {
+            const block = (of.rule.block() catch return true) orelse continue;
             if (!painted.isAllOf(block)) break true;
         } else false;
         self.moves_boxes = moves;
+        self.asked_at = version;
         return moves;
     }
 };
 
-/// A rule of the active sheets, which outlive what is said of them.
-const RuleOf = struct { contents: *const sheet_mod.Contents, index: u32 };
+/// A rule that a selector is of. What is said of the sheets stays when one of them
+/// leaves or is edited (`Features.extend`), and what was compiled of that one is freed:
+/// so the rule itself is named, and held. Not one of the user agent's, which last as
+/// long as the process, and whose counts every thread would write to.
+const RuleOf = struct {
+    rule: *sheet_mod.Rule,
+    held: bool,
+
+    fn of(contents: *const sheet_mod.Contents, data: *const sheet_mod.RuleData) RuleOf {
+        return .{ .rule = contents.style_rules.items[data.position], .held = contents.owned_tree == null };
+    }
+
+    fn hold(self: RuleOf) void {
+        if (self.held) self.rule.ref();
+    }
+
+    fn release(self: RuleOf) void {
+        if (self.held) self.rule.unref();
+    }
+};
 
 /// The names some selector of a document's sheets reaches through a sibling
 /// combinator, :nth-child(of S), :has() or an @scope boundary, with the
@@ -591,6 +623,10 @@ pub const Features = struct {
     /// The subject features the sets hold, interned.
     // tombstones: built once from the active sheets and freed with them; its one removal undoes a failed insert.
     subject_keys: std.StringHashMapUnmanaged(void) = .empty,
+    /// Beside them, a rule's subject is the host of the sheet's tree, or a node that
+    /// is assigned to one of its slots: no names of the tree's own (`ofScope`).
+    host_subject: bool = false,
+    slotted_subject: bool = false,
     /// The subject feature of the rule being added (`addContents`).
     subject: Subject = .whole,
     /// That rule; null for the boundary of an @scope, inside which any rule may be.
@@ -626,6 +662,10 @@ pub const Features = struct {
     /// No selector names the style attribute: said where the numbers are made,
     /// for `inlineStyleChanged`.
     style_unnamed: bool = false,
+    /// The sheets that came after these were made (`extend`), and whether the one
+    /// that is read now brought `names` or `descendant_sets` something.
+    extended: usize = 0,
+    names_grew: bool = false,
     /// How many descendant walks (`invalidateDescendants`) changes of this
     /// document have made: a count tests read.
     descendant_walks: u64 = 0,
@@ -763,6 +803,7 @@ pub const Features = struct {
         for (&self.designated) |*place| {
             place.readers.keys.deinit(self.allocator);
             place.subjects.keys.deinit(self.allocator);
+            for (place.rules.items) |of| of.release();
             place.rules.deinit(self.allocator);
         }
         var subjects = self.subject_keys.keyIterator();
@@ -770,12 +811,36 @@ pub const Features = struct {
         self.subject_keys.deinit(self.allocator);
     }
 
-    /// Every rule of `contents`, and its @scope boundaries.
+    /// `addContents` for a sheet that came to a tree after these were made (StyleEngine.extendFeatures): what was worked out from
+    /// the names, before there were its own, goes.
+    pub fn extend(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
+        self.extended += 1;
+        self.names_grew = false;
+        self.own.grew = false;
+        try self.addContents(contents);
+        if (self.own.grew) self.own.answers = @splat(.{});
+        if (self.names_grew) {
+            if (self.numbers) |numbers| numbers.deinit(self.allocator);
+            self.numbers = null;
+            self.without_numbers = false;
+            self.style_unnamed = false;
+        }
+        // A walk under a root looked for fewer names than the sets have now.
+        self.walk_epoch +%= 1;
+    }
+
+    /// Every rule of `contents` that may apply, and its @scope boundaries. One under an @media that does not match now is no style's
+    /// (`Contents.mayApply`): when it comes into use every style is resolved again, and the features are read again too.
     pub fn addContents(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
-        for (contents.rules.items, 0..) |*rule, index| {
+        for (contents.rules.items) |*rule| {
+            if (!contents.mayApply(rule)) continue;
             self.subject = try self.subjectOf(&rule.complex.compound);
-            self.rule = .{ .contents = contents, .index = @intCast(index) };
-            if (self.collect_rule_subjects) try self.addSubject(&self.rule_subjects);
+            self.rule = .of(contents, rule);
+            if (self.collect_rule_subjects) switch (ofScope(&rule.complex.compound)) {
+                .element => try self.addSubject(&self.rule_subjects),
+                .host => self.host_subject = true,
+                .slotted => self.slotted_subject = true,
+            };
             try self.addComplex(rule.complex, .self, .plain);
         }
         self.subject = .whole;
@@ -787,6 +852,18 @@ pub const Features = struct {
             if (scope.start) |list| try self.addList(list, .self, .scope);
             if (scope.end) |list| try self.addList(list, .self, .scope);
         }
+    }
+
+    /// What a subject compound names: an element of the sheet's tree, or the tree's
+    /// host or a node assigned to a slot in it (CSS Scoping 3 3.1.1, 3.2.2), which a
+    /// document's tree has neither of.
+    fn ofScope(compound: *const selector.CompoundSelector) enum { element, host, slotted } {
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .PseudoClass => |pseudo| if (pseudo.kind == .Host) return .host,
+            .PseudoElement => |pseudo| if (std.mem.eql(u8, pseudo.name, "slotted")) return .slotted,
+            else => {},
+        };
+        return .element;
     }
 
     /// Where a selector is: a rule's own (`plain`), a :has() argument's
@@ -928,10 +1005,15 @@ pub const Features = struct {
     fn noteDesignated(self: *Features, state: Designation, compound: *const selector.CompoundSelector, within: Outer, ctx: Context) Allocator.Error!void {
         const place = &self.designated[@backingInt(state)];
         place.read = true;
-        if (self.rule) |rule| {
+        if (self.rule) |of| {
             // (One that has it in several compounds is asked once.)
             const last = place.rules.getLastOrNull();
-            if (last == null or last.?.contents != rule.contents or last.?.index != rule.index) try place.rules.append(self.allocator, rule);
+            if (last == null or last.?.rule != of.rule) {
+                try place.rules.append(self.allocator, of);
+                of.hold();
+                // One more, or one whose declarations are others: those before it were known to paint alone.
+                if (place.moves_boxes == false) place.moves_boxes = null;
+            }
         } else place.moves_boxes = true;
         const outer = self.host orelse within;
         place.relation = place.relation.merge(switch (ctx) {
@@ -1162,8 +1244,11 @@ pub const Features = struct {
         };
         const entry = try self.names.getOrPut(self.allocator, key);
         if (entry.found_existing) {
-            entry.value_ptr.* = entry.value_ptr.merge(add);
+            const merged = entry.value_ptr.merge(add);
+            if (merged != entry.value_ptr.*) self.names_grew = true;
+            entry.value_ptr.* = merged;
         } else {
+            self.names_grew = true;
             entry.key_ptr.* = self.allocator.dupe(u8, key) catch |err| {
                 self.names.removeByPtr(entry.key_ptr);
                 return err;
@@ -1173,9 +1258,15 @@ pub const Features = struct {
         // A name in an ancestor position: its descendant set gets this
         // rule's subject.
         if (ctx == .plain and relation == .ancestor) {
-            const set = try self.descendant_sets.getOrPut(self.allocator, entry.key_ptr.*);
-            if (!set.found_existing) set.value_ptr.* = .{};
-            try self.addSubject(set.value_ptr);
+            // Looked up first: `getOrPut` makes room before it looks, and what the
+            // names' numbers point to (`Numbers.Place.set`) would move.
+            const set = self.descendant_sets.getPtr(entry.key_ptr.*) orelse new: {
+                self.names_grew = true;
+                const made = try self.descendant_sets.getOrPut(self.allocator, entry.key_ptr.*);
+                made.value_ptr.* = .{};
+                break :new made.value_ptr;
+            };
+            try self.addSubject(set);
         }
     }
 
@@ -1569,17 +1660,20 @@ const AttributeChange = struct {
         return @backingInt(self.name);
     }
 
-    /// Whether what `value` names, an ID or classes, has numbers among the sheets' names: not with an upper-case letter, for
-    /// those are in lower case.
-    inline fn hasNumbers(value: ValueId) bool {
-        return value.isLowercase();
+    /// The number that `value`, an ID or one class, has among the sheets' names, which are in lower case: a class or an ID with
+    /// an upper-case letter is asked for as the one in lower case, which is made once. Null without the memory for that.
+    inline fn numberOf(self: *const AttributeChange, value: ValueId) ?u32 {
+        return @backingInt(if (value.isLowercase()) value else self.lowercaseOf(value) orelse return null);
     }
 
-    /// The classes of `value`, by number: null where they have none (`hasNumbers`), and without the memory for the list.
-    /// `alone` is the room for one.
+    noinline fn lowercaseOf(self: *const AttributeChange, value: ValueId) ?ValueId {
+        const table = attribute_values.classTable(self.scope) orelse return null;
+        return table.foldedOf(value) catch null;
+    }
+
+    /// The classes of `value`, as they are written: null without the memory for the list. `alone` is the room for one.
     inline fn classesOf(self: *const AttributeChange, value: ValueId, alone: *[1]ValueId) ?[]const ValueId {
         if (value == ValueId.none or value == .empty) return &.{};
-        if (!hasNumbers(value)) return null;
         if (value.isOneToken()) {
             alone[0] = value;
             return alone;
@@ -1595,11 +1689,11 @@ const AttributeChange = struct {
         switch (which) {
             .class => for ([_]ValueId{ self.old, self.new }) |value| {
                 var alone: [1]ValueId = undefined;
-                for (self.classesOf(value, &alone) orelse return true) |class| if (numbers.find(.class, @backingInt(class)) != null) return true;
+                for (self.classesOf(value, &alone) orelse return true) |class| if (numbers.find(.class, self.numberOf(class) orelse return true) != null) return true;
             },
             .id => for ([_]ValueId{ self.old, self.new }) |value| {
                 if (value == ValueId.none or value == .empty) continue;
-                if (!hasNumbers(value) or numbers.find(.id, @backingInt(value)) != null) return true;
+                if (numbers.find(.id, self.numberOf(value) orelse return true) != null) return true;
             },
             .style, .other => {},
         }
@@ -1816,13 +1910,12 @@ fn changeOf(features: *const Features, numbers: ?*const Numbers, which: Modelled
                 var alone_after: [1]ValueId = undefined;
                 const before = of.classesOf(of.old, &alone_before) orelse break :byNumber null;
                 const after = of.classesOf(of.new, &alone_after) orelse break :byNumber null;
-                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null) change.addFound(known.find(.class, @backingInt(class)));
-                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null) change.addFound(known.find(.class, @backingInt(class)));
+                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null) change.addFound(known.find(.class, of.numberOf(class) orelse break :byNumber null));
+                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null) change.addFound(known.find(.class, of.numberOf(class) orelse break :byNumber null));
             },
             .id => for ([_]ValueId{ of.old, of.new }) |value| {
                 if (value == ValueId.none or value == .empty) continue;
-                if (!AttributeChange.hasNumbers(value)) break :byNumber null;
-                change.addFound(known.find(.id, @backingInt(value)));
+                change.addFound(known.find(.id, of.numberOf(value) orelse break :byNumber null));
             },
             .style, .other => {},
         }
@@ -2420,7 +2513,7 @@ fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) bool
 /// Who tells it, and when: dom/style/designations.zig.
 pub const StateReads = struct {
     /// Null where that is not modelled, as for `stateChanged`: whatever asks for the state may be anywhere.
-    known: ?struct { features: *Features, place: *Designated },
+    known: ?struct { features: *Features, place: *Designated, sheets_version: u64 },
 
     /// Null where no selector asks for `state`.
     pub fn of(engine: *engine_mod.StyleEngine, state: Designation) ?StateReads {
@@ -2430,14 +2523,14 @@ pub const StateReads = struct {
         if (features.opaque_selector) return .{ .known = null };
         const place = &features.designated[@backingInt(state)];
         if (!place.read) return null;
-        return .{ .known = .{ .features = features, .place = place } };
+        return .{ .known = .{ .features = features, .place = place, .sheets_version = engine.sheets_version } };
     }
 
     /// Whether a layout has anything to hear of it: a rule that asks for the state sets more than
     /// what is painted (`Designated.moves_boxes`), or a container is asked for its style.
     pub fn movesBoxes(self: StateReads) bool {
         const known = self.known orelse return true;
-        return known.features.asks_styles or known.place.movesBoxes();
+        return known.features.asks_styles or known.place.movesBoxes(known.sheets_version);
     }
 
     /// Whether some selector may ask for the state of `node`.
@@ -2853,6 +2946,8 @@ inline fn inUseShadowTreeOf(node: *NodeBase, document: *const NodeBase) bool {
 }
 
 fn isInUseShadowTree(node: *NodeBase) bool {
+    // SVG's elements alone are copied into one (svg_use_shadow.zig `isLeftOut`).
+    if (node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.namespace != .svg) return false;
     var root = node;
     while (root.parent_node) |parent| root = parent;
     return @import("../svg_use_shadow.zig").ruleSourceOf(root) != null;
@@ -2961,9 +3056,15 @@ pub fn invalidateRuleSubjects(allocator: Allocator, document: *NodeBase, sheets:
     if (features.rule_subjects.keys.count() == 0) return true;
     const sets = [_]*const Subjects{&features.rule_subjects};
     const probe: Probe = .of(&sets);
+    const uses = document.documentBitsConst().use_trees_seen;
     var at: ?*NodeBase = document.firstChild();
     while (at) |node| : (at = nextInLightTree(node, document)) {
         if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        // The instances that a use element shows are in a shadow tree of its own,
+        // and matched by the sheets of the tree that their originals are in.
+        if (uses and node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| {
+            if (@import("../svg_use_shadow.zig").ruleSourceOf(shadow) != null and !invalidateTree(shadow)) return false;
+        };
         if (!probe.carriedBy(node)) continue;
         if (!invalidate(node, !node.is_shadow_host)) return false;
     }
@@ -2993,12 +3094,73 @@ fn nextInLightTree(node: *NodeBase, root: *NodeBase) ?*NodeBase {
 pub fn invalidateShadowScope(root: *NodeBase) bool {
     const host = shadowHostOf(root) orelse return false;
     if (!host.is_connected) return true;
-    if (!invalidate(host, false)) return false;
+    return invalidate(host, false) and invalidateSlotted(host, 0) and invalidateTree(root);
+}
+
+/// `invalidateRuleSubjects` for the shadow tree whose root is `root`, which stays:
+/// `sheets` have the rules that came to it, went from it or were written to. The
+/// elements of the tree that carry a subject's names, its host for a `:host` rule,
+/// and what is assigned to its slots for a ::slotted() one. The whole of it
+/// (`invalidateShadowScope`) for rules that name less, or where it has fewer
+/// elements than there are rules, which is less to do.
+pub fn invalidateScopeSubjects(allocator: Allocator, root: *NodeBase, sheets: []const *const sheet_mod.Contents) bool {
+    const host = shadowHostOf(root) orelse return false;
+    if (!host.is_connected) return true;
+    var rules: usize = 0;
+    for (sheets) |contents| rules += contents.rules.items.len;
+    var at: ?*NodeBase = root.firstChild();
+    while (at) |node| : (at = nextInLightTree(node, root)) {
+        if (rules == 0) break;
+        if (node.node_type == NodeBase.ELEMENT_NODE) rules -= 1;
+    } else return invalidateShadowScope(root);
+    var features: Features = .{ .allocator = allocator, .collect_rule_subjects = true };
+    defer features.deinit();
+    for (sheets) |contents| {
+        if (contents.scopes.items.len != 0) return invalidateShadowScope(root);
+        features.addContents(contents) catch return invalidateShadowScope(root);
+    }
+    if (features.opaque_selector or features.uses_part or features.rule_subjects.whole) return invalidateShadowScope(root);
+    if (features.host_subject and !invalidate(host, false)) return false;
+    if (features.slotted_subject and !invalidateSlotted(host, 0)) return false;
+    if (features.rule_subjects.keys.count() == 0) return true;
+    const sets = [_]*const Subjects{&features.rule_subjects};
+    const probe: Probe = .of(&sets);
+    at = root.firstChild();
+    while (at) |node| : (at = nextInLightTree(node, root)) {
+        if (node.node_type != NodeBase.ELEMENT_NODE or !probe.carriedBy(node)) continue;
+        if (!invalidate(node, !node.is_shadow_host)) return false;
+    }
+    return true;
+}
+
+/// What ::slotted() of the tree of `host` names: the host's children, and where one
+/// of them is a slot, what is assigned to that, "after flattening" (CSS Scoping 3
+/// 3.2.2) - as far out as style matching goes (engine.zig `collectMatchedWith`).
+fn invalidateSlotted(host: *NodeBase, hops: usize) bool {
     var child = host.firstChild();
     while (child) |c| : (child = c.next_sibling) {
-        if (c.node_type == NodeBase.ELEMENT_NODE and !invalidate(c, !c.is_shadow_host)) return false;
+        if (c.node_type != NodeBase.ELEMENT_NODE) continue;
+        if (!invalidate(c, !c.is_shadow_host)) return false;
+        if (slot_helpers.isSlot(c) and !invalidateAssigned(c, hops + 1)) return false;
     }
-    return invalidateTree(root);
+    return true;
+}
+
+/// The nodes assigned to `slot`, a child of another host than theirs.
+fn invalidateAssigned(slot: *NodeBase, hops: usize) bool {
+    if (hops == 64) return true;
+    var root = slot;
+    while (root.parent_node) |parent| root = parent;
+    const host = shadowHostOf(root) orelse return true;
+    var child = host.firstChild();
+    while (child) |c| : (child = c.next_sibling) {
+        if (c.node_type != NodeBase.ELEMENT_NODE) continue;
+        const assigned = (slot_helpers.slottable(c) orelse continue).state.assignedSlot() orelse continue;
+        if (assigned != slot) continue;
+        if (!invalidate(c, !c.is_shadow_host)) return false;
+        if (slot_helpers.isSlot(c) and !invalidateAssigned(c, hops + 1)) return false;
+    }
+    return true;
 }
 
 /// Every element under `root`, a shadow root, and under each shadow root a host
@@ -3428,8 +3590,11 @@ fn invalidatePositional(features: *Features, element: *NodeBase, relation: Relat
 fn markInserted(node: *NodeBase) bool {
     if (node.registeredInstance() == null) return false;
     // A laid-out document's layout reads its style again: an element moved
-    // keeps its boxes, which its new place may restyle (GitHub #547).
-    if (node.getNodeDocument()) |document| layoutHears(node, document);
+    // keeps its boxes, which its new place may restyle (GitHub #547). One with
+    // no style state has no box - a layout that makes one reads the style,
+    // which makes the state - so the layout is told of its insertion alone,
+    // and makes its box from the style it has by then (GitHub #1125).
+    if (node.child_facts.styled) if (node.getNodeDocument()) |document| layoutHears(node, document);
     // An element never styled carries no mark and gets no style state here
     // ([ruling stylerecalc1-18]): a control's first ElementStyle is its first
     // style (its style-state-created hook, read by
@@ -3459,6 +3624,18 @@ fn markInserted(node: *NodeBase) bool {
         parent_state.walk.descendants = true;
     }
     return true;
+}
+
+/// The summary that `parent`, a closed details, shows once `removed`, a
+/// summary, is not among its children.
+fn summaryNowShown(parent: *NodeBase, removed: *NodeBase) ?*NodeBase {
+    if (removed.node_type != NodeBase.ELEMENT_NODE or !element_data.ofElement(removed).name.is(.html, "summary")) return null;
+    if (!details_contents.isDetails(parent) or details_contents.isOpen(parent)) return null;
+    var child = parent.firstChild();
+    while (child) |node| : (child = node.next_sibling) {
+        if (node != removed and node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.is(.html, "summary")) return node;
+    }
+    return null;
 }
 
 /// Whether inserting or removing `node` (and its subtree) can change what
@@ -3526,10 +3703,9 @@ fn attributesAreArguments(numbers: *const Numbers, node: *NodeBase, data: elemen
         if (numbers.isArgument(.attribute, of.nameNumber() orelse return null)) return true;
         if (entry.name == AttributeChange.class_name) {
             var alone: [1]ValueId = undefined;
-            for (of.classesOf(entry.value, &alone) orelse return null) |class| if (numbers.isArgument(.class, @backingInt(class))) return true;
+            for (of.classesOf(entry.value, &alone) orelse return null) |class| if (numbers.isArgument(.class, of.numberOf(class) orelse return null)) return true;
         } else if (entry.name == AttributeChange.id_name and entry.value != .empty) {
-            if (!AttributeChange.hasNumbers(entry.value)) return null;
-            if (numbers.isArgument(.id, @backingInt(entry.value))) return true;
+            if (numbers.isArgument(.id, of.numberOf(entry.value) orelse return null)) return true;
         }
     }
     // The class that an SVG animation gives is no attribute's: by its text.
@@ -3705,7 +3881,7 @@ pub const ChildList = struct {
 
     pub fn changed(self: *const ChildList, node: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase, inserted: bool) void {
         const parent = self.parent;
-        if (self.detached) |engine| return handled(engine);
+        if (self.detached) |engine| return engine.domChangesUnread(1);
         const styled = self.styled orelse return;
         if (audits) if (parent.getNodeDocument()) |document| if (!std.meta.eql(OfParent.of(styled.features, document, parent, .audit), self.of_parent)) invariant.fail(@src(), "what several children's parent says of its styles changed between two of them");
         styled.features.noteSerial(parent);
@@ -3804,6 +3980,11 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
     if (node.node_type == NodeBase.ELEMENT_NODE and inserted) {
         if (!markInserted(node)) return false;
     }
+    // A summary that goes from a closed details leaves the next one shown,
+    // below which no update resolved a style (engine.updateSubtreeWith).
+    if (!inserted) if (summaryNowShown(parent, node)) |shown| {
+        if (!markInserted(shown)) return false;
+    };
     // :empty: the parent's state flips when the node was its only element
     // or text with data (Blink's Element::CheckForEmptyStyleChange).
     if (flags.empty and isContent(node) and !hasContentChild(parent, if (inserted) node else null)) {
@@ -3887,21 +4068,22 @@ pub fn characterDataChanged(node: *NodeBase, was_empty: bool) void {
 /// a position, a style or a style of others to reach.
 pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, comptime moves: u2) void {
     const engine = readEngine(document) orelse return;
-    const parent = node.parent_node orelse return engine.domChangesHandled(moves);
+    const parent = node.parent_node orelse return engine.domChangesUnread(moves);
     if (engine.resourceState()) |resources| if (parent.is_connected) resources.textsChanged(parent);
     // Out of the document; or a comment's or a processing instruction's
     // data, which no style reads (an xml-stylesheet's moves the sheets by
     // its own path); or a shadow root's text, assigned nowhere and read by
     // no auto direction above the root (a Document has no text child).
     if (!parent.is_connected or (node.node_type != NodeBase.TEXT_NODE and node.node_type != NodeBase.CDATA_SECTION_NODE) or
-        parent.node_type != NodeBase.ELEMENT_NODE) return engine.domChangesHandled(moves);
+        parent.node_type != NodeBase.ELEMENT_NODE) return engine.domChangesUnread(moves);
     if (inUseShadowTreeOf(parent, document)) {
         if (invalidateUseTree(parent)) engine.domChangesHandled(moves);
         return;
     }
     // What a child of an option is to its select, as for any child that comes or goes.
     if (moves == 2 and documentWideParent(parent)) return;
-    switch (textReaders(parent)) {
+    const readers = textReaders(parent);
+    switch (readers) {
         .none => {},
         // A style changed by a text may bring a resource; no other element's does.
         .document_wide => {
@@ -3913,8 +4095,11 @@ pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, compti
             if (!invalidate(reader, false)) return;
         },
     }
-    if (was_empty == isContent(node) and !emptinessChanged(engine, document, parent, node)) return;
+    const emptied = was_empty == isContent(node);
+    if (emptied and !emptinessChanged(engine, document, parent, node)) return;
     engine.domChangesHandled(moves);
+    // Most text is read by no style.
+    if (readers == .none and !emptied) engine.handledUnread(moves);
 }
 
 /// `node`, a text in `parent`, got its first data or lost all it had: with no other child that counts, `parent` is :empty now

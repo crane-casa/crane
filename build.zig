@@ -370,6 +370,9 @@ const TestLaunch = struct {
     /// (`instrumentForThreadSanitizer`) - and run with TSAN_OPTIONS that make
     /// a race a crash blamed on its test (tools/test_launcher, child.zig).
     sanitize_thread: bool,
+    /// What such a run asks for the names in a report; null: the system's own
+    /// (platform_build.symbolizerFor).
+    symbolizer: ?*std.Build.Step.Compile,
     /// -Dmany-browsers: the many-Browsers variant - every test runs beside a
     /// second, busy Browser on another thread of its process
     /// (tests/test_runner/neighbour.zig), so state two instances share shows
@@ -377,10 +380,10 @@ const TestLaunch = struct {
     many_browsers: bool,
     /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
     /// without debug information, but for the few whose root another program
-    /// imports (stripTests). Two thirds of such an executable are debug
-    /// information (tests/html: 1,770 MB, 702 without), a passing
-    /// test prints no trace, and a whole run writes a hundred of them, so the
-    /// gates' whole runs pass it (GitHub #817). A run of one file does not:
+    /// imports and the few that read their own (stripTests). Two thirds of such
+    /// an executable are debug information (tests/html: 1,770 MB, 702 without),
+    /// a passing test prints no trace, and a whole run writes a hundred of them,
+    /// so the gates' whole runs pass it (GitHub #817). A run of one file does not:
     /// there the trace is wanted. ThreadSanitizer builds keep theirs, because
     /// a race report names lines.
     strip_tests: bool,
@@ -596,7 +599,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
     if (launch.sanitize_thread) {
         run.addArg("--sanitize-thread");
-        run.addPrefixedFileArg("--tsan-suppressions=", b.path("tools/test_launcher/tsan_suppressions.txt"));
+        addThreadSanitizerFiles(b, launch, run);
         for (config.tsan_skip) |skip| {
             run.addArg(b.fmt("--tsan-skip={s}", .{skip.name}));
             run.addArg(b.fmt("--tsan-skip-reason={s}", .{skip.reason}));
@@ -1110,7 +1113,9 @@ fn sourceFileName(b: *std.Build, path: std.Build.LazyPath, name: []const u8) []c
 /// `platform` is src-platform's root and an import of the crash report's
 /// fixture, whose test reads symbols - and this compiler crashes in its LLVM
 /// backend on a program whose root keeps debug information that one of its
-/// modules lacks (GitHub #817). Called once every program exists.
+/// modules lacks (GitHub #817). A root that says itself that it is not stripped
+/// keeps its own too: its tests read the debug information of the program that
+/// they are. Called once every program exists.
 fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
     var imported: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
     var pending: std.ArrayList(*std.Build.Module) = .empty;
@@ -1128,7 +1133,7 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
         pending.append(b.allocator, import) catch @panic("OOM");
     };
     for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
-        if (imported.contains(test_exe.root_module)) continue;
+        if (imported.contains(test_exe.root_module) or test_exe.root_module.strip == false) continue;
         test_exe.root_module.strip = true;
         run.addArg("--stripped");
     }
@@ -1461,6 +1466,9 @@ fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: 
     const wf = b.addWriteFiles();
     _ = wf.addCopyDirectory(b.path("tests/test_runner"), "", .{ .include_extensions = &.{".zig"} });
     _ = wf.addCopyFile(b.path("tools/global_state_baseline.txt"), "global_state_baseline.txt");
+    // A copy: a suite may hold tools/crash_handler.zig's module, which has the
+    // file itself.
+    _ = wf.addCopyFile(b.path("tools/engine_checks.zig"), "engine_checks.zig");
 
     var suite: std.Io.Writer.Allocating = .init(b.allocator);
     const w = &suite.writer;
@@ -1524,6 +1532,10 @@ fn useCraneTestRunner(b: *std.Build, test_exe: *std.Build.Step.Compile, engine: 
     w.print("pub const runtime: ?type = {s};\n", .{if (has_runtime) "@import(\"runtime\")" else "null"}) catch @panic("OOM");
     const has_engine = root.import_table.get("engine") != null and engine.isLinkedInto(root);
     w.print("/// The engine, where the executable links it.\n{s}\n", .{if (has_engine) suite_engine_line else "pub const engine: ?type = null;"}) catch @panic("OOM");
+    // Where a check of the engine's own that fails says nothing, the runner does.
+    const failed_checks = if (engine.isLinkedInto(root)) engine.failedChecks(b) else null;
+    w.writeAll("/// The list of the engine's checks (tools/engine_checks.zig), where it has one.\n") catch @panic("OOM");
+    if (failed_checks) |path| w.print("pub const failed_checks: ?[]const u8 = \"{f}\";\n", .{std.zig.fmtString(path)}) catch @panic("OOM") else w.writeAll("pub const failed_checks: ?[]const u8 = null;\n") catch @panic("OOM");
     // The platform the executable's graph already holds - the root's own
     // import, or one of its imports' (an engine test's root imports the
     // engine, whose runtime imports the platform) - so the runner makes its
@@ -1887,7 +1899,7 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
         // "Once under -Dsanitize-thread": the instrumented build is the
         // slow one, and a race needs no repetition to be seen.
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
-        run.addPrefixedFileArg("--tsan-suppressions=", b.path("tools/test_launcher/tsan_suppressions.txt"));
+        addThreadSanitizerFiles(b, launch, run);
     }
     if (launch.many_browsers) run.addArg("--many-browsers");
     // The row's names (tsan_skip, alone, slow), with the member's prefix.
@@ -1930,7 +1942,7 @@ fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     run.addArg("--verify-may-miss");
     if (launch.sanitize_thread) {
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
-        run.addPrefixedFileArg("--tsan-suppressions=", b.path("tools/test_launcher/tsan_suppressions.txt"));
+        addThreadSanitizerFiles(b, launch, run);
     }
     if (launch.many_browsers) run.addArg("--many-browsers");
     addGroupArgs(b, run, launch, &.{.{ .prefix = "", .config = suiteConfig(launch.engine, name), .plain = false }}, launch.many_browsers, false);
@@ -2010,7 +2022,7 @@ fn addVerifyRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.S
     for (prefixes) |prefix| run.addArg(b.fmt("--verify={s}", .{prefix}));
     if (launch.sanitize_thread) {
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
-        run.addPrefixedFileArg("--tsan-suppressions=", b.path("tools/test_launcher/tsan_suppressions.txt"));
+        addThreadSanitizerFiles(b, launch, run);
     }
     if (launch.many_browsers) run.addArg("--many-browsers");
     addGroupArgs(b, run, launch, &.{.{ .prefix = "", .config = suiteConfig(launch.engine, name), .plain = false }}, launch.many_browsers, false);
@@ -2087,6 +2099,12 @@ fn finishTestVerify(b: *std.Build, launch: *const TestLaunch) void {
 /// test child's TSAN_OPTIONS; the snapshot generator, which links the same
 /// instrumented modules, gets it from `useTsanSuppressions`.
 const tsan_suppressions_path = "tools/test_launcher/tsan_suppressions.txt";
+
+/// What a run of the launcher with --sanitize-thread reads besides.
+fn addThreadSanitizerFiles(b: *std.Build, launch: *const TestLaunch, run: *std.Build.Step.Run) void {
+    run.addPrefixedFileArg("--tsan-suppressions=", b.path(tsan_suppressions_path));
+    if (launch.symbolizer) |symbolizer| run.addPrefixedFileArg("--tsan-symbolizer=", symbolizer.getEmittedBin());
+}
 
 /// A run of an instrumented program outside the launcher (the snapshot
 /// generator) reads the suppressions too: TSAN_OPTIONS
@@ -2445,6 +2463,24 @@ fn addAloneCheck(
 fn linkCheck(exe: *std.Build.Step.Compile) void {
     exe.root_module.strip = true;
     _ = exe.getEmittedBin();
+}
+
+/// The tests of `root`, which link no engine, compiled and never linked, for
+/// crane-check: the executable of the suite `name` as `addTestRoot` makes it,
+/// but nothing asks for its binary, so the compiler analyses it and writes
+/// nothing (`addCompileCheck`).
+fn addTestCompileCheck(
+    builder: *std.Build,
+    launch: *const TestLaunch,
+    root: std.Build.LazyPath,
+    name: []const u8,
+    target: std.Build.ResolvedTarget,
+    modules: []const std.Build.Module.Import,
+) *std.Build.Step {
+    const exe = makeTestExe(builder, root, builder.fmt("{s}-check", .{name}), target, modules, false, launch, .{ .engine = launch.engine });
+    const config = suiteConfig(launch.engine, name);
+    _ = useCraneTestRunner(builder, exe, launch.engine, name, config.state_checks, config.standalone_runtime, &.{}, false, launch.log_level);
+    return &exe.step;
 }
 
 /// A test executable rooted at `root`, with `modules`, the shared fixtures'
@@ -3551,6 +3587,24 @@ pub fn build(b: *std.Build) void {
             }),
         });
         launcher_fixture_options.addOptionPath("tsan_path", tsan_fixture.getEmittedBin());
+        // What names the functions of a ThreadSanitizer report where this
+        // machine's system has nothing that does it in seconds (GitHub
+        // #1081), under the name the sanitizer's runtime goes by. A tool for
+        // this machine: a -Dsanitize-thread build and the launcher's own
+        // tests compile it, no other.
+        const symbolizer: ?*std.Build.Step.Compile = if (platform_build.symbolizerFor(b.graph.host.result)) |source| b.addExecutable(.{
+            .name = "llvm-symbolizer",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(source),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+                // Its tests ask it about themselves (`stripTests`).
+                .strip = false,
+                .link_libc = true,
+                .link_libcpp = true,
+            }),
+        }) else null;
+        if (symbolizer) |tool| launcher_fixture_options.addOptionPath("symbolizer_path", tool.getEmittedBin());
         // -Dmany-browsers: a test that assumes it is the only Browser of its
         // process, and one that assumes nothing - child.zig's tests check that
         // the variant's busy Browser runs beside them and works cleanly. It
@@ -3624,6 +3678,7 @@ pub fn build(b: *std.Build) void {
             .timeout = b.option(u32, "launch-timeout", "Per-test timeout in seconds (default 300; tests build.zig lists as slow get 4x)") orelse 300,
             .shuffle = b.option(bool, "launch-shuffle", "true: shuffle every suite's order and batches from the seed; false: index order everywhere (default: each suite's suite_configs row, mostly shuffled)"),
             .sanitize_thread = sanitize_thread_option,
+            .symbolizer = symbolizer,
             .many_browsers = many_browsers,
             .strip_tests = strip_tests,
             .log_level = test_log_level,
@@ -3712,6 +3767,7 @@ pub fn build(b: *std.Build) void {
     // adapter's cross-target check runs it for its targets
     // (platform_build.cross_checks); `crane-check` is the host's crane compile.
     const check_target_step = b.step("check-target", "Build what -Dtarget can build (codecs, platform tests); compile crane and wpt_runner without linking");
+    const crane_check_step = b.step("crane-check", "Compile the crane CLI (tools/crane.zig) and crane-webdriver (src/webdriver) for the target, with its platform's graph, and the runtime tier's tests against each adapter with no engine, without linking");
     // The platform tests check-target compiles without linking, for a target
     // with no sysroot here (targetCheckOf).
     var target_compile_only: std.ArrayList(*std.Build.Step.Compile) = .empty;
@@ -4624,18 +4680,18 @@ pub fn build(b: *std.Build) void {
         // adapter is what checks it against the protocol.
         for (engine_build.engineless) |adapter| {
             const adapter_tier = runtimeTier(b, target, testing_graph.runtime, b.path(adapter.module_root));
+            const name = b.fmt("engine_protocol_{s}", .{adapter.name});
+            const root = b.path("tests/runtime/engine_protocol_test.zig");
+            const imports = [_]std.Build.Module.Import{
+                .{ .name = "runtime", .module = adapter_tier.runtime },
+                .{ .name = "engine", .module = adapter_tier.engine },
+            };
             const conformance = b.addTest(.{
-                .name = b.fmt("engine_protocol_{s}", .{adapter.name}),
-                .root_module = b.createModule(.{
-                    .root_source_file = b.path("tests/runtime/engine_protocol_test.zig"),
-                    .target = target,
-                    .imports = &.{
-                        .{ .name = "runtime", .module = adapter_tier.runtime },
-                        .{ .name = "engine", .module = adapter_tier.engine },
-                    },
-                }),
+                .name = name,
+                .root_module = b.createModule(.{ .root_source_file = root, .target = target, .imports = &imports }),
             });
-            test_step.dependOn(&addSuiteRun(b, launch, conformance, conformance.name, null).step);
+            test_step.dependOn(&addSuiteRun(b, launch, conformance, name, null).step);
+            crane_check_step.dependOn(addTestCompileCheck(b, launch, root, name, target, &imports));
         }
         const runtime_imports = [_]std.Build.Module.Import{
             .{ .name = "clock", .module = testing_graph.clock },
@@ -4647,6 +4703,13 @@ pub fn build(b: *std.Build) void {
         addTestFilesFromDir(b, test_step, "tests/runtime", target, &runtime_imports, false, test_selection) catch |err| {
             std.debug.print("Warning: Failed to add runtime test files: {}\n", .{err});
         };
+        // An operation of the protocol that an adapter with no engine lacks is
+        // an error of the tier's own test executables alone. crane-check
+        // compiles them too: seconds, where the first step that builds one
+        // stands ten minutes into the lints. The directory's root is written
+        // with its suite, so with -Dtest-file there is none.
+        crane_check_step.dependOn(&b.addTest(.{ .name = "src-runtime-check", .root_module = runtime_tier_mod }).step);
+        if (test_selection.file == null) crane_check_step.dependOn(addTestCompileCheck(b, launch, b.path("tests/runtime/" ++ test_root_name), "tests-runtime", target, &runtime_imports));
     }
 
     // The engine adapter's own tests (its build file's `facts.tests`): the one
@@ -5395,7 +5458,6 @@ pub fn build(b: *std.Build) void {
     // machine - every test binds `testing` - which is how src/webdriver sat
     // out the Zig 0.16 migration.
     const crane_check = addCompileCheck(b, "crane_check", "src/webdriver/main.zig", target, optimize, &crane_webdriver_imports, &engine);
-    const crane_check_step = b.step("crane-check", "Compile the crane CLI (tools/crane.zig) and crane-webdriver (src/webdriver) for the target, with its platform's graph, without linking");
     crane_check_step.dependOn(&crane_check.step);
     check_target_step.dependOn(&crane_check.step);
     // Part of the whole test run (the integrator, 2026-10-23: about 78 s and
@@ -5905,6 +5967,7 @@ pub fn build(b: *std.Build) void {
         },
     }) });
     test_step.dependOn(&addSuiteRun(b, launch, console_parity_tests, "tools-console_parity", null).step);
+    if (launch.symbolizer) |symbolizer| test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = symbolizer.root_module }), "tools-symbolizer", null).step);
 
     // tests/cli/ (below): the shipped crane CLI. Selected with the Browser's
     // own spec name, -Dspec=browser (tests/console/ is the Console
@@ -6467,6 +6530,27 @@ pub fn build(b: *std.Build) void {
     // Verify mode for its tests, which live in the tool, from this
     // executable (finishTestVerify): -Dverify-files=tools/ubsan_symbols.zig.
     test_step.dependOn(&addSuiteRun(b, launch, ubsan_symbols_tests, "tools-ubsan_symbols", null).step);
+
+    // ========================================================================
+    // What a crash entry's frames are
+    // ========================================================================
+    // tools/crash_lines.zig names each frame of a crash log's entry - the
+    // function, the file, the line - from the program and its symbols, and
+    // from the list of the engine's checks where one of those ended the process.
+    const crash_lines_module = b.createModule(.{
+        .root_source_file = b.path("tools/crash_lines.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        // Its tests name frames of themselves (`stripTests`).
+        .strip = false,
+        .link_libc = true,
+    });
+    const run_crash_lines = b.addRunArtifact(b.addExecutable(.{ .name = "crash_lines", .root_module = crash_lines_module }));
+    // What it is given is no input of the build.
+    run_crash_lines.has_side_effects = true;
+    run_crash_lines.addPassthruArgs();
+    b.step("crash-symbols", "Name the frames of a crash entry (-- <program> [--checks=<list>] [<entry>]; docs/building.md, \"A crash of a release\")").dependOn(&run_crash_lines.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = crash_lines_module }), "tools-crash_lines", null).step);
 
     // ========================================================================
     // The thread-local block check
@@ -9117,6 +9201,7 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
     const lto = request.modes.linkTimeOptimization(kit_build.linkTimeOptimization(program.resolved_target.?.result)) orelse {
         const exe = b.addExecutable(.{ .name = request.name, .root_module = program });
         engine.link(b, program, link);
+        platform_build.layOut(exe);
         return .{ .exe = exe, .program = program, .lto = null };
     };
 
@@ -9153,6 +9238,7 @@ fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: Progra
         .code = code.items,
         .archives = archives.items,
     })) |object| exe.root_module.addObjectFile(object);
+    platform_build.layOut(exe);
     return .{ .exe = exe, .program = program, .lto = lto };
 }
 

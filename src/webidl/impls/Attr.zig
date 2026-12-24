@@ -21,7 +21,6 @@ const Attr = interfaces.Attr;
 // Import DOM algorithms
 const dom = @import("dom");
 const NodeBase = dom.NodeBase;
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 pub const State = Attr.State;
 
@@ -31,86 +30,77 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
+const names = dom.attribute_names;
+const values = dom.attribute_values;
+
 /// Internal state for Attr implementation
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
+    /// Kept by value in this interface's own State (runtime.OwnState, the
+    /// State's `_embedded`): an attribute is one block.
+    pub const embedded_in_state = true;
 
-    /// The attribute's namespace (null or a non-empty string)
-    namespace_uri: ?[]const u8,
+    /// One that is no element's holds its name and its value, and nothing
+    /// else: how it is freed without its destruction chain
+    /// (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .attribute = .{
+        .name = @offsetOf(InternalState, "name"),
+        .value = @offsetOf(InternalState, "value"),
+        .element = @offsetOf(InternalState, "element"),
+    } };
 
-    /// The attribute's namespace prefix (null or a non-empty string)
-    prefix: ?[]const u8,
+    /// The attribute's namespace, namespace prefix and local name: the number
+    /// that an element's list has for the three (dom.attribute_names).
+    /// COUNTED. Blink's Attr has a QualifiedName, WebKit's too, Gecko's a
+    /// NodeInfo: one record for every attribute of the name.
+    name: names.NameId,
 
-    /// The attribute's local name (a non-empty string)
-    local_name: []const u8,
+    /// The attribute's value while it is no element's (dom.attribute_values).
+    /// COUNTED. While `element` is set the value lives in that element's
+    /// attribute list, and this is unused.
+    value: values.ValueId = .empty,
 
-    /// The attribute's value (a string)
-    value: []u8,
-
-    /// The element this attribute belongs to (null or an element). While it
-    /// is set, the attribute's value lives in that element's attribute list
-    /// and `value` above is unused; the slab generation tells a live element
-    /// from a freed slot in a teardown sweep.
-    owner_element: ?*runtime.Instance,
-    owner_generation: u64 = 0,
-    /// Whether `element_slot`'s edge holds `owner_element`.
+    /// The element this attribute belongs to (null or an element); the slab
+    /// generation tells a live element from a freed slot in a teardown sweep.
+    element: ?*runtime.Instance = null,
+    element_generation: u64 = 0,
+    /// Whether `element_slot`'s edge holds `element`.
     element_traced: bool = false,
-
-    pub fn init(allocator: std.mem.Allocator) InternalState {
-        return .{
-            .allocator = allocator,
-            .namespace_uri = null,
-            .prefix = null,
-            .local_name = "",
-            .value = &[_]u8{},
-            .owner_element = null,
-        };
-    }
-
-    /// What the state owns, without its Attr (dom.orphan_states): its
-    /// names and its value.
-    pub fn deinit(self: *InternalState) void {
-        if (self.namespace_uri) |ns| self.allocator.free(ns);
-        if (self.prefix) |p| self.allocator.free(p);
-        if (self.local_name.len > 0) self.allocator.free(self.local_name);
-        if (self.value.len > 0) self.allocator.free(self.value);
-        self.namespace_uri = null;
-        self.prefix = null;
-        self.local_name = "";
-        self.value = &[_]u8{};
-    }
 };
 
-/// The Attr's state: a block of the Browser's arena, registered, so an Attr
-/// no deinit reaches still frees its strings at its Browser's end
-/// (dom.orphan_states). An Attr is made for script and wrapped at once, so
-/// none was seen orphaned (crane/cl-orphan-link-style-details.html: 0 at
-/// lane orphanleak's base); this is the exit its strings had none of.
-const States = dom.orphan_states.Swept(.attr, InternalState);
+const Registry = runtime.OwnState(State, InternalState);
 
-/// Get internal state from instance using shared accessor
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
+fn getInternal(instance: *const runtime.Instance) ?*InternalState {
+    return Registry.get(instance);
+}
 
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Accessor.get(instance);
+/// Its namespace, namespace prefix and local name. BORROWED: its Browser's
+/// table's, while the attribute counts them.
+fn nameOf(instance: *const runtime.Instance, internal: *const InternalState) *const names.QualifiedName {
+    return names.record(names.tableOf(runtime.BrowserScope.ofInstance(instance)), internal.name);
+}
+
+/// The value it has of its own. BORROWED, as its name is.
+fn ownValue(instance: *const runtime.Instance, internal: *const InternalState) []const u8 {
+    return values.bytesIn(values.tableOf(runtime.BrowserScope.ofInstance(instance)), internal.value);
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
-    // The hook elements and Document's factories fill a new node through.
+    // The hook elements give and take their attribute nodes through.
     dom.attr_nodes.install(.{ .name = &nameHook, .attach = &attachHook, .detach = &detachHook });
-    // The states no deinit reached, at their Browser's end.
-    States.installSweep();
 }
+
+/// What an attribute is given at construction (`initWith`): `named`, the
+/// number of its name, with a reference on it that is the attribute's from
+/// here (dom.attr_nodes.make). DOM 4.9.2 "new attribute"; there is none
+/// without a name.
+pub const construction_args = .{"named"};
 
 /// Attr's own construction steps: the generated chain runs Node's first.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
-    _ = args;
-    // Initialize Attr internal state
-    const state = instance.getState(State);
-    state.own._internal = try States.create(instance, InternalState.init(allocator));
+    _ = allocator;
+    Registry.createFor(StateType, instance).* = .{ .name = args.named };
 }
 
 /// The member an attribute keeps its element in (engine.traceChild): an Attr
@@ -148,27 +138,14 @@ fn keepElement(instance: *runtime.Instance, internal: *InternalState, element: ?
 
 /// This attribute's element, if it has one that is still alive.
 fn liveElement(internal: *const InternalState) ?*runtime.Instance {
-    const element = internal.owner_element orelse return null;
-    if (runtime.SlabAllocator.generationOf(element) != internal.owner_generation) return null;
+    const element = internal.element orelse return null;
+    if (runtime.SlabAllocator.generationOf(element) != internal.element_generation) return null;
     return element;
 }
 
-/// `dom.attr_nodes.name`.
-fn nameHook(instance: *runtime.Instance, namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const u8) dom.attr_nodes.Error!void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const allocator = internal.allocator;
-    const namespace_copy: ?[]const u8 = if (namespace) |ns| try allocator.dupe(u8, ns) else null;
-    errdefer if (namespace_copy) |ns| allocator.free(ns);
-    const prefix_copy: ?[]const u8 = if (prefix) |p| try allocator.dupe(u8, p) else null;
-    errdefer if (prefix_copy) |p| allocator.free(p);
-    const local_copy = try allocator.dupe(u8, local_name);
-
-    if (internal.namespace_uri) |old| allocator.free(old);
-    if (internal.prefix) |old| allocator.free(old);
-    if (internal.local_name.len > 0) allocator.free(internal.local_name);
-    internal.namespace_uri = namespace_copy;
-    internal.prefix = prefix_copy;
-    internal.local_name = local_copy;
+/// `dom.attr_nodes.nameOf`.
+fn nameHook(instance: *const runtime.Instance) ?names.NameId {
+    return (getInternal(instance) orelse return null).name;
 }
 
 /// `dom.attr_nodes.attach`: "set attribute's element to element" and "set
@@ -181,28 +158,25 @@ fn attachHook(instance: *runtime.Instance, element: *runtime.Instance) dom.attr_
 /// value the element's list held for it.
 fn detachHook(instance: *runtime.Instance, value: []const u8) dom.attr_nodes.Error!void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const copy = try internal.allocator.dupe(u8, value);
-    if (internal.value.len > 0) internal.allocator.free(internal.value);
-    internal.value = copy;
-    internal.owner_element = null;
-    internal.owner_generation = 0;
+    try setDetachedValue(instance, internal, value);
+    internal.element = null;
+    internal.element_generation = 0;
     keepElement(instance, internal, null);
 }
 
-/// Attr's own teardown: the generated chain runs Node's after it.
+/// Attr's own teardown: the generated chain runs Node's after it. (One that
+/// no deinit reaches leaves its name and its value to its Browser's tables,
+/// which end with it.)
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
+    if (getInternal(instance)) |internal| {
         // An Attr its wrapper's collection frees has no edge left to end; one
         // freed unwrapped lets go of the element waiting for its wrapper.
         if (internal.element_traced) engine.forgetTracedChild(instance, element_slot);
-        // What the state owns, then the block itself, back to the arena -
-        // not just what it points to: without the block the state struct
-        // stayed allocated for the life of the process (208 bytes per
-        // discarded element, measured, across the impls doing it that way).
-        state.own._internal = null;
-        States.destroy(instance);
+        const scope = runtime.BrowserScope.ofInstance(instance);
+        names.release(scope, internal.name);
+        values.release(scope, internal.value);
     }
+    Registry.remove(instance);
 }
 
 // =============================================================================
@@ -215,27 +189,31 @@ inline fn heldBy(attr: *const NodeBase) error{AskGeneric}!*const InternalState {
     return getInternal(attr.instance()) orelse error.AskGeneric;
 }
 
+inline fn nameHeldBy(attr: *const NodeBase) error{AskGeneric}!*const names.QualifiedName {
+    return nameOf(attr.instance(), try heldBy(attr));
+}
+
 pub fn direct_namespaceURI(attr: *const NodeBase) error{AskGeneric}!?[]const u8 {
-    return (try heldBy(attr)).namespace_uri;
+    return (try nameHeldBy(attr)).namespace_uri;
 }
 
 pub fn direct_prefix(attr: *const NodeBase) error{AskGeneric}!?[]const u8 {
-    return (try heldBy(attr)).prefix;
+    return (try nameHeldBy(attr)).prefix;
 }
 
 pub fn direct_localName(attr: *const NodeBase) error{AskGeneric}![]const u8 {
-    return (try heldBy(attr)).local_name;
+    return (try nameHeldBy(attr)).local_name;
 }
 
 /// The qualified name of an attribute with a prefix is put together, the getter's.
 pub fn direct_name(attr: *const NodeBase) error{AskGeneric}![]const u8 {
-    const internal = try heldBy(attr);
-    if (internal.prefix != null) return error.AskGeneric;
-    return internal.local_name;
+    const name = try nameHeldBy(attr);
+    if (name.prefix != null) return error.AskGeneric;
+    return name.local_name;
 }
 
 pub fn direct_value(attr: *const NodeBase) error{AskGeneric}![]const u8 {
-    return valueOf(try heldBy(attr));
+    return valueOf(attr.instance(), try heldBy(attr));
 }
 
 pub fn direct_ownerElement(attr: *const NodeBase) error{AskGeneric}!?*const runtime.Instance {
@@ -243,10 +221,10 @@ pub fn direct_ownerElement(attr: *const NodeBase) error{AskGeneric}!?*const runt
 }
 
 /// An attribute with an element has its value in that element's list: read there, so that a change made through setAttribute shows.
-fn valueOf(internal: *const InternalState) []const u8 {
-    const element = liveElement(internal) orelse return internal.value;
-    const attributes = dom.element_data.of(element) orelse return internal.value;
-    return attributes.findValue(internal.namespace_uri, internal.local_name) orelse internal.value;
+fn valueOf(instance: *const runtime.Instance, internal: *const InternalState) []const u8 {
+    const attributes = dom.element_data.of(liveElement(internal) orelse return ownValue(instance, internal)) orelse return ownValue(instance, internal);
+    const name = nameOf(instance, internal);
+    return attributes.findValue(name.namespace_uri, name.local_name) orelse ownValue(instance, internal);
 }
 
 /// Getter for namespaceURI
@@ -254,7 +232,7 @@ fn valueOf(internal: *const InternalState) []const u8 {
 pub fn get_namespaceURI(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // `DOMString?`: no namespace is null, not "".
-    const ns = internal.namespace_uri orelse return null;
+    const ns = nameOf(instance, internal).namespace_uri orelse return null;
     // Clone to transfer ownership to caller (interface layer will free)
     return try runtime.DOMString.initDupe(instance.ctx.allocator, ns);
 }
@@ -264,7 +242,7 @@ pub fn get_namespaceURI(instance: *runtime.Instance) anyerror!?runtime.DOMString
 pub fn get_prefix(instance: *runtime.Instance) anyerror!?runtime.DOMString {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // `DOMString?`: no prefix is null, not "".
-    const p = internal.prefix orelse return null;
+    const p = nameOf(instance, internal).prefix orelse return null;
     // Clone to transfer ownership to caller (interface layer will free)
     return try runtime.DOMString.initDupe(instance.ctx.allocator, p);
 }
@@ -274,7 +252,7 @@ pub fn get_prefix(instance: *runtime.Instance) anyerror!?runtime.DOMString {
 pub fn get_localName(instance: *runtime.Instance) anyerror!runtime.DOMString {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Clone to transfer ownership to caller (interface layer will free)
-    return try runtime.DOMString.initDupe(instance.ctx.allocator, internal.local_name);
+    return try runtime.DOMString.initDupe(instance.ctx.allocator, nameOf(instance, internal).local_name);
 }
 
 /// Getter for name
@@ -283,19 +261,13 @@ pub fn get_localName(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// otherwise it's prefix + ":" + local name.
 pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-
-    if (internal.prefix) |p| {
-        // Qualified name: prefix + ":" + localName
+    const name = nameOf(instance, internal);
+    if (name.prefix) |p| {
         // Use instance.ctx.allocator for returned strings (interface layer will free)
-        const qualified = try std.fmt.allocPrint(
-            instance.ctx.allocator,
-            "{s}:{s}",
-            .{ p, internal.local_name },
-        );
-        return runtime.DOMString.initOwned(qualified);
+        return runtime.DOMString.initOwned(try std.fmt.allocPrint(instance.ctx.allocator, "{s}:{s}", .{ p, name.local_name }));
     }
     // No prefix, clone local name to transfer ownership to caller
-    return try runtime.DOMString.initDupe(instance.ctx.allocator, internal.local_name);
+    return try runtime.DOMString.initDupe(instance.ctx.allocator, name.local_name);
 }
 
 /// Getter for value
@@ -303,7 +275,7 @@ pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
 pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Clone to transfer ownership to caller (interface layer will free)
-    return try runtime.DOMString.initDupe(instance.ctx.allocator, valueOf(internal));
+    return try runtime.DOMString.initDupe(instance.ctx.allocator, valueOf(instance, internal));
 }
 
 /// Getter for ownerElement
@@ -334,30 +306,34 @@ pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror
     // "Set an existing attribute value":
     // Step 1: "If attribute's element is null, then set attribute's value to
     // value and return."
-    const element = liveElement(internal) orelse return setDetachedValue(internal, new_value);
+    const element = liveElement(internal) orelse return setDetachedValue(instance, internal, new_value);
 
     // Step 2: "Let element be attribute's element."
     // Step 3: "Let verifiedValue be the result of calling get trusted type
     // compliant attribute value with attribute's local name, attribute's
     // namespace, element, and value." A default policy runs script, which
-    // can move this attribute to another element or remove it.
-    const verified = try dom.trusted_types.getCompliantAttributeValue(internal.allocator, internal.local_name, internal.namespace_uri, element, .{ .string = new_value });
-    defer internal.allocator.free(verified);
+    // can move this attribute to another element or remove it. (Its name is
+    // its own for good.)
+    const allocator = runtime.allocatorOf(instance);
+    const name = nameOf(instance, internal);
+    const verified = try dom.trusted_types.getCompliantAttributeValue(allocator, name.local_name, name.namespace_uri, element, .{ .string = new_value });
+    defer allocator.free(verified);
 
     // Step 4: "If attribute's element is null, then set attribute's value to
     // verifiedValue and return."
-    const current = liveElement(internal) orelse return setDetachedValue(internal, verified);
+    const current = liveElement(internal) orelse return setDetachedValue(instance, internal, verified);
 
     // Step 5: "Change attribute to verifiedValue" - in its element's list,
     // which queues the record and runs the attribute change steps.
-    try dom.element_attributes.change(current, internal.namespace_uri, internal.local_name, verified);
+    try dom.element_attributes.change(current, name.namespace_uri, name.local_name, verified);
 }
 
 /// A detached attribute's value is its own.
-fn setDetachedValue(internal: *InternalState, value: []const u8) !void {
-    const copy = try internal.allocator.dupe(u8, value);
-    if (internal.value.len > 0) internal.allocator.free(internal.value);
-    internal.value = copy;
+fn setDetachedValue(instance: *const runtime.Instance, internal: *InternalState, value: []const u8) error{OutOfMemory}!void {
+    const scope = runtime.BrowserScope.ofInstance(instance);
+    const given = try values.intern(scope, value);
+    values.release(scope, internal.value);
+    internal.value = given;
 }
 
 // =============================================================================
@@ -372,8 +348,8 @@ fn setDetachedValue(internal: *InternalState, value: []const u8) !void {
 /// threw InvalidStateError, having no document to ask.
 pub fn setOwnerElement(instance: *runtime.Instance, element: ?*runtime.Instance) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    internal.owner_element = element;
-    internal.owner_generation = if (element) |el| runtime.SlabAllocator.generationOf(el) else 0;
+    internal.element = element;
+    internal.element_generation = if (element) |el| runtime.SlabAllocator.generationOf(el) else 0;
     keepElement(instance, internal, element);
     if (element) |el| {
         if (interfaces.Node.get_ownerDocument(el) catch null) |document| {

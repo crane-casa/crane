@@ -1254,6 +1254,13 @@ pub const protocol = struct {
         return doc.reports.items;
     }
 
+    /// Test control: whether more changes were reported than the layout of `document` keeps (kit/html_layout
+    /// `DocumentLayout.reports_overflowed`): `layoutPendingReports` is empty then, and the next read lays the whole document out.
+    pub fn layoutReportsOverflowed(browser: *platform.BrowserPlatform, document: platform.LayoutNode) bool {
+        const doc = State.of(browser).extra.layout.documents.get(document.id) orelse return false;
+        return doc.reports_overflowed;
+    }
+
     /// Test control: total calls made to `currentPosition` on this Browser.
     pub fn geolocationRequestCalls(browser: *platform.BrowserPlatform) usize {
         const geo = &State.of(browser).extra.geolocation;

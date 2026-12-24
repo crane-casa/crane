@@ -145,6 +145,11 @@ fn initializeMembers(instance: *runtime.Instance, init_dict: event_construction.
     state.own.sourceCapabilities = null;
 }
 
+/// `new UIEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(UIEvent, realm, event_type);
+}
+
 /// Constructor: DOM "inner event creation steps", then UIEventInit's members.
 /// Spec: https://dom.spec.whatwg.org/#concept-event-constructor
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.UIEventInit)) !void {

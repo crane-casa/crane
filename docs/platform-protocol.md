@@ -622,7 +622,25 @@ layout: Crane never keeps a reported node alive for its report, so by the read a
 freed and its id name nothing (the id's generation: never a node a reused slot holds). A renderer that
 keeps boxes finds a removed node's boxes by the id it kept for them, never through the source, and
 when it cannot tell what a removed child made (freed, with no box of its own) it reads the report as
-`.tree` on the parent. The page picks how deep it is, so a renderer that goes one call deeper for each
+`.tree` on the parent.
+
+**What a renderer reads again anyway it is not told again** (GitHub #1125). `invalidateLayout` answers,
+for a change of a child list or of a Text's data, whether the renderer reads that list or that text
+from the source again before it answers anything from it, however often it changes until then. Crane
+then marks the node and tells nobody of its next changes, and ends the mark where the source reads the
+list or the text (`LayoutSource.children`, `text`): nothing has to be walked to end it, and a node that
+the renderer does not read - it is not displayed, or its slot has other nodes - has no boxes made from
+its list either. The HTML headless renderer answers so from a list's second change on, which it reads
+whole, and for a text at once. One change of a marked node is told all the same: the removal of a
+subtree with an element that was scrolled in it (`setScrollPosition`), whose position ends when it leaves.
+An attribute is told where the renderer has read what an attribute
+decides of an element of the same name in the document. Blink returns at the bits of a parent that is
+marked (LayoutObject::SetChildNeedsLayout), as Gecko and WebKit do; each marks up to the root and walks
+down the marks, where here the source's read ends them; the `text` of a select, its labels, reads
+everything in it. In Debug builds the HTML headless renderer asks after each incremental layout, through
+the optional `heldBack`, that no node whose boxes it keeps is marked still.
+
+The page picks how deep it is, so a renderer that goes one call deeper for each
 level of boxes makes none past a depth of its own - html_layout's is 1,024 (GitHub #830) - and an
 element past it answers as one with no box.
 
@@ -656,7 +674,8 @@ recalculation Crane counts for the script that waits, one a pass, and what comes
 the layout (Long Animation Frames 3.2.3; GitHub #857).
 **A renderer may keep a document's layout current between reads**
 (GitHub #585): the source's optional `pulledInputs(document)` is one number over the inputs of
-`document` that no report names - the style engine's generation, its sheets' and slots' versions, the
+`document` that no report names - the style engine's generation, its sheets' and slots' versions, whether a
+change made every style of the document stale (which may be one that nothing reports, GitHub #1125), the
 viewport's size, the host's emulated media and screen - and its move moves `document` too, or says that
 `revision` has reports to make first (`invalidateLayout`): of the boxes that an animation moved. A layout
 with no report since its last pass or revision compare answers a read while that number is unmoved,
@@ -727,11 +746,11 @@ answers. Decision 19b's stopgap, which sized an img's box from facts Crane hande
 | `clipAround` | `(browser, document, node, within: LayoutNode) ?Clip` | agent, sync | The nearest box around the node's, in its containing block chain and before `within`'s (`.none`: the viewport), that does not show all of what is in it: its node, what it shows, in viewport coordinates, and whether it is a scroll container. IntersectionObserver and lazy loading clip a target to it; scrollIntoView(), a turn of the wheel and a key go through the scroll containers (GitHub #640). Null: there is none, or the node has no box. |
 | `textPlace` | `(browser, document, node, at: TextAt) ?TextPlace` | agent, sync | A place in the text that the node shows, between two characters: `at` names it by an offset - in bytes of what `LayoutSource.text` answers for the node, and where a line wraps the end of the one (`upstream`) or the start of the other - or by the point that it is nearest to, or as the nearest one to a column on the line under that of an offset or over it (`.below`, `.above`), or as the end or the start of its line (`.line_start`, `.line_end`), in what an element holds (`within`). The answer is the offset, the rectangle of a caret there, the line's rectangle and the bytes that are on it, all in viewport coordinates, as the node is scrolled. The caret of a text area and of a field is brought into view by it, a press puts it there, and a key takes it a line on (GitHub #1067). Of an element, a Text node and what stands beside one the same: a press on the page and `caretPositionFromPoint()` (GitHub #1143), the arrows, Home and End in an editing host and `Selection.modify()` by lines (GitHub #1151). `node` in the answer says which text it is in, or which image, control or line break it is beside. A control's text is asked of the source when a scroll size, a scroll position or a place in it is (`LayoutSource.text` of the control: its value, or its placeholder while it is empty), never by a layout pass. Null: no layout box, or no text of its own. |
 | `scrollPosition`, `setScrollPosition` | `(browser, document, node) Point`, `(browser, document, node, point, behavior) void` | agent | scrollTop/Left, scrollTo; the viewport when node is the document. The renderer keeps the position (as Blink, Gecko and WebKit keep it on the rendering side), clamps a set to the scrolling area (CSSOM View "scroll an element" steps 2-3), keeps it across layouts and clamps it again to each, and gives client rects in viewport coordinates. Window's scrollX/scrollY and scroll()/scrollTo()/scrollBy() read and write the viewport's through it, Element's scrollTop/scrollLeft and scroll methods an element's own (GitHub #640): the origin for one whose box is no scroll container. It keeps an element's position while the element is in the document, over boxes that come and go, and tells Crane of one that a layout moved (`LayoutSource.scrolled`), which fires the events. |
-| `hitTest` | `(browser, document, point, targets: HitTargets, allocator) Error![]LayoutNode` | agent | elementFromPoint / elementsFromPoint (CSSOM View), and a pointer: `targets` `.pointer`. `.all` finds what a pointer passes through as well (`pointer-events: none`), which CDP's DOM.getNodeForLocation may ask for (GitHub #719). Empty with no layout. |
+| `hitTest` | `(browser, document, point, targets: HitTargets, allocator) Error![]LayoutNode` | agent | elementFromPoint / elementsFromPoint (CSSOM View), and a pointer: `targets` `.pointer`. `.all` finds what a pointer passes through as well (`pointer-events: none`), which CDP's DOM.getNodeForLocation may ask for (GitHub #719). An svg element whose box is at the point is among them whatever its `pointer-events` and its `visibility` are: a shape in it may take the pointer where it does not, and what is in a drawing Crane knows (GitHub #1096). Empty with no layout. |
 | `isRendered` | `(browser, document, node) bool` | agent | "being rendered" (HTML), innerText's rendered-text steps; false with no layout. |
 | `renderedText` | `(browser, document, node, allocator) Error!?[]u8` | agent | innerText's rendered text; null: Crane uses the spec's not-rendered steps (textContent). |
 | `viewport` | `(browser, tab) Viewport` | agent | width, height, devicePixelRatio, visual viewport - CSSOM View, media queries. Default: today's constants. |
-| `invalidateLayout` | `(browser, document, node, reason: .tree / .style / .attribute / .text / .inherited / .inserted / .removed, child: LayoutNode) void` | agent | Crane reports each change of a laid-out document as it happens: `.inserted` / `.removed` the node `child` was inserted into or removed from (`child` `.none` when it makes no box: neither an element nor a Text node; a renderer may read either as `.tree` on `node`), `.tree` the node's flat-tree children otherwise (a move, a slot's assignment, a shadow root, an adoption), `.style` the element's (and its pseudo-elements') computed style may have changed - every element the style invalidation reaches, and every element inserted or moved under a connected parent, whose new place may restyle it (the elements under it get no report of their own), `.attribute` an attribute or what is read of it besides its style (a natural size), `.text` a Text node's data, `.inherited` the values its children inherit moved (read each child's style again). `child` is `.none` for every reason but `.inserted` and `.removed`. The implementation lays out what the reports reach, lazily (the HTML headless renderer: kit/html_layout incremental.zig, which attaches or detaches the one child's boxes and generates the parent's level again only when the anonymous blocks around it change). |
+| `invalidateLayout` | `(browser, document, node, reason: .tree / .style / .attribute / .text / .inherited / .inserted / .removed / .adopted, child: LayoutNode) bool` | agent | Crane reports each change of a laid-out document as it happens: `.inserted` / `.removed` the node `child` was inserted into or removed from (`child` `.none` when it makes no box: neither an element nor a Text node; a renderer may read either as `.tree` on `node`), `.tree` the node's flat-tree children otherwise (a move, a slot's assignment, a shadow root), `.style` the element's (and its pseudo-elements') computed style may have changed - every element the style invalidation reaches, and every element inserted or moved under a connected parent that a style was read of before, whose new place may restyle it (one without has no box; the elements under it get no report of their own), `.attribute` an attribute or what is read of it besides its style (a natural size), of an element whose attributes the renderer reads, `.text` a Text node's data, `.inherited` the values its children inherit moved (read each child's style again), `.adopted` the element went to another document (told of each element of what went, from the top): what changes there is not told, so what is kept of it is of no use, wherever it is by the time of the read. `child` is `.none` for every reason but `.inserted` and `.removed`. The answer: whether the node's child list, or the Text's data, is read from the source again anyway, so that no other change of it need be told until it is (GitHub #1125; false is always right). The implementation lays out what the reports reach, lazily (the HTML headless renderer: kit/html_layout incremental.zig, which attaches or detaches the one child's boxes and generates the parent's level again only when the anonymous blocks around it change). |
 | `forceLayout` | `(browser, document) void` | agent | Before a layout-dependent query that must be current. |
 | `setLayoutSource` | `(browser, source: LayoutSource) void` | agent | Once, as the Browser starts, before any other 6.9 call; the source's context outlives every 6.9 call. |
 | `discardLayout` | `(browser, document) void` | agent | The document is gone (its unloading cleanup): the implementation frees what it keeps for it. |
@@ -1191,7 +1210,9 @@ declared), and it reads what it needs of the machine at make time, through tools
 (`resolve`). It answers `forwarded` (what a cross-target sub-build takes from this build),
 `prepareC` (what C for the target needs beyond what Zig finds: an SDK's paths), `linkArtifact` (what
 crane's library and executable link: darwin's system frameworks on macOS), `afterTestBuild`
-(darwin's dSYM bundle beside a test executable, for a race report's lines) and `needsStandIns` / `addStandIns` (linux's
+(darwin's dSYM bundle beside a test executable, for a race report's lines), `layOut` (linux's: the
+code of a shipped or measured program at addresses that agree with its place in the file modulo 2 MB,
+so that the kernel can map it in large pages; GitHub #790) and `needsStandIns` / `addStandIns` (linux's
 stand-ins for the system libraries of a cross target with no sysroot here, in a compile that links
 nothing). `bind` is asked of the adapter a graph binds: what its implementation links of its own
 (darwin's CoreText and CoreFoundation when font decoding is compiled in). `addOptionOwnershipChecks`,

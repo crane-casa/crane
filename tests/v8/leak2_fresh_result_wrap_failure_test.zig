@@ -164,14 +164,15 @@ const rounds = 16;
 /// Three [NewObject] operations, each called `rounds` times with every wrap
 /// failing: each call makes a new platform object and throws. An instance
 /// operation of each kind of owner and a static one: DOMMatrixReadOnly's
-/// transformPoint (a DOMPoint), DOMQuad's getBounds (a DOMRect), DOMMatrix's
-/// static fromMatrix (a DOMMatrix).
+/// transformPoint (a DOMPoint), Document's createRange (a Range), DOMMatrix's
+/// static fromMatrix (a DOMMatrix). The matrix has a third dimension: what a
+/// 2D one gives has no record (engines/v8/number_operations.zig).
 const new_object_calls = std.fmt.comptimePrint(
     \\(() => {{
     \\  let thrown = 0;
     \\  for (let i = 0; i < {d}; i++) {{
     \\    try {{ m.transformPoint({{ x: i }}); }} catch (e) {{ thrown++; }}
-    \\    try {{ q.getBounds(); }} catch (e) {{ thrown++; }}
+    \\    try {{ d.createRange(); }} catch (e) {{ thrown++; }}
     \\    try {{ DOMMatrix.fromMatrix(m); }} catch (e) {{ thrown++; }}
     \\  }}
     \\  return String(thrown);
@@ -181,7 +182,7 @@ const new_object_calls = std.fmt.comptimePrint(
 test "a [NewObject] operation's result whose wrap failed is freed, not left owned by nothing" {
     const page = try Page.open();
     defer page.close();
-    try page.expect("globalThis.m = new DOMMatrix([1, 2, 3, 4, 5, 6]); globalThis.q = new DOMQuad({ x: 1 }, { x: 2 }, { y: 3 }, { y: 4 }); 'made'", "made");
+    try page.expect("globalThis.m = new DOMMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 3, 4, 5, 1]); globalThis.d = new Document(); 'made'", "made");
     // Once to warm up (what a first call makes for good), then measured.
     const warm = try page.underFailure(new_object_calls);
     testing.allocator.free(warm);
@@ -196,7 +197,7 @@ test "a [NewObject] operation's result whose wrap failed is freed, not left owne
     if (after != before) std.debug.print("{d} failed [NewObject] results: platform objects {d} -> {d}\n", .{ 3 * rounds, before, after });
     try testing.expectEqual(before, after);
     // And the operations work again with memory.
-    try page.expect("m.transformPoint({ x: 1 }) instanceof DOMPoint && q.getBounds() instanceof DOMRect && DOMMatrix.fromMatrix(m).a === 1 ? 'ok' : 'no'", "ok");
+    try page.expect("m.transformPoint({ x: 1 }) instanceof DOMPoint && d.createRange() instanceof Range && DOMMatrix.fromMatrix(m).a === 1 ? 'ok' : 'no'", "ok");
 }
 
 test "a [SameObject] child whose first read failed is not the binding's to free: its getter gives it back, and the next read makes the owner's own" {

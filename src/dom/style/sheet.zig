@@ -23,7 +23,9 @@
 //! rules with their media and layer, and the sheets the loader attached to
 //! them. It is made again whenever `contents_version` moves (every CSSOM
 //! edit, every import arriving), and points into the tree only while it is
-//! current.
+//! current. The rules that hold for the media values of the document are
+//! filed in buckets (`Contents.fileFor`), which are filled again when
+//! another set of them does.
 //!
 //! @starting-style's style rules are indexed with the rest, marked: they
 //! apply only to the starting style (CSS Transitions 2 3.3), never to an
@@ -60,6 +62,7 @@ const MediaQueryList = css.media_queries.MediaQueryList;
 const MediaValues = css.media_queries.MediaValues;
 pub const Rule = rules_mod.Rule;
 pub const ObjectLink = rules_mod.ObjectLink;
+const objects = @import("objects.zig");
 
 /// What a sheet is parsed with, captured when it is created.
 pub const ParseMode = struct {
@@ -94,6 +97,10 @@ pub const SheetRecord = struct {
     /// CSSOM "owner node": the element the sheet is associated with, a raw
     /// back link (the element holds this record); null once removed.
     owner_node: ?*runtime.Instance = null,
+    /// Where the sheet is among those of its document's owners: its entry's
+    /// rank in the style engine's list (engine.zig `SheetOwner`), which holds
+    /// a count of it; 0 while it is in none.
+    owner_rank: u64 = 0,
     /// CSSOM "owner CSS rule": the @import rule whose sheet this is, a raw
     /// back link (the rule holds this record); its parent sheet is this
     /// sheet's "parent CSS style sheet".
@@ -157,8 +164,23 @@ pub const SheetRecord = struct {
     /// arriving, a CSSOM edit, its media or disabled flag): the engine
     /// compares it with what it built from.
     contents_version: u64 = 1,
+    /// The style engine that has the sheet among its document's active ones, and in
+    /// how many of the document's trees: a sheet of a component library is in each
+    /// component's (engine.zig `countUse`). Compared, never read. Not counted for a
+    /// second document (a template's shadow root keeps its sheets there).
+    active_in: ?*const anyopaque = null,
+    active_uses: u32 = 0,
+    /// What changed since a build of the active sheets read `compiled`, as long as
+    /// it is known rule by rule (`Edits`).
+    edits: ?*Edits = null,
     /// The CSSStyleSheet object made for this sheet.
     object: ObjectLink = .{},
+    /// A walk names that object's wrapper to the collector (objects.zig `View.enterSheet`).
+    object_is_named: bool = false,
+    /// The object that lists its rules, `cssRules` (objects.zig `sheetRules`).
+    list: ?*objects.View = null,
+    /// The objects of its rules, with that one, that live, in no order: each holds the sheet.
+    views: std.ArrayList(*objects.View) = .empty,
     /// The number DevTools names this sheet by (its CSS.StyleSheetId,
     /// "style-sheet-<process>-<n>": src/devtools/style_sheet_ids.zig), given
     /// the first time DevTools names it; 0 until then. Blink keeps it in a
@@ -169,6 +191,79 @@ pub const SheetRecord = struct {
     /// Blink's sheet owned by the document): a raw back link, the
     /// document's engine holds the sheet. Null for every other sheet.
     inspector_document: ?*runtime.Instance = null,
+
+    /// The rules that came, went or were written to since the contents of one
+    /// version were compiled: what the next build restyles for, and not for the
+    /// whole sheet (engine.zig `sheetDiff`; GitHub #1136). Libraries that write CSS
+    /// from script insert each rule of a page into one sheet. Any other change
+    /// drops the list: another selector, whose old one is gone, a sheet's text, a
+    /// rule out of another one.
+    ///
+    /// Blink's RuleSetDiff is the same list, from the old RuleSet to the new one,
+    /// and "unrepresentable" where a rule is no StyleRule (core/css/
+    /// rule_set_diff.h); Gecko invalidates by each rule as it changes
+    /// (StylesheetInvalidationSet::rule_changed, servo/components/style/
+    /// invalidation/stylesheets.rs); WebKit resets the scope of a sheet with other
+    /// contents (Style::Scope::didChangeStyleSheetContents). Read for the design.
+    pub const Edits = struct {
+        /// The version that was compiled, and the one that the last edit left.
+        from: u64,
+        to: u64,
+        /// Rules of the sheet's own list, or that were. Each held: one that went
+        /// is asked for what it named.
+        rules: std.ArrayList(*Rule) = .empty,
+        /// Every one of them came: no block of declarations went, or was written to.
+        only_came: bool = true,
+
+        /// For more than so many every style is made again.
+        const most = 512;
+    };
+
+    fn dropEdits(self: *SheetRecord) void {
+        const edits = self.edits orelse return;
+        for (edits.rules.items) |rule| rule.unref();
+        edits.rules.deinit(self.allocator);
+        self.allocator.destroy(edits);
+        self.edits = null;
+    }
+
+    /// `rule` came to the sheet, or has other declarations, or `rule`, of the
+    /// sheet's own list, went: the version has not moved for it yet.
+    fn noteEdit(self: *SheetRecord, rule: *Rule, came: bool) void {
+        const version = self.contents_version;
+        if (self.edits) |edits| if (edits.to != version or self.compiled_version == version) self.dropEdits();
+        // Nobody read the sheet as it was before: there is nothing to compare with.
+        if (self.edits == null and (self.compiled == null or self.compiled_version != version)) return;
+        var own = rule;
+        while (own.parent_rule) |around| own = around;
+        switch (own.kind()) {
+            .style, .media, .supports, .container => {},
+            else => return self.dropEdits(),
+        }
+        const edits = self.edits orelse made: {
+            @import("hooks.zig").sheetAboutToChange(self);
+            const made = self.allocator.create(Edits) catch return;
+            made.* = .{ .from = version, .to = version };
+            self.edits = made;
+            break :made made;
+        };
+        edits.to = version +% 1;
+        if (!came) edits.only_came = false;
+        // Script writes to one rule over and over. (One that is there twice does no
+        // harm.)
+        const noted = edits.rules.items;
+        for (noted[noted.len -| 8..]) |known| if (known == own) return;
+        if (edits.rules.items.len == Edits.most) return self.dropEdits();
+        edits.rules.append(self.allocator, own) catch return self.dropEdits();
+        own.ref();
+    }
+
+    /// The rules that make the difference between the contents of `version` and
+    /// those there are, or null where it is more than that.
+    pub fn editsSince(self: *const SheetRecord, version: u64) ?*const Edits {
+        const edits = self.edits orelse return null;
+        return if (edits.from == version and edits.to == self.contents_version) edits else null;
+    }
 
     pub const Options = struct {
         owner_node: ?*runtime.Instance = null,
@@ -243,7 +338,11 @@ pub const SheetRecord = struct {
     pub fn unref(self: *SheetRecord) void {
         self.refs -= 1;
         if (self.refs > 0) return;
+        self.dropEdits();
         self.dropCompiled();
+        // (Each object of the sheet's held it.)
+        invariant.assert(self.views.items.len == 0 and self.list == null, @src());
+        self.views.deinit(self.allocator);
         for (self.import_slots.items) |slot| if (slot) |r| r.unref();
         self.import_slots.deinit(self.allocator);
         if (self.rules) |*list| {
@@ -276,6 +375,14 @@ pub const SheetRecord = struct {
         return rule.sheet();
     }
 
+    /// The sheet that this one is of, by the @import rules around it: itself, for
+    /// one that no rule imports.
+    pub fn outermost(self: *SheetRecord) *SheetRecord {
+        var record = self;
+        while (record.parentSheet()) |parent| record = parent;
+        return record;
+    }
+
     /// The constructor document, while it lives.
     pub fn constructorDocument(self: *const SheetRecord) ?*runtime.Instance {
         const document = self.constructor_document orelse return null;
@@ -288,6 +395,7 @@ pub const SheetRecord = struct {
         self.loads_nothing = false;
         self.animates_nothing = false;
         self.no_scroll_sides = false;
+        self.dropEdits();
         self.tellOfChange();
     }
 
@@ -296,15 +404,62 @@ pub const SheetRecord = struct {
     /// twice at every one of these: the last rule of 500 took 168,000
     /// instructions to come and go, and Chrome's 7,000 (GitHub #1011).
     pub fn ruleChanged(self: *SheetRecord, rule: *Rule) void {
-        if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
-        if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
-        if (self.no_scroll_sides and @import("engine.zig").ruleSetsScrollSides(rule)) self.no_scroll_sides = false;
+        self.noteEdit(rule, false);
+        self.askAlone(rule);
         self.tellOfChange();
     }
 
-    /// `changed` where a rule went, and nothing came: deleteRule().
-    pub fn ruleWent(self: *SheetRecord) void {
+    /// `ruleChanged` for one that was not there: insertRule().
+    pub fn ruleCame(self: *SheetRecord, rule: *Rule) void {
+        self.noteEdit(rule, true);
+        self.askAlone(rule);
         self.tellOfChange();
+    }
+
+    /// `rule` has another selector.
+    pub fn selectorChanged(self: *SheetRecord, rule: *Rule) void {
+        self.dropEdits();
+        self.askAlone(rule);
+        self.tellOfChange();
+    }
+
+    fn askAlone(self: *SheetRecord, rule: *Rule) void {
+        if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
+        if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
+        if (self.no_scroll_sides and @import("engine.zig").ruleSetsScrollSides(rule)) self.no_scroll_sides = false;
+    }
+
+    /// `changed` where a rule went, and nothing came: deleteRule(). `rule` is that
+    /// one, of the sheet's own list; null for one out of another rule.
+    pub fn ruleWent(self: *SheetRecord, rule: ?*Rule) void {
+        self.noteGone(rule);
+        self.tellOfChange();
+    }
+
+    fn noteGone(self: *SheetRecord, rule: ?*Rule) void {
+        const own = rule orelse return self.dropEdits();
+        if (!mayBeWritten(own)) return self.noteEdit(own, false);
+        // Script has its object, and may give it another selector now, of which the
+        // sheet would not hear: one with the selector that it has is noted.
+        const same = self.withSelectorOf(own) orelse return self.dropEdits();
+        defer same.unref();
+        self.noteEdit(same, false);
+    }
+
+    /// A rule of the same selector as `rule` and nothing else; null for a rule that is
+    /// more than one style rule.
+    fn withSelectorOf(self: *SheetRecord, rule: *Rule) ?*Rule {
+        if (rule.data != .style or rule.data.style.children.items.len != 0) return null;
+        const text = std.mem.concat(self.allocator, u8, &.{ rule.prelude, " {}" }) catch return null;
+        defer self.allocator.free(text);
+        return @import("sheet_text.zig").one(.{ .parse = .{ .allocator = self.allocator, .quirks = self.mode.quirks } }, text) catch null;
+    }
+
+    /// Whether script has the object of `rule`, or that of its style, which leads to the rule's (`parentRule`), or one of a rule in it.
+    fn mayBeWritten(rule: *Rule) bool {
+        if (rule.object != null or rule.style_object != null) return true;
+        if (rule.children()) |children| for (children.items) |child| if (mayBeWritten(child)) return true;
+        return false;
     }
 
     fn tellOfChange(self: *SheetRecord) void {
@@ -499,6 +654,7 @@ pub const SheetRecord = struct {
         for (new_rules.items) |r| r.parent_sheet = self;
         self.rules = new_rules;
         self.noteAsks(asks);
+        self.dropEdits();
         self.tellOfChange();
     }
 
@@ -603,6 +759,8 @@ pub const RuleData = struct {
     /// What its bucket proves of its subject compound (`Cover`): 0 when
     /// the compound is matched in full.
     cover: u8 = 0,
+    /// The states that its subject has to be in.
+    own_states: @import("../selector_matching.zig").OwnStates = .{},
 
     /// `block`, read now if nobody asked for it before: what a rule of `contents` that matches is asked for (GitHub #1080).
     pub inline fn declarations(self: *const RuleData, contents: *const Contents) Allocator.Error!*const DeclarationBlock {
@@ -720,6 +878,10 @@ pub const Condition = struct {
     /// sheet is (OWNED: Contents.destroy frees it); null for an @media rule.
     container: ?*css.container_queries.Compiled = null,
     parent: ?u32,
+    /// Whether it is an @container rule or stands in one: what it comes to depends on the element.
+    asks_container: bool = false,
+    /// Whether it and every @media rule around it held for the values the buckets were filed for (`Contents.fileFor`).
+    held: bool = true,
 };
 
 /// The element whose style is being resolved, as an @container condition
@@ -794,10 +956,9 @@ pub const Contents = struct {
     function_rules: std.ArrayList(FunctionRuleData) = .empty,
     function_bodies: std.ArrayList(FunctionBodyEntry) = .empty,
     rules: std.ArrayList(RuleData) = .empty,
-    /// The `rules` whose selector names an attribute or an ID, anywhere in
-    /// it (`eachNamed`): what a style walk's paths read
-    /// (match_sharing.Mentions).
-    naming: std.ArrayList(u32) = .empty,
+    /// What their selectors name, once a style walk asked (`readNames`).
+    names: Names = .{},
+    names_read: bool = false,
     /// Whether one of them names the style attribute.
     names_style: bool = false,
     conditions: std.ArrayList(Condition) = .empty,
@@ -815,12 +976,18 @@ pub const Contents = struct {
     /// A global at-rule the sheet keeps no list of - @font-feature-values,
     /// @counter-style, @font-palette-values, @view-transition, @position-try,
     /// @page: a change of this sheet reaches every style
-    /// (StyleEngine.scopedRebuild, [ruling load119-26]).
+    /// (StyleEngine.restyleChanged, [ruling load119-26]).
     other_global_rules: bool = false,
+    /// `facts`, once asked.
+    known_facts: ?Facts = null,
+    /// The rules that can match, by a key of the element. Which of `rules` are in them `filed` says.
     buckets: Buckets,
+    filed: Filed = .not_yet,
+    /// The media values that `rules_that_hold` were filed for.
+    filed_for: MediaValues = .{},
     /// Whether the buckets have IDs and classes in ASCII lower case, as a
-    /// document in quirks mode compares them (Selectors 4 6.6, 6.7): the
-    /// sheet was made for one. The names of the elements of such a document
+    /// document in quirks mode compares them (Selectors 4 6.6, 6.7): they
+    /// were filed for one. The names of the elements of such a document
     /// are looked up in lower case too (`ElementKeys`), so a rule is a
     /// candidate of the elements that have its class, in any case of its
     /// letters, and of no other: every rule with a class or an ID was one of
@@ -836,6 +1003,16 @@ pub const Contents = struct {
     folds: bool = false,
     /// A sheet parsed on its own (`parse`: the UA sheet) owns its tree.
     owned_tree: ?std.ArrayList(*Rule) = null,
+
+    pub const Filed = enum {
+        /// None: the sheet has just been compiled, or there was no memory for its buckets.
+        not_yet,
+        /// All of them: of a sheet that every document of the process shares (the user agent's), and of one that styles another
+        /// document's tree. Who looks at a candidate asks what is around it (`candidateHolds`).
+        every_rule,
+        /// Those whose @media rules hold for one document's values: `Condition.held`.
+        rules_that_hold,
+    };
 
     pub const Buckets = struct {
         id: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
@@ -868,6 +1045,9 @@ pub const Contents = struct {
         /// such rules, which every element tested before (lane sel667,
         /// GitHub #667, [ruling sel667-1] B2b).
         heading: std.ArrayList(u32) = .empty,
+        /// Rules for elements of SVG's namespace with no other key: the user
+        /// agent's `*:not(svg)`, which every HTML element was asked for.
+        svg: std.ArrayList(u32) = .empty,
         /// The ::before, ::after and ::marker rules (also in `pseudo`),
         /// filed by their subject compound's ID, class, attribute name or
         /// type as an element's rules are: a request for one of those
@@ -890,8 +1070,9 @@ pub const Contents = struct {
         folded_names: std.ArrayList([]const u8) = .empty,
         /// Debug builds: the rules filed under a key their subject
         /// compound's :is() or :where() arguments share (`sharedArgumentKey`),
-        /// which style resolution checks match no element without that key
-        /// (engine.checkArgumentKeyed).
+        /// or under the types of its arguments (`argumentTypes`), one entry
+        /// after the other: style resolution checks that they match no element
+        /// without the key, or without any of them (engine.checkArgumentKeyed).
         argument_keyed: if (builtin.mode == .debug) std.ArrayList(ArgumentKeyed) else void = if (builtin.mode == .debug) .empty else {},
 
         pub const ArgumentKeyed = struct { index: u32, key: BucketKey, generated: bool };
@@ -959,6 +1140,7 @@ pub const Contents = struct {
             self.root.deinit(allocator);
             self.link.deinit(allocator);
             self.heading.deinit(allocator);
+            self.svg.deinit(allocator);
         }
     };
 
@@ -972,21 +1154,95 @@ pub const Contents = struct {
         };
         try rules_mod.parseSheet(.{ .parse = .{ .allocator = allocator, .quirks = options.quirks, .url_resolver = options.url_resolver, .user_agent = options.user_agent } }, text, &tree, null);
         const self = try compile(allocator, tree.items, .{ .quirks = options.quirks });
+        errdefer self.destroy();
+        try self.fileAll();
         self.owned_tree = tree;
         tree_owned = false;
         return self;
     }
 
-    /// The index of the rule tree `items` (the top-level rules of a sheet that was made with `mode`).
+    /// The index of the rule tree `items` (the top-level rules of a sheet that was made with `mode`). No rule is filed yet (`fileFor`,
+    /// `fileAll`).
     pub fn compile(allocator: Allocator, items: []const *Rule, mode: ParseMode) Allocator.Error!*Contents {
         const self = try allocator.create(Contents);
         self.* = .{ .allocator = allocator, .buckets = .{}, .folds = mode.quirks };
         errdefer self.destroy();
         var compiler: Compiler = .{ .contents = self };
         try compiler.ruleList(items, null, null);
+        return self;
+    }
+
+    /// Have the buckets hold the rules that hold for `values`, one document's: those with no @media rule around them, or with ones that
+    /// all match. The others are no element's candidates (GitHub #327): an atomic style sheet repeats a class for each width of the
+    /// window, and every copy was looked at, and its query asked, for every element that has the class. An @container rule's stay, whose
+    /// condition the element answers.
+    ///
+    /// `quirks`: that document is in quirks mode (`folds`).
+    ///
+    /// Asked whenever the active sheets are built, which another size of the window or another preference of the user brings about
+    /// (StyleEngine.ensureActive). Nothing is filed anew where every answer is the one it was.
+    ///
+    /// Blink files the rules of an @media that matches, and drops a sheet's RuleSet when the result of one of its queries is another
+    /// (rule_set.cc MatchMediaForAddRules); Gecko's CascadeData the same (stylist.rs media_feature_affected_matches). WebKit files what
+    /// a query about the window decides too, and turns each of those rules on and off (RuleSet::evaluateDynamicMediaQueryRules,
+    /// RuleData::isEnabled), which its loop over candidates asks. To file them anew costs no more than the sheet's first time, and a
+    /// window changes its size seldom; a rule that is left out costs no element anything.
+    pub fn fileFor(self: *Contents, values: *const MediaValues, quirks: bool) Allocator.Error!void {
+        // The active sheets are built again for one sheet that comes too, beside others with thousands of queries.
+        if (self.filed == .rules_that_hold and self.folds == quirks and self.filed_for.eql(values.*)) return;
+        var moved = self.filed != .rules_that_hold or self.folds != quirks;
+        self.folds = quirks;
+        for (self.conditions.items) |*condition| {
+            const around = if (condition.parent) |parent| self.conditions.items[parent].held else true;
+            const held = around and if (condition.media) |media| media.matches(values) else true;
+            if (held != condition.held) moved = true;
+            condition.held = held;
+        }
+        if (moved) try self.file(.rules_that_hold);
+        self.filed_for = values.*;
+    }
+
+    /// Have the buckets hold every rule.
+    pub fn fileAll(self: *Contents) Allocator.Error!void {
+        if (self.filed != .every_rule) try self.file(.every_rule);
+    }
+
+    fn file(self: *Contents, which: Filed) Allocator.Error!void {
+        self.buckets.deinit(self.allocator);
+        self.buckets = .{};
+        // Without memory for all of them none is.
+        self.filed = .not_yet;
+        for (self.rules.items, 0..) |*rule, index| {
+            if (which == .rules_that_hold) if (rule.condition) |condition| if (!self.conditions.items[condition].held) continue;
+            try Filing.bucket(self, @intCast(index), rule);
+        }
         self.buckets.filters = .of(&self.buckets);
         self.buckets.generated.filters = .of(&self.buckets.generated);
-        return self;
+        self.filed = which;
+    }
+
+    /// Have `names` say what the selectors of the rules name, whether or not the @media rules around them hold: read once, for as long
+    /// as the index lives. The user agent's sheets, which every thread reads, are asked as they are made (ua_sheet.buildWith).
+    pub fn readNames(self: *Contents) Allocator.Error!void {
+        if (self.names_read) return;
+        self.names = try .of(self.allocator, self.rules.items);
+        self.names_read = true;
+    }
+
+    /// Whether the @media rules around `rule` hold, as far as the buckets were filed by them: false for a rule that is no element's
+    /// candidate, until the media values are others.
+    pub fn mayApply(self: *const Contents, rule: *const RuleData) bool {
+        if (self.filed != .rules_that_hold) return true;
+        return self.conditions.items[rule.condition orelse return true].held;
+    }
+
+    /// Whether the conditions around a candidate, `condition` the innermost, hold for the element `queries` answers for
+    /// (`conditionHoldsFor`). Of a sheet that is filed by its media queries there is none to ask but of an @container.
+    pub fn candidateHolds(self: *const Contents, condition: u32, values: *const MediaValues, queries: ?ContainerQueries) bool {
+        if (self.filed != .rules_that_hold) return self.conditionHoldsFor(condition, values, queries);
+        const innermost = &self.conditions.items[condition];
+        if (builtin.mode == .debug) invariant.assert(innermost.held and self.conditionHolds(condition, values), @src());
+        return !innermost.asks_container or self.conditionHoldsFor(condition, values, queries);
     }
 
     pub fn destroy(self: *Contents) void {
@@ -998,7 +1254,7 @@ pub const Contents = struct {
         self.function_rules.deinit(a);
         self.function_bodies.deinit(a);
         self.rules.deinit(a);
-        self.naming.deinit(a);
+        self.names.deinit(a);
         for (self.conditions.items) |c| if (c.container) |compiled| {
             compiled.deinit();
             a.destroy(compiled);
@@ -1032,9 +1288,63 @@ pub const Contents = struct {
     }
 
     /// Whether another size of the viewport may choose other rules of the sheet, or of one that it imports.
-    pub fn readsViewport(self: *const Contents) bool {
+    fn readsViewport(self: *const Contents) bool {
         for (self.conditions.items) |*c| if (c.media) |media| if (media.readsViewport()) return true;
         for (self.imports.items) |*import| if (import.media.readsViewport()) return true;
+        return false;
+    }
+
+    /// What a document's sheets are asked together. A sheet's answers are kept
+    /// beside it in each tree that has it (engine.zig `ActiveSheet.facts`), where
+    /// they are read when it has left, and its rules may be freed.
+    pub const Facts = packed struct(u8) {
+        /// A rule styles ::before, ::after or ::marker.
+        generated: bool = false,
+        /// Another size of the viewport may choose other rules.
+        viewport: bool = false,
+        /// A style rule is inside an @starting-style rule.
+        starting: bool = false,
+        /// A selector names the style attribute.
+        style_attribute: bool = false,
+        /// An @container asks for the value of a custom property.
+        container_styles: bool = false,
+        properties: bool = false,
+        fonts: bool = false,
+        /// A rule is found by a name (@keyframes, @font-face, @property,
+        /// @function), or is of a kind that no list is kept of
+        /// (`other_global_rules`).
+        named: bool = false,
+
+        pub fn both(a: Facts, b: Facts) Facts {
+            return @bitCast(@as(u8, @bitCast(a)) | @as(u8, @bitCast(b)));
+        }
+    };
+
+    pub fn facts(self: *Contents) Facts {
+        if (self.known_facts) |known| return known;
+        var container_styles = false;
+        _ = self.asksContainersFor(&.{}, &container_styles);
+        const known: Facts = .{
+            .generated = self.stylesGenerated(),
+            .viewport = self.readsViewport(),
+            .starting = self.starting_rules,
+            .style_attribute = self.names_style,
+            .container_styles = container_styles,
+            .properties = self.property_rules.items.len != 0,
+            .fonts = self.font_rules.items.len != 0,
+            .named = self.keyframes_rules.items.len != 0 or self.font_rules.items.len != 0 or self.property_rules.items.len != 0 or
+                self.function_rules.items.len != 0 or self.other_global_rules,
+        };
+        self.known_facts = known;
+        return known;
+    }
+
+    fn stylesGenerated(self: *const Contents) bool {
+        const b = &self.buckets;
+        for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
+            const p = self.rules.items[index].pseudo orelse continue;
+            if (std.ascii.eqlIgnoreCase(p, "before") or std.ascii.eqlIgnoreCase(p, "after") or std.ascii.eqlIgnoreCase(p, "marker")) return true;
+        };
         return false;
     }
 
@@ -1082,8 +1392,8 @@ pub const Contents = struct {
     /// Whether the rules filed under an ID or a class are those that the
     /// names of `element`, in a document that is in quirks mode or not, are
     /// looked up for. Otherwise each of them is a candidate: of a sheet that
-    /// the document made in its other mode (a constructed one stays when
-    /// document.open() begins another page), and where the element's names
+    /// is filed for a document in the other mode (the user agent's, and one
+    /// that styles another document's tree), and where the element's names
     /// could not be read (`ElementKeys.names_unread`).
     pub inline fn findsByName(self: *const Contents, element: *const ElementKeys, quirks: bool) bool {
         return self.folds == quirks and !element.names_unread;
@@ -1121,6 +1431,7 @@ pub const Contents = struct {
         if (element.is_root and !out.add(self.buckets.root.items)) return false;
         if (element.is_link and !out.add(self.buckets.link.items)) return false;
         if (element.is_heading and !out.add(self.buckets.heading.items)) return false;
+        if (element.is_svg and !out.add(self.buckets.svg.items)) return false;
         const f = &self.buckets.filters;
         if (element.id.len != 0) if (getFiltered(&self.buckets.id, &f.id, element.id, element.id_hash)) |list| if (!out.add(list.items)) return false;
         if (self.buckets.class.count() != 0) {
@@ -1158,6 +1469,7 @@ pub const Contents = struct {
         if (element.is_root and self.buckets.root.items.len != 0) try out.appendSlice(allocator, self.buckets.root.items);
         if (element.is_link and self.buckets.link.items.len != 0) try out.appendSlice(allocator, self.buckets.link.items);
         if (element.is_heading and self.buckets.heading.items.len != 0) try out.appendSlice(allocator, self.buckets.heading.items);
+        if (element.is_svg and self.buckets.svg.items.len != 0) try out.appendSlice(allocator, self.buckets.svg.items);
         if (!by_name) {
             inline for (.{ &self.buckets.id, &self.buckets.class }) |map| {
                 var it = map.valueIterator();
@@ -1297,6 +1609,8 @@ pub const ElementKeys = struct {
     is_link: bool = false,
     /// An HTML h1-h6 element: the heading bucket's rules are candidates.
     is_heading: bool = false,
+    /// An element in SVG's namespace.
+    is_svg: bool = false,
     /// What the element allows bucket coverage to take (`Cover.allows`).
     cover_allows: u8 = 0,
     /// The keys' hashes (`keyHash`), made once for the element's whole
@@ -1428,7 +1742,7 @@ const Compiler = struct {
                     made.* = try css.container_queries.compile(a, &c.conditions);
                     break :held made;
                 };
-                self.contents.conditions.appendAssumeCapacity(.{ .container = compiled, .parent = condition });
+                self.contents.conditions.appendAssumeCapacity(.{ .container = compiled, .parent = condition, .asks_container = true });
                 try self.ruleList(c.children.items, index, layer);
             },
             // Cascade 6 3.5: the style rules inside are scoped style rules
@@ -1461,7 +1775,8 @@ const Compiler = struct {
             },
             .media => |*m| {
                 const index: u32 = @intCast(self.contents.conditions.items.len);
-                try self.contents.conditions.append(self.contents.allocator, .{ .media = &m.list, .parent = condition });
+                const within = if (condition) |around| self.contents.conditions.items[around].asks_container else false;
+                try self.contents.conditions.append(self.contents.allocator, .{ .media = &m.list, .parent = condition, .asks_container = within });
                 try self.ruleList(m.children.items, index, layer);
             },
             // CSS Conditional 3 6.1: decided once, when parsed.
@@ -1594,7 +1909,6 @@ const Compiler = struct {
         self.position += 1;
         for (selectors.selectors) |*complex| {
             const spec = complex.calculateSpecificity();
-            const index: u32 = @intCast(self.contents.rules.items.len);
             try self.contents.rules.append(a, .{
                 .complex = complex,
                 .specificity = .{ .a = spec.id, .b = spec.class, .c = spec.element },
@@ -1606,24 +1920,25 @@ const Compiler = struct {
                 .starting = self.starting,
                 .scope = self.scope,
                 .ancestor_hashes = .ofComplex(complex),
+                .own_states = .of(&complex.compound),
             });
             if (self.starting) self.contents.starting_rules = true;
-            if (namesAny(complex)) {
-                try self.contents.naming.append(a, index);
-                if (namesStyleAttribute(complex)) self.contents.names_style = true;
-            }
-            try self.bucket(index, complex);
+            if (!self.contents.names_style and namesStyleAttribute(complex)) self.contents.names_style = true;
         }
     }
+};
 
+/// The steps that file a rule in its bucket (`Contents.file`).
+const Filing = struct {
     /// File rule `index` under its subject compound's most selective simple
     /// selector: dedicated pseudo-class buckets (:autofill, :focus/:focus-visible,
     /// :root) first (at most one element per document matches them, matching
     /// Blink's RuleSet::AddRule and WebKit's RuleSet::addRule), else ID, class,
     /// attribute name, type, :link/:visited/:any-link, or universal.
-    fn bucket(self: *Compiler, index: u32, complex: *const selector.ComplexSelector) Allocator.Error!void {
-        const a = self.contents.allocator;
-        const b = &self.contents.buckets;
+    fn bucket(contents: *Contents, index: u32, rule: *RuleData) Allocator.Error!void {
+        const a = contents.allocator;
+        const b = &contents.buckets;
+        const complex = rule.complex;
         if (pseudoElementOf(&complex.compound)) |name| {
             if (std.mem.eql(u8, name, "slotted")) return b.slotted.append(a, index);
             if (std.mem.eql(u8, name, "part")) return b.part.append(a, index);
@@ -1647,10 +1962,13 @@ const Compiler = struct {
             const g = &b.generated;
             g.filed += 1;
             const key: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), value: []const u8 } =
-                if (id) |k| .{ .map = &g.id, .value = try self.contents.nameKey(k) } else if (class) |k| .{ .map = &g.class, .value = try self.contents.nameKey(k) } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
+                if (id) |k| .{ .map = &g.id, .value = try contents.nameKey(k) } else if (class) |k| .{ .map = &g.class, .value = try contents.nameKey(k) } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
             const found = key orelse {
-                const shared = sharedArgumentKey(&complex.compound) orelse return g.universal.append(a, index);
-                return self.fileByArgumentKey(index, shared, true);
+                if (sharedArgumentKey(&complex.compound)) |shared| return fileByArgumentKey(contents, index, shared, true);
+                const types = argumentTypes(&complex.compound);
+                if (types.len == 0) return g.universal.append(a, index);
+                for (types.items[0..types.len]) |each| try fileByArgumentKey(contents, index, each, true);
+                return;
             };
             const slot = try found.map.getOrPut(a, found.value);
             if (!slot.found_existing) slot.value_ptr.* = .empty;
@@ -1664,6 +1982,7 @@ const Compiler = struct {
         var has_root = false;
         var has_link = false;
         var has_heading = false;
+        var in_svg = false;
         for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
             .Id => |s| id = id orelse s.id,
             .Class => |s| class = class orelse s.class_name,
@@ -1677,8 +1996,12 @@ const Compiler = struct {
                 .Root => has_root = true,
                 .Link, .Visited, .AnyLink => has_link = true,
                 .Heading => has_heading = true,
+                // A shadow host is asked the rules with no key (engine.matchHostRules).
+                .Host => in_svg = false,
                 else => {},
             },
+            // (A compound's namespace is its first part.)
+            .NamespaceURI => |constraint| in_svg = std.mem.eql(u8, constraint.uri, "http://www.w3.org/2000/svg"),
             else => {},
         };
         if (has_focus) return b.focus.append(a, index);
@@ -1687,20 +2010,24 @@ const Compiler = struct {
             if (id) |k| .{ .map = &b.id, .key = k, .kind = .id } else if (class) |k| .{ .map = &b.class, .key = k, .kind = .class } else if (attribute) |k| .{ .map = &b.attribute, .key = k, .kind = .attribute } else if (tag) |k| .{ .map = &b.tag, .key = k, .kind = .tag } else null;
         // Bucket coverage (`Cover`): never for a scoped rule, whose match
         // needs its scoping roots.
-        const rule = &self.contents.rules.items[index];
         const t = target orelse {
             // A key every argument of a top-level :is() or :where() names
             // is as selective as one of the compound's own, and more than
             // :link's bucket.
-            if (sharedArgumentKey(&complex.compound)) |shared| return self.fileByArgumentKey(index, shared, false);
+            if (sharedArgumentKey(&complex.compound)) |shared| return fileByArgumentKey(contents, index, shared, false);
             if (has_link) return b.link.append(a, index);
             if (has_heading) return b.heading.append(a, index);
+            const types = argumentTypes(&complex.compound);
+            if (types.len != 0) {
+                for (types.items[0..types.len]) |each| try fileByArgumentKey(contents, index, each, false);
+                return;
+            }
             if (rule.scope == null) rule.cover = Cover.needsOf(&complex.compound, null, "");
-            return b.universal.append(a, index);
+            return (if (in_svg) &b.svg else &b.universal).append(a, index);
         };
         if (rule.scope == null and t.kind != .attribute) rule.cover = Cover.needsOf(&complex.compound, t.kind, t.key);
         const slot = try t.map.getOrPut(a, switch (t.kind) {
-            .id, .class => try self.contents.nameKey(t.key),
+            .id, .class => try contents.nameKey(t.key),
             .attribute, .tag => t.key,
         });
         if (!slot.found_existing) slot.value_ptr.* = .empty;
@@ -1708,11 +2035,12 @@ const Compiler = struct {
     }
 
     /// File rule `index` under `key`, a key its subject compound's :is() or
-    /// :where() arguments share: with the element rules, or with the
-    /// ::before, ::after and ::marker rules (`generated`).
-    fn fileByArgumentKey(self: *Compiler, index: u32, key: BucketKey, generated: bool) Allocator.Error!void {
-        const a = self.contents.allocator;
-        const b = &self.contents.buckets;
+    /// :where() arguments share, or the type of one of them
+    /// (`argumentTypes`): with the element rules, or with the ::before,
+    /// ::after and ::marker rules (`generated`).
+    fn fileByArgumentKey(contents: *Contents, index: u32, key: BucketKey, generated: bool) Allocator.Error!void {
+        const a = contents.allocator;
+        const b = &contents.buckets;
         if (generated) b.generated.filed += 1;
         const map = if (generated) switch (key.kind) {
             .id => &b.generated.id,
@@ -1726,7 +2054,7 @@ const Compiler = struct {
             .tag => &b.tag,
         };
         const value = switch (key.kind) {
-            .id, .class => try self.contents.nameKey(key.value),
+            .id, .class => try contents.nameKey(key.value),
             .attribute, .tag => key.value,
         };
         if (builtin.mode == .debug) try b.argument_keyed.append(a, .{ .index = index, .key = .{ .kind = key.kind, .value = value }, .generated = generated });
@@ -1827,6 +2155,53 @@ fn sharedArgumentKey(compound: *const selector.CompoundSelector) ?BucketKey {
     return keys.best();
 }
 
+/// The types that the arguments of one of `compound`'s top-level :is() or
+/// :where() name, each argument one, where they share no key
+/// (`sharedArgumentKey`): `:is(ul, ol)`, `:where(h1, h2.x)`. An element has one
+/// type, so a rule that is filed under each of them is met once by an element
+/// of one, and never by another, where it was asked of every element
+/// (GitHub #1086). None where an argument names no type, or there are too many.
+///
+/// Stylo files a rule under a key of each argument, of any kind; an element
+/// with two of them would meet the rule twice, which its cascade does not mind.
+fn argumentTypes(compound: *const selector.CompoundSelector) KeySet {
+    for (compound.simple_selectors) |*simple| switch (simple.*) {
+        .PseudoClass => |pseudo| switch (pseudo.kind) {
+            .Is, .Where => |list| {
+                var types: KeySet = .{};
+                if (typesOf(list, 0, &types)) return types;
+            },
+            else => {},
+        },
+        else => {},
+    };
+    return .{};
+}
+
+/// Adds to `out` a type of each argument of `list`. False where one has none, or `out` has no room for it.
+fn typesOf(list: *const selector.SelectorList, depth: u8, out: *KeySet) bool {
+    if (list.selectors.len == 0 or depth == max_argument_depth) return false;
+    for (list.selectors) |*complex| {
+        const compound = &complex.compound;
+        const found = for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .Type => |t| {
+                const key: BucketKey = .{ .kind = .tag, .value = t.lower_name };
+                out.add(key);
+                break out.has(key);
+            },
+            else => {},
+        } else for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .PseudoClass => |pseudo| switch (pseudo.kind) {
+                .Is, .Where => |inner| if (typesOf(inner, depth + 1, out)) break true,
+                else => {},
+            },
+            else => {},
+        } else false;
+        if (!found) return false;
+    }
+    return true;
+}
+
 /// Adds to `out` the keys every argument of `list` names.
 fn sharedKeys(list: *const selector.SelectorList, depth: u8, out: *KeySet) void {
     if (list.selectors.len == 0 or depth == max_argument_depth) return;
@@ -1858,12 +2233,118 @@ fn compoundKeys(compound: *const selector.CompoundSelector, depth: u8, out: *Key
     };
 }
 
-/// What `eachNamed` finds: an attribute's lowercased local name, an ID.
-pub const Named = union(enum) { attribute: []const u8, id: []const u8 };
+/// What the selectors of a sheet's rules name, anywhere in them: all that they can tell of an element's attributes. A style walk leaves the
+/// rest out of the paths by which its elements share their matches (match_sharing.Mentions).
+pub const Names = struct {
+    /// The attributes, by their local names in lower case - the selectors' own strings - each with the number of selectors that ask for its
+    /// value; none ask but for whether an element has it where that is 0.
+    attributes: std.StringHashMapUnmanaged(u32) = .empty,
+    ids: NameFilter = .{},
+    classes: NameFilter = .{},
+    /// Whether one asks for a language, which the `lang` attributes of an element and of those above it say.
+    language: bool = false,
 
-/// `take(context, named)` for every attribute name and ID `complex` names,
-/// in any of its compounds and in their arguments' selectors, until one call
-/// returns false. False when one did.
+    fn of(allocator: Allocator, rules: []const RuleData) Allocator.Error!Names {
+        var names: Names = .{};
+        errdefer names.deinit(allocator);
+        var counted: struct {
+            ids: usize = 0,
+            classes: usize = 0,
+
+            fn take(self: *@This(), named: Named) Allocator.Error!bool {
+                switch (named) {
+                    .id => self.ids += 1,
+                    .class => self.classes += 1,
+                    .attribute, .language => {},
+                }
+                return true;
+            }
+        } = .{};
+        for (rules) |*rule| _ = try eachNamed(rule.complex, &counted, @TypeOf(counted).take);
+        names.ids = try .init(allocator, counted.ids);
+        names.classes = try .init(allocator, counted.classes);
+        const Reader = struct {
+            names: *Names,
+            allocator: Allocator,
+
+            fn take(self: *const @This(), named: Named) Allocator.Error!bool {
+                switch (named) {
+                    .id => |name| self.names.ids.add(foldedHash(name)),
+                    .class => |name| self.names.classes.add(foldedHash(name)),
+                    .language => self.names.language = true,
+                    .attribute => |attribute| {
+                        const slot = try self.names.attributes.getOrPut(self.allocator, attribute.lower_name);
+                        if (!slot.found_existing) slot.value_ptr.* = 0;
+                        if (attribute.matcher != .Presence) slot.value_ptr.* += 1;
+                    },
+                }
+                return true;
+            }
+        };
+        const reader: Reader = .{ .names = &names, .allocator = allocator };
+        for (rules) |*rule| _ = try eachNamed(rule.complex, &reader, Reader.take);
+        return names;
+    }
+
+    fn deinit(self: *Names, allocator: Allocator) void {
+        self.attributes.deinit(allocator);
+        self.ids.deinit(allocator);
+        self.classes.deinit(allocator);
+        self.* = .{};
+    }
+};
+
+/// Names of one kind, two bits each in a field of sixteen bits a name (`KeyFilter`, of the size the sheet asks for): each name that was
+/// added is held, and one in fifty others. By `foldedHash`, so that one field serves a document in quirks mode too, whose names are
+/// compared in any case of their letters.
+pub const NameFilter = struct {
+    /// Words, a power of two of them; none for no names.
+    bits: []u64 = &.{},
+
+    const bits_a_name = 16;
+    /// 8 KB: a sheet of thousands of names has more of them turned to one bit.
+    const most_words = 1024;
+
+    fn init(allocator: Allocator, count: usize) Allocator.Error!NameFilter {
+        if (count == 0) return .{};
+        var words: usize = 1;
+        while (words < most_words and words * 64 < count * bits_a_name) words *= 2;
+        const bits = try allocator.alloc(u64, words);
+        @memset(bits, 0);
+        return .{ .bits = bits };
+    }
+
+    fn deinit(self: *NameFilter, allocator: Allocator) void {
+        if (self.bits.len != 0) allocator.free(self.bits);
+    }
+
+    fn add(self: *NameFilter, hash: u64) void {
+        for ([_]u64{ hash, hash >> 32 }) |half| self.bits[@as(usize, @truncate(half >> 6)) & (self.bits.len - 1)] |= @as(u64, 1) << @as(u6, @truncate(half));
+    }
+
+    pub fn mayHold(self: *const NameFilter, hash: u64) bool {
+        if (self.bits.len == 0) return false;
+        for ([_]u64{ hash, hash >> 32 }) |half| if (self.bits[@as(usize, @truncate(half >> 6)) & (self.bits.len - 1)] >> @as(u6, @truncate(half)) & 1 == 0) return false;
+        return true;
+    }
+};
+
+/// The hash of a class's or an ID's name in ASCII lower case, of a very long one that of its first letters.
+pub fn foldedHash(name: []const u8) u64 {
+    var buffer: [64]u8 = undefined;
+    const head = name[0..@min(name.len, buffer.len)];
+    for (head) |byte| {
+        if (std.ascii.isUpper(byte)) return keyHash(std.ascii.lowerString(&buffer, head));
+    }
+    return keyHash(head);
+}
+
+/// What `eachNamed` finds; `language` for a `:lang()`.
+pub const Named = union(enum) { attribute: *const selector.AttributeSelector, id: []const u8, class: []const u8, language };
+
+/// `take(context, named)` for every attribute, ID and class that `complex`
+/// names and every language it asks for, in any of its compounds and in their
+/// arguments' selectors, until one call returns false. False when one did.
 pub fn eachNamed(complex: *const selector.ComplexSelector, context: anytype, comptime take: fn (@TypeOf(context), Named) Allocator.Error!bool) Allocator.Error!bool {
     if (!try eachNamedIn(&complex.compound, context, take)) return false;
     for (complex.combinators) |*pair| if (!try eachNamedIn(&pair.compound, context, take)) return false;
@@ -1873,22 +2354,30 @@ pub fn eachNamed(complex: *const selector.ComplexSelector, context: anytype, com
 fn eachNamedIn(compound: *const selector.CompoundSelector, context: anytype, comptime take: fn (@TypeOf(context), Named) Allocator.Error!bool) Allocator.Error!bool {
     for (compound.simple_selectors) |*simple| {
         const list: ?*const selector.SelectorList = switch (simple.*) {
-            .Id => |id| {
+            .Id => |*id| {
                 if (!try take(context, .{ .id = id.id })) return false;
                 continue;
             },
+            .Class => |*class| {
+                if (!try take(context, .{ .class = class.class_name })) return false;
+                continue;
+            },
             .Attribute => |attribute| {
-                if (!try take(context, .{ .attribute = attribute.lower_name })) return false;
+                if (!try take(context, .{ .attribute = attribute })) return false;
                 continue;
             },
             .NamespacedAttribute => |namespaced| {
-                if (!try take(context, .{ .attribute = namespaced.attribute.lower_name })) return false;
+                if (!try take(context, .{ .attribute = &namespaced.attribute })) return false;
                 continue;
             },
             .PseudoClass => |pseudo| switch (pseudo.kind) {
                 .Not, .Is, .Where, .Has => |list| list,
                 .NthChild, .NthLastChild, .NthOfType, .NthLastOfType => |pattern| pattern.of,
                 .Host => |list| list,
+                .Lang => {
+                    if (!try take(context, .language)) return false;
+                    continue;
+                },
                 inline else => |payload| other: {
                     // A new pseudo-class that takes selectors is named above.
                     comptime std.debug.assert(@typeInfo(@TypeOf(payload)) != .pointer or @TypeOf(payload) == []const u8 or @TypeOf(payload) == []const []const u8);
@@ -1897,7 +2386,7 @@ fn eachNamedIn(compound: *const selector.CompoundSelector, context: anytype, com
                 },
             },
             .PseudoElement => |pseudo| pseudo.argument,
-            .Class, .Type, .Universal, .NamespaceURI, .Nesting => null,
+            .Type, .Universal, .NamespaceURI, .Nesting => null,
         };
         if (list) |selectors| for (selectors.selectors) |*complex| if (!try eachNamed(complex, context, take)) return false;
     }
@@ -1908,19 +2397,10 @@ fn eachNamedIn(compound: *const selector.CompoundSelector, context: anytype, com
 fn namesStyleAttribute(complex: *const selector.ComplexSelector) bool {
     const Other = struct {
         fn take(_: void, named: Named) Allocator.Error!bool {
-            return named != .attribute or !std.mem.eql(u8, named.attribute, "style");
+            return named != .attribute or !std.mem.eql(u8, named.attribute.lower_name, "style");
         }
     };
     return !(eachNamed(complex, {}, Other.take) catch |err| invariant.unexpected(err, @src()));
-}
-
-fn namesAny(complex: *const selector.ComplexSelector) bool {
-    const stop = struct {
-        fn stop(_: void, _: Named) Allocator.Error!bool {
-            return false;
-        }
-    }.stop;
-    return !(eachNamed(complex, {}, stop) catch |err| invariant.unexpected(err, @src()));
 }
 
 /// ::before, ::after and ::marker: the pseudo-elements that make a box of
@@ -2236,21 +2716,22 @@ test "a sheet's key filter holds every key of its map and turns most others away
     try std.testing.expect(turned >= 900);
 }
 
-test "a sheet keeps the rules that name an attribute or an ID, and eachNamed finds each name (GitHub #667)" {
+test "a sheet's names are those of its selectors, wherever they are in them (GitHub #667, #1086)" {
     const contents = try Contents.parse(testing.allocator,
-        \\.plain > p:hover { color: red }
+        \\.Plain > p:hover { color: red }
         \\[Data-A] { color: red }
         \\.a:not(.b > #one) em { color: red }
-        \\p:is(.a, :where([data-b="1"])) + i { color: red }
-        \\li:nth-child(2 of [data-c]) { color: red }
-        \\li:nth-last-child(2 of #two) { color: red }
+        \\p:is(.c, :where([data-b="1"])) + i { color: red }
+        \\li:nth-child(2 of [data-c^="x"]) { color: red }
+        \\li:nth-last-child(2 of #Two) { color: red }
         \\div:has(> [data-d]) { color: red }
         \\:host([data-e]) { color: red }
         \\::slotted(#three) { color: red }
         \\[*|data-f] { color: red }
         \\#four { & [data-g] { color: red } }
-        \\@scope (#not-a-rules) { .c { color: red } }
-        \\[data-h] i::before { color: red }
+        \\@scope (#not-a-rules) { .d { color: red } }
+        \\@media print { .e [data-b~="2"] { color: red } }
+        \\[data-h][style] i:not(:lang(fr))::before { color: red }
     , .{});
     defer contents.destroy();
     const Found = struct {
@@ -2258,8 +2739,10 @@ test "a sheet keeps the rules that name an attribute or an ID, and eachNamed fin
 
         fn take(self: *@This(), named: Named) Allocator.Error!bool {
             switch (named) {
-                .attribute => |name| try self.text.print(testing.allocator, "[{s}] ", .{name}),
+                .attribute => |attribute| try self.text.print(testing.allocator, "[{s}] ", .{attribute.lower_name}),
                 .id => |id| try self.text.print(testing.allocator, "#{s} ", .{id}),
+                .class => |class| try self.text.print(testing.allocator, ".{s} ", .{class}),
+                .language => try self.text.appendSlice(testing.allocator, ":lang "),
             }
             return true;
         }
@@ -2267,11 +2750,29 @@ test "a sheet keeps the rules that name an attribute or an ID, and eachNamed fin
     var found: Found = .{};
     defer found.text.deinit(testing.allocator);
     // The nested rule names its own attribute, then what its `&` stands for.
-    for (contents.naming.items) |index| try testing.expect(try eachNamed(contents.rules.items[index].complex, &found, Found.take));
-    try testing.expectEqualStrings("[data-a] #one [data-b] [data-c] #two [data-d] [data-e] #three [data-f] #four [data-g] #four [data-h] ", found.text.items);
-    // Every other rule names none.
-    for (contents.rules.items, 0..) |*rule, index| {
-        const kept = std.mem.indexOfScalar(u32, contents.naming.items, @intCast(index)) != null;
-        try testing.expectEqual(kept, namesAny(rule.complex));
+    for (contents.rules.items) |*rule| try testing.expect(try eachNamed(rule.complex, &found, Found.take));
+    try testing.expectEqualStrings(".Plain [data-a] .a #one .b .c [data-b] [data-c] #Two [data-d] [data-e] #three [data-f] #four [data-g] #four .d [data-b] .e :lang [data-h] [style] ", found.text.items);
+    try testing.expect(contents.names_style and !contents.names.language);
+
+    try testing.expectEqual(@as(u32, 0), contents.names.attributes.count());
+    try contents.readNames();
+    const names = &contents.names;
+    try testing.expect(names.language);
+    // How many ask for the value of each.
+    for ([_][]const u8{ "data-a", "data-b", "data-c", "data-d", "data-e", "data-f", "data-g", "data-h", "style" }, [_]u32{ 0, 2, 1, 0, 0, 0, 0, 0, 0 }) |name, values|
+        try testing.expectEqual(@as(?u32, values), names.attributes.get(name));
+    try testing.expectEqual(@as(u32, 9), names.attributes.count());
+    // In any case of their letters, and hardly another.
+    for ([_][]const u8{ "plain", "PLAIN", "a", "b", "c", "d", "e" }) |class| try testing.expect(names.classes.mayHold(foldedHash(class)));
+    for ([_][]const u8{ "one", "two", "Two", "three", "four" }) |id| try testing.expect(names.ids.mayHold(foldedHash(id)));
+    var held: usize = 0;
+    for (0..1000) |i| {
+        var buffer: [16]u8 = undefined;
+        const other = foldedHash(try std.fmt.bufPrint(&buffer, "other-{d}", .{i}));
+        held += @intFromBool(names.classes.mayHold(other)) + @as(usize, @intFromBool(names.ids.mayHold(other)));
     }
+    try testing.expect(held <= 100);
+    // A name with more letters than are hashed, in both cases.
+    const long: [100]u8 = @splat('A');
+    try testing.expectEqual(foldedHash(&long), foldedHash(&@as([100]u8, @splat('a'))));
 }

@@ -110,6 +110,15 @@ pub const ActivePointers = struct {
     count: usize = 0,
 };
 
+/// A top-level traversable's pointer lock (`BrowsingContext.pointer_lock`; Pointer Lock 2, "the pointer lock state"), which
+/// html.pointer_lock keeps: null while nothing in the tab has the lock.
+pub const PointerLock = struct {
+    /// The node document of "the pointer-lock target", which knows the element.
+    document: ?ActivePointers.Ref = null,
+    /// "The pointer-lock options".
+    unadjusted: bool = false,
+};
+
 const joint_history = @import("../navigation/joint_history.zig");
 const JointHistory = joint_history.JointHistory;
 const traversal_queue = @import("../navigation/traversal_queue.zig");
@@ -794,6 +803,9 @@ pub const BrowsingContext = struct {
     /// no active pointer of another, and Element.setPointerCapture() in one
     /// never captures another's. Holds no heap memory.
     active_pointers: ActivePointers = .{},
+    /// Which document of this top-level traversable has the pointer locked
+    /// (html.pointer_lock).
+    pointer_lock: PointerLock = .{},
 
     /// The type of `pending_edits`, for html.focus.
     pub const PendingEditsTable = PendingEdits;

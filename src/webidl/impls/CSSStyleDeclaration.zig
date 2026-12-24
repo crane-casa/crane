@@ -88,7 +88,7 @@ pub const InternalState = struct {
         /// 1,400 instructions of the 13,500 a call costs (GitHub #598).
         computed: Computed,
         /// The rule whose block this is, held.
-        rule: *dom.style.Rule,
+        rule: dom.style.objects.View,
         /// A block of the object's own, made for it. It carries the
         /// allocator it was made with.
         detached: *DeclarationBlock,
@@ -153,7 +153,7 @@ pub const InternalState = struct {
                 computed.rare = null;
                 computed.element.release(instance, element_slot);
             },
-            .rule => |held| held.unref(),
+            .rule => |*view| view.end(),
             .detached => |block| {
                 const allocator = block.allocator;
                 block.deinit();
@@ -165,10 +165,16 @@ pub const InternalState = struct {
     /// runtime.VTable.trace_held_nodes (the wrapper redesign's P6, design
     /// 4.4 "Holders"): a computed declaration's element, in the collector's
     /// atomic pause (Blink's CSSComputedStyleDeclaration::Trace visits its
-    /// element_). Makes no wrapper.
+    /// element_), and with a rule's the objects of the rule's sheet
+    /// (StyleRuleCSSStyleDeclaration::Trace visits its parent_rule_). Makes no
+    /// wrapper.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *@import("engine").Tracer) void {
         const self = Own.get(instance) orelse return;
-        if (self.kind == .computed) self.kind.computed.element.trace(tracer);
+        switch (self.kind) {
+            .computed => |*computed| computed.element.trace(tracer),
+            .rule => |*view| dom.style.objects.traceRule(view.rule.?, tracer),
+            .inline_style, .detached => {},
+        }
     }
 
     /// An inline declaration's element, while it lives.
@@ -181,7 +187,7 @@ pub const InternalState = struct {
 
     /// The rule of a rule's declaration block.
     fn ruleOf(self: *const InternalState) ?*dom.style.Rule {
-        return if (self.kind == .rule) self.kind.rule else null;
+        return if (self.kind == .rule) self.kind.rule.rule else null;
     }
 };
 
@@ -220,9 +226,8 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
         internal.* = .{ .kind = .{ .computed = computed } };
         internal.kind.computed.element.take(instance, target.element, element_slot);
     } else if (@hasField(@TypeOf(args), "rule_block_of")) {
-        const rule: *dom.style.Rule = args.rule_block_of;
-        rule.ref();
-        internal.* = .{ .kind = .{ .rule = rule } };
+        internal.* = .{ .kind = .{ .rule = undefined } };
+        try internal.kind.rule.begin(instance, args.rule_block_of, .declarations);
     } else {
         // `detached`: a block of its own.
         const block = try allocator.create(DeclarationBlock);
@@ -249,7 +254,7 @@ fn writableBlock(internal: *InternalState) !?*DeclarationBlock {
             const owner = internal.inlineOwner() orelse break :blk null;
             break :blk try dom.style.inline_style.blockOf(owner);
         },
-        .rule => |rule| try rule.block(),
+        .rule => |*view| try view.rule.?.block(),
         .computed => null,
     };
 }

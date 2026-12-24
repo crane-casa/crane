@@ -11,6 +11,9 @@
 //! - find exactly the fields the row names moved. A write whose own move is
 //!   left out fails its row, even where another write in the same turn moved
 //!   something else.
+//! `dom_version` leaves out the changes that no style reads (GitHub #1148):
+//! an attribute of a style element, which has no style of its own, is one, and
+//! what it does to the sheet moves another field.
 //! `style_serial` is not compared: it moves whenever any style of the realm
 //! is resolved, so it would hide a write that moves nothing of its own (its
 //! own row is the last test's).
@@ -289,15 +292,15 @@ test "a write to a sheet moves the stamp: rules, their declarations, selectors a
     defer p.close();
     try p.run("window.sheet = document.styleSheets[0]; window.adopted = new CSSStyleSheet(); window.rule = (s) => [...sheet.cssRules].find((r) => r.selectorText == s || r.conditionText == s)");
     try p.expectRows(&.{
-        .{ .id = "r1", .before = red, .write = "sheet.insertRule('#r1 { color: rgb(2, 2, 2) }', sheet.cssRules.length)", .after = blue, .moves = "generation" },
-        .{ .id = "r2", .before = blue, .write = "sheet.deleteRule(1)", .after = red, .moves = "generation" },
-        .{ .id = "r3", .before = red, .write = "rule('#r3').style.color = 'rgb(2, 2, 2)'", .after = blue, .moves = "generation" },
+        .{ .id = "r1", .before = red, .write = "sheet.insertRule('#r1 { color: rgb(2, 2, 2) }', sheet.cssRules.length)", .after = blue, .moves = "rules_epoch" },
+        .{ .id = "r2", .before = blue, .write = "sheet.deleteRule(1)", .after = red, .moves = "rules_epoch" },
+        .{ .id = "r3", .before = red, .write = "rule('#r3').style.color = 'rgb(2, 2, 2)'", .after = blue, .moves = "rules_epoch" },
         .{ .id = "r4", .before = red, .write = "rule('.r4').selectorText = '#r4'", .after = blue, .moves = "generation" },
         .{ .id = "r5", .before = red, .write = "rule('print').media.mediaText = 'all'", .after = blue, .moves = "generation" },
         .{ .id = "r6", .before = blue, .write = "$('s6').sheet.disabled = true", .after = red, .moves = "generation" },
         .{ .id = "r6", .before = red, .write = "$('s6').sheet.disabled = false", .after = blue, .moves = "rules_epoch" },
         .{ .id = "r7", .before = red, .write = "$('s7').textContent = '#r7 { color: rgb(2, 2, 2) }'", .after = blue, .moves = "dom_version rules_epoch" },
-        .{ .id = "r13", .before = red, .write = "$('s13').media = 'all'", .after = blue, .moves = "dom_version rules_epoch" },
+        .{ .id = "r13", .before = red, .write = "$('s13').media = 'all'", .after = blue, .moves = "rules_epoch" },
         .{ .id = "r8", .before = red, .write = "adopted.replaceSync('#r8 { color: rgb(2, 2, 2) }'); document.adoptedStyleSheets = [adopted]", .after = blue, .moves = "rules_epoch" },
         .{ .id = "r9", .before = red, .write = "adopted.replaceSync('#r9 { color: rgb(2, 2, 2) }')", .after = blue, .moves = "generation" },
         .{ .id = "r9", .before = blue, .write = "document.adoptedStyleSheets = []", .after = red, .moves = "rules_epoch" },
@@ -326,7 +329,7 @@ test "a write to a shadow tree moves the stamp: its sheet, its adopted sheets, a
     );
     try p.expectRows(&.{
         .{ .id = "in2", .before = red, .write = "s2.querySelector('style').textContent = 'span { color: rgb(2, 2, 2) }'", .after = blue, .moves = "dom_version rules_epoch" },
-        .{ .id = "in2", .before = blue, .write = "s2.querySelector('style').sheet.cssRules[0].style.color = 'rgb(1, 1, 1)'", .after = red, .moves = "generation" },
+        .{ .id = "in2", .before = blue, .write = "s2.querySelector('style').sheet.cssRules[0].style.color = 'rgb(1, 1, 1)'", .after = red, .moves = "rules_epoch" },
         .{ .id = "in2", .before = red, .write = "adopted.replaceSync('span { color: rgb(2, 2, 2) !important }'); s2.adoptedStyleSheets = [adopted]", .after = blue, .moves = "rules_epoch" },
         .{ .id = "in2", .before = blue, .write = "s2.adoptedStyleSheets = []", .after = red, .moves = "rules_epoch" },
         .{ .id = "h2", .before = red, .write = "s2.querySelector('style').textContent = ':host { color: rgb(2, 2, 2) !important }'", .after = blue, .moves = "dom_version rules_epoch" },

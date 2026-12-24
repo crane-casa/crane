@@ -7,6 +7,7 @@
 //! Spec: https://fetch.spec.whatwg.org/#concept-header-list
 
 const std = @import("std");
+const invariant = @import("invariant");
 const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const parsing = @import("parsing.zig");
@@ -22,21 +23,26 @@ pub const Header = struct {
     /// Header value
     value: []const u8,
 
-    /// Create a header with owned copies of name and value.
+    /// Create a header with owned copies of name and value, in one block:
+    /// the name, and right behind it the value. Nobody frees one of them.
     pub fn init(allocator: Allocator, name: []const u8, value: []const u8) !Header {
-        const owned_name = try allocator.dupe(u8, name);
-        errdefer allocator.free(owned_name);
-        const owned_value = try allocator.dupe(u8, value);
-        return .{
-            .name = owned_name,
-            .value = owned_value,
-        };
+        const bytes = try allocator.alloc(u8, name.len + value.len);
+        @memcpy(bytes[0..name.len], name);
+        @memcpy(bytes[name.len..], value);
+        return .{ .name = bytes[0..name.len], .value = bytes[name.len..] };
     }
 
     /// Free the header's owned memory
     pub fn deinit(self: *Header, allocator: Allocator) void {
-        allocator.free(self.name);
-        allocator.free(self.value);
+        invariant.assert(self.value.ptr == self.name.ptr + self.name.len, @src());
+        allocator.free(self.name.ptr[0 .. self.name.len + self.value.len]);
+    }
+
+    /// Another value for the same name. As it was where there is no memory.
+    fn setValue(self: *Header, allocator: Allocator, value: []const u8) !void {
+        const changed = try Header.init(allocator, self.name, value);
+        self.deinit(allocator);
+        self.* = changed;
     }
 
     /// Clone this header
@@ -297,10 +303,7 @@ pub const HeaderList = struct {
         while (i < self.entries.items.len) {
             if (std.ascii.eqlIgnoreCase(self.entries.items[i].name, name)) {
                 if (!found_first) {
-                    // Keep the old entry valid if replacement allocation fails.
-                    const replacement = try self.allocator.dupe(u8, value);
-                    self.allocator.free(self.entries.items[i].value);
-                    self.entries.items[i].value = replacement;
+                    try self.entries.items[i].setValue(self.allocator, value);
                     self.changes +%= 1;
                     found_first = true;
                     i += 1;
@@ -328,13 +331,9 @@ pub const HeaderList = struct {
         for (self.entries.items) |*header| {
             if (std.ascii.eqlIgnoreCase(header.name, name)) {
                 // Combine: existing value + ", " + new value
-                const new_value = try std.fmt.allocPrint(
-                    self.allocator,
-                    "{s}, {s}",
-                    .{ header.value, value },
-                );
-                self.allocator.free(header.value);
-                header.value = new_value;
+                const combined = try std.mem.concat(self.allocator, u8, &.{ header.value, ", ", value });
+                defer self.allocator.free(combined);
+                try header.setValue(self.allocator, combined);
                 self.changes +%= 1;
                 return;
             }

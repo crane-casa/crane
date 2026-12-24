@@ -29,6 +29,7 @@ const layout_reads = @import("layout_reads.zig");
 const scrolling = @import("scrolling.zig");
 const user_scroll = @import("user_scroll.zig");
 
+const types = dom.event_listener_types;
 const Instance = runtime.Instance;
 const Link = dom.same_object.Link;
 const Rect = platform.Rect;
@@ -180,16 +181,15 @@ pub fn moved(field: *Instance) void {
     if (!has_layout) return;
     const carets = runtime.BrowserScope.ofInstance(field).of(Carets) catch return;
     carets.last = null;
-    if (isHeard(field, "scroll") or isHeard(field, "scrollend")) bringInto(field, .nearest) else carets.note(field);
+    if (isHeard(field, types.known("scroll")) or isHeard(field, types.known("scrollend"))) bringInto(field, .nearest) else carets.note(field);
     caret_view.moved(field);
 }
 
 /// Whether anybody may hear an event of `event_type` that is fired at `field` and does not bubble: a
 /// listener of its own, or one that captures around it. No is exact. (Most pages listen to their
 /// window's scroll: that is not this.)
-fn isHeard(field: *Instance, event_type: []const u8) bool {
-    const types = dom.event_listener_types;
-    if (types.hasListenersOfType(field, event_type)) return true;
+fn isHeard(field: *Instance, event_type: *const types.Key) bool {
+    if (types.hears(field, event_type)) return true;
     var node = dom.instance_bridge.getNodeBase(field) orelse return false;
     while (node.parent_node) |parent| {
         // The way may go through a slot of its tree.

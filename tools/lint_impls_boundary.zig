@@ -49,12 +49,18 @@
 //! binding map" below): strictly for interfaces, namespaces and helpers, and as
 //! a ratchet over tools/impls_naming_baseline.txt for mixin impls.
 //!
+//! And that an impl's setter of a reflected attribute says why it is there (see
+//! "Setters of reflected attributes" below), with no baseline.
+//!
 //! And it ratchets unchecked state reads (see "Unchecked state reads" below):
 //! `X.getState(State).own._internal` read outside an impl's own init/deinit,
 //! per file and function, over tools/impls_unchecked_state_baseline.txt.
 //!
 //! Those two are ratchets, which only go down: `-- --update` records a
 //! lowered baseline and refuses an increase.
+//!
+//! And it refuses, with no baseline, an object's end that asks whether there is
+//! an engine (see "What an end may not ask" below).
 
 const std = @import("std");
 // stdout as a stream: Zig 0.17's positional File.writer overwrites a shared log.
@@ -738,6 +744,75 @@ pub fn unroutedFunctions(gpa: std.mem.Allocator, mixin: []const u8, text: []cons
 }
 
 // ---------------------------------------------------------------------------
+// Setters of reflected attributes
+// ---------------------------------------------------------------------------
+//
+// A [Reflect] attribute's setter steps are "set the content attribute" (HTML
+// 2.6.1), which its generated interface does by itself where the impl has no
+// setter. One that an impl has does the same another way, and keeps the
+// attribute off the direct path (dom.reflection.directSetter): thirty did,
+// and `a.rel = 'noopener'` took three times what `a.target = '_blank'` does
+// (GitHub #963). So a setter that an impl has for such an attribute says why,
+// in a line of the comment right above it:
+//
+//     // own setter: a size is limited to positive numbers
+//     pub fn set_size(instance: *runtime.Instance, value: u32) anyerror!void {
+
+const own_setter_marker = "// own setter: ";
+
+/// The setters that `generated`, an interface's or a mixin's file, writes
+/// itself where the impl has none: the line that asks for the impl's stands in
+/// front of a `reflection.set`.
+pub fn reflectingSetters(gpa: std.mem.Allocator, generated: []const u8) !std.ArrayList([]const u8) {
+    var out: std.ArrayList([]const u8) = .empty;
+    errdefer out.deinit(gpa);
+    const asks = "Impl, \"set_";
+    var asked: []const u8 = "";
+    var lines = std.mem.splitScalar(u8, generated, '\n');
+    while (lines.next()) |raw| {
+        const code = codeOf(raw);
+        if (asked.len != 0 and std.mem.indexOf(u8, code, "reflection.set(") != null) try appendName(gpa, &out, asked);
+        asked = "";
+        const at = std.mem.indexOf(u8, code, asks) orelse continue;
+        if (std.mem.indexOf(u8, code, "return try ") != null) asked = identAt(code, at + asks.len - "set_".len);
+    }
+    return out;
+}
+
+/// The setters that `text`, an impl's file, has of `reflecting` with no word
+/// why.
+pub fn unexplainedSetters(gpa: std.mem.Allocator, text: []const u8, reflecting: []const []const u8) !std.ArrayList(ApiFn) {
+    var out: std.ArrayList(ApiFn) = .empty;
+    errdefer out.deinit(gpa);
+    if (reflecting.len == 0) return out;
+    var fns = try apiFunctions(gpa, text);
+    defer fns.deinit(gpa);
+    for (fns.items) |f| {
+        if (contains(reflecting, f.name) and !saysWhy(text, f.line)) try out.append(gpa, f);
+    }
+    return out;
+}
+
+/// Whether a line of the comment that ends right above `line`, counted from
+/// 1, is an own setter's.
+fn saysWhy(text: []const u8, line: u32) bool {
+    var said = false;
+    var number: u32 = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        number += 1;
+        if (number == line) return said;
+        const trimmed = std.mem.trim(u8, raw, " \t");
+        if (!std.mem.startsWith(u8, trimmed, "//")) {
+            said = false;
+        } else if (std.mem.startsWith(u8, trimmed, own_setter_marker)) {
+            said = trimmed.len > own_setter_marker.len;
+        }
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
 // Unchecked state reads
 // ---------------------------------------------------------------------------
 //
@@ -792,43 +867,66 @@ fn declaredFunction(trimmed: []const u8) ?[]const u8 {
     return name;
 }
 
+/// A file's lines without their comments, each with the function it is in
+/// (`(top level)` outside any). Functions are found by their `fn` line and
+/// closed by the `}` at that line's indentation (zig fmt's layout); a function
+/// inside another is its own.
+const FunctionLines = struct {
+    gpa: std.mem.Allocator,
+    lines: std.mem.SplitIterator(u8, .scalar),
+    number: u32 = 0,
+    open: std.ArrayList(Open) = .empty,
+    /// The function that the line before began and ended.
+    one_line: bool = false,
+
+    const Open = struct { indent: usize, name: []const u8 };
+    const Line = struct { number: u32, function: []const u8, code: []const u8, trimmed: []const u8 };
+
+    fn of(gpa: std.mem.Allocator, text: []const u8) FunctionLines {
+        return .{ .gpa = gpa, .lines = std.mem.splitScalar(u8, text, '\n') };
+    }
+
+    fn deinit(self: *FunctionLines) void {
+        self.open.deinit(self.gpa);
+    }
+
+    fn next(self: *FunctionLines) !?Line {
+        if (self.one_line) _ = self.open.pop();
+        self.one_line = false;
+        while (self.lines.next()) |raw| {
+            self.number += 1;
+            const code = codeOf(raw);
+            const trimmed = std.mem.trim(u8, code, " \t\r");
+            const indent = code.len - std.mem.trimStart(u8, code, " ").len;
+            if (self.open.items.len > 0 and std.mem.startsWith(u8, trimmed, "}") and indent == self.open.items[self.open.items.len - 1].indent) {
+                _ = self.open.pop();
+                continue;
+            }
+            if (declaredFunction(trimmed)) |name| {
+                // A declaration without a body (`fn f() void;`) opens nothing; a
+                // body on the same line closes on it.
+                if (!std.mem.endsWith(u8, trimmed, ";")) {
+                    try self.open.append(self.gpa, .{ .indent = indent, .name = name });
+                    self.one_line = std.mem.endsWith(u8, trimmed, "}");
+                }
+            }
+            const function = if (self.open.items.len > 0) self.open.items[self.open.items.len - 1].name else "(top level)";
+            return .{ .number = self.number, .function = function, .code = code, .trimmed = trimmed };
+        }
+        return null;
+    }
+};
+
 /// Each `.getState(T).own._internal` read in `text`, outside the own
-/// lifetime functions. Functions are found by their `fn` line and closed by
-/// the `}` at that line's indentation (zig fmt's layout); a function inside
-/// another is its own.
+/// lifetime functions.
 pub fn uncheckedStateReads(gpa: std.mem.Allocator, text: []const u8) !std.ArrayList(StateRead) {
     var out: std.ArrayList(StateRead) = .empty;
     errdefer out.deinit(gpa);
-    const Open = struct { indent: usize, name: []const u8 };
-    var open: std.ArrayList(Open) = .empty;
-    defer open.deinit(gpa);
-
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    var number: u32 = 0;
-    while (lines.next()) |raw| {
-        number += 1;
-        const code = codeOf(raw);
-        const trimmed = std.mem.trim(u8, code, " \t\r");
-        const indent = code.len - std.mem.trimStart(u8, code, " ").len;
-        if (open.items.len > 0 and std.mem.startsWith(u8, trimmed, "}") and indent == open.items[open.items.len - 1].indent) {
-            _ = open.pop();
-            continue;
-        }
-        var one_line = false;
-        if (declaredFunction(trimmed)) |name| {
-            // A declaration without a body (`fn f() void;`) opens nothing; a
-            // body on the same line closes on it.
-            if (!std.mem.endsWith(u8, trimmed, ";")) {
-                try open.append(gpa, .{ .indent = indent, .name = name });
-                one_line = std.mem.endsWith(u8, trimmed, "}");
-            }
-        }
-        defer if (one_line) {
-            _ = open.pop();
-        };
-
-        const function = if (open.items.len > 0) open.items[open.items.len - 1].name else "(top level)";
-        if (contains(&own_lifetime_functions, function)) continue;
+    var lines = FunctionLines.of(gpa, text);
+    defer lines.deinit();
+    while (try lines.next()) |line| {
+        const code = line.code;
+        if (contains(&own_lifetime_functions, line.function)) continue;
         var from: usize = 0;
         while (std.mem.indexOfPos(u8, code, from, ".getState(")) |at| {
             from = at + 1;
@@ -855,8 +953,43 @@ pub fn uncheckedStateReads(gpa: std.mem.Allocator, text: []const u8) !std.ArrayL
             // A write is not a read: `... = x`, not `... == x`.
             const rest = std.mem.trimStart(u8, code[end..], " ");
             if (rest.len > 0 and rest[0] == '=' and (rest.len == 1 or rest[1] != '=')) continue;
-            try out.append(gpa, .{ .line = number, .function = function, .code = trimmed });
+            try out.append(gpa, .{ .line = line.number, .function = line.function, .code = line.trimmed });
         }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// What an end may not ask
+// ---------------------------------------------------------------------------
+//
+// An object's end - a `deinit` or `deinitOwn` of src/ - may not ask
+// `hasEngine()`. The answer is "no" in a context that never had an engine,
+// where nothing has a wrapper and an owner frees what it made - and in a realm
+// that the collector took, where each child has a record that ends it, before
+// its owner or after. A DataTransfer that freed its lists by that answer freed
+// them a second time (docs/lessons/
+// architecture-an-end-asks-what-was-done-not-what-is-there.md).
+//
+// What an end needs to know was known when the child was made, and is noted
+// then: `traces_items` there, same_object.KeptChild's `traced`, the `traced` of
+// a DataTransferItemList. To let go of an edge it need know nothing:
+// engine.forgetTracedChild answers for every context. Where it is the realm
+// that matters, ContextData.everHadEngine tells the two apart.
+
+const end_functions = [_][]const u8{ "deinit", "deinitOwn" };
+
+/// Each `hasEngine()` in an end of `text`.
+pub fn engineAskedAtEnd(gpa: std.mem.Allocator, text: []const u8) !std.ArrayList(StateRead) {
+    var out: std.ArrayList(StateRead) = .empty;
+    errdefer out.deinit(gpa);
+    var lines = FunctionLines.of(gpa, text);
+    defer lines.deinit();
+    while (try lines.next()) |line| {
+        if (!contains(&end_functions, line.function)) continue;
+        const at = std.mem.indexOf(u8, line.code, ".hasEngine()") orelse continue;
+        if (inString(line.code, at)) continue;
+        try out.append(gpa, .{ .line = line.number, .function = line.function, .code = line.trimmed });
     }
     return out;
 }
@@ -968,6 +1101,8 @@ pub fn main(init: std.process.Init) !void {
     // Unchecked state reads, per `path function`.
     var unchecked: Counts = .empty;
     var unchecked_sites = std.StringHashMapUnmanaged(std.ArrayList(Reference)).empty;
+    // Ends that ask whether there is an engine.
+    var asked_at_end: std.ArrayList(struct { path: []const u8, ask: StateRead }) = .empty;
     for ([_][]const u8{ "src", "tests", "tools" }) |root| {
         var src = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
         defer src.close(io);
@@ -988,6 +1123,10 @@ pub fn main(init: std.process.Init) !void {
                 if (!site.found_existing) site.value_ptr.* = .empty;
                 try site.value_ptr.append(arena, .{ .line = read.line, .impl = "getState", .member = read.function, .code = read.code });
             }
+            if (std.mem.startsWith(u8, path, "src/")) {
+                const asked = try engineAskedAtEnd(arena, text);
+                for (asked.items) |ask| try asked_at_end.append(arena, .{ .path = path, .ask = ask });
+            }
             const refs = (try scanFile(arena, path, text)).?;
             for (refs.items) |ref| {
                 try routed.put(arena, try std.fmt.allocPrint(arena, "{s}.{s}", .{ ref.impl, ref.member }), {});
@@ -1006,6 +1145,8 @@ pub fn main(init: std.process.Init) !void {
     // for helpers; a ratchet for mixin impls.
     var name_misuse: std.ArrayList(struct { path: []const u8, violation: NameViolation }) = .empty;
     var unrouted: Counts = .empty;
+    // The setters of reflected attributes that say nothing of why they are there.
+    var own_setters: std.ArrayList(struct { path: []const u8, setter: ApiFn }) = .empty;
     {
         var dir = try std.Io.Dir.cwd().openDir(io, "src/webidl/impls", .{ .iterate = true });
         defer dir.close(io);
@@ -1029,6 +1170,9 @@ pub fn main(init: std.process.Init) !void {
             if (kind == .bound_type) {
                 const generated = try std.Io.Dir.cwd().readFileAlloc(io, generated_path.?, arena, .limited(16 << 20));
                 bound = try boundNames(arena, name, generated);
+                const reflecting = try reflectingSetters(arena, generated);
+                const own = try unexplainedSetters(arena, text, reflecting.items);
+                for (own.items) |setter| try own_setters.append(arena, .{ .path = path, .setter = setter });
             }
             const found = try nameViolations(arena, kind, text, bound.items);
             for (found.items) |v| try name_misuse.append(arena, .{ .path = path, .violation = v });
@@ -1079,6 +1223,40 @@ pub fn main(init: std.process.Init) !void {
             \\- mean "exposed to script" and nothing else (AGENTS.md "Names are the
             \\binding map"). Name a helper in camelCase; delete a function nothing
             \\binds; if the IDL says it should be bound, fix the codegen.
+            \\
+        , .{});
+        try out.flush();
+        std.process.exit(1);
+    }
+
+    // Strict too: the answer has two meanings, and an end needs one.
+    if (asked_at_end.items.len > 0) {
+        try out.print("ends: {d} ask(s) whether there is an engine.\n\n", .{asked_at_end.items.len});
+        for (asked_at_end.items) |a| try out.print("  {s}:{d}: {s}: {s}\n", .{ a.path, a.ask.line, a.ask.function, a.ask.code });
+        try out.print(
+            \\
+            \\`hasEngine()` is false in a context that never had an engine, where an
+            \\owner frees what it made, and in a realm that the collector took, where
+            \\each child has a record that ends it: an end that frees by the answer
+            \\frees a second time (src/AGENTS.md "Zig side"). Note what is done when it
+            \\is done - whether an edge was drawn to the child - and read that at the
+            \\end; let go of an edge without asking (engine.forgetTracedChild); ask
+            \\`everHadEngine()` where it is the context that decides.
+            \\
+        , .{});
+        try out.flush();
+        std.process.exit(1);
+    }
+
+    if (own_setters.items.len > 0) {
+        try out.print("reflected attributes: {d} hand-written setter(s) with no word why.\n\n", .{own_setters.items.len});
+        for (own_setters.items) |own| try out.print("  {s}:{d}: {s}\n", .{ own.path, own.setter.line, own.setter.name });
+        try out.print(
+            \\
+            \\The generated interface sets the content attribute of a [Reflect] attribute
+            \\by itself, and on the direct path; a setter in the impl keeps it off that
+            \\path. Delete it, or say in the comment right above it what the attribute's
+            \\setter steps have beside that: `// own setter: <why>`.
             \\
         , .{});
         try out.flush();
@@ -1722,6 +1900,60 @@ test "nothing binds a helper; a mixin's public names are left to the ratchet" {
     try testing.expectEqual(NameViolation.Reason.private, mixin.items[0].reason);
 }
 
+test "a setter that the generated file reflects by itself is found, and one of an event handler or with steps of its own is not" {
+    const generated =
+        \\const AImpl = @import("impls").A;
+        \\pub fn set_rel(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
+        \\    if (comptime @hasDecl(AImpl, "set_rel")) return try AImpl.set_rel(instance, value);
+        \\    try reflection.set(runtime.DOMString, instance, .{ .name = "rel" }, value);
+        \\}
+        \\pub fn set_onclick(instance: *runtime.Instance, value: Handler) anyerror!void {
+        \\    if (comptime @hasDecl(AImpl, "set_onclick")) return try AImpl.set_onclick(instance, value);
+        \\    try event_handlers.set(instance, "click", value);
+        \\}
+        \\pub fn set_text(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
+        \\    try AImpl.set_text(instance, value);
+        \\}
+        \\// if (comptime @hasDecl(AImpl, "set_rev")) return try AImpl.set_rev(instance, value);
+        \\//     try reflection.set(runtime.DOMString, instance, .{ .name = "rev" }, value);
+        \\
+    ;
+    var found = try reflectingSetters(testing.allocator, generated);
+    defer found.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 1), found.items.len);
+    try testing.expectEqualStrings("set_rel", found.items[0]);
+}
+
+test "an impl's setter of a reflected attribute says why right above it" {
+    const text =
+        \\/// Setter for rel.
+        \\pub fn set_rel(i: *I, v: S) !void {}
+        \\/// Setter for size
+        \\// own setter: limited to positive numbers
+        \\pub fn set_size(i: *I, v: u32) !void {}
+        \\// own setter: said of the one below, and not of the next
+        \\/// (With more behind it.)
+        \\pub fn set_min(i: *I, v: S) !void {}
+        \\
+        \\pub fn set_max(i: *I, v: S) !void {}
+        \\// own setter:
+        \\pub fn set_step(i: *I, v: S) !void {}
+        \\pub fn set_text(i: *I, v: S) !void {}
+        \\
+    ;
+    var found = try unexplainedSetters(testing.allocator, text, &.{ "set_rel", "set_size", "set_min", "set_max", "set_step" });
+    defer found.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 3), found.items.len);
+    for ([_][]const u8{ "set_rel", "set_max", "set_step" }, [_]u32{ 2, 10, 12 }, found.items) |name, line, one| {
+        try testing.expectEqualStrings(name, one.name);
+        try testing.expectEqual(line, one.line);
+    }
+    // Of an impl whose generated file reflects nothing by itself nothing is asked.
+    var none = try unexplainedSetters(testing.allocator, text, &.{});
+    defer none.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), none.items.len);
+}
+
 test "a mixin function is routed only when some code calls it" {
     const text =
         \\pub fn call_append(i: *I) !void {}
@@ -1983,6 +2215,51 @@ test "unchecked state reads: a function ends at its brace, a nested one is its o
     var reads = try uncheckedStateReads(testing.allocator, text);
     defer reads.deinit(testing.allocator);
     try expectReads(reads.items, &.{ "4:later", "9:quick", "11:(top level)", "13:(test)" });
+}
+
+// ---------------------------------------------------------------------------
+// What an end may not ask
+// ---------------------------------------------------------------------------
+
+test "an end that asks whether there is an engine is named, whichever way it asks" {
+    const text =
+        \\pub fn deinitOwn(instance: *runtime.Instance) void {
+        \\    const internal = getInternal(instance) orelse return;
+        \\    if (instance.ctx.hasEngine()) engine.forgetTracedChild(instance, slot) else runtime.Instance.deinit(internal.list);
+        \\}
+        \\pub const Map = struct {
+        \\    pub fn deinit(self: *Map) void {
+        \\        const live = self.owner.ctx.hasEngine();
+        \\        for (self.entries.items) |entry| if (live) self.forget(entry.id);
+        \\    }
+        \\};
+        \\pub fn deinit(instance: *runtime.Instance) void { transition(instance).deinit(instance.ctx.hasEngine()); }
+    ;
+    var asked = try engineAskedAtEnd(testing.allocator, text);
+    defer asked.deinit(testing.allocator);
+    try expectReads(asked.items, &.{ "3:deinitOwn", "7:deinit", "11:deinit" });
+}
+
+test "an end may ask what it did, and whether there ever was an engine; steps that are no end may ask what is there" {
+    const text =
+        \\pub fn deinitOwn(instance: *runtime.Instance) void {
+        \\    if (internal.traces_items) engine.forgetTracedChild(instance, slot) else runtime.Instance.deinit(internal.items);
+        \\    // `instance.ctx.hasEngine()` is false in a realm that the collector took
+        \\    log.debug("ended, x.hasEngine() or not", .{});
+        \\    if (!instance.ctx.everHadEngine()) runtime.Instance.deinit(owner);
+        \\    const Later = struct {
+        \\        fn run(realm: runtime.Context) void {
+        \\            if (!realm.hasEngine()) return;
+        \\        }
+        \\    };
+        \\}
+        \\fn keepList(instance: *runtime.Instance, list: *runtime.Instance) !bool {
+        \\    if (!instance.ctx.hasEngine()) return false;
+        \\}
+    ;
+    var asked = try engineAskedAtEnd(testing.allocator, text);
+    defer asked.deinit(testing.allocator);
+    try expectReads(asked.items, &.{});
 }
 
 test {

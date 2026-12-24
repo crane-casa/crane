@@ -50,6 +50,7 @@ const access_keys = @import("access_keys.zig");
 pub const EditorCommand = @import("editor_command.zig").EditorCommand;
 const pointer_capture = dom.pointer_capture;
 const drag_and_drop = @import("drag_and_drop.zig");
+const pointer_lock = @import("pointer_lock.zig");
 const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
 const caret_view = @import("caret_view.zig");
@@ -690,7 +691,10 @@ pub const Pointer = struct {
     /// (`Coordinates`): null until the embedder has placed the pointer, and
     /// with no renderer.
     point: ?pointer_point.Point = null,
-    /// Where it was before: what its next move goes on from.
+    /// Where the device is: `point`, but while the page has a pointer lock,
+    /// whose events keep to where it began (`place`).
+    device_point: ?pointer_point.Point = null,
+    /// Where the device was before: what its next move goes on from.
     previous_point: ?pointer_point.Point = null,
     /// How far the move whose events are fired now was: 0 for every other
     /// event (Pointer Lock 2: "movementX/Y must be zero for all mouse events
@@ -723,15 +727,34 @@ pub const Pointer = struct {
     pub fn place(self: *Pointer, position: Position) void {
         self.position = position;
         const at = position.point();
-        self.previous_point = self.point orelse at;
-        self.point = at;
+        self.previous_point = self.device_point orelse at;
+        self.device_point = at;
+        // Pointer Lock 2: "When pointer lock is enabled clientX, clientY,
+        // screenX, and screenY must hold constant values as if the pointer did
+        // not move at all once pointer lock was entered."
+        if (self.point == null or self.locked() == null) self.point = at;
+    }
+
+    /// The element that has the pointer lock in the tab this mouse is in
+    /// (pointer_lock.zig), which every one of its events goes to.
+    pub fn locked(self: *const Pointer) ?*Instance {
+        if (self.pointer_type != .mouse) return null;
+        const over = if (self.hit_document) |document| document.get() else null;
+        const near = over orelse (if (self.position) |position| position.origin.get() else null) orelse return null;
+        return pointer_lock.targetOf(near);
+    }
+
+    /// What the pointer's events go to now: the pointer lock's target, or the
+    /// element under it.
+    fn eventsGoTo(self: *Pointer) ?*Instance {
+        return self.locked() orelse self.currentTarget();
     }
 
     /// Pointer Lock 2, movementX: "eNow.screenX - ePrevious.screenX". Across
     /// a frame's edge too, where Chrome starts again at 0: the sum of the
     /// movements is then where the pointer went, as the specification says.
     fn takeMovement(self: *Pointer) void {
-        const now = self.point orelse return;
+        const now = self.device_point orelse return;
         const before = (self.previous_point orelse now).pixel();
         self.previous_point = now;
         for (&self.movement, now.pixel(), before) |*out, to, from| out.* = @floatFromInt(@as(i64, to) - from);
@@ -1249,6 +1272,7 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     // HTML 6.11.5: a drag in progress takes the move; the pointer's own events
     // are suppressed.
     if (drag_and_drop.moved(pointer, hit, modifiers)) return;
+    if (pointer.locked()) |target| return if (how == .moved) lockedMove(pointer, target, modifiers);
     const there = Weak.of(hit);
     // Pointer Events 3.1.3: process pending pointer capture; the event's
     // target is the pointer capture target override, if set.
@@ -1270,6 +1294,23 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     // page cancels the mousemove or not (Chrome 160; Firefox 162 begins it before).
     // Playwright counts on it: it looks for a dragstart from the mousemove on.
     if (there.get()) |still| drag_and_drop.begin(pointer, still, modifiers);
+}
+
+/// A move of a mouse while the page has a pointer lock: `target` hears of it,
+/// wherever the device is, and nobody of a boundary or a drag ("There will be no
+/// dispatching of events that require the concept of a mouse cursor": Pointer
+/// Lock 2). What the page was told that the pointer is over, it still is for the
+/// page (`hit`), and the first move after the lock goes on from there.
+fn lockedMove(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
+    pointer.takeMovement();
+    defer pointer.movement = .{ 0, 0 };
+    const there = Weak.of(target);
+    const heard = pointerEventTarget(pointer, target, modifiers, true);
+    _ = firePointerEventOnly(heard, "pointermove", pointer, modifiers, -1, 0, null);
+    if (pointer.compatibility_suppressed) return;
+    if (there.get()) |still| if (isReachable(still)) {
+        _ = fireMouseEvent(still, "mousemove", modifiers, 0, pointer, 0, null);
+    };
 }
 
 /// The first click-focusable inclusive ancestor of `target`, or null.
@@ -1319,7 +1360,7 @@ pub fn pointerDown(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // HTML 6.11.5: during a drag "device input events ... must be suppressed".
     if (pointer.drag != null) return;
-    const hit = pointer.currentTarget() orelse return;
+    const hit = pointer.eventsGoTo() orelse return;
     noteDiscreteInput(hit);
     const bit = buttonBit(button);
     if (pointer.buttons & bit != 0) return;
@@ -1371,7 +1412,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // capture target, or the element under it (8.1: capture retargets "the
     // events for a particular pointer (including any compatibility mouse
     // events)").
-    const down_target = capturedOr(pointer, pointer.currentTarget() orelse return);
+    const down_target = capturedOr(pointer, pointer.eventsGoTo() orelse return);
     const goes_on = fireMouseEvent(down_target, "mousedown", modifiers, @intCast(button), pointer, detail, null);
     if (goes_on) mousedownDefaults(pointer, down_target, button, modifiers, pointer);
     // What asks for a menu begins no drag (Blink's EventHandler::SendContextMenuEvent
@@ -1407,7 +1448,7 @@ fn askForMenu(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // (Firefox 162; Chrome 160 sends it to that one). Where a listener has taken it out of
     // the document, to what is under the pointer then, as both do.
     const pressed = liveTarget(pointer.down_targets[button]);
-    const target = if (pressed != null and isReachable(pressed.?)) pressed.? else pointer.currentTarget() orelse return;
+    const target = if (pressed != null and isReachable(pressed.?)) pressed.? else pointer.eventsGoTo() orelse return;
     _ = firePointerEventOnly(target, "contextmenu", pointer, modifiers, @intCast(button), 0, null);
 }
 
@@ -1469,7 +1510,7 @@ fn askForMenuByKey(key_target: *Instance) void {
 /// it was over); with no pointer (a touch's fallback mouse events), `target`
 /// while it is connected.
 fn mouseTargetNow(pointer: ?*Pointer, target: *Instance) ?*Instance {
-    if (pointer) |p| return capturedOr(p, p.currentTarget() orelse return null);
+    if (pointer) |p| return capturedOr(p, p.eventsGoTo() orelse return null);
     return if (isConnected(target)) target else null;
 }
 
@@ -1506,7 +1547,8 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // (field_press.zig), and in the text of the page (page_press.zig). With no
     // renderer nothing says which letter that is, but in an element without any
     // (selection_focus.caretAtHit).
-    if (button == 0 or button == 2) if (mouseTargetNow(pointer, target)) |hit| {
+    // (A lock leaves no place that the press would be at.)
+    if ((button == 0 or button == 2) and device.locked() == null) if (mouseTargetNow(pointer, target)) |hit| {
         if (textControlAncestor(hit)) |control| {
             if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) {
                 dom.selection.enterControl(control);
@@ -1679,7 +1721,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const selecting = if (button == 0) pointer.selecting else null;
     if (button == 0) pointer.selecting = null;
     defer if (selecting) |held| if (held == .field) held.field.ended();
-    if (pointer.currentTarget()) |over| noteDiscreteInput(over);
+    if (pointer.eventsGoTo()) |over| noteDiscreteInput(over);
     if (pointer.drag != null) {
         // HTML 6.11.5: the release ends the drag - the drop, or its
         // failure - and its pointerup, mouseup and click are suppressed.
@@ -1703,7 +1745,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     // the count its press set).
     const click_count = pointer.press_click_count;
     const detail: i32 = @intCast(@min(click_count, std.math.maxInt(i32)));
-    const hit = pointer.currentTarget() orelse return;
+    const hit = pointer.eventsGoTo() orelse return;
     const target = pointerEventTarget(pointer, hit, modifiers, true);
     const captured = capturedTarget(pointer, target) != null;
     if (pointer.buttons == 0) {
@@ -1723,7 +1765,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     } else {
         _ = firePointerEventOnly(target, "pointermove", pointer, modifiers, @intCast(button), 0, null);
     }
-    const up_target = if (captured) target else pointer.currentTarget() orelse return;
+    const up_target = if (captured) target else pointer.eventsGoTo() orelse return;
     if (!suppressed and isReachable(up_target) and fireMouseEvent(up_target, "mouseup", modifiers, @intCast(button), pointer, detail, null)) {
         if (mouseTargetNow(if (captured) null else pointer, up_target)) |current| @import("forms/select_picker.zig").mouseUp(current, button);
         if (selecting) |held| switch (held) {
@@ -1741,7 +1783,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
         break :blk target;
     } else blk: {
         const pressed = down orelse return;
-        const click_up = pointer.currentTarget() orelse return;
+        const click_up = pointer.eventsGoTo() orelse return;
         if (!isConnected(pressed) or nodeDocument(pressed) != nodeDocument(click_up)) return;
         break :blk commonAncestor(pressed, click_up) orelse return;
     };
@@ -1802,7 +1844,7 @@ pub const WheelDelta = struct {
     mode: u32 = 0,
 };
 
-/// `pointer`'s wheel turned over `target`, the element target of the wheel
+/// `pointer`'s wheel turned over `hit`, the element target of the wheel
 /// event transaction (Pointer Events 4 12: "the topmost event target at the
 /// time the first wheel event occurs in the group") - the embedder's hit
 /// test, which pointer capture does not move (capture retargets pointer
@@ -1817,7 +1859,10 @@ pub const WheelDelta = struct {
 /// (user_scroll.zig; with no layout, nothing scrolls either way). Nothing
 /// fires into a document that has gone (`inFullyActiveDocument`), and a wheel
 /// is no activation-triggering input event (HTML 6.4.2).
-pub fn wheel(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
+pub fn wheel(pointer: *const Pointer, hit: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
+    // "All relevant user generated MouseEvent events: (...) and wheel" are the
+    // pointer lock's target's (Pointer Lock 2), and so what they scroll.
+    const target = pointer_lock.targetOf(hit) orelse hit;
     const task = beginInputTask(target);
     defer dom.script_timing.endInputTask(task);
     if (inFullyActiveDocument(target) == null) return true;
@@ -2482,6 +2527,9 @@ pub const Keyboard = struct {
     /// The Esc key held while a fullscreen keyboard lock is active
     /// (Fullscreen 6: a long press exits; html.fullscreen.escapeKey).
     escape_hold: fullscreen.EscapeHold = .{},
+    /// The Esc key that is down ended a pointer lock: the page hears neither of
+    /// its press nor of its release.
+    escape_unlocks: bool = false,
     /// The column that the up and down arrows go on in, over a line that is
     /// shorter: the one that the first of them came from, as long as the caret is
     /// where the last one has put it.
@@ -2589,6 +2637,18 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
     // keydown's default action (Blink: KeyboardEventManager::
     // DefaultKeyboardEventHandler -> the window's CloseWatcherStack).
     const escape = isKey(key, "Escape");
+    // Pointer Lock 2: "The ESC key is the recommended default unlock gesture",
+    // which is the user agent's and not the page's (Chrome's
+    // ExclusiveAccessManager takes the press, Gecko's PresShell the press and
+    // the release).
+    if (escape and !key.repeat) {
+        keyboard.escape_unlocks = pointer_lock.escape(document);
+        // One press leaves fullscreen too, as in Chrome.
+        if (keyboard.escape_unlocks) if (nodeDocument(target)) |d| {
+            _ = close_watchers.closeRequestEndsInFullscreen(d);
+        };
+    }
+    if (escape and keyboard.escape_unlocks) return;
     var close_request_document = if (escape) nodeDocument(target) else null;
     if (close_request_document) |d| {
         // Fullscreen 6: while a keyboard lock is active the Esc key is no
@@ -2769,6 +2829,10 @@ fn keyUpSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: Mod
     // As keyDown: no key is routed for a document that is not fully active.
     if (!isFullyActive(document)) return;
     noteDiscreteInput(document);
+    if (keyboard.escape_unlocks and isKey(key, "Escape")) {
+        keyboard.escape_unlocks = false;
+        return;
+    }
     const target = keyTarget(document) orelse return;
     // Fullscreen 6: releasing a held Esc key decides its long press too
     // (html.fullscreen.escapeKey), for a platform that sends no repeats.

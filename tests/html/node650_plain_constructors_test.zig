@@ -37,6 +37,7 @@ const direct_calls = [_][]const u8{
     "new Path2D()",
     "new Range()",
     "new FileReader()",
+    "new URLSearchParams()",
     "new DOMMatrix()",
     "new DOMMatrixReadOnly()",
     "new DOMRect()",
@@ -50,6 +51,12 @@ const direct_calls = [_][]const u8{
     "new DOMPointReadOnly(1, 2, 3, i)",
     "new DOMPoint(undefined, i)",
     "new DOMRect(1.5, -0, NaN, i)",
+    "new DOMMatrix([1, 0, 0, 1, i, 6])",
+    "new DOMMatrixReadOnly([i, 0.5, 0, 1, 0, 0])",
+    // A text where one is taken among other things.
+    "new URLSearchParams('a=b&c=' + i)",
+    "new URLSearchParams('?a=b')",
+    "new URLSearchParams(undefined)",
     // Strings, and options objects: nothing of the page's runs for them.
     "new TextDecoder('utf-16le')",
     "new TextDecoder('utf-8', { fatal: true, ignoreBOM: i > 5 })",
@@ -114,9 +121,19 @@ const generic_calls = [_][]const u8{
     "if (new DOMRect('5').x === 5) k++;",
     "if (new DOMRect({ valueOf() { return 7; } }).x === 7) k++;",
     "try { new DOMPoint(Symbol()); } catch (e) { if (e instanceof TypeError) k++; }",
-    "if (new DOMMatrix([1, 0, 0, 1, 5, 6]).e === 5) k++;",
-    "if (new Headers({ a: 'b' }).get('a') === 'b') k++;",
+    "if (new DOMMatrix([1, 0, 0, 1, '5', 6]).e === 5) k++;",
+    "if (new DOMMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 3, 0, 0, 0, 0, 1]).m33 === 3) k++;",
+    "try { new DOMMatrix([1, 0, 0, 1, 5]); } catch (e) { if (e instanceof TypeError) k++; }",
+    "if (new Headers({ get a() { return 'b'; } }).get('a') === 'b') k++;",
     "try { new Headers(5); } catch (e) { if (e instanceof TypeError) k++; }",
+    "if (new URLSearchParams([['a', 'h\\u00e9']]).get('a') === 'h\\u00e9') k++;",
+    "if (new URLSearchParams({ a: 0.5 }).get('a') === '0.5') k++;",
+    "if (new URLSearchParams(new URLSearchParams('a=b')).get('a') === 'b') k++;",
+    "if (new URLSearchParams(5).has('5')) k++;",
+    "if (new URLSearchParams(null).has('null')) k++;",
+    "if (new URLSearchParams('a=\\ud800').get('a') === '\\ufffd') k++;",
+    "if (new URLSearchParams('a=h\\u00e9').get('a') === 'h\\u00e9') k++;",
+    "try { new URLSearchParams([['a']]); } catch (e) { if (e instanceof TypeError) k++; }",
     "try { new TextDecoder('no such encoding'); } catch (e) { if (e instanceof RangeError) k++; }",
     "try { new FormData(5); } catch (e) { if (e instanceof TypeError) k++; }",
     "if (new Path2D('M0 0')) k++;",
@@ -155,7 +172,7 @@ const generic_calls = [_][]const u8{
 test "node650: a construction that asks for anything more is the generic callback's" {
     var fixture = try Fixture.start();
     defer fixture.stop();
-    try fixture.expectOk("new DOMRect(); new DOMPoint(); new DOMMatrix(); new Headers(); new TextDecoder(); new FormData(); new Path2D(); new MouseEvent('x'); new KeyboardEvent('x'); new UIEvent('x'); new EventTarget(); new Text('x'); new Comment('x'); new DocumentFragment(); 'ok'");
+    try fixture.expectOk("new DOMRect(); new DOMPoint(); new DOMMatrix(); new Headers(); new URLSearchParams(); new TextDecoder(); new FormData(); new Path2D(); new MouseEvent('x'); new KeyboardEvent('x'); new UIEvent('x'); new EventTarget(); new Text('x'); new Comment('x'); new DocumentFragment(); 'ok'");
     inline for (generic_calls) |body| {
         const before = try fixture.bindingEntries();
         try fixture.expectOk(comptime loopOf(body));
@@ -172,6 +189,7 @@ test "node650: the object is the one the constructor steps make, to every read" 
     try fixture.expectOk(
         \\const calls = [
         \\  [XMLSerializer], [XPathEvaluator], [DOMParser], [TextEncoder], [TextDecoder], [EventTarget], [AbortController], [DataTransfer], [Headers], [FormData], [Path2D], [Range], [FileReader],
+        \\  [URLSearchParams], [URLSearchParams, ''], [URLSearchParams, '?'], [URLSearchParams, '??a=b'], [URLSearchParams, 'a=b&a=c&d'], [URLSearchParams, '%61+%2B=%zz&=&&x'], [URLSearchParams, { a: 1 }],
         \\  [DOMMatrix], [DOMMatrixReadOnly], [DOMRect], [DOMRectReadOnly], [DOMPoint], [DOMPointReadOnly],
         \\  [DOMRect, 1, 2, 3, 4], [DOMRect, -1], [DOMRectReadOnly, 1, 2, -3, -4], [DOMPoint, 5, 6], [DOMPointReadOnly, 5, 6, 7, 8], [DOMPoint, 2147483647, -2147483648],
         \\  [UIEvent, 'x'], [FocusEvent, 'x'], [MouseEvent, 'x'], [WheelEvent, 'x'], [PointerEvent, 'x'], [KeyboardEvent, 'x'], [InputEvent, 'x'], [CompositionEvent, 'x'], [ProgressEvent, 'x'],
@@ -202,6 +220,7 @@ test "node650: the object is the one the constructor steps make, to every read" 
         \\  if (Object.getPrototypeOf(got) !== Type.prototype) bad.push(what + ': another prototype');
         \\  if (Reflect.ownKeys(got).join() !== Reflect.ownKeys(want).join()) bad.push(what + ': another set of keys');
         \\  const a = readsOf(got), b = readsOf(want);
+        \\  if (Type === URLSearchParams) { a.entries = JSON.stringify([...got]) + got; b.entries = JSON.stringify([...want]) + want; }
         \\  for (const name of Object.keys(b)) if (a[name] !== b[name]) bad.push(what + '.' + name + ': ' + a[name] + ' for ' + b[name]);
         \\  if ('timeStamp' in got && !(got.timeStamp > 0 && got.timeStamp <= want.timeStamp)) bad.push(what + ': time ' + got.timeStamp + ' for ' + want.timeStamp);
         \\}

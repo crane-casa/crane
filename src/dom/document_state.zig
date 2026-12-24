@@ -655,6 +655,8 @@ pub const InternalState = struct {
         // Its editing undo history's nodes (Blink's Editor traces its
         // UndoStack; dom.editor_states).
         if (self.editor_state) |editor_state| @import("editor_states.zig").trace(editor_state, tracer);
+        // The objects of its elements' style sheets (Blink: each element traces its own, StyleElement::Trace).
+        self.style_engine.traceSheetObjects(tracer);
         if (self.active_parser) |parser| parser.traceHeldNodes(tracer);
         var on_stack = self.parsers_on_stack;
         while (on_stack) |parser| : (on_stack = parser.next_on_stack) {

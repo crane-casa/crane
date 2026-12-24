@@ -290,7 +290,6 @@ pub const BrowserScope = struct {
         html_script_element,
         // dom.orphan_states (lane orphanleak): the states of these node
         // types, so an orphan's has an exit at its Browser's end.
-        attr,
         html_button_element,
         html_field_set_element,
         html_iframe_element,

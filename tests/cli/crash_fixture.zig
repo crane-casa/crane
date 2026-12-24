@@ -235,6 +235,26 @@ noinline fn triggerIllegalInstruction() noreturn {
     unreachable;
 }
 
+/// What a failed check of the JavaScript engine's is to the handler: a trap
+/// at a place that the list beside the program names (GitHub #51,
+/// tools/engine_checks.zig), in the engine's own instructions.
+export fn crane_fixture_check() callconv(.naked) noreturn {
+    switch (builtin.cpu.arch) {
+        .aarch64 => asm volatile ("brk #0"),
+        .x86_64 => asm volatile ("int3\nud2"),
+        else => @compileError("no trap fixture for this architecture"),
+    }
+}
+
+/// A function that calls itself from one place: each of its frames returns
+/// to the same address, as every frame of a walk that stands still does.
+noinline fn recurse(depth: u32) void {
+    if (depth == 0) triggerPanic();
+    recurse(depth - 1);
+    // Something after the call, or the call becomes a jump.
+    std.mem.doNotOptimizeAway(depth);
+}
+
 /// A fault with a bad frame pointer, as a corrupted stack leaves it: the
 /// handler's own unwinder reads the frame and faults again - inside the
 /// fatal path, on the same signal, which is blocked while its handler runs.
@@ -325,6 +345,14 @@ pub fn main(init: std.process.Init) !void {
         triggerPanic();
     } else if (std.mem.eql(u8, args[1], "panic")) {
         triggerPanic();
+    } else if (std.mem.eql(u8, args[1], "recursion")) {
+        recurse(300);
+    } else if (std.mem.eql(u8, args[1], "check")) {
+        // A naked function is called as the C function it stands for, through
+        // a pointer the optimizer does not know, or it puts the trap here.
+        var check: *const fn () callconv(.c) noreturn = @ptrCast(&crane_fixture_check);
+        std.mem.doNotOptimizeAway(&check);
+        check();
     } else if (std.mem.eql(u8, args[1], "image-table-cost")) {
         // Queue 268a's start cost: the module table installSignalHandlers
         // records, timed over many runs (not a test: a measurement's probe).

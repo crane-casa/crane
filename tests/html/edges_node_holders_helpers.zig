@@ -10,6 +10,11 @@ const loop_settle = @import("loop_settle.zig");
 /// the caller's own trace starts at the return below and names nothing of it
 /// (lane flakes9: a starved failure here printed one frame).
 pub fn onFreshThread(comptime exercise: fn () anyerror!void) !void {
+    return onStackOf(std.Thread.SpawnConfig.default_stack_size, exercise);
+}
+
+/// `onFreshThread` with a stack of `stack_size` bytes.
+pub fn onStackOf(stack_size: usize, comptime exercise: fn () anyerror!void) !void {
     const Run = struct {
         failure: ?anyerror = null,
         fn thread(self: *@This()) void {
@@ -20,7 +25,7 @@ pub fn onFreshThread(comptime exercise: fn () anyerror!void) !void {
         }
     };
     var run: Run = .{};
-    const thread = try std.Thread.spawn(.{}, Run.thread, .{&run});
+    const thread = try std.Thread.spawn(.{ .stack_size = stack_size }, Run.thread, .{&run});
     thread.join();
     if (run.failure) |err| return err;
 }

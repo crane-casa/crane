@@ -52,6 +52,7 @@ pub const CustomElementState = dom.custom_elements.State;
 const QualifiedName = dom.element_data.QualifiedName;
 const ElementData = dom.element_data.ElementData;
 const Writer = dom.element_attributes.Writer;
+const TypeSteps = dom.attribute_change_steps.TypeSteps;
 const Records = dom.mutation_observer_algorithms.Records;
 const firstObserved = dom.mutation_observer_algorithms.firstObserved;
 const AttributeTables = dom.element_data.Tables;
@@ -862,9 +863,12 @@ const style_attribute = dom.attribute_names.comptimeLocalId("style");
 /// direct writer asks of the element, its document and the name, and all of them before it writes. A no is
 /// error.AskGeneric, and the generic call begins at its first step.
 ///
+/// The answer is the steps that the element's type has for the attribute, when those are quiet as things stand
+/// (TypeSteps.quiet), which the writer runs itself; null when it has none.
+///
 /// The arguments' own questions are their callers': a String at all, of a length the binding keeps (the engine's
 /// adapter), a name that is an attribute's and has nothing to lowercase (`direct_setAttribute`).
-inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data.View, document: *const dom.NodeBase, name: dom.element_data.NameId) bool {
+inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data.View, document: *const dom.NodeBase, name: dom.element_data.NameId) error{AskGeneric}!?*const TypeSteps {
     const seen = document.documentBitsConst();
     // Two of "handle attribute changes" have a hearer that no script of runs before the change is made, and are the direct
     // writers' own (`changedDirectly`): step 1, a MutationObserver's record, and step 2, attributeChangedCallback.
@@ -872,13 +876,19 @@ inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data
     // that is kept, those installed for every element of a namespace. (heading_offsets' fact of the document with them.) The style attribute's
     // is the direct writer's too (`declarationsChanged`), where no policy has a say in it.
     if (dom.attribute_change_steps.mayTell(name, attributes.data.name, seen) and (name != style_attribute or
-        !isStyledNamespace(attributes.data.name.namespace) or dom.csp_violations.checksStyleAttributes(document.instance()))) return false;
+        !isStyledNamespace(attributes.data.name.namespace) or dom.csp_violations.checksStyleAttributes(document.instance()))) return error.AskGeneric;
     // ... and of the element's type.
-    if (dom.node_steps.ofInstance(element.instance())) |steps| if (steps.attribute_changed) |*own| if (own.takes(.inNoNamespace(name))) return false;
+    const instance = element.instance();
+    var of_type: ?*const TypeSteps = null;
+    if (dom.node_steps.ofInstance(instance)) |steps| if (steps.attribute_changed) |*own| if (own.takes(.inNoNamespace(name))) {
+        const quiet = own.quiet orelse return error.AskGeneric;
+        if (!quiet(instance, .inNoNamespace(name))) return error.AskGeneric;
+        of_type = own;
+    };
     // The document's named properties, which the engine keeps: an ID or a name of one of five kinds of element.
-    if (name == id_attribute and dom.tree_ordered_map.mayNameDocument(attributes)) return false;
+    if (name == id_attribute and dom.tree_ordered_map.mayNameDocument(attributes)) return error.AskGeneric;
     // An Attr node script was handed: it is told when its attribute goes.
-    return rare_data.get(element.rare, .attr_nodes) == null;
+    return if (rare_data.get(element.rare, .attr_nodes) == null) of_type else error.AskGeneric;
 }
 
 /// "Handle attribute changes" step 2: the one hearer a direct writer has, a custom element whose definition observes the
@@ -932,8 +942,8 @@ inline fn setNumberedDirectly(element: *dom.NodeBase, name: dom.element_data.Nam
     const attributes = dom.element_data.ofElement(element);
     const document = element.documentBase() orelse return error.AskGeneric;
     const record = dom.attribute_names.staticRecord(name);
-    if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
-    return storeDirectly(.any, element, attributes, attributes.indexOfStatic(name), document, name, record, value, writer);
+    const of_type = try tellsNobody(element, attributes, document, name);
+    return storeDirectly(.any, element, attributes, attributes.indexOfStatic(name), document, name, record, value, writer, of_type);
 }
 
 /// DOM 4.9 setAttribute(qualifiedName, value).
@@ -942,10 +952,6 @@ pub fn direct_setAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText,
     if (!qualifiedName.isPlainAttributeName()) return error.AskGeneric;
     const attributes = dom.element_data.ofElement(element);
     const text = qualifiedName.bytes();
-    // Step 3, "get trusted type compliant attribute value", returns the value as it is for a name Trusted Types has no
-    // data for, on every page; each name it has data for is one `tellsNobody` says no to
-    // (tests/dom/ins653_direct_writers_test.zig holds the two together).
-    //
     // Steps 4 and 5: "the first attribute in this's attribute list whose qualified name is qualifiedName".
     const index = attributes.indexOfQualifiedName(text);
     const name = if (index) |at|
@@ -956,6 +962,8 @@ pub fn direct_setAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText,
     const record = dom.attribute_names.record(dom.attribute_names.tableOf(attributes.scope), name);
     // One in a namespace has other steps, and may have this name before the one in none.
     if (record.namespace_uri != null) return error.AskGeneric;
+    // Step 3, "get trusted type compliant attribute value": returns the value as it is for a name that Trusted Types has no data for, on every page.
+    if (dom.trusted_types.asksFor(attributes, name)) return error.AskGeneric;
     writeDirectly(.any, element, attributes, index, name, record, value) catch |err| {
         if (index == null) dom.attribute_names.release(attributes.scope, name);
         return err;
@@ -971,10 +979,10 @@ const Named = enum { reflected, any };
 /// caller has.
 inline fn writeDirectly(comptime named: Named, element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, value: *dom.CallText) error{AskGeneric}!void {
     const document = element.documentBase() orelse return error.AskGeneric;
-    if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
+    const of_type = try tellsNobody(element, attributes, document, name);
     // Every byte the write needs, before its first store: the value's record, then the list's room (`storeDirectly`).
     const new_value = dom.attribute_values.internText(attributes.scope, value) catch return error.AskGeneric;
-    storeDirectly(named, element, attributes, index, document, name, record, new_value, .member) catch |err| {
+    storeDirectly(named, element, attributes, index, document, name, record, new_value, .member, of_type) catch |err| {
         dom.attribute_values.release(attributes.scope, new_value);
         return err;
     };
@@ -983,14 +991,14 @@ inline fn writeDirectly(comptime named: Named, element: *dom.NodeBase, attribute
 /// `writeDirectly` once all its questions are asked and the value has its record, whose reference the list takes. A style
 /// attribute's value that CSSOM left for its first reader (`styleSetHook`) is left to the generic call, which makes the text
 /// that the steps are given.
-inline fn storeDirectly(comptime named: Named, element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
+inline fn storeDirectly(comptime named: Named, element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, of_type: ?*const TypeSteps) error{AskGeneric}!void {
     if (named == .reflected) {
         if (@import("builtin").mode == .debug) invariant.assert(name != style_attribute, @src());
     } else if (name == style_attribute) if (index) |at| if (attributes.data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
     if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first|
-        return storeTold(element, attributes, index, document, name, record, new_value, writer, &.{ .first = first, .itself = try observerOf(element, record, writer) });
-    if (try observerOf(element, record, writer)) |itself| return storeTold(element, attributes, index, document, name, record, new_value, writer, &.{ .itself = itself });
-    return storeNow(element, attributes, index, document, name, record, new_value, writer, null, null);
+        return storeTold(element, attributes, index, document, name, record, new_value, writer, of_type, &.{ .first = first, .itself = try observerOf(element, record, writer) });
+    if (try observerOf(element, record, writer)) |itself| return storeTold(element, attributes, index, document, name, record, new_value, writer, of_type, &.{ .itself = itself });
+    return storeNow(element, attributes, index, document, name, record, new_value, writer, of_type, null, null);
 }
 
 /// Who hears of a change, asked before the first store. Of most changes nobody does, and their write has no such thing.
@@ -1004,29 +1012,29 @@ const HeardBy = struct {
 };
 
 /// `storeDirectly` for a change that somebody hears of.
-noinline fn storeTold(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, hearers: *const HeardBy) error{AskGeneric}!void {
-    const first = hearers.first orelse return storeNow(element, attributes, index, document, name, record, new_value, writer, hearers.itself, null);
+noinline fn storeTold(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, of_type: ?*const TypeSteps, hearers: *const HeardBy) error{AskGeneric}!void {
+    const first = hearers.first orelse return storeNow(element, attributes, index, document, name, record, new_value, writer, of_type, hearers.itself, null);
     var records: Records = undefined;
     records.begin();
     defer records.deinit();
     const old_value = if (index) |at| attributes.data.storedAt(at).?.value else null;
     records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
-    return storeNow(element, attributes, index, document, name, record, new_value, writer, hearers.itself, &records);
+    return storeNow(element, attributes, index, document, name, record, new_value, writer, of_type, hearers.itself, &records);
 }
 
 /// Each of the two list writes allocates before it changes anything.
-inline fn storeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, observer: ?Observer, records: ?*Records) error{AskGeneric}!void {
+inline fn storeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, of_type: ?*const TypeSteps, observer: ?Observer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
     if (index) |at| {
         const old_value = data.setValueAt(scope, at, new_value) catch return error.AskGeneric;
-        changedDirectly(element, data, scope, document, name, record, old_value, new_value, writer, observer, records);
+        changedDirectly(element, data, scope, document, name, record, old_value, new_value, writer, of_type, observer, records);
         // The value that went: the steps have read it. The new one needs no hold: no script ran that could end it.
         dom.attribute_values.release(scope, old_value);
         return;
     }
     data.appendAttribute(scope, .{ .name = name, .value = new_value }) catch return error.AskGeneric;
-    changedDirectly(element, data, scope, document, name, record, no_value, new_value, writer, observer, records);
+    changedDirectly(element, data, scope, document, name, record, no_value, new_value, writer, of_type, observer, records);
 }
 
 /// DOM 4.9 removeAttribute(qualifiedName).
@@ -1069,31 +1077,31 @@ pub fn direct_toggleAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallTe
 /// DOM "remove an attribute", the one at `index` of `element`'s list: `name`, in no namespace, whose record is `record`.
 inline fn takeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!void {
     const document = element.documentBase() orelse return error.AskGeneric;
-    if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
+    const of_type = try tellsNobody(element, attributes, document, name);
     if (name == style_attribute and attributes.data.storedAt(index).?.value == .unwritten) return error.AskGeneric;
     if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first|
-        return takeTold(element, attributes, index, document, name, record, writer, &.{ .first = first, .itself = try observerOf(element, record, writer) });
-    if (try observerOf(element, record, writer)) |itself| return takeTold(element, attributes, index, document, name, record, writer, &.{ .itself = itself });
-    return takeNow(element, attributes, index, document, name, record, writer, null, null);
+        return takeTold(element, attributes, index, document, name, record, writer, of_type, &.{ .first = first, .itself = try observerOf(element, record, writer) });
+    if (try observerOf(element, record, writer)) |itself| return takeTold(element, attributes, index, document, name, record, writer, of_type, &.{ .itself = itself });
+    return takeNow(element, attributes, index, document, name, record, writer, of_type, null, null);
 }
 
 /// `takeDirectly` for a change that somebody hears of (`storeTold`).
-noinline fn takeTold(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, hearers: *const HeardBy) error{AskGeneric}!void {
-    const first = hearers.first orelse return takeNow(element, attributes, index, document, name, record, writer, hearers.itself, null);
+noinline fn takeTold(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, of_type: ?*const TypeSteps, hearers: *const HeardBy) error{AskGeneric}!void {
+    const first = hearers.first orelse return takeNow(element, attributes, index, document, name, record, writer, of_type, hearers.itself, null);
     var records: Records = undefined;
     records.begin();
     defer records.deinit();
     const old_value = attributes.data.storedAt(index).?.value;
     records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
-    return takeNow(element, attributes, index, document, name, record, writer, hearers.itself, &records);
+    return takeNow(element, attributes, index, document, name, record, writer, of_type, hearers.itself, &records);
 }
 
-inline fn takeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, observer: ?Observer, records: ?*Records) error{AskGeneric}!void {
+inline fn takeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, of_type: ?*const TypeSteps, observer: ?Observer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
     // A shared list is copied first, or nothing is removed.
     const entry = data.takeAttributeAt(scope, index) catch return error.AskGeneric;
-    changedDirectly(element, data, scope, document, name, record, entry.value, no_value, writer, observer, records);
+    changedDirectly(element, data, scope, document, name, record, entry.value, no_value, writer, of_type, observer, records);
     ElementData.releaseEntry(scope, entry);
 }
 
@@ -1109,6 +1117,7 @@ inline fn changedDirectly(
     old_value: dom.attribute_values.ValueId,
     new_value: dom.attribute_values.ValueId,
     writer: Writer,
+    of_type: ?*const TypeSteps,
     observer: ?Observer,
     records: ?*Records,
 ) void {
@@ -1117,6 +1126,8 @@ inline fn changedDirectly(
     const before: Told = .now(instance, internal);
     const change: Numbered = .{ .values = dom.attribute_values.tableOf(scope), .old = old_value, .new = new_value };
     attributeChanges(.nobody, instance, internal, element, document, name, record, change);
+    // The steps of the element's type, which are quiet here (`tellsNobody`): after Element's own, as the generic call has them.
+    if (of_type) |steps| steps.run(instance, .inNoNamespace(name), record.local_name, change.oldValue(), change.newValue(), null);
     before.expectNow(instance, internal);
     // Step 1, for the observers whose records are ready.
     if (records) |told| told.queue();
@@ -1703,7 +1714,7 @@ inline fn attributeChanges(
     const as_it_was = !own.style and change.old != no_value and change.old == new_id;
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    if (!as_it_was) dom.refcount.attributeChanged(instance, document, id, name, if (change.old == no_value) null else change.old);
+    if (!as_it_was) dom.refcount.attributeChanged(instance, document, internal.data.name, id, name, if (change.old == no_value) null else change.old);
     // Used style resources are reconsidered at the next rendering turn, by a
     // name that can bring one. Names are filtered before values; no style
     // resolution occurs here.
@@ -1743,9 +1754,12 @@ inline fn attributeChanges(
         } else if (own.style) {
             audit.ran(.style, null);
             declarationsChanged(internal);
+        } else if (dom.attribute_change_steps.audits and own.name and internal.data.name.named_type == .other) {
+            // No tree scope finds the element by its name (`mayTell`).
+            audit.ran(.name, null);
         }
         if (own.installed_quiet) dom.attribute_change_steps.runQuiet(instance, internal.data.name, key, local_name, change.oldValue(), change.newValue(), &audit);
-        if (node.is_connected and if (seen) |bits| bits.use_trees_seen else true) dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
+        if (node.is_connected and if (seen) |bits| bits.use_trees_seen else false) dom.svg_use_shadow.attributeChanged(node, document.?);
         if (dom.inspector_probes.active()) tellAgents(instance, internal, own, name, change.oldValue(), change.newValue());
         if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, own, internal.data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
         return;
@@ -1779,7 +1793,7 @@ inline fn attributeChanges(
     // SVG 2 5.5.1: "all mutations to the referenced document subtree are
     // reflected in the shadow tree" (Blink SVGElement::InvalidateInstances);
     // one bit of the document when it never had a use tree.
-    if (node.is_connected) if (node.getNodeDocument()) |now| if (now.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
+    if (node.is_connected) if (node.getNodeDocument()) |now| if (now.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(node, now);
     // HTML 4.10.18.3 / 4.10.3 / 4.10.19.5: form, id and disabled can change
     // a control's form owner, a form's past names, and a form-associated
     // custom element's owner or disabled state.
@@ -2408,9 +2422,9 @@ inline fn styleSetOf(write: *const dom.element_attributes.StyleWrite, plain: boo
     audit.ran(.resource, null);
     audit.ran(.style, null);
     if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, key.own(), data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
-    dom.refcount.attributeChanged(instance, document, name, dom.attribute_names.staticRecord(name), if (old == no_value) null else old);
+    dom.refcount.attributeChanged(instance, document, data.name, name, dom.attribute_names.staticRecord(name), if (old == no_value) null else old);
     dom.style.engine.inlineStyleChanged(write, plain, old);
-    if (node.is_connected and document.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, "style", null);
+    if (node.is_connected and document.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(node, document);
     // A value CSP blocked: its block is CSSOM's from here.
     if (write.style.*) |state| if (state.inline_state == .blocked) {
         state.inline_state = .parsed;
@@ -2928,8 +2942,8 @@ pub fn call_getAttributeNodeNS(instance: *runtime.Instance, namespace: ?runtime.
 fn ensureAttrNode(instance: *runtime.Instance, internal: *InternalState, index: usize) !*runtime.Instance {
     const allocator = runtime.allocatorOf(instance);
     // The attribute's name record, not a pointer into the list: static, or
-    // counted by the attribute's entry. `Attr.init` and the Attr hooks below
-    // change no attribute, so it is still this attribute's after them.
+    // counted by the attribute's entry. Making the node, and the Attr hooks
+    // below, change no attribute, so it is still this attribute's after them.
     const name = attrsOf(instance, internal).nameAt(index) orelse return error.InvalidStateError;
     if (attrNodesOf(internal)) |list| if (list.get(name)) |link| {
         if (link.isLive()) return link.instance;
@@ -2938,9 +2952,15 @@ fn ensureAttrNode(instance: *runtime.Instance, internal: *InternalState, index: 
     // The element's Attr nodes are rare data (Blink's kAttrNodeList), a list
     // of its own made before the node so that nothing can fail after it is.
     const list = try ensureAttrNodes(instance, internal);
-    const attr = try interfaces.Attr.init(allocator, instance.ctx);
+    const attr = attr: {
+        const number = attrsOf(instance, internal).data.storedAt(index).?.name;
+        dom.attribute_names.retain(runtime.BrowserScope.ofInstance(instance), number);
+        const element = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
+        // (An element with no document: one that native code is making.)
+        const document = element.documentBase() orelse break :attr try interfaces.Attr.initWith(allocator, instance.ctx, .{ .named = number });
+        break :attr (try dom.attr_nodes.make(document, instance.ctx, number)).instance();
+    };
     errdefer interfaces.Attr.deinit(attr);
-    try dom.attr_nodes.name(attr, name.namespace_uri, name.prefix, name.local_name);
     // A link left here is a dead node's (a live one returned above).
     const old = try list.put(allocator, name, dom.element_data.AttrNodeLink.to(attr));
     errdefer _ = list.take(allocator, name);
@@ -3321,14 +3341,13 @@ pub fn call_insertAdjacentText(instance: *runtime.Instance, where: runtime.DOMSt
 /// `call_insertAdjacentText` where nobody is told of the new Text (dom.mutation insertTextDirectly, which asks). A `where` in
 /// upper case is the generic member's, and so is one that throws.
 pub fn direct_insertAdjacentText(element: *dom.NodeBase, where: *dom.CallText, data: *dom.CallText) error{AskGeneric}!void {
-    const string = data.bytes();
-    if (where.is("beforeend")) return dom.mutation.insertTextDirectly(string, element, null);
-    if (where.is("afterbegin")) return dom.mutation.insertTextDirectly(string, element, element.firstChild());
+    if (where.is("beforeend")) return dom.mutation.insertTextDirectly(data, element, null);
+    if (where.is("afterbegin")) return dom.mutation.insertTextDirectly(data, element, element.firstChild());
     const before = where.is("beforebegin");
     if (!before and !where.is("afterend")) return error.AskGeneric;
     // Beside an element that has no parent: null, and nothing happens.
     const parent = element.parent_node orelse return;
-    try dom.mutation.insertTextDirectly(string, parent, if (before) element else element.next_sibling);
+    try dom.mutation.insertTextDirectly(data, parent, if (before) element else element.next_sibling);
 }
 
 /// Operation: requestFullscreen (Fullscreen 3, "the requestFullscreen(options)
@@ -4177,17 +4196,10 @@ fn isPlainShadowHostName(local_name: []const u8) bool {
     return false;
 }
 
-/// Operation: requestPointerLock
-/// Pointer Lock API §4.1 - Requests pointer lock on this element
+/// Operation: requestPointerLock (Pointer Lock 2; html.pointer_lock).
 /// Spec: https://w3c.github.io/pointerlock/#dom-element-requestpointerlock
-///
-/// Note: Returns sentinel - pointer lock requires browser integration
 pub fn call_requestPointerLock(instance: *runtime.Instance, options: webidl.Opt(dictionaries.PointerLockOptions)) anyerror!runtime.JSValue {
-    _ = instance;
-    _ = options;
-    // Pointer lock requires browser integration - return undefined
-    // TODO: Should return a rejected Promise with SecurityError
-    return runtime.JSValue.jsUndefined;
+    return @import("html").pointer_lock.request(instance, options.getOrDefault(.{}));
 }
 
 /// Operation: hasAttributeNS

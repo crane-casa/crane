@@ -95,7 +95,10 @@ fn setMatrix(instance: *runtime.Instance, matrix: geometry.Matrix) void {
 }
 
 fn matrixOf(instance: *runtime.Instance) geometry.Matrix {
-    const state = instance.getState(State);
+    return matrixIn(instance.getState(State));
+}
+
+fn matrixIn(state: *const State) geometry.Matrix {
     return .{ .m = .{
         state.own.m11,
         state.own.m12,
@@ -129,6 +132,41 @@ fn create(ctx: runtime.Context, matrix: geometry.Matrix) !*runtime.Instance {
 /// Geometry 6.3, the DOMMatrixReadOnly(init) constructor.
 pub fn call_constructor(instance: *runtime.Instance, init_data: webidl.Opt(typedefs.DOMStringOrSequenceOfUnrestrictedDouble)) !void {
     setMatrix(instance, try geometry_storage.matrixFromInit(instance.ctx, init_data));
+}
+
+/// The constructor for a matrix that is six numbers (codegen direct_members.zig `of_numbers`): which ones, or null where `call_constructor`
+/// is to make it or to refuse.
+pub fn numbers_constructor(ctx: runtime.Context, given: geometry_storage.Given) ?[6]f64 {
+    return geometry_storage.numbersFromInit(ctx, given);
+}
+
+/// `a` to `f` and `isIdentity`, direct members: of the elements alone.
+pub fn direct_a(state: *const State) f64 {
+    return state.own.m11;
+}
+
+pub fn direct_b(state: *const State) f64 {
+    return state.own.m12;
+}
+
+pub fn direct_c(state: *const State) f64 {
+    return state.own.m21;
+}
+
+pub fn direct_d(state: *const State) f64 {
+    return state.own.m22;
+}
+
+pub fn direct_e(state: *const State) f64 {
+    return state.own.m41;
+}
+
+pub fn direct_f(state: *const State) f64 {
+    return state.own.m42;
+}
+
+pub fn direct_isIdentity(state: *const State) bool {
+    return matrixIn(state).isIdentity();
 }
 
 /// Getter for a: an alias of m11 - the m11 element (Geometry 6.4).
@@ -221,7 +259,7 @@ pub fn call_transformPoint(instance: *runtime.Instance, point: webidl.Opt(dictio
     // 1. (pointObject is never seen by script: its variables stand in.)
     const point_object = geometry.pointFrom(if (point.was_passed) point.value else dictionaries.DOMPointInit{});
     // 2. Geometry 2.1: a new DOMPoint with the transformed vector.
-    const transformed = matrixOf(instance).transformPoint(point_object);
+    const transformed = numbers_transformPoint(matrixOf(instance), point_object);
     return interfaces.DOMPoint.call_constructor(
         instance.ctx,
         webidl.Opt(f64).passed(transformed.x),
@@ -229,6 +267,10 @@ pub fn call_transformPoint(instance: *runtime.Instance, point: webidl.Opt(dictio
         webidl.Opt(f64).passed(transformed.z),
         webidl.Opt(f64).passed(transformed.w),
     );
+}
+
+pub fn numbers_transformPoint(matrix: geometry.Matrix, point: geometry.Point) geometry.Point {
+    return matrix.transformPoint(point);
 }
 
 /// The matrix's elements in column-major order as a new typed array of
@@ -257,6 +299,15 @@ pub fn call_toFloat64Array(instance: *runtime.Instance) anyerror!runtime.JSValue
     return toFloatArray(instance, f64);
 }
 
+/// `fromMatrix` of a dictionary that gives a 2D matrix: that one.
+pub fn numbers_static_fromMatrix(other: geometry.Matrix) geometry.Matrix {
+    return other;
+}
+
+// The transformation methods (Geometry 6.5) are functions of the current matrix, each written once, as `numbers_<method>`: the binding runs
+// it for a matrix that is six numbers and makes the result of the numbers it returns (codegen direct_members.zig `number_operations`), and
+// the method's own delegate makes an object of what it returns for any other. DOMMatrix's *Self methods are the same functions.
+
 /// A new DOMMatrix of `ctx` holding `matrix`: what every immutable
 /// transformation method returns (Geometry 6.5: "return a new DOMMatrix
 /// object"). The instance is made through DOMMatrix's own interface, whose
@@ -282,65 +333,87 @@ fn matrixFromDictionary(other: webidl.Opt(dictionaries.DOMMatrixInit)) !geometry
 /// `new DOMMatrix([-1, 0, 0, 1, 0, 0])`. 3. Return result. The current
 /// matrix is not modified.
 pub fn call_flipX(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).flipX());
+    return createDOMMatrix(instance.ctx, numbers_flipX(matrixOf(instance)));
+}
+
+pub fn numbers_flipX(matrix: geometry.Matrix) geometry.Matrix {
+    return matrix.flipX();
 }
 
 /// Geometry 6.5, flipY(): as flipX, with `[1, 0, 0, -1, 0, 0]`.
 pub fn call_flipY(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).flipY());
+    return createDOMMatrix(instance.ctx, numbers_flipY(matrixOf(instance)));
+}
+
+pub fn numbers_flipY(matrix: geometry.Matrix) geometry.Matrix {
+    return matrix.flipY();
 }
 
 /// Geometry 6.5, scale3d(scale, originX, originY, originZ): 1. result is the
 /// current matrix's values. 2. Perform scale3dSelf() on result with the
 /// arguments. 3. Return result.
 pub fn call_scale3d(instance: *runtime.Instance, scale: webidl.Opt(f64), originX: webidl.Opt(f64), originY: webidl.Opt(f64), originZ: webidl.Opt(f64)) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).scale3dSelf(
-        scale.getOrDefault(1),
-        originX.getOrDefault(0),
-        originY.getOrDefault(0),
-        originZ.getOrDefault(0),
-    ));
+    return createDOMMatrix(instance.ctx, numbers_scale3d(matrixOf(instance), scale, originX, originY, originZ));
+}
+
+pub fn numbers_scale3d(matrix: geometry.Matrix, scale: webidl.Opt(f64), originX: webidl.Opt(f64), originY: webidl.Opt(f64), originZ: webidl.Opt(f64)) geometry.Matrix {
+    return matrix.scale3dSelf(scale.getOrDefault(1), originX.getOrDefault(0), originY.getOrDefault(0), originZ.getOrDefault(0));
 }
 
 /// Geometry 6.5, rotateAxisAngle(x, y, z, angle): rotateAxisAngleSelf() on a
 /// copy.
 pub fn call_rotateAxisAngle(instance: *runtime.Instance, x: webidl.Opt(f64), y: webidl.Opt(f64), z: webidl.Opt(f64), angle: webidl.Opt(f64)) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).rotateAxisAngleSelf(
-        x.getOrDefault(0),
-        y.getOrDefault(0),
-        z.getOrDefault(0),
-        angle.getOrDefault(0),
-    ));
+    return createDOMMatrix(instance.ctx, numbers_rotateAxisAngle(matrixOf(instance), x, y, z, angle));
+}
+
+pub fn numbers_rotateAxisAngle(matrix: geometry.Matrix, x: webidl.Opt(f64), y: webidl.Opt(f64), z: webidl.Opt(f64), angle: webidl.Opt(f64)) geometry.Matrix {
+    return matrix.rotateAxisAngleSelf(x.getOrDefault(0), y.getOrDefault(0), z.getOrDefault(0), angle.getOrDefault(0));
 }
 
 /// Geometry 6.5, skewY(sy): skewYSelf() on a copy.
 pub fn call_skewY(instance: *runtime.Instance, sy: webidl.Opt(f64)) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).skewYSelf(sy.getOrDefault(0)));
+    return createDOMMatrix(instance.ctx, numbers_skewY(matrixOf(instance), sy));
+}
+
+pub fn numbers_skewY(matrix: geometry.Matrix, sy: webidl.Opt(f64)) geometry.Matrix {
+    return matrix.skewYSelf(sy.getOrDefault(0));
 }
 
 /// Geometry 6.5, skewX(sx): skewXSelf() on a copy.
 pub fn call_skewX(instance: *runtime.Instance, sx: webidl.Opt(f64)) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).skewXSelf(sx.getOrDefault(0)));
+    return createDOMMatrix(instance.ctx, numbers_skewX(matrixOf(instance), sx));
+}
+
+pub fn numbers_skewX(matrix: geometry.Matrix, sx: webidl.Opt(f64)) geometry.Matrix {
+    return matrix.skewXSelf(sx.getOrDefault(0));
 }
 
 /// Geometry 6.5, rotate(rotX, rotY, rotZ): rotateSelf() on a copy; rotY and
 /// rotZ have no default - "missing" is what rotateSelf's steps 1-3 read.
 pub fn call_rotate(instance: *runtime.Instance, rotX: webidl.Opt(f64), rotY: webidl.Opt(f64), rotZ: webidl.Opt(f64)) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).rotateSelf(
-        rotX.getOrDefault(0),
-        if (rotY.was_passed) rotY.value else null,
-        if (rotZ.was_passed) rotZ.value else null,
-    ));
+    return createDOMMatrix(instance.ctx, numbers_rotate(matrixOf(instance), rotX, rotY, rotZ));
+}
+
+pub fn numbers_rotate(matrix: geometry.Matrix, rotX: webidl.Opt(f64), rotY: webidl.Opt(f64), rotZ: webidl.Opt(f64)) geometry.Matrix {
+    return matrix.rotateSelf(rotX.getOrDefault(0), if (rotY.was_passed) rotY.value else null, if (rotZ.was_passed) rotZ.value else null);
 }
 
 /// Geometry 6.5, rotateFromVector(x, y): rotateFromVectorSelf() on a copy.
 pub fn call_rotateFromVector(instance: *runtime.Instance, x: webidl.Opt(f64), y: webidl.Opt(f64)) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).rotateFromVectorSelf(x.getOrDefault(0), y.getOrDefault(0)));
+    return createDOMMatrix(instance.ctx, numbers_rotateFromVector(matrixOf(instance), x, y));
+}
+
+pub fn numbers_rotateFromVector(matrix: geometry.Matrix, x: webidl.Opt(f64), y: webidl.Opt(f64)) geometry.Matrix {
+    return matrix.rotateFromVectorSelf(x.getOrDefault(0), y.getOrDefault(0));
 }
 
 /// Geometry 6.5, inverse(): invertSelf() on a copy.
 pub fn call_inverse(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).invertSelf());
+    return createDOMMatrix(instance.ctx, numbers_inverse(matrixOf(instance)));
+}
+
+pub fn numbers_inverse(matrix: geometry.Matrix) geometry.Matrix {
+    return matrix.invertSelf();
 }
 
 /// Geometry 6.5, scale(scaleX, scaleY, scaleZ, originX, originY, originZ):
@@ -348,43 +421,41 @@ pub fn call_inverse(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// the current matrix's values. 3. Perform scaleSelf() on result with the
 /// arguments (scaleSelf's own step 2 is the same default). 4. Return result.
 pub fn call_scale(instance: *runtime.Instance, scaleX: webidl.Opt(f64), scaleY: webidl.Opt(f64), scaleZ: webidl.Opt(f64), originX: webidl.Opt(f64), originY: webidl.Opt(f64), originZ: webidl.Opt(f64)) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).scaleSelf(
-        scaleX.getOrDefault(1),
-        if (scaleY.was_passed) scaleY.value else null,
-        scaleZ.getOrDefault(1),
-        originX.getOrDefault(0),
-        originY.getOrDefault(0),
-        originZ.getOrDefault(0),
-    ));
+    return createDOMMatrix(instance.ctx, numbers_scale(matrixOf(instance), scaleX, scaleY, scaleZ, originX, originY, originZ));
+}
+
+pub fn numbers_scale(matrix: geometry.Matrix, scaleX: webidl.Opt(f64), scaleY: webidl.Opt(f64), scaleZ: webidl.Opt(f64), originX: webidl.Opt(f64), originY: webidl.Opt(f64), originZ: webidl.Opt(f64)) geometry.Matrix {
+    return matrix.scaleSelf(scaleX.getOrDefault(1), if (scaleY.was_passed) scaleY.value else null, scaleZ.getOrDefault(1), originX.getOrDefault(0), originY.getOrDefault(0), originZ.getOrDefault(0));
 }
 
 /// Geometry 6.5, translate(tx, ty, tz): translateSelf() on a copy.
 pub fn call_translate(instance: *runtime.Instance, tx: webidl.Opt(f64), ty: webidl.Opt(f64), tz: webidl.Opt(f64)) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).translateSelf(
-        tx.getOrDefault(0),
-        ty.getOrDefault(0),
-        tz.getOrDefault(0),
-    ));
+    return createDOMMatrix(instance.ctx, numbers_translate(matrixOf(instance), tx, ty, tz));
+}
+
+pub fn numbers_translate(matrix: geometry.Matrix, tx: webidl.Opt(f64), ty: webidl.Opt(f64), tz: webidl.Opt(f64)) geometry.Matrix {
+    return matrix.translateSelf(tx.getOrDefault(0), ty.getOrDefault(0), tz.getOrDefault(0));
 }
 
 /// Geometry 6.5, multiply(other): multiplySelf(other) on a copy. The
 /// argument converts (and may throw its TypeError) before anything is made.
 pub fn call_multiply(instance: *runtime.Instance, other: webidl.Opt(dictionaries.DOMMatrixInit)) anyerror!*runtime.Instance {
     const other_matrix = try matrixFromDictionary(other);
-    return createDOMMatrix(instance.ctx, matrixOf(instance).multiplySelf(other_matrix));
+    return createDOMMatrix(instance.ctx, numbers_multiply(matrixOf(instance), other_matrix));
+}
+
+pub fn numbers_multiply(matrix: geometry.Matrix, other: geometry.Matrix) geometry.Matrix {
+    return matrix.multiplySelf(other);
 }
 
 /// Geometry 6.5, scaleNonUniform(scaleX, scaleY): "Perform a scaleSelf()
 /// transformation on result with the arguments scaleX, scaleY, 1, 0, 0, 0."
 pub fn call_scaleNonUniform(instance: *runtime.Instance, scaleX: webidl.Opt(f64), scaleY: webidl.Opt(f64)) anyerror!*runtime.Instance {
-    return createDOMMatrix(instance.ctx, matrixOf(instance).scaleSelf(
-        scaleX.getOrDefault(1),
-        scaleY.getOrDefault(1),
-        1,
-        0,
-        0,
-        0,
-    ));
+    return createDOMMatrix(instance.ctx, numbers_scaleNonUniform(matrixOf(instance), scaleX, scaleY));
+}
+
+pub fn numbers_scaleNonUniform(matrix: geometry.Matrix, scaleX: webidl.Opt(f64), scaleY: webidl.Opt(f64)) geometry.Matrix {
+    return matrix.scaleSelf(scaleX.getOrDefault(1), scaleY.getOrDefault(1), 1, 0, 0, 0);
 }
 
 pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {

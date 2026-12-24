@@ -119,47 +119,9 @@ pub fn get_referrerPolicy(instance: *runtime.Instance) anyerror!runtime.DOMStrin
     return reflectReferrerPolicy(instance);
 }
 
-/// Setter for alt: sets the alt content attribute.
-pub fn set_alt(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    return reflectSet(instance, "alt", value);
-}
-
-/// Setter for coords: sets the coords content attribute.
-pub fn set_coords(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    return reflectSet(instance, "coords", value);
-}
-
-/// Setter for shape: sets the shape content attribute.
-pub fn set_shape(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    return reflectSet(instance, "shape", value);
-}
-
-/// Setter for download: sets the download content attribute.
-pub fn set_download(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    return reflectSet(instance, "download", value);
-}
-
-/// Setter for ping: sets the ping content attribute.
-pub fn set_ping(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    return reflectSet(instance, "ping", runtime.DOMString.initInterned(value));
-}
-
-/// Setter for rel
-/// Spec: https://html.spec.whatwg.org/multipage/image-maps.html#dom-area-rel
-/// Sets the rel attribute.
-pub fn set_rel(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    // Use Element's setAttribute through the interface
-    try interfaces.Element.call_setAttribute(instance, runtime.DOMString.initInterned("rel"), .{ .domstring = value });
-}
-
 /// Setter for referrerPolicy: sets the referrerpolicy content attribute.
 pub fn set_referrerPolicy(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     return reflectSet(instance, "referrerpolicy", value);
-}
-
-/// Setter for noHref: sets the nohref content attribute.
-pub fn set_noHref(instance: *runtime.Instance, value: bool) anyerror!void {
-    return reflectSetBool(instance, "nohref", value);
 }
 
 // =============================================================================
@@ -179,19 +141,6 @@ fn reflectGetUsv(instance: *runtime.Instance, comptime name: []const u8) ![]cons
 /// whose scope would run reactions inside this setter's own.
 fn reflectSet(instance: *runtime.Instance, comptime name: []const u8, value: runtime.DOMString) !void {
     try dom.element_attributes.set(instance, name, value.asSlice(), .{});
-}
-
-/// A boolean attribute's setter (HTML 2.6.1): "If the given value is false,
-/// then run this's delete the content attribute" - DOM "remove an attribute
-/// by namespace and local name" given null and `name` - and "if the given
-/// value is true, then run this's set the content attribute with the empty
-/// string."
-fn reflectSetBool(instance: *runtime.Instance, comptime name: []const u8, value: bool) !void {
-    if (value) {
-        try dom.element_attributes.set(instance, name, "", .{});
-    } else {
-        dom.element_attributes.remove(instance, null, name);
-    }
 }
 
 /// referrerPolicy: an enumerated attribute limited to the referrer policy

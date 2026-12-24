@@ -103,15 +103,16 @@ test "Node's embedded state keeps no allocator copy" {
     try expectNoField(E, .{"allocator"});
 }
 
-test "EventTarget's embedded state keeps no allocator and no lazy entry: 8 bytes" {
+test "EventTarget's embedded state keeps no allocator and no lazy entry: the list and its first listener's place" {
     const E = Embedded(interfaces.EventTarget.State);
     try std.testing.expect(E != void);
     try expectNoField(E, .{ "allocator", "lazy" });
     // listener list 8, handler map 8, listeners_watched 1 (padded to 8): 32
     // at batch 6, less the current event batch 7 moved to Window's state:
     // 24; lane lis1 made the list, the handlers and the flag one block, made
-    // with the first listener: one pointer.
-    try expectSize(E, 8);
+    // with the first listener: one pointer. That block for the first one, 40,
+    // is in the target since lane evt657's round 50: a node has none of it.
+    try expectSize(E, 48);
 }
 
 test "CharacterData's and Comment's embedded states keep no allocator copy" {

@@ -110,9 +110,10 @@ fn lookUnderOne(pointer: *Pointer, top: *Instance) void {
     const target = pointer.currentTarget() orelse return;
     const document = (interfaces.Node.get_ownerDocument(target) catch null) orelse return;
     if (focus.topLevelDocumentOf(document) != top) return;
-    // HTML 6.11.5: while it drags something the page hears of the drag alone. With a button down and no drag it
-    // hears of what comes under the pointer (as in both browsers).
-    if (pointer.drag != null) return waitsFor(document);
+    // HTML 6.11.5: while it drags something the page hears of the drag alone, and with a pointer lock of no
+    // boundary (Pointer Lock 2). With a button down and no drag it hears of what comes under the pointer (as in both
+    // browsers).
+    if (pointer.drag != null or pointer.locked() != null) return waitsFor(document);
     const point = pointer.point orelse return;
     const boxes = layout_reads.boxesAround(document);
     if (boxes != 0 and boxes == pointer.found_in and !pointer.needs_over) return waitsFor(document);

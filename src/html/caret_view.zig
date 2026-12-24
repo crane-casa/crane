@@ -157,7 +157,7 @@ fn isHeard(node: *Instance) bool {
 
 fn hearsScrolls(target: *Instance) bool {
     const types = dom.event_listener_types;
-    return types.hasListenersOfType(target, "scroll") or types.hasListenersOfType(target, "scrollend");
+    return types.hears(target, types.known("scroll")) or types.hears(target, types.known("scrollend"));
 }
 
 fn show(caret: Caret) void {

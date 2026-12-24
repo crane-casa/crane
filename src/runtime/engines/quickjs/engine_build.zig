@@ -63,6 +63,15 @@ pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?engine_build.CxxLib
     return null;
 }
 
+/// No list of failed checks (the protocol's `Engine.failedChecks`). Never asked
+/// yet: the adapter resolves to unavailable, and the protocol asks only an
+/// engine that can be built.
+pub fn failedChecks(b: *std.Build, resolved: *const Resolved) ?[]const u8 {
+    _ = b;
+    _ = resolved;
+    return null;
+}
+
 /// No startup data: a program that runs this engine reads nothing beside
 /// itself (`facts.startup` is null, so the protocol never asks).
 pub fn addStartupData(b: *std.Build, options: Options, request: engine_build.StartupRequest) ?*std.Build.Step {

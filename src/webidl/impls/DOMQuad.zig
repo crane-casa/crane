@@ -14,6 +14,7 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const geometry = @import("css").geometry;
+const dom = @import("dom");
 const DOMQuad = interfaces.DOMQuad;
 const DOMPoint = interfaces.DOMPoint;
 const DOMRect = interfaces.DOMRect;
@@ -185,7 +186,23 @@ fn getPointY(point: *runtime.Instance) f64 {
 /// Spec: https://drafts.fxtf.org/geometry-1/#dom-domquad-getbounds
 /// Returns a DOMRect that bounds the quad
 pub fn call_getBounds(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const state = getState(instance);
+    const bounds = boundsOf(getState(instance));
+    // Create and return a new DOMRect, through its interface's constructor.
+    return DOMRect.call_constructor(
+        instance.ctx,
+        webidl.Opt(f64).passed(bounds.x),
+        webidl.Opt(f64).passed(bounds.y),
+        webidl.Opt(f64).passed(bounds.width),
+        webidl.Opt(f64).passed(bounds.height),
+    );
+}
+
+/// `getBounds()`, a direct member that makes its object (codegen/direct_members.zig): of the rect's four numbers.
+pub fn direct_getBounds(quad: *const runtime.Instance) error{AskGeneric}!dom.NewRect {
+    return .{ .rect = boundsOf(quad.stateAs(State) orelse return error.AskGeneric) };
+}
+
+fn boundsOf(state: *const State) dom.client_rects.Rect {
 
     // Get x,y coordinates from all four points
     const x1 = getPointX(state.own.p1);
@@ -205,17 +222,7 @@ pub fn call_getBounds(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const min_y = geometry.jsMin(geometry.jsMin(y1, y2), geometry.jsMin(y3, y4));
     const max_y = geometry.jsMax(geometry.jsMax(y1, y2), geometry.jsMax(y3, y4));
 
-    const width = max_x - min_x;
-    const height = max_y - min_y;
-
-    // Create and return a new DOMRect, through its interface's constructor.
-    return DOMRect.call_constructor(
-        instance.ctx,
-        webidl.Opt(f64).passed(min_x),
-        webidl.Opt(f64).passed(min_y),
-        webidl.Opt(f64).passed(width),
-        webidl.Opt(f64).passed(height),
-    );
+    return .{ .x = min_x, .y = min_y, .width = max_x - min_x, .height = max_y - min_y };
 }
 
 /// Operation: fromRect (static)

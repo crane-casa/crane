@@ -171,10 +171,10 @@ pub const OwnedPromise = struct {
         self.capability = null;
     }
 
-    pub fn deinit(self: *OwnedPromise, owner: *runtime.Instance, owner_live: bool) void {
+    pub fn deinit(self: *OwnedPromise, owner: *runtime.Instance) void {
         if (self.capability) |*capability| {
             engine.releasePromiseCapability(capability);
-        } else if (self.made and owner_live) engine.forgetTracedChild(owner, self.slot);
+        } else if (self.made) engine.forgetTracedChild(owner, self.slot);
         self.capability = null;
         self.made = false;
     }
@@ -260,21 +260,22 @@ pub const Transition = struct {
         self.finished.markHandled(self.owner);
     }
 
-    pub fn deinit(self: *Transition, owner_live: bool) void {
-        self.update_callback_done.deinit(self.owner, owner_live);
-        self.ready.deinit(self.owner, owner_live);
-        self.finished.deinit(self.owner, owner_live);
-        self.clearNamed(owner_live);
+    /// With its owner, whatever became of the owner's realm: the edges it has go by name (engine.forgetTracedChild).
+    pub fn deinit(self: *Transition) void {
+        self.update_callback_done.deinit(self.owner);
+        self.ready.deinit(self.owner);
+        self.finished.deinit(self.owner);
+        self.clearNamed();
         self.named.deinit(self.allocator);
         freeClasses(self.allocator, self.active_types);
         self.active_types = &.{};
-        if (owner_live and self.has_update_callback) engine.forgetTracedChild(self.owner, update_slot);
+        if (self.has_update_callback) engine.forgetTracedChild(self.owner, update_slot);
         self.has_update_callback = false;
     }
 
-    fn clearNamed(self: *Transition, owner_live: bool) void {
+    fn clearNamed(self: *Transition) void {
         for (self.named.items) |*captured| {
-            if (owner_live and captured.new_element != null) {
+            if (captured.new_element != null) {
                 var buffer: [64]u8 = undefined;
                 engine.forgetTracedChild(self.owner, newSlot(captured.new_id, &buffer));
             }
@@ -1121,7 +1122,7 @@ fn clear(transition: *Transition, document: *runtime.Instance) void {
     // 5. Remove the transition's rules from the dynamic sheet: it holds
     // this transition's only.
     style_engine.setViewTransitionSheet(document, null) catch {};
-    transition.clearNamed(true);
+    transition.clearNamed();
 }
 
 // ============================================================================

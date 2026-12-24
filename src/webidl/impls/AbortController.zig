@@ -113,6 +113,25 @@ pub const InternalState = struct {
 
 const Own = runtime.OwnState(State, InternalState);
 
+/// The hooks this type owns (src/dom), installed once, at process start.
+pub fn installHooks() void {
+    dom.controller_signals.install(.{ .give = giveSignal, .of = signalIfMade });
+}
+
+/// `dom.controller_signals.give`: an heir's constructor made this's signal.
+fn giveSignal(controller: *runtime.Instance, signal: *runtime.Instance) anyerror!void {
+    const internal = Own.get(controller) orelse return error.InvalidState;
+    if (internal.signal != null or internal.aborted) return error.InvalidState;
+    internal.signal = signal;
+    internal.signal_generation = runtime.SlabAllocator.generationOf(signal);
+}
+
+fn signalIfMade(controller: *runtime.Instance) ?*runtime.Instance {
+    const internal = Own.get(controller) orelse return null;
+    const signal = internal.signal orelse return null;
+    return if (runtime.SlabAllocator.generationOf(signal) == internal.signal_generation) signal else null;
+}
+
 /// Construction (the generated chain made the object): a controller whose signal nobody has asked for.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = allocator;

@@ -14,6 +14,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const dom = @import("dom");
+const engine = @import("engine");
 const StyleSheet = interfaces.StyleSheet;
 
 pub const State = StyleSheet.State;
@@ -28,11 +29,14 @@ pub const construction_args = .{"sheet_record"};
 pub const InternalState = struct {
     /// Kept by value in this interface's own State (runtime.OwnState).
     pub const embedded_in_state = true;
-    /// Every sheet's wrapper has a place for that of its `cssRules`, CSSStyleSheet's attribute (codegen same_object_children.zig, `in_fields`).
-    pub const traced_fields: u8 = 1;
 
     /// Held, from the object's construction to its end.
     record: ?*dom.style.SheetRecord = null,
+
+    /// The objects of the sheet (runtime.VTable.trace_held_nodes).
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        dom.style.objects.traceSheet(recordOf(instance) orelse return, tracer);
+    }
 
     /// runtime.VTable.ends_plainly: a sheet that a page made and nobody asked anything goes with its object (`letGo`), as long as
     /// that never showed its media.
@@ -133,6 +137,9 @@ pub fn get_media(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // retain the shared view through the rule's accessor.
     if (record.owner_rule) |rule| {
         const owner = try dom.style.objects.ruleObject(rule, instance.ctx);
+        // Its wrapper is what keeps the list: held until that is so.
+        const held = try engine.retainValue(owner.ctx, .{ .instance = owner });
+        defer held.release();
         return interfaces.CSSImportRule.get_media(owner);
     }
     return interfaces.MediaList.initWith(instance.ctx.allocator, instance.ctx, .{ .media_of = dom.style.MediaOf{ .sheet = record } });

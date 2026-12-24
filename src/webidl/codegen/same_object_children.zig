@@ -3,7 +3,8 @@
 //! that HOLD THEIR OWNER: a live collection (lane keptchild1, queue 116 /
 //! GitHub #77 and #83; rulings keptchild1-1, -5, -6) and an SVG element's
 //! reflecting objects (`owner_holders`, GitHub #282). And the [SameObject]
-//! values that need no cache at all: a node its object holds (`held_nodes`).
+//! values that need no cache at all: a node its object holds (`held_nodes`),
+//! and an object that its owner's model names (`of_models`).
 //!
 //! A generated [SameObject] getter draws the edge that keeps its child FIRST
 //! and names it in its cache only once it is drawn
@@ -108,14 +109,11 @@ pub const entries = [_]Entry{
     .{ .definer = "CSSNestedDeclarations", .attribute = "style", .made_by = "impls/CSSNestedDeclarations.zig get_style: a new CSSStyleProperties" },
     .{ .definer = "CSSPageRule", .attribute = "style", .made_by = "impls/CSSPageRule.zig get_style: a new declaration (keepFrom wraps it)" },
     .{ .definer = "CSSPositionTryRule", .attribute = "style", .made_by = "impls/CSSPositionTryRule.zig get_style: a new declaration (keepFrom wraps it)" },
-    .{ .definer = "CSSStyleRule", .attribute = "style", .made_by = "impls/CSSStyleRule.zig get_style: a new CSSStyleProperties" },
     .{ .definer = "CSSStyleRule", .attribute = "styleMap", .made_by = "dom/style/typed_om.zig ruleMap: a new StylePropertyMap; its deinit drops its own edge and ref" },
     .{ .definer = "CSSImportRule", .attribute = "media", .made_by = "impls/CSSImportRule.zig get_media: a new MediaList; MediaList's deinit unrefs only its own hold" },
     .{ .definer = "CSSMediaRule", .attribute = "media", .made_by = "impls/CSSMediaRule.zig get_media: a new MediaList" },
     .{ .definer = "StyleSheet", .attribute = "media", .made_by = "impls/StyleSheet.zig get_media: a new MediaList (an import's returns the rule cache's object, already wrapped: releaseFreshResult leaves it)" },
     .{ .definer = "CSSGroupingRule", .attribute = "cssRules", .made_by = "dom/style/objects.zig ruleListObject: a new CSSRuleList; its deinit unrefs only its own ref" },
-    .{ .definer = "CSSStyleSheet", .attribute = "cssRules", .made_by = "impls/CSSStyleSheet.zig get_cssRules: a new CSSRuleList (or rules' cached one, already wrapped)" },
-    .{ .definer = "CSSStyleSheet", .attribute = "rules", .made_by = "impls/CSSStyleSheet.zig get_rules: a new CSSRuleList (or cssRules' cached one, already wrapped)" },
     .{ .definer = "MutationRecord", .attribute = "addedNodes", .made_by = "impls/MutationRecord.zig makeList: a new static NodeList with its own counted holds" },
     .{ .definer = "MutationRecord", .attribute = "removedNodes", .made_by = "impls/MutationRecord.zig makeList: a new static NodeList with its own counted holds" },
     .{ .definer = "Navigator", .attribute = "credentials", .made_by = "impls/Navigator.zig get_credentials: a new CredentialsContainer (no state)" },
@@ -395,7 +393,6 @@ pub const in_fields = [_]InFields{
     .{ .definer = "Request", .attribute = "headers" },
     .{ .definer = "Response", .attribute = "headers" },
     .{ .definer = "URL", .attribute = "searchParams" },
-    .{ .definer = "CSSStyleSheet", .attribute = "cssRules" },
 };
 
 /// The fields of `definer`'s `attribute`, or null.
@@ -410,9 +407,18 @@ pub const held_nodes = [_]HeldNode{
     .{ .interface = "TreeWalker", .attribute = "root", .held_by = "impls/TreeWalker.zig InternalState.root_hold" },
 };
 
-/// Whether `interface`'s `attribute` answers a node the object holds.
-pub fn isHeldNode(interface: []const u8, attribute: []const u8) bool {
-    for (held_nodes) |held| {
+/// The [SameObject] attributes whose object the thing that their owner is a view of names, for as long as the object lives, and keeps for
+/// script by a walk of its own (GitHub #621): the object is one whoever asks, and which other object asks. As of a held node, nothing more is
+/// kept for it: no generated cache, no edge, no tie of the two wrappers.
+pub const of_models = [_]HeldNode{
+    .{ .interface = "CSSStyleSheet", .attribute = "cssRules", .held_by = "dom/style/objects.zig: the sheet names it (SheetRecord.list), and it lives together with the sheet's other objects" },
+    .{ .interface = "CSSStyleSheet", .attribute = "rules", .held_by = "dom/style/objects.zig: the same list" },
+    .{ .interface = "CSSStyleRule", .attribute = "style", .held_by = "dom/style/objects.zig: the rule names it (Rule.style_object), and it lives together with the objects of its sheet (traceSheet)" },
+};
+
+/// Whether `interface`'s `attribute` answers a node the object holds, or an object that a model names: codegen caches neither.
+pub fn needsNoCache(interface: []const u8, attribute: []const u8) bool {
+    for (held_nodes ++ of_models) |held| {
         if (std.mem.eql(u8, held.interface, interface) and std.mem.eql(u8, held.attribute, attribute)) return true;
     }
     return false;
@@ -501,8 +507,9 @@ pub fn check(definer: []const u8, own_attributes: []const types.Attribute, list:
     }
 }
 
-/// `check` for `held_nodes`: an entry naming one of `interface`'s own
-/// attributes names a regular [SameObject] one that returns a platform object.
+/// `check` for `held_nodes` and `of_models`: an entry naming one of
+/// `interface`'s own attributes names a regular [SameObject] one that returns
+/// a platform object.
 pub fn checkHeldNodes(interface: []const u8, own_attributes: []const types.Attribute, list: []const HeldNode, types_of: anytype) CheckError!void {
     for (list) |held| {
         if (!std.mem.eql(u8, held.interface, interface)) continue;
@@ -510,7 +517,7 @@ pub fn checkHeldNodes(interface: []const u8, own_attributes: []const types.Attri
             if (std.mem.eql(u8, a.name, held.attribute)) break a;
         } else continue;
         if (refusal(attr, types_of.returnType(attr))) |why| {
-            std.debug.print("codegen: same_object_children.zig: {s}.{s} cannot be declared a held node: {s}\n", .{ held.interface, held.attribute, why });
+            std.debug.print("codegen: same_object_children.zig: {s}.{s} cannot be declared one that needs no cache: {s}\n", .{ held.interface, held.attribute, why });
             return error.SameObjectChild;
         }
     }
@@ -557,13 +564,16 @@ test "a held node names a regular [SameObject] attribute that returns a platform
     try testing.expectError(error.SameObjectChild, checkHeldNodes("Box", &attributes, &.{.{ .interface = "Box", .attribute = "plain", .held_by = "x" }}, instance_typed));
     try testing.expectError(error.SameObjectChild, checkHeldNodes("Box", &attributes, &.{.{ .interface = "Box", .attribute = "target", .held_by = "x" }}, AllTyped{ .answer = "runtime.DOMString" }));
 
-    try testing.expect(isHeldNode("MutationRecord", "target"));
-    try testing.expect(!isHeldNode("MutationRecord", "addedNodes"));
-    try testing.expect(!isHeldNode("Range", "root"));
-    for (held_nodes, 0..) |held, i| {
+    try testing.expect(needsNoCache("MutationRecord", "target"));
+    try testing.expect(needsNoCache("CSSStyleRule", "style"));
+    try testing.expect(!needsNoCache("CSSStyleRule", "styleMap"));
+    try testing.expect(!needsNoCache("MutationRecord", "addedNodes"));
+    try testing.expect(!needsNoCache("Range", "root"));
+    const both = held_nodes ++ of_models;
+    for (both, 0..) |held, i| {
         try testing.expect(held.held_by.len > 0);
         try testing.expect(lookup(held.interface, held.attribute) == null);
-        for (held_nodes[i + 1 ..]) |other| {
+        for (both[i + 1 ..]) |other| {
             try testing.expect(!(std.mem.eql(u8, held.interface, other.interface) and std.mem.eql(u8, held.attribute, other.attribute)));
         }
     }
