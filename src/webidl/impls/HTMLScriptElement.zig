@@ -342,12 +342,6 @@ pub fn get_text(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return runtime.DOMString.initOwned(try result.toOwnedSlice(allocator));
 }
 
-/// Setter for type
-/// Spec: [CEReactions, Reflect] attribute DOMString type;
-pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    try setContentAttribute(instance, "type", value);
-}
-
 /// Setter for src - Trusted Types 4.1.2.5:
 /// [CEReactions] attribute (TrustedScriptURL or USVString) src;
 pub fn set_src(instance: *runtime.Instance, value: typedefs.TrustedScriptURLOrUSVString) anyerror!void {
@@ -361,12 +355,6 @@ pub fn set_src(instance: *runtime.Instance, value: typedefs.TrustedScriptURLOrUS
     try setContentAttribute(instance, "src", runtime.DOMString.initInterned(compliant));
 }
 
-/// Setter for noModule
-/// Spec: [CEReactions, Reflect] attribute boolean noModule;
-pub fn set_noModule(instance: *runtime.Instance, value: bool) anyerror!void {
-    try setBooleanAttribute(instance, "nomodule", value);
-}
-
 /// Setter for async
 /// Spec: [CEReactions] attribute boolean async;
 /// Special behavior: first unsets the "force async" flag.
@@ -375,12 +363,6 @@ pub fn set_async(instance: *runtime.Instance, value: bool) anyerror!void {
     // Per spec: On setting, the "force async" flag must first be unset...
     clearForceAsync(instance);
     try setBooleanAttribute(instance, "async", value);
-}
-
-/// Setter for defer
-/// Spec: [CEReactions, Reflect] attribute boolean defer;
-pub fn set_defer(instance: *runtime.Instance, value: bool) anyerror!void {
-    try setBooleanAttribute(instance, "defer", value);
 }
 
 /// Setter for crossOrigin
@@ -398,12 +380,6 @@ pub fn set_crossOrigin(instance: *runtime.Instance, value: ?runtime.DOMString) a
 /// Spec: [CEReactions] attribute DOMString referrerPolicy;
 pub fn set_referrerPolicy(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     try setContentAttribute(instance, "referrerpolicy", value);
-}
-
-/// Setter for integrity
-/// Spec: [CEReactions, Reflect] attribute DOMString integrity;
-pub fn set_integrity(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    try setContentAttribute(instance, "integrity", value);
 }
 
 /// Setter for fetchPriority
@@ -488,24 +464,6 @@ pub fn set_textContent(instance: *runtime.Instance, value: ?typedefs.TrustedScri
     try setScriptText(instance, compliant);
     // 3. "Run set text content with this and value" - Node's.
     try interfaces.Node.set_textContent(instance, runtime.DOMString.initInterned(compliant));
-}
-
-/// Setter for charset (obsolete)
-/// Spec: [CEReactions, Reflect] attribute DOMString charset;
-pub fn set_charset(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    try setContentAttribute(instance, "charset", value);
-}
-
-/// Setter for event (obsolete)
-/// Spec: [CEReactions, Reflect] attribute DOMString event;
-pub fn set_event(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    try setContentAttribute(instance, "event", value);
-}
-
-/// Setter for htmlFor (obsolete)
-/// Spec: [CEReactions, Reflect=for] attribute DOMString htmlFor;
-pub fn set_htmlFor(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    try setContentAttribute(instance, "for", value);
 }
 
 /// Operation: supports (static method)
