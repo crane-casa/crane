@@ -2044,6 +2044,17 @@ pub const LayoutStyle = extern struct {
     /// matches :open (its picker shows its options).
     base_select: bool = false,
     picker_open: bool = false,
+    /// `appearance: none` (CSS Basic UI 4 7.2), the initial value, which HTML's
+    /// controls do not have: one with it looks as its other properties say, and
+    /// stands on a line as any replaced box does.
+    appearance_none: bool = true,
+    /// Which of an inline-level box's baselines it is aligned by (CSS Inline 3
+    /// 4.2.1): `auto` is the last one's of an inline-block, and the first one's of
+    /// a flex or grid container and of a table.
+    baseline_source: BaselineSource = .auto,
+    /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
+    /// is as wide as that says, however wide what is in it is.
+    table_layout_fixed: bool = false,
     /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
     /// its shadow tree, HTML 15.5.5). `details_open` while it has its `open` attribute: without it that block skips its contents,
     /// as `content-visibility: hidden` does.
@@ -2089,6 +2100,8 @@ pub const LayoutStyle = extern struct {
     pub const current_version: u32 = 1;
 
     pub const SizeContainment = enum(u8) { none = 0, inline_size = 1, size = 2 };
+
+    pub const BaselineSource = enum(u8) { auto = 0, first = 1, last = 2 };
 
     pub const Position = enum(u8) { static = 0, relative = 1, absolute = 2, fixed = 3, sticky = 4 };
     pub const Float = enum(u8) { none = 0, left = 1, right = 2 };

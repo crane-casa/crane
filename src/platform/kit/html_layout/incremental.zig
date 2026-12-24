@@ -1426,7 +1426,7 @@ const Pass = struct {
                 .height = if (std.math.isNan(cache.height)) null else cache.height,
                 .quirk_height = if (std.math.isNan(cache.quirk_height)) null else cache.quirk_height,
                 .floats = if (bfc) null else &floats,
-                .last_line = box.more.last_line,
+                .baseline = box.more.asked,
             };
             box.flags.needs_layout = true;
             _ = try block.layoutBlockLevel(&self.ctx, x, available, if (box.flags.mode_shrink) .shrink else .normal);
