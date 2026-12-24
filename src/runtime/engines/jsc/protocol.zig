@@ -869,6 +869,14 @@ pub fn reactToPromiseFor(_: Context, _: JSValue, _: *const engine.PromiseReactio
 pub fn createPromiseOfUndefined(_: Context, _: JSValue) Error!Owned {
     return error.NotSupported;
 }
+/// Nothing is handed on (engine.setContinuationState).
+pub fn setContinuationState(_: Context, _: []const JSValue) Error!void {}
+pub fn continuationStateValue(_: Context, _: u32) ?Owned {
+    return null;
+}
+pub fn hasContinuationState(_: *Agent) bool {
+    return false;
+}
 
 pub fn queueRealmMicrotask(_: Context, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!void {
     return error.NotSupported;

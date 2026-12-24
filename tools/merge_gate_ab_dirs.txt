@@ -151,6 +151,13 @@ src/webidl/*/NavigatorLocks.zig	web-locks	locks
 src/webidl/*/Performance*.zig	performance-timeline,user-timing,resource-timing,navigation-timing,event-timing,long-animation-frame,hr-time	timing
 src/webidl/*/EventCounts.zig	event-timing	timing
 src/webidl/*/TaskAttributionTiming.zig	long-animation-frame	timing
+src/webidl/*/Scheduler*.zig	scheduler	the page's own scheduler
+src/webidl/*/TaskController*.zig	scheduler	the page's own scheduler
+src/webidl/*/TaskSignal*.zig	scheduler,dom/abort	the page's own scheduler
+src/webidl/*/TaskPriority*.zig	scheduler	the page's own scheduler
+src/dom/task_signals.zig	scheduler,dom/abort	the page's own scheduler
+src/dom/scheduling_state.zig	scheduler	the page's own scheduler
+src/streams/internal/scheduled_tasks.zig	scheduler,html/webappapis	the page's own scheduler
 src/webidl/*/Animation*.zig	web-animations,css/css-animations,css/css-transitions,css/motion,css/css-view-transitions	animations
 src/webidl/*/Animatable.zig	web-animations,css/css-animations,css/css-transitions	animations
 src/webidl/*/KeyframeEffect*.zig	web-animations,css/css-animations,css/css-transitions	animations

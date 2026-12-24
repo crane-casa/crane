@@ -1554,6 +1554,7 @@ pub const EventLoop = struct {
     /// it (allocator-hardening design 3.5).
     fn endOfTask(self: *Self) void {
         self.checkpoint();
+        dom.scheduling_state.endOfTask(self.agent);
         // Whether an update of the rendering is needed for what the task and
         // its microtasks changed: one word where nobody waits for a change.
         if (self.changes_noted) rendering.lookAtChanges(self);

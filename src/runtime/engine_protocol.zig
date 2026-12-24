@@ -4564,6 +4564,40 @@ pub inline fn queueRealmMicrotask(realm: Context, steps: *const PromiseReactionS
     return impl.queueRealmMicrotask(realm, steps, data);
 }
 
+/// What runs now hands `values` - two at most: objects, numbers, undefined - on
+/// to the jobs that come of it: Prioritized Task Scheduling's "current
+/// continuation state" of the agent's event loop (4.1.2 "set the continuation
+/// state value"). A promise's reaction, an `await` among them, and a microtask
+/// of script's run with the state that was current when they were made
+/// (HostMakeJobCallback and HostCallJobCallback, 4.1.5 and 4.1.6), however long
+/// after; so what a task schedules knows the task that it comes of. The state
+/// is `realm`'s: `values` are kept for as long as such a job waits, in an object
+/// of it that neither script nor a DevTools client can reach.
+///
+/// Until it is set again: whoever sets it for a task's steps sets none - no
+/// `values`, which cannot fail - when they are over, however they ended
+/// (dom.scheduling_state.Scope, the one that does). An engine that hands
+/// nothing on keeps none. Blink: ScriptState::
+/// SetContinuationPreservedEmbedderData, whose value holds the
+/// SchedulerTaskContext; Gecko: the scheduling state's slot in the host defined
+/// data of a job (CycleCollectedJSContext::getHostDefinedData).
+pub inline fn setContinuationState(realm: Context, values: []const JSValue) Error!void {
+    return impl.setContinuationState(realm, values);
+}
+
+/// The value at `place` of the ones that `setContinuationState` was given for
+/// what runs now. OWNED. Null for undefined, for no state, and for one that is
+/// another realm's.
+pub inline fn continuationStateValue(realm: Context, place: u32) ?Owned {
+    return impl.continuationStateValue(realm, place);
+}
+
+/// Whether what runs now in `agent` has such a state, whoever's: false between
+/// two tasks.
+pub inline fn hasContinuationState(agent: *Agent) bool {
+    return impl.hasContinuationState(agent);
+}
+
 /// What the host knows of a function microtask when it is compiled
 /// (`queueFunctionMicrotask`).
 pub const FunctionMicrotask = struct {
