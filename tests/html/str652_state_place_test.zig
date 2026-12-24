@@ -193,3 +193,30 @@ fn inPages(comptime rules: []const []const u8, comptime steps: []const struct { 
         }
     }.run);
 }
+
+test "a root element that is shown no more has no box, nor has anything in it, and they come back with it" {
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            const page = try helpers.Page.open();
+            defer page.close();
+            try page.run("document.body.innerHTML = '<style>.hidden, html:has(#away:hover) { display: none }</style><p id=away style=\"height: 9px\">p</p>'; globalThis.size = () => [document.documentElement, document.body, away].map(e => Math.round(e.getBoundingClientRect().height)).map(n => n > 0).join()");
+            const Expect = struct {
+                fn size(p: helpers.Page, expected: []const u8) !void {
+                    const got = try p.evaluate("size()");
+                    defer testing.allocator.free(got);
+                    try testing.expectEqualStrings(expected, got);
+                }
+            };
+            for (0..2) |_| {
+                try Expect.size(page, "true,true,true");
+                try page.run("document.documentElement.className = 'hidden'");
+                try Expect.size(page, "false,false,false");
+                try page.run("document.documentElement.className = ''");
+            }
+            var hand: Hand = .{ .page = page };
+            try Expect.size(page, "true,true,true");
+            try hand.over("away");
+            try Expect.size(page, "false,false,false");
+        }
+    }.run);
+}
