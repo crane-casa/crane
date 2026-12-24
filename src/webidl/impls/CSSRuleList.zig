@@ -24,42 +24,40 @@ pub const ImplError = error{
 pub const construction_args = .{"rules_of"};
 
 pub const InternalState = struct {
+    /// In the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+    /// Its wrapper's place for that of the sheet whose `cssRules` it is (codegen same_object_children.zig, `in_fields`).
+    pub const traced_fields: u8 = 1;
+
     /// Held.
     of: dom.style.RulesOf,
 };
 
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
-}
+const Own = runtime.OwnState(State, InternalState);
 
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
     _ = allocator;
     const of: dom.style.RulesOf = args.rules_of;
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = .{ .of = of };
+    Own.createFor(StateType, instance).* = .{ .of = of };
     switch (of) {
         .sheet => |r| r.ref(),
         .rule => |r| r.ref(),
     }
-    instance.getState(State).own._internal = internal;
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return;
-    state.own._internal = null;
-    switch (internal.of) {
+    const internal = Own.get(instance) orelse return;
+    const of = internal.of;
+    Own.remove(instance);
+    switch (of) {
         .sheet => |r| r.unref(),
         .rule => |r| r.unref(),
     }
-    runtime.arenaOf(instance).destroy(InternalState, internal);
 }
 
 /// The rules listed, now.
 fn items(instance: *runtime.Instance) ![]const *dom.style.Rule {
-    const internal = getInternal(instance) orelse return &.{};
+    const internal = Own.get(instance) orelse return &.{};
     return switch (internal.of) {
         .sheet => |record| (try record.rulesOf(instance)).items,
         .rule => |rule| if (rule.children()) |list| list.items else &.{},

@@ -928,19 +928,22 @@ pub fn call_reset(instance: *runtime.Instance) anyerror!void {
 
 /// Operation: checkValidity
 pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
-    return validateControls(instance);
+    return validateControls(instance, .statically);
 }
 
-fn validateControls(form: *runtime.Instance) !bool {
+/// HTML 4.10.21.2: "statically validate the constraints" of `form`, or
+/// "interactively", with the first problem shown to the user.
+fn validateControls(form: *runtime.Instance, how: enum { statically, interactively }) !bool {
     // HTML 4.10.21.2 steps 1–4: snapshot every invalid candidate before
     // firing any events. In script realms, owned roots keep each control
     // alive if an earlier invalid listener detaches it and collects garbage.
     const allocator = form.ctx.allocator;
     const realm = form.ctx;
-    var invalid: std.ArrayList(engine.Owned) = .empty;
+    const Invalid = struct { control: engine.Owned, unhandled: bool = false };
+    var invalid: std.ArrayList(Invalid) = .empty;
     var any_invalid = false;
     defer {
-        for (invalid.items) |held| held.release();
+        for (invalid.items) |held| held.control.release();
         invalid.deinit(allocator);
     }
     var controls = form_associated.heldBy(form);
@@ -968,21 +971,30 @@ fn validateControls(form: *runtime.Instance) !bool {
         // validateCustomControls's pre-event break in base 63d0e68b2a.
         if (!realm.hasEngine()) continue;
         const held = try engine.retainValue(realm, .{ .instance = element });
-        invalid.append(allocator, held) catch |err| {
+        invalid.append(allocator, .{ .control = held }) catch |err| {
             held.release();
             return err;
         };
     }
     // Steps 5–7: fire invalid at the saved list, even if a preceding listener
     // repaired a later control. Canceling the event does not change the result.
-    for (invalid.items) |held| {
+    for (invalid.items) |*held| {
         if (!realm.hasEngine()) break;
-        const element = engine.convertToPlatformObject(realm, held.value) orelse continue;
+        const element = engine.convertToPlatformObject(realm, held.control.value) orelse continue;
         const event = try interfaces.Event.call_constructor(realm, runtime.DOMString.initInterned("invalid"), .passed(.{ .cancelable = true }));
         const generation = runtime.SlabAllocator.generationOf(event);
         defer event.releaseIfUnwrapped(generation);
-        _ = try @import("dom").fire_event.dispatchTrusted(element, event);
+        held.unhandled = try @import("dom").fire_event.dispatchTrusted(element, event);
     }
+    // "Interactively validate the constraints" step 3: "Report the problems with
+    // the constraints of at least one of the elements given in unhandled invalid
+    // controls to the user" (GitHub #1020).
+    if (how == .interactively) for (invalid.items) |held| {
+        if (!realm.hasEngine()) break;
+        if (!held.unhandled) continue;
+        const element = engine.convertToPlatformObject(realm, held.control.value) orelse continue;
+        if (@import("html").forms.showProblem(element)) break;
+    };
     return !any_invalid;
 }
 
@@ -1524,8 +1536,6 @@ fn submit(form: *runtime.Instance, submitter: *runtime.Instance, options: Submit
         // 5.1-5.2: firing submission events.
         if (internal.firing_submission_events) return;
         internal.firing_submission_events = true;
-        // 5.4: statically validate all native and form-associated custom
-        // controls; a headless host has no additional validation UI.
         defer if (Registry.get(form)) |after| {
             after.firing_submission_events = false;
         };
@@ -1536,7 +1546,10 @@ fn submit(form: *runtime.Instance, submitter: *runtime.Instance, options: Submit
         while (held.next()) |element| try @import("dom").form_controls.setUserValidity(element, true);
         const no_validate = hasAttribute(form, "novalidate") or
             (submitter != form and hasAttribute(submitter, "formnovalidate"));
-        if (!no_validate and !(try validateControls(form))) return;
+        // 5.4: "If the submitter element's no-validate state is false, then
+        // interactively validate the constraints of form and examine the
+        // result. If the result is negative ...: ... Return."
+        if (!no_validate and !(try validateControls(form, .interactively))) return;
 
         // 5.5: submitterButton is null if submitter is form.
         const submitter_button: ?*runtime.Instance = if (submitter == form) null else submitter;
@@ -2113,5 +2126,5 @@ fn navigateSteps(data: ?*anyopaque) void {
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    return validateControls(instance);
+    return validateControls(instance, .interactively);
 }

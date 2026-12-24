@@ -1,7 +1,8 @@
-//! Lane bind621 (GitHub #621): `form.elements`, `select.options`, `table.rows`, `row.cells` - the [SameObject] objects an
-//! element's impl keeps itself - are answered by the binding from where the impl keeps them (codegen writer.zig,
-//! impl_kept_same_object; engines/v8 direct_members.zig answerKept), as `el.children` is. (`el.attributes` was one of them
-//! while it had an instance: node650_kept_children_test.zig.)
+//! Lane bind621 (GitHub #621): `form.elements`, `select.options` - the [SameObject] objects an element's impl keeps
+//! itself - are answered by the binding from where the impl keeps them (codegen writer.zig, impl_kept_same_object;
+//! engines/v8 direct_members.zig answerKept). (`el.attributes`, `table.rows` and `row.cells` were of them while they had an
+//! instance: node650_kept_children_test.zig, ins653_kept_element_lists_test.zig. What a page's read of one links is nothing;
+//! an isolated world's is an instance still.)
 //!
 //! Each was 780 to 800 instructions and Chrome's 340 to 440: every read ran the generic getter. And the owner's edge to a collection was
 //! drawn twice, in a slot of the impl's own and in the attribute's (dom.same_object_cache.KeptCollection).
@@ -24,11 +25,15 @@ const objects =
     \\'ok'
 ;
 
-const members = [_]struct { of: []const u8, attribute: []const u8, length: []const u8 }{
+const Member = struct { of: []const u8, attribute: []const u8, length: []const u8 };
+const members = linked ++ with_no_instance;
+const linked = [_]Member{
     .{ .of = "owner", .attribute = "elements", .length = "2" },
     .{ .of = "set", .attribute = "elements", .length = "1" },
     .{ .of = "one", .attribute = "options", .length = "2" },
     .{ .of = "one", .attribute = "selectedOptions", .length = "1" },
+};
+const with_no_instance = [_]Member{
     .{ .of = "tab", .attribute = "rows", .length = "2" },
     .{ .of = "tab", .attribute = "tBodies", .length = "1" },
     .{ .of = "group", .attribute = "rows", .length = "1" },
@@ -40,7 +45,7 @@ test "the read that makes a collection links it to its owner, once, and each rea
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(objects);
-    inline for (members) |member| {
+    inline for (linked) |member| {
         errdefer std.debug.print("read: {s}.{s}\n", .{ member.of, member.attribute });
         const links = try fixture.counter("same_object_links");
         try fixture.expectOk("globalThis.kept = " ++ member.of ++ "." ++ member.attribute ++ "; 'ok'");

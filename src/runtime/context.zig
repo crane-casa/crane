@@ -638,6 +638,13 @@ pub const ContextData = struct {
         return scope.test_utils;
     }
 
+    /// WebDriver's webdriver-active flag, for this realm's Browser
+    /// (`BrowserScope.automation_holds`); false for a realm with none.
+    pub fn isUnderRemoteControl(self: *const Self) bool {
+        const scope = self.browserScope() orelse return false;
+        return scope.automation_holds != 0;
+    }
+
     /// Deinitialize context and cleanup resources
     pub fn deinit(self: *Self) void {
         // NOTE: V8 wrapper cache cleanup is handled by context_manager

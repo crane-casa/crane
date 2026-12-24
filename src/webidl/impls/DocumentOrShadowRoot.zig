@@ -47,7 +47,7 @@ pub fn get_styleSheets(instance: *runtime.Instance) anyerror!*runtime.Instance {
             internal.style_sheets_kept.made(made);
             break :blk made;
         };
-        try internal.style_sheets_kept.handOut(instance, sheets, .{ .name = "styleSheets" });
+        try internal.style_sheets_kept.handOut(instance, sheets, dom.document_state.kept_slots.style_sheets);
         return sheets;
     }
     if (instance.stateAs(interfaces.ShadowRoot.State) != null) {

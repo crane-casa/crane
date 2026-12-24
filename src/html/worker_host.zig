@@ -5651,6 +5651,7 @@ pub const worker_origin_oom_test_cases = if (@import("builtin").is_test) struct 
             .origin = Harness.origin,
             .is_secure_context = Harness.secure,
             .cross_origin_isolated = Harness.isolated,
+            .objects = .none,
             .top_level_origin = Harness.topOrigin,
         });
         var realm = try runtime.ContextData.init(std.testing.allocator, .{});

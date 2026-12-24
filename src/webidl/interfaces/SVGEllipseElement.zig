@@ -388,7 +388,7 @@ pub const SVGEllipseElement = struct {
         // [SameObject] - Return cached instance
         if (kept_cx(state)) |cached| return cached;
         const value = try SVGEllipseElementImpl.get_cx(instance);
-        try @import("dom").same_object_cache.made(instance, value, "cx", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "cx", .per_miss);
         state.own.cached_cx = value;
         state.own.cached_cx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -406,7 +406,7 @@ pub const SVGEllipseElement = struct {
         // [SameObject] - Return cached instance
         if (kept_cy(state)) |cached| return cached;
         const value = try SVGEllipseElementImpl.get_cy(instance);
-        try @import("dom").same_object_cache.made(instance, value, "cy", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "cy", .per_miss);
         state.own.cached_cy = value;
         state.own.cached_cy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -424,7 +424,7 @@ pub const SVGEllipseElement = struct {
         // [SameObject] - Return cached instance
         if (kept_rx(state)) |cached| return cached;
         const value = try SVGEllipseElementImpl.get_rx(instance);
-        try @import("dom").same_object_cache.made(instance, value, "rx", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "rx", .per_miss);
         state.own.cached_rx = value;
         state.own.cached_rx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -442,7 +442,7 @@ pub const SVGEllipseElement = struct {
         // [SameObject] - Return cached instance
         if (kept_ry(state)) |cached| return cached;
         const value = try SVGEllipseElementImpl.get_ry(instance);
-        try @import("dom").same_object_cache.made(instance, value, "ry", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "ry", .per_miss);
         state.own.cached_ry = value;
         state.own.cached_ry_generation = runtime.SlabAllocator.generationOf(value);
         return value;

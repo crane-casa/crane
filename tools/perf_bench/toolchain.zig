@@ -21,7 +21,7 @@
 //!
 //! prints one line of BUILD_INFO tokens:
 //!   toolchain=<16 hex> zig_sha=<12 hex> v8_files=<12 hex> target=<zig's> sdk=<v|-> ld=<v|-> v8_root=<dir name>
-//!   tools_cpu=<the CPU this perf_bench was compiled for>
+//!   tools_cpu=<the CPU this perf_bench was compiled for> link=<how this tree links its release crane>
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
@@ -53,6 +53,12 @@ pub const Inputs = struct {
     /// host, before GH #435's build.zig line) only on that CPU. Not part of
     /// the fingerprint.
     tools_cpu: []const u8 = "-",
+    /// How the tree this perf_bench was built from links its release crane
+    /// (`link=`, GitHub #805): "whole-8" is Crane's code optimized as one
+    /// program, its machine code made in 8 parts; "plain" is no optimization
+    /// at the link (every target but x86-64 Linux, and a counting console).
+    /// Not part of the fingerprint: the commit decides it.
+    link: []const u8 = "-",
 };
 
 /// The CPU model this binary was compiled for: the build host's own when it
@@ -88,7 +94,7 @@ pub fn fingerprint(in: Inputs) [16]u8 {
 /// The BUILD_INFO tokens the freeze writes (one line, no spaces in a value).
 pub fn tokens(arena: Allocator, in: Inputs) Allocator.Error![]const u8 {
     const fp = fingerprint(in);
-    return std.fmt.allocPrint(arena, "toolchain={s} zig_sha={s} v8_files={s} target={s} sdk={s} ld={s} v8_root={s} tools_cpu={s}", .{ &fp, in.zig_sha256[0..@min(12, in.zig_sha256.len)], in.engine_files[0..@min(12, in.engine_files.len)], in.target, in.sdk, in.ld, in.engine_root, in.tools_cpu });
+    return std.fmt.allocPrint(arena, "toolchain={s} zig_sha={s} v8_files={s} target={s} sdk={s} ld={s} v8_root={s} tools_cpu={s} link={s}", .{ &fp, in.zig_sha256[0..@min(12, in.zig_sha256.len)], in.engine_files[0..@min(12, in.engine_files.len)], in.target, in.sdk, in.ld, in.engine_root, in.tools_cpu, in.link });
 }
 
 /// A string field of `zig env`'s output (ZON): `.<name> = "<value>",`.
@@ -198,7 +204,7 @@ pub fn gather(arena: Allocator, io: Io, zig: []const u8, engine_dir: []const u8)
         const l = try std.process.run(arena, io, .{ .argv = &.{ "xcrun", "ld", "-v" } });
         ld = ldVersion(l.stderr) orelse ldVersion(l.stdout) orelse return error.LdUnreadable;
     }
-    return .{ .zig_version = version, .zig_sha256 = try arena.dupe(u8, &zig_sha), .target = target, .engine_files = try arena.dupe(u8, &v8), .sdk = sdk, .ld = ld, .engine_root = std.fs.path.basename(std.mem.trimEnd(u8, engine_dir, "/")), .tools_cpu = toolsCpu() };
+    return .{ .zig_version = version, .zig_sha256 = try arena.dupe(u8, &zig_sha), .target = target, .engine_files = try arena.dupe(u8, &v8), .sdk = sdk, .ld = ld, .engine_root = std.fs.path.basename(std.mem.trimEnd(u8, engine_dir, "/")), .tools_cpu = toolsCpu(), .link = @import("crane_link").link };
 }
 
 const testing = std.testing;
@@ -268,17 +274,21 @@ test "the fingerprint: one value per toolchain, another when any part differs, a
     var other_zig = chat3;
     other_zig.zig_sha256 = "3333333333333333333333333333333333333333333333333333333333333333";
     try testing.expect(!std.mem.eql(u8, &fingerprint(chat3), &fingerprint(other_zig)));
-    try testing.expectEqualStrings("toolchain=bb55164c8d4d9856 zig_sha=b5e0cf979f1e v8_files=61d71d051ad9 target=aarch64-macos.27.2.1...27.2.1-none sdk=27.2 ld=27106.1 v8_root=- tools_cpu=-", try tokens(a, chat3));
+    try testing.expectEqualStrings("toolchain=bb55164c8d4d9856 zig_sha=b5e0cf979f1e v8_files=61d71d051ad9 target=aarch64-macos.27.2.1...27.2.1-none sdk=27.2 ld=27106.1 v8_root=- tools_cpu=- link=-", try tokens(a, chat3));
     // The root's name rides along for a copy's check; it is not part of the fingerprint.
     var named = chat3;
     named.engine_root = "15.7.112.43-icu";
     try testing.expectEqualStrings(&fingerprint(chat3), &fingerprint(named));
-    try testing.expect(std.mem.endsWith(u8, try tokens(a, named), " v8_root=15.7.112.43-icu tools_cpu=-"));
+    try testing.expect(std.mem.endsWith(u8, try tokens(a, named), " v8_root=15.7.112.43-icu tools_cpu=- link=-"));
     // The harness's own CPU rides along too, outside the fingerprint: a copy checks that its destination runs it.
     var harness = named;
     harness.tools_cpu = "apple_m5";
     try testing.expectEqualStrings(&fingerprint(chat3), &fingerprint(harness));
-    try testing.expect(std.mem.endsWith(u8, try tokens(a, harness), " tools_cpu=apple_m5"));
+    try testing.expect(std.mem.endsWith(u8, try tokens(a, harness), " tools_cpu=apple_m5 link=-"));
+    // And the way the release crane was linked (GitHub #805).
+    harness.link = "whole-8";
+    try testing.expectEqualStrings(&fingerprint(chat3), &fingerprint(harness));
+    try testing.expect(std.mem.endsWith(u8, try tokens(a, harness), " tools_cpu=apple_m5 link=whole-8"));
 }
 
 test "a tree's digest: its files' names and bytes, whatever order they were made in" {

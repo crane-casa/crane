@@ -415,7 +415,7 @@ const Pass = struct {
         if (parent_box.node_kind == .text) return;
         // A replaced element's children, a hidden content's, a customizable
         // select's, a details element's: the level as before.
-        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.style.details)
+        if (parent_box.node_kind != .element or parent_box.isChildless() or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.style.details)
             return self.regenerateLevel(p, true);
         // An inline box has blocks and lines beside each other as they are:
         // no anonymous blocks to move, and none whose white space goes.
@@ -442,7 +442,7 @@ const Pass = struct {
                 .contents => return self.regenerateLevel(p, true),
                 else => {},
             }
-            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, false);
+            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, .other);
             in_flow = out_of_flow == .no;
             block_level = box_kind == .block;
         }
@@ -543,7 +543,7 @@ const Pass = struct {
             if (level == none) return error.Whole;
             return self.regenerateLevel(level, true);
         }
-        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.base_select or parent_box.style.details)
+        if (parent_box.node_kind != .element or parent_box.isChildless() or parent_box.style.base_select or parent_box.style.details)
             return self.regenerateLevel(up, true);
         const box = tree.get(index);
         if (box.inFlow() and box.isBlockLevel() and parent_box.kind != .inline_box) {
@@ -670,6 +670,8 @@ const Pass = struct {
         const read = (try self.builder.styleOf(node)) orelse return true;
         const new = if (index == tree.root) root: {
             defer tree.styles.release(self.allocator, read);
+            // Whatever it is but none it is a block.
+            if (read.display.box == .none) return true;
             const blockified = box_tree.Builder.rootStyle(read);
             break :root try tree.styles.intern(self.allocator, &blockified);
         } else read;
@@ -844,9 +846,11 @@ const Pass = struct {
         }
     }
 
-    /// Whether box `index` skips its contents, its element's pseudo-elements among them: none of them has a box (CSS Contain 2 4).
+    /// Whether nothing in the element of box `index` has a box, its pseudo-elements among it: it skips its contents (CSS Contain 2 4),
+    /// or has none (`Box.isChildless`).
     fn skipsContents(self: *const Pass, index: Index) bool {
-        return self.tree.get(index).style.content_visibility_hidden and !self.tree.lays_out_skipped;
+        const box = self.tree.get(index);
+        return box.isChildless() or (box.style.content_visibility_hidden and !self.tree.lays_out_skipped);
     }
 
     /// Whether the element box `index` has a box for its ::marker (slot 0),
@@ -909,7 +913,7 @@ const Pass = struct {
         }
         const boxed = self.tree.get(ancestor);
         // A replaced element's children, a hidden content's: no box.
-        if (boxed.replaced != .no or boxed.node_kind != .element) return;
+        if (boxed.isChildless() or boxed.node_kind != .element) return;
         if (boxed.style.content_visibility_hidden and !self.tree.lays_out_skipped) return;
         if (self.isSkipped(boxed.style, chain.items[chain.items.len - 1])) return;
         // From the top: the chain's elements under the boxed ancestor.
@@ -992,7 +996,7 @@ const Pass = struct {
             if (self.reader.kind(at) != .element or try self.displayOf(at) != .contents) return false;
             const up = self.reader.parent(at);
             if (up.id == 0 or up.id == self.document.id) return false;
-            if (self.tree.of(up)) |boxed| return self.tree.get(boxed).node_kind == .element and self.tree.get(boxed).replaced == .no;
+            if (self.tree.of(up)) |boxed| return self.tree.get(boxed).node_kind == .element and !self.tree.get(boxed).isChildless();
             at = up;
         }
     }
@@ -1220,7 +1224,7 @@ const Pass = struct {
         // removed child's box is under a node an insertion read before it
         // gave a new box (the node moved into the inserted subtree).
         if (self.stale(index)) return;
-        if (tree.get(index).replaced != .no) return self.markLayout(index);
+        if (tree.get(index).isChildless()) return self.markLayout(index);
         const node = tree.get(index).node;
         try self.readLevel(index);
         // What one of its reports did gave its node another box, whose level is
@@ -1420,6 +1424,7 @@ const Pass = struct {
                 .height = if (std.math.isNan(cache.height)) null else cache.height,
                 .quirk_height = if (std.math.isNan(cache.quirk_height)) null else cache.quirk_height,
                 .floats = if (bfc) null else &floats,
+                .baseline = box.more.asked,
             };
             box.flags.needs_layout = true;
             _ = try block.layoutBlockLevel(&self.ctx, x, available, if (box.flags.mode_shrink) .shrink else .normal);

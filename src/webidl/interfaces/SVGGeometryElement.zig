@@ -380,7 +380,7 @@ pub const SVGGeometryElement = struct {
         // [SameObject] - Return cached instance
         if (kept_pathLength(state)) |cached| return cached;
         const value = try SVGGeometryElementImpl.get_pathLength(instance);
-        try @import("dom").same_object_cache.made(instance, value, "pathLength", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "pathLength", .per_miss);
         state.own.cached_pathLength = value;
         state.own.cached_pathLength_generation = runtime.SlabAllocator.generationOf(value);
         return value;

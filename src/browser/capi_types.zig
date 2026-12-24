@@ -225,6 +225,11 @@ pub const BrowserOptions = extern struct {
     /// embedder that runs tests (web-platform-tests) turns them on. Read when
     /// struct_size covers it.
     enable_test_utils: bool = false,
+    /// The embedder runs the Browser for a program, and its pages are told so
+    /// by a true `navigator.webdriver` (BrowserConfig.enable_automation,
+    /// Chrome's --enable-automation; GitHub #165). Read when struct_size
+    /// covers it.
+    enable_automation: bool = false,
 };
 
 pub const FocusMode = enum(u32) { every_tab = 0, active_tab = 1 };

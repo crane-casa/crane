@@ -9,7 +9,8 @@
 //! - they go together there too: none is queued, and their storage is their document's next nodes';
 //! - only those: a node made before the callback, or in the callback around it, waits as it did, and what its storage may be
 //!   used for does not depend on which of them went first;
-//! - what more there is of a node goes as before: trees, listeners, observers, a document.
+//! - so do the trees whose every node was made in it (GitHub #758); one with an older node in it is queued, and waits;
+//! - what more there is of a node goes as before: listeners, observers, a document.
 //!
 //! The collections are the engine's own young ones: a collection that is asked for inside a callback is owed to the outermost
 //! return (DeferredTeardown.oweRequestedCollection).
@@ -188,6 +189,63 @@ fn inEveryCallback() !void {
 
 test "parse2: so they do in a timer, a promise's reaction, an animation frame and a message" {
     try h.onFreshThread(inEveryCallback);
+}
+
+/// A list of 41 nodes, copied and dropped, with a wrapper for its root alone.
+const lists =
+    \\globalThis.list = document.createElement('ul'); list.innerHTML = '<li class="row"><a href="#x">text</a><b>bold</b></li>'.repeat(8);
+    \\kinds.list = () => list.cloneNode(true); make('list', 2);
+    \\// Returns enough for all that a collection found.
+    \\globalThis.letGo = () => { collectYoung(); for (let i = 0; i < 8; i++) return_(); };
+;
+
+fn treesToo() !void {
+    var f: Fixture = undefined;
+    try f.open();
+    defer f.close();
+    try f.page.run(lists);
+    try f.page.run(
+        \\inListener(() => {
+        \\  const said = [];
+        \\  for (let round = 0; round < 3; round++) { const then = books(); make('list', 400); letGo(); said.push(since(then)); }
+        \\  globalThis.said = said;
+        \\});
+    );
+    // The one that a register held may wait for the next collection, and with it what that one finds.
+    try f.expectOk("said.every(({ alone, queued, live }) => alone >= 398 && queued === 0 && live <= 82) ? 'ok' : JSON.stringify(said)");
+    // All but the newest of the round before were there to be written into, 512 of a kind of five, and from the third round on
+    // those too: a list's own element is made too seldom.
+    try f.expectOk("said[1].asked < 8200 && said[2].asked < 1000 ? 'ok' : JSON.stringify(said)");
+}
+
+test "parse2: a tree that a listener makes and drops goes at once at a return to its script, and is never queued" {
+    try h.onFreshThread(treesToo);
+}
+
+fn anOlderNodeInATree() !void {
+    var f: Fixture = undefined;
+    try f.open();
+    defer f.close();
+    try f.page.run(lists);
+    // Nodes that nothing in script ever named, made before the listener began, come into trees that it makes.
+    try f.page.run(
+        \\globalThis.before = books(); globalThis.older = [];
+        \\for (let i = 0; i < 10; i++) older.push(document.createRange().createContextualFragment('<li>older <i>than the listener</i></li>'));
+        \\inListener(() => {
+        \\  const then = books();
+        \\  (() => { for (let i = 0; i < 100; i++) { const copy = list.cloneNode(true); if (i % 10 === 5) copy.lastChild.append(older.pop()); } })();
+        \\  letGo();
+        \\  globalThis.said = since(then);
+        \\});
+    );
+    // Those ten wait, with their four older nodes each at the least.
+    try f.expectOk("said.queued === 10 && said.alone >= 88 && said.alone <= 90 && said.live >= 40 ? 'ok' : JSON.stringify(said)");
+    try settle(&f);
+    try f.expectOk("since(before).live <= 4 ? 'ok' : JSON.stringify(since(before))");
+}
+
+test "parse2: a tree with a node that is older than the listener is queued, and that node stands until no algorithm is below script" {
+    try h.onFreshThread(anOlderNodeInATree);
 }
 
 fn olderOnesWait() !void {

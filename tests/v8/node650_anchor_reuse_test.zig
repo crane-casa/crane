@@ -18,9 +18,13 @@
 //! - V8 marking incrementally: an anchor taken while it marks - one that
 //!   waited since before, or one dropped meanwhile - lives through the
 //!   collection's end, with its new object, and what still waits then goes.
+//!
+//! An object that is no node has no anchor while it is young, and most never get
+//! one (young_objects.zig): the page here gives each its anchor from the start.
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
+const settled_from_the_start = @import("settled_from_the_start.zig");
 const testing = std.testing;
 const runtime = @import("runtime");
 const v8 = @import("v8");
@@ -79,6 +83,7 @@ const Page = struct {
             .origin = "https://example.test",
             .create_global_object = WindowHost.createGlobalObject,
         });
+        settled_from_the_start.from(realm);
         return .{ .agent = agent, .realm = realm, .queue = queue };
     }
 

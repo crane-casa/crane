@@ -70,10 +70,7 @@ fn abovePointed(layer: ?*top_layer.State, element: *Instance) ?*Instance {
 fn aboveFocused(layer: ?*top_layer.State, element: *Instance) ?*Instance {
     if (layer) |top| if (top.find(element) != null or top.findKind(element, true) != null or top.findModal(element) != null) return null;
     const node = instance_bridge.getNodeBase(element) orelse return null;
-    const parent = node.parent_node orelse return null;
-    if (parent.node_type == NodeBase.ELEMENT_NODE) return parent.registeredInstance();
-    if (!retarget.isShadowRoot(parent)) return null;
-    return (retarget.hostOf(parent) orelse return null).registeredInstance();
+    return elementOf(node.parent_node orelse return null);
 }
 
 /// :focus and :focus-visible (`matchesFocus`): the hosts of the shadow trees it is in.
@@ -127,16 +124,28 @@ fn reach(moving: *Moving, element: *Instance) void {
     moving.reach(instance_bridge.getNodeBase(element) orelse return);
 }
 
-/// dom.pointer_states: `state` designated `was` in `document`, and designates `is`.
+/// dom.pointer_states: `state` designated `was` in `document`, and designates `is`. `was` may have
+/// left the document, and then has no box in it, nor has what left with it.
 pub fn pointed(document: *Instance, state: pointer_states.State, was: ?*Instance, is: ?*Instance) void {
     if (was == is) return;
     const base = laidOut(document) orelse return;
-    switch (state) {
-        .hovered => move(document, base, .hover, was, is, &abovePointed),
-        .pointed => move(document, base, .active, was, is, &abovePointed),
-        // What the keyboard holds down is :active alone (`userActionMatches`).
-        .activated => move(document, base, .active, was, is, &nothingAbove),
-    }
+    const designation: invalidation.Designation = if (state == .hovered) .hover else .active;
+    const inside = if (was) |element| if (instance_bridge.getNodeBase(element)) |node| node.is_connected and node.getNodeDocument() == base else false else false;
+    if (!inside) if (was) |element| if (isInLabel(element)) {
+        // A label's control, which had the state from it, may be in the document still, and the
+        // label no longer says which it is.
+        var moving = Moving.begin(base, designation) orelse return;
+        moving.everything();
+        return moving.end();
+    };
+    // What the keyboard holds down is :active alone (`userActionMatches`).
+    move(document, base, designation, if (inside) was else null, is, if (state == .activated) &nothingAbove else &abovePointed);
+}
+
+fn isInLabel(element: *Instance) bool {
+    var at: ?*Instance = element;
+    while (at) |each| : (at = flatTreeParentElement(each)) if (each.stateAs(interfaces.HTMLLabelElement.State) != null) return true;
+    return false;
 }
 
 /// dom.focused_area: the focused area of `document` was `was`, and is `is`; null for its
@@ -151,6 +160,23 @@ pub fn focused(document: *Instance, was: ?*Instance, is: ?*Instance) void {
     }
     if (was) |container| if (inner(container)) |its| focused(its.document, its.area, null);
     if (is) |container| if (inner(container)) |its| focused(its.document, null, its.area);
+}
+
+/// html.focus: the focused area of `document` was in a subtree that has left `parent`. What is above
+/// that place is :focus-within no more, nor are the hosts of the shadow trees that it is in :focus.
+pub fn focusedLeft(document: *Instance, parent: *NodeBase) void {
+    const base = laidOut(document) orelse return;
+    const outer = elementOf(parent) orelse return;
+    move(document, base, .focus_within, outer, null, &aboveFocused);
+    const host = if (retarget.isShadowRoot(parent)) outer else hostOf(null, outer);
+    move(document, base, .focus, host, null, &hostOf);
+    move(document, base, .focus_visible, host, null, &hostOf);
+}
+
+/// `node` when it is an element, and the host of a shadow root.
+fn elementOf(node: *NodeBase) ?*Instance {
+    if (node.node_type == NodeBase.ELEMENT_NODE) return node.registeredInstance();
+    return if (retarget.isShadowRoot(node)) (retarget.hostOf(node) orelse return null).registeredInstance() else null;
 }
 
 const Inner = struct { document: *Instance, area: *Instance };
@@ -204,9 +230,7 @@ pub fn topLayerMoved(document: *Instance, element: *Instance) void {
         };
     }
     if (focused_area.get(document)) |area| if (area.isLive() and isIn(area.element, node)) {
-        const parent = node.parent_node orelse return;
-        const outer = if (parent.node_type == NodeBase.ELEMENT_NODE) parent.registeredInstance() else if (retarget.isShadowRoot(parent)) (retarget.hostOf(parent) orelse return).registeredInstance() else null;
-        move(document, base, .focus_within, outer, null, &aboveFocused);
+        move(document, base, .focus_within, elementOf(node.parent_node orelse return), null, &aboveFocused);
     };
 }
 

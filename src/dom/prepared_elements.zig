@@ -180,8 +180,9 @@ pub const Prepared = struct {
     /// An Instance of the interface in storage of the heap's, its State zero; null without memory.
     fresh: *const fn (slab: *runtime.SlabAllocator) ?*runtime.Instance,
     destroy: *const fn (allocator: std.mem.Allocator, prepared: *const Prepared) void,
-    /// Where dead ones of its interface leave their storage: the document's (PreparedElements.storage).
-    storage: *runtime.DeadStorage,
+    /// Where dead ones of its interface leave their storage: the document's (PreparedElements.storage). Null for an inert document's
+    /// fragments, which the document that keeps its nodes' has (`keeperOf`, asked each time: it may be gone).
+    storage: ?*runtime.DeadStorage,
     /// What one's block is in its Browser's figure of the DOM's bytes (instance_bridge.registerMade).
     bytes: usize,
 };
@@ -205,8 +206,6 @@ const named = [_]Named{
     .{ .Owner = NodeBase, .field = "child_or_leaf", .null_when_new = true },
     // The name's one static record (isAsMade asks that it is static: an interned one counts its elements).
     .{ .Owner = ElementData, .field = "name" },
-    // A fragment's: the template whose contents it is, which a new one is not (dom.template_contents.setHost).
-    .{ .Owner = @FieldType(interfaces.DocumentFragment.State, "_embedded"), .field = "host_generation", .null_when_new = true },
 };
 
 /// Where a State keeps the pointers that are null in a new element, in bytes from its start; null when a field of it is
@@ -237,9 +236,9 @@ fn nullsIn(comptime Owner: type, comptime name: []const u8, comptime Field: type
         for (named) |one| if (one.Owner == Owner and std.mem.eql(u8, one.field, name)) return if (one.null_when_new) here else none;
         return switch (@typeInfo(Field)) {
             .void, .bool, .@"enum" => none,
-            // A wider number may be an address, an identity or a generation - and that of the object a [SameObject] attribute
-            // answers, kept beside it, is 0 until something reads the attribute.
-            .int => |int| if (int.bits <= 32) none else if (std.mem.startsWith(u8, name, "cached_") and std.mem.endsWith(u8, name, "_generation")) here else null,
+            // A wider number may be an address, an identity or a generation - and that of an object which the pointer beside it
+            // names is 0 until there is one: the object of a [SameObject] attribute, the template whose contents a fragment is.
+            .int => |int| if (int.bits <= 32) none else if (isGenerationOfNeighbour(Owner, name)) here else null,
             .optional => |optional| switch (@typeInfo(optional.child)) {
                 .pointer => |pointer| if (pointer.size == .slice) null else here,
                 else => null,
@@ -256,6 +255,16 @@ fn nullsIn(comptime Owner: type, comptime name: []const u8, comptime Field: type
             },
             else => null,
         };
+    }
+}
+
+/// Whether `name`, a field of `Owner`'s, is `<field>_generation` beside an optional pointer `<field>`.
+fn isGenerationOfNeighbour(comptime Owner: type, comptime name: []const u8) bool {
+    comptime {
+        const ending = "_generation";
+        if (!std.mem.endsWith(u8, name, ending)) return false;
+        const neighbour = name[0 .. name.len - ending.len];
+        return @hasField(Owner, neighbour) and @typeInfo(@FieldType(Owner, neighbour)) == .optional;
     }
 }
 
@@ -295,13 +304,16 @@ fn Like(comptime Interface: type) type {
         };
 
         fn keep(elements: *PreparedElements, element: *const runtime.Instance) ?*const Prepared {
-            const storage = elements.makeStorage(&Interface.vtable) orelse return null;
+            return keepWith(elements, elements.makeStorage(&Interface.vtable) orelse return null, element);
+        }
+
+        fn keepWith(elements: *PreparedElements, storage: ?*runtime.DeadStorage, element: *const runtime.Instance) ?*const Prepared {
             const image = elements.allocator.create(Image) catch return null;
             fill(image, storage, element);
             return &image.prepared;
         }
 
-        fn fill(image: *Image, storage: *runtime.DeadStorage, element: *const runtime.Instance) void {
+        fn fill(image: *Image, storage: ?*runtime.DeadStorage, element: *const runtime.Instance) void {
             image.* = .{
                 .prepared = .{
                     .state = &image.state,
@@ -337,7 +349,8 @@ fn Like(comptime Interface: type) type {
 /// figure yet, which is the caller's to do, once for as many as it makes (`make`). Null without memory. `State` is the
 /// interface's, or another of its size: it is copied as bytes, and a node's NodeBase is at one place in every State.
 inline fn another(comptime State: type, prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase) ?*NodeBase {
-    const instance = prepared.storage.take(State) orelse prepared.fresh(prepared.storage.slab) orelse return null;
+    const storage = prepared.storage orelse storageForCopies(keeperOf(document), &interfaces.DocumentFragment.vtable) orelse return null;
+    const instance = storage.take(State) orelse prepared.fresh(storage.slab) orelse return null;
     instance.ctx = elements.realm;
     const Bytes = [@sizeOf(State)]u8;
     @as(*Bytes, @ptrCast(instance.state)).* = @as(*const Bytes, @ptrCast(prepared.state)).*;
@@ -488,6 +501,28 @@ pub inline fn makeFragment(document: *const NodeBase) ?*NodeBase {
     return node;
 }
 
+/// `makeFragment` in the inert document of templates' contents that `document`, a live Document's node, has (HTML 4.12.3 "appropriate
+/// template contents owner document"), for a template's contents: it gets its place at once (refcount.hostAttached), and is none of that
+/// document's detached trees. Null, with nothing done, before the inert document is made and has made its first, and without memory.
+pub fn makeContents(document: *const NodeBase) ?*NodeBase {
+    const inert = inertOf(document) orelse return null;
+    const elements = of(inert) orelse return null;
+    const prepared = elements.fragment orelse return null;
+    const node = another(interfaces.DocumentFragment.State, prepared, elements, inert) orelse return null;
+    node.rc_flags.foreign = false;
+    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    refcount.copiesMade(elements.counts, 1);
+    return node;
+}
+
+fn inertOf(document: *const NodeBase) ?*const NodeBase {
+    const state = stateOf(document);
+    if (state.is_template_owner_document) return document;
+    const rare = state.rare orelse return null;
+    const inert = rare.template_owner_document orelse return null;
+    return if (runtime.SlabAllocator.generationOf(inert) == rare.template_owner_generation) node_base.ofState(inert.state) else null;
+}
+
 /// `createDocumentFragment` just made `fragment` in `document`, by its steps, and nothing has touched it: the next one is made like it.
 /// Without memory, the one after.
 pub fn learnFragment(document: *const NodeBase, fragment: *const NodeBase) void {
@@ -497,7 +532,9 @@ pub fn learnFragment(document: *const NodeBase, fragment: *const NodeBase) void 
     if (!allNull(instance.state, comptime nullsOf(State, 0).?) or !plain_teardown.isNewFragment(fragment)) return;
     const field = fieldOf(document);
     const elements = field.* orelse PreparedElements.create(document.instance(), field) orelse return;
-    if (elements.fragment == null) elements.fragment = Like(interfaces.DocumentFragment).keep(elements, instance);
+    if (elements.fragment != null) return;
+    const Fragment = Like(interfaces.DocumentFragment);
+    elements.fragment = if (keeperOf(document) == document) Fragment.keep(elements, instance) else Fragment.keepWith(elements, null, instance);
 }
 
 // ============================================================================
@@ -672,6 +709,12 @@ pub fn openStorage(scope: *runtime.BrowserScope, step: *const runtime.lifetime.R
 pub fn closeStorage(scope: *runtime.BrowserScope, goes_on: bool) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
     if (goes_on) bridge.dead.closeForNow() else bridge.dead.close();
+}
+
+/// The first document that begins on the last of what this step left it asks for the next one (runtime.lifetime.LetGo.waits).
+pub fn askForTheNextStep(scope: *runtime.BrowserScope) void {
+    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
+    bridge.dead.nodes.wakes = &scope.dom_memory;
 }
 
 /// The document in whose storage the copies made in `document`, a live Document's node, are written: itself, but for the inert
