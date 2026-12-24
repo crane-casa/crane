@@ -2847,7 +2847,13 @@ const Fuzz = struct {
             }
             const children = f.tree.at(in).children.items;
             switch (r.uintLessThan(u8, 4)) {
-                0 => f.inserted(in, if (r.boolean()) try self.addText(in) else try self.addElement(in)),
+                0 => {
+                    const new = if (r.boolean()) try self.addText(in) else try self.addElement(in);
+                    // Before a ::after, which the source lists last.
+                    f.tree.remove(new);
+                    try f.tree.insertBefore(in, new, self.slot(in, 0));
+                    f.inserted(in, new);
+                },
                 1 => {
                     f.tree.at(in).style = self.styleOf(f.tree.at(in).name);
                     self.decide(in);
