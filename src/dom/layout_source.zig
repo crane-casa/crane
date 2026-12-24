@@ -55,6 +55,7 @@ const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
 const control_labels = @import("control_labels.zig");
+const option_list = @import("option_list.zig");
 const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
@@ -263,6 +264,17 @@ pub const Source = struct {
         return last.state.?;
     }
 
+    /// Whether the renderer is told that the box of an element of the style
+    /// `computed` is a size container's: once a style of the document asked for the
+    /// size of one, and where the box can be contained.
+    fn holdsSize(self: *Source, computed: *const ComputedStyle) bool {
+        const pass = self.openPass() orelse return false;
+        if (!pass.containers) return false;
+        const read: Read = .{ .style = computed };
+        if (css.container_values.sizeType(read.get(.container_type)) == null) return false;
+        return Containment.of(read, displayOf(read.display())).size != .none;
+    }
+
     /// Which pseudo-elements of `element`, which `id` names, have a box: one
     /// more question about a node the renderer asked its style of.
     fn generatedPseudos(self: *Source, id: LayoutNode, element: *Instance) style_engine.Error!style_engine.GeneratedPseudos {
@@ -296,9 +308,38 @@ pub const Source = struct {
             .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
             .topLayer = topLayer,
+            .containerSized = containerSized,
+            .passEnds = passEnds,
         };
     }
 };
+
+/// Protocol 6.9 LayoutSource.containerSized: how large the content box of a size
+/// query container is now. The styles that asked for it are made again where they may
+/// be others (dom.style.container_sizes).
+fn containerSized(context: ?*anyopaque, document: LayoutNode, node: LayoutNode, has_box: bool, width: f64, height: f64) callconv(.c) void {
+    const self = sourceOf(context);
+    const of = (self.resolveId(document) orelse return).node;
+    const pass = self.openPass() orelse return;
+    const container = self.resolveRead(node) orelse return style_engine.containerWent(of, node.id);
+    // What is read next may be another style of the element that was read last.
+    if (pass.last) |last| last.held.release();
+    pass.last = null;
+    style_engine.layoutSaid(of, container.node, node.id, if (has_box) .{ .width = width, .height = height } else null) catch noteOutOfMemory(self);
+}
+
+/// Protocol 6.9 LayoutSource.passEnds: what the renderer has left to read when
+/// nothing was reported.
+fn passEnds(context: ?*anyopaque, document: LayoutNode) callconv(.c) platform.LayoutRest {
+    const self = sourceOf(context);
+    const of = (self.resolveId(document) orelse return .nothing).node;
+    const pass = self.openPass() orelse return .nothing;
+    const rest = style_engine.layoutEnds(of);
+    if (rest == .whole) pass.containers = true;
+    if (pass.last) |last| last.held.release();
+    pass.last = null;
+    return rest;
+}
 
 /// The elements of the document's top layer, the lowest first (protocol 6.9
 /// LayoutSource.topLayer), those that wait to leave it among them (CSS Position 4
@@ -381,6 +422,9 @@ const Pass = struct {
     recalculation: ?script_timing.StyleWork = null,
     /// The layout the pass is from there on, ended with the pass.
     layout: ?script_timing.StyleWork = null,
+    /// The document's styles ask how large its size containers are, so the
+    /// renderer is told which boxes are some (LayoutStyle.size_container).
+    containers: bool = false,
 
     /// The longest list `numbered` is kept with.
     const numbered_kept = 64;
@@ -442,6 +486,7 @@ fn beginPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
     if (base.node_type != NodeBase.DOCUMENT_NODE) return;
     pass.document_base = base;
     pass.document_key = base.keyAsDocument();
+    pass.containers = style_engine.asksForContainers(resolved.node);
 }
 
 /// A read about to read a style: the innermost pass's scope, opened now if
@@ -452,7 +497,7 @@ fn openPassScope(self: *Source) void {
     if (pass.scope != null) return;
     const document = pass.document orelse return;
     if (pass.reader == null) pass.reader = .init(self.allocator);
-    pass.scope = pass.reader.?.open(document);
+    pass.scope = pass.reader.?.openInLayout(document);
     // A walk that lays out inside its own scope has the reader, for the pass.
     if (pass.scope.?.reader()) |reader| reader.recalculation = &pass.recalculation;
 }
@@ -512,6 +557,7 @@ fn endPassOf(self: *Source) void {
     self.pass_depth -= 1;
     if (self.pass_depth >= pass_capacity) return;
     const pass = &self.passes[self.pass_depth];
+    if (pass.containers) if (pass.document) |document| style_engine.layoutEnded(document);
     pass.document = null;
     pass.document_base = null;
     if (pass.last) |last| last.held.release();
@@ -701,7 +747,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return .empty;
     switch (resolved.pseudo) {
-        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse buttonLabel(resolved.node)),
+        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse buttonLabel(resolved.node) orelse optionLabels(source, resolved)),
         .marker, .backdrop => return .empty,
         .before, .after => {},
     }
@@ -727,9 +773,9 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
 
 /// What a button made with `<input>` says (HTML 15.5.12): "the text of the
 /// element's value attribute, if any, or text derived from the element's type
-/// attribute". Empty for any other node.
-fn buttonLabel(node: *Instance) []const u8 {
-    if (node.stateAs(interfaces.HTMLInputElement.State) == null) return "";
+/// attribute". Null for any other node, empty for any other input.
+fn buttonLabel(node: *Instance) ?[]const u8 {
+    if (node.stateAs(interfaces.HTMLInputElement.State) == null) return null;
     const button_type = a11y.attribute(node, "type") orelse return "";
     const derived = if (std.ascii.eqlIgnoreCase(button_type, "submit"))
         control_labels.submit
@@ -737,6 +783,27 @@ fn buttonLabel(node: *Instance) []const u8 {
         control_labels.reset
     else if (std.ascii.eqlIgnoreCase(button_type, "button")) "" else return "";
     return a11y.attribute(node, "value") orelse derived;
+}
+
+/// What a select shows its list by (HTML 15.5.16), a line for each option and
+/// group with what it is in front (platform.LayoutLabel). Empty for any other node.
+fn optionLabels(source: *Source, resolved: Resolved) []const u8 {
+    const select = resolved.nodeBase() orelse return "";
+    if (!option_list.isSelect(select)) return "";
+    source.scratch.clearRetainingCapacity();
+    option_list.writeLabels(select, markOf, source.allocator, &source.scratch) catch {
+        noteOutOfMemory(source);
+        return "";
+    };
+    return source.scratch.items;
+}
+
+fn markOf(what: option_list.Of) u8 {
+    return switch (what) {
+        .option => platform.LayoutLabel.option,
+        .option_in_group => platform.LayoutLabel.option_in_group,
+        .group => platform.LayoutLabel.group,
+    };
 }
 
 fn pseudoName(pseudo: Pseudo) []const u8 {
@@ -795,6 +862,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.picker_open = now.picker_open;
         out.details = now.details;
         out.details_open = now.details_open;
+        out.size_container = source.holdsSize(held.style);
         // What was answered is the layout's now (`styleChanged`).
         if (state) |s| s.layout.answered(now.bits());
     } else if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
@@ -855,6 +923,12 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
     const state = element_style.existingOf(element) orelse return true;
     switch (resolved.pseudo) {
         .none => {
+            if (source.holdsSize(held.style)) {
+                // Its pseudo-elements are in it: which it has, and as what, is read
+                // when the layout knows how large it is.
+                if (state.pseudo.items.len != 0 or (state.cached orelse return true).generated != element_style.Generated{}) changed(element, .inherited);
+                return state.layout.own or source.stateOf(id, element, held.style).bits() != state.layout.state;
+            }
             inline for (.{ "before", "after", "marker", "backdrop" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
                 const pseudo = (style_engine.computedStyle(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
@@ -1279,15 +1353,8 @@ pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) 
     return false;
 }
 
-/// `computed`'s values as a layout reads them (platform.LayoutStyle): CSS's
-/// computed values typed, nothing resolved against a box.
-///
-/// Its calculations' steps go after what `calculations` has, and are `out`'s
-/// until that changes.
-pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
-    const computed: Read = .{ .style = style_values };
-    const display = computed.display();
-    out.display = .{
+fn displayOf(display: css.style_values.Display) platform.LayoutDisplay {
+    return .{
         .box = switch (display.box) {
             .normal => .normal,
             .none => .none,
@@ -1312,6 +1379,16 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
         .internal = @fromBackingInt(@as(u8, @backingInt(display.internal))),
         .was_inline = display.was_inline,
     };
+}
+
+/// `computed`'s values as a layout reads them (platform.LayoutStyle): CSS's
+/// computed values typed, nothing resolved against a box.
+///
+/// Its calculations' steps go after what `calculations` has, and are `out`'s
+/// until that changes.
+pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out: *LayoutStyle) std.mem.Allocator.Error!void {
+    const computed: Read = .{ .style = style_values };
+    out.display = displayOf(computed.display());
     if (out.display.inner == .flex) {
         out.flex_direction = switch (computed.keyword(.flex_direction)) {
             .row_reverse => .row_reverse,
@@ -1480,6 +1557,9 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     const containment: Containment = .of(computed, out.display);
     out.size_containment = containment.size;
     out.contained = containment.any;
+    // CSS Conditional 5 5.1: a size query container is an independent formatting
+    // context.
+    if (containment.size != .none and out.display.inner == .flow and css.container_values.sizeType(computed.get(.container_type)) != null) out.display.inner = .flow_root;
     // A box that skips its contents holds what it would have (the layout asks
     // these two alone), whether the containments have an effect on it or not.
     out.paint_containment = containment.paint or out.content_visibility_hidden;

@@ -681,6 +681,23 @@ block whatever is around it, nothing around it clips or moves it, and it is pain
 the source's optional `topLayer(document)` says: a change of that moves no box and is reported by nobody, so a
 renderer asks each time that it needs the order.
 
+**Size containers** (CSS Conditional 5 5.1; GitHub #1046). `@container (width > 400px)` and `10cqw` are answered by the
+content box of a container, which is laid out by the styles around it and decides those in it. Nothing in the container
+makes its box another one (`size_containment` holds the axes that can be asked for), so there is an order, and a
+renderer keeps it within one pass. The box of an element with `LayoutStyle.size_container` is laid out as if it were
+empty, or with the boxes that it had; the renderer tells the source how large its content box is
+(`containerSized(document, node, has_box, width, height)`), when it is new, when it is another size, and when there is
+none any more; and only then it reads what is in the element: its children, their styles and text, its
+pseudo-elements. The source reports what another size makes different (`invalidateLayout`) before that call returns, and the
+pass goes on with that, a container in a container after the one around it, until nothing is left. So each style is
+computed once in an update, with the size that it is for, and a transition starts from what the page had. A node whose
+style the source cannot answer yet has none until then. Asked when nothing is left (`passEnds(document)`), the source says
+that nothing is, or that it reported what still waits, because the container that it waits for has no box; or that the
+whole document is to be read again: once in a document, when a style asks for a container's size for the first time.
+Until then no box is said to be a container, so that a page without such a style pays nothing. A source that sets no
+`size_container` leaves both null; a renderer calls both where they are set. Crane's side:
+src/dom/style/container_sizes.zig.
+
 **A pass that ran out of memory is not kept** (GitHub #635, [ruling lazy635-20]). A read Crane cannot make
 for lack of memory answers as if its node had nothing: a style read answers "no style" (so no box), the
 generated text answers empty, the pseudo-elements answer none. The source's optional

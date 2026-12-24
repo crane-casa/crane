@@ -31,6 +31,12 @@ pub const Node = struct {
     answered: ?u64 = null,
     /// The style `TestTree.resolves` was last told of, as a fingerprint.
     resolved: ?u64 = null,
+    /// Its width is so many percent of the content box of the size container
+    /// (LayoutStyle.size_container) that it is in, as the layout said last.
+    of_container: ?f64 = null,
+    /// How often `style` answered one that has another width than before.
+    widths_given: u32 = 0,
+    width_given: ?f64 = null,
 };
 
 /// Node 1 is the document; ids are indexes + 1.
@@ -60,6 +66,28 @@ pub const TestTree = struct {
     scrolled_by_layout: u64 = 0,
     /// The elements in the top layer, the lowest first (LayoutSource.topLayer).
     top_layer: std.ArrayList(u64) = .empty,
+    /// How large the size containers are, as the layout said last
+    /// (LayoutSource.containerSized), and how often it said so.
+    told: std.AutoArrayHashMapUnmanaged(u64, platform.Size) = .empty,
+    times_told: u64 = 0,
+    /// The nodes whose style a pass asked for while it had not said yet how large
+    /// the container is that decides it: they have none until it does
+    /// (LayoutSource.containerSized), and are reported then.
+    waiting: std.ArrayList(u64) = .empty,
+    /// How often that was.
+    asked_early: u64 = 0,
+    /// Where the source reports what it finds changed by itself: a style that a
+    /// container's new size decides, and that the pseudo-elements of a container
+    /// may be others.
+    reports: ?struct { context: *anyopaque, tell: *const fn (context: *anyopaque, node: LayoutNode, reason: platform.InvalidationReason) void } = null,
+    /// The next pass has to begin again (LayoutSource.passEnds).
+    outdated: bool = false,
+    /// A style that has a container whose size was not said waits for none: the
+    /// pass has nothing else to read (LayoutSource.passEnds), or it is not the
+    /// layout that says.
+    all_told: bool = false,
+    /// What a select's text was made in last (`labelsOf`).
+    labels: std.ArrayList(u8) = .empty,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -77,6 +105,9 @@ pub const TestTree = struct {
         self.nodes.deinit(self.allocator);
         self.numbered.deinit(self.allocator);
         self.top_layer.deinit(self.allocator);
+        self.told.deinit(self.allocator);
+        self.waiting.deinit(self.allocator);
+        self.labels.deinit(self.allocator);
     }
 
     fn add(self: *TestTree, parent: u64, node: Node) !u64 {
@@ -181,7 +212,86 @@ pub const TestTree = struct {
             .styleNumber = if (self.numbers) styleNumberOf else null,
             .scrolled = scrolledOf,
             .topLayer = topLayerOf,
+            .containerSized = containerSizedOf,
+            .passEnds = passEndsOf,
         };
+    }
+
+    fn passEndsOf(context: ?*anyopaque, _: LayoutNode) callconv(.c) platform.LayoutRest {
+        const self = of(context);
+        defer self.outdated = false;
+        if (self.outdated) return .whole;
+        if (self.waiting.items.len == 0) return .nothing;
+        self.all_told = true;
+        self.reportWaiting();
+        return .reported;
+    }
+
+    fn reportWaiting(self: *TestTree) void {
+        const waiting = self.allocator.dupe(u64, self.waiting.items) catch @panic("out of memory");
+        defer self.allocator.free(waiting);
+        self.waiting.clearRetainingCapacity();
+        for (waiting) |id| if (self.nodeOf(.{ .id = id })) |n| self.reportStyle(id, n);
+    }
+
+    /// Each style in `node` that its size decides is reported, as Crane's style
+    /// engine reports those that it makes stale, and those that waited for it.
+    fn containerSizedOf(context: ?*anyopaque, _: LayoutNode, node: LayoutNode, has_box: bool, width: f64, height: f64) callconv(.c) void {
+        const self = of(context);
+        self.times_told += 1;
+        if (!has_box) {
+            _ = self.told.swapRemove(node.id);
+        } else self.told.put(self.allocator, node.id, .{ .width = width, .height = height }) catch @panic("out of memory");
+        if (self.nodeOf(node) != null) self.reportReaders(node.id, node.id);
+        self.reportWaiting();
+    }
+
+    fn reportReaders(self: *TestTree, in: u64, of_node: u64) void {
+        for (self.at(in).children.items) |child| {
+            const n = self.nodeOf(.{ .id = child }) orelse continue;
+            if (n.of_container != null and self.containerOf(n) == of_node) self.reportStyle(child, n);
+            self.reportReaders(child, of_node);
+        }
+    }
+
+    /// `n` may have another style: a pseudo-element's is told as its element's, or
+    /// as one of what is in the element where that is a container.
+    fn reportStyle(self: *TestTree, id: u64, n: *const Node) void {
+        const to = self.reports orelse return;
+        if (n.kind == .element) return to.tell(to.context, .{ .id = id }, .style);
+        const owner = self.nodeOf(.{ .id = n.parent }) orelse return;
+        to.tell(to.context, .{ .id = n.parent }, if (owner.style.size_container) .inherited else .style);
+    }
+
+    /// The nearest element around `n` that is a size container; null when there
+    /// is none.
+    fn containerOf(self: *TestTree, n: *const Node) ?u64 {
+        var up = n.parent;
+        while (up != 0) : (up = self.at(up).parent) if (self.at(up).kind == .element and self.at(up).style.size_container) return up;
+        return null;
+    }
+
+    /// The size that decides the width of `n` was not said yet.
+    fn isEarly(self: *TestTree, n: *const Node) bool {
+        if (n.of_container == null or self.all_told) return false;
+        return !self.told.contains(self.containerOf(n) orelse return false);
+    }
+
+    /// `node` waits for it.
+    fn waits(self: *TestTree, node: LayoutNode, n: *const Node) bool {
+        if (!self.isEarly(n)) return false;
+        self.asked_early += 1;
+        self.waiting.append(self.allocator, node.id) catch @panic("out of memory");
+        return true;
+    }
+
+    /// The style of `n` as it is now.
+    fn valueOf(self: *TestTree, n: *const Node) LayoutStyle {
+        var out = n.style;
+        const percent = n.of_container orelse return out;
+        const size = self.told.get(self.containerOf(n) orelse return out) orelse return out;
+        out.width = platform.LayoutLength.fixed(size.width * percent / 100);
+        return out;
     }
 
     fn topLayerOf(context: ?*anyopaque, _: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
@@ -220,8 +330,49 @@ pub const TestTree = struct {
     }
 
     fn textOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.Str {
-        const n = of(context).nodeOf(node) orelse return .empty;
+        const self = of(context);
+        const n = self.nodeOf(node) orelse return .empty;
+        if (n.kind == .element and std.mem.eql(u8, n.name, "select")) return platform.Str.from(self.labelsOf(node.id));
         return platform.Str.from(n.text);
+    }
+
+    /// A select's labels: every element in it is an option, by the texts in that,
+    /// and one in an "optgroup" is in a group that is called what that one's `text`
+    /// says.
+    fn labelsOf(self: *TestTree, select: u64) []const u8 {
+        self.labels.clearRetainingCapacity();
+        for (self.nodes.items[select - 1].children.items) |child| {
+            const n = &self.nodes.items[child - 1];
+            if (n.kind != .element) continue;
+            const group = std.mem.eql(u8, n.name, "optgroup");
+            if (!group) {
+                self.label(platform.LayoutLabel.option, child);
+                continue;
+            }
+            self.say(&.{platform.LayoutLabel.group});
+            self.say(n.text);
+            self.say("\n");
+            for (n.children.items) |inner| if (self.nodes.items[inner - 1].kind == .element) self.label(platform.LayoutLabel.option_in_group, inner);
+        }
+        return self.labels.items;
+    }
+
+    fn label(self: *TestTree, kind: u8, option: u64) void {
+        self.say(&.{kind});
+        self.textsIn(option);
+        self.say("\n");
+    }
+
+    fn textsIn(self: *TestTree, node: u64) void {
+        for (self.nodes.items[node - 1].children.items) |child| switch (self.nodes.items[child - 1].kind) {
+            .text => self.say(self.nodes.items[child - 1].text),
+            .element => self.textsIn(child),
+            else => {},
+        };
+    }
+
+    fn say(self: *TestTree, bytes: []const u8) void {
+        self.labels.appendSlice(self.allocator, bytes) catch @panic("a test's labels");
     }
 
     fn nameOf(context: ?*anyopaque, node: LayoutNode, namespace: *platform.LayoutNamespace) callconv(.c) platform.Str {
@@ -246,9 +397,11 @@ pub const TestTree = struct {
         const self = of(context);
         const n = self.nodeOf(node) orelse return false;
         if (!n.has_style) return false;
+        if (self.waits(node, n)) return false;
         self.styles_read += 1;
         self.resolve(node, n);
-        out.* = n.style;
+        out.* = self.valueOf(n);
+        self.gives(n);
         n.answered = self.fingerprint(n);
         return true;
     }
@@ -259,8 +412,18 @@ pub const TestTree = struct {
         const self = of(context);
         const n = self.nodeOf(node) orelse return true;
         self.resolve(node, n);
+        // The pseudo-elements of a size container are in it.
+        if (n.kind == .element and n.style.size_container) if (self.reports) |to| to.tell(to.context, node, .inherited);
         const answered = n.answered orelse return true;
-        return self.fingerprint(n) != answered;
+        return self.isEarly(n) or self.fingerprint(n) != answered;
+    }
+
+    fn gives(self: *TestTree, n: *Node) void {
+        if (n.of_container == null) return;
+        const width = self.valueOf(n).width.px;
+        if (n.width_given == width) return;
+        n.width_given = width;
+        n.widths_given += 1;
     }
 
     fn beginPass(context: ?*anyopaque, document_node: LayoutNode) callconv(.c) void {
@@ -272,7 +435,9 @@ pub const TestTree = struct {
 
     fn endPass(context: ?*anyopaque, document_node: LayoutNode) callconv(.c) void {
         _ = document_node;
-        of(context).in_pass = false;
+        const self = of(context);
+        self.in_pass = false;
+        self.all_told = false;
     }
 
     /// One number for all the elements with one style; none for a
@@ -281,9 +446,11 @@ pub const TestTree = struct {
         const self = of(context);
         if (!self.in_pass) return 0;
         const n = self.nodeOf(node) orelse return 0;
-        if (n.kind != .element or !n.has_style) return 0;
+        if (n.kind != .element or !n.has_style or self.waits(node, n)) return 0;
         self.resolve(node, n);
-        const own = style_mod.hashStyle(&n.style);
+        const value = self.valueOf(n);
+        self.gives(n);
+        const own = style_mod.hashStyle(&value);
         const place = std.mem.indexOfScalar(u64, self.numbered.items, own) orelse new: {
             self.numbered.append(self.allocator, own) catch return 0;
             break :new self.numbered.items.len - 1;
@@ -304,13 +471,13 @@ pub const TestTree = struct {
     /// their text - as a number that moves when any moves.
     fn fingerprint(self: *TestTree, n: *const Node) u64 {
         var hasher = std.hash.Wyhash.init(0);
-        mix(&hasher, n);
-        if (n.kind == .element) for (n.children.items) |child| {
+        self.mix(&hasher, n);
+        if (n.kind == .element and !n.style.size_container) for (n.children.items) |child| {
             const c = self.nodeOf(.{ .id = child }) orelse continue;
             switch (c.kind) {
                 .backdrop, .before, .after, .marker => {
                     hasher.update(std.mem.asBytes(&child));
-                    mix(&hasher, c);
+                    self.mix(&hasher, c);
                 },
                 else => {},
             }
@@ -318,10 +485,11 @@ pub const TestTree = struct {
         return hasher.final();
     }
 
-    fn mix(hasher: *std.hash.Wyhash, n: *const Node) void {
+    fn mix(self: *TestTree, hasher: *std.hash.Wyhash, n: *const Node) void {
         const has_style: u8 = @intFromBool(n.has_style);
         hasher.update(std.mem.asBytes(&has_style));
-        const style_hash = style_mod.hashStyle(&n.style);
+        const value = self.valueOf(n);
+        const style_hash = style_mod.hashStyle(&value);
         hasher.update(std.mem.asBytes(&style_hash));
         hasher.update(n.text);
     }

@@ -2083,6 +2083,14 @@ pub const LayoutStyle = extern struct {
     /// element there has a box of its own: `display: contents` computes to
     /// `block`, so that none of what is in it has this style.
     top_layer: bool = false,
+    /// What is in the element may ask how large the content box of this box is
+    /// (CSS Conditional 5 5.1: a size query container). A renderer reads nothing
+    /// of that - no children, no style, no text - before it has told the source
+    /// (LayoutSource.containerSized) the size that the box has in this layout,
+    /// or, for one that keeps its boxes, had in the last one: it lays the box out
+    /// as if it were empty, which is as large on the axes that are asked for
+    /// (`size_containment`), and its contents after it was told.
+    size_container: bool = false,
     /// The steps of its lengths that are calculations (`LayoutLength`), the
     /// source's, until it is asked for the next style: a layout that keeps the
     /// style copies them.
@@ -2180,7 +2188,10 @@ pub const LayoutSource = extern struct {
     /// A Text node's data; a ::before or ::after box's generated text
     /// (`content` strings); a ::marker's text; the label of an HTML <input>
     /// that is a button (HTML 15.5.12), whose `value` or `type` attribute is
-    /// what changes it. Empty otherwise.
+    /// what changes it; the labels of an HTML <select>'s options and groups (HTML
+    /// 15.5.16), in the order of its list, each after a byte that says what it is
+    /// (`LayoutLabel`) and with a line feed after it - what is in the select
+    /// changes them, which is reported of the node it happens to. Empty otherwise.
     text: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) Str,
     /// An element's local name, and its namespace in `namespace`.
     name: *const fn (context: ?*anyopaque, node: LayoutNode, namespace: *LayoutNamespace) callconv(.c) Str,
@@ -2294,6 +2305,39 @@ pub const LayoutSource = extern struct {
     /// that is no box's, or whose box is in the page, may be among them.
     /// Optional: a renderer has them in the tree's order when null.
     topLayer: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
+    /// The content box of `node`'s box, one with `LayoutStyle.size_container`, is
+    /// `width` by `height` px now, which it was not when this was told last - 0 on
+    /// an axis that `size_containment` does not hold -, or `node` has no such box
+    /// any more (`has_box` false). Told in the open pass, once everything that was
+    /// read is laid out. A node whose style the source cannot answer without it has
+    /// none until then (`style` false). What the source answers about
+    /// the nodes in it may be different from here on: it reports them
+    /// (`invalidateLayout`) before it returns, and the same pass goes on with
+    /// them, until nothing is reported and nothing waits to be read. So what is
+    /// in one container is read when the size of it is known, and what is in one
+    /// in that after it (GitHub #1046). Optional: a source that never sets
+    /// `size_container` leaves it null.
+    containerSized: ?*const fn (context: ?*anyopaque, document: LayoutNode, node: LayoutNode, has_box: bool, width: f64, height: f64) callconv(.c) void = null,
+    /// What the open pass has left to read, asked when nothing was reported and
+    /// nothing waits: what the source reported (`invalidateLayout`) before it
+    /// returned, styles that it left out for the size of a container that has no
+    /// box after all; or the whole document again, where what it answered before is
+    /// not what it would answer now. Crane says that once in a document, when a
+    /// style asks for the size of a container for the first time: no box was told
+    /// to be one until then. Optional.
+    passEnds: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) LayoutRest = null,
+};
+
+/// What a layout pass has left to read (LayoutSource.passEnds).
+pub const LayoutRest = enum(u8) { nothing = 0, reported = 1, whole = 2 };
+
+/// The byte that stands before a label of a select (LayoutSource.text).
+pub const LayoutLabel = struct {
+    pub const option: u8 = 'o';
+    /// One in a group, which is shown to the right of the group's label.
+    pub const option_in_group: u8 = 'i';
+    /// An optgroup's.
+    pub const group: u8 = 'g';
 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;

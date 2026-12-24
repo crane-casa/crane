@@ -35,6 +35,7 @@ pub const invalidation = @import("invalidation.zig");
 pub const designations = @import("designations.zig");
 pub const text_facts = @import("text_facts.zig");
 pub const custom_names = @import("custom_names.zig");
+pub const container_sizes = @import("container_sizes.zig");
 
 pub const StyleEngine = engine.StyleEngine;
 pub const SheetRecord = sheet.SheetRecord;

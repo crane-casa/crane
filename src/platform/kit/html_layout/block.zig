@@ -702,7 +702,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     const fill = @max(0, room - (margins[left] orelse 0) - (margins[right] orelse 0) - frame_h);
     const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style)) try intrinsicContent(ctx, index) else null;
     if (box.replaced != .no) {
-        const size = replaced.contentSize(box, tree.naturals.get(index), cb_width, available.height, extra_h, extra_v, mode == .normal);
+        const size = replaced.contentSize(box, try tree.naturalOf(ctx.reader, index), cb_width, available.height, extra_h, extra_v, mode == .normal);
         content_width = size[0];
         replaced_height = size[1];
         if (placing) |p| if (p.width) |w| {
@@ -842,7 +842,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     // CSS Contain 2 3.2: size containment lays the contents out but sizes
     // the box as if it had none - its auto height is contain-intrinsic-
     // height (CSS Sizing 4 5.1), else 0.
-    if (style.size_containment == .size and box.replaced == .no) {
+    if (style_mod.holdsHeight(style) and box.replaced == .no) {
         content_height = @max(0, style.contain_intrinsic_height);
     }
     // 3.3: a box with layout containment has no baseline for anything outside
@@ -883,6 +883,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     box.more.asked_inside = child_available.baseline;
     box.flags.collapses_through = result.collapses_through;
     box.cache = .{ .width = available.width, .height = optional(available.height), .quirk_height = optional(available.quirk_height), .top = result.top, .bottom = result.bottom };
+    if (box.isSizeContainer()) tree.noteSized(index);
     return result;
 }
 
@@ -1408,7 +1409,7 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
         // CSS Sizing 3 5.2.2: a percentage of its container's width is of none for
         // the least width, down to which such a box can be pressed, and says
         // nothing of the largest.
-        const own = tree.naturals.get(index);
+        const own = try tree.naturalOf(ctx.reader, index);
         const pad = style_mod.paddings(box.style, 0);
         const extra_h = style_mod.sizingExtra(box.style, pad, box.style.border, true);
         const extra_v = style_mod.sizingExtra(box.style, pad, box.style.border, false);
@@ -1420,7 +1421,7 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     // CSS Contain 2 3.2, 3.3: under size or inline-size containment the
     // inline size is the empty box's - contain-intrinsic-width (CSS Sizing
     // 4 5.1), else 0.
-    if (box.style.size_containment != .none) {
+    if (style_mod.holdsWidth(box.style)) {
         const width = @max(0, box.style.contain_intrinsic_width);
         return .{ .min = width, .max = width };
     }
@@ -1584,7 +1585,7 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
 pub fn fillsInsets(box: *const Box) bool {
     return switch (box.replaced) {
         .no => box.style.display.inner != .table,
-        .text_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,
+        .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,
         .image, .video, .canvas, .iframe, .embed, .object, .svg, .audio, .image_input, .meter, .progress => false,
     };
 }

@@ -2699,6 +2699,59 @@ test "the root of a drawing has a box, and nothing in it has; its client box is 
     try testing.expectEqual(@as(usize, 1), f.layout.documents.get(TestTree.document.id).?.tree.liveCount());
 }
 
+test "a drop-down box is as wide as the widest of its options, whichever is shown, a list box as its widest row (HTML 15.5.16; GitHub #1050)" {
+    const Case = struct { rows: ?[]const u8, options: []const []const u8, group: ?[]const u8 = null, plain: bool = false, width: f64, height: f64 };
+    for ([_]Case{
+        // 4 px before the label and 16 for the arrow, a pixel above the line and below.
+        .{ .rows = null, .options = &.{ "X", "XXXX", "XX" }, .width = 60, .height = 12 },
+        .{ .rows = "1", .options = &.{""}, .width = 20, .height = 12 },
+        .{ .rows = null, .options = &.{}, .width = 20, .height = 12 },
+        .{ .rows = null, .options = &.{ "X", "XXXX" }, .plain = true, .width = 40, .height = 10 },
+        // To the right of the group's label by four spaces; that is not shown.
+        .{ .rows = null, .options = &.{"XX"}, .group = "XXXXXXXXXXXX", .width = 80, .height = 12 },
+        // A row: 2 px on either side, 1.2em or its line and a pixel, and a scrollbar.
+        .{ .rows = "2", .options = &.{ "X", "XXXX", "XX" }, .width = 59, .height = 26 },
+        .{ .rows = "3", .options = &.{}, .width = 15, .height = 36 },
+        .{ .rows = "2", .options = &.{"X"}, .group = "XXXX", .width = 55, .height = 26 },
+        .{ .rows = "2", .options = &.{"XXXX"}, .group = "X", .width = 77, .height = 26 },
+    }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const line = try f.tree.element(body, "p", onALine(test_tree.block()));
+        var style = onALine(test_tree.inlineBlock());
+        style.appearance_none = case.plain;
+        const select = try f.tree.element(line, "select", style);
+        if (case.rows) |rows| try f.tree.setAttribute(select, "size", rows);
+        const in = if (case.group) |says| blk: {
+            const group = try f.tree.element(select, "optgroup", test_tree.block());
+            f.tree.at(group).text = says;
+            break :blk group;
+        } else select;
+        for (case.options) |says| _ = try f.tree.text(try f.tree.element(in, "option", test_tree.block()), says);
+        f.start();
+        const r = try f.rect(select);
+        testing.expectEqual(case.width, r.width) catch |err| {
+            std.debug.print("size {?s}, {d} options, group {?s}\n", .{ case.rows, case.options.len, case.group });
+            return err;
+        };
+        try testing.expectEqual(case.height, r.height);
+    }
+}
+
+test "a field is as wide as `size` characters, whatever its font (HTML 15.5.3; GitHub #1051)" {
+    // Ahem's average glyph is its widest one: 10 px each.
+    for ([_]?[]const u8{ null, "1", "10", "0", "x" }, [_]f64{ 200, 10, 100, 200, 200 }) |characters, width| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const field = try f.tree.element(body, "input", onALine(test_tree.inlineBlock()));
+        if (characters) |size| try f.tree.setAttribute(field, "size", size);
+        f.start();
+        try expectRect(.{ .x = 0, .y = 0, .width = width, .height = 10 }, try f.rect(field));
+    }
+}
+
 test "boxes that white-space keeps on one line are on one line, and count as one in the width of what is around them (CSS Text 3 5.1, CSS Sizing 3 5.1)" {
     for ([_]bool{ false, true }) |wraps| {
         var f = try Fixture.init();

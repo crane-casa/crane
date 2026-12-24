@@ -202,7 +202,7 @@ const Collector = struct {
         const keep_newlines = style.white_space_collapse != .collapse;
         const wrap = style.text_wrap_mode == .wrap;
         const break_all = style.word_break == .break_all;
-        const data = try transformed(self.allocator, source_text, style.text_transform);
+        const data = try text_metrics.transformed(self.allocator, source_text, style.text_transform);
         var i: usize = 0;
         var word_start: ?usize = null;
         while (i < data.len) {
@@ -271,27 +271,6 @@ const Collector = struct {
 
 fn isIdeographic(cp: u21) bool {
     return (cp >= 0x2E80 and cp <= 0x9FFF) or (cp >= 0xAC00 and cp <= 0xD7A3) or (cp >= 0xF900 and cp <= 0xFAFF) or (cp >= 0xFF00 and cp <= 0xFF60) or (cp >= 0x20000 and cp <= 0x3FFFD);
-}
-
-/// CSS Text 3 2.1's text-transform, for ASCII letters (APPROXIMATION: the
-/// full Unicode mappings change few widths): `data` itself for none, else a
-/// copy in `allocator`.
-fn transformed(allocator: Allocator, data: []const u8, transform: LayoutStyle.TextTransform) Allocator.Error![]const u8 {
-    if (transform == .none) return data;
-    const out = try allocator.dupe(u8, data);
-    var word_start = true;
-    for (out) |*c| {
-        switch (transform) {
-            .uppercase => c.* = std.ascii.toUpper(c.*),
-            .lowercase => c.* = std.ascii.toLower(c.*),
-            .capitalize => {
-                if (word_start) c.* = std.ascii.toUpper(c.*);
-            },
-            .none => {},
-        }
-        word_start = c.* == ' ' or c.* == '\n' or c.* == '\t';
-    }
-    return out;
 }
 
 const Line = struct {

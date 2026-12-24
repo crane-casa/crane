@@ -148,7 +148,7 @@ const Lineage = struct {
         errdefer grandparent.destroy();
         var author = try Block.parse(.{ .allocator = allocator }, select_author);
         defer author.deinit();
-        const select = try css.cascade.cascade(.{ .allocator = allocator, .parent = grandparent, .appearance_support = .select }, &.{
+        const select = try css.cascade.cascade(.{ .allocator = allocator, .parent = grandparent, .appearance_support = .drop_down }, &.{
             .{ .block = &author, .source = .{ .origin = .author, .order = 1 } },
         });
         return .{ .grandparent = grandparent, .select = select };
@@ -230,8 +230,8 @@ test "an argument the grammar rejects is invalid at computed-value time, in eith
     const lineage = try Lineage.init(allocator, "appearance: base-select");
     defer lineage.deinit();
     for ([_]struct { []const u8, Support, ?*const ComputedStyle }{
-        .{ "appearance: auto", .select, lineage.grandparent },
-        .{ "appearance: base-select", .select, lineage.grandparent },
+        .{ "appearance: auto", .drop_down, lineage.grandparent },
+        .{ "appearance: base-select", .drop_down, lineage.grandparent },
         .{ "", .none, lineage.select },
     }) |entry| {
         const author, const support, const parent = entry;
@@ -250,7 +250,7 @@ test "revert-rule as the chosen argument rolls back past the whole UA rule" {
     const allocator = testing.allocator;
     const lineage = try Lineage.init(allocator, "appearance: auto");
     defer lineage.deinit();
-    const style = try styleOf(allocator, "border: -internal-auto-base(revert-rule, 1px solid); gap: -internal-auto-base(revert-rule, 1px)", "appearance: auto", .select, lineage.grandparent);
+    const style = try styleOf(allocator, "border: -internal-auto-base(revert-rule, 1px solid); gap: -internal-auto-base(revert-rule, 1px)", "appearance: auto", .drop_down, lineage.grandparent);
     defer style.destroy();
     for ([_]struct { css.properties.Longhand, []const u8 }{
         .{ .border_top_width, "2px" },
