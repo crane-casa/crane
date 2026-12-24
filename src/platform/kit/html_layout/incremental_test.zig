@@ -2204,7 +2204,8 @@ const Fuzz = struct {
     /// order that changes; what is at a point is compared too; 18: and a fifth
     /// of the blocks are size containers, which decide the width of a third of
     /// what is in them; 19: and some elements are selects, of the options that
-    /// are put into them).
+    /// are put into them; 21: and a third of the blocks are list items, and a
+    /// quarter of the boxes have a least height above most of their contents').
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2417,6 +2418,13 @@ const Fuzz = struct {
             s.contained = true;
             s.size_containment = if (r.boolean()) .inline_size else .size;
         }
+        if (self.version < 21) return s;
+        if (s.display.box == .normal and s.display.outer == .block and (s.display.inner == .flow or s.display.inner == .flow_root) and r.uintLessThan(u8, 3) == 0) {
+            s.display.list_item = true;
+            if (r.uintLessThan(u8, 4) == 0) s.list_style_position = .inside;
+            s.list_style_none = r.uintLessThan(u8, 4) == 0;
+        }
+        if (r.uintLessThan(u8, 4) == 0) s.min_height = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 60)));
         return s;
     }
 
@@ -2842,6 +2850,11 @@ test "a fuzz round that once differed (version 19): an element that had `display
 test "fuzz (version 19): selects among them, whose options come and go and say something else: each is as wide as the whole layout has it (GitHub #1050)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1050);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 19);
+}
+
+test "fuzz (version 21): list items with blocks, lines or nothing in them, and boxes with a least height: what a margin adjoins and how high an item is are the whole layout's (GitHub #1155, #1156)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1155);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 21);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both
