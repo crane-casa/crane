@@ -380,6 +380,7 @@ pub const State = struct {
     /// empty set needs one ready turn, but no mutation-driven style walks.
     font_set: ?*runtime.Instance = null,
     font_set_generation: u64 = 0,
+    /// The set has a face that nobody asked for, as far as is known: only then may a text or a style need one.
     font_interested: bool = false,
     pending: bool = false,
     /// The styles the last rendering step's selection read (tests: GitHub
@@ -502,10 +503,12 @@ pub const State = struct {
 
 /// Font Loading 3 §3.1 environment changes only notify a set that already
 /// exists. In particular, releasing a stylesheet never constructs fonts.
+/// What a sheet brings to the styles was told when it was made
+/// (StyleEngine.sheetsChanged): the end of its load is the font set's to
+/// hear of, and nobody else's.
 pub fn fontEnvironmentChanged(document: *runtime.Instance) void {
     const style = hooks.engineOf(document) orelse return;
     const state = style.resourceState() orelse return;
-    state.touchAll();
     const set = state.fontSet() orelse return;
     set.environmentChanged();
 }
@@ -804,7 +807,7 @@ pub fn sheetMayHaveResources(record: *@import("sheet.zig").SheetRecord) bool {
     return false;
 }
 
-fn ruleMayHaveResources(rule: *@import("rules.zig").Rule) bool {
+pub fn ruleMayHaveResources(rule: *@import("rules.zig").Rule) bool {
     if (rule.data == .font_face) return true;
     if (rule.data == .import) if (rule.data.import.child) |child| {
         if (sheetMayHaveResources(child)) return true;
@@ -844,7 +847,7 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
         state.touchAll();
         if (state.css_interested) return state.invalidate();
     }
-    if (!sheetMayHaveResources(record)) return;
+    if (!record.mayLoad()) return;
     const state = engine.ensureResourceState(document) catch return;
     state.noteInterest();
 }

@@ -15,6 +15,8 @@
 //! State, and a counted type, whose end is its counts'. A level whose state is in a block of its own, which has to be freed,
 //! says yes for an object that never needed one.
 //!
+//! A level that never holds anything - a DOMRect's four numbers - says so by `HoldsNothing`, which reads it off the types.
+//!
 //! What a level holds of the engine's, one cell that nothing else names - a CustomEvent's detail - is no reason to say
 //! false, when the level says how it is let go of:
 //!
@@ -56,6 +58,50 @@ pub fn knowsFields(comptime T: type, comptime names: []const []const u8) void {
         }
         for (names) |name| if (!@hasField(T, name)) @compileError(@typeName(T) ++ " has no field " ++ name ++ " any more: its endsPlainly names it");
     }
+}
+
+/// The `endsPlainly` of a level that never holds anything, for its InternalState to declare:
+///
+///     pub const endsPlainly = runtime.HoldsNothing(&.{}).endsPlainly;
+///
+/// Its generated fields, and what its impl keeps in the State, are values - numbers, booleans, enumerations, and structs of
+/// them - or named in `borrowed`: a text or an object that is another's. A field that is neither does not compile. An object
+/// that needed the block of its impl's own (`own._internal`) holds that, and says no.
+pub fn HoldsNothing(comptime borrowed: []const []const u8) type {
+    return struct {
+        pub fn endsPlainly(state: anytype) bool {
+            comptime {
+                @setEvalBranchQuota(20_000);
+                const State = @typeInfo(@TypeOf(state)).pointer.child;
+                for (borrowed) |name| if (!@hasField(@FieldType(State, "own"), name)) @compileError(@typeName(State) ++ " has no generated field " ++ name ++ " any more: its HoldsNothing names it");
+                for ([_]type{ @FieldType(State, "own"), @FieldType(State, "_embedded") }) |Part| {
+                    if (@typeInfo(Part) != .@"struct") continue;
+                    const fields = @typeInfo(Part).@"struct";
+                    each: for (fields.field_names, fields.field_types) |name, Field| {
+                        // The block of its own, asked for below.
+                        if (std.mem.eql(u8, name, "_internal")) continue;
+                        for (borrowed) |known| if (std.mem.eql(u8, name, known)) continue :each;
+                        if (!isValue(Field)) @compileError(@typeName(Part) ++ "." ++ name ++ " is no value: the level holds something, and says what is to be asked of it in an endsPlainly of its own (runtime.VTable.ends_plainly)");
+                    }
+                }
+            }
+            if (comptime @hasField(@TypeOf(state.own), "_internal")) return state.own._internal == null;
+            return true;
+        }
+    };
+}
+
+/// Whether a `T` is nothing but its bits: there is nobody to give it back to.
+fn isValue(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .int, .float, .bool, .@"enum", .void => true,
+        .optional => |optional| isValue(optional.child),
+        .array => |array| isValue(array.child),
+        .@"struct" => |fields| for (fields.field_types) |Field| {
+            if (!isValue(Field)) break false;
+        } else true,
+        else => false,
+    };
 }
 
 /// The VTable's `ends_plainly` for an interface whose generated State is `State`.

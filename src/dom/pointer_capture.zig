@@ -79,6 +79,16 @@ pub fn activate(pointers: *ActivePointers, id: i32, kind: Kind) ?*Entry {
     return &pointers.items[pointers.count - 1];
 }
 
+/// The smallest pointer id for a new contact that no active pointer of `pointers`
+/// has, whoever drives it (WebDriver 15.2.3 keeps 0 and 1 for the mouse).
+pub fn unusedId(pointers: *const ActivePointers) i32 {
+    var id = mouse_id + 1;
+    next: while (true) : (id += 1) {
+        for (pointers.items[0..pointers.count]) |entry| if (entry.id == id) continue :next;
+        return id;
+    }
+}
+
 /// `id` is no longer an active pointer (a touch contact lifted, a pen out of
 /// range).
 pub fn deactivate(pointers: *ActivePointers, id: i32) void {

@@ -2261,10 +2261,7 @@ fn checkTopLevelSize(instance: *runtime.Instance, internal: *InternalState, size
 /// renderer each time (html.layout_reads on the parent document), never
 /// kept: the parent's next layout moves it, and the child's layout input
 /// revision reads innerWidth and innerHeight, so the child is laid out again
-/// when its container resizes. The content box is the container's client
-/// box (its padding box: no scroll bar is rendered) less nothing - an iframe
-/// has no padding by default, and BoxMetrics carries none to subtract (a
-/// padded iframe reads its padding box). The default size the Window was
+/// when its container resizes. The default size the Window was
 /// made with (1024x768) for a Window with no container (a top-level one
 /// whose viewport is not known) and for a container with no box - a
 /// display:none iframe, a parent laid out by no renderer: the browsers give
@@ -2302,11 +2299,14 @@ fn childViewport(instance: *runtime.Instance, internal: *InternalState) [2]i32 {
 const ContainerRead = union(enum) { size: [2]i32, none, unknown };
 
 fn containerRead(container: *runtime.Instance) ContainerRead {
-    return switch (@import("html").layout_reads.readLayoutBox(container)) {
-        .box => |box| if (box.flags.inline_box) .none else .{ .size = .{ pixels(box.client.width), pixels(box.client.height) } },
-        .none => .none,
-        .unknown => .unknown,
+    const layout_reads = @import("html").layout_reads;
+    const box = layout_reads.contentBox(container) orelse switch (layout_reads.readLayoutBox(container)) {
+        .none => return .none,
+        .unknown => return .unknown,
+        // The memory for it was there this time.
+        .box => layout_reads.contentBox(container) orelse return .unknown,
     };
+    return if (box.inline_box) .none else .{ .size = .{ pixels(box.content.width), pixels(box.content.height) } };
 }
 
 /// A CSS px length as innerWidth/innerHeight report one: whole pixels, never
