@@ -302,6 +302,7 @@ pub const Text = struct {
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_assignedSlot = mixins.Slottable.direct_assignedSlot;
+    pub const direct_splitText = TextImpl.direct_splitText;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

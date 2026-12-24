@@ -83,6 +83,8 @@
 //!     fn (node: *NodeBase, options: *const Options) error{AskGeneric}!*NodeBase   an options object, whose members are all
 //!                                                                                 data, of `made_with_options`: the answer is
 //!                                                                                 a node made for the object, which has it
+//!     fn (node: *NodeBase, offset: u32) error{AskGeneric}!*NodeBase               an `unsigned long`: the answer is a node that
+//!                                                                                 the change made (`splitText()`, GitHub #1063)
 //!
 //! and, for an interface whose objects are no nodes, `state: *State` first, its generated State:
 //!
@@ -253,6 +255,7 @@ pub const entries = [_]Entry{
     .{ .definer = "CharacterData", .member = "data" },
     .{ .definer = "CharacterData", .member = "data", .setter = true },
     .{ .definer = "CharacterData", .member = "length" },
+    .{ .definer = "Text", .member = "splitText" },
     .{ .definer = "ChildNode", .member = "remove" },
     .{ .definer = "ChildNode", .member = "before" },
     .{ .definer = "ChildNode", .member = "after" },
@@ -317,6 +320,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "createRange", .makes = true },
     .{ .definer = "Document", .member = "createNodeIterator", .makes = true },
     .{ .definer = "Document", .member = "createTreeWalker", .makes = true },
+    .{ .definer = "Range", .member = "cloneContents", .makes = true },
     .{ .definer = "Document", .member = "createEvent", .makes = true },
     .{ .definer = "Window", .member = "matchMedia", .makes = true },
     .{ .definer = "XPathEvaluatorBase", .member = "evaluate", .makes = true },
@@ -415,7 +419,7 @@ pub const entries = [_]Entry{
     of("Attr", &.{ "namespaceURI", "prefix", "localName", "name", "value", "ownerElement" }) ++
     of("ShadowRoot", &.{ "host", "mode" }) ++
     of("AbstractRange", &.{ "startContainer", "startOffset", "endContainer", "endOffset", "collapsed" }) ++
-    of("Range", &.{ "setStart", "setEnd", "setStartBefore", "setStartAfter", "setEndBefore", "setEndAfter", "selectNode", "selectNodeContents", "collapse" }) ++
+    of("Range", &.{ "setStart", "setEnd", "setStartBefore", "setStartAfter", "setEndBefore", "setEndAfter", "selectNode", "selectNodeContents", "collapse", "commonAncestorContainer", "serialize" }) ++
     of("HTMLImageElement", &.{ "complete", "currentSrc" }) ++
     // What it asks a request, an answer and a file for.
     of("Request", &.{ "method", "url", "destination", "referrer", "referrerPolicy", "mode", "credentials", "cache", "redirect", "integrity", "keepalive" }) ++
@@ -549,9 +553,11 @@ pub const CheckError = error{DirectMember};
 
 /// The name the delegate of `operations[at]` has after `call_`: its identifier, or an anonymous operation's keyword, with its
 /// number for one that is not the first of its keyword (special_operations.anonymousFunctions). `buffer` holds a numbered one.
+/// A stringifier with no identifier, `toString()`, has the name of its delegate: `serialize`.
 pub fn memberName(operations: []const types.Operation, at: usize, buffer: *[32]u8) ?[]const u8 {
     const op = operations[at];
     if (op.name) |name| return name;
+    if (op.special == .stringifier) return "serialize";
     if (!special_operations.isAnonymous(op)) return null;
     const keyword = @tagName(op.special.?);
     const number = special_operations.anonymousNumber(operations, at) orelse return null;
@@ -658,6 +664,7 @@ pub fn setterStepsRefusal(attr: types.Attribute) ?[]const u8 {
 pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
+    if (splits(op)) return null;
     // [NewObject] says of an array of bytes what the engine does for a `dom.Utf8`.
     if (refusedAttribute(op.extAttrs)) |name| if (!std.mem.eql(u8, name, "NewObject") or !std.mem.eql(u8, op.idlType.type, "Uint8Array")) return "its extended attribute asks for a step the direct path does not run";
     if (madeWithOptions(op) or takesNodeAndOptions(op)) return null;
@@ -707,6 +714,14 @@ fn madeWithOptions(op: types.Operation) bool {
     if (op.arguments.len != 1 or op.arguments[0].optional or op.arguments[0].variadic or op.idlType.nullable) return false;
     for (made_with_options) |pair| if (takesPlain(op.arguments[0], pair[0]) and std.mem.eql(u8, op.idlType.type, pair[1])) return true;
     return false;
+}
+
+/// Whether `op` is Text's `[NewObject] Text splitText(unsigned long offset)` (DOM 4.12): a writer that is given a number, and answers with
+/// the node that its change made.
+fn splits(op: types.Operation) bool {
+    if (op.arguments.len != 1 or op.idlType.nullable or !std.mem.eql(u8, op.idlType.type, "Text")) return false;
+    const offset = op.arguments[0];
+    return !offset.optional and !offset.variadic and takesPlain(offset, "unsigned long");
 }
 
 /// The dictionaries a writer of an object that is no node is given after a node, its first argument.
@@ -961,6 +976,28 @@ test "an attribute that is a boolean, an integer, a node or a string can be a di
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "DOMString" }, .extAttrs = &reflect }, "runtime.DOMString"));
     // A getter enqueues no reaction.
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &reactions }, "*runtime.Instance"));
+}
+
+test "a stringifier with no name is a member by its delegate's" {
+    const ops = [_]types.Operation{
+        .{ .name = "detach", .idlType = .{ .type = "undefined" } },
+        .{ .idlType = .{ .type = "DOMString" }, .special = .stringifier },
+    };
+    var buffer: [32]u8 = undefined;
+    try testing.expectEqualStrings("detach", memberName(&ops, 0, &buffer).?);
+    try testing.expectEqualStrings("serialize", memberName(&ops, 1, &buffer).?);
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(ops[1], 1));
+}
+
+test "an operation that is given a number and answers with the Text it made is a writer" {
+    var made = [_]types.ExtendedAttribute{.{ .name = "NewObject" }};
+    var offset = [_]types.Argument{.{ .name = "offset", .idlType = .{ .type = "unsigned long" } }};
+    var optional = [_]types.Argument{.{ .name = "offset", .idlType = .{ .type = "unsigned long" }, .optional = true }};
+    const split: types.Operation = .{ .name = "splitText", .idlType = .{ .type = "Text" }, .extAttrs = &made, .arguments = &offset };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(split, 1));
+    try testing.expect(operationRefusal(split, 2) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Text" }, .extAttrs = &made, .arguments = &optional }, 1) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made, .arguments = &offset }, 1) != null);
 }
 
 test "an indexed getter's impl may answer for the whole of its list, and no other operation's" {

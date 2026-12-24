@@ -27,7 +27,11 @@
 //!   selector or an unresolved `&` records no hash: its ancestors are not
 //!   the element's tree's alone;
 //! - the walk holds ancestors of document-tree elements only; an element
-//!   in a shadow tree, and every read outside the walk, uses no filter.
+//!   in a shadow tree uses no filter.
+//!
+//! A read of one element by itself has a walk of its engine's, kept from one
+//! read to the next while the document does not change (engine
+//! StyleEngine.readWalk; GitHub #1089).
 const std = @import("std");
 const builtin = @import("builtin");
 const selector = @import("selector");
@@ -58,6 +62,10 @@ pub fn hashOf(kind: Kind, name: []const u8) u32 {
 pub const Hashes = struct {
     items: [capacity]u32 = undefined,
     len: u8 = 0,
+    /// Matching the rule may leave a mark of the tree's structure on what it
+    /// looks at (selector_matching's recordPseudoClassRead, recordAdjacent):
+    /// that a change among siblings, or below, may be another answer.
+    leaves_marks: bool = false,
 
     pub const capacity = 4;
 
@@ -90,6 +98,7 @@ pub const Hashes = struct {
             };
             if (out.len == capacity) break;
         }
+        if (out.len != 0) out.leaves_marks = leavesMarks(complex);
         return out;
     }
 
@@ -100,6 +109,26 @@ pub const Hashes = struct {
         return false;
     }
 };
+
+fn leavesMarks(complex: *const selector.ComplexSelector) bool {
+    for (complex.combinators) |*pair| switch (pair.combinator) {
+        .NextSibling, .SubsequentSibling => return true,
+        .Descendant, .Child => if (compoundLeavesMarks(&pair.compound)) return true,
+    };
+    return compoundLeavesMarks(&complex.compound);
+}
+
+fn compoundLeavesMarks(compound: *const selector.CompoundSelector) bool {
+    for (compound.simple_selectors) |*simple| switch (simple.*) {
+        .PseudoClass => |pseudo| switch (pseudo.kind) {
+            .FirstChild, .LastChild, .OnlyChild, .FirstOfType, .LastOfType, .OnlyOfType, .NthChild, .NthLastChild, .NthOfType, .NthLastOfType, .Empty, .Has => return true,
+            .Is, .Where, .Not => |list| for (list.selectors) |*argument| if (leavesMarks(argument)) return true,
+            else => {},
+        },
+        else => {},
+    };
+    return false;
+}
 
 /// Whether a compound leaves the selector's ancestors in the element's own
 /// tree.
@@ -139,6 +168,9 @@ pub const Walk = struct {
     /// rule that matches. Every later element is resolved unfiltered
     /// ([ruling load119-40]).
     off: bool = false,
+    /// `pays` said so, and how many candidates it was asked of before.
+    begun: bool = false,
+    unfiltered: u8 = 0,
     /// Debug builds: the elements pushed, which the update adds to its
     /// document's count (engine Rare.ancestor_filter_pushes).
     pushes: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
@@ -146,6 +178,39 @@ pub const Walk = struct {
     chain: std.ArrayList(*NodeBase) = .empty,
 
     const Entry = struct { node: *NodeBase, first_hash: usize };
+
+    /// As new, with the memory it has: the next `filterFor` begins at the
+    /// document's root.
+    pub fn clear(self: *Walk) void {
+        while (self.stack.items.len != 0) self.pop();
+        self.off = false;
+        self.begun = false;
+        self.unfiltered = 0;
+    }
+
+    /// Whether to ask for the filter: from the candidate on that follows the
+    /// `least` first of an update with ancestor hashes. To make one is 4 KB
+    /// zeroed and the names of the element's ancestors hashed, about 4,600
+    /// instructions (the update of one card of twelve elements,
+    /// [ruling load119-42]), and a candidate that it rejects would have walked
+    /// up for some 150. So an update pays at the most twice what it had to,
+    /// whatever its size: one that inserts a card, one of a page, and one of
+    /// many elements here and there.
+    ///
+    /// A candidate whose match `leaves_marks` is worth one by itself: a rule
+    /// for every other item of another list, left unrejected, has each later
+    /// insertion into this one resolve all of its items again.
+    pub fn pays(self: *Walk, leaves_marks: bool) bool {
+        if (self.begun) return true;
+        if (self.unfiltered < least and !leaves_marks) {
+            self.unfiltered += 1;
+            return false;
+        }
+        self.begun = true;
+        return true;
+    }
+
+    pub const least = 32;
 
     pub fn deinit(self: *Walk) void {
         if (self.filter) |filter| self.allocator.destroy(filter);

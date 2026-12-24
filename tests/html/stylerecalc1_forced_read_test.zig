@@ -2208,6 +2208,26 @@ const snapshot_script =
     \\})()
 ;
 
+/// The labels of the elements below one that is not displayed, in the flat
+/// tree: no browser resolves their styles before script reads them, and no
+/// update here does (GitHub #1101).
+const hidden_script =
+    \\(() => {
+    \\  const out = [];
+    \\  const above = (e) => { const p = e.parentNode; return p instanceof ShadowRoot ? p.host : p.shadowRoot ? e.assignedSlot : p; };
+    \\  const visit = (root) => {
+    \\    for (const e of root.querySelectorAll('*')) {
+    \\      let p = above(e);
+    \\      while (p instanceof Element && getComputedStyle(p).display !== 'none') p = above(p);
+    \\      if (p !== document && e.dataset.n) out.push(e.dataset.n);
+    \\      if (e.shadowRoot) visit(e.shadowRoot);
+    \\    }
+    \\  };
+    \\  visit(document);
+    \\  return out.join('\n');
+    \\})()
+;
+
 /// The exactness proof's document: rules of every relation the
 /// invalidation tells apart - the element itself, its ancestors (descendant
 /// and child), the next sibling (a lone `+`, and `+` before a descendant
@@ -2625,8 +2645,9 @@ fn freeSerials(map: *std.StringHashMap(Serials)) void {
 /// since `before` was resolved again by the time the forced read returned -
 /// its serial moved between `serials_before` and `serials_after`, at a read
 /// during the changes or at the forced read itself: each resolution whose
-/// inputs moved is its style change event, so none is left for later.
-fn checkPushed(seed: u32, step: usize, before: []const u8, scratch: []const u8, serials_before: *const std.StringHashMap(Serials), serials_after: *const std.StringHashMap(Serials)) !void {
+/// inputs moved is its style change event, so none is left for later. But
+/// those that nothing displays, `hidden` (`hidden_script`).
+fn checkPushed(seed: u32, step: usize, before: []const u8, scratch: []const u8, hidden: []const u8, serials_before: *const std.StringHashMap(Serials), serials_after: *const std.StringHashMap(Serials)) !void {
     var old = try parseSnapshot(before);
     defer old.deinit();
     var new = try parseSnapshot(scratch);
@@ -2635,6 +2656,11 @@ fn checkPushed(seed: u32, step: usize, before: []const u8, scratch: []const u8, 
     var it = new.iterator();
     while (it.next()) |entry| {
         const label = entry.key_ptr.*;
+        var labels = std.mem.splitScalar(u8, hidden, '\n');
+        const is_hidden = while (labels.next()) |each| {
+            if (std.mem.eql(u8, each, label)) break true;
+        } else false;
+        if (is_hidden) continue;
         const was = old.get(label) orelse continue;
         const now = entry.value_ptr.*;
         const s0 = serials_before.get(label) orelse continue;
@@ -2861,7 +2887,9 @@ fn exactness(first: u32, last: u32) !void {
                 }
                 return error.StaleStyle;
             }
-            try checkPushed(seed, step, before, scratch, &serials_before, &serials_after);
+            const hidden = try page.evaluate(hidden_script);
+            defer std.testing.allocator.free(hidden);
+            try checkPushed(seed, step, before, scratch, hidden, &serials_before, &serials_after);
         }
     }
 }

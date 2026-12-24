@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Live lists: something of each element changed between two reads, and the first element after another came</title>
+<script src="../harness.js"></script>
+<body>
+<ul id="list"></ul>
+<script>
+// The lists that stay what the page is now - getElementsByClassName(), getElementsByTagName(), getElementsByName() - gone over as pages always
+// have: `for (i = 0; i < list.length; i++)`, and something of each element set on the way (lane sel667, GitHub #1112). The page has 2,200 elements
+// and 200 rows. An operation is one element: the length read, the element, and one change of it that no list is of.
+document.getElementById('list').innerHTML =
+  '<li class="row item"><a class="link" href="#x">text</a> <span class="score"><b>1</b></span><p class="note">a <i>b</i> <em>c</em></p><input name="field"><img alt="x"></li>'.repeat(200);
+// Each pass sets another value than the last one did.
+function each(list, change) {
+  return { ops: 2000, setup() { this.pass = 0; }, run(n) { let k = 0; for (let i = 0; i < n; i++) { const at = i % 200; if (at === 0) this.pass++; if (at < list.length) change(list[at], this.pass & 1); k++; } this.sink = k; } };
+}
+perf.add('dom.live-class-each', each(document.getElementsByClassName('row'), (e, odd) => { e.className = odd ? 'row item on' : 'row item'; }));
+perf.add('dom.live-tag-each', each(document.getElementsByTagName('a'), (e, odd) => { e.href = odd ? '#a' : '#b'; }));
+perf.add('dom.live-name-each', each(document.getElementsByName('field'), (e, odd) => { e.title = odd ? 'a' : 'b'; }));
+// What a page's snippets begin with, `document.getElementsByTagName('script')[0]`: the first element of a list that an element which came or went ended.
+perf.add('dom.live-first', {
+  ops: 2000,
+  setup() { this.extra = document.createElement('i'); },
+  run(n) { const extra = this.extra; let k = 0; for (let i = 0; i < n; i++) { if (i & 1) extra.remove(); else document.body.append(extra); k += document.getElementsByTagName('a')[0].nodeType; } this.sink = k; },
+  teardown() { this.extra.remove(); },
+});
+</script>
