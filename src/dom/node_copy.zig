@@ -174,6 +174,7 @@ pub const NewNode = struct {
 /// Document's node, and nobody's child: what `createTextNode`, `createComment` and `createDocumentFragment` answer. Null, and
 /// nothing made, where the caller has to take its steps one by one.
 pub fn newIn(comptime Interface: type, document: *NodeBase, given: anytype) ?*NodeBase {
+    work_counts.add(.built_by_steps);
     const node = newUnplaced(Interface, document, document.instance().ctx, given) orelse return null;
     refcount.copyStandsAlone(node, refcount.countsOfDocumentNode(document).?);
     return node;

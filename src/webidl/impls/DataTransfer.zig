@@ -29,13 +29,16 @@
 //! clipboard.zig), which change its store's mode through
 //! dom.drag_data_store.storeOf: always associated with its drag data store.
 //!
-//! The drag data store (dom.drag_data_store) is this object's own: made in
-//! the constructor, freed in deinit. Its item list and its files list are
-//! made with it and kept by edges from this object (slots "items" and
-//! "files"); each file item's File by an edge too (the store's "item.<id>").
-//! The generated getters cache `items` and `files` as [SameObject], and the
-//! binding draws the edge back from each to this object, so a list script
-//! keeps its DataTransfer - and the store - alive.
+//! The drag data store (dom.drag_data_store) is this object's own, freed in
+//! deinit. It, the item list and the files list are each made when something
+//! first asks for them (`storeFor`, `get_items`, `get_files`), as Blink's
+//! DataTransfer makes its item list and its files: an object nobody asked for
+//! them is one whose store is empty and in read/write mode, which is what the
+//! constructor steps say of it. The lists are kept by edges from this object
+//! (slots "items" and "files"); each file item's File by an edge too (the
+//! store's "item.<id>"). The generated getters cache `items` and `files` as
+//! [SameObject], and the binding draws the edge back from each to this object,
+//! so a list script keeps its DataTransfer - and the store - alive.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -62,95 +65,90 @@ const drop_effects = [_][]const u8{ "none", "copy", "link", "move" };
 const allowed_effects = [_][]const u8{ "none", "copy", "copyLink", "copyMove", "link", "linkMove", "move", "all", "uninitialized" };
 
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-    /// The drag data store this object is associated with; null once the
-    /// association is broken (HTML 6.11.4 "fire a DND event" step 15).
-    store: ?*drag_data_store.Store,
-    /// Whether the store is this object's own (made by its constructor) or
-    /// a drag-and-drop operation's, which made this object for one event
+    /// Kept by value in this interface's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
+    /// The drag data store this object is associated with. Null for an object
+    /// of its own store that nothing asked for yet (`storeFor`), and for one
+    /// of a drag-and-drop operation's once the association is broken (HTML
+    /// 6.11.4 "fire a DND event" step 15).
+    store: ?*drag_data_store.Store = null,
+    /// Whether the store is this object's own (it was made by its constructor)
+    /// or a drag-and-drop operation's, which made this object for one event
     /// (`makeForStore`).
     owns_store: bool = true,
-    /// The DataTransferItemList and FileList made with the store. With an
+    /// The DataTransferItemList and the FileList, once asked for. With an
     /// engine, the edges from this object own them (their wrappers do);
     /// without one (engine-free tests), this object frees them.
-    items: *runtime.Instance,
-    files: *runtime.Instance,
-    traced: bool,
+    items: ?*runtime.Instance = null,
+    files: ?*runtime.Instance = null,
     /// Static strings: an entry of drop_effects / allowed_effects.
     drop_effect: []const u8 = "none",
     effect_allowed: []const u8 = "none",
+
+    /// runtime.VTable.ends_plainly: it has made no store. Its lists were
+    /// edges of its wrapper, and went with it; an operation's store is that
+    /// operation's.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "cached_items", "cached_items_generation", "cached_files", "cached_files_generation" });
+            runtime.endKnowsFields(InternalState, &.{ "store", "owns_store", "items", "files", "drop_effect", "effect_allowed" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return self.store == null or !self.owns_store;
+    }
 };
 
+const Own = runtime.OwnState(State, InternalState);
+
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+    return Own.get(instance);
 }
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    return runtime.Instance.init(allocator, StateType, vtable, ctx);
+/// Construction (the generated chain made the object): "a newly created DataTransfer object initialized as follows":
+/// 1. Set the drag data store's item list to be an empty list.
+/// 2. Set the drag data store's mode to read/write mode.
+/// 3. Set the dropEffect and effectAllowed to "none".
+/// Each is what an object with no store yet reads as.
+pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = allocator;
+    _ = args;
+    Own.createFor(StateType, instance).* = .{};
 }
 
-/// Deinitialize instance: the store, and - engine-free - the children this
-/// object made. With an engine the children are their wrappers', and the
-/// edges to them went with this object's wrapper (or, for one freed
-/// unwrapped, are let go here).
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return;
-    state.own._internal = null;
+/// Its end: the store, and - engine-free - the lists this object made. With an
+/// engine the lists are their wrappers', and the edges to them went with this
+/// object's wrapper (or, for one freed unwrapped, are let go here).
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const internal = getInternal(instance) orelse return;
     if (internal.owns_store) if (internal.store) |store| store.destroy();
-    if (internal.traced) {
-        engine.forgetTracedChild(instance, .{ .name = "items" });
-        engine.forgetTracedChild(instance, .{ .name = "files" });
-    } else {
-        runtime.Instance.deinit(internal.items);
-        runtime.Instance.deinit(internal.files);
+    internal.store = null;
+    for ([_]?*runtime.Instance{ internal.items, internal.files }, [_][]const u8{ "items", "files" }) |made, name| {
+        const list = made orelse continue;
+        if (instance.ctx.hasEngine()) engine.forgetTracedChild(instance, .{ .name = name }) else runtime.Instance.deinit(list);
     }
-    internal.allocator.destroy(internal);
-    // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+    Own.remove(instance);
 }
 
-/// The edges to `items` and `files`, or neither (lane traceerr1).
-fn drawChildEdges(instance: *runtime.Instance, items: *runtime.Instance, files: *runtime.Instance) engine.Error!void {
-    try engine.traceChildChecked(instance, items, .{ .name = "items" });
-    engine.traceChildChecked(instance, files, .{ .name = "files" }) catch |err| {
-        engine.forgetTracedChild(instance, .{ .name = "items" });
-        return err;
-    };
-}
-
-/// The DataTransfer() constructor: "a newly created DataTransfer object
-/// initialized as follows":
+/// The DataTransfer() constructor: `initOwn` made the object as its steps say.
 pub fn call_constructor(instance: *runtime.Instance) !void {
-    const ctx = instance.ctx;
-    const allocator = ctx.allocator;
-    // 1. Set the drag data store's item list to be an empty list.
-    // 2. Set the drag data store's mode to read/write mode.
-    const store = try drag_data_store.Store.create(allocator, instance, .read_write);
-    errdefer store.destroy();
-    const items = try drag_data_store.makeItemList(instance, store);
-    errdefer runtime.gc.releaseOwned(items);
-    const files = try interfaces.FileList.init(allocator, ctx);
-    errdefer runtime.gc.releaseOwned(files);
-    const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
-    // 3. Set the dropEffect and effectAllowed to "none".
-    internal.* = .{ .allocator = allocator, .store = store, .items = items, .files = files, .traced = ctx.hasEngine() };
-    if (internal.traced) {
-        // Held until this object's wrapper exists (the binding caches `this`
-        // when the constructor returns), then edges from it - drawn before
-        // the state is the instance's (lane traceerr1), so a failure is the
-        // errdefers' alone.
-        try drawChildEdges(instance, items, files);
-    }
-    instance.getState(State).own._internal = internal;
-    store.setFiles(files);
+    _ = instance;
+}
+
+/// The drag data store this object is associated with, null once that is broken. Its own is made here when it has none yet.
+fn storeFor(instance: *runtime.Instance, internal: *InternalState) error{OutOfMemory}!?*drag_data_store.Store {
+    if (internal.store != null or !internal.owns_store) return internal.store;
+    const store = try drag_data_store.Store.create(instance.ctx.allocator, instance, .read_write);
+    internal.store = store;
+    if (internal.files) |files| store.setFiles(files);
+    return store;
+}
+
+/// `list`, just made, is this object's from here: with an engine by an edge, whose failure frees it (lane traceerr1).
+fn keepList(instance: *runtime.Instance, list: *runtime.Instance, name: []const u8) engine.Error!void {
+    if (!instance.ctx.hasEngine()) return;
+    errdefer runtime.gc.releaseOwned(list);
+    try engine.traceChildChecked(instance, list, .{ .name = name });
 }
 
 /// Getter for dropEffect: "On getting, it must return its current value."
@@ -181,29 +179,41 @@ pub fn get_effectAllowed(instance: *runtime.Instance) anyerror!runtime.DOMString
 /// unchanged."
 pub fn set_effectAllowed(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     const internal = getInternal(instance) orelse return;
-    const store = internal.store orelse return;
-    if (store.mode != .read_write) return;
+    // One of its own that nobody asked for yet is in read/write mode.
+    if (internal.store) |store| {
+        if (store.mode != .read_write) return;
+    } else if (!internal.owns_store) return;
     for (allowed_effects) |effect| {
         if (std.mem.eql(u8, effect, value.asSlice())) internal.effect_allowed = effect;
     }
 }
 
 /// Getter for items: "must return a DataTransferItemList object associated
-/// with the DataTransfer object" - the one made with it ([SameObject]).
+/// with the DataTransfer object" - one, made on the first read ([SameObject]).
+/// One made after the association was broken is in the disabled mode.
 pub fn get_items(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.items;
+    if (internal.items) |items| return items;
+    const items = try drag_data_store.makeItemList(instance, try storeFor(instance, internal));
+    try keepList(instance, items, "items");
+    internal.items = items;
+    return items;
 }
 
 /// Getter for files: "a live FileList sequence consisting of File objects
-/// representing the files found by the following steps" - one object, the
-/// one made with the store, which rebuilds it in place on every change to
+/// representing the files found by the following steps" - one object, made
+/// on the first read, which the store rebuilds in place on every change to
 /// the item list ([SameObject]; Blink's DataTransfer::files_, WebKit's
 /// m_fileList, Gecko's DataTransferItemList::mFiles: the same live object
 /// in all three).
 pub fn get_files(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    return internal.files;
+    if (internal.files) |files| return files;
+    const files = try interfaces.FileList.init(instance.ctx.allocator, instance.ctx);
+    try keepList(instance, files, "files");
+    internal.files = files;
+    if (internal.store) |store| store.setFiles(files);
+    return files;
 }
 
 /// The drag data store hook (dom.drag_data_store.storeOf): the clipboard
@@ -219,9 +229,10 @@ pub fn installHooks() void {
     });
 }
 
+/// Without memory for a store of its own the object reads as one associated with none.
 fn storeOfDataTransfer(instance: *runtime.Instance) ?*drag_data_store.Store {
     const internal = getInternal(instance) orelse return null;
-    return internal.store;
+    return storeFor(instance, internal) catch null;
 }
 
 /// HTML 6.11.4 "fire a DND event" step 5: "a newly created DataTransfer
@@ -229,19 +240,12 @@ fn storeOfDataTransfer(instance: *runtime.Instance) ?*drag_data_store.Store {
 /// stays its drag-and-drop operation's; this object's `files` is the list
 /// the store rebuilds until the association ends (`disassociate`).
 fn makeForStore(realm: runtime.Context, store: *drag_data_store.Store) anyerror!*runtime.Instance {
-    const allocator = realm.allocator;
-    const instance = try init(allocator, State, &DataTransfer.vtable, realm);
-    errdefer runtime.Instance.deinit(instance);
-    const items = try drag_data_store.makeItemList(instance, store);
-    errdefer runtime.Instance.deinit(items);
-    const files = try interfaces.FileList.init(allocator, realm);
-    errdefer runtime.Instance.deinit(files);
-    const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
-    internal.* = .{ .allocator = allocator, .store = store, .owns_store = false, .items = items, .files = files, .traced = realm.hasEngine() };
-    if (internal.traced) try drawChildEdges(instance, items, files);
-    instance.getState(State).own._internal = internal;
-    store.setFiles(files);
+    const instance = try DataTransfer.init(realm.allocator, realm);
+    const internal = getInternal(instance).?;
+    internal.store = store;
+    internal.owns_store = false;
+    // What the store rebuilt for the event before is that event's: this one's list is made when it is asked for.
+    store.files = null;
     return instance;
 }
 
@@ -253,7 +257,7 @@ fn disassociate(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     if (internal.owns_store) return;
     internal.store = null;
-    @import("dom").file_lists.clear(internal.files) catch {};
+    if (internal.files) |files| dom.file_lists.clear(files) catch {};
 }
 
 fn effectsOf(instance: *runtime.Instance) drag_data_store.Effects {
@@ -290,13 +294,11 @@ fn normalizedFormat(allocator: std.mem.Allocator, format: []const u8) !struct { 
     return .{ .format = lowered, .url = false };
 }
 
-/// Remove the text item of type `format`, if any, through the item list
-/// (its remove(index) also lets go of the item's DataTransferItem, which
-/// then reads as disabled). The store is in read/write mode.
-fn removeText(internal: *InternalState, format: []const u8) !void {
-    const store = internal.store orelse return;
-    const index = store.textIndex(format) orelse return;
-    try interfaces.DataTransferItemList.call_remove(internal.items, @intCast(index));
+/// Remove the item at `index` of `store`, which is in read/write mode, through the item list where there is one: its
+/// remove(index) also lets go of the item's DataTransferItem, which then reads as disabled.
+fn removeItem(internal: *InternalState, store: *drag_data_store.Store, index: usize) !void {
+    const items = internal.items orelse return store.removeAt(index);
+    try interfaces.DataTransferItemList.call_remove(items, @intCast(index));
 }
 
 /// Getter for types: the types array (HTML 6.11.3): each text item's type
@@ -365,7 +367,7 @@ pub fn call_clearData(instance: *runtime.Instance, format: webidl.Opt(runtime.DO
         while (index > 0) {
             index -= 1;
             if (store.items.items[index].kind != .text) continue;
-            try interfaces.DataTransferItemList.call_remove(internal.items, @intCast(index));
+            try removeItem(internal, store, index);
         }
         return;
     }
@@ -375,14 +377,14 @@ pub fn call_clearData(instance: *runtime.Instance, format: webidl.Opt(runtime.DO
     defer allocator.free(normalized.format);
     try store.noteClear(normalized.format);
     // 6. Remove the text item of that type, if there is one.
-    try removeText(internal, normalized.format);
+    if (store.textIndex(normalized.format)) |index| try removeItem(internal, store, index);
 }
 
 /// Operation: setDragImage(image, x, y), HTML 6.11.3.
 pub fn call_setDragImage(instance: *runtime.Instance, image: *runtime.Instance, x: i32, y: i32) anyerror!void {
     // 1. Not associated with a drag data store: nothing happens.
     const internal = getInternal(instance) orelse return;
-    const store = internal.store orelse return;
+    const store = try storeFor(instance, internal) orelse return;
     // 2. Not in read/write mode: nothing happens.
     if (store.mode != .read_write) return;
     // 3-4. The drag data store bitmap: the image (an img element's), or the
@@ -395,7 +397,7 @@ pub fn call_setDragImage(instance: *runtime.Instance, image: *runtime.Instance, 
 pub fn call_setData(instance: *runtime.Instance, format: runtime.DOMString, data: runtime.DOMString) anyerror!void {
     // 1. Not associated with a drag data store: nothing happens.
     const internal = getInternal(instance) orelse return;
-    const store = internal.store orelse return;
+    const store = try storeFor(instance, internal) orelse return;
     // 2. Not in read/write mode: nothing happens.
     if (store.mode != .read_write) return;
     // 3-4. The format, lowercased; "text" and "url".
@@ -403,7 +405,7 @@ pub fn call_setData(instance: *runtime.Instance, format: runtime.DOMString, data
     const normalized = try normalizedFormat(allocator, format.asSlice());
     defer allocator.free(normalized.format);
     // 5. Remove the text item of that type, if there is one.
-    try removeText(internal, normalized.format);
+    if (store.textIndex(normalized.format)) |index| try removeItem(internal, store, index);
     // 6. Add a text item of that type with the data.
     _ = try store.addText(data.asSlice(), normalized.format);
     // Clipboard API "fire a clipboard event" step 11.2.

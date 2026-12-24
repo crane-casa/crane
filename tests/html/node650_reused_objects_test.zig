@@ -110,6 +110,52 @@ test "node650: past the second collection a page that makes and drops resize obs
     try h.onFreshThread(engagesForResizeObservers);
 }
 
+/// What a page makes to ask something once and drops, and the events that it makes itself: of each, a row of its own gained in
+/// instructions and in cycles.
+const others = [_][]const u8{
+    "new EventTarget()",
+    "new TextDecoder()",
+    "new FormData()",
+    "new FileReader()",
+    "new DataTransfer()",
+    "new DOMMatrix()",
+    "new Path2D()",
+    "new PerformanceObserver(() => {})",
+    "new ByteLengthQueuingStrategy({ highWaterMark: 1 })",
+    "new StaticRange({ startContainer: document.body, startOffset: 0, endContainer: document.body, endOffset: 0 })",
+    "new UIEvent('x')",
+    "new FocusEvent('x')",
+    "new MouseEvent('x')",
+    "new PointerEvent('x')",
+    "new WheelEvent('x')",
+    "new KeyboardEvent('x')",
+    "new InputEvent('x')",
+    "new CompositionEvent('x')",
+    "new ProgressEvent('x')",
+};
+
+fn engagesForTheOthers() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const scope = try scopeOf(page);
+    var wrong: usize = 0;
+    inline for (others) |made| {
+        try twice(page, made);
+        const asked = try askedOf(scope, page, round(made));
+        const newest = neverIssued(try objectsOf(page));
+        if (asked > newest + 100) {
+            std.debug.print("{s}: {d} asked of the heap, the newest {d} may not be issued\n", .{ made, asked, newest });
+            wrong += 1;
+        }
+        try page.run("TestUtils.gc();");
+    }
+    try testing.expectEqual(0, wrong);
+}
+
+test "node650: past the second collection a page that makes and drops any other small object asks the heap for few" {
+    try h.onFreshThread(engagesForTheOthers);
+}
+
 fn staysInItsKind() !void {
     const page = try h.Page.open();
     defer page.close();

@@ -21,6 +21,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
+const protocol_engine = @import("engine");
 const runtime = @import("runtime");
 const EngineError = runtime.EngineError;
 
@@ -32,8 +33,10 @@ const value_operations = @import("value_operations.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 
+const protocol_conversions = @import("protocol_conversions.zig");
+const protocol_support = @import("protocol_support.zig");
+
 const ownHandle = value_operations.ownHandle;
-const protocol_agents = @import("protocol_agents.zig");
 
 /// Rethrow a value a Catching call caught, so it propagates to the script
 /// that called the operation. Takes the handle.
@@ -45,183 +48,43 @@ fn rethrow(isolate: *ffi.Isolate, thrown: ?*ffi.Value) EngineError {
     return EngineError.ExceptionPending;
 }
 
-/// Get(`object`, `key`), rethrowing what a getter throws. OWNED result.
-fn getOrRethrow(isolate: *ffi.Isolate, context: *ffi.Context, object: *ffi.Value, key: []const u8) EngineError!*ffi.Value {
-    var threw = false;
-    const result = ffi.v8_Object_GetCatching(context, object, key.ptr, @intCast(key.len), &threw);
-    if (threw) return rethrow(isolate, result);
-    return result orelse EngineError.OperationFailed;
-}
-
-/// Call(`function`, `receiver`), rethrowing what it throws. OWNED result.
-fn callOrRethrow(isolate: *ffi.Isolate, context: *ffi.Context, function: *ffi.Value, receiver: *ffi.Value) EngineError!*ffi.Value {
-    var threw = false;
-    const result = ffi.v8_Function_CallCatching(context, function, receiver, 0, null, &threw);
-    if (threw) return rethrow(isolate, result);
-    return result orelse EngineError.OperationFailed;
-}
-
-/// WebIDL 3.2.21 steps 1-3 and "create a sequence from an iterable" for
-/// `value`: the items, each an OWNED Global the caller disposes, in order -
-/// or null when `value` is an object whose @@iterator is undefined.
-/// Conversion of each item to T is the caller's.
-fn iterateIfIterable(
+/// Where the iteration steps run: the realm that the operation entered.
+const Site = struct {
     isolate: *ffi.Isolate,
-    context: *ffi.Context,
-    value: runtime.JSValue,
-    allocator: std.mem.Allocator,
-) EngineError!?[]*ffi.Value {
-    // Step 1: If V is not an Object, throw a TypeError.
+    ctx: *ffi.Context,
+
+    pub fn context(self: Site) *ffi.Context {
+        return self.ctx;
+    }
+};
+
+/// WebIDL 3.2.21 for `value`: `each` is given every item, OWNED, in turn, to convert and collect in `into`
+/// (protocol_conversions.createSequence). False, with nothing given, when `value` is an Object whose @@iterator is undefined.
+fn iterate(at: Site, value: runtime.JSValue, allocator: std.mem.Allocator, into: anytype, comptime each: fn (@TypeOf(into), *ffi.Value) protocol_engine.Error!void) EngineError!bool {
+    // 1. If V is not an Object, throw a TypeError.
     const handle = switch (value) {
         .handle => |h| h,
         else => return EngineError.TypeError,
     };
     // Our own Global for V, whichever kind of handle it arrived as.
-    const object = try ownHandle(isolate, context, .{ .handle = handle });
+    const object = try ownHandle(at.isolate, at.ctx, .{ .handle = handle });
     defer ffi.v8_Global_Dispose(object);
     if (!ffi.v8_Value_IsObject(object)) return EngineError.TypeError;
-
-    // GitHub #659: an Array whose iteration is the default one is read by
-    // index (`defaultArrayItems`), what steps 2-4 and its iterator do.
-    if (ffi.v8_Sequence_IteratesByDefault(object)) {
-        const items = try defaultArrayItems(isolate, context, object, allocator);
-        if (builtin.mode == .debug) try checkDefaultArrayItems(isolate, context, object, allocator, items);
-        protocol_agents.countReadPath(isolate, "sequence_array_fast_reads");
-        return items;
-    }
-    protocol_agents.countReadPath(isolate, "sequence_protocol_walks");
-    return protocolItems(isolate, context, object, allocator);
+    // 2-3. The method; none is a TypeError, or, for a union with a sequence member, that member does not apply: the caller's
+    // choice.
+    const iteration = (protocol_conversions.Iteration.of(at, object) catch |err| return engineError(err)) orelse return false;
+    defer iteration.release();
+    // 4. Return the result of creating a sequence from V and method.
+    protocol_conversions.createSequence(at, object, iteration, allocator, into, each) catch |err| return engineError(err);
+    return true;
 }
 
-/// "Create a sequence from an iterable" for an Array whose iteration is the
-/// default one (ffi.v8_Sequence_IteratesByDefault): GetMethod(V, @@iterator)
-/// is %Array.prototype.values%, whose iterator's `next` - the original,
-/// %ArrayIteratorPrototype%.next - reads, for index 0 up, the length
-/// (ToLength(Get(a, "length")), an Array's own) and stops at it, else
-/// Get(a, index) (ECMA-262 23.1.5.1 CreateArrayIterator's closure). So: the
-/// length read before each step, one [[Get]] per index - a hole reads
-/// through the prototype chain, an accessor runs, what it throws propagates
-/// - with no iterator, no `next` call and no result object made. Gecko's
-/// ForOfIterator::nextFromOptimizedArray and JSC's forEachInIterable
-/// FastArray branch read the same way. OWNED items, as `protocolItems`'.
-fn defaultArrayItems(
-    isolate: *ffi.Isolate,
-    context: *ffi.Context,
-    array: *ffi.Value,
-    allocator: std.mem.Allocator,
-) EngineError![]*ffi.Value {
-    var items: std.ArrayListUnmanaged(*ffi.Value) = .empty;
-    errdefer {
-        for (items.items) |item| ffi.v8_Global_Dispose(item);
-        items.deinit(allocator);
-    }
-    items.ensureTotalCapacity(allocator, ffi.v8_Sequence_ArrayLength(array)) catch return EngineError.OutOfMemory;
-    var index: u32 = 0;
-    while (index < ffi.v8_Sequence_ArrayLength(array)) : (index += 1) {
-        var threw = false;
-        const item = ffi.v8_Sequence_ArrayItemCatching(context, array, index, &threw);
-        if (threw) return rethrow(isolate, item);
-        const value = item orelse return EngineError.OperationFailed;
-        items.append(allocator, value) catch {
-            ffi.v8_Global_Dispose(value);
-            return EngineError.OutOfMemory;
-        };
-    }
-    return items.toOwnedSlice(allocator) catch EngineError.OutOfMemory;
-}
-
-/// Debug builds: the by-index read answered what walking the iterator
-/// protocol answers - the same values, in order. Only where walking again
-/// reads nothing a page could see: every index an own data property (no
-/// hole, no accessor), so no getter runs twice. A difference means V8's
-/// protector no longer guards what `v8_Sequence_IteratesByDefault` relies on.
-fn checkDefaultArrayItems(
-    isolate: *ffi.Isolate,
-    context: *ffi.Context,
-    array: *ffi.Value,
-    allocator: std.mem.Allocator,
-    items: []const *ffi.Value,
-) EngineError!void {
-    if (!ffi.v8_Sequence_DebugOwnDataElements(context, array)) return;
-    const walked = (try protocolItems(isolate, context, array, allocator)) orelse invariant.fail(@src(), "an Array that iterates by default has an @@iterator");
-    defer disposeAll(walked, allocator);
-    if (walked.len != items.len) invariant.fail(@src(), "the by-index read of an Array gave another length than its iterator");
-    for (walked, items) |a, b| {
-        if (!ffi.v8_Value_StrictEquals(a, b)) invariant.fail(@src(), "the by-index read of an Array gave another value than its iterator");
-    }
-}
-
-/// Steps 2-4 of `iterateIfIterable` - GetMethod(V, @@iterator) and "create
-/// a sequence from an iterable" - for `object`, an Object: the items, OWNED,
-/// or null when its @@iterator is undefined.
-fn protocolItems(
-    isolate: *ffi.Isolate,
-    context: *ffi.Context,
-    object: *ffi.Value,
-    allocator: std.mem.Allocator,
-) EngineError!?[]*ffi.Value {
-    // Step 2: Let method be ? GetMethod(V, %Symbol.iterator%).
-    const symbol = ffi.v8_Symbol_GetIterator(isolate) orelse return EngineError.OperationFailed;
-    defer ffi.v8_Symbol_Dispose(symbol);
-    const method = ffi.v8_Object_GetPropertyWithSymbol(context, @ptrCast(object), symbol) orelse
-        return EngineError.ExceptionPending;
-    defer ffi.v8_Global_Dispose(method);
-    // Step 3: If method is undefined, throw a TypeError - or, for a union
-    // with a sequence member, that member does not apply: null. (GetMethod
-    // throws a TypeError for anything else that is not callable.)
-    if (ffi.v8_Value_IsUndefined(method) or ffi.v8_Value_IsNull(method)) return null;
-    if (!ffi.v8_Value_IsFunction(method)) return EngineError.TypeError;
-
-    // Step 4: "create a sequence from an iterable":
-    // 1. Let iteratorRecord be ? GetIteratorFromMethod(iterable, method).
-    const iterator = try callOrRethrow(isolate, context, method, object);
-    defer ffi.v8_Global_Dispose(iterator);
-    if (!ffi.v8_Value_IsObject(iterator)) return EngineError.TypeError;
-    const next = try getOrRethrow(isolate, context, iterator, "next");
-    defer ffi.v8_Global_Dispose(next);
-    // Calling a `next` that is not callable is a TypeError.
-    if (!ffi.v8_Value_IsFunction(next)) return EngineError.TypeError;
-
-    // 2. Initialize i to be 0.
-    var items: std.ArrayListUnmanaged(*ffi.Value) = .empty;
-    errdefer {
-        for (items.items) |item| ffi.v8_Global_Dispose(item);
-        items.deinit(allocator);
-    }
-    // 3. Repeat:
-    while (true) {
-        // 1. Let next be ? IteratorStepValue(iteratorRecord).
-        const result = try callOrRethrow(isolate, context, next, iterator);
-        defer ffi.v8_Global_Dispose(result);
-        if (!ffi.v8_Value_IsObject(result)) return EngineError.TypeError;
-        const done = try getOrRethrow(isolate, context, result, "done");
-        const finished = ffi.v8_Value_BooleanValue(done, isolate);
-        ffi.v8_Global_Dispose(done);
-        // 2. If next is DONE, then return an IDL sequence value of length i.
-        if (finished) break;
-        const item = try getOrRethrow(isolate, context, result, "value");
-        items.append(allocator, item) catch {
-            ffi.v8_Global_Dispose(item);
-            return EngineError.OutOfMemory;
-        };
-        // 3-4. Converting the item is the caller's; i + 1.
-    }
-    return items.toOwnedSlice(allocator) catch EngineError.OutOfMemory;
-}
-
-/// `iterateIfIterable`, where no @@iterator is the spec's TypeError.
-fn iterate(
-    isolate: *ffi.Isolate,
-    context: *ffi.Context,
-    value: runtime.JSValue,
-    allocator: std.mem.Allocator,
-) EngineError![]*ffi.Value {
-    return (try iterateIfIterable(isolate, context, value, allocator)) orelse EngineError.TypeError;
-}
-
-fn disposeAll(items: []*ffi.Value, allocator: std.mem.Allocator) void {
-    for (items) |item| ffi.v8_Global_Dispose(item);
-    allocator.free(items);
+/// What the iteration steps came to, in this table's errors.
+fn engineError(err: protocol_engine.Error) EngineError {
+    return switch (err) {
+        inline error.OutOfMemory, error.TypeError, error.ExceptionPending, error.DataCloneError, error.NotSupported, error.OperationFailed => |known| known,
+        error.ExceptionReported, error.MutedScriptError, error.ScriptAborted => EngineError.OperationFailed,
+    };
 }
 
 /// Engine table `convertToSequenceOfPlatformObjects`: WebIDL 3.2.21 "convert
@@ -234,37 +97,31 @@ pub fn convertToSequenceOfPlatformObjects(
     const entered = try engine.enterRealm(realm);
     defer entered.leaveAgent();
     defer entered.leaveScope();
-    const isolate = entered.isolate;
-    const context = entered.scope.context;
 
-    const items = try iterate(isolate, context, value, allocator);
-    var kept: usize = 0;
-    // Every item's Global: the ones the call's roots did not take go here.
-    defer {
-        for (items[kept..]) |item| ffi.v8_Global_Dispose(item);
-        allocator.free(items);
-    }
-    const instances = allocator.alloc(*runtime.Instance, items.len) catch return EngineError.OutOfMemory;
-    errdefer allocator.free(instances);
-    for (items, 0..) |item, i| {
-        // Step 3.3 of "create a sequence": the item converted to T - an
-        // interface type: it must be a platform object, or TypeError. WHICH
-        // interface it implements the caller checks (`stateAs`), as it names
-        // T: AbortSignal.any asks each item for AbortSignal's state.
-        instances[i] = conversions.platformObjectOf(item) orelse
-            return EngineError.TypeError;
-    }
-    // Each item's wrapper stays alive until the binding call that asked
-    // returns (dom_algorithm.keepForCall, the call's roots): the caller holds
-    // only the instances, and any collection before it is done with them -
-    // an allocation of its own can start one - must find their wrappers
-    // alive. keepForCall takes each handle, kept or not.
-    while (kept < items.len) {
-        const item = items[kept];
-        kept += 1;
-        dom_algorithm.keepForCall(isolate, item) catch return EngineError.OutOfMemory;
-    }
-    return instances;
+    var instances: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
+    errdefer instances.deinit(allocator);
+    const Collect = struct {
+        instances: *std.ArrayListUnmanaged(*runtime.Instance),
+        isolate: *ffi.Isolate,
+        allocator: std.mem.Allocator,
+
+        fn item(self: @This(), next: *ffi.Value) protocol_engine.Error!void {
+            // Step 3.3 of "create a sequence": the item converted to T - an interface type: it must be a platform object, or
+            // TypeError. WHICH interface it implements the caller checks (`stateAs`), as it names T.
+            const instance = conversions.platformObjectOf(next) orelse {
+                ffi.v8_Global_Dispose(next);
+                return error.TypeError;
+            };
+            // Each item's wrapper stays alive until the binding call that asked returns (the call's roots): the caller holds
+            // only the instances, and any collection before it is done with them - an allocation of its own can start one -
+            // must find their wrappers alive. keepForCall takes the handle, kept or not.
+            dom_algorithm.keepForCall(self.isolate, next) catch return error.OutOfMemory;
+            self.instances.append(self.allocator, instance) catch return error.OutOfMemory;
+        }
+    };
+    const at: Site = .{ .isolate = entered.isolate, .ctx = entered.scope.context };
+    if (!try iterate(at, value, allocator, Collect{ .instances = &instances, .isolate = entered.isolate, .allocator = allocator }, Collect.item)) return EngineError.TypeError;
+    return instances.toOwnedSlice(allocator) catch EngineError.OutOfMemory;
 }
 
 /// Engine table `convertToSequenceOfObjects`: WebIDL 3.2.21 for
@@ -278,24 +135,25 @@ pub fn convertToSequenceOfObjects(
     defer entered.leaveAgent();
     defer entered.leaveScope();
 
-    const items = try iterate(entered.isolate, entered.scope.context, value, allocator);
-    // An item that is not an object is a TypeError (the conversion to
-    // `object`), and then every item is released.
-    for (items) |item| {
-        if (!ffi.v8_Value_IsObject(item)) {
-            disposeAll(items, allocator);
-            return EngineError.TypeError;
+    var values: std.ArrayListUnmanaged(runtime.JSValue) = .empty;
+    errdefer {
+        for (values.items) |one| ffi.v8_Global_Dispose(@ptrCast(one.handle.ptr));
+        values.deinit(allocator);
+    }
+    const Collect = struct {
+        values: *std.ArrayListUnmanaged(runtime.JSValue),
+        allocator: std.mem.Allocator,
+
+        fn item(self: @This(), next: *ffi.Value) protocol_engine.Error!void {
+            errdefer ffi.v8_Global_Dispose(next);
+            // An item that is not an object is a TypeError (the conversion to `object`).
+            if (!ffi.v8_Value_IsObject(next)) return error.TypeError;
+            self.values.append(self.allocator, .{ .handle = .{ .ptr = @ptrCast(next) } }) catch return error.OutOfMemory;
         }
-    }
-    defer allocator.free(items);
-    const values = allocator.alloc(runtime.JSValue, items.len) catch {
-        for (items) |item| ffi.v8_Global_Dispose(item);
-        return EngineError.OutOfMemory;
     };
-    for (items, 0..) |item, i| {
-        values[i] = .{ .handle = .{ .ptr = @ptrCast(item) } };
-    }
-    return values;
+    const at: Site = .{ .isolate = entered.isolate, .ctx = entered.scope.context };
+    if (!try iterate(at, value, allocator, Collect{ .values = &values, .allocator = allocator }, Collect.item)) return EngineError.TypeError;
+    return values.toOwnedSlice(allocator) catch EngineError.OutOfMemory;
 }
 
 /// WebIDL "convert to sequence<DOMString>" (Engine table
@@ -309,23 +167,30 @@ pub fn convertToSequenceOfDOMStrings(
     const entered = try engine.enterRealm(realm);
     defer entered.leaveAgent();
     defer entered.leaveScope();
-    const isolate = entered.isolate;
-    const context = entered.scope.context;
 
-    const items = (try iterateIfIterable(isolate, context, value, allocator)) orelse return null;
-    defer disposeAll(items, allocator);
-    const strings = allocator.alloc([]u8, items.len) catch return EngineError.OutOfMemory;
-    var made: usize = 0;
+    var strings: std.ArrayListUnmanaged([]u8) = .empty;
     errdefer {
-        for (strings[0..made]) |string| allocator.free(string);
-        allocator.free(strings);
+        for (strings.items) |string| allocator.free(string);
+        strings.deinit(allocator);
     }
-    for (items) |item| {
-        // Each item converted to DOMString.
-        strings[made] = try toStringOf(isolate, context, item, allocator);
-        made += 1;
-    }
-    return strings;
+    const Collect = struct {
+        strings: *std.ArrayListUnmanaged([]u8),
+        at: Site,
+        allocator: std.mem.Allocator,
+
+        fn item(self: @This(), next: *ffi.Value) protocol_engine.Error!void {
+            defer ffi.v8_Global_Dispose(next);
+            // Converted to DOMString, which may run script, before the next item is read.
+            const string = toStringOf(self.at.isolate, self.at.ctx, next, self.allocator) catch |err| return protocol_support.protocolError(err);
+            self.strings.append(self.allocator, string) catch {
+                self.allocator.free(string);
+                return error.OutOfMemory;
+            };
+        }
+    };
+    const at: Site = .{ .isolate = entered.isolate, .ctx = entered.scope.context };
+    if (!try iterate(at, value, allocator, Collect{ .strings = &strings, .at = at, .allocator = allocator }, Collect.item)) return null;
+    return strings.toOwnedSlice(allocator) catch EngineError.OutOfMemory;
 }
 
 /// ToString(`value`) as UTF-8 (WTF-8 for a lone surrogate): OWNED. A Symbol

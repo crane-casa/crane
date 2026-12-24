@@ -33,36 +33,11 @@ pub const ImplError = error{
     InvalidState,
 };
 
-/// Internal state for TextEncoder implementation
-/// TextEncoder is stateless, so this just stores the allocator for encode()
+/// A TextEncoder keeps nothing: it has no stream to go on with.
 pub const InternalState = struct {
-    /// Memory allocator for encode() output
-    allocator: std.mem.Allocator,
-
-    pub fn deinit(self: *InternalState) void {
-        self.allocator.destroy(self);
-    }
+    /// Nothing to end (runtime.VTable.ends_plainly): the name of its encoding is this file's.
+    pub const endsPlainly = runtime.HoldsNothing(&.{"encoding"}).endsPlainly;
 };
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.deinit();
-    }
-    // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
-}
 
 /// Constructor implementation
 /// WHATWG Encoding Standard § 5.2.1
@@ -72,21 +47,8 @@ pub fn deinit(instance: *runtime.Instance) void {
 ///
 /// The new TextEncoder() constructor steps are to do nothing.
 pub fn call_constructor(instance: *runtime.Instance) !void {
-    const ctx = instance.ctx;
-    const state = instance.getState(State);
-
-    // Create InternalState
-    const internal = try ctx.allocator.create(InternalState);
-    errdefer ctx.allocator.destroy(internal);
-
-    internal.* = InternalState{
-        .allocator = ctx.allocator,
-    };
-
-    state.own._internal = internal;
-
     // Set encoding to "utf-8" (always UTF-8 per spec)
-    state.own.encoding = runtime.DOMString.initInterned("utf-8");
+    instance.getState(State).own.encoding = runtime.DOMString.initInterned("utf-8");
 }
 
 /// encode() operation
@@ -101,9 +63,7 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 /// 3. Process with UTF-8 encoder
 /// 4. Return Uint8Array
 pub fn call_encode(instance: *runtime.Instance, input: webidl.Opt(runtime.USVString)) anyerror!runtime.JSValue {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return ImplError.InvalidState;
-    const allocator = internal.allocator;
+    const allocator = instance.ctx.allocator;
 
     // Get input value - default to empty string
     const input_slice: []const u8 = if (input.was_passed) input.value else "";

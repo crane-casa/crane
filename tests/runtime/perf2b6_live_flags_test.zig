@@ -226,6 +226,7 @@ test "a node level kept by value still makes its State, and every State built on
     const element = comptime runtime.buildVTable(&delegates, "Element", ElementState);
     try testing.expect(node.counted != null);
     try testing.expect(element.counted != null);
-    const root = comptime runtime.buildVTable(&delegates, "EventTarget", RootState);
+    // (No name of an interface whose dead objects leave their storage to the next: dead_objects.interfaces asks of its State that it can end plainly.)
+    const root = comptime runtime.buildVTable(&delegates, "Root", RootState);
     try testing.expect(root.counted == null);
 }

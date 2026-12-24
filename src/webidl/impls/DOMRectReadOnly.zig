@@ -74,7 +74,10 @@ fn setRect(instance: *runtime.Instance, rect: geometry.Rect) void {
 }
 
 fn rectOf(instance: *runtime.Instance) geometry.Rect {
-    const state = instance.getState(State);
+    return rectIn(instance.getState(State));
+}
+
+fn rectIn(state: *const State) geometry.Rect {
     return .{ .x = state.own.x, .y = state.own.y, .width = state.own.width, .height = state.own.height };
 }
 
@@ -96,6 +99,23 @@ pub fn call_constructor(instance: *runtime.Instance, x: webidl.Opt(f64), y: webi
 }
 
 /// Getter for top: min(y coordinate, y coordinate + height dimension).
+/// `top`, `right`, `bottom` and `left`, direct members: of the numbers alone.
+pub fn direct_top(state: *const State) f64 {
+    return rectIn(state).top();
+}
+
+pub fn direct_right(state: *const State) f64 {
+    return rectIn(state).right();
+}
+
+pub fn direct_bottom(state: *const State) f64 {
+    return rectIn(state).bottom();
+}
+
+pub fn direct_left(state: *const State) f64 {
+    return rectIn(state).left();
+}
+
 pub fn get_top(instance: *runtime.Instance) anyerror!f64 {
     return rectOf(instance).top();
 }

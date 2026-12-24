@@ -196,7 +196,8 @@ const marked = [_]Marked{
     .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = [new ResizeObserver(() => {}), new IntersectionObserver(() => {})]; for (const o of also) o.observe(node); also[0].unobserve(node);", .word = .flags },
     // More than are counted.
     .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = Array.from({ length: 9 }, () => new ResizeObserver(() => {})); for (const o of also) o.observe(node); for (const o of also) o.disconnect();", .word = .flags },
-    .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new MutationObserver(() => {}); also.observe(node, { attributes: true });", .word = .rare },
+    .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new MutationObserver(() => {}); also.observe(node, { attributes: true });", .word = null },
+    .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new MutationObserver(() => {}); also.observe(node, { attributes: true }); node.nonce = 'n';", .word = .rare },
     .{ .script = "globalThis.node = document.createElement('div'); node.addEventListener('click', () => {});", .word = null },
     .{ .script = "globalThis.node = document.createElement('div'); node.onclick = () => {};", .word = null },
     .{ .script = "globalThis.node = document.createElement('div'); node.onclick = () => {}; node.nonce = 'n';", .word = .rare },

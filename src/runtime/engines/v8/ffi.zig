@@ -202,7 +202,8 @@ pub extern fn v8_Context_KeepEndedOrigin(context: *Context, origin: ?[*]const u8
 /// that realm's own global (currentGlobal) - apart, as a Window member's context is its realm's own and another call's is
 /// often a function's; and one member's that made an element of a tag's name, all its frame says: its receiver, its context
 /// and the name, with the node the receiver is the wrapper of, that node's realm's open table and the tag
-/// (direct_members.Made); and beside those what the last namespace and name came to (`Named`). Objects by their compressed addresses, 0
+/// (direct_members.Made); beside those what the last namespace and name came to (`Named`); and the last `new Image()`
+/// (`Image`). Objects by their compressed addresses, 0
 /// for none; an argument, which may be a small integer, `no_object` for none. The isolate's; emptied as each collection begins,
 /// a young one too, and when a context of the isolate is given its realm, is detached from its global or takes over
 /// another's. Null for an isolate createAgent did not make.
@@ -214,6 +215,7 @@ pub const LastCall = extern struct {
     global_context: u32 = 0,
     made: Made = .{},
     named: Named = .{},
+    image: Image = .{},
 
     /// What no argument's word is: a heap object's address has more bits than this one, and a small integer's word has not this one.
     pub const no_object: u32 = 1;
@@ -237,9 +239,19 @@ pub const LastCall = extern struct {
         table: ?*anyopaque = null,
     };
 
+    /// A realm's `Image`, called before with nothing special about NewTarget (legacy_factory_functions.zig `learnImage`): the map of
+    /// the object V8 makes for such a call, that realm's Window and its open table of node wrappers.
+    pub const Image = extern struct {
+        map: u32 = 0,
+        unused: u32 = 0,
+        /// BORROWED, both: `map` is 0 from before the realm lets go of either (plain_node_wrap.Table.leave).
+        window: ?*anyopaque = null,
+        table: ?*anyopaque = null,
+    };
+
     comptime {
         // v8_wrapper.cpp says the same of its side.
-        if (@sizeOf(LastCall) != 80 or @offsetOf(LastCall, "made") != 32 or @offsetOf(LastCall, "named") != 64) @compileError("ffi.LastCall is not laid out as v8_wrapper.cpp's");
+        if (@sizeOf(LastCall) != 104 or @offsetOf(LastCall, "made") != 32 or @offsetOf(LastCall, "named") != 64 or @offsetOf(LastCall, "image") != 80) @compileError("ffi.LastCall is not laid out as v8_wrapper.cpp's");
     }
 };
 pub extern fn v8_Isolate_LastCall(isolate: *Isolate) ?*LastCall;
@@ -2011,8 +2023,13 @@ pub extern fn v8_FunctionCallbackInfo_ArgumentCharacters(info: *const FunctionCa
 /// into the second, a Uint8Array, with an object of `shape` that says what was read and what was written. False, with nothing done, for
 /// other values (v8_wrapper.cpp).
 pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8(info: *const FunctionCallbackInfo, index: c_int) bool;
+/// `bytes`, `most_few_bytes` at most, in a new Uint8Array as the call's result. False, and nothing set, where the engine has none on its heap.
+pub extern fn v8_FunctionCallbackInfo_SetReturnFewBytes(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: usize) bool;
+pub const most_few_bytes = 64;
 pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8Into(info: *const FunctionCallbackInfo, shape: *const DictionaryShape) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
+/// The same of an interceptor's enumerator: the keys it answers with.
+pub extern fn v8_PropertyCallbackInfo_SetReturnList(info: *const PropertyCallbackInfo, items: [*]const ListItem, count: usize) bool;
 /// A new Array of `count` objects as the call's result, of the function's realm: `wrap(data, i)` gives the wrapper of each in turn,
 /// BORROWED until the next is asked for. False, with nothing set, where one is null: the wrappers it was given are kept for the rest of
 /// the callback, by handles of the callback's own scope.
@@ -2135,6 +2152,11 @@ pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
 /// The members `isolate` asked an object for one at a time (tests, in the
 /// builds that count: none for a plain object, but the first of a small type).
 pub extern fn v8_Debug_DictionaryMemberGets(isolate: *Isolate) u64;
+/// The members `isolate` read where a plain object has them (tests, in the
+/// builds that count: every one that such an object gives, but for one beyond
+/// the first twelve, or a number that is no small integer on the way that
+/// makes handles).
+pub extern fn v8_Debug_DictionaryMembersInPlace(isolate: *Isolate) u64;
 /// The shapes of options objects `isolate` learned (tests: one for the objects
 /// made alike, between two collections).
 pub extern fn v8_Debug_DictionaryShapesLearned(isolate: *Isolate) u64;
@@ -2790,15 +2812,19 @@ pub extern fn v8_Object_GetCatching(
     threw: *bool,
 ) ?*Value;
 
-/// GitHub #659 (webidl_conversions.zig `iterateIfIterable`): whether `value`
-/// is an Array whose iteration is the default one - its prototype the
+/// GitHub #659, #948 (protocol_conversions.zig `createSequence`): whether
+/// `value` is an Array whose iteration is the default one - its prototype the
 /// current realm's initial Array.prototype, V8's ArrayIteratorLookupChain
 /// protector intact - so a by-index read is what its iterator does.
 pub extern fn v8_Sequence_IteratesByDefault(value: *Value) bool;
 /// The length of an Array (0 for anything else).
 pub extern fn v8_Sequence_ArrayLength(array: *Value) u32;
-/// [[Get]](array, index) under a TryCatch: v8_Object_GetCatching's contract.
-pub extern fn v8_Sequence_ArrayItemCatching(context: *Context, array: *Value, index: u32, threw: *bool) ?*Value;
+/// What a step of an Array's iterator came to (v8_wrapper.cpp ArrayStep).
+pub const ArrayStep = enum(u8) { item, over, threw };
+/// The step of `array`'s iterator at `index`: the length, and past it `over` and null; else [[Get]](array, index) under a
+/// TryCatch - the item, or `threw` and what was thrown, null when there is nothing to report. A non-null result is a new
+/// Global<Value>* the caller owns.
+pub extern fn v8_Sequence_ArrayStepCatching(context: *Context, array: *Value, index: u32, step: *ArrayStep) ?*Value;
 /// Debug builds: every index below the length is an own data property.
 pub extern fn v8_Sequence_DebugOwnDataElements(context: *Context, array: *Value) bool;
 
@@ -3263,6 +3289,33 @@ pub extern fn v8_Integer_New(isolate: *Isolate, value: i32) *Number;
 
 // FunctionTemplate (for namespace and interface bindings)
 pub extern fn v8_FunctionTemplate_New(isolate: *Isolate, callback: ?FunctionCallback, data: ?*Value) ?*FunctionTemplate;
+/// Who says which instance stands for the objects of the `kinds` interfaces that have no state: `instance`, of the realm whose entry
+/// it is given (v8_Context_RealmEntry). BORROWED, or null.
+pub extern fn v8_Isolate_SetStatelessInstances(isolate: *Isolate, kinds: u16, instance: *const fn (isolate: *Isolate, realm_entry: *anyopaque, number: u16) callconv(.c) ?*anyopaque) void;
+/// What the first field of an object with nothing beside it says, less the number of its interface (v8_wrapper.cpp kStatelessMark).
+pub const stateless_mark: i32 = 0x57A700;
+/// Who makes the instance that an object of numbers becomes the wrapper of (number_objects.zig), of one of the `kinds` interfaces that
+/// are numbered after those with no state: `instance`, given the object, OWNED, and its numbers. BORROWED, or null.
+pub extern fn v8_Isolate_SetNumberObjects(isolate: *Isolate, kinds: u16, instance: *const fn (isolate: *Isolate, realm_entry: *anyopaque, kind: u16, object: *Object, numbers: *const [4]f64) callconv(.c) ?*anyopaque) void;
+/// The return value is a copy of `prepared`, a realm's prepared object of an interface, by the weak handle v8_Context_PreparedObject made.
+pub extern fn v8_FunctionCallbackInfo_ReturnCopy(info: *const FunctionCallbackInfo, prepared: *const Object) void;
+/// Internal field `field` of `this`, which its template has, is the call's argument `index` from here. False, with nothing done, when that is
+/// no Number.
+pub extern fn v8_FunctionCallbackInfo_SetNumber(info: *const FunctionCallbackInfo, field: u32, index: u32) bool;
+/// The same of the object that is the call's result, with `number`.
+pub extern fn v8_FunctionCallbackInfo_SetReturnedNumber(info: *const FunctionCallbackInfo, field: u32, number: f64) void;
+/// The numbers that `this` is, and of which interface; 0, with nothing written, for any other object.
+pub extern fn v8_FunctionCallbackInfo_ReceiverNumbers(info: *const FunctionCallbackInfo, numbers: *[4]f64) u16;
+/// A new object of the call's realm, its result: `shape`'s members with `values`. False, and nothing set, for none.
+pub extern fn v8_FunctionCallbackInfo_SetReturnShaped(info: *const FunctionCallbackInfo, shape: *const DictionaryShape, values: [*]const DictionaryValue) bool;
+/// The same object of `context`'s realm: owned, or null.
+pub extern fn v8_Object_NewShaped(context: *Context, shape: *const DictionaryShape, values: [*]const DictionaryValue) ?*Value;
+/// The value of the HeapNumber at the tagged address `number`. Makes no handle, and may be called in a fast call.
+pub extern fn v8_HeapNumber_Value(number: usize) f64;
+/// The number of the interface that `object` is of when it is one of theirs, and 0 for any other.
+pub extern fn v8_Object_StatelessNumber(isolate: *Isolate, object: *Object) u16;
+/// The object V8 made for the construct call `info`, of the interface numbered `number` of them, is whole, and script's.
+pub extern fn v8_FunctionCallbackInfo_GiveStateless(info: *const FunctionCallbackInfo, number: u16) void;
 /// What a member's fast call answers with (v8_wrapper.cpp fastCallOf).
 pub const FastAnswer = enum(u8) { boolean = 0, int32 = 1, uint32 = 2, number = 3 };
 
@@ -4008,6 +4061,10 @@ pub extern fn v8_Debug_HasPendingException(isolate: *Isolate) bool;
 /// space_size), 0 for no such space. Counters only. For tests of the heap's
 /// configuration (the young generation's ceiling).
 pub extern fn v8_Debug_HeapSpaceCommittedBytes(isolate: *Isolate, name: [*:0]const u8) usize;
+
+/// How many finalizers of `isolate`'s agent wait for a later slice of its safe
+/// point than the one under way.
+pub extern fn v8_Isolate_FinalizersWaiting(isolate: *Isolate) usize;
 
 /// Finalizers a collection's first pass has queued on `isolate`'s agent and
 /// its safe point has not run yet, not counting cancelled ones (tests).

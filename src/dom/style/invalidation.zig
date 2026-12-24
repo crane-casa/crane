@@ -322,51 +322,152 @@ const Kinds = packed struct(u8) {
 /// rule_invalidation_data.h; read for the design).
 const OwnNames = struct {
     words: [256]u64 = @splat(0),
-    /// A name too long to key is one of them: every one is.
-    every: bool = false,
+    /// What the filter said of the names and the values that changed last, by
+    /// their numbers: a page changes the same few classes, IDs and attributes
+    /// again and again, and asks at each change.
+    answers: [64]Answer = @splat(.{}),
 
-    /// The two bits of `name`'s key.
-    fn bitsOf(kind: Kind, name: []const u8) ?[2]u14 {
-        var buffer: [key_capacity]u8 = undefined;
-        const hash = std.hash.Wyhash.hash(0, keyOf(&buffer, kind, name) orelse return null);
-        return .{ @truncate(hash), @truncate(hash >> 32) };
+    const Bits = [2]u14;
+
+    const Answer = struct {
+        /// The kind and the number (`Numbers.keyFor`); 0 for none.
+        key: u64 = 0,
+        /// The count of the table that gave the number, which moves when the
+        /// number may become another's.
+        stamp: u64 = 0,
+        may_have: bool = false,
+    };
+
+    /// The two bits of `name`, whose letters may be of any case.
+    fn bitsOf(kind: Kind, name: []const u8) Bits {
+        var hash: u64 = @as(u64, name.len) << 8 | @backingInt(kind);
+        var at: usize = 0;
+        while (at + 8 <= name.len) : (at += 8) hash = mixed(hash, std.mem.readInt(u64, name[at..][0..8], .little));
+        if (at != name.len) hash = mixed(hash, if (name.len >= 8)
+            std.mem.readInt(u64, name[name.len - 8 ..][0..8], .little)
+        else if (name.len >= 4)
+            @as(u64, std.mem.readInt(u32, name[0..4], .little)) << 32 | std.mem.readInt(u32, name[name.len - 4 ..][0..4], .little)
+        else
+            @as(u64, name[0]) << 16 | @as(u64, name[name.len / 2]) << 8 | name[name.len - 1]);
+        hash = mixed(hash, 0);
+        return .{ @truncate(hash >> 50), @truncate(hash >> 36) };
+    }
+
+    /// `hash` with eight more bytes, their ASCII letters in lower case.
+    inline fn mixed(hash: u64, bytes: u64) u64 {
+        const each: u64 = 0x0101_0101_0101_0101;
+        const low = bytes & 0x7F * each;
+        const upper = ~bytes & ((low +% (0x80 - 'A') * each) ^ (low +% (0x7F - 'Z') * each)) & 0x80 * each;
+        const product = (hash ^ (bytes | upper >> 2)) *% 0x9E37_79B9_7F4A_7C15;
+        return product ^ product >> 32;
     }
 
     fn add(self: *OwnNames, kind: Kind, name: []const u8) void {
-        const bits = bitsOf(kind, name) orelse {
-            self.every = true;
-            return;
-        };
-        for (bits) |bit| self.words[bit >> 6] |= @as(u64, 1) << @truncate(bit);
+        for (bitsOf(kind, name)) |bit| self.words[bit >> 6] |= @as(u64, 1) << @truncate(bit);
+    }
+
+    inline fn has(self: *const OwnNames, bits: Bits) bool {
+        for (bits) |bit| if (self.words[bit >> 6] >> @as(u6, @truncate(bit)) & 1 == 0) return false;
+        return true;
     }
 
     fn mayHave(self: *const OwnNames, kind: Kind, name: []const u8) bool {
-        if (self.every) return true;
-        const bits = bitsOf(kind, name) orelse return true;
-        for (bits) |bit| if (self.words[bit >> 6] >> @as(u6, @truncate(bit)) & 1 == 0) return false;
-        return true;
+        return self.has(bitsOf(kind, name));
+    }
+
+    /// What was said of `key` when its table's count was `stamp`; null for one that is to be asked by its text, and kept.
+    inline fn said(self: *const OwnNames, key: u64, stamp: u64) ?bool {
+        const kept = &self.answers[key % self.answers.len];
+        return if (kept.key == key and kept.stamp == stamp) kept.may_have else null;
+    }
+
+    fn keep(self: *OwnNames, key: u64, stamp: u64, may_have: bool) void {
+        self.answers[key % self.answers.len] = .{ .key = key, .stamp = stamp, .may_have = may_have };
     }
 };
 
 test "a filter of names says yes of each name it was given, in any case, and no of nearly every other" {
     var names: OwnNames = .{};
-    var buffer: [16]u8 = undefined;
-    for (0..1000) |i| names.add(.class, try std.fmt.bufPrint(&buffer, "Card-{d}", .{i}));
-    for (0..1000) |i| try std.testing.expect(names.mayHave(.class, try std.fmt.bufPrint(&buffer, "card-{d}", .{i})));
+    var buffer: [40]u8 = undefined;
+    // Of two letters or a few, of about eight, of more, and with some past ASCII.
+    const given = .{ "C{d}", "Card-{d}", "Card-of-the-Kind-Number-{d}", "\u{c9}T\u{c9}-{d}" };
+    const lower = .{ "c{d}", "card-{d}", "card-of-the-kind-number-{d}", "\u{c9}t\u{c9}-{d}" };
+    const others = .{ "r{d}", "row-{d}", "card-of-the-kind-letter-{d}", "\u{e8}t\u{c9}-{d}" };
+    inline for (given) |form| for (0..250) |i| names.add(.class, try std.fmt.bufPrint(&buffer, form, .{i}));
     var wrong: usize = 0;
-    for (0..1000) |i| {
-        if (names.mayHave(.class, try std.fmt.bufPrint(&buffer, "row-{d}", .{i}))) wrong += 1;
+    inline for (given, lower, others) |form, low, other| for (0..250) |i| {
+        try std.testing.expect(names.mayHave(.class, try std.fmt.bufPrint(&buffer, form, .{i})));
+        try std.testing.expect(names.mayHave(.class, try std.fmt.bufPrint(&buffer, low, .{i})));
+        if (names.mayHave(.class, try std.fmt.bufPrint(&buffer, other, .{i}))) wrong += 1;
         // The same text as an ID is another name.
-        if (names.mayHave(.id, try std.fmt.bufPrint(&buffer, "card-{d}", .{i}))) wrong += 1;
-    }
+        if (names.mayHave(.id, try std.fmt.bufPrint(&buffer, low, .{i}))) wrong += 1;
+    };
     // Two of 2,000 bits in 16,384 for each: 28 are to be expected.
     try std.testing.expect(wrong < 80);
     const long: [300]u8 = @splat('x');
-    try std.testing.expect(names.mayHave(.class, &long));
-    try std.testing.expect(!names.mayHave(.id, "any"));
+    try std.testing.expect(!names.mayHave(.attribute, &long));
     names.add(.attribute, &long);
-    try std.testing.expect(names.mayHave(.id, "any"));
+    try std.testing.expect(names.mayHave(.attribute, &long) and !names.mayHave(.attribute, long[0..299]));
+    // What is beside the letters, and what is past ASCII, has no other case.
+    const pairs = .{ .{ "@", "`" }, .{ "[", "{" }, .{ "a@bc[", "a`bc{" }, .{ "of-more-@", "of-more-`" }, .{ "\u{c0}", "\u{e0}" }, .{ "of-more-\u{c0}", "of-more-\u{e0}" } };
+    inline for (pairs) |pair| {
+        var alone: OwnNames = .{};
+        alone.add(.class, pair[0]);
+        try std.testing.expect(alone.mayHave(.class, pair[0]) and !alone.mayHave(.class, pair[1]));
+    }
 }
+
+test "what a filter of names said of a value is said of it alone, and not of one that has its number later" {
+    var table: attribute_values.Table = .init(std.testing.allocator);
+    defer table.deinit();
+    var names: OwnNames = .{};
+    // Too long to wait for another use: a value of this length goes with its last reference, and the next one has its place.
+    var text: [600]u8 = @splat('y');
+    const first = try table.intern(&text);
+    const key = Numbers.keyFor(.class, @backingInt(first));
+    try std.testing.expectEqual(@as(?bool, null), names.said(key, table.records_freed));
+    names.keep(key, table.records_freed, false);
+    try std.testing.expectEqual(@as(?bool, false), names.said(key, table.records_freed));
+    // Another value that comes is another number; the same number of another kind is another name.
+    const second = try table.intern("second");
+    defer table.release(second);
+    try std.testing.expectEqual(@as(?bool, false), names.said(key, table.records_freed));
+    try std.testing.expectEqual(@as(?bool, null), names.said(Numbers.keyFor(.class, @backingInt(second)), table.records_freed));
+    try std.testing.expectEqual(@as(?bool, null), names.said(Numbers.keyFor(.id, @backingInt(first)), table.records_freed));
+    table.release(first);
+    // A Debug build has in a number how often its place was given, in 8 bits: the 256th value after the first has its number.
+    for (0..255) |i| {
+        text[1] = @truncate(i);
+        table.release(try table.intern(&text));
+    }
+    text = @splat('x');
+    const last = try table.intern(&text);
+    defer table.release(last);
+    try std.testing.expectEqual(first, last);
+    try std.testing.expectEqual(@as(?bool, null), names.said(key, table.records_freed));
+}
+
+/// The states that an element has because something designates it, and that no
+/// attribute and no child of it says: a pointing device, the focus, an address, the
+/// top layer (dom/style/designations.zig, which tells of each that moves).
+pub const Designation = enum { hover, active, focus, focus_within, focus_visible, target, popover_open, modal, fullscreen };
+
+/// What the sheets reach for one of them.
+const Designated = struct {
+    /// Some selector reads it.
+    read: bool = false,
+    /// How the compounds that read it relate to their selector's subject, merged.
+    relation: Relation = .{},
+    /// A key of each compound that reads it, one of which an element carries whose
+    /// state some selector reads: the mouse goes over all of a page's boxes, and most
+    /// of them have no rule for it. (Blink records the same on the element as it
+    /// matches: ComputedStyle::AffectedByHover and Element::
+    /// ChildrenOrSiblingsAffectedByHover.)
+    readers: Subjects = .{},
+    /// The subjects of the rules that read it in an ancestor position, as in
+    /// `Features.descendant_sets`.
+    subjects: Subjects = .{},
+};
 
 /// The names some selector of a document's sheets reaches through a sibling
 /// combinator, :nth-child(of S), :has() or an @scope boundary, with the
@@ -476,6 +577,12 @@ pub const Features = struct {
     /// (Blink's pseudo invalidation sets, scheduled by
     /// Element::PseudoStateChanged).
     pseudo: [@typeInfo(PseudoGroup).@"enum".field_names.len]Relation = @splat(.{}),
+    /// What the sheets reach for each state that something designates an element
+    /// to (`Designation`).
+    designated: [@typeInfo(Designation).@"enum".field_names.len]Designated = @splat(.{}),
+    /// The keys of the compound around the one being read, which is on the same
+    /// element: `.menu:not(:hover)` reads the state of a `.menu` alone.
+    around: Subject = .whole,
     /// `names` by their numbers, made at the first change that asks
     /// (`numbersIn`).
     numbers: ?Numbers = null,
@@ -618,6 +725,10 @@ pub const Features = struct {
         self.positional_subjects.keys.deinit(self.allocator);
         self.first_child_subjects.keys.deinit(self.allocator);
         self.last_child_subjects.keys.deinit(self.allocator);
+        for (&self.designated) |*place| {
+            place.readers.keys.deinit(self.allocator);
+            place.subjects.keys.deinit(self.allocator);
+        }
         var subjects = self.subject_keys.keyIterator();
         while (subjects.next()) |key| self.allocator.free(key.*);
         self.subject_keys.deinit(self.allocator);
@@ -772,6 +883,35 @@ pub const Features = struct {
         self.pseudo[@backingInt(group)] = self.pseudo[@backingInt(group)].merge(add);
     }
 
+    /// `compound`, of relation `outer`, reads `state` of the element that it matches.
+    fn noteDesignated(self: *Features, state: Designation, compound: *const selector.CompoundSelector, outer: Outer, ctx: Context) Allocator.Error!void {
+        const place = &self.designated[@backingInt(state)];
+        place.read = true;
+        place.relation = place.relation.merge(switch (ctx) {
+            .plain => relationFor(outer),
+            .has => .{ .in_has = true },
+            .scope => .{ .document = true },
+        });
+        const own = try self.subjectOf(compound);
+        try self.addSubjectTo(&place.readers, if (own == .whole) self.around else own);
+        if (ctx == .plain and outer == .ancestor) try self.addSubject(&place.subjects);
+    }
+
+    /// The selectors of a pseudo-class in `compound` that matches the same element:
+    /// `list`, whose compounds know the keys of the one around them.
+    fn addListInside(self: *Features, compound: *const selector.CompoundSelector, list: *const selector.SelectorList, relation: Outer, ctx: Context) Allocator.Error!void {
+        const around = self.around;
+        defer self.around = around;
+        // One with a combinator has compounds of other elements.
+        if (hasComplex(list)) {
+            self.around = .whole;
+        } else {
+            const own = try self.subjectOf(compound);
+            if (own != .whole) self.around = own;
+        }
+        try self.addList(list, relation, ctx);
+    }
+
     /// The merged relation of the pseudo-classes in `groups`.
     fn pseudoRelation(self: *const Features, groups: PseudoGroups) Relation {
         var relation: Relation = .{};
@@ -792,7 +932,7 @@ pub const Features = struct {
             .PseudoClass => |pseudo| switch (pseudo.kind) {
                 .Not, .Is, .Where => |list| {
                     if (ctx == .has and hasComplex(list)) self.has_opaque = true;
-                    try self.addList(list, relation, ctx);
+                    try self.addListInside(compound, list, relation, ctx);
                 },
                 .Has => |list| {
                     self.uses_has = true;
@@ -846,8 +986,22 @@ pub const Features = struct {
                 .ReadOnly, .ReadWrite => self.notePseudo(.read_write, relation, ctx),
                 .PlaceholderShown, .Autofill => self.notePseudo(.placeholder, relation, ctx),
                 .InRange, .OutOfRange => self.notePseudo(.range, relation, ctx),
-                .Open, .Modal => self.notePseudo(.open, relation, ctx),
-                .PopoverOpen => self.notePseudo(.popover, relation, ctx),
+                .Open => self.notePseudo(.open, relation, ctx),
+                .Modal => {
+                    self.notePseudo(.open, relation, ctx);
+                    try self.noteDesignated(.modal, compound, relation, ctx);
+                },
+                .PopoverOpen => {
+                    self.notePseudo(.popover, relation, ctx);
+                    try self.noteDesignated(.popover_open, compound, relation, ctx);
+                },
+                .Fullscreen => try self.noteDesignated(.fullscreen, compound, relation, ctx),
+                .Hover => try self.noteDesignated(.hover, compound, relation, ctx),
+                .Active => try self.noteDesignated(.active, compound, relation, ctx),
+                .Focus => try self.noteDesignated(.focus, compound, relation, ctx),
+                .FocusWithin => try self.noteDesignated(.focus_within, compound, relation, ctx),
+                .FocusVisible => try self.noteDesignated(.focus_visible, compound, relation, ctx),
+                .Target => try self.noteDesignated(.target, compound, relation, ctx),
                 .Lang => self.notePseudo(.lang, relation, ctx),
                 .Dir => self.notePseudo(.dir, relation, ctx),
                 .Heading => self.notePseudo(.heading, relation, ctx),
@@ -961,8 +1115,12 @@ pub const Features = struct {
 
     /// Add the current rule's subject to `set`.
     fn addSubject(self: *Features, set: *Subjects) Allocator.Error!void {
+        return self.addSubjectTo(set, self.subject);
+    }
+
+    fn addSubjectTo(self: *Features, set: *Subjects, subject: Subject) Allocator.Error!void {
         if (set.whole) return;
-        switch (self.subject) {
+        switch (subject) {
             .whole => {
                 set.whole = true;
                 set.keys.clearAndFree(self.allocator);
@@ -1049,30 +1207,63 @@ pub const Features = struct {
 
     /// Whether the change `of` may be of something that a rule's subject compound names (`own`): the attribute's name, or a
     /// class or an ID that the element had and has no more, or has now.
-    fn mayNameOwn(self: *const Features, of: *const AttributeChange, which: Modelled) bool {
-        if (self.own.mayHave(.attribute, of.record.local_name)) return true;
+    fn mayNameOwn(self: *Features, of: *const AttributeChange, which: Modelled) bool {
         switch (which) {
             .class => {
+                if (self.own.has(comptime OwnNames.bitsOf(.attribute, "class"))) return true;
+                const table = attribute_values.tableOf(of.scope) orelse return true;
                 var alone_before: [1]ValueId = undefined;
                 var alone_after: [1]ValueId = undefined;
                 const before = of.classesOf(of.old, &alone_before) orelse return true;
                 const after = of.classesOf(of.new, &alone_after) orelse return true;
-                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null and self.own.mayHave(.class, of.textOf(class).?)) return true;
-                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null and self.own.mayHave(.class, of.textOf(class).?)) return true;
+                // The classes that both begin with are none that came or went: all but one, where a script adds or takes one.
+                var same: usize = 0;
+                while (same < before.len and same < after.len and before[same] == after[same]) same += 1;
+                for ([_][]const ValueId{ after[same..], before[same..] }, [_][]const ValueId{ before[same..], after[same..] }) |classes, others| {
+                    for (classes) |class| if (std.mem.indexOfScalar(ValueId, others, class) == null and self.isOwn(of.scope, table, .class, class)) return true;
+                }
+                return false;
             },
-            .id => for ([_]ValueId{ of.old, of.new }) |value| {
-                if (value == ValueId.none or value == .empty) continue;
-                if (self.own.mayHave(.id, of.textOf(value).?)) return true;
+            .id => {
+                if (self.own.has(comptime OwnNames.bitsOf(.attribute, "id"))) return true;
+                const table = attribute_values.tableOf(of.scope) orelse return true;
+                for ([_]ValueId{ of.old, of.new }) |value| {
+                    if (value == ValueId.none or value == .empty) continue;
+                    if (self.isOwn(of.scope, table, .id, value)) return true;
+                }
+                return false;
             },
             .style => return true,
-            .other => {},
+            .other => {
+                const key = Numbers.keyFor(.attribute, @backingInt(of.name));
+                // A static name's number is its own for good.
+                const stamp = if (of.name.isStatic()) 0 else attribute_names.changesOf(of.scope);
+                const said = self.own.said(key, stamp) orelse return self.askOwn(of.scope, key, stamp, .attribute, of.record.local_name);
+                if (audits and said != self.own.mayHave(.attribute, of.record.local_name)) invariant.fail(@src(), "what is kept of an attribute's name is another name's");
+                return said;
+            },
         }
-        return false;
+    }
+
+    /// Whether a rule's subject compound may name `value` of `table`, a class or an ID.
+    inline fn isOwn(self: *Features, scope: *runtime.BrowserScope, table: *const attribute_values.Table, kind: Kind, value: ValueId) bool {
+        const key = Numbers.keyFor(kind, @backingInt(value));
+        const said = self.own.said(key, table.records_freed) orelse return self.askOwn(scope, key, table.records_freed, kind, table.bytesOf(value));
+        if (audits and said != self.own.mayHave(kind, table.bytesOf(value))) invariant.fail(@src(), "what is kept of a class or an ID is another value's");
+        return said;
+    }
+
+    /// The same by its text, which is kept.
+    noinline fn askOwn(self: *Features, scope: *runtime.BrowserScope, key: u64, stamp: u64, kind: Kind, text: []const u8) bool {
+        TextQuestions.count(scope);
+        const may_have = self.own.mayHave(kind, text);
+        self.own.keep(key, stamp, may_have);
+        return may_have;
     }
 
     /// Whether nothing reads what the change `of` is of: no selector (`own`, and `names`, which its caller asked), no attr(),
     /// and nothing else that a style is made from.
-    fn isUnread(self: *const Features, of: *const AttributeChange, which: Modelled) bool {
+    fn isUnread(self: *Features, of: *const AttributeChange, which: Modelled) bool {
         return attribute_names.isReadByRulesAlone(of.name, of.record) and !readsAttributes(of.node) and !self.mayNameOwn(of, which);
     }
 
@@ -1752,6 +1943,14 @@ inline fn styleOf(node: *NodeBase) ?*element_style.ElementStyle {
     return element_style.existingOfNode(node);
 }
 
+/// Whether no style of `node` or of a pseudo-element of it is there: an attribute of its own that no other element's style asks
+/// for makes none another, and the first style that it gets is made from what it has then. A page gives a new element its
+/// classes and its data after it put it in the document as often as before.
+inline fn hasNoStyle(node: *NodeBase) bool {
+    const state = styleOf(node) orelse return true;
+    return state.cached == null;
+}
+
 /// The layout of `document`, `node`'s, if it was laid out, reads its style again.
 inline fn layoutHears(node: *NodeBase, document: *NodeBase) void {
     const counts = refcount.countsOfDocumentNode(document) orelse return;
@@ -1901,7 +2100,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
         if (audits and !changeAsBefore(features, which, &of).eql(&.{})) invariant.fail(@src(), "a change of names and values that no selector mentions reaches something by their texts");
         if (which == .style) {
             if (invalidateOwn(node, document_base, engine, styleOf(node))) handled(engine);
-        } else if (features.isUnread(&of, which)) {
+        } else if (hasNoStyle(node) or features.isUnread(&of, which)) {
             engine.domChangesUnread(1);
             return false;
         } else if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
@@ -1911,7 +2110,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     features.noteSerial(node);
     var change = changeOf(features, numbers, which, &of);
     // A class more or less beside one that is mentioned, and no rule for it.
-    if (change.relation == Relation{} and reads.isNobodyElse() and features.isUnread(&of, which)) {
+    if (change.relation == Relation{} and reads.isNobodyElse() and (hasNoStyle(node) or features.isUnread(&of, which))) {
         engine.domChangesUnread(1);
         return false;
     }
@@ -2076,6 +2275,88 @@ fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) bool
         if (!walkHasAnchors(features, parent, elementSibling(node, false))) return false;
     }
     if (!invalidate(node, keepsSubtree(relation) and !node.is_shadow_host)) return false;
+    return invalidateSiblings(node, relation);
+}
+
+/// A state (`Designation`) moves in the document whose own node is `document`, from some
+/// elements to others: `reach` for each of them, then `end`. Their styles, and those
+/// that the sheets reach from them for the state, are invalidated, and the document's
+/// layout hears of each. A style that read the state is found stale by its key without
+/// this, whenever it is read (element_style.Key.singletons, StyleEngine.observeTopLayer,
+/// observeFocusVisible) - but the layout keeps what it has read, so a menu that
+/// `.menu:hover > ul` shows had no box until something else changed (GitHub #1053).
+pub const Moving = struct {
+    document: *NodeBase,
+    engine: *engine_mod.StyleEngine,
+    /// Null when every style of the document is told to be stale at the end.
+    reached: ?struct { features: *Features, place: *Designated },
+    /// Some style may have been marked stale.
+    marked: bool = false,
+
+    /// Null when nobody has to hear: no layout of the document is kept, or no
+    /// selector reads the state.
+    pub fn begin(document: *NodeBase, state: Designation) ?Moving {
+        const counts = refcount.countsOfDocumentNode(document) orelse return null;
+        if (!counts.version.layout_watch) return null;
+        const engine = engineOfNode(document) orelse return null;
+        if (!engine.hasActiveSheets()) return null;
+        const whole: Moving = .{ .document = document, .engine = engine, .reached = null };
+        // As for `stateChanged`: what this does not model.
+        if (engine.resolving or !countsSerials(engine, document)) return whole;
+        const features = featuresOf(engine) orelse return whole;
+        if (features.opaque_selector) return whole;
+        const place = &features.designated[@backingInt(state)];
+        if (!place.read) return null;
+        return .{ .document = document, .engine = engine, .reached = .{ .features = features, .place = place } };
+    }
+
+    /// `node` has come to the state or lost it. One of another document, or of none, has
+    /// no box here.
+    pub fn reach(self: *Moving, node: *NodeBase) void {
+        const reached = self.reached orelse return;
+        if (!node.is_connected or node.getNodeDocument() != self.document) return;
+        if (!reached.place.readers.whole) {
+            const readers: Probe = .of(&.{&reached.place.readers});
+            if (!readers.carriedBy(node)) return;
+        }
+        self.marked = true;
+        if (inUseShadowTreeOf(node, self.document)) {
+            if (!invalidateUseTree(node)) self.reached = null;
+            return;
+        }
+        reached.features.noteSerial(node);
+        if (!designationReaches(reached.features, reached.place, node)) self.reached = null;
+    }
+
+    /// The marks are counted, as those of any state are: a read that was proven before
+    /// them is not after (engine.ReadProof). What is designated does not say so by itself,
+    /// for it may be again what it was then.
+    pub fn end(self: *Moving) void {
+        const document = self.document.registeredInstance() orelse return;
+        if (self.reached == null) self.engine.notifyDynamicStateChanged(document) else if (self.marked) self.engine.stateChangeHandled(document);
+    }
+};
+
+/// The styles that `node`'s coming to the state of `place`, or losing it, reaches,
+/// invalidated: its own, and what the relations of the compounds that read it reach from
+/// it, as `attributeChanged` does for a name. False when that is not modelled.
+fn designationReaches(features: *Features, place: *Designated, node: *NodeBase) bool {
+    const relation = place.relation;
+    if (relation.document) return false;
+    if (relation.in_has) {
+        if (features.has_opaque) return false;
+        const parent = node.parent_node orelse return false;
+        if (!walkHasAnchors(features, parent, elementSibling(node, false))) return false;
+    }
+    const by_sets = relation.ancestor and !node.is_shadow_host and !place.subjects.whole;
+    var own = relation;
+    if (by_sets) own.ancestor = false;
+    if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return false;
+    if (by_sets) {
+        var sets: SetList = .{};
+        _ = sets.add(&place.subjects);
+        if (!invalidateDescendantsOnce(features, node, &sets)) return false;
+    }
     return invalidateSiblings(node, relation);
 }
 
