@@ -8694,7 +8694,9 @@ fn pseudoRulesFor(comptime recording: bool, res: *Resolution, matcher: *selector
 }
 
 fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
-    if (found.before and found.after and found.marker) return;
+    // (Another element of the path may not have all three: what one of them has
+    // for a reason of its own.)
+    if (!recording and found.before and found.after and found.marker) return;
     // A sheet with no ::before, ::after or ::marker rule (most author
     // sheets): nothing to collect (lane sel667, GitHub #667).
     if (contents.buckets.generated.filed == 0) return;
