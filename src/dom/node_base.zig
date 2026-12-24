@@ -424,7 +424,7 @@ pub const NodeBase = extern struct {
     /// were the `element` byte, full at eight, until lane ins653's D17 ([ruling ins653-30]).
     /// Reached only through `documentBits()`.
     pub const DocumentBits = packed struct(u64) {
-        // The first five are the facts dom.node_steps' generic steps filter on: one shift and one
+        // The first are the facts dom.node_steps' generic steps filter on: one shift and one
         // mask take them together (`StepFacts`).
 
         /// Whether the document's top-layer state was ever made - what an
@@ -459,6 +459,9 @@ pub const NodeBase = extern struct {
         /// change has an internal resource link to process (HTML 4.6.8.6). About the
         /// document's own set, so not carried on adopt (lane ins653 D19).
         expect_links_seen: bool = false,
+        /// Whether script scrolled an element of the document (dom.layout_source `markScrolled`): what leaves may have a place that ends with it.
+        /// Its layout has the places, so not carried on adopt.
+        scrolled_seen: bool = false,
 
         /// Whether the document ever had an element with a headingoffset or
         /// headingreset attribute (dom.heading_offsets; carried on adopt): until it
@@ -513,9 +516,6 @@ pub const NodeBase = extern struct {
         /// Whether one counted on a tree that was in no document when the list was made. No other is of such a tree now: what
         /// leaves the document's own tree has each list hold its nodes.
         detached_tree_lists: bool = false,
-        /// Whether script scrolled an element of the document (dom.layout_source `markScrolled`): what leaves may have a place that ends with it.
-        /// Its layout has the places, so not carried on adopt.
-        scrolled_seen: bool = false,
         /// An ID that a `use` element of the document names came to a tree of it, or left one, and nobody has asked yet which element has it now
         /// (dom.svg_use_shadow `idMoved`, whose next look ends it). About the document's own `use` elements, so not carried on adopt.
         use_ids_moved: bool = false,
@@ -525,8 +525,8 @@ pub const NodeBase = extern struct {
 
         _unused: u14 = 0,
 
-        /// The generic steps' six facts, as one number (dom.node_steps' `Facts`).
-        pub const StepFacts = u6;
+        /// The generic steps' seven facts, as one number (dom.node_steps' `Facts`).
+        pub const StepFacts = u7;
 
         pub inline fn stepFacts(self: DocumentBits) StepFacts {
             return @truncate(@as(u64, @bitCast(self)));
@@ -565,9 +565,10 @@ pub const NodeBase = extern struct {
         }
 
         comptime {
-            const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen", "expect_links_seen" };
+            const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen", "expect_links_seen", "scrolled_seen" };
+            if (step_facts.len != @bitSizeOf(StepFacts)) @compileError("NodeBase.DocumentBits: `StepFacts` has a bit for each of the generic steps' facts");
             for (step_facts, 0..) |name, bit| {
-                if (@bitOffsetOf(DocumentBits, name) != bit) @compileError("NodeBase.DocumentBits: " ++ name ++ " is one of the six bits `stepFacts` takes together");
+                if (@bitOffsetOf(DocumentBits, name) != bit) @compileError("NodeBase.DocumentBits: " ++ name ++ " is one of the bits `stepFacts` takes together");
             }
         }
     };

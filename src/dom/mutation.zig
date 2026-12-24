@@ -1911,6 +1911,7 @@ const Unseen = struct {
         seen.designations_seen = false;
         seen.top_layer_seen = false;
         seen.element_styles_seen = false;
+        seen.scrolled_seen = false;
         return .{ .parent = parent, .connected = connected, .seen = seen, .form_owners = of_document.form_owners_seen, .below = .init(parent, connected, false, null, seen) };
     }
 
