@@ -9826,10 +9826,10 @@ extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value
 // them the anchor, its entry in V8's pointer table and the handle were made, and
 // taken back by the young collection that found the wrapper dead: about 1,000 of
 // the 2,560 instructions of `new EventTarget()` with its end. So a wrapper gets a
-// handle from the first collection that finds it alive, and an anchor when somebody
-// needs one (young_objects.zig, which has the whole account). Until the handle is
-// there its record has the object's address, which every collection of V8's makes
-// known in time:
+// handle from the first collection that finds it alive, and an anchor from that one
+// if it holds something for script, or when somebody needs one (young_objects.zig,
+// which has the whole account). Until the handle is there its record has the
+// object's address, which every collection of V8's makes known in time:
 //
 // - a YOUNG one moves what lives and calls no one before what is dead is gone.
 //   But it asks a droppable traced reference to a dead object to let go of it,
