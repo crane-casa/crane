@@ -433,6 +433,10 @@ pub const StyleEngine = struct {
         /// (matchContents) while this Rare exists. A test reads it
         /// (tests/html/load119_ancestor_filter_walk_test.zig).
         ancestor_filter_rejections: usize = 0,
+        /// Debug builds (GitHub #1087): the candidate rules that a sheet's
+        /// buckets gave for an element while this Rare exists. A test reads
+        /// it (tests/html/sel667_quirks_candidates_test.zig).
+        candidate_rules: usize = 0,
         /// Debug builds (lane sel667, GitHub #667, [rulings sel667-1, -2]
         /// B2c): the candidate rules bucket coverage took without matching
         /// their subject compound (matchContents, sheet.Cover) while this
@@ -5465,7 +5469,7 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
     // both.
     cache.custom_reads.enter(res.key.generation);
     var lookup: matched_properties_cache.Lookup = .{
-        .key = matched_properties_cache.keyOf(res.matched.items, pseudo, ctx.parent),
+        .key = 0,
         // Its blocks compared by address: the rules epoch, which every build
         // of the active sheets moves (rulesEpoch), with the read's.
         .generation = res.key.generation +% (res.engine.rulesEpoch() -% res.engine.generation),
@@ -5486,6 +5490,11 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
     // style anyway, observeTopLayer).
     const cacheable = ctx.parent != null and !ctx.is_root and ctx.appearance_support == .none and
         !ctx.blockify_display and !ctx.top_layer and pseudo_slot != null;
+    // The key of the rules alone, where a style attribute may be computed over
+    // their style.
+    var rules_key: ?u64 = null;
+    if (cacheable and res.own_blocks and pseudo == null) if (try styleOver(res, cache, ctx, lookup, &rules_key)) |style| return style;
+    lookup.key = matched_properties_cache.keyOf(res.matched.items, pseudo, ctx.parent);
     if (cacheable) {
         lookup.pseudo = pseudo_slot.?;
         var hit_inherits = false;
@@ -5499,15 +5508,11 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
     // Recorded for every resolution, cacheable or not: the parent's
     // child_explicit_inheritance reads it.
     var dependencies: css.cascade.Dependencies = .{};
-    var recording = ctx;
-    recording.dependencies = &dependencies;
-    recording.custom_store = .{ .cache = &cache.custom_store, .generation = lookup.generation };
-    recording.custom_reads = &cache.custom_reads;
-    const style = try css.cascade.cascade(recording, res.matched.items);
+    const style = try css.cascade.cascade(recordingOf(ctx, cache, lookup.generation, &dependencies), res.matched.items);
     if (dependencies.parent_non_inherited) res.parent_non_inherited = true;
     // A miss with an own block: `add` adopts and admits by its shape key
     // too (a hit never reads it, so it is made here).
-    if (res.own_blocks) lookup.shape = matched_properties_cache.shapeOf(res.matched.items, pseudo, ctx.parent);
+    if (res.own_blocks) lookup.shape = rules_key orelse matched_properties_cache.shapeOf(res.matched.items, pseudo, ctx.parent);
     cache.add(lookup, if (cacheable) dependencies else null, style);
     // Debug builds: the style adoption left (its groups and records maybe an
     // entry's now) reads what the cascade computed. With the check on every
@@ -5515,6 +5520,62 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
     // is checked.
     if (comptime builtin.mode == .debug) missCheck(ctx, res.matched.items, style);
     return style;
+}
+
+/// `cascadeOrHit` of an element with a style attribute: the style that its rules
+/// make of any such element, with what the attribute declares computed over it
+/// (css.cascade.declareOver). Null where that does not stand for a cascade of
+/// both, or where these are the first rules of their kind (`rulesNext`).
+/// `rules_key` is then the key that the style is shared under.
+noinline fn styleOver(res: *Resolution, cache: *matched_properties_cache.MatchedPropertiesCache, ctx: css.cascade.Context, lookup: matched_properties_cache.Lookup, rules_key: *?u64) Error!?*ComputedStyle {
+    const matched = res.matched.items;
+    const own = &matched[matched.len - 1];
+    if (!own.source.element_attached or !css.cascade.standsOver(own.block)) return null;
+    var rules = lookup;
+    rules.matched = matched[0 .. matched.len - 1];
+    rules.key = matched_properties_cache.keyOf(rules.matched, null, ctx.parent);
+    rules_key.* = rules.key;
+    const found = cache.rulesStyle(rules) orelse made: {
+        if (!cache.rulesNext(rules)) return null;
+        var dependencies: css.cascade.Dependencies = .{};
+        const style = try css.cascade.cascade(recordingOf(ctx, cache, lookup.generation, &dependencies), rules.matched);
+        defer style.destroy();
+        cache.add(rules, dependencies, style);
+        break :made cache.rulesStyle(rules) orelse {
+            cache.refuseRules(rules);
+            return null;
+        };
+    };
+    var dependencies: css.cascade.Dependencies = .{};
+    const computing = recordingOf(ctx, cache, lookup.generation, &dependencies);
+    const style = try css.cascade.declareOver(computing, found.style, found.facts, rules.matched, own) orelse return null;
+    if (found.parent_non_inherited or dependencies.parent_non_inherited) res.parent_non_inherited = true;
+    cache.addOver(rules, style);
+    if (comptime builtin.mode == .debug) checkOver(ctx, matched, style);
+    return style;
+}
+
+/// `ctx` for a cascade whose style `cache` may keep: what it reads is written down.
+fn recordingOf(ctx: css.cascade.Context, cache: *matched_properties_cache.MatchedPropertiesCache, generation: u64, dependencies: *css.cascade.Dependencies) css.cascade.Context {
+    var recording = ctx;
+    recording.dependencies = dependencies;
+    recording.custom_store = .{ .cache = &cache.custom_store, .generation = generation };
+    recording.custom_reads = &cache.custom_reads;
+    return recording;
+}
+
+/// Debug builds: a style attribute computed over the rules' style is what the
+/// cascade of both gives, every longhand and every custom property.
+fn checkOver(ctx: css.cascade.Context, matched: []const Matched, style: *const ComputedStyle) void {
+    const fresh = css.cascade.cascade(ctx, matched) catch return;
+    defer fresh.destroy();
+    const difference = matched_properties_cache.differenceBetween(ctx.allocator, style, fresh) catch return;
+    if (difference) |d| switch (d) {
+        .longhand => |l| std.debug.panic("a style attribute computed over the rules' style differs from the cascade in {s}", .{@tagName(l)}),
+        .custom => |name| std.debug.panic("a style attribute computed over the rules' style differs from the cascade in custom property {s}", .{name}),
+        .flags => std.debug.panic("a style attribute computed over the rules' style differs from the cascade in its header flags", .{}),
+        .uncacheable => {},
+    };
 }
 
 /// Debug builds (the bug-finding WPT runner, the unit tests): a cache hit
@@ -6749,13 +6810,16 @@ const ContainerEvaluation = struct {
 /// `data`'s class tokens - its class value's distinct tokens, from the
 /// values table's token list (attribute_values.Table.classNames, made on the
 /// value's first class read; a one-token value is its own token) - in
-/// `buffer`, for the rule buckets (sheet.ElementKeys.classes). Null when
-/// there is no token list to read (no values table, no memory to make one)
-/// or more tokens than `buffer` holds: the buckets split the value then.
-fn classTokensOf(data: element_data.View, buffer: [][]const u8) ?[]const []const u8 {
-    const id = data.classId();
-    if (id == .empty) return buffer[0..0];
+/// `buffer`, for the rule buckets (sheet.ElementKeys.classes); in ASCII
+/// lower case for a document in quirks mode. Null when there is no token list
+/// to read (no values table, no memory to make one) or more tokens than
+/// `buffer` holds: the buckets split the value then, or, in quirks mode, every
+/// class rule is a candidate.
+fn classTokensOf(data: element_data.View, buffer: [][]const u8, quirks: bool) ?[]const []const u8 {
+    const given = data.classId();
+    if (given == .empty) return buffer[0..0];
     const table = attribute_values.classTable(data.scope) orelse return null;
+    const id = if (quirks) table.foldedOf(given) catch return null else given;
     if (id.isOneToken()) {
         buffer[0] = table.get(id).bytes();
         return buffer[0..1];
@@ -6765,6 +6829,15 @@ fn classTokensOf(data: element_data.View, buffer: [][]const u8) ?[]const []const
     if (tokens.len > buffer.len) return null;
     for (tokens, 0..) |token, i| buffer[i] = table.get(token).bytes();
     return buffer[0..tokens.len];
+}
+
+/// `data`'s ID for the rule buckets (sheet.ElementKeys.id): in ASCII lower
+/// case for a document in quirks mode, and null where there is no memory for it.
+fn idKeyOf(data: element_data.View, quirks: bool) ?[]const u8 {
+    const id = data.idValueId();
+    if (!quirks or id == .empty or id.isLowercase()) return data.idValue();
+    const table = attribute_values.classTable(data.scope) orelse return null;
+    return table.bytesOf(table.foldedOf(id) catch return null);
 }
 
 /// Whether a rule can make `element`'s pseudo-element `name` - ::before,
@@ -7155,18 +7228,21 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     // generated-content request of this resolution: its class value's token
     // list (Blink's ElementRuleCollector reads element.ClassNames(); GitHub
     // #119). A value of more tokens than the buffer is split by each sheet.
-    const class_tokens = classTokensOf(data, &scratch.class_tokens);
+    // In quirks mode both kinds of names are in lower case here, as the
+    // buckets of such a document's sheets have them (sheet.Contents.folds).
+    const quirks = res.active.quirks;
+    const class_tokens = classTokensOf(data, &scratch.class_tokens, quirks);
     // Each key hashed once for every sheet's buckets (lane sel667, GitHub
     // #667, [ruling sel667-1] B2a): the bucket maps of the user agent's
     // sheets and the author's were each probed with a hash of the key's
     // bytes, 10.2 M instructions of a documentation page's restyle.
-    const id = data.idValue();
+    const id_key = idKeyOf(data, quirks);
+    const id = id_key orelse "";
     const class_hashes: ?[]const u64 = if (class_tokens) |tokens| hashes: {
         for (tokens, 0..) |token, i| scratch.class_hashes[i] = sheet_mod.keyHash(token);
         break :hashes scratch.class_hashes[0..tokens.len];
     } else null;
     for (names_storage[0..name_count], 0..) |name, i| scratch.name_hashes[i] = sheet_mod.keyHash(name);
-    const quirks = res.active.quirks;
     // What bucket coverage may take for this element (sheet.Cover, B2c).
     const local_lowercase = for (local) |c| {
         if (std.ascii.isUpper(c)) break false;
@@ -7175,6 +7251,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         .id = id,
         .class_name = data.classValue(),
         .classes = class_tokens,
+        .names_unread = quirks and (id_key == null or class_tokens == null),
         .local_name_lower = local_lower,
         .attribute_names = names_storage[0..name_count],
         .all_attribute_names = all_attribute_names,
@@ -7185,7 +7262,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         // The heading bucket's rules (B2b): an HTML h1-h6, the elements
         // :heading can match (html.pseudo_classes `heading`).
         .is_heading = pseudo == null and is_html and local.len == 2 and local[0] == 'h' and local[1] >= '1' and local[1] <= '6',
-        .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(quirks, local_lowercase, is_html) else 0,
+        .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(local_lowercase, is_html) else 0,
         .is_focused = pseudo == null and res.isFocused(element, node),
         .is_root = is_root,
         // The link bucket's rules, by what matches :link and :any-link.
@@ -7462,14 +7539,15 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
     // sheets): nothing to collect (lane sel667, GitHub #667).
     if (contents.buckets.generated.filed == 0) return;
     res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
-    try contents.buckets.generated.collect(keys, quirks, &res.candidates, res.allocator);
+    try contents.buckets.generated.collect(keys, contents.findsByName(keys, quirks), &res.candidates, res.allocator);
+    noteCandidates(res, res.candidates.items);
     for (res.candidates.items) |index| {
         const rule = &contents.rules.items[index];
         const name = rule.pseudo orelse continue;
         if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
-            if (recording and (std.mem.eql(u8, name, "marker") or declaresContent(rule.block))) try noteGeneratedStep(res, rule, rule.scope == null);
+            if (recording and (std.mem.eql(u8, name, "marker") or declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);
             continue;
         }
         // ::before and ::after only from a rule that declares `content`:
@@ -7478,7 +7556,7 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         // ElementRuleCollector::DidMatchRule sets no HasPseudoElementStyle
         // bit for such a rule (`*::before { box-sizing: border-box }` would
         // otherwise give every element both).
-        if (!std.mem.eql(u8, name, "marker") and !declaresContent(rule.block)) continue;
+        if (!std.mem.eql(u8, name, "marker") and !declaresContent(try rule.declarations(contents))) continue;
         if (recording) matcher.matcher.state_reads.?.beyond_path = false;
         const holds = rule.scope != null or matcher.matchesCandidate(node, rule.complex, name);
         if (recording) {
@@ -7541,6 +7619,7 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
         const shadow = custom_elements.shadowRootOf(host) orelse return;
         try beginScopes(res, contents, active_sheet, instance_bridge.getNodeBase(shadow) orelse return);
     }
+    noteCandidates(res, candidates);
     for (candidates) |index| {
         const rule = &contents.rules.items[index];
         // CSS Transitions 2 3.3: "Style rules in @starting-style do not
@@ -7563,7 +7642,7 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
         source.scope_proximity = proximity;
         if (rule.layer) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
         if (rule.starting) res.starting_matched = true;
-        try res.matched.append(res.allocator, .{ .block = rule.block, .source = source });
+        try res.matched.append(res.allocator, .{ .block = try rule.declarations(contents), .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, active_sheet.record);
         if (res.container_probe) |probe| if (probe.pending) {
             probe.hit = true;
@@ -7597,6 +7676,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             };
         }
     };
+    noteCandidates(res, candidates);
     for (candidates) |index| {
         const rule = &contents.rules.items[index];
         // CSS Transitions 2 3.3: "Style rules in @starting-style do not
@@ -7622,7 +7702,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
         source.scope_proximity = proximity;
         if (rule.layer) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
         if (rule.starting) res.starting_matched = true;
-        try res.matched.append(res.allocator, .{ .block = rule.block, .source = source });
+        try res.matched.append(res.allocator, .{ .block = try rule.declarations(contents), .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, active_sheet.record);
         if (res.container_probe) |probe| if (probe.pending) {
             probe.hit = true;
@@ -7639,7 +7719,7 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     const generated = if (pseudo) |name| sheet_mod.isGenerated(name) else false;
     if (pseudo != null and !generated) return;
     for (contents.buckets.argument_keyed.items) |entry| {
-        if (entry.generated != generated or keys.carries(entry.key, quirks)) continue;
+        if (entry.generated != generated or keys.carries(entry.key, contents.findsByName(keys, quirks))) continue;
         const rule = &contents.rules.items[entry.index];
         if (rule.scope != null) continue;
         var check = matcher.*;
@@ -7648,21 +7728,29 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     }
 }
 
+/// Debug: `candidates`, rules that a sheet's buckets gave for an element, are looked at.
+inline fn noteCandidates(res: *Resolution, candidates: []const u32) void {
+    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
+        rare.candidate_rules += candidates.len;
+    };
+}
+
 fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, in_place: *sheet_mod.CandidateLists) Error!void {
     if (contents.html_only and !is_html) return;
-    // The candidates: an element's (no pseudo-element, no quirks mode) read
-    // in place from the bucket lists (lane sel667, GitHub #667, [ruling
-    // sel667-3] B3c); otherwise copied into res.candidates. The lists'
+    // The candidates: an element's (no pseudo-element) read in place from
+    // the bucket lists (lane sel667, GitHub #667, [ruling sel667-3] B3c);
+    // otherwise copied into res.candidates. The lists'
     // array is collectMatched's (KeyScratch: no ReleaseSafe fill per sheet,
     // [ruling sel667-9] R3-1).
     in_place.len = 0;
-    if (pseudo != null or quirks or !contents.candidateLists(keys, in_place)) {
+    if (pseudo != null or !contents.candidateLists(keys, quirks, in_place)) {
         res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
         try contents.collectCandidates(keys, pseudo, quirks, &res.candidates, res.allocator);
         in_place.len = 0;
         _ = in_place.add(res.candidates.items);
     }
     if (builtin.mode == .debug) checkArgumentKeyed(matcher, element, keys, contents, pseudo, quirks);
+    for (in_place.lists()) |candidates| noteCandidates(res, candidates);
     // Cascade 6 3.5: only a sheet with @scope rules pays for scoping - a
     // length test here, and one null test per candidate below.
     var subject: ScopeRoot = undefined;
@@ -7680,6 +7768,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
     // ancestor hashes.
     var filter: ?*const ancestor_filter.Filter = null;
     var filter_asked = false;
+    const cover_allows = coverAllowed(keys, contents, quirks);
     for (in_place.lists()) |candidates| for (candidates) |index| {
         const rule = &contents.rules.items[index];
         // The walk's ancestor filter: a hash of the rule's ancestor
@@ -7705,7 +7794,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
         if (rule.starting and !res.starting) continue;
         if (recording) {
             if (rule.scope == null) {
-                try recordRule(res, matcher, node, keys, contents, rule, base, active_sheet, specificity);
+                try recordRule(res, matcher, node, cover_allows, contents, rule, base, active_sheet, specificity);
                 continue;
             }
             // A scoped rule's answer is its scoping roots'.
@@ -7718,7 +7807,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             proximity = (try scopedProximity(res, matcher, subject, contents, scope_index, Args{ .element = element, .complex = rule.complex, .pseudo = pseudo }, Run.run)) orelse continue;
-        } else if (sheet_mod.Cover.covers(rule.cover, keys.cover_allows)) {
+        } else if (sheet_mod.Cover.covers(rule.cover, cover_allows)) {
             // Bucket coverage (lane sel667, GitHub #667, [ruling sel667-1]
             // B2c; sheet.Cover): the bucket proved the subject compound, so
             // only its combinators are matched - none for `.a`, `#b`, `span`
@@ -7735,12 +7824,18 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
         } else if (!matcher.matchesCandidate(node, rule.complex, pseudo)) continue;
         const source = ruleSource(rule, base, active_sheet, specificity, proximity);
         if (rule.starting) res.starting_matched = true;
-        try res.matched.append(res.allocator, .{ .block = rule.block, .source = source });
+        try res.matched.append(res.allocator, .{ .block = try rule.declarations(contents), .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, if (active_sheet) |s| s.record else null);
         if (res.container_probe) |probe| if (probe.pending) {
             probe.hit = true;
         };
     };
+}
+
+/// What bucket coverage may take of `contents` for the element of `keys`: a
+/// class or an ID where the element was found by its names.
+inline fn coverAllowed(keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool) u8 {
+    return if (contents.findsByName(keys, quirks)) keys.cover_allows else keys.cover_allows & ~sheet_mod.Cover.class_or_id;
 }
 
 /// Where a rule's declarations enter the cascade.
@@ -7765,17 +7860,17 @@ fn matchesUnscoped(matcher: *selector_matching.StyleMatcher, node: *NodeBase, ru
 /// matchContents' work for one candidate of an element whose answers its
 /// path keeps (match_sharing): matched as any element's, then noted with
 /// whether the match read more than the path.
-fn recordRule(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, rule: *const RuleData, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
+fn recordRule(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, cover_allows: u8, contents: *const Contents, rule: *const RuleData, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
     const sharing = res.sharing.?;
     const reads = matcher.matcher.state_reads.?;
     reads.beyond_path = false;
     res.container_read = false;
-    const covered = sheet_mod.Cover.covers(rule.cover, keys.cover_allows);
+    const covered = sheet_mod.Cover.covers(rule.cover, cover_allows);
     const holds = (rule.condition == null or contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) and
         matchesUnscoped(matcher, node, rule, covered);
     const retest = reads.beyond_path or res.container_read;
     if (!holds and !retest) return;
-    const declared: Matched = .{ .block = rule.block, .source = ruleSource(rule, base, active_sheet, specificity, css.cascade.no_scope) };
+    const declared: Matched = .{ .block = try rule.declarations(contents), .source = ruleSource(rule, base, active_sheet, specificity, css.cascade.no_scope) };
     try sharing.memo.note(sharing.allocator, sharing.path, declared, if (retest) .{ .at = 0, .covered = covered, .contents = contents, .rule = rule } else null);
     if (holds) try res.matched.append(res.allocator, declared);
 }
@@ -8012,33 +8107,6 @@ fn viewportRules(active: *Active) bool {
     return found;
 }
 
-/// Whether CSS text mentions a transition or an animation, or declares `all`,
-/// which stands for their properties too: one scan, ASCII case-insensitive. A
-/// mention in a URL or a string opens the gate too, which costs only the update.
-fn textMentionsAnimation(text: []const u8) bool {
-    const transition = "transition";
-    const animation = "animation";
-    var i: usize = 0;
-    // (The shortest there is: `all:unset`, as long as the shorter word.)
-    while (i + animation.len <= text.len) : (i += 1) {
-        switch (text[i] | 0x20) {
-            't' => if (i + transition.len <= text.len and std.ascii.eqlIgnoreCase(text[i..][0..transition.len], transition)) return true,
-            'a' => if (std.ascii.eqlIgnoreCase(text[i..][0..animation.len], animation) or declaresAll(text, i)) return true,
-            else => {},
-        }
-    }
-    return false;
-}
-
-/// Whether the declaration of `all` begins at `start` of `text`.
-fn declaresAll(text: []const u8, start: usize) bool {
-    if (!std.ascii.startsWithIgnoreCase(text[start..], "all")) return false;
-    // (`x-all:` and `.all:hover` are other names.)
-    if (start != 0 and (std.ascii.isAlphanumeric(text[start - 1]) or std.mem.indexOfScalar(u8, "-_.#:\\", text[start - 1]) != null)) return false;
-    const behind = std.mem.trimStart(u8, text[start + "all".len ..], " \t\n\r\x0c");
-    return behind.len != 0 and behind[0] == ':';
-}
-
 /// Whether `block` has a declaration of transition-* or animation-*.
 fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool {
     for (block.entries.items) |*entry| if (entry.animates()) return true;
@@ -8046,7 +8114,7 @@ fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool
 }
 
 pub fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
-    if (rule.block()) |block| if (blockDeclaresAnimations(block)) return true;
+    if (rule.blockPlace()) |block| if (if (block.kind.unread) css.block_text.mayAnimate(rule.unreadText()) else blockDeclaresAnimations(block)) return true;
     if (rule.data == .import) if (rule.data.import.child) |child| {
         if (sheetDeclaresAnimations(child)) return true;
     };
@@ -8064,7 +8132,7 @@ pub fn sheetDeclaresAnimations(record: *SheetRecord) bool {
         }
         return false;
     }
-    if (record.text) |text| if (textMentionsAnimation(text)) return true;
+    if (record.text) |text| if (css.block_text.mayAnimate(text)) return true;
     return false;
 }
 
@@ -8076,15 +8144,18 @@ fn activeDeclaresAnimations(active: *const Active) bool {
     return false;
 }
 
-/// Whether `element` may have a scroll-margin or a scroll-padding: a rule of its
-/// document's sets one, its own style attribute does, or something is animated.
+/// Whether `target` may have a scroll-margin or a scroll-padding: it is an element, and
+/// a rule of its document's sets one, its own style attribute does, or something is
+/// animated.
 /// Where none does they are the initial values (the user agent's sheets set none, a
 /// test in ua_sheet.zig holds), and nobody needs its style to know:
 /// what brings an element into view asks for both, and focus() has just given it
 /// another state, so that its style would be made anew for the question (GitHub
 /// #1020).
-pub fn maySetScrollSides(element: *runtime.Instance) bool {
-    const node = instance_bridge.getNodeBase(element) orelse return true;
+pub fn maySetScrollSides(target: *runtime.Instance) bool {
+    const node = instance_bridge.getNodeBase(target) orelse return true;
+    // A text is brought into view too (CDP's DOM.scrollIntoViewIfNeeded).
+    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return true;
     const engine = hooks.engineOf(document) orelse return true;
     const active = engine.ensureActive(document) catch return true;
@@ -8092,13 +8163,15 @@ pub fn maySetScrollSides(element: *runtime.Instance) bool {
     for (active.scopes.items) |scope| for (scope.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
     const registry = @import("../animations/registry.zig").of(document.ctx) orelse return true;
     if (registry.animations.items.len != 0) return true;
-    const state = element_style.existingOfNode(node) orelse return element_style.hasStyleAttribute(element);
-    if (state.inline_state != .parsed) return element_style.hasStyleAttribute(element);
+    const state = element_style.existingOfNode(node) orelse return element_style.hasStyleAttribute(target);
+    if (state.inline_state != .parsed) return element_style.hasStyleAttribute(target);
     return if (state.inline_block) |*block| setsScrollSides(block) else false;
 }
 
+/// Whether `block` has a scroll-margin or a scroll-padding. A CSS-wide keyword is
+/// none (`all: unset`): it takes the initial value, the parent's or another rule's.
 pub fn setsScrollSides(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| if (entry.* == .typed) switch (entry.typed.longhand) {
+    for (block.entries.items) |*entry| if (entry.* == .typed and entry.typed.value != .css_wide) switch (entry.typed.longhand) {
         .scroll_margin_top, .scroll_margin_right, .scroll_margin_bottom, .scroll_margin_left, .scroll_margin_block_start, .scroll_margin_block_end, .scroll_margin_inline_start, .scroll_margin_inline_end, .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom, .scroll_padding_left, .scroll_padding_block_start, .scroll_padding_block_end, .scroll_padding_inline_start, .scroll_padding_inline_end => return true,
         else => {},
     };
@@ -8106,7 +8179,7 @@ pub fn setsScrollSides(block: *const css.declarations.DeclarationBlock) bool {
 }
 
 pub fn ruleSetsScrollSides(rule: *style_rules.Rule) bool {
-    if (rule.block()) |block| if (setsScrollSides(block)) return true;
+    if (rule.blockPlace()) |block| if (if (block.kind.unread) css.block_text.mayPutScrollSides(rule.unreadText()) else setsScrollSides(block)) return true;
     if (rule.data == .import) if (rule.data.import.child) |child| {
         if (sheetSetsScrollSides(child)) return true;
     };
@@ -8116,10 +8189,9 @@ pub fn ruleSetsScrollSides(rule: *style_rules.Rule) bool {
     return false;
 }
 
-/// Every rule asked: `SheetRecord.maySetScrollSides` keeps the answer. One whose
-/// text is not parsed yet may.
+/// Every rule asked: `SheetRecord.maySetScrollSides` keeps the answer.
 pub fn sheetSetsScrollSides(record: *SheetRecord) bool {
-    const rules = if (record.rules) |list| list.items else return record.text != null;
+    const rules = if (record.rules) |list| list.items else return if (record.text) |text| css.block_text.mayPutScrollSides(text) else false;
     for (rules) |rule| if (ruleSetsScrollSides(rule)) return true;
     return false;
 }
@@ -8200,7 +8272,7 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
 /// `element`'s, is what the steps of a changed style attribute read in its
 /// `text`, asked where the text is made.
 pub fn checkInlineText(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock, text: []const u8) void {
-    if (blockDeclaresAnimations(block) and !textMentionsAnimation(text)) invariant.fail(@src(), "a style attribute's declarations animate, and its text does not say so");
+    if (blockDeclaresAnimations(block) and !css.block_text.mayAnimate(text)) invariant.fail(@src(), "a style attribute's declarations animate, and its text does not say so");
     if (resource_loading.mayHaveResources(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text may name a resource that its declarations do not");
 }
 
@@ -8264,7 +8336,7 @@ pub fn textReplaced(node: *NodeBase, old: *const NodeBase, document: *NodeBase) 
 /// only.
 fn styleAttributeChanged(element: *runtime.Instance, value: ?[]const u8) void {
     const text = value orelse return;
-    if (!textMentionsAnimation(text)) return;
+    if (!css.block_text.mayAnimate(text)) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     const engine = hooks.engineOf(document) orelse return;
     engine.noteAnimationDeclaration(document);

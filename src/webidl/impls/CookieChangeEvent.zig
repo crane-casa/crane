@@ -84,7 +84,7 @@ fn getInternalState(instance: *runtime.Instance) ?*InternalState {
 /// 2. Set this's deleted attribute to eventInitDict["deleted"]
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.CookieChangeEventInit)) !void {
     const ctx = instance.ctx;
-    const internal = getInternalState(instance) orelse return error.NotImplemented;
+    const internal = getInternalState(instance) orelse return error.InvalidStateError;
 
     // DOM "inner event creation steps" and the constructor's step 2, the
     // steps Event installs (dom.event_construction): the initialized flag -
@@ -161,14 +161,14 @@ const deleted_slot: engine.TracedSlot = .{ .name = "deleted" };
 /// Getter for changed
 /// https://cookiestore.spec.whatwg.org/#dom-cookiechangeevent-changed
 pub fn get_changed(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const internal = getInternalState(instance) orelse return error.NotImplemented;
+    const internal = getInternalState(instance) orelse return error.InvalidStateError;
     return frozenAttribute(instance, internal, changed_slot, &internal.has_changed_array, internal.changed.items);
 }
 
 /// Getter for deleted
 /// https://cookiestore.spec.whatwg.org/#dom-cookiechangeevent-deleted
 pub fn get_deleted(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const internal = getInternalState(instance) orelse return error.NotImplemented;
+    const internal = getInternalState(instance) orelse return error.InvalidStateError;
     return frozenAttribute(instance, internal, deleted_slot, &internal.has_deleted_array, internal.deleted.items);
 }
 
@@ -186,7 +186,7 @@ pub fn createFromChanges(
     const instance = try CookieChangeEvent.init(allocator, ctx);
     errdefer CookieChangeEvent.deinit(instance);
 
-    const internal = getInternalState(instance) orelse return error.NotImplemented;
+    const internal = getInternalState(instance) orelse return error.InvalidStateError;
 
     // Separate changed and deleted
     for (changed) |change| {

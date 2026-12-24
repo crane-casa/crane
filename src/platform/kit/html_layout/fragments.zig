@@ -289,7 +289,7 @@ fn contentBox(box: *const Box) Rect {
 /// mode.
 fn clientBox(tree: *const Tree, frame: Frame, index: Index) Rect {
     const box = tree.get(index);
-    const viewport_client = (box.html_role == .root and frame.quirks != .quirks) or (box.html_role == .body and frame.quirks == .quirks);
+    const viewport_client = (index == tree.root and frame.quirks != .quirks) or (box.html_role == .body and frame.quirks == .quirks);
     if (viewport_client) return .{ .width = frame.viewport.width, .height = frame.viewport.height };
     if (isInline(box)) return .{};
     const border = box.border();

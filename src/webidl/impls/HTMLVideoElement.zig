@@ -232,17 +232,15 @@ pub fn get_videoHeight(instance: *runtime.Instance) anyerror!u32 {
     return dom.media_elements.videoSize(instance).height;
 }
 
-/// Getter for disablePictureInPicture
+/// Picture-in-Picture 3.4: "The disablePictureInPicture IDL attribute MUST
+/// reflect the content attribute of the same name."
 pub fn get_disablePictureInPicture(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    return error.NotImplemented;
+    return dom.reflection.get(bool, instance, .{ .name = "disablepictureinpicture" });
 }
 
-/// Setter for disablePictureInPicture
+/// Setter for disablePictureInPicture: see its getter.
 pub fn set_disablePictureInPicture(instance: *runtime.Instance, value: bool) anyerror!void {
-    _ = instance;
-    _ = value;
-    return error.NotImplemented;
+    return dom.reflection.set(bool, instance, .{ .name = "disablepictureinpicture" }, value);
 }
 
 /// Operation: cancelVideoFrameCallback
@@ -252,10 +250,13 @@ pub fn call_cancelVideoFrameCallback(instance: *runtime.Instance, handle: u32) a
     return error.NotImplemented;
 }
 
-/// Operation: requestPictureInPicture
-pub fn call_requestPictureInPicture(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+/// Picture-in-Picture 4.1, "request Picture-in-Picture". Step 1: "If
+/// Picture-in-Picture support is false, return a promise rejected with
+/// NotSupportedError DOMException" (the binding makes the promise). It is
+/// false where the platform has no window to show a video in, which is what
+/// document.pictureInPictureEnabled says too.
+pub fn call_requestPictureInPicture(_: *runtime.Instance) anyerror!runtime.JSValue {
+    return error.NotSupportedError;
 }
 
 /// Operation: requestVideoFrameCallback

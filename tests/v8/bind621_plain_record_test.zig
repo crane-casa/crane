@@ -4,6 +4,9 @@
 //! strong handle, attached, listed and counted, each step reading and writing the record. Every later one is made in one entry
 //! (plain_object_wrap.zig), and that wrote the record twice over: as one that waits for its wrapper, and then word by word as one that has it.
 //!
+//! One that is young says less: its object has neither handle nor anchor yet, and gets both as if it had had them from the start
+//! (young_objects.zig `settle`). So each record is asked once its object is settled.
+//!
 //! What this file pins: the record of a wrapper that was made in one entry says what the long way's says, of an object whose wrapper V8 would
 //! keep (an event's, held by a weak handle) and of one it drops itself (a walker's), made by a constructor that script calls and by native
 //! code, in the script of a task and in a callback; a collection finds each dead alike; and with no memory for a record nothing is done.
@@ -38,8 +41,9 @@ const Said = struct {
     /// The stamp that waits where an owner would be named (`Cell.same_object_owner`), or neither.
     waits: bool,
 
-    fn of(record: *const Cell) !Said {
+    fn of(record: *Cell) !Said {
         try testing.expect(record.wrapper != null);
+        v8.young_objects.settle(record);
         try testing.expectEqual(runtime.SlabAllocator.generationOf(record.instance), record.stamp.generation);
         try testing.expect(runtime.instance_lifecycle.wasWrapped(record.instance));
         const owner = @intFromPtr(record.same_object_owner);

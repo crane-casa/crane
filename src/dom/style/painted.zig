@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const css = @import("css");
+const invariant = @import("invariant");
 const layout_source = @import("../layout_source.zig");
 
 const Longhand = css.properties.Longhand;
@@ -46,6 +47,8 @@ const set: Set = blk: {
 
 /// Whether every declaration of `block` sets a property that is painted alone.
 pub fn isAllOf(block: *const css.declarations.DeclarationBlock) bool {
+    // (Read before: sheet.zig RuleData.declarations.)
+    invariant.assert(!block.kind.unread, @src());
     if (block.custom_count != 0) return false;
     for (block.entries.items) |*entry| switch (entry.*) {
         .typed => |*declaration| if (!set.contains(declaration.longhand)) return false,

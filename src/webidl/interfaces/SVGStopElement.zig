@@ -355,7 +355,7 @@ pub const SVGStopElement = struct {
         // [SameObject] - Return cached instance
         if (kept_offset(state)) |cached| return cached;
         const value = try SVGStopElementImpl.get_offset(instance);
-        try @import("dom").same_object_cache.made(instance, value, "offset", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "offset", .per_miss);
         state.own.cached_offset = value;
         state.own.cached_offset_generation = runtime.SlabAllocator.generationOf(value);
         return value;

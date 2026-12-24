@@ -361,7 +361,7 @@ pub const SVGFEDistantLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_azimuth(state)) |cached| return cached;
         const value = try SVGFEDistantLightElementImpl.get_azimuth(instance);
-        try @import("dom").same_object_cache.made(instance, value, "azimuth", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "azimuth", .per_miss);
         state.own.cached_azimuth = value;
         state.own.cached_azimuth_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -379,7 +379,7 @@ pub const SVGFEDistantLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_elevation(state)) |cached| return cached;
         const value = try SVGFEDistantLightElementImpl.get_elevation(instance);
-        try @import("dom").same_object_cache.made(instance, value, "elevation", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "elevation", .per_miss);
         state.own.cached_elevation = value;
         state.own.cached_elevation_generation = runtime.SlabAllocator.generationOf(value);
         return value;

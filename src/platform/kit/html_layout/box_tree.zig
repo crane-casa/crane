@@ -316,10 +316,10 @@ pub const Box = struct {
         return @bitCast(std.hash.Wyhash.hash(0, text));
     }
 
-    /// Whether its element's children have no box: it is replaced, or a button
-    /// whose contents are its label.
+    /// Whether its element's children have no box: it is replaced, a button
+    /// whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
-        return self.replaced != .no or self.html_role == .input_button;
+        return self.replaced != .no or self.html_role == .input_button or self.html_role == .drawing;
     }
 
     /// Whether what is in it may ask how large it is. (A text box has its
@@ -401,6 +401,9 @@ pub const HtmlRole = enum(u8) {
     /// An `<input>` that is a button (`type` submit, reset or button), whose
     /// label is its text (LayoutSource.text).
     input_button,
+    /// The svg element that is the root of its document: sized by its style, as
+    /// any root is, and what is in it is drawn, not laid out (SVG 2 7.2).
+    drawing,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -1436,7 +1439,9 @@ pub const Builder = struct {
         const is_br = html and std.mem.eql(u8, local, "br");
         const is_input = html and std.mem.eql(u8, local, "input");
         var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else .other;
-        const foreign_svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg") and parent != none;
+        const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
+        const foreign_svg = svg and parent != none;
+        if (svg and parent == none) role = .drawing;
         const reads_attributes = (html and readsAttributes(local)) or foreign_svg;
         // A customizable select (appearance: base-select) is no replaced
         // box: it lays out its own children (HTML 15.5.16).
@@ -1469,7 +1474,7 @@ pub const Builder = struct {
             return index;
         }
         if (self.tree.get(index).more.waits) return index;
-        if (style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
+        if (role == .drawing or style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
         if (node_kind != .element or role == .input_button) {
             // A pseudo-element's generated text, or a button's label, read when
             // laid out.

@@ -45,7 +45,8 @@ test "anim1b5: a style sheet whose rule holds 300,000 nested [ ends at EOF witho
 
 test "anim1b5: the @import pre-scan skips 300,000 nested {} blocks" {
     const a = testing.allocator;
-    const text = try repeated(a, "@import url(first.css); a { b: ", "{", depth, "");
+    // (In an @import, which a block makes invalid: a rule behind them ends the scan where it begins.)
+    const text = try repeated(a, "@import url(first.css); @import url(second.css) { b: ", "{", depth, "");
     defer a.free(text);
     const urls = try css.import_rules.importUrls(a, text);
     defer css.import_rules.freeUrls(a, urls);
@@ -70,7 +71,7 @@ fn deepUnderAllocationFailure(a: Allocator) !void {
     defer a.free(text);
     const list = try css.rules.parseDeclarationList(a, text);
     defer css.rules.freeDeclarationList(a, list);
-    const urls = try css.import_rules.importUrls(a, "@import 'x.css'; a { b: ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((( }");
+    const urls = try css.import_rules.importUrls(a, "@import 'x.css'; @import 'y.css' { b: ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((( }");
     css.import_rules.freeUrls(a, urls);
 }
 

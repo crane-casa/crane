@@ -551,7 +551,8 @@ fn stringUnparsed(ctx: runtime.Context, text: []const u8) !*runtime.Instance {
 /// §5.4: the pure pending graph allocates child lists after their parents;
 /// reverse construction is therefore iterative and children are ready first.
 pub fn reifyPending(ctx: runtime.Context, pending: *const css.pending_values.Pending) !*runtime.Instance {
-    const graph = try css.typed_om.pending_reification.fromNodes(ctx.allocator, pending.nodes);
+    var pair: [2]css.substitution.Node = undefined;
+    const graph = try css.typed_om.pending_reification.fromNodes(ctx.allocator, pending.tree(&pair));
     defer graph.deinit();
     const lists = try ctx.allocator.alloc(*runtime.Instance, graph.lists.len);
     defer ctx.allocator.free(lists);
@@ -864,7 +865,7 @@ pub const PropertyMap = struct {
     pub fn block(self: *const PropertyMap) !?*Block {
         return switch (self.kind) {
             .computed => null,
-            .rule => if (self.rule) |rule| rule.block() else null,
+            .rule => if (self.rule) |rule| try rule.block() else null,
             .inline_style => if (self.owner.get()) |owner| inline_style.blockOf(owner) else null,
         };
     }
@@ -907,7 +908,7 @@ pub const PropertyMap = struct {
             .computed => return error.NoModificationAllowedError,
             .rule => {
                 const rule = self.rule orelse return null;
-                return .{ .block = rule.block() orelse return null, .of = .{ .rule = rule } };
+                return .{ .block = try rule.block() orelse return null, .of = .{ .rule = rule } };
             },
             .inline_style => {
                 const edit = try inline_style.Edit.begin(self.owner.get() orelse return null) orelse return null;

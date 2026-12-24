@@ -135,6 +135,7 @@ test {
     _ = engine;
     _ = ua_sheet;
     _ = matched_properties_cache;
+    _ = painted;
     _ = css_attributes;
     _ = member_values;
 }

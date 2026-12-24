@@ -1,0 +1,118 @@
+/* /performance/'s own rules (tools/perf_bench/linux_report.zig puts them in the page): what a bar chart adds to the
+   site's faces, inks and rules, which are ../../wpt_site/assets/site.css's tokens, light and dark. A class name here must
+   not be one the site has: its rule would reach these bars (a test in linux_report.zig holds the page to that). */
+.perf { --crane: #2a78d6; --crane-2: #a5c6ef; --other: #929aa3; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .perf { --crane: #3987e5; --crane-2: #294b76; --other: #6d757e; } }
+:root[data-theme="dark"] .perf { --crane: #3987e5; --crane-2: #294b76; --other: #6d757e; }
+.perf section { margin-top: 2.6rem; }
+.perf .head + section { margin-top: 0; }
+.perf .cap { max-width: var(--measure); margin: 0; font: 400 0.95rem/1.5 var(--sans); color: var(--ink-2); }
+.perf ol { list-style: none; margin: 0; padding: 0; }
+.perf figure { min-width: 0; margin: 0; }
+.perf figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; margin-bottom: 0.55rem; }
+.perf figcaption p { margin: 0; font: 400 0.95rem/1.4 var(--sans); color: var(--ink-2); }
+.perf figcaption h2 { margin: 0; }
+.perf h3, .perf h4 { margin: 0; font: 600 1rem/1.35 var(--sans); }
+.perf h3 code, .perf h4 code { font-weight: 600; font-size: 0.875rem; }
+.perf figcaption code { font-size: 0.8125rem; overflow-wrap: anywhere; }
+.perf .leads { display: grid; grid-template-columns: 1fr 1fr; gap: 2.5rem 3.25rem; }
+.perf .areas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.9rem 2.6rem; margin-top: 1.3rem; }
+.perf .areas.four { grid-template-columns: 1fr 1fr; gap: 1.6rem 3.25rem; }
+.perf .pairs, .perf .changes { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem 3.25rem; margin-top: 1.3rem; }
+.perf .changes > div { display: grid; gap: 1.2rem; align-content: start; min-width: 0; }
+.perf .changes h3 { padding-bottom: 0.35rem; border-bottom: 1px solid var(--rule); }
+
+/* A bar chart: a name, a bar of the row's share (--v) of the longest, its number after it. */
+.perf .bars { display: grid; gap: 0.38rem; font: 400 0.95rem/1.3 var(--sans); }
+.perf .bars li { display: grid; grid-template-columns: 5.75rem minmax(0, 1fr); align-items: center; }
+.perf .who { color: var(--ink-2); }
+.perf .track { display: flex; align-items: center; gap: 0.5rem; min-width: 0; border-left: 1px solid var(--rule-strong); }
+.perf .bar { flex: none; width: calc((100% - 6.75rem) * var(--v)); min-width: 2px; height: 1.55rem; border-radius: 0 3px 3px 0; background: var(--other); }
+.perf .bars .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.perf .big .bars { font-size: 1rem; }
+.perf .us .who { color: var(--ink); font-weight: 600; }
+.perf .us .num { font-weight: 700; }
+.perf .us .bar { background: var(--crane); }
+.perf .area .bars, .perf .pair .bars { gap: 0.25rem; font-size: 0.875rem; }
+.perf .area .bar, .perf .pair .bar { height: 1.05rem; width: calc((100% - 5.75rem) * var(--v)); }
+.perf .bars li:hover .bar, .perf .col:hover .stick { filter: brightness(0.9); }
+
+/* The switch: four radio inputs, and a panel for each in every section below them. */
+.perf .pick { position: sticky; top: 0; z-index: 3; margin-top: 2.9rem; padding: 0.7rem 0; background: var(--paper); border-bottom: 1px solid var(--rule); }
+.perf .pick + section { margin-top: 1.8rem; }
+.perf .pick fieldset { display: inline-flex; max-width: 100%; margin: 0; padding: 0; border: 1px solid var(--rule-strong); border-radius: 3px; overflow: hidden; }
+.perf .pick legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.perf .pick label { position: relative; padding: 0.6rem 1rem; font: 500 0.9rem/1 var(--sans); color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.perf .pick label + label { border-left: 1px solid var(--rule-strong); }
+.perf .pick label:hover { color: var(--ink); background: var(--paper-2); }
+.perf .pick input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.perf .pick label:has(:checked) { background: var(--here); color: var(--link); font-weight: 600; }
+.perf .pick label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
+.perf .panel { display: none; }
+.by-measure:has([value="t"]:checked) [data-m="t"], .by-measure:has([value="m"]:checked) [data-m="m"], .by-measure:has([value="i"]:checked) [data-m="i"], .by-measure:has([value="c"]:checked) [data-m="c"] { display: block; }
+
+/* Crane day by day: a column a day (--slots of them), and a dashed line across at each browser's latest value, its name
+   and number beside the plot, moved up or down (--lift) where the two would stand on each other. */
+.perf .days { margin-top: 1.4rem; padding-right: 7.25rem; font: 400 0.875rem/1.3 var(--sans); font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.perf .plot { position: relative; height: 17rem; border-bottom: 1px solid var(--rule-strong); }
+.perf .cols, .perf .names { display: grid; grid-template-columns: repeat(var(--slots), minmax(0, 1fr)); column-gap: 2px; }
+.perf .cols { position: absolute; inset: 0; }
+.perf .col { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 0.2rem; min-width: 0; }
+/* Paper around the digits, not a box: a line across the days stops at them, and a neighbour's bar keeps its edge. */
+.perf .col .num { position: relative; z-index: 2; text-shadow: 2px 0 var(--paper), -2px 0 var(--paper), 0 2px var(--paper), 0 -2px var(--paper), 1px 1px var(--paper), -1px 1px var(--paper), 1px -1px var(--paper), -1px -1px var(--paper); }
+.perf .stick { width: min(100%, 3.25rem); height: calc((100% - 1.6rem) * var(--y)); border-radius: 3px 3px 0 0; background: var(--crane-2); }
+.perf .col.now .stick { background: var(--crane); }
+.perf .col.now .num { color: var(--ink); font-weight: 700; font-size: 1rem; }
+.perf .level { position: absolute; z-index: 1; left: 0; right: 0; bottom: calc((100% - 1.6rem) * var(--y)); border-top: 1.5px dashed var(--ink-2); pointer-events: none; }
+.perf .level span { position: absolute; left: calc(100% + 0.6rem); top: calc(-15.4rem * var(--lift, 0)); transform: translateY(-50%); white-space: nowrap; }
+.perf .level b { color: var(--ink); font-weight: 600; }
+.perf .names { margin-top: 0.4rem; text-align: center; }
+.perf .names .none { opacity: 0.55; }
+.perf .month { margin: 0.1rem 0 0; text-align: center; }
+
+.perf .toolbar { padding: 0 0 0.9rem; border: 0; }
+.perf .toolbar label { display: inline-flex; align-items: center; gap: 0.45rem; }
+.perf .toolbar input[type="checkbox"] { accent-color: var(--crane); margin: 0; }
+.perf .table-wrap { max-height: 34rem; }
+.perf .listing { font: 400 0.875rem/1.4 var(--sans); font-variant-numeric: tabular-nums; }
+.perf .listing thead th { position: sticky; top: 0; z-index: 2; padding: 0.5rem 0.75rem; }
+.perf .listing tbody th { width: auto; white-space: nowrap; }
+.perf .listing tbody th code { overflow-wrap: normal; }
+.perf .tests .u, .perf .tests .na { color: var(--ink-2); }
+.perf .tests .v { min-width: 7rem; padding-bottom: 0.7rem; background: linear-gradient(var(--other), var(--other)) 0.75rem calc(100% - 0.3rem) / calc((100% - 1.5rem) * var(--v)) 4px no-repeat; }
+.perf .tests .us { font-weight: 600; background-image: linear-gradient(var(--crane), var(--crane)); }
+.perf .listing.tests tbody tr:hover > .v { background-color: var(--paper-2); }
+
+.perf .more { margin-top: 1rem; }
+.perf .more > summary { cursor: pointer; font: 600 0.95rem/1.4 var(--sans); }
+.perf .facts { max-width: var(--measure); margin: 0.6rem 0 0; padding-left: 1.15rem; font: 400 0.95rem/1.55 var(--sans); }
+.perf .facts li + li { margin-top: 0.35rem; }
+.perf .facts ~ .cap, .perf .more + .cap { margin-top: 0.9rem; }
+.perf .more p { max-width: var(--measure); font: 400 0.95rem/1.5 var(--sans); color: var(--ink-2); }
+.perf .foot { margin-top: 3rem; }
+.tip { position: fixed; z-index: 20; pointer-events: none; max-width: 19rem; padding: 0.4rem 0.6rem; border: 1px solid var(--rule-strong); border-radius: 3px; background: var(--paper); box-shadow: 0 2px 8px rgb(0 0 0 / 0.14); font: 400 0.85rem/1.4 var(--sans); color: var(--ink-2); }
+.tip b { display: block; color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 68rem) {
+  .perf .areas { grid-template-columns: 1fr 1fr; }
+  .perf .areas:not(.four) figure:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .perf .leads, .perf .pairs, .perf .changes, .perf .areas.four { column-gap: 2rem; }
+}
+@media (max-width: 48rem) {
+  .perf .leads, .perf .areas, .perf .areas.four, .perf .pairs, .perf .changes { grid-template-columns: minmax(0, 1fr); }
+  .perf .pick fieldset { display: flex; }
+  .perf .pick label { flex: 1 1 auto; padding-inline: 0.4rem; text-align: center; }
+  .perf .days { padding-right: 6.3rem; }
+  .perf .col:not(.end) .num, .perf .names li:not(.end) { visibility: hidden; }
+  .perf .col .num { white-space: nowrap; }
+}
+@media (max-width: 23rem) { .perf .pick label { padding-inline: 0.15rem; font-size: 0.8rem; } }
+/* The site stacks a listing's cells on a phone; these tables keep their columns and scroll in their own box. */
+.perf .listing { display: table; } .perf .listing thead { display: table-header-group; } .perf .listing tbody { display: table-row-group; }
+.perf .listing tr, .perf .listing tbody tr { display: table-row; padding: 0; } .perf .listing :is(th, td) { display: table-cell; margin: 0; }
+.perf .listing tr[hidden] { display: none; }
+.perf .listing tbody :is(th, td) { padding: 0.35rem 0.75rem; border-bottom: 1px solid var(--rule); text-align: left; }
+.perf .listing tbody .n, .perf .listing thead .n { text-align: right; color: var(--ink); }
+.perf .listing.tests tbody .v { padding-bottom: 0.7rem; }
+@media (max-width: 48rem) { .perf .listing.tests tbody th { min-width: 9.5rem; max-width: 9.5rem; white-space: normal; } .perf .listing.tests tbody th code { font-size: 0.78rem; overflow-wrap: anywhere; } .perf .tests .v { min-width: 5.5rem; } }
+@media (prefers-reduced-motion: no-preference) { .perf .bar, .perf .stick { transition: filter 120ms ease-out; } }

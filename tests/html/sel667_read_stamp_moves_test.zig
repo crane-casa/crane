@@ -259,8 +259,8 @@ test "a write to an element's state moves the stamp: focus, target, form control
         .{ .id = "p11", .before = blue, .write = "$('p11').hidePopover()", .after = red, .moves = "generation state_changes" },
         .{ .id = "r13", .before = red, .write = "$('v13').muted = true", .after = blue, .moves = "state_changes" },
         .{ .id = "r16", .before = red, .write = "$('s16').selectedIndex = 1", .after = blue, .moves = "state_changes" },
-        .{ .id = "r12", .before = red, .write = "document.designMode = 'on'", .after = blue, .moves = "generation state_changes" },
-        .{ .id = "r12", .before = blue, .write = "document.designMode = 'off'", .after = red, .moves = "generation state_changes" },
+        .{ .id = "r12", .before = red, .write = "document.designMode = 'on'", .after = blue, .moves = "generation" },
+        .{ .id = "r12", .before = blue, .write = "document.designMode = 'off'", .after = red, .moves = "generation" },
     });
     // :hover and :active, from the host's input. The press moves the focus
     // too, off the element that has it: none does here.

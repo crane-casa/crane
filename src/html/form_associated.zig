@@ -583,23 +583,48 @@ const LabelName = struct {
 
 /// The label elements in `element`'s tree whose labeled control is
 /// `element`, in tree order. The list is the caller's.
-pub fn labelsOf(allocator: std.mem.Allocator, element: *Instance) ![]*Instance {
+pub fn labelsOf(allocator: std.mem.Allocator, element: *Instance) error{OutOfMemory}![]*Instance {
+    var found: LinkList = .{};
+    defer found.deinit(allocator);
+    try findLabels(allocator, &found, element);
+    const labels = try allocator.alloc(*Instance, found.len);
+    for (labels, found.slice()) |*label, link| label.* = link.instance;
+    return labels;
+}
+
+const LinkList = @import("dom").live_collections.LinkList;
+
+/// `labelsOf`, to `labels`, which is empty and has room for a few of its own.
+///
+/// A label with a for attribute names its control by the control's ID; one
+/// without has the control in it. So of a control with no ID its ancestors
+/// alone are asked, and of one with an ID each label of the tree, whose
+/// attribute is compared with the ID first.
+pub fn findLabels(allocator: std.mem.Allocator, labels: *LinkList, element: *Instance) error{OutOfMemory}!void {
     const dom = @import("dom");
-    var out: std.ArrayListUnmanaged(*Instance) = .empty;
-    errdefer out.deinit(allocator);
-    const root = dom.instance_bridge.getNodeBase(rootOf(element)) orelse return &.{};
+    const control = dom.instance_bridge.getNodeBase(element) orelse return;
     // Of most elements a word is read, the address of their name.
-    const reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(element)) orelse return &.{};
+    const reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(element)) orelse return;
     const wanted: LabelName = .{};
     var names: dom.descendant_elements.Judged(LabelName) = .{ .filter = &wanted };
+    const id = reader.viewOf(control).idValue();
+    if (id.len == 0) {
+        var ancestor = control.parent_node;
+        while (ancestor) |node| : (ancestor = node.parent_node) {
+            if (node.node_type != NodeBase.ELEMENT_NODE or !names.passes(reader.viewOf(node).name)) continue;
+            if (labeledControl(node.instance()) == element) try labels.append(allocator, &.{.to(node.instance())});
+        }
+        return labels.reverse();
+    }
+    const root = dom.instance_bridge.getNodeBase(rootOf(element)) orelse return;
     // The root is an element in a tree that is in no document.
     var at = if (root.node_type == NodeBase.ELEMENT_NODE) root else dom.descendant_elements.elementAfter(root, root);
     while (at) |node| : (at = dom.descendant_elements.elementAfter(node, root)) {
-        if (!names.passes(reader.viewOf(node).name)) continue;
-        const label = node.instance();
-        if (labeledControl(label) == element) try out.append(allocator, label);
+        const data = reader.viewOf(node);
+        if (!names.passes(data.name)) continue;
+        if (data.findValue(null, "for")) |named| if (!std.mem.eql(u8, named, id)) continue;
+        if (labeledControl(node.instance()) == element) try labels.append(allocator, &.{.to(node.instance())});
     }
-    return out.toOwnedSlice(allocator);
 }
 
 // ============================================================================
@@ -1052,7 +1077,9 @@ pub fn labelsNodeList(element: *Instance) !*Instance {
     return list;
 }
 
-/// HTML 4.10.19: labels returns the same live list. Reuse ElementInternals'
+/// HTML 4.10.19: labels returns the same live list. The one here has an instance:
+/// an isolated world's, a native reader's, and an ElementInternals'; a page's
+/// control keeps its list with none (NodeList `kept_labels`). Reuse ElementInternals'
 /// traced-child cache: the wrapper graph owns an engine-backed list, while
 /// an engine-free control frees the native list at teardown.
 pub const LabelsCache = struct {
@@ -1062,6 +1089,11 @@ pub const LabelsCache = struct {
     traced: bool = false,
 
     const slot: engine.TracedSlot = .{ .name = "labels" };
+
+    /// The list made, while it lives.
+    pub inline fn live(self: *const LabelsCache) ?*Instance {
+        return @import("forms/root.zig").liveChild(self.list, self.generation);
+    }
 
     pub fn get(self: *LabelsCache, element: *Instance) !*Instance {
         if (@import("forms/root.zig").liveChild(self.list, self.generation)) |list| {

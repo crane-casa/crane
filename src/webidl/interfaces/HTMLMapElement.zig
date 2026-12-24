@@ -415,7 +415,7 @@ pub const HTMLMapElement = struct {
         // [SameObject] - Return cached instance
         if (kept_areas(state)) |cached| return cached;
         const value = try HTMLMapElementImpl.get_areas(instance);
-        try @import("dom").same_object_cache.madeCollection(instance, value, "areas", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "areas", .per_miss);
         state.own.cached_areas = value;
         state.own.cached_areas_generation = runtime.SlabAllocator.generationOf(value);
         return value;
