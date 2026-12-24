@@ -1810,7 +1810,7 @@ pub const StyleEngine = struct {
         record.inspector_document = document;
         if (rare.inspector_sheet) |old| old.unref();
         rare.inspector_sheet = record;
-        self.sheetsChanged(document);
+        self.sheetsChangedIn(document, instance_bridge.getNodeBase(document) orelse return error.OutOfMemory);
         return record;
     }
 
@@ -1845,6 +1845,14 @@ pub const StyleEngine = struct {
             self.rare.?.changed.contents = true;
         };
         self.sheets_version +%= 1;
+    }
+
+    /// `record`, a sheet of an element of `document`, whose engine this is, was
+    /// turned on or off, is for other media, or was given an import's sheet.
+    pub fn flagsChanged(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) void {
+        self.contentsChanged(record);
+        self.resourcesChanged();
+        self.askForUpdate(document);
     }
 
     /// The images and fonts that the styles name may be others, whichever style:

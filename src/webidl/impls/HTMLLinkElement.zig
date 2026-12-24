@@ -418,7 +418,7 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
             // The associated CSS style sheet's media follows the attribute.
             if (internal.sheet) |record| {
                 record.setMedia(value orelse "") catch {};
-                if (internal.sheet_document) |document| dom_module.style.sheetsChanged(document);
+                if (internal.sheet_document) |document| dom_module.style.sheetFlagsChanged(document, record);
             }
             if (interfaces.Node.get_ownerDocument(element) catch null) |document| style_sheet_loading.queueBlockingMayHaveEnded(document);
         }

@@ -238,7 +238,7 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u
     // The associated CSS style sheet's media follows the attribute.
     if (internal.sheet) |record| {
         record.setMedia(value orelse "") catch {};
-        if (internal.sheet_document) |document| dom_module.style.sheetsChanged(document);
+        if (internal.sheet_document) |document| dom_module.style.sheetFlagsChanged(document, record);
     }
     if (interfaces.Node.get_ownerDocument(element) catch null) |document| style_sheet_loading.queueBlockingMayHaveEnded(document);
 }
@@ -265,5 +265,5 @@ pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
     const record = internal.sheet orelse return;
     if (record.disabled == value) return;
     record.disabled = value;
-    if (internal.sheet_document) |document| dom_module.style.sheetsChanged(document);
+    if (internal.sheet_document) |document| dom_module.style.sheetFlagsChanged(document, record);
 }
