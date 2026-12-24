@@ -42,6 +42,7 @@
 const std = @import("std");
 const Instance = @import("instance.zig").Instance;
 const DeferredTeardown = @import("gc_integration.zig").DeferredTeardown;
+const DeadObjectStorage = @import("dead_storage.zig").DeadObjectStorage;
 
 /// `T` has the fields `names` and no other: what an `endsPlainly` was written for. One added to `T` does not compile until
 /// it is either asked about there or named as holding nothing.
@@ -68,6 +69,41 @@ pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance, ?*DeferredTear
             return true;
         }
     }.ends;
+}
+
+/// The VTable's `ends_row` for an interface whose generated State is `State`, null when its objects do not end so. What the
+/// levels say stands in the loop itself, and the State's size with it: by one call through a pointer each, the end of a tree
+/// walker that a page dropped was 57 instructions of the levels' two answers and 40 of its storage (GitHub #973).
+pub fn endsRowOf(comptime State: type) ?*const fn ([]const *Instance, *DeadObjectStorage.Keeper, ?*DeferredTeardown) usize {
+    if (comptime !everyLevelAnswers(State)) return null;
+    return &struct {
+        fn end(instances: []const *Instance, keeper: *DeadObjectStorage.Keeper, queue: ?*DeferredTeardown) usize {
+            // (Its own, which nothing that the levels call can reach.)
+            var own = keeper.*;
+            defer keeper.* = own;
+            for (instances, 0..) |instance, ended| {
+                const state: *State = @ptrCast(@alignCast(instance.state));
+                // (`Instance.engineWord`, which asks whether it is a node.)
+                if ((@as([*]align(1) const ?*anyopaque, @ptrCast(state)) - 1)[0] != null) return ended;
+                if (!levelsEnd(State, state)) return ended;
+                levelsLetGo(State, state, queue);
+                if (comptime @import("builtin").mode == .debug) auditPlainEnd(instance);
+                own.keepObjectOf(State, instance, state);
+            }
+            return instances.len;
+        }
+    }.end;
+}
+
+/// Debug builds: the destruction chain of `instance`, about to be freed without it, gives no block back. (A level that is given a
+/// field to end is told so by the compiler: `knowsFields`.)
+pub fn auditPlainEnd(instance: *Instance) void {
+    const deinit = instance.vtable.deinit orelse return;
+    const heap = @import("browser_scope.zig").BrowserScope.ofInstance(instance).existingHeapEngine() orelse return deinit(instance);
+    heap.watchFrees();
+    deinit(instance);
+    const freed = heap.endFreeWatch();
+    if (freed != 0) std.debug.panic("plain_end_of: a {s} was to be freed with no teardown, and its own gave back {d} block(s): a level of its State chain owns something its endsPlainly does not ask about", .{ instance.vtable.name, freed });
 }
 
 /// The VTable's `ends_ahead` for an interface whose generated State is `State`: null when its objects do not end so, or no level says

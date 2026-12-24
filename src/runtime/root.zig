@@ -189,6 +189,8 @@ pub const PlainTeardownShape = @import("plain_teardown_of.zig").Shape;
 pub const plainTeardownLevels = @import("plain_teardown_of.zig").declaringLevels;
 /// What a level's `endsPlainly` begins with (VTable.ends_plainly, GitHub #650).
 pub const endKnowsFields = @import("plain_end_of.zig").knowsFields;
+/// Debug builds: that a plain end leaves the destruction chain nothing to give back.
+pub const auditPlainEnd = @import("plain_end_of.zig").auditPlainEnd;
 pub const FlattenedState = @import("field_merger.zig").FlattenedState;
 
 // GC integration

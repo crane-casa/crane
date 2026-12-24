@@ -94,6 +94,8 @@ pub fn buildVTable(comptime delegates_ptr: anytype, comptime name: []const u8, c
         .plain_teardown = @import("plain_teardown_of.zig").plainTeardownOf(State),
         // Whether one that is no node has nothing to end, when every level answers (GitHub #650).
         .ends_plainly = @import("plain_end_of.zig").endsPlainlyOf(State),
+        // That of a row of them, when they leave their storage with their realm (GitHub #973).
+        .ends_row = comptime if (@import("dead_objects.zig").placeOf(name, State) != 0) @import("plain_end_of.zig").endsRowOf(State) else null,
         // What that end will write, asked for ahead of its turn (GitHub #829).
         .ends_ahead = @import("plain_end_of.zig").endsAheadOf(State),
         // Whether such a one leaves its storage with its realm.

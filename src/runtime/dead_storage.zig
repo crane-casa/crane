@@ -477,6 +477,11 @@ fn StorageOf(comptime Kind: type) type {
                 self.put(node);
             }
 
+            /// `keep` of an object that is no node, whose State's type is known when Crane is compiled. `state`: its State.
+            pub inline fn keepObjectOf(self: *Keeper, comptime StateType: type, inst: *Instance, state: *StateType) void {
+                self.put(.{ .instance = inst, .block = SlabAllocator.restObjectOf(StateType, inst, self.engine, state) });
+            }
+
             /// There is room: the caller takes no more turns than that (`room`).
             inline fn put(self: *Keeper, one: Stored) void {
                 self.next[0] = one;

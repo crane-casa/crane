@@ -283,6 +283,18 @@ pub const SlabAllocator = struct {
         return block;
     }
 
+    /// `restObject` of an object whose State's type is known when Crane is compiled. `state`: its State, which the caller has at hand.
+    pub inline fn restObjectOf(comptime StateType: type, inst: *Instance, engine_of_it: *heap.Engine, state: *StateType) [*]align(16) u8 {
+        const head = comptime headFor(StateType);
+        const bytes = head + @sizeOf(StateType);
+        if (builtin.mode == .debug) invariant.assert(!isNode(inst.vtable) and @intFromPtr(inst.state) == @intFromPtr(state) and inst.vtable.state_size == @sizeOf(StateType) and head == headOf(inst.vtable.state_align), @src());
+        const block: *align(16) [bytes]u8 = @ptrCast(@alignCast(@as([*]u8, @ptrCast(state)) - head));
+        const slot: *Slot = @ptrCast(inst);
+        slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
+        engine_of_it.restPairOf(bytes, @ptrCast(slot), block);
+        return block;
+    }
+
     /// `issueAgain` for an object that is no node, which rested with `block`.
     pub inline fn issueObjectAgain(inst: *Instance, vtable: *const VTable, comptime StateType: type, generation: u64, block: [*]align(16) u8) void {
         const head = comptime headFor(StateType);

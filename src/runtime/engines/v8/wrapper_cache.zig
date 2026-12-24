@@ -294,6 +294,14 @@ pub const Cell = extern struct {
         return if (self.bits.names_anchor) 0 else self.fresh;
     }
 
+    /// Whether a collection took the record's wrapper and that is all there is to say of it: it is no hold's, no box, not
+    /// replaced, not another world's, and its object waits for its end.
+    inline fn waitsForItsEnd(self: *const Cell) bool {
+        const wanted: u32 = comptime @bitCast(Bits{ .in_use = true, .collected = true });
+        const either: u32 = comptime @bitCast(Bits{ .weak_handle = true, .marked = true });
+        return @as(u32, @bitCast(self.bits)) & ~either == wanted;
+    }
+
     /// The record names its wrapper's anchor no more: the anchor is dead, and nothing of it is read.
     fn leaveAnchor(self: *Cell) void {
         if (!self.bits.names_anchor) return;
@@ -1574,9 +1582,75 @@ const Run = struct {
     inline fn endSome(self: *Run, words: []const usize, comptime which: Which, innermost: u32) usize {
         if (words.len == 0 or !self.one(words, 0, which, innermost)) return 0;
         // (One that has something to end is looked at by itself, and the next run begins behind it.)
-        askAhead(words[1..], &self.kind);
-        for (1..words.len) |i| if (!self.one(words, i, which, innermost)) return i;
-        return words.len;
+        if (self.kind.ends_row != null) askForRecords(words[1..]) else askAhead(words[1..], &self.kind);
+        var ended: usize = 1;
+        while (ended < words.len) {
+            if (self.left.room != 0) if (self.kind.ends_row) |ends_row| {
+                ended += self.row(ends_row, words[ended..], which, innermost);
+                if (ended == words.len) break;
+            };
+            if (!self.one(words, ended, which, innermost)) break;
+            ended += 1;
+        }
+        return ended;
+    }
+
+    /// How many objects a row has at the most: as many as a run.
+    const row_most = 64;
+
+    /// End the first of `words`, objects like the one that ended before them, while their realm has room for what they leave
+    /// (`VTable.ends_row`): how many. Fewer than there are when one is not like them, or has something to end: `one` looks at it.
+    ///
+    /// Everything that `endsPlainly` asks of an object is asked here, of each before the first of them ends: the records first, then
+    /// the objects, each of which was asked for while the one before it was looked at.
+    noinline fn row(self: *Run, ends_row: EndsRow, words: []const usize, comptime which: Which, innermost: u32) usize {
+        const kind = self.kind;
+        if (kind.worlds) return 0;
+        const cache = self.cache.?;
+        const most = @min(words.len, self.left.room, row_most);
+        const entries: []const *Cell = @ptrCast(words[0..most]);
+        var objects: [row_most]*runtime.Instance = undefined;
+        var count: usize = 0;
+        for (words[0..most], entries) |word, *of| {
+            if (isWeakArm(word)) break;
+            const entry = of.*;
+            if (entry.cache() != cache or !entry.waitsForItsEnd() or entry.wrapper != null) break;
+            if (which == .fresh and !self.isFresh(entry, innermost)) break;
+            const instance = entry.instance;
+            @prefetch(instance, .{ .rw = .write });
+            objects[count] = instance;
+            count += 1;
+        }
+        const alike = switch (kind.lines) {
+            inline 1...4 => |lines| standAlike(objects[0..count], entries, kind.vtable.?, lines),
+            else => |lines| standAlike(objects[0..count], entries, kind.vtable.?, lines),
+        };
+        const all = objects[0..alike];
+        if (kind.vtable.?.ends_ahead) |ask| for (all) |instance| ask(instance);
+        if (comptime builtin.mode == .debug) for (all) |instance| invariant.assert(!isRealmWindow(instance) and !engineOwns(instance), @src());
+        const ended = ends_row(all, &self.left.keeper, self.left.queue);
+        self.left.room -= @intCast(ended);
+        cache.giveBackRow(entries[0..ended]);
+        return ended;
+    }
+
+    /// How many of `objects`, from the first one on, are of the interface whose vtable is `vtable` and the ones that their records
+    /// `entries` were made for, whose share of the figure is gone and whose teardown has not begun.
+    inline fn standAlike(objects: []const *runtime.Instance, entries: []const *Cell, vtable: *const runtime.VTable, lines: usize) usize {
+        for (objects, entries[0..objects.len], 0..) |instance, entry, i| {
+            // (The byte of the share is that of the object's flags.)
+            if (instance.vtable != vtable or !runtime.SlabAllocator.standsAs(instance, @bitCast(entry.stamp), .{ .wrapped = true, .wrapper_collected = true })) return i;
+            askForState(instance, lines);
+        }
+        return objects.len;
+    }
+
+    /// Whether `entry`'s object was made since the callback that began at `innermost` (`freshStampOf`).
+    inline fn isFresh(self: *const Run, entry: *const Cell, innermost: u32) bool {
+        const stamp = entry.stampOfMaking();
+        if (stamp != 0) return stamp >= innermost;
+        const queue = self.left.queue orelse return false;
+        return queue.madeInCallback(entry.instance, entry.stamp.generation);
     }
 
     /// End the `at`th of `words`, before which all have ended. False, and nothing done, when it is not to end so.
@@ -1586,15 +1660,11 @@ const Run = struct {
         const cache = entry.cache();
         if (cache != self.cache) self.enter(cache, at);
         if (!self.may_be_plain) return false;
-        const queue = self.left.queue;
-        if (which == .fresh) {
-            const stamp = entry.stampOfMaking();
-            if (!(if (stamp != 0) stamp >= innermost else (queue orelse return false).madeInCallback(entry.instance, entry.stamp.generation))) return false;
-        }
+        if (which == .fresh and !self.isFresh(entry, innermost)) return false;
         // (The record's place is written over with the next free one's.)
         const instance = entry.instance;
         const like = self.kind.vtable;
-        if (!endsPlainly(cache, entry, &self.kind, queue)) return false;
+        if (!endsPlainly(cache, entry, &self.kind, self.left.queue)) return false;
         if (self.kind.vtable != like) self.left.close();
         cache.giveBack(entry);
         self.left.take(cache, instance);
@@ -1612,11 +1682,17 @@ const Run = struct {
     }
 };
 
+const EndsRow = std.meta.Child(@FieldType(runtime.VTable, "ends_row"));
+
 /// What the plain ends of one realm's objects of one interface have in common.
 const Kind = struct {
     vtable: ?*const runtime.VTable,
     /// The interface's `VTable.ends_plainly`; null: none of its objects ends so.
     ends: ?*const fn (*runtime.Instance, ?*DeferredTeardown) bool = null,
+    /// Its `VTable.ends_row`; null: its objects leave no storage with their realm.
+    ends_row: ?EndsRow = null,
+    /// How many lines of memory a State's block has, with the word before it.
+    lines: usize = 0,
     /// The realm's Browser has had an isolated world, where an object may have another wrapper.
     worlds: bool = false,
 
@@ -1626,7 +1702,13 @@ const Kind = struct {
     /// Of an object that stands.
     noinline fn become(self: *Kind, instance: *const runtime.Instance) void {
         const vtable = instance.vtable;
-        self.* = .{ .vtable = vtable, .ends = vtable.ends_plainly, .worlds = protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) };
+        self.* = .{
+            .vtable = vtable,
+            .ends = vtable.ends_plainly,
+            .ends_row = vtable.ends_row,
+            .lines = (vtable.state_size + @sizeOf(usize) + line - 1) / line,
+            .worlds = protocol_worlds_mod.realmMayHaveWorlds(instance.ctx),
+        };
     }
 };
 
@@ -1659,15 +1741,17 @@ inline fn isWeakArm(word: usize) bool {
 /// is there to be read whoever has it: what its end asks was asked here too,
 /// some objects ahead of each, and was 60 of the 230 instructions of an event's.
 /// `kind` is that of the object before the first.
+///
+/// (Those of an interface that has an `ends_row` are asked for as they are
+/// looked at, `Run.row`.)
 noinline fn askAhead(words: []const usize, kind: *const Kind) void {
     const entries: []const *Cell = @ptrCast(words);
     const vtable = kind.vtable orelse return;
-    for (words) |word| @prefetch(@as(*allowzero const u8, @ptrFromInt(word)), .{ .rw = .write });
+    askForRecords(words);
     for (words, entries) |word, *entry| if (!isWeakArm(word)) @prefetch(entry.*.instance, .{ .rw = .write });
-    const lines = (vtable.state_size + @sizeOf(usize) + line - 1) / line;
-    switch (lines) {
+    switch (kind.lines) {
         inline 1...6 => |n| askForStates(words, n),
-        else => askForStates(words, lines),
+        else => |n| askForStates(words, n),
     }
     if (vtable.ends_ahead) |ask| for (words, entries) |word, *entry| if (!isWeakArm(word)) {
         const instance = entry.*.instance;
@@ -1677,12 +1761,19 @@ noinline fn askAhead(words: []const usize, kind: *const Kind) void {
     };
 }
 
+inline fn askForRecords(words: []const usize) void {
+    for (words) |word| @prefetch(@as(*allowzero const u8, @ptrFromInt(word)), .{ .rw = .write });
+}
+
 inline fn askForStates(words: []const usize, lines: usize) void {
     const entries: []const *Cell = @ptrCast(words);
-    for (words, entries) |word, *entry| if (!isWeakArm(word)) {
-        const block = @intFromPtr(entry.*.instance.state) -% @sizeOf(usize);
-        for (0..lines) |i| @prefetch(@as(*allowzero const u8, @ptrFromInt(block +% i * line)), .{ .rw = .write });
-    };
+    for (words, entries) |word, *entry| if (!isWeakArm(word)) askForState(entry.*.instance, lines);
+}
+
+/// The State of `instance`, in `lines` lines with the word before it.
+inline fn askForState(instance: *const runtime.Instance, lines: usize) void {
+    const block = @intFromPtr(instance.state) -% @sizeOf(usize);
+    for (0..lines) |i| @prefetch(@as(*allowzero const u8, @ptrFromInt(block +% i * line)), .{ .rw = .write });
 }
 
 /// The same for what `WrapperCache.leaveObject` reads and writes of the objects
@@ -1823,9 +1914,7 @@ fn endPlainly(cache: *WrapperCache, entry: *Cell, torn_down: *TornDown) bool {
 /// that it lets go of is `queue`'s to end when the run is over; null for an
 /// object that ends alone.
 inline fn endsPlainly(cache: *WrapperCache, entry: *Cell, kind: *Kind, queue: ?*DeferredTeardown) bool {
-    const wanted: u32 = @bitCast(Cell.Bits{ .in_use = true, .collected = true });
-    const either: u32 = @bitCast(Cell.Bits{ .weak_handle = true, .marked = true });
-    if (@as(u32, @bitCast(entry.bits)) & ~either != wanted) return false;
+    if (!entry.waitsForItsEnd()) return false;
     const instance = entry.instance;
     if (!runtime.SlabAllocator.standsAs(instance, entry.stamp.generation, .{ .wrapped = true, .wrapper_collected = true })) return false;
     if (instance.vtable != kind.vtable) kind.become(instance);
@@ -1841,17 +1930,11 @@ inline fn endsPlainly(cache: *WrapperCache, entry: *Cell, kind: *Kind, queue: ?*
 }
 
 /// Debug builds: the destruction chain of an object about to be freed without
-/// it gives no block back. (A level that is given a field to end is told so by
-/// the compiler: runtime.endKnowsFields.)
+/// it gives no block back.
 fn auditPlainEnd(entry: *Cell) void {
     const instance = entry.instance;
     invariant.assert(!isRealmWindow(instance) and !engineOwns(instance), @src());
-    const deinit = instance.vtable.deinit orelse return;
-    const heap = runtime.BrowserScope.ofInstance(instance).existingHeapEngine() orelse return deinit(instance);
-    heap.watchFrees();
-    deinit(instance);
-    const freed = heap.endFreeWatch();
-    if (freed != 0) std.debug.panic("wrapper_cache: a {s} was to be freed with no teardown, and its own gave back {d} block(s): a level of its State chain owns something its endsPlainly does not ask about", .{ instance.vtable.name, freed });
+    runtime.auditPlainEnd(instance);
 }
 
 /// The stamp of the object a queued finalizer is for, for the agent's safe
@@ -2826,6 +2909,26 @@ pub const WrapperCache = struct {
         chunk.live -= 1;
         if (was_full) self.listPartial(chunk);
         if (chunk.live == 0) self.releaseIfSpare(chunk);
+    }
+
+    /// `giveBack` of `entries`, a row's: those of one chunk, which lie side by side as the pool issued them, are counted once.
+    fn giveBackRow(self: *Self, entries: []const *Cell) void {
+        var at: usize = 0;
+        while (at < entries.len) {
+            const chunk = Chunk.of(entries[at]);
+            const was_full = chunk.free == null;
+            const first = at;
+            var next = chunk.free;
+            while (at < entries.len and Chunk.of(entries[at]) == chunk) : (at += 1) {
+                const entry = entries[at];
+                @as(*FreeCell, @ptrCast(entry)).* = .{ .wrapper = null, .next = next, .generation = 0, .fresh = 0, .bits = 0 };
+                next = entry;
+            }
+            chunk.free = next;
+            chunk.live -= at - first;
+            if (was_full) self.listPartial(chunk);
+            if (chunk.live == 0) self.releaseIfSpare(chunk);
+        }
     }
 
     /// The pool's memory, at the cache's end: every record was freed.

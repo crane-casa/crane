@@ -4268,6 +4268,18 @@ pub const Engine = struct {
         }
     }
 
+    /// `restPair` for a State's block of `state_bytes`, known when Crane is
+    /// compiled: in a heap that fills with zeros, a store for each 16 of them.
+    pub inline fn restPairOf(self: *Engine, comptime state_bytes: usize, slot: *[instance_slot_bytes]u8, state: *align(16) [state_bytes]u8) void {
+        if (self.config.fill != .zero) return self.restPair(slot, state);
+        state.* = @splat(0);
+        slot[0..instance_fill_bytes].* = @splat(0);
+        if (comptime alloc_log_compiled) {
+            self.noteFree(.objects, @intFromPtr(slot));
+            self.noteFree(.objects, @intFromPtr(state));
+        }
+    }
+
     /// `wakeNode` for the two of an object that is no node, `state_bytes` of
     /// its State's block.
     pub inline fn wakePair(self: *Engine, slot: *align(16) [instance_slot_bytes]u8, comptime state_bytes: usize, state: [*]align(16) u8) void {
