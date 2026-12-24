@@ -400,7 +400,7 @@ pub const SVGRectElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_x(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x", .per_miss);
         state.own.cached_x = value;
         state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -418,7 +418,7 @@ pub const SVGRectElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_y(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y", .per_miss);
         state.own.cached_y = value;
         state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -436,7 +436,7 @@ pub const SVGRectElement = struct {
         // [SameObject] - Return cached instance
         if (kept_width(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_width(instance);
-        try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "width", .per_miss);
         state.own.cached_width = value;
         state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -454,7 +454,7 @@ pub const SVGRectElement = struct {
         // [SameObject] - Return cached instance
         if (kept_height(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_height(instance);
-        try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "height", .per_miss);
         state.own.cached_height = value;
         state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -472,7 +472,7 @@ pub const SVGRectElement = struct {
         // [SameObject] - Return cached instance
         if (kept_rx(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_rx(instance);
-        try @import("dom").same_object_cache.made(instance, value, "rx", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "rx", .per_miss);
         state.own.cached_rx = value;
         state.own.cached_rx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -490,7 +490,7 @@ pub const SVGRectElement = struct {
         // [SameObject] - Return cached instance
         if (kept_ry(state)) |cached| return cached;
         const value = try SVGRectElementImpl.get_ry(instance);
-        try @import("dom").same_object_cache.made(instance, value, "ry", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "ry", .per_miss);
         state.own.cached_ry = value;
         state.own.cached_ry_generation = runtime.SlabAllocator.generationOf(value);
         return value;

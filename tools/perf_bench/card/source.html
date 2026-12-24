@@ -1,12 +1,16 @@
 <!doctype html>
 <!--
-/performance/'s card without its numbers: base.png (1200x630), drawn once in the WPT site's faces.
-The numbers are composited onto it by tools/perf_bench/card.zig from the WPT site's own digit atlas
-(tools/wpt_site/card/atlas.png). The positions below are card.zig's constants (column_right,
-time_baseline, memory_baseline, round_x, round_baseline, common_right, common_baseline): change both together.
-How it was made, and how to remake it: README.md beside this file.
-With ?linux in its URL it draws base-linux.png, the Linux series' card (card.zig Figures.linux:
-column_right_linux, the four Linux browsers, the "Instructions" row, "work" in the progress line).
+/performance/'s two cards, drawn once in the WPT site's faces, without what changes from round to round. The tool
+(tools/perf_bench/card.zig) puts the numbers and the bars on them. The positions below are its constants: change both
+together. How the images were made, and how to remake them: README.md beside this file.
+
+  source.html                 base.png (1200x630), the archived macOS series' card: Crane's time and memory beside each
+                              browser's. Its numbers come from the WPT site's own digit atlas
+                              (tools/wpt_site/card/atlas.png).
+  source.html?linux           base-linux.png (1200x630), the live page's card: two bar charts, wall time and memory.
+  source.html?linux-atlas     atlas-linux.png: the glyphs of that card's numbers, black on white, one per cell; a row for
+                              each cut and each quarter of a pixel a glyph can start at.
+  source.html?linux-metrics   (writes the glyphs' advances into the page, for card.zig)
 -->
 <html lang="en">
 <head>
@@ -17,6 +21,7 @@ column_right_linux, the four Linux browsers, the "Instructions" row, "work" in t
 html, body { margin: 0; padding: 0; background: #fff; }
 svg { display: block; }
 text { font-kerning: none; font-variant-numeric: tabular-nums lining-nums; }
+.kern text { font-kerning: auto; }
 .serif { font-family: "Source Serif 4"; }
 .sans { font-family: "Public Sans"; }
 </style>
@@ -24,17 +29,18 @@ text { font-kerning: none; font-variant-numeric: tabular-nums lining-nums; }
 <body>
 <script>
 const NS = "http://www.w3.org/2000/svg";
-// card.zig's constants.
-const LINUX = location.search.includes("linux");
-const COLUMN_RIGHT = LINUX ? [418, 628, 838, 1048] : [358, 538, 718, 898, 1078];
-const BROWSERS = LINUX ? ["Chrome", "Firefox", "Lightpanda", "Ladybird"] : ["Chrome", "Firefox", "Safari", "Lightpanda", "Ladybird"];
-const TIME_BASELINE = 404, MEMORY_BASELINE = 504;
-const ROUND_BASELINE = 178, SINCE_TIME_RIGHT = 862, SINCE_MEMORY_RIGHT = 1078;
+// Tokens: paper #ffffff, ink #202124, ink-2 #5a5e63, rule #d9dce0 (the WPT site's, light).
+const INK = "#202124", INK_2 = "#5a5e63", RULE = "#d9dce0";
 function svg(w, h) {
   const s = document.createElementNS(NS, "svg");
   s.setAttribute("width", w); s.setAttribute("height", h); s.setAttribute("viewBox", `0 0 ${w} ${h}`);
   document.body.append(s);
   return s;
+}
+function rect(s, x, y, w, h, fill) {
+  const r = document.createElementNS(NS, "rect");
+  for (const [k, v] of Object.entries({ x, y, width: w, height: h, fill })) r.setAttribute(k, v);
+  s.append(r);
 }
 function text(s, x, y, str, cls, size, weight, fill, extra = {}) {
   const t = document.createElementNS(NS, "text");
@@ -45,40 +51,104 @@ function text(s, x, y, str, cls, size, weight, fill, extra = {}) {
   s.append(t);
   return t;
 }
-document.fonts.load('600 40px "Source Serif 4"').then(() => document.fonts.load('400 40px "Source Serif 4"'))
-  .then(() => document.fonts.load('400 20px "Public Sans"')).then(() => document.fonts.ready).then(() => {
-  // Tokens: paper #ffffff, ink #202124, ink-2 #5a5e63, rule #d9dce0 (the WPT site's, light).
-  const s = svg(1200, 630);
-  const bg = document.createElementNS(NS, "rect");
-  bg.setAttribute("width", 1200); bg.setAttribute("height", 630); bg.setAttribute("fill", "#ffffff");
-  s.append(bg);
-  const title = text(s, 80, 112, "", "serif", 46, 620, "#202124");
+function title(s, y, size) {
+  const t = text(s, 80, y, "", "serif", size, 620, INK);
   const a = document.createElementNS(NS, "tspan"); a.textContent = "Crane ";
   const b = document.createElementNS(NS, "tspan"); b.textContent = "Performance"; b.setAttribute("font-weight", 380);
-  title.append(a, b);
+  t.append(a, b);
+}
+
+// The archived series' card (card.zig `render`).
+function macos() {
+  const COLUMN_RIGHT = [358, 538, 718, 898, 1078];
+  const TIME_BASELINE = 404, MEMORY_BASELINE = 504;
+  const ROUND_BASELINE = 178, SINCE_TIME_RIGHT = 862, SINCE_MEMORY_RIGHT = 1078;
+  const s = svg(1200, 630);
+  rect(s, 0, 0, 1200, 630, "#ffffff");
+  title(s, 112, 46);
   // "Round" and its number (composited at round_x = 206 on round_baseline = 178, the small cut: serif 600 40px).
-  text(s, 80, ROUND_BASELINE, "Round", "serif", 40, 400, "#5a5e63");
+  text(s, 80, ROUND_BASELINE, "Round", "serif", 40, 400, INK_2);
   // The progress line (card.zig since_time_right, since_memory_right, on the round's baseline): its
   // numbers composited in the small cut, right-aligned at each edge, each with its "%". A first
   // round's card blanks the whole line (card.zig since_box: x 455..1125, y 140..190).
-  text(s, 460, ROUND_BASELINE, "Since round 0:", "serif", 40, 400, "#5a5e63");
-  text(s, SINCE_TIME_RIGHT - 70, ROUND_BASELINE, LINUX ? "work" : "time", "sans", 24, 500, "#5a5e63", { "text-anchor": "end" });
-  text(s, SINCE_MEMORY_RIGHT - 70, ROUND_BASELINE, "memory", "sans", 24, 500, "#5a5e63", { "text-anchor": "end" });
-  for (const right of [SINCE_TIME_RIGHT, SINCE_MEMORY_RIGHT]) text(s, right + 4, ROUND_BASELINE, "%", "serif", 40, 400, "#5a5e63");
-  text(s, 80, 236, LINUX ? "CRANE’S INSTRUCTIONS AND MEMORY AS A PERCENTAGE OF EACH BROWSER’S" : "CRANE’S TIME AND MEMORY AS A PERCENTAGE OF EACH BROWSER’S", "sans", 21, 600, "#5a5e63", { "letter-spacing": LINUX ? "0.6" : "1.7" });
+  text(s, 460, ROUND_BASELINE, "Since round 0:", "serif", 40, 400, INK_2);
+  text(s, SINCE_TIME_RIGHT - 70, ROUND_BASELINE, "time", "sans", 24, 500, INK_2, { "text-anchor": "end" });
+  text(s, SINCE_MEMORY_RIGHT - 70, ROUND_BASELINE, "memory", "sans", 24, 500, INK_2, { "text-anchor": "end" });
+  for (const right of [SINCE_TIME_RIGHT, SINCE_MEMORY_RIGHT]) text(s, right + 4, ROUND_BASELINE, "%", "serif", 40, 400, INK_2);
+  text(s, 80, 236, "CRANE’S TIME AND MEMORY AS A PERCENTAGE OF EACH BROWSER’S", "sans", 21, 600, INK_2, { "letter-spacing": "1.7" });
   // The common-set line (card.zig common_right = 440, common_baseline = 280, common_box 80,246..1120,296): the count is
   // composited in the small cut, right-aligned at 440; a card with no set blanks the box.
-  text(s, 80, 280, "Geometric means over the", "sans", 22, 500, "#5a5e63");
-  text(s, 452, 280, "workloads every browser ran", "sans", 22, 500, "#5a5e63");
-  const rule = (y) => { const l = document.createElementNS(NS, "rect"); l.setAttribute("x", 80); l.setAttribute("y", y); l.setAttribute("width", 1040); l.setAttribute("height", 1); l.setAttribute("fill", "#d9dce0"); s.append(l); };
-  BROWSERS.forEach((l, i) => text(s, COLUMN_RIGHT[i] + 34, 316, l, "sans", 22, 600, "#202124", { "text-anchor": "end" }));
-  rule(336);
-  text(s, 80, TIME_BASELINE, LINUX ? "Instructions" : "Time", "sans", 26, 500, "#202124");
-  text(s, 80, MEMORY_BASELINE, "Memory", "sans", 26, 500, "#202124");
-  for (const right of COLUMN_RIGHT) for (const y of [TIME_BASELINE, MEMORY_BASELINE]) text(s, right + 4, y, "%", "serif", 40, 400, "#5a5e63");
-  rule(548);
-  text(s, 80, 590, "crane-casa.github.io/crane/performance", "sans", 21, 500, "#202124");
-  text(s, 1120, 590, LINUX ? "On Linux · lower is better" : "Lower is better", "sans", 19, 400, "#5a5e63", { "text-anchor": "end" });
+  text(s, 80, 280, "Geometric means over the", "sans", 22, 500, INK_2);
+  text(s, 452, 280, "workloads every browser ran", "sans", 22, 500, INK_2);
+  ["Chrome", "Firefox", "Safari", "Lightpanda", "Ladybird"].forEach((l, i) => text(s, COLUMN_RIGHT[i] + 34, 316, l, "sans", 22, 600, INK, { "text-anchor": "end" }));
+  rect(s, 80, 336, 1040, 1, RULE);
+  text(s, 80, TIME_BASELINE, "Time", "sans", 26, 500, INK);
+  text(s, 80, MEMORY_BASELINE, "Memory", "sans", 26, 500, INK);
+  for (const right of COLUMN_RIGHT) for (const y of [TIME_BASELINE, MEMORY_BASELINE]) text(s, right + 4, y, "%", "serif", 40, 400, INK_2);
+  rect(s, 80, 548, 1040, 1, RULE);
+  text(s, 80, 590, "crane-casa.github.io/crane/performance", "sans", 21, 500, INK);
+  text(s, 1120, 590, "Lower is better", "sans", 19, 400, INK_2, { "text-anchor": "end" });
+}
+
+// The live page's card (card.zig `renderBars`): the browsers' names in the page's order, a row each. The tool draws the
+// bars, their numbers and the line they stand on, the round at the right of the title and the number of tests.
+const CHART_X = [80, 630], ROW_0 = 252, ROW = 54, CHART_TITLE_BASELINE = 222;
+const BROWSERS = ["Crane", "Chrome", "Firefox", "Ladybird", "Lightpanda"];
+function linux() {
+  document.body.className = "kern";
+  const s = svg(1200, 630);
+  rect(s, 0, 0, 1200, 630, "#ffffff");
+  title(s, 116, 50);
+  rect(s, 80, 150, 1040, 1, RULE);
+  ["Wall time", "Memory used"].forEach((name, c) => {
+    const x = CHART_X[c];
+    const heading = text(s, x, CHART_TITLE_BASELINE, name, "serif", 32, 600, INK);
+    if (c === 1) text(s, x + heading.getComputedTextLength() + 14, CHART_TITLE_BASELINE, "a typical page", "sans", 22, 400, INK_2);
+    BROWSERS.forEach((l, i) => text(s, x, ROW_0 + i * ROW + 29, l, "sans", 23, i ? 400 : 600, i ? INK_2 : INK));
+  });
+  rect(s, 80, 548, 1040, 1, RULE);
+  text(s, 80, 590, "crane-casa.github.io/crane/performance", "sans", 21, 500, INK);
+  text(s, 1120, 590, "On Linux · shorter bars are better", "sans", 20, 400, INK_2, { "text-anchor": "end" });
+}
+
+// The atlas (card.zig `Cut`, `glyphs`): a row a cut and a phase, a cell a glyph; a word is one glyph, as the face sets it.
+const CUTS = [["ours", 25, 700], ["value", 25, 500], ["round", 24, 500], ["note", 22, 400]];
+const GLYPHS = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", ",", "s", "L", "MB", "test", "tests", "Round"];
+const PHASES = 4, CELL_H = 40, ORIGIN = 8, BASELINE = 29;
+const cellWidth = (g) => (g.length === 1 ? 32 : 96);
+function linuxAtlas() {
+  document.body.className = "kern";
+  const s = svg(GLYPHS.reduce((w, g) => w + cellWidth(g), 0), CUTS.length * PHASES * CELL_H);
+  CUTS.forEach(([, size, weight], c) => {
+    for (let p = 0; p < PHASES; p++) {
+      let x = 0;
+      for (const g of GLYPHS) {
+        text(s, x + ORIGIN + p / PHASES, (c * PHASES + p) * CELL_H + BASELINE, g, "sans", size, weight, "#000");
+        x += cellWidth(g);
+      }
+    }
+  });
+}
+function linuxMetrics() {
+  document.body.className = "kern";
+  const s = svg(1200, 630), out = {};
+  for (const [name, size, weight] of CUTS) {
+    const width = (str) => text(s, 0, 200, str, "sans", size, weight, "#000").getComputedTextLength();
+    out[name] = Object.fromEntries(GLYPHS.map((g) => [g, width(g)]));
+    out[name][" "] = width("0 0") - 2 * width("0");
+  }
+  // Where the number of tests starts: after the first chart's heading.
+  out.tests_x = CHART_X[0] + text(s, 0, 200, "Wall time", "serif", 32, 600, "#000").getComputedTextLength() + 14;
+  const pre = document.createElement("pre");
+  pre.id = "metrics";
+  pre.textContent = JSON.stringify(out);
+  document.body.replaceChildren(pre);
+}
+
+const DRAW = { "": macos, linux, "linux-atlas": linuxAtlas, "linux-metrics": linuxMetrics };
+document.fonts.load('600 40px "Source Serif 4"').then(() => document.fonts.load('400 40px "Source Serif 4"'))
+  .then(() => document.fonts.load('400 20px "Public Sans"')).then(() => document.fonts.ready).then(() => {
+  DRAW[location.search.slice(1)]();
   document.title = "ready";
 });
 </script>

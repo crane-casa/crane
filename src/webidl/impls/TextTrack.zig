@@ -78,6 +78,8 @@ pub fn deinit(instance: *runtime.Instance) void {
         state.own._internal = null;
         // A wrapper-held child is freed by the collector, never eagerly here;
         // so are the cues the list keeps, which this teardown never reads.
+        data.cues_keep.endHandOut(instance, cues_slot);
+        data.active_keep.endHandOut(instance, active_slot);
         if (data.cues) |child| data.cues_keep.release(child, severCues);
         if (data.active) |child| data.active_keep.release(child, severCues);
         // The regions' edges go with this track's wrapper.
@@ -162,6 +164,8 @@ fn deactivateCues(data: *InternalState) void {
 }
 /// The text track list of cues, made with its first use and kept: the
 /// track's wrapper keeps it from then on.
+const cues_slot: engine.TracedSlot = .{ .name = "cues" };
+const active_slot: engine.TracedSlot = .{ .name = "activeCues" };
 fn ensureCues(track: *runtime.Instance) !*runtime.Instance {
     const data = internal(track);
     const list = data.cues orelse made: {
@@ -173,7 +177,7 @@ fn ensureCues(track: *runtime.Instance) !*runtime.Instance {
     // Every time (once it succeeded, a flag test): a hand-out whose edge
     // failed leaves the list kept and unwrapped, and the next one tries
     // again rather than handing it out with no edge (lane traceerr1).
-    try data.cues_keep.handOut(track, list, .{ .name = "cues" });
+    try data.cues_keep.handOut(track, list, cues_slot);
     return list;
 }
 fn cueList(track: *runtime.Instance) ?*runtime.Instance {
@@ -289,7 +293,7 @@ pub fn get_activeCues(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     }
     const active = data.active.?;
     // Every read, as `ensureCues` (lane traceerr1).
-    try data.active_keep.handOut(instance, active, .{ .name = "activeCues" });
+    try data.active_keep.handOut(instance, active, active_slot);
     // Drop the cues no longer active (or no longer in the list), then add
     // the active ones: the list keeps its own order. The first read prunes
     // the dead; removing one cue at a time leaves the rest where they were.

@@ -13,6 +13,8 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
+const invariant = @import("invariant");
+const dom = @import("dom");
 const DOMException = interfaces.DOMException;
 
 pub const State = DOMException.State;
@@ -27,18 +29,46 @@ pub const ImplError = error{
 pub const InternalState = struct {
     pub const embedded_in_state = true;
 
-    /// OWNED; "" is not allocated.
+    /// In `room`, or OWNED (`message_owned`); "" is neither.
     message: []const u8 = "",
-    /// One of `names`, by the text there, or OWNED.
+    /// One of `names`, by the text there, or OWNED (`name_owned`): a script's.
     name: []const u8 = "Error",
     code: u16 = 0,
-
-    /// Whether `name` is of the exception's own: a script's.
+    message_owned: bool = false,
     name_owned: bool = false,
+    /// A message of this many bytes or fewer - "The operation was aborted.",
+    /// a line of a page's own - has no block beside the exception's. As many
+    /// as fill the block the State is in.
+    room: [44]u8 = undefined,
 
-    fn release(self: *const InternalState, allocator: std.mem.Allocator) void {
-        if (self.message.len > 0) allocator.free(self.message);
+    comptime {
+        // With the engine's word and `_internal`, two words, a block of 96 bytes.
+        std.debug.assert(@sizeOf(InternalState) == 80);
+    }
+
+    fn release(self: *InternalState, allocator: std.mem.Allocator) void {
+        if (self.message_owned) allocator.free(self.message);
         if (self.name_owned) allocator.free(self.name);
+        self.message = "";
+        self.message_owned = false;
+        self.name = "Error";
+        self.name_owned = false;
+        self.code = 0;
+    }
+
+    /// runtime.VTable.ends_plainly: all it may hold are the two texts, each
+    /// in a block that nothing else names (`letGo`).
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "message", "name", "code", "message_owned", "name_owned", "room" });
+        }
+        return true;
+    }
+
+    pub fn letGo(state: anytype, _: ?*runtime.gc.DeferredTeardown, instance: *runtime.Instance) void {
+        const self: *InternalState = &state._embedded;
+        if (self.message_owned or self.name_owned) self.release(runtime.allocatorOf(instance));
     }
 };
 
@@ -66,29 +96,45 @@ pub fn call_constructor(instance: *runtime.Instance, message: webidl.Opt(runtime
     try initializeException(instance, if (name.was_passed) name.value.asSlice() else "Error", if (message.was_passed) message.value.asSlice() else "");
 }
 
+/// `new DOMException(message, name)` of a page's, whose arguments are none or
+/// strings: the same object, made of their texts where the binding has them
+/// (codegen direct_members.zig `constructors`). The binding gives it its
+/// `stack`.
+pub fn direct_constructor(realm: runtime.Context, message: ?*const dom.CallText, name: ?*const dom.CallText) error{AskGeneric}!*runtime.Instance {
+    const instance = DOMException.init(realm.allocator, realm) catch return error.AskGeneric;
+    initializeException(instance, if (name) |given| given.bytes() else "Error", if (message) |given| given.bytes() else "") catch {
+        runtime.gc.releaseFailedConstruction(instance);
+        return error.AskGeneric;
+    };
+    return instance;
+}
+
 pub fn installHooks() void {
-    @import("dom").dom_exceptions.install(.{ .initialize = initializeException });
+    dom.dom_exceptions.install(.{ .initialize = initializeException });
 }
 
 /// Set `instance`'s name and message (and so its legacy code): the
 /// constructor's steps 1-2, the deserialization steps' 1-2, and every
-/// exception the platform makes (dom.dom_exceptions).
+/// exception the platform makes (dom.dom_exceptions). BORROWS both texts.
 fn initializeException(instance: *runtime.Instance, name: []const u8, message: []const u8) !void {
     const internal = Own.get(instance) orelse return error.InvalidStateError;
-    const allocator = runtime.allocatorOf(instance);
-    var made: InternalState = .{};
-    if (message.len > 0) made.message = try allocator.dupe(u8, message);
-    errdefer made.release(allocator);
-    if (names.getIndex(name)) |known| {
-        made.name = names.keys()[known];
-        made.code = names.values()[known];
+    // Set once per exception.
+    invariant.assert(internal.message.len == 0 and !internal.name_owned, @src());
+    if (message.len <= internal.room.len) {
+        @memcpy(internal.room[0..message.len], message);
+        internal.message = internal.room[0..message.len];
     } else {
-        made.name = try allocator.dupe(u8, name);
-        made.name_owned = true;
+        internal.message = try runtime.allocatorOf(instance).dupe(u8, message);
+        internal.message_owned = true;
     }
-    // Set once per exception; a second setting replaces the first, freed.
-    internal.release(allocator);
-    internal.* = made;
+    // (Out of memory from here, the message goes with the exception.)
+    if (names.getIndex(name)) |known| {
+        internal.name = names.keys()[known];
+        internal.code = names.values()[known];
+    } else {
+        internal.name = try runtime.allocatorOf(instance).dupe(u8, name);
+        internal.name_owned = true;
+    }
 }
 
 // ============================================================================
@@ -134,28 +180,25 @@ pub fn deserializationSteps(serialized: *runtime.DeserializationRecord, value: *
     try initializeException(value, name, message);
 }
 
-/// Getter for name
-/// Returns the error name (e.g., "NotSupportedError", "InvalidStateError")
-/// Note: Returns owned DOMString - interface layer will free after V8 conversion.
-pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = Own.get(instance) orelse return error.InvalidStateError;
-    if (!internal.name_owned) return runtime.DOMString.initInterned(internal.name);
-    return try runtime.DOMString.initDupe(instance.ctx.allocator, internal.name);
+// Its attributes are direct members (codegen direct_members.zig), and nothing
+// else: what a page reads of every exception that it catches,
+// `if (e.name === 'AbortError') return;`. The texts are BORROWED of the
+// exception.
+
+/// "Return this's name": "NotSupportedError", "InvalidStateError".
+pub fn direct_name(state: *const State) []const u8 {
+    return state._embedded.name;
 }
 
-/// Getter for message
-/// Returns the error message
-/// Note: Returns owned DOMString - interface layer will free after V8 conversion.
-pub fn get_message(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = Own.get(instance) orelse return error.InvalidStateError;
-    return try runtime.DOMString.initDupe(instance.ctx.allocator, internal.message);
+/// "Return this's message."
+pub fn direct_message(state: *const State) []const u8 {
+    return state._embedded.message;
 }
 
-/// Getter for code
-/// Returns the legacy error code (0 for newer error names)
-pub fn get_code(instance: *runtime.Instance) anyerror!u16 {
-    const internal = Own.get(instance) orelse return error.InvalidStateError;
-    return internal.code;
+/// "Return the legacy code indicated in the DOMException names table for this's
+/// name, or 0 if no such entry exists in the table."
+pub fn direct_code(state: *const State) u16 {
+    return state._embedded.code;
 }
 
 /// The names WebIDL gives (2.8.1, the error names table), each with its legacy

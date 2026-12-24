@@ -534,6 +534,8 @@ pub const HTMLOutputElement = struct {
         return try HTMLOutputElementImpl.get_validationMessage(instance);
     }
 
+    pub const kept_labels = HTMLOutputElementImpl.kept_labels;
+
     pub fn get_labels(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_labels) @compileError("HTMLOutputElementImpl declares no get_labels: HTMLOutputElement.labels is not implemented");
         return try HTMLOutputElementImpl.get_labels(instance);
@@ -596,5 +598,14 @@ pub const HTMLOutputElement = struct {
         .call_reportValidity = @hasDecl(HTMLOutputElementImpl, "call_reportValidity"),
         .call_checkValidity = @hasDecl(HTMLOutputElementImpl, "call_checkValidity"),
         .call_constructor = @hasDecl(HTMLOutputElementImpl, "call_constructor"),
+    };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_labels", "NodeList", "own_list_object", "", 11 },
     };
 };

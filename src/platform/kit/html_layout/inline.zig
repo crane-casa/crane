@@ -65,7 +65,8 @@ const Piece = struct {
 
 pub const Lines = struct {
     height: f64 = 0,
-    first_baseline: ?f64 = null,
+    /// The first line's, or the last one's (block.Available.baseline).
+    baseline: ?f64 = null,
     /// A line box that is not zero-height (9.4.2): text, an atomic inline,
     /// a forced break, or an inline box with margins, borders or padding at its
     /// start or end.
@@ -90,9 +91,38 @@ const Collector = struct {
     container_width: f64,
     /// There is a `block` piece.
     has_block: bool = false,
+    /// The last word, space or atomic inline that what comes next may be on a
+    /// line with, and the nearest box around both (`meets`).
+    last: ?usize = null,
+    around: Index = box_tree.none,
 
     fn emit(self: *Collector, piece: Piece) Allocator.Error!void {
         try self.pieces.append(self.allocator, piece);
+        switch (piece.kind) {
+            .forced_break, .block => self.last = null,
+            else => {},
+        }
+    }
+
+    /// The last piece is a word, a space or an atomic inline of box `parent`.
+    fn stands(self: *Collector, parent: Index) void {
+        self.last = self.pieces.items.len - 1;
+        self.around = parent;
+    }
+
+    /// A word or, if `atomic`, an atomic inline comes next. A line may break
+    /// before and after an atomic inline (CSS Text 3 5.1), where "the white-space
+    /// property on the nearest common ancestor" of what is on both sides has it
+    /// wrap; between two words nothing but the text itself says so.
+    fn meets(self: *Collector, atomic: bool) void {
+        const before = &self.pieces.items[self.last orelse return];
+        if (!atomic and before.kind != .atomic) return;
+        if (self.ctx.tree.get(self.around).style.text_wrap_mode == .wrap) before.break_after = true;
+    }
+
+    /// Inline box `child` of box `parent` ends.
+    fn leaves(self: *Collector, child: Index, parent: Index) void {
+        if (self.around == child) self.around = parent;
     }
 
     fn collect(self: *Collector, parent: Index) Allocator.Error!void {
@@ -140,6 +170,7 @@ const Collector = struct {
                     try self.emit(.{ .kind = .open, .box = child, .width = c.margin[left] + border[left] + c.padding[left] });
                     try self.collect(child);
                     try self.emit(.{ .kind = .close, .box = child, .width = c.margin[right] + border[right] + c.padding[right] });
+                    self.leaves(child, parent);
                 },
                 // Laid out where the lines before it end (`Breaker`).
                 .block, .anonymous_block => {
@@ -150,7 +181,9 @@ const Collector = struct {
                 .atomic_inline => {
                     _ = try block.layoutBlockLevel(self.ctx, child, .{ .width = self.container_width, .height = self.available.height }, .shrink);
                     const a = tree.get(child);
-                    try self.emit(.{ .kind = .atomic, .box = child, .width = a.width + a.margin[left] + a.margin[right], .break_after = true });
+                    self.meets(true);
+                    try self.emit(.{ .kind = .atomic, .box = child, .width = a.width + a.margin[left] + a.margin[right] });
+                    self.stands(parent);
                     self.after_space = false;
                 },
             }
@@ -190,7 +223,10 @@ const Collector = struct {
                 if (word_start) |s| try self.word(index, font, data[s..i], false);
                 word_start = null;
                 if (collapse) {
-                    if (!self.after_space) try self.emit(.{ .kind = .space, .box = index, .width = font.width(" "), .collapsible = true, .break_after = wrap });
+                    if (!self.after_space) {
+                        try self.emit(.{ .kind = .space, .box = index, .width = font.width(" "), .collapsible = true, .break_after = wrap });
+                        self.stands(box.parent);
+                    }
                     self.after_space = true;
                 } else {
                     const width = if (cp == '\t') 8 * font.width(" ") else font.width(" ");
@@ -198,6 +234,7 @@ const Collector = struct {
                     // with a break after it (CSS Text 3 3, `break-spaces`).
                     const letter = style.white_space_collapse == .break_spaces;
                     try self.emit(.{ .kind = if (letter) .word else .space, .box = index, .width = width, .break_after = wrap, .hangs = wrap and !letter });
+                    self.stands(box.parent);
                     self.after_space = false;
                 }
                 i += n;
@@ -225,7 +262,9 @@ const Collector = struct {
 
     fn word(self: *Collector, index: Index, font: Font, slice: []const u8, break_after: bool) Allocator.Error!void {
         if (slice.len == 0) return;
+        self.meets(false);
         try self.emit(.{ .kind = .word, .box = index, .width = font.width(slice), .break_after = break_after });
+        self.stands(self.ctx.tree.get(index).parent);
         self.after_space = false;
     }
 };
@@ -321,7 +360,7 @@ noinline fn inLines(collector: *const Collector, index: Index, top_separated: bo
         .parent_top = parent_top,
     };
     try breaker.breakLines(pieces, &lines, style_mod.resolveOr(container.style.text_indent, breaker.width, 0));
-    for (lines.items) |*line| try place(ctx, index, pieces, line);
+    for (lines.items) |*line| try place(ctx, index, breaker.width, pieces, line);
     try collectFragments(ctx, scratch, index, pieces, lines.items);
     if (collector.has_block) breaker.result.flow = breaker.stack.finish();
     return breaker.result;
@@ -398,17 +437,16 @@ fn baselineOn(line: *const Line, alignment: Align, above: f64, below: f64) f64 {
     };
 }
 
-/// An atomic inline's baseline from its top margin edge: its first line's
-/// for an inline-block with line boxes that is no scroll container (CSS 2
-/// 10.8.1; one with `overflow: clip` keeps it, as in Chrome and Firefox), else
-/// its bottom margin edge.
+/// An atomic inline's baseline from its top margin edge: its own
+/// (`Box.baseline`) where it has one and is no scroll container (CSS 2 10.8.1;
+/// one with `overflow: clip` keeps it, as in Chrome and Firefox, and one whose
+/// `baseline-source` names it), else its bottom margin edge. A form control has
+/// its text's whatever its overflow is, as in the three browsers.
 fn atomicBaseline(a: *const Box) f64 {
     const outer = a.height + a.margin[top] + a.margin[bottom];
-    if (a.replaced != .no) return outer;
-    const visible = a.style.overflow_x == .visible and a.style.overflow_y == .visible;
-    if (!visible and style_mod.isScrollContainer(a.style)) return outer;
-    if (a.baselineOrNull()) |b| return a.margin[top] + b;
-    return outer;
+    const b = a.baselineOrNull() orelse return outer;
+    if (a.replaced == .no and !a.html_role.isButton() and a.style.baseline_source == .auto and style_mod.isScrollContainer(a.style)) return outer;
+    return a.margin[top] + b;
 }
 
 /// Line breaking (CSS Text 3 5) into the bands beside the floats, a line at a
@@ -449,12 +487,7 @@ const Breaker = struct {
     /// The band of a line whose top is `y` below the container's content
     /// box's top: its left edge and right edge, from that content box.
     fn band(self: *const Breaker, y: f64) struct { f64, f64 } {
-        const floats = self.available.floats orelse return .{ 0, self.width };
-        if (floats.count == 0) return .{ 0, self.width };
-        const x0 = self.available.bfc_x;
-        const y0 = self.available.bfc_y + y;
-        const l, const r = floats.band(y0, y0 + @max(self.line_estimate, 1), x0, x0 + self.width);
-        return .{ l - x0, @max(l - x0, r - x0) };
+        return bandAt(self.available, self.width, self.line_estimate, y);
     }
 
     /// Where the line after `piece`, which ends a line, starts at the
@@ -490,7 +523,7 @@ const Breaker = struct {
     fn restOfWord(pieces: []const Piece, at: usize) f64 {
         var width: f64 = 0;
         for (pieces[at + 1 ..]) |*p| switch (p.kind) {
-            .word => {
+            .word, .atomic => {
                 width += p.width;
                 if (p.break_after) break;
             },
@@ -499,7 +532,7 @@ const Breaker = struct {
                 width += p.width;
             },
             .open, .close => width += p.width,
-            .atomic, .forced_break, .block => break,
+            .forced_break, .block => break,
             .out_of_flow => {},
         };
         return width;
@@ -626,15 +659,11 @@ const Breaker = struct {
                             // the current line before a floated box is reflowed
                             // in the same line on the other side of the float."
                             if (!has_content and !stays and self.wraps and band_right - band_left < self.width - 0.001) {
-                                const word = x + p.width + if (p.kind == .atomic or p.break_after) 0 else restOfWord(pieces, i);
+                                const word = x + p.width + if (p.break_after) 0 else restOfWord(pieces, i);
                                 if (word > band_right + 0.001) if (self.below(y)) |lower| {
                                     y = lower;
                                     continue :line;
                                 };
-                            }
-                            // A break before an atomic inline.
-                            if (p.kind == .atomic and has_content and i > start) {
-                                if (last_break == null or last_break.? < i - 1) last_break = i - 1;
                             }
                             if (has_content and x + p.width > band_right + 0.001 and last_break != null and last_break.? + 1 > start) {
                                 end = last_break.? + 1;
@@ -708,8 +737,9 @@ const Breaker = struct {
             const last = &lines.items[lines.items.len - 1];
             if (!last.visible) last.top = c.y;
         }
-        if (self.result.first_baseline == null) if (c.baselineOrNull()) |b| {
-            self.result.first_baseline = c.y + b;
+        const asked = self.available.baseline;
+        if ((self.result.baseline == null or asked != .first) and !(asked == .last_line and block.isOfTable(c.style))) if (c.baselineOrNull()) |b| {
+            self.result.baseline = c.y + b;
         };
         try lines.append(self.allocator, .{ .start = at, .end = at + 1, .width = self.width, .room = self.width, .top = c.y, .height = c.height, .visible = true, .block = true });
     }
@@ -795,34 +825,20 @@ const Breaker = struct {
                 else => {},
             }
             if (p.skipped) continue;
+            if (!visible) visible = shows(tree, p);
             switch (p.kind) {
-                .word => visible = true,
-                .space => if (!p.collapsible) {
-                    visible = true;
-                },
-                .forced_break => visible = true,
-                // One with an edge at its start or its end makes a line, as in
-                // the three browsers and CSS Inline 3 2.1 ("inline-axis
-                // margins, padding, or borders"); one with an edge above or
-                // below alone makes none.
                 .open => {
                     const b = tree.get(p.box);
                     const m = metricsOf(b.style, Font.of(b.style));
                     extent.add(alignOf(tree, p.box, m.above, m.below), m.above, m.below);
-                    if (hasEdge(b, left)) visible = true;
-                },
-                .close => if (hasEdge(tree.get(p.box), right)) {
-                    visible = true;
                 },
                 .atomic => {
-                    visible = true;
                     const a = tree.get(p.box);
                     const outer_height = a.height + a.margin[top] + a.margin[bottom];
                     const base = atomicBaseline(a);
                     extent.add(alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
                 },
-                // A block has a line of its own (`placeBlock`).
-                .out_of_flow, .block => {},
+                .word, .space, .forced_break, .close, .out_of_flow, .block => {},
             }
         }
         if (!visible) return;
@@ -835,33 +851,83 @@ const Breaker = struct {
         line.baseline = extent.above;
         self.result.has_lines = true;
         self.result.lines_end = line.top + line.height;
-        if (self.result.first_baseline == null) self.result.first_baseline = line.top + line.baseline;
+        if (self.result.baseline == null or self.available.baseline != .first) self.result.baseline = line.top + line.baseline;
     }
 };
+
+/// Whether a line with `p` on it is one that is seen (CSS 2 9.4.2).
+fn shows(tree: *const Tree, p: *const Piece) bool {
+    if (p.skipped) return false;
+    return switch (p.kind) {
+        .word, .atomic, .forced_break => true,
+        .space => !p.collapsible,
+        // One with an edge at its start or its end makes a line, as in the three
+        // browsers and CSS Inline 3 2.1 ("inline-axis margins, padding, or
+        // borders"); one with an edge above or below alone makes none.
+        .open => hasEdge(tree.get(p.box), left),
+        .close => hasEdge(tree.get(p.box), right),
+        // A block has a line of its own (`placeBlock`).
+        .out_of_flow, .block => false,
+    };
+}
+
+/// The room beside the floats for a line `height` high at `y` in a container
+/// `width` wide, from its content box: left and right edge.
+fn bandAt(available: block.Available, width: f64, height: f64, y: f64) struct { f64, f64 } {
+    const floats = available.floats orelse return .{ 0, width };
+    if (floats.count == 0) return .{ 0, width };
+    const x0 = available.bfc_x;
+    const y0 = available.bfc_y + y;
+    const l, const r = floats.band(y0, y0 + @max(height, 1), x0, x0 + width);
+    return .{ l - x0, @max(l - x0, r - x0) };
+}
+
+/// Where an inline box is, from the content box of its block container of
+/// `style`, that is alone on a line at `y`: beside the floats, after the indent,
+/// where `text-align` has a line of no width. A box of no size, it is the static
+/// position of a positioned one: its left edge, or its right one in a
+/// right-to-left container.
+pub fn aloneOnLine(style: *const LayoutStyle, available: block.Available, y: f64) f64 {
+    const band_left, const band_right = bandAt(available, available.width, style_mod.lineHeight(style, Font.of(style)), y);
+    const indent = style_mod.resolveOr(style.text_indent, available.width, 0);
+    const at = band_left + aligned(style, band_right - band_left - indent);
+    return if (style.direction == .rtl) at else at + indent;
+}
+
+/// How far to the right `text-align` moves what is on a line of a container of
+/// `style` that has `slack` left.
+fn aligned(style: *const LayoutStyle, slack: f64) f64 {
+    const rtl = style.direction == .rtl;
+    // Contents too long for the line "are start-aligned: any content that
+    // doesn't fit overflows the line box's end edge" (CSS Text 3 6.1).
+    if (slack < 0) return if (rtl) slack else 0;
+    return switch (style.text_align) {
+        .right => slack,
+        .center => slack / 2,
+        .end => if (rtl) 0 else slack,
+        .start, .match_parent, .justify => if (rtl) slack else 0,
+        .left => 0,
+    };
+}
 
 /// Whether inline box `b` has a margin, a border or a padding on `side`.
 fn hasEdge(b: *const Box, side: usize) bool {
     return b.margin[side] != 0 or b.border()[side] != 0 or b.padding[side] != 0;
 }
 
-/// Positions on `line`: x by text-align, each piece's line, atomic boxes'
-/// positions.
-fn place(ctx: *block.Context, index: Index, pieces: []Piece, line: *const Line) Allocator.Error!void {
+/// Positions on `line` of block container `index`, which is `width` wide: x by
+/// text-align, each piece's line, atomic boxes' positions.
+fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *const Line) Allocator.Error!void {
     // `Breaker.placeBlock` put the block there: `text-align` does not move it.
     if (line.block) return;
     const tree = ctx.tree;
     const container = tree.get(index);
-    const slack = line.room - (line.width - line.left);
-    // Contents too long for the line "are start-aligned: any content that
-    // doesn't fit overflows the line box's end edge" (CSS Text 3 6.1).
-    const shift: f64 = if (slack < 0) (if (container.style.direction == .rtl) slack else 0) else switch (container.style.text_align) {
-        .right => slack,
-        .center => slack / 2,
-        .end => if (container.style.direction == .ltr) slack else 0,
-        .start, .match_parent, .justify => if (container.style.direction == .rtl) slack else 0,
-        .left => 0,
-    };
-    for (pieces[line.start..line.end]) |*p| {
+    const shift = aligned(container.style, line.room - (line.width - line.left));
+    const rtl = container.style.direction == .rtl;
+    // Whether something shows on the line before piece `asked`.
+    var shown = false;
+    var asked = line.start;
+    for (pieces[line.start..line.end], line.start..) |*p, i| {
         p.x += shift;
         switch (p.kind) {
             .atomic => {
@@ -874,7 +940,18 @@ fn place(ctx: *block.Context, index: Index, pieces: []Piece, line: *const Line) 
             .out_of_flow => {
                 const o = tree.get(p.box);
                 switch (o.out_of_flow) {
-                    .absolute, .fixed, .fixed_held => try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top }),
+                    // Where its first box would be, had it not been positioned
+                    // (CSS 2 10.3.7, 10.6.4): an inline one here on the line, a
+                    // block's under what the line has before it, at the left.
+                    .absolute, .fixed, .fixed_held => if (o.style.display.was_inline) {
+                        // What the line has before it is at its right in a
+                        // right-to-left one.
+                        const x = if (rtl) line.left + line.width + 2 * shift - p.x else p.x;
+                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = x, .y = line.top, .from_right = rtl });
+                    } else {
+                        while (!shown and asked < i) : (asked += 1) shown = shows(tree, &pieces[asked]);
+                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(container.style, width), .y = if (shown) line.top + line.height else line.top, .from_right = rtl });
+                    },
                     // Placed as the lines were built (Breaker).
                     .float_left, .float_right => {},
                     .no => {},
@@ -1061,17 +1138,21 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
     var flat: std.ArrayList(Piece) = .empty;
     try flatten(ctx, level.allocator(), index, &flat);
     var line: f64 = 0;
+    // Since the last place where a line may break.
     var run: f64 = 0;
     var at_line_start = true;
+    // The space that ends the line, and the run: it hangs.
     var trailing_space: f64 = 0;
+    var run_space: f64 = 0;
     for (flat.items) |p| {
         switch (p.kind) {
             .forced_break, .block => {
                 out.max = @max(out.max, line - trailing_space);
                 line = 0;
                 trailing_space = 0;
-                out.min = @max(out.min, run);
+                out.min = @max(out.min, run - run_space);
                 run = 0;
+                run_space = 0;
                 at_line_start = true;
                 if (p.kind == .block) {
                     out.max = @max(out.max, p.width);
@@ -1082,40 +1163,44 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
                 if (p.collapsible and at_line_start) continue;
                 line += p.width;
                 trailing_space = if (p.collapsible) p.width else 0;
-                out.min = @max(out.min, run);
-                run = 0;
+                if (p.break_after) {
+                    out.min = @max(out.min, run - run_space);
+                    run = 0;
+                    run_space = 0;
+                } else {
+                    run += p.width;
+                    run_space = trailing_space;
+                }
             },
-            .word, .open, .close => {
+            .word, .atomic, .open, .close => {
                 line += p.width;
-                run += p.width;
-                if (p.kind == .word) {
+                run += if (p.kind == .atomic) p.x else p.width;
+                if (p.kind == .word or p.kind == .atomic) {
                     at_line_start = false;
                     trailing_space = 0;
+                    run_space = 0;
                 }
                 if (p.break_after) {
                     out.min = @max(out.min, run);
                     run = 0;
                 }
             },
-            .atomic => {
-                out.min = @max(out.min, run);
-                run = 0;
+            // A float stands beside the line, and alone where there is no room.
+            .out_of_flow => {
                 line += p.width;
-                out.min = @max(out.min, p.width);
-                at_line_start = false;
-                trailing_space = 0;
+                out.min = @max(out.min, p.x);
             },
-            .out_of_flow => {},
         }
     }
     out.max = @max(out.max, line - trailing_space);
-    out.min = @max(out.min, run);
+    out.min = @max(out.min, run - run_space);
     _ = tree;
     return out;
 }
 
-/// The pieces of `index`'s inline content, for intrinsic sizes: atomic
-/// inlines by their max-content contribution.
+/// The pieces of `index`'s inline content, for intrinsic sizes: an atomic
+/// inline, a float and a block with its max-content contribution as its width,
+/// and its min-content one in `x`, which is no place here.
 fn flatten(ctx: *block.Context, scratch: Allocator, index: Index, out: *std.ArrayList(Piece)) Allocator.Error!void {
     var collector: Collector = .{ .ctx = ctx, .allocator = scratch, .available = .{ .width = 0, .height = null }, .container_width = 0 };
     try flattenInto(&collector, index);
@@ -1130,7 +1215,7 @@ fn flattenInto(collector: *Collector, parent: Index) Allocator.Error!void {
         if (c.out_of_flow != .no) {
             if (c.out_of_flow == .float_left or c.out_of_flow == .float_right) {
                 const outer = try block.intrinsicOuter(collector.ctx, child);
-                try collector.emit(.{ .kind = .atomic, .box = child, .width = outer.max });
+                try collector.emit(.{ .kind = .out_of_flow, .box = child, .width = outer.max, .x = outer.min });
             }
             continue;
         }
@@ -1146,16 +1231,18 @@ fn flattenInto(collector: *Collector, parent: Index) Allocator.Error!void {
                 try collector.emit(.{ .kind = .open, .box = child, .width = (margins[left] orelse 0) + c.style.border[left] + pad[left] });
                 try flattenInto(collector, child);
                 try collector.emit(.{ .kind = .close, .box = child, .width = (margins[right] orelse 0) + c.style.border[right] + pad[right] });
+                collector.leaves(child, parent);
             },
             .block, .anonymous_block => {
                 const outer = try block.intrinsicOuter(collector.ctx, child);
-                // Its least width in `x`, which is no place here.
                 try collector.emit(.{ .kind = .block, .box = child, .width = outer.max, .x = outer.min });
                 collector.after_space = true;
             },
             .atomic_inline => {
                 const outer = try block.intrinsicOuter(collector.ctx, child);
-                try collector.emit(.{ .kind = .atomic, .box = child, .width = outer.max, .break_after = true });
+                collector.meets(true);
+                try collector.emit(.{ .kind = .atomic, .box = child, .width = outer.max, .x = outer.min });
+                collector.stands(parent);
                 collector.after_space = false;
             },
         }

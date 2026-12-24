@@ -706,7 +706,8 @@ const Frame = struct {
             .quirks = pending.quirks,
             .frame = self,
         };
-        const walked = resolver.substituteWithTaint(pending.nodes, false) catch |err| switch (err) {
+        var pair: [2]substitution.Node = undefined;
+        const walked = resolver.substituteWithTaint(pending.tree(&pair), false) catch |err| switch (err) {
             error.Invalid => return null,
             else => |e| return e,
         };

@@ -5,7 +5,9 @@
 //! INDEXED interceptor's enumerator, then lists the own strings and symbols (CollectOwnPropertyNames), and asks the
 //! NAMED interceptor's enumerator last: the names came after script's own properties. So the indexed enumerator answers
 //! the names too, behind the indices: AddKeys takes a String there as it takes a Number, and the named enumerator's
-//! names, listed a second time, change nothing (the keys are an ordered set).
+//! names, listed a second time, change nothing (the keys are an ordered set). Except for a name that is an array index
+//! (`<p 7=x>`): AddKeys makes it a Number there, and a String of the named enumerator's would be a second key, so that
+//! one leaves such a name out (GitHub #966).
 //!
 //! A collection asked for its enumerable keys only (Object.keys, for-in, JSON.stringify) goes another way:
 //! KeyAccumulator::FilterForEnumerableProperties goes over the answered array from its first element, CHECKs that each

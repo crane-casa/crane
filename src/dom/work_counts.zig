@@ -28,6 +28,8 @@ pub const Counts = struct {
     xpath_nodes: u64 = 0,
     /// XPath expressions compiled from their text (xpath/parser.zig).
     xpath_compiles: u64 = 0,
+    /// Lists that were looked for in the tree: a collection's elements (HTMLCollection), a control's labels (NodeList).
+    lists_filled: u64 = 0,
     /// Hrefs of links that a getter parsed (hyperlink_url.zig).
     link_urls_parsed: u64 = 0,
     /// Items that a NodeList or an HTMLCollection was asked for one by one (their `direct_item`).

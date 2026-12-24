@@ -53,6 +53,7 @@ const refcount = @import("refcount.zig");
 const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
 const character_data = @import("character_data.zig");
+const control_labels = @import("control_labels.zig");
 const image_sources = @import("image_sources.zig");
 const html_pseudo_classes = @import("html_pseudo_classes.zig");
 const embedded_rendering = @import("embedded_rendering.zig");
@@ -670,7 +671,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return .empty;
     switch (resolved.pseudo) {
-        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse ""),
+        .none => return platform.Str.from(character_data.dataOf(resolved.node) orelse buttonLabel(resolved.node)),
         .marker => return .empty,
         .before, .after => {},
     }
@@ -692,6 +693,20 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
         };
     };
     return platform.Str.from(source.scratch.items);
+}
+
+/// What a button made with `<input>` says (HTML 15.5.12): "the text of the
+/// element's value attribute, if any, or text derived from the element's type
+/// attribute". Empty for any other node.
+fn buttonLabel(node: *Instance) []const u8 {
+    if (node.stateAs(interfaces.HTMLInputElement.State) == null) return "";
+    const button_type = a11y.attribute(node, "type") orelse return "";
+    const derived = if (std.ascii.eqlIgnoreCase(button_type, "submit"))
+        control_labels.submit
+    else if (std.ascii.eqlIgnoreCase(button_type, "reset"))
+        control_labels.reset
+    else if (std.ascii.eqlIgnoreCase(button_type, "button")) "" else return "";
+    return a11y.attribute(node, "value") orelse derived;
 }
 
 fn pseudoName(pseudo: Pseudo) []const u8 {
@@ -808,8 +823,14 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 const pseudo = (style_engine.computedStyle(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
-            if (state.layout.anyChanged()) return true;
-            return source.stateOf(id, element, held.style).bits() != state.layout.state;
+            // The mark of a pseudo-element that no rule makes a box says nothing: a
+            // field's stay as they were made, because its box has no children that a
+            // layout would ask for. (One that a rule made until now is `own`.)
+            const marks = state.layout;
+            const may = (state.cached orelse return true).generated;
+            if (marks.own or marks.before and may.before or marks.after and may.after or
+                marks.marker and (may.marker or held.style.display().list_item)) return true;
+            return source.stateOf(id, element, held.style).bits() != marks.state;
         },
         else => |pseudo| {
             const pseudo_name = @tagName(pseudo);
@@ -874,14 +895,16 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
 /// element with no contenteditable attribute is an editing host only as a
 /// child of a Document in design mode; otherwise it is editable only through
 /// its parent element (HTML 6.8.1: the attribute missing is the inherit
-/// state), so the two :read-write answers are one and it is no root. A text
-/// control on either side (input and textarea have a :read-write rule of their
-/// own) and a parent that is a Document or a shadow root take the full test.
+/// state), so the two :read-write answers are one and it is no root. A child of
+/// a text control (input and textarea have a :read-write rule of their own),
+/// and one of a Document or a shadow root, takes the full test.
 /// Debug builds take it anyway where the shortcut answered, and panic if the
 /// two differ. Every element whose style a layout reads is asked, so the
 /// shortcut reads its node and its parent's, no hook and no string but the two
 /// local names (GitHub #847).
 fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, data: element_data.View) bool {
+    // Its box is a field's, with the lines that its value has.
+    if (data.name.namespace == .html and isTextControl(data)) return false;
     if (cannotBeEditingRoot(node, data)) {
         if (builtin.mode == .debug and editingRoot(element)) std.debug.panic("layout_source: an element with no contenteditable attribute is the root of an editable region", .{});
         return false;
@@ -1126,7 +1149,7 @@ pub const layout_longhands = [_]Longhand{
     .writing_mode,             .baseline_shift,       .alignment_baseline, .list_style_position,
     .aspect_ratio,             .content_visibility,   .contain,            .contain_intrinsic_width,
     .contain_intrinsic_height, .margin_trim,          .appearance,         .content,
-    .container_type,           .overflow_clip_margin,
+    .container_type,           .overflow_clip_margin, .baseline_source,    .table_layout,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1211,7 +1234,9 @@ pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) 
         const a = old.slots[g.group];
         const b = new.slots[g.group];
         if (a != b) inline for (g.indexes) |i| {
-            if (!css.computed_style.identical(a[i], b[i]) and !a[i].eql(b[i])) return true;
+            // A display that is not identical is another one to the layout,
+            // which reads what `eql` leaves out (css.style_values.Display.was_inline).
+            if (!css.computed_style.identical(a[i], b[i]) and (a[i] == .display or !a[i].eql(b[i]))) return true;
         };
     }
     return false;
@@ -1245,6 +1270,7 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
         },
         .list_item = display.list_item,
         .internal = @fromBackingInt(@as(u8, @backingInt(display.internal))),
+        .was_inline = display.was_inline,
     };
     out.position = switch (computed.keyword(.position)) {
         .relative => .relative,
@@ -1387,6 +1413,13 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
             } };
         },
     };
+    out.baseline_source = switch (computed.keyword(.baseline_source)) {
+        .first => .first,
+        .last => .last,
+        else => .auto,
+    };
+    out.appearance_none = computed.keyword(.appearance) == .none;
+    out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
     out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
     aspectRatio(computed.get(.aspect_ratio), out);
     out.content_visibility_hidden = computed.keyword(.content_visibility) == .hidden;

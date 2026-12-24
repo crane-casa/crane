@@ -85,7 +85,7 @@ pub const SVGFitToViewBox = struct {
         // [SameObject] - Return cached instance
         if (kept_viewBox(state)) |cached| return cached;
         const value = try SVGFitToViewBoxImpl.get_viewBox(instance);
-        try @import("dom").same_object_cache.made(instance, value, "viewBox", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "viewBox", .per_miss);
         state.own.cached_viewBox = value;
         state.own.cached_viewBox_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -103,7 +103,7 @@ pub const SVGFitToViewBox = struct {
         // [SameObject] - Return cached instance
         if (kept_preserveAspectRatio(state)) |cached| return cached;
         const value = try SVGFitToViewBoxImpl.get_preserveAspectRatio(instance);
-        try @import("dom").same_object_cache.made(instance, value, "preserveAspectRatio", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "preserveAspectRatio", .per_miss);
         state.own.cached_preserveAspectRatio = value;
         state.own.cached_preserveAspectRatio_generation = runtime.SlabAllocator.generationOf(value);
         return value;

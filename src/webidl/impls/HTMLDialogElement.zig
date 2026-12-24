@@ -606,7 +606,7 @@ fn dialogFocusingSteps(subject: *Instance) void {
     var hold = retain(control) catch return;
     defer if (hold) |*owned| owned.release();
     // Step 6.
-    focus.focusingSteps(control, null, .other);
+    focus.focusInView(control, null, .other);
     // Steps 7–10. No node navigable (native-only or removed frame): return.
     html.autofocus.completeForDialog(kept.get() orelse return);
 }

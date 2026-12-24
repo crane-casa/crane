@@ -18,7 +18,7 @@ fn parsedInterest(a: std.mem.Allocator, input: Case) !void {
     const rules = try sheet.rulesWith(.{ .allocator = a });
     try std.testing.expect(sheet.text == null);
     try std.testing.expectEqual(@as(usize, 1), rules.items.len);
-    const value = rules.items[0].block().?.get(.background_image).?.value.value;
+    const value = rules.items[0].blockPlace().?.get(.background_image).?.value.value;
     try std.testing.expectEqual(input.tag, std.meta.activeTag(value));
     try std.testing.expectEqual(input.urls, value.resourceUrls().len);
     const serialized = resources.backgroundImageText(value).?;

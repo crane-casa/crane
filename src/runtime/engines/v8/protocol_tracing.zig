@@ -51,6 +51,7 @@ const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 const mainRecordOf = @import("wrapper_cache.zig").mainRecordOf;
 const plain_node_wrap = @import("plain_node_wrap.zig");
 const plain_object_wrap = @import("plain_object_wrap.zig");
+const young_objects = @import("young_objects.zig");
 
 const Instance = engine.Instance;
 const Context = engine.Context;
@@ -123,6 +124,7 @@ fn drawInField(owner: *Instance, slot: TracedSlot, field: u8, child: *Instance) 
     const made = child_cache.get(child) orelse try makeWrapper(isolate, child, wrapper) orelse return false;
     if (!ffi.v8_Object_SetTracedField(isolate, wrapper, field, @ptrCast(made))) return false;
     if (slot.same_object) if (mainRecordOf(child)) |record| {
+        young_objects.ground(record);
         record.same_object_owner = owner;
     };
     return true;
@@ -449,6 +451,13 @@ pub fn traceValueChecked(owner: *Instance, value: engine.JSValue, slot: TracedSl
     }
 }
 
+/// engine.valueInPlace: what the field `place` of `owner`'s wrapper holds.
+pub fn valueInPlace(owner: *Instance, place: u8) ?engine.Owned {
+    invariant.assert(place < owner.vtable.traced_fields, @src());
+    const record = mainRecordOf(owner) orelse return null;
+    return support.owned(ffi.v8_Object_TracedField(ffi.v8_Isolate_GetCurrent() orelse return null, record.handle(), place) orelse return null);
+}
+
 /// engine.tracedValue: the private property `traceValue` set on `owner`'s
 /// wrapper, or the value waiting in its realm's wrapper cache for that
 /// wrapper; null when there is neither. Never makes a wrapper.
@@ -590,7 +599,11 @@ fn checkOwnerWrapperLive(owner: *Instance, slot: TracedSlot) void {
 /// belongs to the agent, which is the thread's (lane node650).
 pub fn keepValueTraced(realm: Context, value: engine.JSValue) engine.Error!engine.TracedValueHold {
     if (engine.TracedValueHold.byValue(value)) |kept| return kept;
-    if (support.handleOf(value)) |handle| if (support.inItsAgent(realm)) return holdOf(handle);
+    if (support.inItsAgent(realm)) {
+        if (support.handleOf(value)) |handle| return holdOf(handle);
+        // A platform object that has its wrapper.
+        if (value == .instance) if (support.lentWrapper(value.instance)) |wrapper| return holdOf(wrapper);
+    }
     const entered = try support.enter(realm);
     defer entered.leave();
     // A handle of an agent that is not entered yet, copied as above.

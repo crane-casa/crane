@@ -357,9 +357,8 @@ const Checks = struct {
             var attributes: MissingAttributes = .{};
             const resolved = try specified.pending.resolve(allocator, .{ .context = &attributes, .attribute = MissingAttributes.attribute }, null);
             defer resolved.deinit(allocator);
-            try testing.expect(resolved == .resolved);
-            try testing.expectEqual(@as(usize, 1), resolved.resolved.len);
-            const result = resolved.resolved[0].value.value.content;
+            try testing.expect(resolved == .one);
+            const result = resolved.one.value.content;
             result.ref();
             return result;
         }
