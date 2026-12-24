@@ -7,7 +7,8 @@
 //! - What it reads it reads as it is then: wherever a node came from or went to meanwhile, in shadow trees and slots, in details, in contents that
 //!   are skipped or not displayed and come to be. A Debug build compares each layout with a whole one, and asks that nothing it keeps boxes of is
 //!   still held back from it.
-//! - A place that an element was scrolled to ends when it leaves the document (GitHub #640), however often its parent has changed by then.
+//! - A place that an element was scrolled to ends when it leaves the document (GitHub #640), however often its parent has changed by then, and one
+//!   that is scrolled makes no other change cost more.
 const std = @import("std");
 const testing = std.testing;
 const browser_mod = @import("browser");
@@ -84,7 +85,9 @@ test "between two reads the layout hears of a parent's first two changes and of 
     const bp = try platformOf(browser);
     const document = try documentOf(browser);
     var failed = false;
-    inline for (changes) |case| for (0..2) |round| {
+    // Twice each, and twice more where an element of the page is scrolled.
+    for (0..4) |round| inline for (changes) |case| {
+        if (round == 2) try expectAnswer(browser, "read(); scroller.scrollTop = 40; String(scroller.scrollTop)", "40");
         try expectAnswer(browser, "read(); (() => { for (let i = 0; i < 500; i++) { " ++ case.change ++ " } })(); 'done'", "done");
         const told = platform.adapter.layoutPendingReports(bp, document);
         const overflowed = platform.adapter.layoutReportsOverflowed(bp, document);
@@ -202,6 +205,11 @@ test "an element that leaves the document leaves the place that it was scrolled 
     try expectAnswer(browser,
         \\(() => {
         \\  const wrong = [], is = (what, got, want) => { if (got !== want) wrong.push(what + ': ' + got + ', not ' + want); }, body = document.body, many = () => { for (let i = 0; i < 5; i++) { body.append(p); p.remove(); } };
+        \\  // Into a parent that nobody has read since it changed, which was before anything was scrolled, with its place, and out of there.
+        \\  for (let i = 0; i < 3; i++) { hidden.append(p); p.remove(); }
+        \\  scroller.scrollTop = 40; hidden.moveBefore(scroller, null); scroller.remove(); last.before(scroller); is('out of a hidden parent', scroller.scrollTop, 0);
+        \\  scroller.scrollTop = 40; hidden.moveBefore(scroller, null); last.parentNode.moveBefore(scroller, last); is('moved there and back', scroller.scrollTop, 40);
+        \\  scroller.scrollTop = 40; const deep = make('div', ''); hidden.append(deep); deep.moveBefore(scroller, null); hidden.textContent = ''; last.before(scroller); is('out with its parent', scroller.scrollTop, 0);
         \\  for (let round = 0; round < 3; round++) {
         \\    many(); scroller.scrollTop = 40; is('scrolled', scroller.scrollTop, 40); many(); is('still there', scroller.scrollTop, 40);
         \\    many(); last.before(scroller); is('moved', scroller.scrollTop, 0); scroller.scrollTop = 30; is('scrolled again', scroller.scrollTop, 30);
