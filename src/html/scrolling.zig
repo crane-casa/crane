@@ -234,6 +234,7 @@ fn lessPadding(element: *Instance, port: Area) Area {
 /// The px of an element's `scroll-margin` or `scroll-padding`, percentages of
 /// `basis`; null where it has none.
 fn sidesOf(element: *Instance, which: enum { margin, padding }, basis: Point) ?Area {
+    if (!dom.style.engine.maySetScrollSides(element)) return null;
     const held = (dom.style.computedStyle(element, null) catch return null) orelse return null;
     defer held.release();
     const names: [4]css.properties.Longhand = switch (which) {

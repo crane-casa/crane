@@ -2342,7 +2342,8 @@ const Fuzz = struct {
             if (r.uintLessThan(u8, 3) == 0) s.text_indent = least;
         }
         if (self.version < 17) return s;
-        if ((s.position == .absolute or s.position == .fixed) and r.boolean()) s.top_layer = true;
+        // (One with `display: contents` is a block there: no source has it.)
+        if ((s.position == .absolute or s.position == .fixed) and r.boolean() and s.display.box != .contents) s.top_layer = true;
         if (self.version < 18) return s;
         const holds = s.display.box == .normal and (s.display.outer == .block or s.display.inner != .flow) and s.display.inner != .table;
         if (holds and s.size_containment == .none and r.uintLessThan(u8, 4) == 0) {
