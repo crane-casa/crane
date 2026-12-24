@@ -359,6 +359,11 @@ pub const ReadPathCounts = struct {
     /// collection told their caches of one at a time (wrapper_cache.zig
     /// `dropped`).
     lone_wrapper_deaths: DebugCount = debug_zero,
+    /// GitHub #927: the records that the rows of dead objects looked at, and
+    /// the objects that ended there (wrapper_cache.zig `Run.row`;
+    /// tests/html/evt657_r47_rows_test.zig).
+    row_looks: DebugCount = debug_zero,
+    row_ends: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.
