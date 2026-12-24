@@ -46,6 +46,14 @@ const Page = struct {
         return if (builtin.mode == .debug) rare.resolutions else 0;
     }
 
+    /// How many styles took a value and were not resolved for it (Debug builds).
+    fn carried(self: Page) !usize {
+        const document = self.browser.current_context.?.document_instance orelse return error.NoDocument;
+        const engine = dom.style.engine.engineOf(document) orelse return error.NoStyleEngine;
+        const rare = engine.rare orelse return error.NoRareState;
+        return if (builtin.mode == .debug) rare.carried_styles else 0;
+    }
+
     /// `source` answers `want`, and resolves `count` elements' styles.
     fn expectResolved(self: Page, source: []const u8, want: []const u8, count: usize) !void {
         const before = try self.resolved();
@@ -88,7 +96,10 @@ test "bst598 root variable: a custom property that no element reads resolves the
     try page.expectResolved("rows.style.setProperty('--write', 'on'); look()", ",on", 1);
     // An element in between that declares it: what is below it has that one's.
     try page.expectResolved("rows.firstChild.style.setProperty('--write', 'mine'); look()", ",on,mine", 1);
-    try page.expectResolved("rows.style.setProperty('--write', 'an'); getComputedStyle(rows.firstChild.firstChild).getPropertyValue('--write') + look()", "mine,an,mine", 2);
+    try page.expectResolved("rows.style.setProperty('--write', 'an'); getComputedStyle(rows.firstChild.firstChild).getPropertyValue('--write') + look()", "mine,an,mine", 1);
+    // The same as that one's for a while, which is still its own: it is resolved when the two become the same and when they part.
+    try page.expectResolved("rows.style.setProperty('--write', 'mine'); look()", ",mine", 2);
+    try page.expectResolved("rows.style.setProperty('--write', 'on'); getComputedStyle(rows.firstChild.firstChild).getPropertyValue('--write') + look()", "mine,on,mine", 2);
     // What the elements read of their own is as it was.
     try page.expect("getComputedStyle(rows.lastChild.previousSibling.firstChild).paddingLeft + getComputedStyle(rows.lastChild.previousSibling.firstChild).getPropertyValue('--e')", "198pxcalc(99px * 2)");
 }
@@ -154,7 +165,9 @@ const forest =
     \\  const every = (from, out = []) => { for (const e of from.children) { out.push(e); every(e, out); if (e.shadowRoot) every(e.shadowRoot, out); } return out; };
     \\  const asked = ['color', 'padding-left', 'margin-left', 'margin-right', 'margin-top', 'padding-top', 'width', 'height', 'font-size', '--x', '--y', '--z', '--w', '--c', '--none', '--len', '--alone', '--d', '--e', '--f', '--up', '--h', '--slotted', '--a1'];
     \\  const ofBoxes = ['color', 'content', 'padding-left', '--x', '--y', '--own', '--s'];
-    \\  const say = (e) => [null, '::before', '::after', '::selection'].map((p) => { const s = getComputedStyle(e, p); return (p ? ofBoxes : asked).map((name) => s.getPropertyValue(name)).join('|'); });
+    \\  const say = (e) => boxes.map((p) => { const s = getComputedStyle(e, p); return (p ? ofBoxes : asked).map((name) => s.getPropertyValue(name)).join('|'); });
+    \\  // The pseudo-elements that are read: with a highlight among them every new value resolves what is below it.
+    \\  let boxes = [null, '::before', '::after'];
     \\  const root = document.documentElement;
     \\  // What a step changes, and which elements were read before it: a page reads some of them, or none, or lays them out.
     \\  const step = () => {
@@ -173,14 +186,14 @@ const forest =
     \\  const compare = (did) => {
     \\    const all = every(live), a = all.map(say), copy = live.cloneNode(true); live.after(copy);
     \\    const b = every(copy).map(say); let differ = a.length === b.length ? '' : 'copied otherwise'; copy.remove();
-    \\    for (let i = 0; i < a.length && !differ; i++) for (let k = 0; k < 4 && !differ; k++) if (a[i][k] !== b[i][k]) differ = did + ': ' + i + ' ' + all[i].localName + '.' + all[i].className + ' ' + k + '\n' + a[i][k] + '\n' + b[i][k];
+    \\    for (let i = 0; i < a.length && !differ; i++) for (let k = 0; k < boxes.length && !differ; k++) if (a[i][k] !== b[i][k]) differ = did + ': ' + i + ' ' + all[i].localName + '.' + all[i].className + ' ' + k + '\n' + a[i][k] + '\n' + b[i][k];
     \\    return differ;
     \\  };
     \\  const play = (from, steps) => {
     \\    seed = from; root.removeAttribute('style'); live.removeAttribute('style'); live.textContent = ''; grow(live, 3);
     \\    for (let i = 0; i < steps; i++) {
     \\      const all = every(live), did = [];
-    \\      if (next(5) > 0) for (const e of all) { getComputedStyle(e).color; getComputedStyle(e, one(['::before', '::selection'])).color; }
+    \\      if (next(5) > 0) for (const e of all) { getComputedStyle(e).color; getComputedStyle(e, one(boxes)).color; }
     \\      for (let k = 1 + next(3); k > 0; k--) { did.push(step()); switch (next(4)) { case 0: say(one(all)); break; case 1: one(all).offsetWidth; } }
     \\      const differ = compare(did.join('; ')); if (differ) return i + ': ' + differ;
     \\    }
@@ -196,6 +209,17 @@ test "bst598 root variable: every element answers what a copy of it made after t
         var source: [40]u8 = undefined;
         try page.expect(try std.fmt.bufPrint(&source, "play({d}, 10)", .{seed * 7919}), "the same");
     }
+    // The steps are of the kind that this is about.
+    const carried = try page.carried();
+    errdefer std.debug.print("{d} styles took a value\n", .{carried});
+    if (builtin.mode == .debug) try testing.expect(carried > 1000);
+    // With the highlights, which inherit from one another.
+    try page.expect("boxes = [null, '::selection']; 'read'", "read");
+    for (1..6) |seed| {
+        var source: [40]u8 = undefined;
+        try page.expect(try std.fmt.bufPrint(&source, "play({d}, 10)", .{seed * 104729}), "the same");
+    }
+    try testing.expectEqual(carried, try page.carried());
 }
 
 test "bst598 root variable: what is not a var() of an element's own follows the value too" {

@@ -216,6 +216,11 @@ pub const MatchedPropertiesCache = struct {
     /// read (css/custom_store_cache.zig), handed to every cascade of this
     /// cache's miss path with the generation its lookups carry.
     custom_store: css.custom_store_cache.StoreCache,
+    /// GitHub #428: which custom properties of their parents' the document's
+    /// styles read (css/custom_reads.zig), for the same cascades. Not the
+    /// cache's to clear: a style keeps its number when a build of the sheets
+    /// leaves it as it is and lets the entries go.
+    custom_reads: css.custom_reads.Sets,
 
     /// Tuning values, not spec facts: chosen to match the sizes the cited
     /// engines publish for their own caches (Blink's
@@ -275,12 +280,13 @@ pub const MatchedPropertiesCache = struct {
 
     pub fn create(allocator: Allocator) Allocator.Error!*MatchedPropertiesCache {
         const self = try allocator.create(MatchedPropertiesCache);
-        self.* = .{ .allocator = allocator, .custom_store = .init(allocator) };
+        self.* = .{ .allocator = allocator, .custom_store = .init(allocator), .custom_reads = .init(allocator) };
         return self;
     }
 
     pub fn destroy(self: *MatchedPropertiesCache) void {
         self.custom_store.deinit();
+        self.custom_reads.deinit();
         self.clear();
         self.buckets.deinit(self.allocator);
         self.allocator.destroy(self);
@@ -598,7 +604,7 @@ fn parentCorresponds(hit: *MatchedPropertiesCache.Correspondence, parent: *const
         cached.flags.forced_colors_active != parent.flags.forced_colors_active or
         cached.flags.in_forced_colors_mode != parent.flags.in_forced_colors_mode or
         cached.flags.forced_color != parent.flags.forced_color or
-        cached.box_context != parent.box_context) return false;
+        cached.flags.box_context != parent.flags.box_context) return false;
     if (css.cascade.blockifiesChildren(cached) != css.cascade.blockifiesChildren(parent)) return false;
     // Align 3 7.1: every element's justify-items `legacy` reads its parent's
     // (Blink IsCacheCompatible: the parent's JustifyItems).
@@ -638,20 +644,25 @@ pub fn differenceFromCascade(ctx: css.cascade.Context, matched: []const Matched,
     const fresh = try css.cascade.cascade(recording, matched);
     defer fresh.destroy();
     if (!dependencies.cacheable()) return .{ .uncacheable = dependencies };
+    return differenceBetween(ctx.allocator, style, fresh);
+}
+
+/// What a reader tells `style` from `fresh` by, the cascade's for the same element.
+pub fn differenceBetween(allocator: Allocator, style: *const ComputedStyle, fresh: *const ComputedStyle) Allocator.Error!?Difference {
     if (style.firstDifference(fresh)) |l| return .{ .longhand = l };
     // An observation independent of the predicate adoption shares on
     // (computed_style.interchangeable): what getComputedStyle serializes and
     // what the fetch layer requests (lane style1 b4).
-    if (try style.firstObservableDifference(fresh, ctx.allocator)) |l| return .{ .longhand = l };
-    if (style.used_color_scheme != fresh.used_color_scheme or style.box_context != fresh.box_context or
+    if (try style.firstObservableDifference(fresh, allocator)) |l| return .{ .longhand = l };
+    if (style.flags.used_color_scheme != fresh.flags.used_color_scheme or style.flags.box_context != fresh.flags.box_context or
         style.flags.subgrid_ineligible != fresh.flags.subgrid_ineligible or style.flags.in_base_appearance != fresh.flags.in_base_appearance or
         style.flags.forced_colors_active != fresh.flags.forced_colors_active or style.flags.in_forced_colors_mode != fresh.flags.in_forced_colors_mode or
         style.flags.forced_color != fresh.flags.forced_color or
         style.registered != fresh.registered) return .flags;
-    const names = try style.customNames(ctx.allocator);
-    defer ctx.allocator.free(names);
-    const fresh_names = try fresh.customNames(ctx.allocator);
-    defer ctx.allocator.free(fresh_names);
+    const names = try style.customNames(allocator);
+    defer allocator.free(names);
+    const fresh_names = try fresh.customNames(allocator);
+    defer allocator.free(fresh_names);
     if (names.len != fresh_names.len) return .{ .custom = if (names.len > fresh_names.len) names[fresh_names.len] else fresh_names[names.len] };
     for (names, fresh_names) |name, other| {
         if (!std.mem.eql(u8, name, other)) return .{ .custom = name };
