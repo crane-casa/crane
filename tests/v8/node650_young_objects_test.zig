@@ -3,12 +3,11 @@
 //! Most objects a page makes it drops at once: an event, a set of headers, a matrix. The wrapper of each had, from the moment it was
 //! made, an anchor on the C++ heap, an entry in V8's pointer table and a handle of V8's - and the next young collection took all three
 //! back: about 1,000 of the 2,560 instructions of `new EventTarget()` with its end. A new object has none of them: the collection that
-//! finds it alive gives it a handle, and an anchor if it holds something for script (engines/v8/young_objects.zig).
+//! finds it alive gives it all three (engines/v8/young_objects.zig).
 //!
 //! What this file pins:
 //! - an object that is dropped young never had an anchor, whether a constructor made it or a member of another object;
-//! - one that lives has one from the first collection that finds it alive if it holds something for script, which the next full one asks
-//!   the anchor for, and else none; and what has one gets no other;
+//! - one that lives has one from the first collection that finds it alive, and gets no other;
 //! - what a realm that is gone had goes with the full collection that finds it dead, though V8 had begun to mark for it before the objects of
 //!   that realm had anything beside them;
 //! - whatever stands beside it, it is what it is: its identity, its members, what script puts on it, what native code asks its record for;
@@ -145,16 +144,14 @@ test "node650: an object that is dropped young never had an anchor, and one that
         try testing.expect(dropped <= 8);
         try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
 
-        // A hundred that live. A full collection asks their anchors for the nodes and values that their objects hold, those of an interface
-        // whose objects hold any: they have them from the first that finds them alive.
+        // A hundred that live have theirs from the first collection that finds them alive, a young one.
         const kept_before = try anchorsGiven();
         try ok(page.realm, try std.fmt.bufPrint(&source, "globalThis.kept = Array.from({{ length: 100 }}, (_, i) => {s}); globalThis.first = kept[0]; 'ok'", .{make}));
         try testing.expect(try anchorsGiven() - kept_before <= 4);
-        const holds = (try page_mod.platformObject(page.realm, "first")).vtable.trace_held_nodes != null;
         try young(&page);
         const lived = try anchorsGiven() - kept_before;
-        errdefer std.debug.print("{d} anchors for 100 that were kept, and hold {s} for script\n", .{ lived, if (holds) "something" else "nothing" });
-        if (holds) try testing.expect(lived >= 100 and lived <= 108) else try testing.expect(lived <= 4);
+        errdefer std.debug.print("{d} anchors for 100 that were kept\n", .{lived});
+        try testing.expect(lived >= 100 and lived <= 108);
         try young(&page);
         full(&page);
         try young(&page);

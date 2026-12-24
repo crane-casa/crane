@@ -8,11 +8,11 @@
 //!
 //! - it is YOUNG until a collection finds it alive: V8 has the object, the record has the object's address, and the object has the
 //!   record's name;
-//! - if its object holds nodes or values for script it gets an anchor then, which the next full collection asks for them, and the handle
-//!   that its interface's are held by: from there the record is like any other. (Until December 24, 2026 it had a weak handle first
-//!   and the anchor from the full collection: V8 keeps the room of every weak handle that there ever was at once, 32 bytes.);
-//! - any other one has a weak handle from there, and the object is still found by its name. It gets an anchor when a walk is to trace the
-//!   wrapper (`WrapperCache.keepEntryInYoungCollections`), and when it is asked so often that the anchor is the shorter way
+//! - from there it is SETTLED: it has its anchor and the handle that its interface's are held by, and its record is like any other. (A
+//!   weak handle in between would do for one that holds nothing for script, but V8 keeps the room of every weak handle that there ever
+//!   was at once, 32 bytes, for good.);
+//! - it is settled sooner when anybody takes hold of it (`settle`): an edge that its record notes, a keep, a walk that is to trace its
+//!   wrapper (`WrapperCache.keepEntryInYoungCollections`); and when it is asked so often that the anchor is the shorter way
 //!   (`recordAsked`).
 //!
 //! ## The record
@@ -20,7 +20,7 @@
 //! `Cell.Bits.named` says that it has no anchor. While it is young its `wrapper` word points at its own `same_object_owner` word, and
 //! that has the address: so `Cell.handle` is a handle as any other, which whoever borrows it reads the object through. Nobody else reads
 //! or writes either word of a young record: what would - an edge that the record notes, a keep that makes the wrapper strong - has it
-//! grounded first (`ground`).
+//! settled first.
 //!
 //! ## The name
 //!
@@ -40,10 +40,10 @@
 //! OBJECTS", which says when V8 asks and what stops the process if it ever does not):
 //! - in a YOUNG one, once it has copied what lives, `judge` reads of each young object where it went, or that it is dead. A dead one's
 //!   record is from there what the record of any wrapper is that V8 found dead: it leaves its object and waits on the agent's queue for
-//!   its end (wrapper_cache.zig `diedInRow`). A living one gets its handle, or its anchor, at the collection's end (`survived`), once.
-//! - a FULL one has two steps. When V8 begins to MARK, what holds something for script gets its anchor (`settleAll`): the anchor of an
-//!   object that gets it while V8 marks is marked, and its object with all that it leads to, so that what is dead would live until the
-//!   collection after. And when V8 is about to move and to take back, none is young from there.
+//!   its end (wrapper_cache.zig `diedInRow`). A living one is settled at the collection's end (`survived`), once.
+//! - before a FULL one none is young (`settleAll`), and that is before V8 begins to MARK for it: an object that gets its anchor while V8
+//!   marks is marked with all that it leads to, so that what is dead would live until the collection after. Those made while V8 marks
+//!   are settled before it moves things, and live through that collection, as every new object does then.
 //!
 //! ## What keeps it true to V8
 //!
@@ -108,21 +108,10 @@ pub fn fieldsFor(comptime Interface: type) u8 {
 pub const Hooks = extern struct {
     data: ?*anyopaque,
     judge: *const fn (?*anyopaque) callconv(.c) void,
-    settle_all: *const fn (?*anyopaque, Settling) callconv(.c) void,
+    settle_all: *const fn (?*anyopaque) callconv(.c) void,
     settle: *const fn (?*anyopaque, *ffi.WrapperCell) callconv(.c) void,
-    ground: *const fn (?*anyopaque, *ffi.WrapperCell) callconv(.c) void,
     named: *const fn (?*anyopaque, u32) callconv(.c) ?*ffi.WrapperCell,
     is_young: *const fn (usize) callconv(.c) bool,
-};
-
-/// v8_wrapper.cpp's CraneSettling: why the agent's young objects are gone over (`settleAll`).
-const Settling = enum(c_int) {
-    /// V8 begins to mark for a full collection. It moves nothing: what holds nothing for script stays young.
-    marking_begins,
-    /// V8 is about to move what lives and to take back the rest.
-    collection_begins,
-    /// Each gets its anchor: the agent ends, or has an isolated world from here.
-    every_one,
 };
 
 /// v8_wrapper.cpp's CraneYoungShared, field for field: what `take` reads and writes of the isolate's record. BORROWED, for the
@@ -157,8 +146,6 @@ pub const Names = struct {
     free: u32 = none,
     /// How many young objects lived through the young collection under way.
     lived: usize = 0,
-    /// Some object that may hold what the next full collection is to ask an anchor for has a handle and no anchor (`ground`).
-    grounded: bool = false,
 
     const none = std.math.maxInt(u32);
 
@@ -245,7 +232,7 @@ pub fn install(isolate: *ffi.Isolate, caches: *wrapper_cache.Caches) ?*Names {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
     const names = &storage.young;
     if (names.caches == null) {
-        const hooks: Hooks = .{ .data = names, .judge = &judge, .settle_all = &settleAll, .settle = &settleHook, .ground = &groundHook, .named = &namedHook, .is_young = &isYoungAddress };
+        const hooks: Hooks = .{ .data = names, .judge = &judge, .settle_all = &settleAll, .settle = &settleHook, .named = &namedHook, .is_young = &isYoungAddress };
         if (!ffi.v8_Isolate_SetYoungObjects(isolate, &hooks, &names.shared)) return null;
         names.isolate = isolate;
         names.caches = caches;
@@ -324,9 +311,8 @@ pub inline fn recordOf(isolate: *ffi.Isolate, object: layout.Tagged) ?*const Cel
     return if (record.bits.named and word.* == object) record else null;
 }
 
-/// How much the wrappers of one chunk are asked by name before the one that is asked then gets its anchor. An object that is young counts
-/// one each time: most are asked a few times and dropped, and ten times each is what the chunk's have. One that a page keeps counts eight:
-/// after thirty times the anchor would have cost no more.
+/// How much the wrappers of one chunk are asked by name before the one that is asked then gets its anchor: most are asked a few times and
+/// dropped, and ten times each is what the chunk's have.
 const most_asked = 256;
 
 /// `recordOf` for a member that is called on `object`, or takes it. An object that is asked again and again has an anchor from here: its
@@ -334,7 +320,7 @@ const most_asked = 256;
 pub inline fn recordAsked(isolate: *ffi.Isolate, object: layout.Tagged) ?*const Cell {
     const record = recordOf(isolate, object) orelse return null;
     const chunk = Chunk.of(record);
-    chunk.asked += if (isYoung(record)) 1 else 8;
+    chunk.asked += 1;
     if (chunk.asked >= most_asked) {
         @branchHint(.unlikely);
         chunk.asked = 0;
@@ -348,28 +334,17 @@ pub inline fn isYoung(record: *const Cell) bool {
     return (comptime enabled) and record.bits.named and @intFromPtr(record.wrapper) == @intFromPtr(&record.same_object_owner);
 }
 
-/// `record`'s words are its own from here: a young object gets its handle. Nothing for any other. On the agent's thread, inside a
-/// collection's callbacks or outside them, as `settle`.
-pub inline fn ground(record: *Cell) void {
-    if (isYoung(record)) groundYoung(record);
-}
-
-fn groundYoung(record: *Cell) void {
-    const cache = record.cache();
-    leaveShadow(record);
-    ffi.v8_WrapperCell_Ground(cache.isolate.?, record.raw());
-    if (holdsForScript(record)) cache.names.?.grounded = true;
-}
-
 /// `record`'s wrapper has its anchor from here, and the handle that its interface's are held by (wrapper_cache.zig `bornChanged`): the
-/// record is as if it had had both from the start. Nothing for one that has them, or whose wrapper is gone.
+/// record is as if it had had both from the start, and its words are its own. Nothing for one that has them, or whose wrapper is gone.
+/// On the agent's thread, inside a collection's callbacks or outside them.
 pub inline fn settle(record: *Cell) void {
-    if ((comptime enabled) and record.bits.named and record.wrapper != null) settleNamed(record);
+    if (isYoung(record)) settleNamed(record);
 }
 
 noinline fn settleNamed(record: *Cell) void {
     const isolate = record.cache().isolate.?;
-    if (isYoung(record)) leaveShadow(record);
+    invariant.assert(isYoung(record), @src());
+    leaveShadow(record);
     const lives = runtime.SlabAllocator.generationOf(record.instance) == record.stamp.generation;
     // A wrapper that its cache holds is held by the handle that it has.
     const traced = lives and !record.bits.strong and !wrapper_cache.bornChanged(record.instance);
@@ -464,8 +439,8 @@ const Dead = struct {
     }
 };
 
-/// A young collection is over, and every cache has looked for its dead (wrapper_cache.zig `collectionOver`): what lived through it gets
-/// its handle, and with it its anchor if it may hold something for script: the next full collection would have it made.
+/// A young collection is over, and every cache has looked for its dead (wrapper_cache.zig `collectionOver`): what lived through it is
+/// settled.
 pub fn survived(isolate: *ffi.Isolate) void {
     if (comptime !enabled) return;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
@@ -474,37 +449,24 @@ pub fn survived(isolate: *ffi.Isolate) void {
     names.lived = 0;
     each(names, 1, {}, struct {
         inline fn visit(_: void, record: *Cell) void {
-            if (holdsForScript(record)) settleNamed(record) else groundYoung(record);
+            settleNamed(record);
         }
     }.visit);
 }
 
-/// What may hold something for script has its anchor from here, which a full collection asks for it; and unless V8 only begins to mark, none
-/// is young (v8_wrapper.cpp settleYoungObjects).
-fn settleAll(data: ?*anyopaque, why: Settling) callconv(.c) void {
+/// None is young from here: V8 begins to mark for a full collection or is about to move what lives, the agent ends, or it has an isolated
+/// world (v8_wrapper.cpp settleYoungObjects).
+fn settleAll(data: ?*anyopaque) callconv(.c) void {
     const names: *Names = @ptrCast(@alignCast(data.?));
-    const Visit = struct {
-        inline fn visit(for_what: Settling, record: *Cell) void {
-            if (record.wrapper == null) return;
-            if (for_what == .every_one or holdsForScript(record)) settleNamed(record) else if (for_what != .marking_begins) ground(record);
+    each(names, 0, {}, struct {
+        inline fn visit(_: void, record: *Cell) void {
+            settleNamed(record);
         }
-    };
-    if (why != .every_one and !names.grounded) return each(names, 0, why, Visit.visit);
-    // One that was grounded may be in any chunk.
-    const caches = names.caches orelse return;
-    for (caches.items) |cache| {
-        var at = cache.chunks;
-        while (at) |chunk| : (at = chunk.next) for (&chunk.cells) |*record| if (record.bits.named) Visit.visit(why, record);
-    }
-    names.grounded = false;
+    }.visit);
 }
 
 fn settleHook(_: ?*anyopaque, record: *ffi.WrapperCell) callconv(.c) void {
     settle(@ptrCast(@alignCast(record)));
-}
-
-fn groundHook(_: ?*anyopaque, record: *ffi.WrapperCell) callconv(.c) void {
-    ground(@ptrCast(@alignCast(record)));
 }
 
 fn namedHook(data: ?*anyopaque, name: u32) callconv(.c) ?*ffi.WrapperCell {

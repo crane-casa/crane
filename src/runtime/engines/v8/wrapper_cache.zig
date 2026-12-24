@@ -181,7 +181,7 @@ pub const Cell = extern struct {
         /// Saturating: a count that reached the top stays there.
         pending_activity: Keeps = 0,
 
-        /// The wrapper has no anchor and finds the record by its name (young_objects.zig). A weak handle holds it, or will.
+        /// The wrapper has no anchor yet and no handle, and finds the record by its name (young_objects.zig).
         named: bool = false,
 
         /// The object is its wrapper's alone (runtime.VTable.lone; a list that a
@@ -3149,7 +3149,7 @@ pub const WrapperCache = struct {
     /// no root in a young collection, and a traced one none in a full one).
     /// Few wrappers are held: most are only script's.
     fn makeStrong(self: *Self, entry: *Cell) void {
-        young_objects.ground(entry);
+        young_objects.settle(entry);
         // The bit first: a weak-handle record's first pass reads it
         // (v8_wrapper.cpp kWrapperCellStrong).
         entry.bits.strong = true;
@@ -3349,9 +3349,7 @@ pub const WrapperCache = struct {
                 const bits = entry.bits;
                 if (!bits.in_use or bits.boxed or bits.collected) continue;
                 if (bits.weak_handle) {
-                    // Of one with no anchor V8 has said by now whether its wrapper lives: it empties the weak handles before it comes
-                    // to the C++ heap's (15.7.112.43 src/heap/mark-compact.cc ClearNonLiveReferences, then
-                    // FinishMarkingAndProcessWeakness).
+                    // (None that lives is here without an anchor: young_objects.zig `settleAll`.)
                     if (bits.named) {
                         if (entry.wrapper == null) share += takeShare(entry);
                         continue;

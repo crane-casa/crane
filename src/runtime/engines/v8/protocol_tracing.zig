@@ -124,7 +124,7 @@ fn drawInField(owner: *Instance, slot: TracedSlot, field: u8, child: *Instance) 
     const made = child_cache.get(child) orelse try makeWrapper(isolate, child, wrapper) orelse return false;
     if (!ffi.v8_Object_SetTracedField(isolate, wrapper, field, @ptrCast(made))) return false;
     if (slot.same_object) if (mainRecordOf(child)) |record| {
-        young_objects.ground(record);
+        young_objects.settle(record);
         record.same_object_owner = owner;
     };
     return true;
