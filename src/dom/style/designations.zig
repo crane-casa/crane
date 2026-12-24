@@ -91,7 +91,7 @@ const Moving = struct {
     fn begin(base: *NodeBase, state: Designation) ?Moving {
         const engine = invalidation.engineOfNode(base) orelse return null;
         const reads = invalidation.StateReads.of(engine, state) orelse return null;
-        return .{ .base = base, .engine = engine, .reads = reads, .is_told = reads.moves_boxes and isLaidOut(base) };
+        return .{ .base = base, .engine = engine, .reads = reads, .is_told = isLaidOut(base) and reads.movesBoxes() };
     }
 
     /// `element` has come to the state or lost it. One of another document, or of none, has no

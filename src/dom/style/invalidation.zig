@@ -121,7 +121,6 @@ const element_style = @import("element_style.zig");
 const hooks = @import("hooks.zig");
 const sheet_mod = @import("sheet.zig");
 const painted = @import("painted.zig");
-const DeclarationBlock = @import("css").declarations.DeclarationBlock;
 const engine_mod = @import("engine.zig");
 const layout_source = @import("../layout_source.zig");
 
@@ -459,10 +458,15 @@ pub const Designation = enum { hover, active, focus, focus_within, focus_visible
 const Designated = struct {
     /// Some selector reads it.
     read: bool = false,
-    /// A rule that reads it sets more than what is painted (`painted.sets`), so that a
+    /// A rule that reads it sets more than what is painted (`painted.set`), so that a
     /// box may be another one with it: only then has a layout anything to hear of it.
     /// Most rules for :hover, :active and :focus set colours, a shadow or an outline.
-    moves_boxes: bool = false,
+    /// Null until the state first moves (`movesBoxes`): a rule's declarations are read
+    /// when somebody asks for them (sheet.zig RuleData.declarations), and most of a
+    /// page's states never move.
+    moves_boxes: ?bool = null,
+    /// The rules that read it.
+    rules: std.ArrayList(RuleOf) = .empty,
     /// How the compounds that read it relate to their selector's subject, merged.
     relation: Relation = .{},
     /// A key of each compound that reads it, one of which an element carries whose
@@ -477,7 +481,20 @@ const Designated = struct {
     /// The subjects of the rules that read it in an ancestor position, as in
     /// `Features.descendant_sets`.
     subjects: Subjects = .{},
+
+    fn movesBoxes(self: *Designated) bool {
+        if (self.moves_boxes) |known| return known;
+        const moves = for (self.rules.items) |rule| {
+            const block = rule.contents.rules.items[rule.index].declarations(rule.contents) catch return true;
+            if (!painted.isAllOf(block)) break true;
+        } else false;
+        self.moves_boxes = moves;
+        return moves;
+    }
 };
+
+/// A rule of the active sheets, which outlive what is said of them.
+const RuleOf = struct { contents: *const sheet_mod.Contents, index: u32 };
 
 /// The names some selector of a document's sheets reaches through a sibling
 /// combinator, :nth-child(of S), :has() or an @scope boundary, with the
@@ -576,9 +593,8 @@ pub const Features = struct {
     subject_keys: std.StringHashMapUnmanaged(void) = .empty,
     /// The subject feature of the rule being added (`addContents`).
     subject: Subject = .whole,
-    /// The declarations of that rule; null for the boundary of an @scope, inside
-    /// which any rule may be.
-    declarations: ?*const DeclarationBlock = null,
+    /// That rule; null for the boundary of an @scope, inside which any rule may be.
+    rule: ?RuleOf = null,
     /// Some rule asks a container for its style: what it finds there may be anything.
     asks_styles: bool = false,
     /// Some selector reads a state a form control's presence elsewhere can
@@ -747,6 +763,7 @@ pub const Features = struct {
         for (&self.designated) |*place| {
             place.readers.keys.deinit(self.allocator);
             place.subjects.keys.deinit(self.allocator);
+            place.rules.deinit(self.allocator);
         }
         var subjects = self.subject_keys.keyIterator();
         while (subjects.next()) |key| self.allocator.free(key.*);
@@ -755,14 +772,14 @@ pub const Features = struct {
 
     /// Every rule of `contents`, and its @scope boundaries.
     pub fn addContents(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
-        for (contents.rules.items) |*rule| {
+        for (contents.rules.items, 0..) |*rule, index| {
             self.subject = try self.subjectOf(&rule.complex.compound);
-            self.declarations = rule.block;
+            self.rule = .{ .contents = contents, .index = @intCast(index) };
             if (self.collect_rule_subjects) try self.addSubject(&self.rule_subjects);
             try self.addComplex(rule.complex, .self, .plain);
         }
         self.subject = .whole;
-        self.declarations = null;
+        self.rule = null;
         for (contents.conditions.items) |condition| if (condition.container) |container| {
             if (container.style_queries.len != 0) self.asks_styles = true;
         };
@@ -911,7 +928,11 @@ pub const Features = struct {
     fn noteDesignated(self: *Features, state: Designation, compound: *const selector.CompoundSelector, within: Outer, ctx: Context) Allocator.Error!void {
         const place = &self.designated[@backingInt(state)];
         place.read = true;
-        if (!place.moves_boxes) place.moves_boxes = if (self.declarations) |block| !painted.isAllOf(block) else true;
+        if (self.rule) |rule| {
+            // (One that has it in several compounds is asked once.)
+            const last = place.rules.getLastOrNull();
+            if (last == null or last.?.contents != rule.contents or last.?.index != rule.index) try place.rules.append(self.allocator, rule);
+        } else place.moves_boxes = true;
         const outer = self.host orelse within;
         place.relation = place.relation.merge(switch (ctx) {
             .plain => relationFor(outer),
@@ -2342,11 +2363,7 @@ fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) bool
 /// Who tells it, and when: dom/style/designations.zig.
 pub const StateReads = struct {
     /// Null where that is not modelled, as for `stateChanged`: whatever asks for the state may be anywhere.
-    known: ?struct { features: *Features, place: *const Designated },
-
-    /// A rule that asks for the state sets more than what is painted (`Designated.moves_boxes`),
-    /// or a container is asked for its style: only then has a layout anything to hear of it.
-    moves_boxes: bool = true,
+    known: ?struct { features: *Features, place: *Designated },
 
     /// Null where no selector asks for `state`.
     pub fn of(engine: *engine_mod.StyleEngine, state: Designation) ?StateReads {
@@ -2356,7 +2373,14 @@ pub const StateReads = struct {
         if (features.opaque_selector) return .{ .known = null };
         const place = &features.designated[@backingInt(state)];
         if (!place.read) return null;
-        return .{ .known = .{ .features = features, .place = place }, .moves_boxes = place.moves_boxes or features.asks_styles };
+        return .{ .known = .{ .features = features, .place = place } };
+    }
+
+    /// Whether a layout has anything to hear of it: a rule that asks for the state sets more than
+    /// what is painted (`Designated.moves_boxes`), or a container is asked for its style.
+    pub fn movesBoxes(self: StateReads) bool {
+        const known = self.known orelse return true;
+        return known.features.asks_styles or known.place.movesBoxes();
     }
 
     /// Whether some selector may ask for the state of `node`.

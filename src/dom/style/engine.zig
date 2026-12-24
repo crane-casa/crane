@@ -7921,7 +7921,7 @@ pub fn setsScrollSides(block: *const css.declarations.DeclarationBlock) bool {
 }
 
 pub fn ruleSetsScrollSides(rule: *style_rules.Rule) bool {
-    if (rule.block()) |block| if (setsScrollSides(block)) return true;
+    if (rule.blockPlace()) |block| if (if (block.kind.unread) css.block_text.mayPutScrollSides(rule.unreadText()) else setsScrollSides(block)) return true;
     if (rule.data == .import) if (rule.data.import.child) |child| {
         if (sheetSetsScrollSides(child)) return true;
     };
@@ -7931,10 +7931,9 @@ pub fn ruleSetsScrollSides(rule: *style_rules.Rule) bool {
     return false;
 }
 
-/// Every rule asked: `SheetRecord.maySetScrollSides` keeps the answer. One whose
-/// text is not parsed yet may.
+/// Every rule asked: `SheetRecord.maySetScrollSides` keeps the answer.
 pub fn sheetSetsScrollSides(record: *SheetRecord) bool {
-    const rules = if (record.rules) |list| list.items else return record.text != null;
+    const rules = if (record.rules) |list| list.items else return if (record.text) |text| css.block_text.mayPutScrollSides(text) else false;
     for (rules) |rule| if (ruleSetsScrollSides(rule)) return true;
     return false;
 }
