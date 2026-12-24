@@ -36,7 +36,7 @@ const Set = std.EnumSet(Longhand);
 
 const set: Set = blk: {
     @setEvalBranchQuota(100_000);
-    var out: Set = .initEmpty();
+    var out: Set = .empty;
     for (longhands) |l| {
         for (layout_source.layout_longhands) |read| if (read == l) @compileError("a layout reads " ++ @tagName(l) ++ ": it does not paint alone");
         out.insert(l);
