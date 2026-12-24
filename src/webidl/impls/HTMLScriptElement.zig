@@ -45,9 +45,15 @@ const script_element_state = @import("html").script_element;
 
 /// Internal state for HTMLScriptElement: the script element's state, and this
 /// kind's DOM steps.
+///
+/// Made when something needs it (`getInternal`): a parser marks the element, it comes to a document, its script text is set, its
+/// async goes. A script that a page makes and gives its attributes has none yet.
 /// Spec: https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model
 pub const InternalState = struct {
     script: script_element_state.State,
+
+    /// One that has it goes through its chain: a document's lists of scripts or its render-blocking set may name the element.
+    pub const plain_teardown: dom_module.plain_teardown.Level = .nothing_until_made;
 
     /// Its post-connection, children changed, removing and cloning steps, this
     /// kind's own (dom.node_steps; lane ins653, [ruling ins653-8]): the script
@@ -62,7 +68,7 @@ pub const InternalState = struct {
         .children_changed_in_clone = .once,
         .removing = &scriptRemovingStepsCallback,
         .cloning = &cloningSteps,
-        .attribute_changed = .of(Stepped, attributeChangeSteps),
+        .attribute_changed = .ofQuiet(Stepped, attributeChangeSteps, changesQuietly),
     };
 
     fn init(allocator: std.mem.Allocator) InternalState {
@@ -74,11 +80,27 @@ pub const InternalState = struct {
     }
 };
 
-/// Get the internal state from an instance - also what `script_element.of`
-/// answers, for html's script processing model.
-pub fn getInternal(instance: *runtime.Instance) ?*script_element_state.State {
-    const internal = Registry.get(instance) orelse return null;
+/// The script element state of `instance`, made now where it has none - also what
+/// `script_element.of` answers, for html's script processing model. Null for
+/// what is no HTML script element, and without memory.
+fn getInternal(instance: *runtime.Instance) ?*script_element_state.State {
+    const state = instance.stateAs(State) orelse return null;
+    if (state.own._internal) |made| return &made.script;
+    const internal = Registry.createIn(instance, runtime.arenaOf(instance)) catch return null;
+    internal.* = .init(instance.ctx.allocator);
+    state.own._internal = internal;
     return &internal.script;
+}
+
+/// The same for a reader: null too while it has none, which is what a new one says (its force async is true, and nothing else is).
+fn madeState(instance: *const runtime.Instance) ?*script_element_state.State {
+    const state = instance.stateAs(State) orelse return null;
+    const internal = state.own._internal orelse return null;
+    return &internal.script;
+}
+
+fn isHtmlScript(instance: *const runtime.Instance) bool {
+    return instance.stateAs(State) != null;
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -125,29 +147,24 @@ fn scriptTextStep(element: *runtime.Instance) ?*dom_module.script_elements.Scrip
 
 /// HTMLScriptElement's own construction steps: the generated chain runs HTMLElement's first.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = allocator;
     _ = StateType;
     _ = args;
     // Set node type to ELEMENT_NODE (already set by Element.init)
     // Set local name to "script"
     try dom_module.node_creation.setNodeLocalName(instance, runtime.DOMString.initInterned("script"));
-
-    // Initialize HTMLScriptElement's internal state in registry
-    // The registry owns this block, so `Registry.remove` returns it to the
-    // arena. With `set` it was dropped from the map and held to process
-    // exit - 904 bytes per discarded element, measured.
-    const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
-    internal.* = InternalState.init(allocator);
 }
 
 /// HTMLScriptElement's own teardown: the generated chain runs HTMLElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
+    const state = instance.getState(State);
+    const internal = state.own._internal orelse return;
     // Erase borrowed membership before this element's identity can end.
     dom_module.document_rendering.unblock(instance);
     script_element_state.forgetQueueMembership(instance);
-    // Clean up internal state from registry
-    if (Registry.get(instance)) |internal| {
-        internal.deinit();
-    }
+    state.own._internal = null;
+    internal.deinit();
+    // The registry owns the block, so this returns it to the arena.
     Registry.remove(instance);
 }
 
@@ -163,13 +180,13 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 
 /// Whether the script is parser-inserted: its parser document is not null.
 fn isParserInserted(instance: *runtime.Instance) bool {
-    const internal = getInternal(instance) orelse return false;
+    const internal = madeState(instance) orelse return false;
     return internal.parser_document != null;
 }
 
 /// The script's already started flag.
 fn hasAlreadyStarted(instance: *runtime.Instance) bool {
-    const internal = getInternal(instance) orelse return false;
+    const internal = madeState(instance) orelse return false;
     return internal.already_started;
 }
 
@@ -233,11 +250,8 @@ pub fn get_async(instance: *runtime.Instance) anyerror!bool {
     // asynchronously or not. If the element's "force async" flag is set, then,
     // on getting, the async IDL attribute must return true, and on setting,
     // the "force async" flag must first be unset...
-    if (getInternal(instance)) |internal| {
-        if (internal.force_async) {
-            return true;
-        }
-    }
+    const internal = madeState(instance) orelse return true;
+    if (internal.force_async) return true;
     return hasBooleanAttribute(instance, "async");
 }
 
@@ -533,8 +547,8 @@ fn scriptRemovingStepsCallback(node: *NodeBase, _: ?*NodeBase) bool {
     if (node.node_type != 1) return false;
     const instance_ptr = instance_bridge.getInstance(node) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
-    if (getInternal(instance) == null) return false;
-    dom_module.document_rendering.unblock(instance);
+    if (!isHtmlScript(instance)) return false;
+    if (madeState(instance) != null) dom_module.document_rendering.unblock(instance);
     return true;
 }
 
@@ -566,7 +580,7 @@ fn scriptPostConnectionStepsCallback(node: *NodeBase) bool {
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
     // Only an HTML script element: an SVG script's steps are
     // SVGScriptElement's.
-    if (getInternal(instance) == null) return false;
+    if (!isHtmlScript(instance)) return false;
 
     // Prepare step 1 short-circuits on already started, and the parser owns its
     // own elements. Checking both here keeps a re-insertion from paying for a
@@ -616,7 +630,7 @@ fn scriptChildrenChangedCallback(parent: *NodeBase, change: dom_module.mutation.
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
     // Only an HTML script element: an SVG script's steps are
     // SVGScriptElement's.
-    if (getInternal(instance) == null) return false;
+    if (!isHtmlScript(instance)) return false;
 
     // Prepare step 1 returns for an already-started script; checking it here
     // keeps every text edit of a script that has run from paying for a call.
@@ -642,10 +656,9 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
     _ = subtree;
     // A script's alone (its kind's own step; the Debug audit calls it for every other
     // node and requires false).
-    if (node.stateAs(State) == null) return false;
-    const source = getInternal(node) orelse return false;
-    const target = getInternal(copy) orelse return false;
-    target.already_started = source.already_started;
+    if (!isHtmlScript(node)) return false;
+    // A copy has not started: nothing to say to it of one that has not.
+    if (hasAlreadyStarted(node)) (getInternal(copy) orelse return error.OutOfMemory).already_started = true;
     return true;
 }
 
@@ -654,7 +667,6 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
 /// "set the element's intended document to" it, "and set the element's
 /// force async to false" ("in head", a script start tag, steps 2-4).
 fn markParserInsertedStep(element: *runtime.Instance, parser_document: *runtime.Instance) void {
-    if (element.stateAs(State) == null) return;
     const internal = getInternal(element) orelse return;
     internal.parser_document = parser_document;
     internal.intended_document = parser_document;
@@ -666,8 +678,7 @@ fn markParserInsertedStep(element: *runtime.Instance, parser_document: *runtime.
 /// document - set to null when it is `document`, a Document going before
 /// the element (a streaming parser's private one).
 fn clearParserDocumentStep(element: *runtime.Instance, document: *runtime.Instance) void {
-    if (element.stateAs(State) == null) return;
-    const internal = getInternal(element) orelse return;
+    const internal = madeState(element) orelse return;
     if (internal.parser_document == document) internal.parser_document = null;
     if (internal.intended_document == document) internal.intended_document = null;
 }
@@ -676,7 +687,6 @@ fn clearParserDocumentStep(element: *runtime.Instance, document: *runtime.Instan
 /// parser's script target document" (step 3, a streaming parser that runs
 /// scripts).
 fn setIntendedDocumentStep(element: *runtime.Instance, document: *runtime.Instance) void {
-    if (element.stateAs(State) == null) return;
     const internal = getInternal(element) orelse return;
     internal.intended_document = document;
     internal.intended_document_generation = runtime.SlabAllocator.generationOf(document);
@@ -685,7 +695,6 @@ fn setIntendedDocumentStep(element: *runtime.Instance, document: *runtime.Instan
 /// dom.script_elements: "set the element's force async to false", with no
 /// parser document (the fragment parser's Fragment scripting mode).
 fn clearForceAsyncStep(element: *runtime.Instance) void {
-    if (element.stateAs(State) == null) return;
     const internal = getInternal(element) orelse return;
     internal.force_async = false;
 }
@@ -693,13 +702,22 @@ fn clearForceAsyncStep(element: *runtime.Instance) void {
 /// dom.script_elements: "set the script element's already started to true"
 /// (the HTML fragment parsing algorithm's scripts).
 fn markAlreadyStartedStep(element: *runtime.Instance) void {
-    if (element.stateAs(State) == null) return;
     const internal = getInternal(element) orelse return;
     internal.already_started = true;
 }
 
 /// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
 const Stepped = enum { blocking, async, src };
+
+/// Whether a change of `name` is the element's own affair (dom.attribute_change_steps TypeSteps.quiet): a source that comes prepares no script
+/// that is in no document, and what has no state blocks no rendering.
+fn changesQuietly(instance: *runtime.Instance, name: Stepped) bool {
+    return switch (name) {
+        .async => true,
+        .src => !(instance_bridge.getNodeBase(instance) orelse return false).is_connected,
+        .blocking => madeState(instance) == null,
+    };
+}
 
 /// The attribute change steps HTML defines for script elements, and the
 /// force-async rule that rides on the same event.
@@ -724,8 +742,7 @@ const Stepped = enum { blocking, async, src };
 fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     // Installed for the local name "script", which an SVG script shares; the
     // steps are the HTML script element's.
-    if (element.stateAs(State) == null) return;
-    const internal = getInternal(element) orelse return;
+    if (!isHtmlScript(element)) return;
 
     // Step 1, "If namespace is not null, then return": the names of `Stepped` are in none.
 
@@ -739,7 +756,7 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
     }
 
     if (name == .async and old_value == null and value != null) {
-        internal.force_async = false;
+        if (getInternal(element)) |internal| internal.force_async = false;
     }
 
     // Step 2, for a src that is set.
@@ -747,8 +764,8 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
     if (!(interfaces.Node.get_isConnected(element) catch false)) return;
     // The post-connection steps: step 1 returns for a parser-inserted script,
     // and prepare step 1 for one that has started.
-    if (internal.parser_document != null) return;
-    if (internal.already_started) return;
+    if (isParserInserted(element)) return;
+    if (hasAlreadyStarted(element)) return;
     _ = prepareScriptElement(element.ctx.allocator, element) catch |err| {
         log.debug("attribute change steps: prepare failed: {}", .{err});
     };

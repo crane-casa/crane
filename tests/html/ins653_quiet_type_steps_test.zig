@@ -27,6 +27,12 @@ const direct = [_][]const u8{
     "const e = doc.createElement('option'); e.defaultSelected = true; if (e.selected) k++;",
     "const e = doc.createElement('option'); e.disabled = true; if (e.disabled && !e.selected) k++;",
     "const e = doc.createElement('button'); e.setAttribute('commandfor', 'b' + i); if (e.commandForElement === null) k++;",
+    "const e = doc.createElement('script'); e.setAttribute('src', 'x' + i + '.js'); if (e.async && e.getAttribute('src') === 'x' + i + '.js') k++;",
+    "const e = doc.createElement('script'); e.setAttribute('async', ''); e.removeAttribute('id'); if (e.async) k++;",
+    "const e = doc.createElement('link'); e.rel = 'stylesheet'; if (e.relList.contains('stylesheet') && e.sheet === null) k++;",
+    "const e = doc.createElement('link'); e.setAttribute('href', 'x' + i); if (e.getAttribute('href') === 'x' + i) k++;",
+    "const e = doc.createElement('link'); e.as = 'style'; if (e.as === 'style') k++;",
+    "const e = doc.createElement('link'); e.disabled = true; if (e.disabled) k++;",
 };
 
 /// Each with one write that is the generic call's: the steps set another attribute, let go of an object, look for an image, or are a select's.
