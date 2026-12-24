@@ -919,6 +919,9 @@ pub const StyleEngine = struct {
         /// tree walk long enough to use it after the sheets were built
         /// (`sharingOf`).
         mentions: ?match_sharing.Mentions = null,
+        /// The paths of the document's elements and what matches each, for as
+        /// long as the rules are the same.
+        paths: match_sharing.Memo = .{},
         /// Debug builds: the elements that took the answers an earlier
         /// element's match recorded (`replayMatched`) while this Rare
         /// exists - void in every other build. A test reads it
@@ -986,6 +989,7 @@ pub const StyleEngine = struct {
             }
             if (self.containers) |containers| containers.destroy(allocator);
             if (self.mentions) |*mentions| mentions.deinit();
+            self.paths.deinit(allocator);
             self.invalidation.dropFeatures(allocator);
             // Hints its elements still hold live on, uncached.
             if (self.svg_hints) |cache| cache.destroy();
@@ -1328,6 +1332,12 @@ pub const StyleEngine = struct {
         // (Its first candidates were counted by the reads themselves.)
         if (made) kept.walk.begun = true;
         return &kept.walk;
+    }
+
+    /// Reads of the document's styles begin, a walk's or a script's: the
+    /// answers that its paths have stand while the rules do.
+    fn beginPaths(self: *StyleEngine, quirks: bool) void {
+        if (self.rare) |rare| rare.paths.begin(self.allocator, self.mentionsEpoch(), quirks);
     }
 
     fn ensureReadProof(self: *StyleEngine) Error!*ReadProof {
@@ -3267,10 +3277,10 @@ const ResolutionLists = struct {
     }
 };
 
-/// An element's place in its reader's memo (match_sharing.Memo).
+/// An element's place among its document's paths (match_sharing.Memo).
 const Sharing = struct {
     memo: *match_sharing.Memo,
-    /// Allocates the memo's lists: the reader's.
+    /// Allocates the memo's lists: the engine's.
     allocator: Allocator,
     /// What the paths are made by.
     mentions: *match_sharing.Mentions,
@@ -3798,23 +3808,20 @@ const LoneRun = struct {
     /// The reads that resolved a style from these inputs.
     resolved: u32 = 0,
 
-    /// The reads that go by themselves first: most changes are followed by one
+    /// The reads that go by themselves first, unless one element's path is worth
+    /// its price (`match_sharing.Memo.paysForOne`): most changes are followed by one
     /// read, or by a few of the same element.
     const least = 4;
 
     /// A read from the inputs `now`: the reader for it, or none yet.
-    fn readerAt(self: *LoneRun, now: *const ProofStamp) ?*TreeStyleReader {
+    fn readerAt(self: *LoneRun, engine: *StyleEngine, now: *const ProofStamp) ?*TreeStyleReader {
         if (!self.inputs.sameInputs(now.*)) {
-            self.begin(now);
-            return null;
+            self.reader.lineage.clearRetainingCapacity();
+            self.inputs = now.*;
+            self.resolved = 0;
+            engine.beginPaths(engine.active.?.quirks);
         }
-        return if (self.resolved < least) null else &self.reader;
-    }
-
-    fn begin(self: *LoneRun, now: *const ProofStamp) void {
-        if (self.resolved >= least) self.reader.reset();
-        self.inputs = now.*;
-        self.resolved = 0;
+        return if (self.resolved < least and !engine.rare.?.paths.paysForOne(engine.mentionsEpoch())) null else &self.reader;
     }
 
     /// A read from the inputs `now` resolved a style.
@@ -4211,9 +4218,9 @@ pub const TreeStyleReader = struct {
     /// The last read's flat-tree lineage below the reuse point, root first,
     /// each entry with the resolution's state after it.
     lineage: std.ArrayList(LineageState) = .empty,
-    /// The matches of the elements this walk resolved, for the ones of the
-    /// same path (match_sharing), under the prepared inputs.
-    memo: match_sharing.Memo = .{},
+    /// The document's paths (`Rare.paths`) that `LineageState.path` is one of
+    /// are these (match_sharing.Memo.run).
+    run: u32 = 0,
     /// The document element's metrics (Values 4 6.1.1), from the read that
     /// walked the root.
     root: RootMetrics = .{},
@@ -4248,7 +4255,6 @@ pub const TreeStyleReader = struct {
     pub fn deinit(self: *TreeStyleReader) void {
         self.filter.deinit();
         self.lineage.deinit(self.allocator);
-        self.memo.deinit(self.allocator);
         invariant.assert(!self.lists_out, @src());
         self.lists.deinit();
     }
@@ -4294,7 +4300,6 @@ pub const TreeStyleReader = struct {
     pub fn reset(self: *TreeStyleReader) void {
         self.prepared = null;
         self.lineage.clearRetainingCapacity();
-        self.memo.clear(self.allocator);
         self.filter.deinit();
         self.filter = .{ .allocator = self.allocator };
         self.root = .{};
@@ -5070,7 +5075,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             r.filter = .{ .allocator = r.allocator };
         }
         r.lineage.clearRetainingCapacity();
-        r.memo.clear(r.allocator);
+        engine.beginPaths(p.active.quirks);
         break :fresh p;
     };
     // GitHub #655: the reader's pointer read (`readerCachedRead`). Debug
@@ -5090,7 +5095,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     };
     // A script that reads element after element has a walk's reader.
     if (read_stamp) |*now| if (engine.rare) |rare| if (rare.lone_run) |run| {
-        reader = run.readerAt(now);
+        reader = run.readerAt(engine, now);
     };
     var reader_hit: ?ReaderHit = null;
     if (pseudo == null and !pointer_tried and !contained_asks) if (reader) |r| if (readerCachedRead(r, prepared, element, node)) |hit| {
@@ -5269,18 +5274,25 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 };
             }
             var reads: selector_matching.StateReads = .{};
-            // The walk's repeated elements take an earlier one's match
-            // (match_sharing): not an element whose own state a rule bucket
-            // reads: the focused one, a shadow host.
-            if (reader) |r| {
-                const looks = r.memo.looks() and !is_focused_now and !entry.node.is_shadow_host;
-                res.sharing = if (looks) try sharingOf(r, &res, entry.node, &path) else null;
-            }
             res.same_rules = !parent_volatile and !state.known.rules_moved and if (state.cached) |*cached|
                 cached.invalidated and !cached.@"volatile" and cached.inputsHold(res.key, is_focused_now) and cached.parent_serial == parent_serial and
                     !styleAttributeNamed(res.active)
             else
                 false;
+            // The walk's repeated elements take an earlier one's match
+            // (match_sharing): not an element whose own state a rule bucket
+            // reads: the focused one, a shadow host. Nor one that has its own of
+            // before (`takeKept`), and needs no path.
+            if (reader) |r| if (engine.rare) |rare| if (!res.same_rules or !keepsMatchOf(rare, entry.node, engine.rulesEpoch())) {
+                const looks = rare.paths.looks() and !is_focused_now and !entry.node.is_shadow_host;
+                res.sharing = if (looks) try sharingOf(r, &res, entry.node, &path) else null;
+                // What is kept is what a match finds that has the filter of what
+                // is above: a rule that it rejects is not among it, and leaves no
+                // mark. (Above the element that a walk is at there is none.)
+                if (res.sharing) |s| if (s.mode == .record and res.ancestor_walk == null) {
+                    res.ancestor_walk = engine.readWalk(prepared.dom_version, true);
+                };
+            };
             const event = styleChangeEvent(if (state.cached) |*c| c else null, res.key, is_focused_now, parent_base_serial, parent_volatile);
             const resolved = try resolveOne(&res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, .{
                 .event = event,
@@ -5497,26 +5509,33 @@ fn sharingOf(reader: *TreeStyleReader, res: *const Resolution, node: *NodeBase, 
     const rare = res.engine.rare orelse return null;
     if (rare.mentions == null or rare.mentions.?.epoch != res.engine.mentionsEpoch()) {
         const least = match_sharing.start_after + unreadRules(res) / 32;
-        if (reader.memo.resolved < least) {
-            reader.memo.lookAfter(least);
+        if (rare.paths.resolved < least) {
+            rare.paths.lookAfter(least);
             return null;
         }
         try buildMentions(res, rare);
     }
+    const memo = &rare.paths;
+    const rules = rare.mentions.?.epoch.?;
+    if (memo.rules != rules) memo.begin(res.engine.allocator, rules, res.active.quirks);
+    if (reader.run != memo.run) {
+        for (reader.lineage.items) |*entry| entry.path = match_sharing.unknown;
+        reader.run = memo.run;
+    }
     const above: ?usize = if (reader.lineage.items.len == 0) null else reader.lineage.items.len - 1;
-    const known = reader.memo.entries.items.len;
-    const path = try memoPath(reader, res, &rare.mentions.?, above, node);
-    if (builtin.mode == .debug) rare.made_paths += reader.memo.entries.items.len - known;
+    const known = memo.entries.items.len;
+    const path = try memoPath(reader, res, memo, &rare.mentions.?, above, node);
+    if (builtin.mode == .debug) rare.made_paths += memo.entries.items.len - known;
     path_out.* = path;
-    const mode = reader.memo.modeOf(path) orelse return null;
-    return .{ .memo = &reader.memo, .allocator = reader.allocator, .mentions = &rare.mentions.?, .path = path, .mode = mode };
+    const mode = memo.modeOf(path) orelse return null;
+    return .{ .memo = memo, .allocator = res.engine.allocator, .mentions = &rare.mentions.?, .path = path, .mode = mode };
 }
 
 /// `node`'s path below the reader's lineage entry `above` (null: `node` is
 /// the root element's), its ancestors' paths made on the way. An element
 /// whose flat parent is not its parent - in or under a shadow tree - has
 /// none, and nothing below it does.
-fn memoPath(reader: *TreeStyleReader, res: *const Resolution, mentions: *match_sharing.Mentions, above: ?usize, node: *NodeBase) Error!match_sharing.Path {
+fn memoPath(reader: *TreeStyleReader, res: *const Resolution, memo: *match_sharing.Memo, mentions: *match_sharing.Mentions, above: ?usize, node: *NodeBase) Error!match_sharing.Path {
     // The nearest ancestor whose path is known, and down from it.
     var parent_path = match_sharing.document_path;
     var from: usize = 0;
@@ -5532,21 +5551,21 @@ fn memoPath(reader: *TreeStyleReader, res: *const Resolution, mentions: *match_s
         }
         for (from..last + 1) |i| {
             const entry = &reader.lineage.items[i];
-            parent_path = try pathBelow(reader, res, mentions, parent_path, if (i == 0) null else reader.lineage.items[i - 1].node, entry.node);
+            parent_path = try pathBelow(res, memo, mentions, parent_path, if (i == 0) null else reader.lineage.items[i - 1].node, entry.node);
             entry.path = parent_path;
         }
     }
-    return pathBelow(reader, res, mentions, parent_path, if (above) |last| reader.lineage.items[last].node else null, node);
+    return pathBelow(res, memo, mentions, parent_path, if (above) |last| reader.lineage.items[last].node else null, node);
 }
 
 /// The path of `node` below `flat_parent` (null: the document), whose path is
 /// `parent_path`.
-fn pathBelow(reader: *TreeStyleReader, res: *const Resolution, mentions: *match_sharing.Mentions, parent_path: match_sharing.Path, flat_parent: ?*NodeBase, node: *NodeBase) Error!match_sharing.Path {
+fn pathBelow(res: *const Resolution, memo: *match_sharing.Memo, mentions: *match_sharing.Mentions, parent_path: match_sharing.Path, flat_parent: ?*NodeBase, node: *NodeBase) Error!match_sharing.Path {
     if (parent_path == match_sharing.untracked) return match_sharing.untracked;
     const parent = node.parent_node orelse return match_sharing.untracked;
     if (if (flat_parent) |expected| parent != expected else parent.node_type != NodeBase.DOCUMENT_NODE) return match_sharing.untracked;
     const data = element_data.ofNode(node) orelse return match_sharing.untracked;
-    return reader.memo.pathOf(reader.allocator, parent_path, data, mentions, res.active.quirks);
+    return memo.pathOf(res.engine.allocator, parent_path, data, mentions, res.active.quirks);
 }
 
 /// The sheets an element of the document's own tree can be matched against:
@@ -7945,7 +7964,8 @@ fn collectMatched(res: *Resolution, element: *runtime.Instance, node: *NodeBase,
             if (try takeKept(kept, res, element, node, state, reads)) return;
         };
         try collectMatchedKeyed(res, element, node, state, pseudo, reads);
-        if (own and res.same_rules and res.sharing == null) keepMatch(res, node, reads);
+        // (A walk leaves the one that a script's own reads keep.)
+        if (own and res.same_rules and (res.sharing == null or res.alone_at != null)) keepMatch(res, node, reads);
         return;
     }
     const starting = res.starting;
@@ -7992,6 +8012,13 @@ const KeptMatch = struct {
     /// One of its rules' conditions asked how large a container is.
     sized: bool = false,
 };
+
+/// Whether the match of `node` is the one that is kept, under the rules of
+/// `rules` (`takeKept`).
+fn keepsMatchOf(rare: *const StyleEngine.Rare, node: *const NodeBase, rules: u64) bool {
+    const kept = rare.kept_match orelse return false;
+    return kept.node == node and kept.rules_epoch == rules;
+}
 
 /// `collectMatched` of the element `kept` is of: false when they are not its
 /// rules any more, and go.
@@ -9024,6 +9051,7 @@ fn matchesUnscoped(matcher: *selector_matching.StyleMatcher, node: *NodeBase, ru
 /// whether the match read more than the path.
 fn recordRule(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, cover_allows: u8, contents: *const Contents, rule: *const RuleData, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride) Error!void {
     const sharing = res.sharing.?;
+    sharing.memo.matched_rules +|= 1;
     const reads = matcher.matcher.state_reads.?;
     reads.beyond_path = false;
     res.container_read = false;
