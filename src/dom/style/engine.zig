@@ -3285,6 +3285,8 @@ const Resolution = struct {
     /// How many candidates with ancestor hashes such a read matched before it
     /// asked for that filter (`Above.least`).
     unfiltered: u8 = 0,
+    /// Debug: the names above the element that a full match is made of, to hold a taken one against (`checkReplayed`).
+    names_above: if (builtin.mode == .debug) ?*const ancestor_filter.NamesAbove else void = if (builtin.mode == .debug) null else {},
     allocator: Allocator,
     document: *runtime.Instance,
     engine: *StyleEngine,
@@ -8054,9 +8056,15 @@ fn describeReplayed(res: *const Resolution, node: *NodeBase, taken: []const Matc
 }
 
 /// Debug builds: the full match of an element that took recorded answers
-/// finds the same declarations in the same order, the same generated
-/// pseudo-elements and the same state reads - and leaves no structure or
-/// :has() mark the taken answers did not.
+/// finds the same declarations in the same order and the same generated
+/// pseudo-elements, reads no state that they do not depend on - and leaves no
+/// structure or :has() mark the taken answers did not.
+///
+/// They may depend on more. A walk has its filter of the names above an element
+/// from the rule on at which it pays, for one element of a path and not for
+/// one before it, so the one that recorded them may have been asked for its
+/// focus by a rule for what is below a class that nothing above it has. The
+/// full match has each of the names themselves, whatever the filter says.
 fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *const selector_matching.StateReads) Error!void {
     const taken = res.matched;
     const generated = res.generated;
@@ -8071,6 +8079,10 @@ fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, 
     const has_cache = res.has_cache;
     res.has_cache = null;
     defer res.has_cache = has_cache;
+    var names_above: ?ancestor_filter.NamesAbove = try .of(res.allocator, node);
+    defer if (names_above) |*names| names.deinit(res.allocator);
+    if (names_above) |*names| res.names_above = names;
+    defer res.names_above = null;
     var full: selector_matching.StateReads = .{};
     var scratch: KeyScratch = undefined;
     try collectMatchedWith(false, &scratch, res, element, node, state, null, &full);
@@ -8083,8 +8095,8 @@ fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, 
     }
     if (res.generated != generated) @panic("a shared match found other generated pseudo-elements than the full match");
     if (!std.meta.eql(animated, .{ res.smil_entry, res.smil_computed })) @panic("a shared match took another animation's declarations than the full match");
-    if (full.any_focus != reads.any_focus or full.any_hover != reads.any_hover or full.any_active != reads.any_active or
-        full.any_target != reads.any_target or full.@"volatile" != reads.@"volatile") @panic("a shared match read other states than the full match");
+    if (full.any_focus and !reads.any_focus or full.any_hover and !reads.any_hover or full.any_active and !reads.any_active or
+        full.any_target and !reads.any_target or full.@"volatile" and !reads.@"volatile") @panic("a shared match does not depend on a state that the full match read");
     if (full.new_marks != 0) @panic("a shared match left out an invalidation mark the full match leaves");
 }
 
@@ -8730,15 +8742,17 @@ const Above = struct {
     inline fn lacks(self: *Above, res: *Resolution, matcher: *const selector_matching.StyleMatcher, element: *runtime.Instance, rule: *const RuleData, pseudo: ?[]const u8) bool {
         if (rule.ancestor_hashes.len == 0) return false;
         if (!self.asked) self.ask(res, rule.ancestor_hashes.leaves_marks);
-        const filter = self.filter orelse return false;
-        if (!rule.ancestor_hashes.rejectedBy(filter)) return false;
+        const rejected = if (self.filter) |filter| rule.ancestor_hashes.rejectedBy(filter) else false;
         if (builtin.mode == .debug) {
-            if (res.engine.rare) |rare| rare.ancestor_filter_rejections += 1;
-            var check = matcher.*;
-            check.matcher.state_reads = null;
-            if (check.matches(element, rule.complex, pseudo)) @panic("the ancestor filter rejected a rule that matches");
+            if (rejected) {
+                if (res.engine.rare) |rare| rare.ancestor_filter_rejections += 1;
+                var check = matcher.*;
+                check.matcher.state_reads = null;
+                if (check.matches(element, rule.complex, pseudo)) @panic("the ancestor filter rejected a rule that matches");
+            }
+            if (res.names_above) |names| return names.lack(&rule.ancestor_hashes);
         }
-        return true;
+        return rejected;
     }
 
     noinline fn ask(self: *Above, res: *Resolution, leaves_marks: bool) void {

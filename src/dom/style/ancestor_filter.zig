@@ -110,6 +110,40 @@ pub const Hashes = struct {
     }
 };
 
+/// The names above one element of a document's tree, each of them: what a Debug build's check of a match asks in place of a filter, which may
+/// take one name for another and is there only from the rule on at which it pays (`Walk.pays`).
+pub const NamesAbove = struct {
+    hashes: std.ArrayList(u32) = .empty,
+
+    /// Null for an element out of it, as `Walk.filterFor` has no filter for one.
+    pub fn of(allocator: std.mem.Allocator, node: *const NodeBase) std.mem.Allocator.Error!?NamesAbove {
+        var self: NamesAbove = .{};
+        errdefer self.deinit(allocator);
+        var at = node.parent_node;
+        while (at) |above| : (at = above.parent_node) {
+            if (above.node_type == NodeBase.DOCUMENT_NODE) return self;
+            const data = element_data.ofNode(above) orelse break;
+            try self.hashes.append(allocator, hashOf(.tag, data.localName()));
+            const id = data.idValue();
+            if (id.len != 0) try self.hashes.append(allocator, hashOf(.id, id));
+            var classes = std.mem.tokenizeAny(u8, data.classValue(), " \t\n\x0c\r");
+            while (classes.next()) |class| try self.hashes.append(allocator, hashOf(.class, class));
+        }
+        self.deinit(allocator);
+        return null;
+    }
+
+    pub fn deinit(self: *NamesAbove, allocator: std.mem.Allocator) void {
+        self.hashes.deinit(allocator);
+    }
+
+    /// Whether one of a rule's is not among them, which cannot match then.
+    pub fn lack(self: *const NamesAbove, rule: *const Hashes) bool {
+        for (rule.items[0..rule.len]) |hash| if (std.mem.indexOfScalar(u32, self.hashes.items, hash) == null) return true;
+        return false;
+    }
+};
+
 fn leavesMarks(complex: *const selector.ComplexSelector) bool {
     for (complex.combinators) |*pair| switch (pair.combinator) {
         .NextSibling, .SubsequentSibling => return true,
