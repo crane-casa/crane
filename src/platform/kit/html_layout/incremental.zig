@@ -845,8 +845,10 @@ const Pass = struct {
     }
 
     /// Whether box `index` skips its contents, its element's pseudo-elements among them: none of them has a box (CSS Contain 2 4).
+    /// A replaced box has no contents either, whatever `content` a rule gives an input's ::before.
     fn skipsContents(self: *const Pass, index: Index) bool {
-        return self.tree.get(index).style.content_visibility_hidden and !self.tree.lays_out_skipped;
+        const box = self.tree.get(index);
+        return box.replaced != .no or (box.style.content_visibility_hidden and !self.tree.lays_out_skipped);
     }
 
     /// Whether the element box `index` has a box for its ::marker (slot 0),
