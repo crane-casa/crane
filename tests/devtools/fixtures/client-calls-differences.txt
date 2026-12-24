@@ -6,8 +6,6 @@
 #514 | locator.click(), of a summary | in a frame | mouseover summary 200,169 b0/0; pointermove summary 200,169 b-1/0; mousemove summary 200,169 b0/0; pointerdown summary 200,169 b0/1; mousedown summary 200,169 b0/1 d1; focus window; focus summary; pointerup summary 200,169 b0/0; mouseup summary 200,169 b0/0 d1; click summary 200,169 b0/0 d1; toggle details | shows true
 #1030 | page.mouse.wheel(), over the page | mouseout tall 70,215 b0/0; mouseover label 70,215 b0/0; pointermove label 70,215 b-1/0; mousemove label 70,215 b0/0; wheel label 70,215 b0/0; then scroll document | shows 50
 #1030 | page.mouse.wheel(), over the page | in a frame | mouseover label 70,215 b0/0; pointermove label 70,215 b-1/0; mousemove label 70,215 b0/0; wheel label 70,215 b0/0; then scroll document | shows 50
-#1067 | locator.press('ArrowUp'), in a text area | keydown area ArrowUp ArrowUp; keyup area ArrowUp ArrowUp; then selectionchange area | shows "one\ntwo" 2-2
-#1067 | locator.press('Enter'), in a text area | keydown area Enter Enter; keypress area Enter Enter; beforeinput area insertLineBreak null; input area insertLineBreak null; keyup area Enter Enter; then selectionchange area | shows "a\nb" 2-2
 # The page's own selection goes to the point before the field that gets the focus, and the document
 # hears selectionchange for it, as the Selection API says and as in Firefox 162. Chrome fires it at
 # the field alone.
