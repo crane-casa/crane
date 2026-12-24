@@ -478,6 +478,9 @@ const Breaker = struct {
     strut: Metrics,
     /// The block container wraps its lines (`text-wrap-mode: wrap`).
     wraps: bool,
+    /// It is a list item with nothing but lines in it: its marker is on the first,
+    /// which is one for that (GitHub #1156).
+    marked: bool = false,
     /// The inline boxes open at the end of the lines so far.
     open: std.ArrayList(Index) = .empty,
     lines: std.ArrayList(Line) = .empty,
@@ -501,6 +504,7 @@ const Breaker = struct {
             .line_estimate = style_mod.lineHeight(style, Font.of(style)),
             .strut = metricsOf(style, Font.of(style)),
             .wraps = style.text_wrap_mode == .wrap,
+            .marked = block.hasMarker(style) and !collector.has_block,
             .indent = indentOf(tree, index, collector.container_width),
             .stack = .{ .at_top = !top_separated },
             .parent_top = parent_top,
@@ -850,7 +854,7 @@ const Breaker = struct {
             const m = metricsOf(tree.get(b).style, Font.of(tree.get(b).style));
             extent.add(alignOf(tree, b, m.above, m.below), m.above, m.below);
         }
-        var visible = false;
+        var visible = self.marked and self.lines.items.len == 0;
         for (on_line) |*p| {
             switch (p.kind) {
                 .open => try self.open.append(self.allocator, p.box),

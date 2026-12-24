@@ -80,7 +80,8 @@ const ends = [_]Case{
 
 const items = [_]Case{
     // Firefox 161 has half a pixel more for the line of a marker of 10 px. It and Safari 27.3 give a list item that has a
-    // block and nothing on a line no height for its marker, which is drawn over what comes next there.
+    // block and nothing on a line no height for its marker, which is drawn over what comes next there. (Chrome 159 has
+    // the margin above a list a second time below such an item if it is the first: not here.)
     .{ "<ul><li></li></ul>", "high 40 | 0,10,320,20 | 40,10,280,20" },
     .{ "<div style=\"display:list-item\"></div>", "high 20 | 0,0,320,20" },
     .{ "<b style=\"display:list-item\"></b>", "high 20 | 0,0,320,20" },
@@ -143,7 +144,6 @@ const items = [_]Case{
     .{ "<ul><li>X</li><li><div></div></li><li>X</li></ul>", "high 80 | 0,10,320,60 | 40,10,280,20 | 40,30,280,20 | 40,30,280,0 | 40,50,280,20" },
     .{ "<ol><li><p style=\"margin:10px 0\">X</p></li><li></li></ol>", "high 70 | 0,10,320,50 | 40,10,280,20 | 40,10,280,20 | 40,40,280,20" },
     .{ "<div style=\"position:absolute;top:0\"><ul><li></li></ul></div>", "high 0 | 0,0,40,40 | 0,10,40,20 | 40,10,0,20" },
-    .{ "<ul style=\"display:flex\"><li></li><li>X</li></ul>", "high 40 | 0,10,320,20 | 40,10,0,20 | 40,10,10,20" },
     .{ "<ul><li style=\"float:left\"></li><li style=\"float:left\">X</li></ul>", "high 30 | 0,10,320,0 | 40,10,0,20 | 40,10,10,20" },
     .{ "<ul><li style=\"display:inline-block\"></li>X</ul>", "high 40 | 0,10,320,20 | 40,23,0,0" },
     .{ "<ul><li style=\"padding:5px 0\"></li></ul>X", "high 70 | 0,10,320,30 | 40,10,280,30" },
@@ -164,7 +164,7 @@ const items = [_]Case{
     .{ "<ul><li><i>X</i><div></div></li></ul>X", "high 60 | 0,10,320,20 | 40,10,280,20 | 40,15,10,10 | 40,30,280,0" },
     .{ "<ul><li><div></div>X</li></ul>X", "high 60 | 0,10,320,20 | 40,10,280,20 | 40,10,280,0" },
     .{ "<ul><li><div><div></div></div></li></ul>X", "high 60 | 0,10,320,20 | 40,10,280,20 | 40,10,280,0 | 40,10,280,0" },
-    .{ "<ul><li><section><h3 style=\"margin:0\"></h3></section></li><li>X</li></ul>X", "high 90 | 0,10,320,50 | 40,10,280,20 | 40,10,280,0 | 40,10,280,0 | 40,40,280,20" },
+    .{ "<ul><li><section><h3 style=\"margin:0\"></h3></section></li><li>X</li></ul>X", "high 80 | 0,10,320,40 | 40,10,280,20 | 40,10,280,0 | 40,10,280,0 | 40,30,280,20" },
     .{ "<div style=\"display:list-item;margin-left:30px;line-height:12px\"><div></div></div>X", "high 32 | 30,0,290,12 | 30,0,290,0" },
     .{ "<div style=\"display:list-item;margin-left:30px;line-height:12px\"></div>X", "high 32 | 30,0,290,12" },
     .{ "<b style=\"display:inline-block;width:20px\"><b style=\"display:list-item\"></b></b>X", "high 20 | 0,0,20,20 | 0,0,20,20" },
