@@ -53,6 +53,7 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const engine = @import("engine");
+const scheduling_state = @import("dom").scheduling_state;
 const WorkerLink = @import("worker_link.zig").WorkerLink;
 
 const TimerManager = runtime.native_timer.NativeTimerManager;
@@ -550,7 +551,7 @@ pub const WorkerEventLoop = struct {
             // what they hand to script keeps its wrapper until both are over.
             const frame = engine.enterNativeFrame(self.agent);
             task.callback(task.context);
-            self.checkpoint();
+            self.endOfTask();
             frame.leave();
             did_work = true;
         }
@@ -572,7 +573,7 @@ pub const WorkerEventLoop = struct {
         const frame = engine.enterNativeFrame(self.agent);
         defer frame.leave();
         entry.run(entry);
-        self.checkpoint();
+        self.endOfTask();
     }
 
     /// The most of the scheduler's tasks that a turn runs: the network, the
@@ -647,10 +648,16 @@ pub const WorkerEventLoop = struct {
         engine.performMicrotaskCheckpoint(agent) catch {};
     }
 
+    /// A task of the worker's has ended, and its microtasks.
+    fn endOfTask(self: *WorkerEventLoop) void {
+        self.checkpoint();
+        if (self.agent) |agent| scheduling_state.endOfTask(agent);
+    }
+
     /// The checkpoint after a timer's task (NativeTimerManager.AfterEach).
     fn checkpointAfterTimer(context: *anyopaque) void {
         const self: *WorkerEventLoop = @ptrCast(@alignCast(context));
-        self.checkpoint();
+        self.endOfTask();
         if (self.scheduled.any(.raised)) {
             @branchHint(.unlikely);
             self.runRaised();

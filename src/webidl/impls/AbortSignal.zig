@@ -276,7 +276,7 @@ fn listenersChanged(target: *runtime.Instance) void {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Nobody can hold a signal to add an algorithm to before one exists.
-    abort_algorithms.install(.{ .add = addAlgorithm, .remove = removeAlgorithm, .remove_listed = removeListedAlgorithm, .create_dependent = createDependentAbortSignal, .signal_abort = signalAbort });
+    abort_algorithms.install(.{ .add = addAlgorithm, .remove = removeAlgorithm, .remove_listed = removeListedAlgorithm, .create_dependent = createDependentAbortSignal, .make_dependent = makeDependent, .signal_abort = signalAbort });
     event_listener_changes.installStep(&listenersChanged);
 }
 
@@ -681,7 +681,15 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
     // Step 1: Let resultSignal be a new object implementing signalInterface.
     const result = try newSignal(ctx);
     errdefer runtime.gc.releaseOwned(result);
-    const result_internal = getInternal(result).?;
+    try makeDependent(result, signals);
+    // Step 5: Return resultSignal.
+    return result;
+}
+
+/// "Create a dependent abort signal" from `signals`, steps 2 to 4, for
+/// `result`, the new object: an AbortSignal, or an heir's.
+fn makeDependent(result: *runtime.Instance, signals: []const *runtime.Instance) !void {
+    const result_internal = getInternal(result) orelse return error.InvalidState;
     const allocator = runtime.allocatorOf(result);
 
     // Step 2: For each signal of signals: if signal is aborted, set
@@ -691,7 +699,7 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
         if (!internal.aborted) continue;
         result_internal.aborted = true;
         keepReason(result, result_internal, internal.reason.value());
-        return result;
+        return;
     }
 
     // Step 3: Set resultSignal's dependent to true.
@@ -718,8 +726,6 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
     }
     // (What keeps it asks what listens to it: `keepBySources`.)
     if (result_internal.source_signals.len > 0) try event_listener_changes.watch(result);
-    // Step 5: Return resultSignal.
-    return result;
 }
 
 /// Append `source` to `result`'s source signals and `result` to `source`'s

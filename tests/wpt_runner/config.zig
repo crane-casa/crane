@@ -30,6 +30,7 @@
 //!   mathml/, css/, editing/, quirks/
 //! - lane a11y1's accessibility files (2026-11-24): core-aam/, dpub-aam/,
 //!   graphics-aria/, svg-aam/
+//! - the page's own scheduler (2026-12-24, GitHub #58): scheduler/
 //!
 //! `in_scope_categories` below is the list; keep it in step with the INCLUDE
 //! table of tools/wpt_subset.py, which writes the 0.1 worklist. Categories
@@ -201,6 +202,7 @@ pub const in_scope_categories: []const TestCategory = &.{
     .{ .name = "navigation-timing", .description = "Navigation Timing" },
     .{ .name = "performance-timeline", .description = "Performance Timeline" },
     .{ .name = "long-animation-frame", .description = "Long Animation Frames" },
+    .{ .name = "scheduler", .description = "Prioritized Task Scheduling" },
     .{ .name = "event-timing", .description = "Event Timing" },
     .{ .name = "hr-time", .description = "High Resolution Time" },
     .{ .name = "beacon", .description = "Beacon" },
