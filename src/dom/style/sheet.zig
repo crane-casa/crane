@@ -380,12 +380,17 @@ pub const SheetRecord = struct {
         return .{ .allocator = self.allocator, .quirks = self.mode.quirks, .url_resolver = context.resolver() };
     }
 
+    /// A rule's text, or a small sheet's, is looked at for what in it may name a resource.
+    const one_look = 512;
+
     /// CSS Values 4 §4.5.4: the declaring sheet supplies referrer metadata.
     /// Capture it at the parse, after a fetched sheet's response policy has
     /// arrived. This owned reference lives through the synchronous parse;
     /// each resulting URL keeps its own reference independently of the sheet.
     pub fn resourceSource(self: *const SheetRecord, text: []const u8) Allocator.Error!?*css.style_values.ResourceSource {
-        if (!@import("resource_loading.zig").mayHaveResources(text)) return null;
+        // Of a whole sheet only its functions are asked for: what they are costs its tokens, many times what one source does (GitHub #1042).
+        if (std.mem.indexOfScalar(u8, text, '(') == null) return null;
+        if (text.len <= one_look and !@import("resource_loading.zig").sheetTextMayHaveResources(text)) return null;
         return try css.style_values.ResourceSource.create(self.allocator, .{
             .base_url = self.base_url,
             .referrer = self.location,
@@ -433,17 +438,20 @@ pub const SheetRecord = struct {
             for (slots.items) |slot| if (slot) |r| r.unref();
             slots.deinit(self.allocator);
         }
-        try rules_mod.parseSheet(.{ .parse = sourced }, self.text orelse "", &list, &slots);
-        for (list.items) |r| r.parent_sheet = self;
-        self.rules = list;
-        self.import_slots = slots;
         // Retain raw stylesheet source text only while DevTools has adopted a
         // Browser (`titlesObserved`), so `CSS.getStyleSheetText` and source
         // line ranges work with zero memory overhead on normal pages.
-        if (!inspector_probes.titlesObserved()) {
-            if (self.text) |t| self.allocator.free(t);
+        const observed = inspector_probes.titlesObserved();
+        const asks = try rules_mod.readSheet(.{ .parse = sourced }, self.text orelse "", if (observed) .borrowed else .given, &list, &slots);
+        for (list.items) |r| r.parent_sheet = self;
+        self.rules = list;
+        self.import_slots = slots;
+        if (!observed) {
+            // (The rules have it, for what nobody asked of them yet: SheetSource.)
+            if (!asks.has_text) if (self.text) |t| self.allocator.free(t);
             self.text = null;
         }
+        self.noteAsks(asks);
         return &self.rules.?;
     }
 
@@ -461,7 +469,7 @@ pub const SheetRecord = struct {
 
     /// CSSOM "set sheet's CSS rules to rules" (replace(), replaceSync()):
     /// the old rules lose their parent sheet.
-    pub fn setRules(self: *SheetRecord, new_rules: std.ArrayList(*Rule)) void {
+    pub fn setRules(self: *SheetRecord, new_rules: std.ArrayList(*Rule), asks: rules_mod.Asks) void {
         if (self.rules) |*list| {
             for (list.items) |r| {
                 @import("font_loading.zig").disconnectRule(r);
@@ -474,7 +482,16 @@ pub const SheetRecord = struct {
         self.text = null;
         for (new_rules.items) |r| r.parent_sheet = self;
         self.rules = new_rules;
-        self.changed();
+        self.noteAsks(asks);
+        self.tellOfChange();
+    }
+
+    /// Every rule of the sheet is new, and `asks` is what they said when they were made. (While its text is kept that is asked first, and an
+    /// @import's sheet comes later: `mayLoad`.)
+    fn noteAsks(self: *SheetRecord, asks: rules_mod.Asks) void {
+        const certain = self.text == null and self.import_slots.items.len == 0;
+        self.loads_nothing = certain and !asks.loads;
+        self.animates_nothing = certain and !asks.animates;
     }
 
     fn dropCompiled(self: *SheetRecord) void {
@@ -543,8 +560,9 @@ pub const RulesOf = union(enum) {
 pub const RuleData = struct {
     complex: *const selector.ComplexSelector,
     specificity: css.cascade.Specificity,
+    /// The rule's declarations, which may be in the sheet's text still (`declarations`).
     block: *const DeclarationBlock,
-    /// The rule's position among the sheet's rules (order of appearance).
+    /// The rule's position among the sheet's rules (order of appearance): it is `Contents.style_rules`' at that place.
     position: u32,
     /// The rule's layer, an index into `Contents.layers`; null unlayered.
     layer: ?u16,
@@ -569,6 +587,12 @@ pub const RuleData = struct {
     /// What its bucket proves of its subject compound (`Cover`): 0 when
     /// the compound is matched in full.
     cover: u8 = 0,
+
+    /// `block`, read now if nobody asked for it before: what a rule of `contents` that matches is asked for (GitHub #1080).
+    pub inline fn declarations(self: *const RuleData, contents: *const Contents) Allocator.Error!*const DeclarationBlock {
+        if (self.block.kind.unread) _ = try contents.style_rules.items[self.position].block();
+        return self.block;
+    }
 };
 
 /// Bucket coverage (lane sel667, GitHub #667, [ruling sel667-1] B2c;
@@ -1493,7 +1517,7 @@ const Compiler = struct {
     fn styleRule(self: *Compiler, rule: *Rule, condition: ?u32, layer: ?u16) Allocator.Error!void {
         const a = self.contents.allocator;
         const selectors = rule.matchingSelectors().?;
-        const block = rule.block().?;
+        const block = rule.blockPlace().?;
         try self.contents.style_rules.append(a, rule);
         const position = self.position;
         self.position += 1;

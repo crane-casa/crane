@@ -5214,7 +5214,7 @@ fn pseudoElementName(allocator: std.mem.Allocator, text: []const u8, buffer: []u
     if (complex.combinators.len != 0) return null;
     var pseudo: ?*const selector.PseudoElementSelector = null;
     for (complex.compound.simple_selectors) |*simple| switch (simple.*) {
-        .PseudoElement => |*p| pseudo = p,
+        .PseudoElement => |p| pseudo = p,
         // Only the implicit universal selector may stand beside it.
         .Universal => {},
         else => return null,
