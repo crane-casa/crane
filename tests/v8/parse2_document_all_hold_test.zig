@@ -16,7 +16,6 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const protocol = @import("engine");
 const interfaces = @import("interfaces");
-const ffi = @import("v8").ffi;
 
 const WindowHost = struct {
     fn createGlobalObject(r: runtime.Context, _: runtime.JSValue, _: ?*anyopaque) ?*runtime.Instance {
@@ -93,19 +92,16 @@ const Page = struct {
         return protocol.convertToPlatformObject(self.realm, held.value) orelse error.NotAPlatformObject;
     }
 
-    /// All that nobody holds goes, and what that lets go, as handle_rounds.zig has it: a critical memory notice, a collection that takes
-    /// no word of the stack for a reference, and the one that a host may ask for. That one alone does take them, and on macOS a word that a
-    /// finished call had left there kept one object that nobody held.
+    /// Two full collections, and what each lets go.
     fn collect(self: Page) !void {
-        const isolate: *ffi.Isolate = @ptrCast(@alignCast(self.agent));
-        for (0..2) |_| {
-            try protocol.performMicrotaskCheckpoint(self.agent);
-            protocol.notifyMemoryPressure(self.agent, .critical);
-            ffi.v8_Isolate_Enter(isolate);
-            ffi.v8_test_Isolate_CollectWithoutDrain(isolate);
-            ffi.v8_Isolate_Exit(isolate);
-            protocol.requestGarbageCollection(self.agent);
-        }
+        try protocol.performMicrotaskCheckpoint(self.agent);
+        const Collect = struct {
+            fn steps(data: ?*anyopaque) void {
+                protocol.requestGarbageCollection(@ptrCast(@alignCast(data.?)));
+            }
+        };
+        try protocol.runInRealm(self.realm, Collect.steps, self.agent);
+        try protocol.runInRealm(self.realm, Collect.steps, self.agent);
     }
 };
 
@@ -124,9 +120,12 @@ test "parse2 document.all: script that keeps only the collection keeps the docum
         inline for (kinds) |kind| {
             errdefer std.debug.print("of {s}\n", .{kind});
             const make = "globalThis.all = ((d) => { d.documentElement.lastChild.append(Object.assign(d.createElementNS('http://www.w3.org/1999/xhtml', 'p'), { id: 'x' })); return d.all; })(" ++ kind ++ "); 'made'";
-            // What the fixture itself needs is made first.
-            try page.expect(make, "made");
-            try page.expect("void all.length; void all.x; globalThis.all = null; 'dropped'", "dropped");
+            // What the realm keeps for itself is made first. Its second DOMParser is where the one instance comes from that stands for each
+            // from there on (engines/v8 stateless_objects.zig, GitHub #1013).
+            for (0..2) |_| {
+                try page.expect(make, "made");
+                try page.expect("void all.length; void all.x; globalThis.all = null; 'dropped'", "dropped");
+            }
             try page.collect();
             const before = page.live();
             try page.expect(make, "made");
