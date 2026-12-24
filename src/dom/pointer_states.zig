@@ -82,7 +82,7 @@ pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instanc
     const impl = implementation.get() orelse return;
     if (element) |e| markDesignation(document, e);
     const moved = if (impl.moved != null and @import("style/designations.zig").isHeard(document)) impl.moved else null;
-    const was = if (moved != null) get(document, state) else null;
+    const was = if (moved != null) impl.get(document, state) else null;
     impl.set(document, state, element);
     // The boxes that `:hover` and `:active` choose, and the styles, may be others now.
     if (moved) |tell| tell(document, state, was, element);

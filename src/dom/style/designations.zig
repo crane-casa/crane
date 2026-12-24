@@ -127,16 +127,28 @@ fn reach(moving: *Moving, element: *Instance) void {
     moving.reach(instance_bridge.getNodeBase(element) orelse return);
 }
 
-/// dom.pointer_states: `state` designated `was` in `document`, and designates `is`.
+/// dom.pointer_states: `state` designated `was` in `document`, and designates `is`. `was` may have
+/// left the document, and then has no box in it, nor has what left with it.
 pub fn pointed(document: *Instance, state: pointer_states.State, was: ?*Instance, is: ?*Instance) void {
     if (was == is) return;
     const base = laidOut(document) orelse return;
-    switch (state) {
-        .hovered => move(document, base, .hover, was, is, &abovePointed),
-        .pointed => move(document, base, .active, was, is, &abovePointed),
-        // What the keyboard holds down is :active alone (`userActionMatches`).
-        .activated => move(document, base, .active, was, is, &nothingAbove),
-    }
+    const designation: invalidation.Designation = if (state == .hovered) .hover else .active;
+    const inside = if (was) |element| if (instance_bridge.getNodeBase(element)) |node| node.is_connected and node.getNodeDocument() == base else false else false;
+    if (!inside) if (was) |element| if (isInLabel(element)) {
+        // A label's control, which had the state from it, may be in the document still, and the
+        // label no longer says which it is.
+        var moving = Moving.begin(base, designation) orelse return;
+        moving.everything();
+        return moving.end();
+    };
+    // What the keyboard holds down is :active alone (`userActionMatches`).
+    move(document, base, designation, if (inside) was else null, is, if (state == .activated) &nothingAbove else &abovePointed);
+}
+
+fn isInLabel(element: *Instance) bool {
+    var at: ?*Instance = element;
+    while (at) |each| : (at = flatTreeParentElement(each)) if (each.stateAs(interfaces.HTMLLabelElement.State) != null) return true;
+    return false;
 }
 
 /// dom.focused_area: the focused area of `document` was `was`, and is `is`; null for its
