@@ -275,6 +275,11 @@ pub const EventLoop = struct {
     /// task: it waits behind the page's, as the spec and Gecko have it.
     /// The page's tasks keep their order among themselves.
     between_tasks: std.ArrayListUnmanaged(Task) = .empty,
+    /// The tasks of the pages' own schedulers (GitHub #58).
+    scheduled: runtime.ScheduledTasks,
+    turn_left: u32 = turn_most,
+    turn_longest_ns: i64 = 0,
+    turn_over: bool = false,
     /// The input tasks that run ahead of a queued rendering task, and until
     /// when (Gecko's InputTaskManager::InputPriorityController: the input
     /// pending when the vsync task became pending, for at most
@@ -429,6 +434,7 @@ pub const EventLoop = struct {
             .allocator = allocator,
             .promise_arena = std.heap.ArenaAllocator.init(allocator),
             .tasks = .empty,
+            .scheduled = .init(allocator),
             .in_run_once = false,
             .sink = sink,
             .timer_manager = timer_mgr,
@@ -467,6 +473,7 @@ pub const EventLoop = struct {
             if (task.drop) |drop| drop(task.context);
         }
         self.between_tasks.deinit(self.allocator);
+        self.scheduled.deinit();
         // So does one waiting for a document the cache still holds (the
         // cache empties itself before the loop ends; this is the net).
         for (self.suspended.items) |*group| {
@@ -534,7 +541,21 @@ pub const EventLoop = struct {
         .promiseAllocator = promiseAllocator,
         .discardDocumentTasks = discardDocumentTasksOf,
         .noteDiscreteInput = noteDiscreteInputOf,
+        .scheduledTasks = scheduledTasksOf,
     };
+
+    fn scheduledTasksOf(ptr: *anyopaque) *runtime.ScheduledTasks {
+        const self: *Self = @ptrCast(@alignCast(ptr));
+        self.assertOwnThread();
+        return &self.scheduled;
+    }
+
+    const turn_most = 1_000;
+
+    /// Nothing runs them yet.
+    fn runBehind(_: *Self, _: Classify, _: AfterTask) bool {
+        return false;
+    }
 
     fn noteDiscreteInputOf(ptr: *anyopaque) void {
         const self: *Self = @ptrCast(@alignCast(ptr));
@@ -2611,7 +2632,10 @@ const testing = std.testing;
 fn testLoop() !EventLoop {
     const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &.{}, .allocator = testing.allocator });
     errdefer engine.destroyAgent(agent);
-    return EventLoop.init(agent, testing.allocator);
+    var loop = try EventLoop.init(agent, testing.allocator);
+    // No turn of a test's is over for the time that its host took.
+    loop.turn_longest_ns = std.math.maxInt(i64);
+    return loop;
 }
 
 /// `testLoop`'s loop ends, then its agent - Browser.deinit's order.
@@ -3795,4 +3819,220 @@ test "CPU throttling clamps <= 1.0 and NaN, accumulates sub-ms debt without slee
     loop.setCpuThrottlingRate(1.0);
     try testing.expectEqual(@as(f64, 1.0), loop.cpuThrottlingRate());
     try testing.expectEqual(@as(i64, 0), loop.cpu_throttle_debt_ns);
+}
+
+/// A task of a page's own scheduler that records when it ran.
+const Scheduled = struct {
+    entry: runtime.ScheduledTask = .{ .run = ran, .drop = dropped },
+    log: *std.ArrayListUnmanaged(u8),
+    name: u8,
+    loop: *EventLoop,
+    /// What it schedules, and what it queues, when it runs.
+    then: ?*Scheduled = null,
+    then_priority: runtime.ScheduledPriority = .user_blocking,
+    queues: ?*Ordered = null,
+    posts: ?*Ordered = null,
+
+    fn ran(entry: *runtime.ScheduledTask) void {
+        const self: *Scheduled = @fieldParentPtr("entry", entry);
+        self.log.append(testing.allocator, self.name) catch {};
+        if (self.then) |next| next.schedule(self.then_priority) catch {};
+        if (self.queues) |next| self.loop.eventLoop().queueTask(next.task(null));
+        if (self.posts) |next| _ = self.loop.taskSink().post(next.posted());
+    }
+
+    fn dropped(entry: *runtime.ScheduledTask) void {
+        const self: *Scheduled = @fieldParentPtr("entry", entry);
+        self.log.append(testing.allocator, '-') catch {};
+        self.log.append(testing.allocator, self.name) catch {};
+    }
+
+    fn schedule(self: *Scheduled, priority: runtime.ScheduledPriority) error{OutOfMemory}!void {
+        return self.loop.eventLoop().scheduledTasks().?.queue(&self.entry, priority);
+    }
+};
+
+test "a page's scheduler: what it raised goes first, a user-visible task in its place, a background one with nothing else left" {
+    var loop = try testLoop();
+    defer endTestLoop(&loop);
+    var log: std.ArrayListUnmanaged(u8) = .empty;
+    defer log.deinit(testing.allocator);
+    var a: Ordered = .{ .log = &log, .name = 'a' };
+    var b: Ordered = .{ .log = &log, .name = 'b' };
+    var c: Ordered = .{ .log = &log, .name = 'c' };
+    var d: Ordered = .{ .log = &log, .name = 'd' };
+    var tasks: [8]Scheduled = undefined;
+    for (&tasks, "1234567g") |*task, name| task.* = .{ .log = &log, .name = name, .loop = &loop };
+
+    try tasks[0].schedule(.user_visible);
+    queueAll(&loop, &.{a.task(null)});
+    try tasks[1].schedule(.user_visible);
+    try tasks[2].schedule(.user_blocking);
+    try tasks[7].schedule(.background);
+    queueAll(&loop, &.{b.task(null)});
+    try tasks[3].schedule(.user_visible_continuation);
+    try tasks[4].schedule(.user_blocking);
+    try tasks[5].schedule(.user_blocking_continuation);
+    queueAll(&loop, &.{c.task(null)});
+    try tasks[6].schedule(.user_visible);
+    try testing.expect(loop.runnableQueued());
+    // A frame's task that goes to its moment, between a and b, moves nobody out of his place.
+    loop.render_mark = 1;
+    loop.render_mark_due_ns = 5;
+    var frame: Ordered = .{ .log = &log, .name = 'F' };
+    loop.last_frame_end_ns = loop.nowNs();
+    loop.queueRenderingTask(.{ .callback = Ordered.run, .context = &frame, .source = .rendering }, 5);
+    // Input that comes while a frame is on its way waits for the page's tasks, but not for those that the page raised.
+    var input: Ordered = .{ .log = &log, .name = 'i' };
+    queueAll(&loop, &.{.{ .callback = Ordered.run, .context = &input, .source = .user_input }});
+
+    // And the frame first of the page's tasks, for what was raised may not hold it back either.
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("iF63541a2bc7", log.items);
+    // One in the background: not in front of another task, nor of a turn that has one.
+    log.clearRetainingCapacity();
+    try testing.expect(loop.runnableQueued());
+    queueAll(&loop, &.{d.task(null)});
+    try testing.expect(!loop.runBehind(&TestDocument.classify, &noCheckpoint));
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expect(loop.runBehind(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("dg", log.items);
+    try testing.expect(!loop.runnableQueued());
+    try testing.expect(!loop.runBehind(&TestDocument.classify, &noCheckpoint));
+}
+
+test "a page's scheduler: a chain of raised tasks goes on in front of the others, until somebody has to be let by" {
+    var loop = try testLoop();
+    defer endTestLoop(&loop);
+    var log: std.ArrayListUnmanaged(u8) = .empty;
+    defer log.deinit(testing.allocator);
+    var a: Ordered = .{ .log = &log, .name = 'a' };
+    var b: Ordered = .{ .log = &log, .name = 'b' };
+    var p: Ordered = .{ .log = &log, .name = 'p' };
+    var chain: [6]Scheduled = undefined;
+    for (&chain, "123456", 1..) |*task, name, next| task.* = .{ .log = &log, .name = name, .loop = &loop, .then = if (next < chain.len) &chain[next] else null };
+
+    // To its end, though b is queued before the second one; a user-visible one that it schedules has its place behind that.
+    chain[0].queues = &b;
+    chain[4].then_priority = .user_visible;
+    queueAll(&loop, &.{a.task(null)});
+    try chain[0].schedule(.user_blocking);
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("12345a", log.items);
+    try testing.expect(!loop.turn_over);
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("12345ab6", log.items);
+
+    // As many as a turn runs of them: it is over then, and none of the page's others went in front of the rest.
+    log.clearRetainingCapacity();
+    chain[0].queues = null;
+    chain[4].then_priority = .user_blocking;
+    loop.turn_left = 3;
+    queueAll(&loop, &.{a.task(null)});
+    try chain[0].schedule(.user_blocking);
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("123", log.items);
+    try testing.expect(loop.turn_over);
+    loop.turn_over = false;
+    loop.turn_left = EventLoop.turn_most;
+    // What another thread posts ends the turn too: it may be input, which goes in front of them.
+    chain[4].posts = &p;
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("12345", log.items);
+    try testing.expect(loop.turn_over);
+    loop.turn_over = false;
+    loop.takePosted();
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("123456ap", log.items);
+
+    // So it does behind the first of those that waited when the turn began: many at once are no other than a chain.
+    log.clearRetainingCapacity();
+    loop.turn_left = EventLoop.turn_most;
+    for (&chain) |*task| {
+        task.then = null;
+        task.posts = null;
+        try task.schedule(.user_blocking);
+    }
+    try testing.expect(loop.taskSink().post(p.posted()));
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("1", log.items);
+    try testing.expect(loop.turn_over);
+    loop.turn_over = false;
+    loop.takePosted();
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("123456p", log.items);
+}
+
+test "a page's scheduler: raised tasks at the ends of a timer's task and of a posted one, which wait when the turn is over" {
+    var loop = try testLoop();
+    defer endTestLoop(&loop);
+    var log: std.ArrayListUnmanaged(u8) = .empty;
+    defer log.deinit(testing.allocator);
+    var first: Ordered = .{ .log = &log, .name = 'p' };
+    var second: Ordered = .{ .log = &log, .name = 'q' };
+    var tasks: [4]Scheduled = undefined;
+    for (&tasks, "1234") |*task, name| task.* = .{ .log = &log, .name = name, .loop = &loop };
+    tasks[0].then = &tasks[1];
+    tasks[2].then = &tasks[3];
+
+    try tasks[0].schedule(.user_blocking);
+    loop.afterTimerTask(&noCheckpoint);
+    try testing.expectEqualStrings("12", log.items);
+    try testing.expect(!EventLoop.killedAfterTimer(&loop));
+
+    // Posted tasks: what was raised goes in front of the next, and of the rest in the turn that comes.
+    log.clearRetainingCapacity();
+    loop.turn_left = 1;
+    try testing.expect(loop.taskSink().post(first.posted()));
+    try testing.expect(loop.taskSink().post(second.posted()));
+    try tasks[2].schedule(.user_visible_continuation);
+    try testing.expect(loop.runPostedWith(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("3", log.items);
+    try testing.expect(loop.turn_over and EventLoop.killedAfterTimer(&loop));
+    loop.turn_over = false;
+    loop.turn_left = EventLoop.turn_most;
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("34pq", log.items);
+}
+
+test "a page's scheduler: a task waits with its document, and goes with it" {
+    var loop = try testLoop();
+    var log: std.ArrayListUnmanaged(u8) = .empty;
+    defer log.deinit(testing.allocator);
+    var cached: TestDocument = .{ .activity = .inactive };
+    var going: TestDocument = .{};
+    var a: Ordered = .{ .log = &log, .name = 'a' };
+    var tasks: [6]Scheduled = undefined;
+    for (&tasks, "123456") |*task, name| task.* = .{ .log = &log, .name = name, .loop = &loop };
+    for (tasks[0..3]) |*task| task.entry.document = &cached;
+    for (tasks[3..6]) |*task| task.entry.document = &going;
+
+    try tasks[0].schedule(.user_blocking);
+    try tasks[1].schedule(.user_visible);
+    try tasks[2].schedule(.background);
+    queueAll(&loop, &.{a.task(null)});
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expect(!loop.runBehind(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("a", log.items);
+    // They are no work that waits, and have the places that they had once the document is back.
+    try testing.expect(!loop.runnableQueued());
+    cached.activity = .fully_active;
+    queueAll(&loop, &.{a.task(null)});
+    try testing.expect(loop.drainTasks(&TestDocument.classify, &noCheckpoint));
+    try testing.expect(loop.runBehind(&TestDocument.classify, &noCheckpoint));
+    try testing.expectEqualStrings("a12a3", log.items);
+
+    // One whose document has gone is dropped where it comes up, those of one that is destroyed at once, and the rest with the loop.
+    log.clearRetainingCapacity();
+    try tasks[3].schedule(.user_blocking);
+    going.activity = .gone;
+    _ = loop.drainTasks(&TestDocument.classify, &noCheckpoint);
+    try testing.expectEqualStrings("-4", log.items);
+    try tasks[4].schedule(.background);
+    loop.discardDocumentTasks(&going, 0);
+    try testing.expectEqualStrings("-4-5", log.items);
+    going.activity = .fully_active;
+    try tasks[5].schedule(.background);
+    endTestLoop(&loop);
+    try testing.expectEqualStrings("-4-5-6", log.items);
 }

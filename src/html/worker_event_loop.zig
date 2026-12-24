@@ -105,6 +105,9 @@ pub const WorkerEventLoop = struct {
     /// compacted once when it ends (`drainQueuedTasks`).
     tasks: std.ArrayListUnmanaged(Task) = .empty,
     drain_read: usize = 0,
+    /// The tasks of the worker's own scheduler (GitHub #58).
+    scheduled: runtime.ScheduledTasks,
+    turn_longest_ns: u64 = 0,
     /// For promise allocation (the interface's promiseAllocator).
     promise_arena: std.heap.ArenaAllocator,
     in_turn: bool = false,
@@ -150,6 +153,7 @@ pub const WorkerEventLoop = struct {
             .timers = timers,
             .suspend_clock = suspend_clock,
             .promise_arena = std.heap.ArenaAllocator.init(allocator),
+            .scheduled = .init(allocator),
         };
     }
 
@@ -163,6 +167,7 @@ pub const WorkerEventLoop = struct {
         self.dropTasks();
         self.sink.close();
         self.timers.deinit();
+        self.scheduled.deinit();
         self.allocator.destroy(self.suspend_clock);
         self.tasks.deinit(self.allocator);
         self.sink.release();
@@ -550,7 +555,13 @@ pub const WorkerEventLoop = struct {
         .runMicrotasks = runMicrotasks,
         .runOnce = runOnce,
         .promiseAllocator = promiseAllocator,
+        .scheduledTasks = scheduledTasksOf,
     };
+
+    fn scheduledTasksOf(ptr: *anyopaque) *runtime.ScheduledTasks {
+        const self: *WorkerEventLoop = @ptrCast(@alignCast(ptr));
+        return &self.scheduled;
+    }
 
     fn queueMicrotask(ptr: *anyopaque, task: Microtask) void {
         const self: *WorkerEventLoop = @ptrCast(@alignCast(ptr));
