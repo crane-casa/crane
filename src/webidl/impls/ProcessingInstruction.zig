@@ -51,7 +51,7 @@ pub const InternalState = struct {
     sheet: ?*dom.style.SheetRecord = null,
     sheet_document: ?*runtime.Instance = null,
     sheet_document_generation: u64 = 0,
-    load: u64 = 0,
+    load: style_sheet_loading.Name = .none,
     in_prolog: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) InternalState {
@@ -62,8 +62,8 @@ pub const InternalState = struct {
     }
 
     pub fn deinit(self: *InternalState, instance: *runtime.Instance) void {
-        style_sheet_loading.elementGone(instance);
-        self.load = 0;
+        style_sheet_loading.elementGone(instance, self.load);
+        self.load = .none;
         removeSheet(instance, self);
         if (self.target.len > 0) self.allocator.free(self.target);
         self.target = "";
@@ -252,8 +252,8 @@ fn removingSteps(node: *dom.NodeBase, _: ?*dom.NodeBase) bool {
 fn updateStyleSheet(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     const previous_load = internal.load;
-    internal.load = 0;
-    defer if (previous_load != 0) style_sheet_loading.cancel(instance, previous_load);
+    internal.load = .none;
+    defer if (!previous_load.isNone()) style_sheet_loading.cancel(instance, previous_load);
     removeSheet(instance, internal);
     if (!internal.in_prolog or !std.mem.eql(u8, internal.target, "xml-stylesheet")) return;
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
@@ -284,7 +284,7 @@ fn updateStyleSheet(instance: *runtime.Instance) void {
     // XML's stack-local parser cannot suspend yet. The load is asynchronous
     // and delays load, but enters no parser-blocking set until the XML
     // parser gains its document-load continuation (streamnav).
-    internal.load = style_sheet_loading.startLink(instance, .{ .href = href }, false) orelse 0;
+    internal.load = style_sheet_loading.startLink(instance, .{ .href = href }, false);
 }
 
 fn sheetOf(instance: *runtime.Instance) ?*dom.style.SheetRecord {

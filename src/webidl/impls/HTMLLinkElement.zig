@@ -74,9 +74,9 @@ pub const InternalState = struct {
     /// GitHub #653/#676): its insertion steps run as its post-connection steps.
     pub const node_steps: dom_module.node_steps.Steps = .{ .post_connection = &insertionSteps, .removing = &removingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
-    /// The stylesheet link's load (`style_sheet_loading`), by id, while it
-    /// fetches or its event waits; 0 when there is none.
-    load: u64 = 0,
+    /// The stylesheet link's load (`style_sheet_loading`), by name, while it
+    /// fetches or its event waits.
+    load: style_sheet_loading.Name = .none,
     /// HTML 4.2.7: these are creation-time facts, unaffected by later rel
     /// or disabled changes. Adoption into another document is excluded.
     parser_document: ?*runtime.Instance = null,
@@ -178,7 +178,7 @@ pub fn init(
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        style_sheet_loading.elementGone(instance);
+        style_sheet_loading.elementGone(instance, internal.load);
         removeSheet(instance, internal);
         // Erase borrowed render-blocking membership before this element's
         // identity can end.
@@ -213,8 +213,8 @@ fn fetchAndProcess(element: *runtime.Instance) void {
     // Establish the replacement before releasing the old blocker: releasing
     // can resume a parser script, which must see the new sheet's membership.
     const previous_load = internal.load;
-    internal.load = 0;
-    defer if (previous_load != 0) style_sheet_loading.cancel(element, previous_load);
+    internal.load = .none;
+    defer if (!previous_load.isNone()) style_sheet_loading.cancel(element, previous_load);
     // A link that no longer creates a stylesheet link loses its sheet; one
     // that fetches again keeps it until the new one arrives (the stylesheet
     // link type's "process the linked resource" step 3).
@@ -244,7 +244,7 @@ fn fetchAndProcess(element: *runtime.Instance) void {
     };
     switch (linkType(element)) {
         .none => {},
-        .prefetch => internal.load = style_sheet_loading.startPrefetch(element, options) orelse 0,
+        .prefetch => internal.load = style_sheet_loading.startPrefetch(element, options),
         .icon => {
             // HTML §4.6.8.9 icon selection and default /favicon.ico fetching
             // run post-load (and on coalesced post-load mutations) via
@@ -258,7 +258,7 @@ fn fetchAndProcess(element: *runtime.Instance) void {
             // The linked resource fetch setup steps, step 1: "If el's
             // disabled attribute is set, then return false."
             if (attribute(element, "disabled") != null) return;
-            internal.load = style_sheet_loading.startLink(element, options, parserSheetEnabled(internal, document)) orelse 0;
+            internal.load = style_sheet_loading.startLink(element, options, parserSheetEnabled(internal, document));
         },
         .modulepreload => {
             // Step 2: "Let destination be the current state of el's as
@@ -272,7 +272,7 @@ fn fetchAndProcess(element: *runtime.Instance) void {
                 defer element.ctx.allocator.free(url);
                 module_options.integrity = dom_module.document_modules.resolveModuleIntegrity(document, url) orelse "";
             }
-            internal.load = style_sheet_loading.startModulePreload(element, module_options, destination) orelse 0;
+            internal.load = style_sheet_loading.startModulePreload(element, module_options, destination);
         },
         .preload => {
             // Steps 3-4: "Let destination be the result of translating the
@@ -284,7 +284,7 @@ fn fetchAndProcess(element: *runtime.Instance) void {
             // "Preload" step 1: "If options's type doesn't match options's
             // destination, then return."
             if (!typeMatches(attribute(element, "type"), destination)) return;
-            internal.load = style_sheet_loading.startPreload(element, options, destination) orelse 0;
+            internal.load = style_sheet_loading.startPreload(element, options, destination);
         },
     }
 }
@@ -488,9 +488,9 @@ fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     // No longer connected: the link no longer contributes to styling, and
     // its sheet goes.
     removeSheet(instance, internal);
-    if (internal.load == 0) return true;
+    if (internal.load.isNone()) return true;
     const load = internal.load;
-    internal.load = 0;
+    internal.load = .none;
     style_sheet_loading.cancel(instance, load);
     return true;
 }

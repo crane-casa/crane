@@ -128,7 +128,7 @@ pub fn installHooks() void {
 /// HTMLStyleElement's own teardown: its style sheets' loads end with it. The generated chain runs HTMLElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     if (getInternal(instance)) |internal| {
-        style_sheet_loading.elementGone(instance);
+        style_sheet_loading.elementGone(instance, internal.load);
         style_block.removeSheet(instance, internal);
     }
     Own.remove(instance);

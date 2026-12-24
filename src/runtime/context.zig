@@ -499,6 +499,11 @@ pub const ContextData = struct {
         return &self.object_lists[@backingInt(kind)].items;
     }
 
+    /// Whether `object` is on the realm's list of `kind`: an owner that names one that may have ended asks before it reads it.
+    pub fn hasObject(self: *const Self, kind: ObjectKind, object: *const anyopaque) bool {
+        return self.object_lists[@backingInt(kind)].has(object);
+    }
+
     /// Add `object`, which is not on it, to the realm's list of `kind`.
     pub fn addObject(self: *Self, kind: ObjectKind, object: *anyopaque) std.mem.Allocator.Error!void {
         try self.object_lists[@backingInt(kind)].add(self.allocator, object);
@@ -527,6 +532,12 @@ pub const ContextData = struct {
         fn add(self: *ObjectList, allocator: std.mem.Allocator, object: *anyopaque) std.mem.Allocator.Error!void {
             try self.items.append(allocator, object);
             infra.AddressPlaces.added(&self.places, allocator, *anyopaque, self.items.items, 0, addressOf);
+        }
+
+        fn has(self: *const ObjectList, object: *const anyopaque) bool {
+            if (self.places) |places| return places.has(@intFromPtr(object));
+            for (self.items.items) |item| if (item == object) return true;
+            return false;
         }
 
         fn forget(self: *ObjectList, allocator: std.mem.Allocator, object: *anyopaque) void {
@@ -921,6 +932,8 @@ pub const RealmObjectKind = enum {
     classic_script_fetches,
     /// html.style_sheet_loading: style sheet and font loads in flight.
     style_sheet_loads,
+    /// html.style_sheet_loading: those of them that insertRule()'s @import rules started, which no element knows of.
+    inserted_import_loads,
     /// html.icon_loading: top-level document icon loads in flight or tracked.
     icon_loads,
     /// Worker (webidl impl): every Worker object of the realm, from its
