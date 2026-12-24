@@ -47,6 +47,7 @@ pub const scroll = @import("scroll.zig");
 pub const source = @import("source.zig");
 pub const style = @import("style.zig");
 pub const incremental = @import("incremental.zig");
+pub const control_text = @import("control_text.zig");
 pub const verify = @import("verify.zig");
 
 const LayoutNode = platform.LayoutNode;
@@ -82,6 +83,8 @@ pub const DocumentLayout = struct {
     /// passes: a read after a one-line change lays out one context, and
     /// making its arena again would cost more than laying it out.
     contexts: block.Scratch,
+    /// The text of the control that was asked for it last.
+    control: control_text.Laid = .{},
     /// The source revision the tree was laid out at; null before the first.
     revision: ?platform.LayoutRevision = null,
     tree: box_tree.Tree = .{},
@@ -158,6 +161,7 @@ pub const DocumentLayout = struct {
 
     fn deinit(self: *DocumentLayout, allocator: Allocator) void {
         self.tree.deinit(allocator);
+        self.control.deinit(allocator);
         self.positions.deinit(allocator);
         self.reports.deinit(allocator);
         self.scratch.deinit();
@@ -610,7 +614,35 @@ pub const Layout = struct {
     pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
         const doc, const index = self.boxOf(document, node) orelse return null;
         self.metrics_reads += 1;
-        return fragments.metrics(&doc.tree, self.frameOf(document, doc), index);
+        const frame = self.frameOf(document, doc);
+        self.measureText(doc, index);
+        return fragments.metrics(&doc.tree, frame, index);
+    }
+
+    /// The text of `index`'s box, a control, is measured for the scroll sizes that are
+    /// read next. Nothing for any other box, and out of memory the control is taken
+    /// for one that shows all of its text.
+    inline fn measureText(self: *Layout, doc: *DocumentLayout, index: box_tree.Index) void {
+        if (control_text.isControl(doc.tree.get(index))) self.measureControl(doc, index);
+    }
+
+    noinline fn measureControl(self: *Layout, doc: *DocumentLayout, index: box_tree.Index) void {
+        doc.tree.control = null;
+        const src = self.source orelse return;
+        const asked: control_text.Asked = .{ .doc = doc, .allocator = self.allocator, .src = src, .index = index };
+        asked.measure() catch {};
+    }
+
+    /// Protocol 6.9 textPlace: of a text area and a field, whose text is their own.
+    /// TODO(#514): of a Text node, whose lines are those of the block that it is in.
+    pub fn textPlace(self: *Layout, document: LayoutNode, node: LayoutNode, at: platform.TextAt) ?platform.TextPlace {
+        const doc, const index = self.boxOf(document, node) orelse return null;
+        if (!control_text.isControl(doc.tree.get(index))) return null;
+        const src = self.source orelse return null;
+        const frame = self.frameOf(document, doc);
+        if (doc.positions.count() != 0) self.clampText(document, doc, index);
+        const asked: control_text.Asked = .{ .doc = doc, .allocator = self.allocator, .src = src, .index = index };
+        return asked.place(frame, at) catch null;
     }
 
     /// Protocol 6.9 boxSize: `layoutBox`'s sizes alone (fragments.sizes):
@@ -665,8 +697,16 @@ pub const Layout = struct {
         if (node.id == document.id) return kept.scroll;
         if (kept.positions.count() == 0) return .{};
         const doc, const index = self.boxOf(document, node) orelse return .{};
-        const positions = self.frameOf(document, doc).positions orelse return .{};
-        return scroll.positionOf(&doc.tree, positions, index);
+        if (self.frameOf(document, doc).positions == null) return .{};
+        self.clampText(document, doc, index);
+        return scroll.positionOf(&doc.tree, &doc.positions, index);
+    }
+
+    /// The position of a control within its text as it is now: what is typed or set
+    /// there moves no box, so no layout came after it (`clampAll`).
+    fn clampText(self: *Layout, document: LayoutNode, doc: *DocumentLayout, index: box_tree.Index) void {
+        const box = doc.tree.get(index);
+        if (control_text.isControl(box)) if (doc.positions.getIndex(box.node.id)) |i| self.clampOne(document, doc, i, index);
     }
 
     /// CSSOM View 1 "perform a scroll" of `node`'s scrolling box to `point`
@@ -693,8 +733,9 @@ pub const Layout = struct {
 
     fn scrollElement(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point) void {
         const doc, const index = self.boxOf(document, node) orelse return;
-        if (!fragments.isScrollContainer(&doc.tree, index)) return;
+        if (!fragments.hasScrollPosition(&doc.tree, index)) return;
         const frame = self.frameOf(document, doc);
+        self.measureText(doc, index);
         // Out of memory: it stays where it is.
         self.keepPosition(doc, node, scroll.clamped(&doc.tree, frame, index, point)) catch {};
     }
@@ -798,7 +839,6 @@ pub const Layout = struct {
         while (i > 0) {
             i -= 1;
             const node: LayoutNode = .{ .id = doc.positions.keys()[i] };
-            const was = doc.positions.values()[i];
             // One with no box that scrolls keeps its position until it has one, or
             // is no more.
             const index = doc.tree.of(node) orelse {
@@ -806,12 +846,19 @@ pub const Layout = struct {
                 if (src.kind(src.context, node) == .none) doc.positions.swapRemoveAt(i);
                 continue;
             };
-            if (!fragments.isScrollContainer(&doc.tree, index)) continue;
-            const now = scroll.clamped(&doc.tree, doc.frame, index, was);
-            if (now.x == was.x and now.y == was.y) continue;
-            if (now.x == 0 and now.y == 0) doc.positions.swapRemoveAt(i) else doc.positions.values()[i] = now;
-            self.scrolledByLayout(document, node);
+            if (fragments.hasScrollPosition(&doc.tree, index)) self.clampOne(document, doc, i, index);
         }
+    }
+
+    /// Position `i` of `doc`, that of `index`'s box, within what there is to scroll.
+    fn clampOne(self: *Layout, document: LayoutNode, doc: *DocumentLayout, i: usize, index: box_tree.Index) void {
+        const node: LayoutNode = .{ .id = doc.positions.keys()[i] };
+        const was = doc.positions.values()[i];
+        self.measureText(doc, index);
+        const now = scroll.clamped(&doc.tree, doc.frame, index, was);
+        if (now.x == was.x and now.y == was.y) return;
+        if (now.x == 0 and now.y == 0) doc.positions.swapRemoveAt(i) else doc.positions.values()[i] = now;
+        self.scrolledByLayout(document, node);
     }
 
     /// Crane fires the scroll events of a position that a layout moved
@@ -904,6 +951,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
             return layoutOf(browser).clipAround(document, node, within);
         }
 
+        pub fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, at: platform.TextAt) ?platform.TextPlace {
+            return layoutOf(browser).textPlace(document, node, at);
+        }
+
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
             return layoutOf(browser).hitTest(document, point, targets, allocator);
         }
@@ -947,6 +998,7 @@ test {
     _ = @import("incremental_test.zig");
     _ = @import("depth_test.zig");
     _ = @import("scroll_test.zig");
+    _ = @import("control_text_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");
     _ = @import("lazy635_oom_pass_test.zig");
 }

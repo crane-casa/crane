@@ -148,6 +148,11 @@ pub fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: LayoutN
     return null;
 }
 
+pub fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, at: platform.TextAt) ?platform.TextPlace {
+    _ = .{ browser, document, node, at };
+    return null;
+}
+
 pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
     _ = .{ browser, document, node };
     return .{};

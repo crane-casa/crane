@@ -1785,6 +1785,47 @@ pub const Clip = extern struct {
     scroll_container: bool,
 };
 
+/// Which place in a text is asked for (`textPlace`; GitHub #1067).
+pub const TextAt = extern struct {
+    kind: Kind,
+    /// `.offset`, `.upstream`: in bytes of what `LayoutSource.text` answers for the
+    /// node, at the edge of a character. Past the end it is the end.
+    offset: usize = 0,
+    /// `.point`: in viewport coordinates.
+    point: Point = .{},
+
+    pub const Kind = enum(u8) {
+        /// Before the character at `offset`: where the text wraps there, that is the start
+        /// of the next line.
+        offset = 0,
+        /// After the character that ends at `offset`: the end of the line that wraps there.
+        upstream = 1,
+        /// The edge of a character that is nearest to `point`, on the line that it is
+        /// level with; the start of the text above its first line, the end below its last.
+        point = 2,
+        _,
+    };
+};
+
+/// A place between two characters of a text, where a caret stands (`textPlace`;
+/// GitHub #1067), and the line that it is on.
+pub const TextPlace = extern struct {
+    /// In bytes, as `TextAt.offset`.
+    offset: usize,
+    /// It is at the end of its line, and the next one starts at the same offset.
+    upstream: bool,
+    /// The line is one that the text wraps: the next one starts at `last`.
+    wraps: bool,
+    /// Where a caret stands, as high as the letters there and of no width; in viewport
+    /// coordinates, as every rectangle here.
+    caret: Rect,
+    /// The line: as far across as its text goes, as high as the line.
+    line: Rect,
+    /// Which bytes are on it. A line break that ends it is none of them.
+    first: usize,
+    last: usize,
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -2180,7 +2221,10 @@ pub const LayoutSource = extern struct {
     /// A Text node's data; a ::before or ::after box's generated text
     /// (`content` strings); a ::marker's text; the label of an HTML <input>
     /// that is a button (HTML 15.5.12), whose `value` or `type` attribute is
-    /// what changes it. Empty otherwise.
+    /// what changes it; the text that a text area or a field of one line shows -
+    /// its value, a password's as dots, or a text area's placeholder while it is
+    /// empty. No report says that a control's text is another (`textPlace`). Empty
+    /// otherwise.
     text: *const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) Str,
     /// An element's local name, and its namespace in `namespace`.
     name: *const fn (context: ?*anyopaque, node: LayoutNode, namespace: *LayoutNamespace) callconv(.c) Str,
@@ -2489,6 +2533,15 @@ pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node:
 pub inline fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, within: LayoutNode) ?Clip {
     comptime gate(.layout, "clipAround");
     return impl.clipAround(browser, document, node, within);
+}
+
+/// Where in the text that `node` shows the place `at` is, and which line it is on
+/// (GitHub #1067): the caret of a text area and of a field, a press in one, a key that
+/// goes a line on. Null: no layout box, or no text of its own. (Of a Text node, for
+/// a Range's rectangles and caretPositionFromPoint(), it is asked with GitHub #514.)
+pub inline fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, at: TextAt) ?TextPlace {
+    comptime gate(.layout, "textPlace");
+    return impl.textPlace(browser, document, node, at);
 }
 
 /// scrollTop/Left; the viewport's when `node` is the document.

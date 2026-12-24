@@ -419,6 +419,10 @@ pub const Static = struct {
     room: f64 = std.math.nan(f64),
 };
 
+/// How far the text of a control goes, from its content box's origin
+/// (control_text.zig).
+pub const ControlText = struct { index: Index, left: f64, right: f64, height: f64 };
+
 /// A document's boxes. Its lists are the Browser's general allocator's, not
 /// an arena's: an arena keeps every buffer a growing list outgrows, and the
 /// tree is updated in place for as long as the document lives ([ruling
@@ -498,6 +502,11 @@ pub const Tree = struct {
     /// position: placed after the flow (block.layoutPositioned).
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
     styles: StyleStore = .{},
+    /// The text of the control that was asked for its last (control_text.zig
+    /// `measure`): no layout of the document knows of any.
+    control: ?ControlText = null,
+    /// What its text boxes say, in the tree that a control's text is laid out in.
+    given_text: ?[]const u8 = null,
     /// Painting order (hit_test.zig), made on the first hit test after the
     /// tree's structure or a box's stacking changed; null until then.
     paint_order: ?[]Index = null,
@@ -560,6 +569,7 @@ pub const Tree = struct {
         self.contents.clearRetainingCapacity();
         self.positioned.clearRetainingCapacity();
         self.invalidatePaintOrder(allocator);
+        self.control = null;
         self.root = none;
     }
 
@@ -1923,6 +1933,7 @@ pub const Builder = struct {
 /// generated text or its button's label (the parent box's node). Borrowed until
 /// the next read.
 pub fn textOf(tree: *const Tree, reader: source_mod.Reader, index: Index) []const u8 {
+    if (tree.given_text) |text| return text;
     const box = tree.get(index);
     if (box.node.id != 0) return reader.text(box.node);
     if (box.parent == none) return "";
