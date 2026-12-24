@@ -30,8 +30,8 @@
 //! - By a direct member that answers with the numbers (dom.NewRect: `el.getBoundingClientRect()`), a copy of the realm's prepared object
 //!   (`give`).
 //! - By a constructor, for a call whose object V8 made with the map of the realm's prepared object, as of an object with no state
-//!   (stateless_objects.zig), and whose arguments are Numbers, undefined or missing. A realm's first, a class's, another NewTarget's, an isolated world's, and
-//!   one whose arguments are to be converted have an Instance from the start.
+//!   (stateless_objects.zig), and whose arguments are Numbers, undefined or missing. A realm's first, a class's, another NewTarget's, an
+//!   isolated world's, and one whose arguments are to be converted have an Instance from the start.
 //!
 //! No browser keeps such an object's state in the engine's: Blink's DOMRectReadOnly is a block of its C++ heap, whose end nobody
 //! hears of either but which only a collection of that whole heap gives back; Gecko's and WebKit's are counted, with a wrapper
@@ -136,7 +136,7 @@ pub inline fn fast(comptime Interface: type, comptime read: anytype, object: lay
 pub inline fn write(comptime Interface: type, comptime attribute: []const u8, info: *const ffi.FunctionCallbackInfo) bool {
     const at = comptime placeOf(Interface, attribute) orelse @compileError(Interface.Meta.name ++ "." ++ attribute ++ " can be written, and is none of the numbers that its objects are");
     if (!isOne(layout.receiverField(info, 0))) return false;
-    if (layout.smiArgument(info, 0)) |integer| layout.setReceiverField(info, 1 + at, integer) else if (!ffi.v8_FunctionCallbackInfo_SetNumber(info, 1 + at)) return false;
+    if (layout.smiArgument(info, 0)) |integer| layout.setReceiverField(info, 1 + at, @intCast(integer)) else if (!ffi.v8_FunctionCallbackInfo_SetNumber(info, 1 + at, 0)) return false;
     protocol_agents.countReadPath(layout.isolateOf(info), "direct_member_calls");
     return true;
 }
@@ -215,29 +215,20 @@ pub inline fn construct(comptime Interface: type, info: *const ffi.FunctionCallb
     // One more than it takes: ignored (WebIDL 3.7.1 step 1.6), but by the generic callback.
     const given = layout.argumentCount(info);
     if (given > Interface.numbers.len) return false;
-    if (!giveIntegers(Interface, isolate, info, given) and !giveNumbers(Interface, info)) return false;
+    inline for (Interface.numbers, 0..) |number, at| {
+        // Its fields say nothing before the first one does: one that is written, and then an argument that is to be converted, are the
+        // generic callback's object.
+        if (at >= given) {
+            layout.setReceiverField(info, 1 + at, number[1]);
+        } else if (layout.smiArgument(info, at)) |integer| {
+            layout.setReceiverField(info, 1 + at, @intCast(integer));
+        } else if (layout.nullishArgument(isolate, info, at) == .undefined) {
+            layout.setReceiverField(info, 1 + at, number[1]);
+        } else if (!ffi.v8_FunctionCallbackInfo_SetNumber(info, 1 + at, at)) return false;
+    }
+    layout.setReceiverField(info, 0, comptime @intCast(ffi.stateless_mark + kindOf(Interface)));
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return true;
-}
-
-/// The arguments, all small integers or left out, into the object's fields.
-inline fn giveIntegers(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, given: c_int) bool {
-    var integers: [Interface.numbers.len]i32 = undefined;
-    inline for (Interface.numbers, 0..) |number, at| integers[at] = if (at >= given) number[1] else layout.smiArgument(info, at) orelse
-        if (layout.nullishArgument(isolate, info, at) == .undefined) number[1] else return false;
-    layout.setReceiverField(info, 0, ffi.stateless_mark + comptime kindOf(Interface));
-    inline for (integers, 1..) |integer, at| layout.setReceiverField(info, at, integer);
-    return true;
-}
-
-/// The arguments, some of them HeapNumbers; false with nothing done where one is no Number.
-noinline fn giveNumbers(comptime Interface: type, info: *const ffi.FunctionCallbackInfo) bool {
-    const unless_given = comptime defaults: {
-        var all: [Interface.numbers.len]i32 = undefined;
-        for (Interface.numbers, 0..) |number, at| all[at] = number[1];
-        break :defaults all;
-    };
-    return ffi.v8_FunctionCallbackInfo_GiveNumbers(info, comptime kindOf(Interface), &unless_given, unless_given.len);
 }
 
 /// The return value of the call `info`, of a member of an object of `realm`, is a new object of `Interface` there, with `numbers`. False with
@@ -247,7 +238,13 @@ pub inline fn give(comptime Interface: type, isolate: *ffi.Isolate, info: *const
     // (A realm that has ended, or is detached, has no open table.)
     if (cache.plain_objects.isolate != isolate) return false;
     const known = cache.plain_objects.find(&Interface.vtable) orelse return false;
-    ffi.v8_FunctionCallbackInfo_ReturnNumbers(info, known.prepared, comptime kindOf(Interface), numbers, numbers.len);
+    ffi.v8_FunctionCallbackInfo_ReturnCopy(info, known.prepared);
+    layout.setReturnedField(info, 0, comptime @intCast(ffi.stateless_mark + kindOf(Interface)));
+    // (A HeapNumber's allocation may move the object: it is where the call's result is.)
+    inline for (0..Interface.numbers.len) |at| if (layout.smallInteger(numbers[at])) |integer|
+        layout.setReturnedField(info, 1 + at, integer)
+    else
+        ffi.v8_FunctionCallbackInfo_SetReturnedNumber(info, 1 + at, numbers[at]);
     return true;
 }
 

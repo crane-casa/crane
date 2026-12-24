@@ -374,11 +374,28 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// `Object::SetInternalField` of `this` with the small integer `value`: the tagged half of field `index`'s slot, which the object's
         /// template has (`receiverField`). V8's collector has nothing to be told of a small integer.
-        pub inline fn setReceiverField(info: *const FunctionCallbackInfo, comptime index: u32, value: i32) void {
-            const object = frameOf(info)[receiver_index];
-            const word: *align(1) u32 = @ptrFromInt(object +% (placed("internal_fields_offset") + index * placed("internal_field_size") -% heap_object_tag));
-            word.* = @bitCast(value << smi_shift);
+        pub inline fn setReceiverField(info: *const FunctionCallbackInfo, comptime index: u32, value: Smi) void {
+            setField(frameOf(info)[receiver_index], index, value);
             if (comptime compared) agree(smiOf(receiverField(info, index)) == value, @src());
+        }
+
+        /// `setReceiverField` of the object that is the call's result, whose template has the field.
+        pub inline fn setReturnedField(info: *const FunctionCallbackInfo, comptime index: u32, value: Smi) void {
+            const object = frameOf(info)[return_value_index];
+            setField(object, index, value);
+            if (comptime compared) agree(smiOf(objectField(object, index)) == value, @src());
+        }
+
+        inline fn setField(object: Tagged, comptime index: u32, value: Smi) void {
+            const word: *align(1) u32 = @ptrFromInt(object +% (placed("internal_fields_offset") + index * placed("internal_field_size") -% heap_object_tag));
+            word.* = @bitCast(@as(i32, value) << smi_shift);
+        }
+
+        /// The small integer that `value` is a Number of, or null: -0 is none, and NaN.
+        pub inline fn smallInteger(value: f64) ?Smi {
+            if (!(value >= std.math.minInt(Smi) and value <= std.math.maxInt(Smi))) return null;
+            const whole: Smi = @intFromFloat(value);
+            return if (@as(u64, @bitCast(@as(f64, @floatFromInt(whole)))) == @as(u64, @bitCast(value))) whole else null;
         }
 
         /// Argument `index` when it is a heap object: its tagged address, compared by a caller and never kept past a collection

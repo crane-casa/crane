@@ -25690,36 +25690,25 @@ static void* instanceOfNumbers(Isolate* isolate, Local<Object> object) {
     return instance;
 }
 
-bool v8_FunctionCallbackInfo_GiveNumbers(const FunctionCallbackInfo<Value>* info, uint16_t kind, const int32_t* unless_given, int count) {
-    if (count >= kNumberObjectFields) return false;
-    for (int i = 0; i < count; i++) {
-        if (i < info->Length() && !(*info)[i]->IsNumber() && !(*info)[i]->IsUndefined()) return false;
-    }
-    Isolate* isolate = info->GetIsolate();
-    Local<Object> object = info->This();
-    for (int i = 0; i < count; i++) {
-        const bool given = i < info->Length() && (*info)[i]->IsNumber();
-        object->SetInternalField(1 + i, given ? (*info)[i] : Integer::New(isolate, unless_given[i]).As<Value>());
-    }
-    object->SetInternalField(0, Integer::New(isolate, kStatelessMark + kind));
-    return true;
-}
-
-void v8_FunctionCallbackInfo_ReturnNumbers(const FunctionCallbackInfo<Value>* info, const Global<Object>* prepared, uint16_t kind, const double* numbers, uint32_t count) {
+void v8_FunctionCallbackInfo_ReturnCopy(const FunctionCallbackInfo<Value>* info, const Global<Object>* prepared) {
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
     const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
-    Local<Object> made = pattern->Clone(isolate);
-    made->SetInternalField(0, Integer::New(isolate, kStatelessMark + kind));
-    for (uint32_t i = 0; i < count && i + 1 < kNumberObjectFields; i++) made->SetInternalField(static_cast<int>(1 + i), Number::New(isolate, numbers[i]));
-    info->GetReturnValue().Set(made);
+    info->GetReturnValue().Set(pattern->Clone(isolate));
 }
 
-bool v8_FunctionCallbackInfo_SetNumber(const FunctionCallbackInfo<Value>* info, uint32_t field) {
-    Local<Value> number = (*info)[0];
+bool v8_FunctionCallbackInfo_SetNumber(const FunctionCallbackInfo<Value>* info, uint32_t field, uint32_t index) {
+    Local<Value> number = (*info)[static_cast<int>(index)];
     if (!number->IsNumber()) return false;
     info->This()->SetInternalField(static_cast<int>(field), number);
     return true;
+}
+
+void v8_FunctionCallbackInfo_SetReturnedNumber(const FunctionCallbackInfo<Value>* info, uint32_t field, double number) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Number> value = Number::New(isolate, number);
+    info->GetReturnValue().Get().As<Object>()->SetInternalField(static_cast<int>(field), value);
 }
 
 /// The numbers in the fields of `object`, one of an interface of numbers.

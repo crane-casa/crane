@@ -3288,14 +3288,13 @@ pub const stateless_mark: i32 = 0x57A700;
 /// Who makes the instance that an object of numbers becomes the wrapper of (number_objects.zig), of one of the `kinds` interfaces that
 /// are numbered after those with no state: `instance`, given the object, OWNED, and its numbers. BORROWED, or null.
 pub extern fn v8_Isolate_SetNumberObjects(isolate: *Isolate, kinds: u16, instance: *const fn (isolate: *Isolate, realm_entry: *anyopaque, kind: u16, object: *Object, numbers: *const [4]f64) callconv(.c) ?*anyopaque) void;
-/// The object V8 made for the construct call `info` is one of numbers, of the interface numbered `kind`: the call's arguments, or for one that
-/// is missing or undefined the one in `unless_given`. False, with nothing done, where an argument is no Number.
-pub extern fn v8_FunctionCallbackInfo_GiveNumbers(info: *const FunctionCallbackInfo, kind: u16, unless_given: [*]const i32, count: c_int) bool;
-/// The return value is a new object of numbers, of the interface numbered `kind`: a copy of `prepared`, its realm's prepared object of the
-/// interface, by the weak handle v8_Context_PreparedObject made, with `numbers`.
-pub extern fn v8_FunctionCallbackInfo_ReturnNumbers(info: *const FunctionCallbackInfo, prepared: *const Object, kind: u16, numbers: [*]const f64, count: u32) void;
-/// Field `field` of `this`, an object of numbers, is the call's argument from here. False, with nothing done, when that is no Number.
-pub extern fn v8_FunctionCallbackInfo_SetNumber(info: *const FunctionCallbackInfo, field: u32) bool;
+/// The return value is a copy of `prepared`, a realm's prepared object of an interface, by the weak handle v8_Context_PreparedObject made.
+pub extern fn v8_FunctionCallbackInfo_ReturnCopy(info: *const FunctionCallbackInfo, prepared: *const Object) void;
+/// Internal field `field` of `this`, which its template has, is the call's argument `index` from here. False, with nothing done, when that is
+/// no Number.
+pub extern fn v8_FunctionCallbackInfo_SetNumber(info: *const FunctionCallbackInfo, field: u32, index: u32) bool;
+/// The same of the object that is the call's result, with `number`.
+pub extern fn v8_FunctionCallbackInfo_SetReturnedNumber(info: *const FunctionCallbackInfo, field: u32, number: f64) void;
 /// The numbers that `this` is, and of which interface; 0, with nothing written, for any other object.
 pub extern fn v8_FunctionCallbackInfo_ReceiverNumbers(info: *const FunctionCallbackInfo, numbers: *[4]f64) u16;
 /// A new object of the call's realm, its result: `shape`'s members with `values`. False, and nothing set, for none.
