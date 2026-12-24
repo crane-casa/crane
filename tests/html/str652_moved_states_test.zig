@@ -117,7 +117,9 @@ fn throughSlots() !void {
             \\globalThis.asked = () => frames.map(f => f.matches(':hover') + ' ' + f.matches(':active')).join(', ');
         );
         var mouse: user_input.Pointer = .{};
-        const deep = (try interfaces.Document.call_getElementById(page.browser.current_context.?.document_instance.?, runtime.DOMString.initInterned("deep"))) orelse return error.NoElement;
+        const document = page.browser.current_context.?.document_instance.?;
+        const deep = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned("deep"))) orelse return error.NoElement;
+        const other = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned("other"))) orelse return error.NoElement;
         user_input.pointerMove(&mouse, deep, .{});
         user_input.pointerDown(&mouse, 0, .{});
         for ([_]struct { []const u8, []const u8, []const u8, []const u8 }{
@@ -137,6 +139,8 @@ fn throughSlots() !void {
             try expect(page, "asked()", step[3]);
         }
         user_input.pointerUp(&mouse, 0, .{});
+        // It comes back while the mouse is elsewhere (what comes back under a mouse that stands still is GitHub #1030), and is gone.
+        user_input.pointerMove(&mouse, other, .{});
         try page.run("host.append(light)");
         user_input.pointerMove(&mouse, deep, .{});
         if (reads.styles) try expect(page, "styles()", "0,auto 1,auto");
