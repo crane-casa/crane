@@ -789,6 +789,8 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
         if (fire_events and isElement(entry)) commitUserEdit(entry);
         if (!old_chain.isLive(i)) continue;
         const document = nodeDocument(entry);
+        // What is typed into it from here on is another step of the history.
+        if (document) |d| if (isElement(entry)) @import("execcommand/undo.zig").focusLeft(d, entry);
         const document_generation = if (document) |d| runtime.SlabAllocator.generationOf(d) else 0;
         // Browsers over the spec's later designation in step 4.1:
         // Blink Document::SetFocusedElement, WebKit Document::setFocusedElement,

@@ -26,6 +26,11 @@
 //! Document lets go of every hold (`clear`, dom.editor_states.releaseNodes:
 //! refcount step 7b, as its top layer does), and its teardown frees the rest.
 //!
+//! What the user types into a field, an input or a text area, is a step of the
+//! same history (`FieldChange`), as in Chrome, which has the text of a field
+//! in nodes of its own. Here a field has a text and no nodes: a change names
+//! it weakly, so the history keeps no field that a page has let go of.
+//!
 //! The html module records into a step and replays it
 //! (src/html/execcommand/undo.zig); html_core cannot reach the interfaces.
 
@@ -78,6 +83,41 @@ pub const AttributeChange = struct {
     new: ?[]u8 = null,
 };
 
+/// What the user made of the text of a field: `inserted` is at `start` now, a
+/// UTF-16 offset, where `removed` was. A step has one: what is typed into it is
+/// part of the same replacement. The strings are owned by the history's
+/// allocator.
+pub const FieldChange = struct {
+    field: Link,
+    start: u32,
+    removed: []u8 = &.{},
+    inserted: []u8 = &.{},
+    before: FieldText,
+    after: FieldText,
+    /// The last edit of a run took characters away: the next one that does
+    /// goes on with it.
+    deletes: bool = false,
+
+    pub const Link = dom.same_object.Link;
+};
+
+/// The text of a field and its selection, on one side of a change.
+pub const FieldText = struct {
+    /// A number for the whole text. The history is of the text that the user
+    /// left: where another one is there, somebody else wrote it, and what the
+    /// user did before is not to be taken back out of it.
+    text: u64,
+    selection: dom.form_controls.EditorSelection,
+
+    pub fn of(text: []const u8, selection: dom.form_controls.EditorSelection) FieldText {
+        return .{ .text = std.hash.Wyhash.hash(text.len, text), .selection = selection };
+    }
+
+    pub fn is(self: *const FieldText, text: []const u8) bool {
+        return self.text == std.hash.Wyhash.hash(text.len, text);
+    }
+};
+
 /// One primitive DOM change of a step.
 pub const Record = union(enum) {
     insert_node: ChildChange,
@@ -85,6 +125,8 @@ pub const Record = union(enum) {
     insert_text: TextChange,
     delete_text: TextChange,
     attribute: AttributeChange,
+    /// The only record of its step.
+    field: FieldChange,
 
     fn release(self: *Record, allocator: std.mem.Allocator) void {
         switch (self.*) {
@@ -99,6 +141,10 @@ pub const Record = union(enum) {
                 if (change.old) |old| allocator.free(old);
                 if (change.new) |new| allocator.free(new);
             },
+            .field => |*change| {
+                allocator.free(change.removed);
+                allocator.free(change.inserted);
+            },
         }
     }
 
@@ -107,6 +153,7 @@ pub const Record = union(enum) {
             .insert_node, .remove_node => |*change| change.trace(tracer),
             .insert_text, .delete_text => |*change| change.node.hold.trace(tracer),
             .attribute => |*change| change.element.hold.trace(tracer),
+            .field => {},
         }
     }
 };
@@ -149,6 +196,13 @@ pub const Step = struct {
     /// insertLineBreak, insertParagraph): later typing may merge into it
     /// while it is still open (UndoStack.open_typing).
     typing: bool = false,
+
+    /// The change of a field that this step is, or null for an editing host's.
+    pub fn fieldChange(self: *Step) ?*FieldChange {
+        if (self.records.items.len != 1) return null;
+        const record = &self.records.items[0];
+        return if (record.* == .field) &record.field else null;
+    }
 
     /// Let go of every hold and string; the step itself is the caller's.
     pub fn release(self: *Step, allocator: std.mem.Allocator) void {
@@ -228,12 +282,22 @@ pub const UndoStack = struct {
         try self.redo_steps.append(self.allocator, step);
     }
 
+    /// The step that an undo would take back, or null.
+    pub fn nextUndo(self: *const UndoStack) ?*Step {
+        return self.undo_steps.getLastOrNull();
+    }
+
+    /// The step that a redo would do again, or null.
+    pub fn nextRedo(self: *const UndoStack) ?*Step {
+        return self.redo_steps.getLastOrNull();
+    }
+
     pub fn canUndo(self: *const UndoStack) bool {
-        return self.undo_steps.items.len > 0;
+        return self.nextUndo() != null;
     }
 
     pub fn canRedo(self: *const UndoStack) bool {
-        return self.redo_steps.items.len > 0;
+        return self.nextRedo() != null;
     }
 
     /// The last undo step, taken off the list (the caller registers it as
@@ -325,4 +389,35 @@ test "the undo stack drops its oldest step past the maximum depth" {
     try stack.registerUndoStep(try stack.createStep());
     try std.testing.expectEqual(@as(usize, maximum_depth), stack.undo_steps.items.len);
     try std.testing.expectEqual(second, stack.undo_steps.items[0]);
+}
+
+test "a step of a field owns what it replaced and what it put there" {
+    var stack = UndoStack.init(std.testing.allocator);
+    defer stack.deinit();
+    const allocator = std.testing.allocator;
+    var field: Instance = undefined;
+    const step = try stack.createStep();
+    const caret: FieldText = .of("hello", .{ .start = 1, .end = 3 });
+    try std.testing.expect(caret.is("hello"));
+    try std.testing.expect(!caret.is("hellO") and !caret.is(""));
+    try step.records.append(allocator, .{ .field = .{
+        .field = .{ .instance = &field, .generation = 1 },
+        .start = 1,
+        .removed = try allocator.dupe(u8, "el"),
+        .inserted = try allocator.dupe(u8, "XY"),
+        .before = caret,
+        .after = .of("hXYlo", .{ .start = 3, .end = 3 }),
+    } });
+    try std.testing.expectEqualStrings("XY", step.fieldChange().?.inserted);
+    try stack.registerUndoStep(step);
+    try std.testing.expectEqual(step, stack.nextUndo().?);
+    try std.testing.expectEqual(@as(?*Step, null), stack.nextRedo());
+    // One of an editing host is none.
+    try std.testing.expectEqual(@as(?*FieldChange, null), (try registered(&stack)).fieldChange());
+}
+
+fn registered(stack: *UndoStack) !*Step {
+    const step = try stack.createStep();
+    try stack.registerUndoStep(step);
+    return step;
 }

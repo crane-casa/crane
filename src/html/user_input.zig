@@ -54,6 +54,7 @@ const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
 const range_control = @import("forms/range_control.zig");
 const date_parts = @import("forms/date_parts.zig");
+const undo = @import("execcommand/undo.zig");
 const touch_pan = @import("touch_pan.zig");
 
 const Instance = runtime.Instance;
@@ -2789,6 +2790,13 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         // responding to the change event").
         if (implicitSubmission(target, modifiers)) return;
     }
+    // Undo and redo, wherever the focus is: the platform's bindings - Meta+Z and
+    // Meta+Shift+Z where navigator.platform names a Mac, else Ctrl+Z, Ctrl+Y
+    // and Ctrl+Shift+Z (Blink editing_behavior.cc's key table: "Undo",
+    // "Redo") - run the undo and redo commands, announced by a cancelable
+    // beforeinput (historyUndo / historyRedo) at the editing host or the field
+    // that the step is of (execcommand/root.zig historyByKey).
+    if (historyShortcut(target, key, modifiers)) |redo| return @import("execcommand/root.zig").historyByKey(target, redo);
     const kind = textControlKind(target);
     // The clipboard shortcuts, in a text control or anywhere else: the
     // Clipboard API's copy, cut and paste actions as the user's own
@@ -2890,19 +2898,6 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             var platform = interfaces.Navigator.get_platform(navigator) catch return;
             defer platform.deinit(target.ctx.allocator);
             if (isWordModifier(platform.asSlice(), modifiers)) execcommand.deleteWordByKey(target, isKey(key, "Delete"));
-            return;
-        }
-    }
-    // Undo and redo in an editing host: the platform's bindings - Meta+Z and
-    // Meta+Shift+Z where navigator.platform names a Mac, else Ctrl+Z, Ctrl+Y
-    // and Ctrl+Shift+Z (Blink editing_behavior.cc's key table: "Undo",
-    // "Redo") - run the undo and redo commands, announced by a cancelable
-    // beforeinput (historyUndo / historyRedo) at the editing host
-    // (execcommand/root.zig historyByKey).
-    if (historyShortcut(target, key, modifiers)) |redo| {
-        const execcommand = @import("execcommand/root.zig");
-        if (execcommand.isEditableTarget(target)) {
-            execcommand.historyByKey(target, redo);
             return;
         }
     }
@@ -3613,21 +3608,62 @@ fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_t
         if (form_associated.utf16Length(text) > room) text = text[0..form_associated.byteOffsetOfUtf16(text, room)];
         if (text.len == 0) return;
     }
+    // The line breaks of a text area are typed, as its characters are.
+    const types = std.mem.eql(u8, input_type, "insertText") or std.mem.eql(u8, input_type, "insertLineBreak");
+    if (!editField(target, kind, current, selection, text, if (types) .types else .apart)) return;
+    _ = fireInputEvent(target, "input", input_type, if (carriesData(input_type)) text else null);
+}
+
+/// The user's edit of `target`, whose text is `current`: `text` takes the place of what is in
+/// `range`, in UTF-16 code units, with the caret behind it. The document's history has it
+/// (execcommand/undo.zig; GitHub #1034). False when nothing was written.
+fn editField(target: *Instance, kind: TextControl, current: []const u8, range: [2]u32, text: []const u8, by: undo.FieldEdit) bool {
     focus.willEditByUser(target);
-    if (kind == .none) return;
-    const cut_start = form_associated.byteOffsetOfUtf16(current, selection[0]);
-    const cut_end = form_associated.byteOffsetOfUtf16(current, selection[1]);
-    const joined = std.mem.concat(target.ctx.allocator, u8, &.{ current[0..cut_start], text, current[cut_end..] }) catch return;
-    defer target.ctx.allocator.free(joined);
-    const caret = selection[0] + form_associated.utf16Length(text);
-    if (!(dom.form_controls.userEdit(target, .{ .text = joined, .selection_start = caret, .selection_end = caret }) catch return)) {
+    if (kind == .none) return false;
+    const allocator = target.ctx.allocator;
+    const cut_start = form_associated.byteOffsetOfUtf16(current, range[0]);
+    const cut_end = form_associated.byteOffsetOfUtf16(current, range[1]);
+    const joined = std.mem.concat(allocator, u8, &.{ current[0..cut_start], text, current[cut_end..] }) catch return false;
+    defer allocator.free(joined);
+    const caret = range[0] + form_associated.utf16Length(text);
+    const before = dom.form_controls.editorSelection(target);
+    if (!(dom.form_controls.userEdit(target, .{ .text = joined, .selection_start = caret, .selection_end = caret }) catch return false)) {
         switch (kind) {
-            .selection => setRangeText(target, text, selection[0], selection[1]),
+            .selection => setRangeText(target, text, range[0], range[1]),
             .value_only => setValue(target, joined),
             .none => invariant.fail(@src(), "a text control with no kind returned above"),
         }
     }
-    _ = fireInputEvent(target, "input", input_type, if (carriesData(input_type)) text else null);
+    const was = before orelse return true;
+    const is = dom.form_controls.editorSelection(target) orelse return true;
+    var value = getValue(target) orelse return true;
+    defer value.deinit(allocator);
+    // As the field took it: one of a single line has no line breaks.
+    const now = value.asSlice();
+    const tail = current[cut_end..];
+    if (now.len < cut_start + tail.len or !std.mem.startsWith(u8, now, current[0..cut_start]) or !std.mem.endsWith(u8, now, tail)) return true;
+    undo.recordField(nodeDocument(target) orelse return true, by, .{
+        .field = .to(target),
+        .start = range[0],
+        .removed = @constCast(current[cut_start..cut_end]),
+        .inserted = @constCast(now[cut_start .. now.len - tail.len]),
+        .before = .of(current, was),
+        .after = .of(now, is),
+    });
+    return true;
+}
+
+/// The text of `field`, a text control, as the user has it: the caller's to end. Null for want of
+/// memory.
+pub fn fieldText(field: *Instance) ?runtime.DOMString {
+    return getValue(field);
+}
+
+/// An undo or a redo writes `text` into `field`, with `selection`: an edit of the user's.
+pub fn writeField(field: *Instance, text: []const u8, selection: dom.form_controls.EditorSelection) void {
+    focus.willEditByUser(field);
+    if (!(dom.form_controls.userEdit(field, .{ .text = text, .selection_start = selection.start, .selection_end = selection.end }) catch return)) return;
+    if (selection.backward) dom.form_controls.setEditorSelection(field, selection);
 }
 
 /// The user steps the number of `target`, a number field, up or down by a key (GitHub #1035).
@@ -3647,9 +3683,10 @@ fn stepNumber(target: *Instance, up: bool) void {
     const text = number.asSlice();
     if (!fireInputEvent(target, "beforeinput", "insertReplacementText", text)) return;
     if (!isConnected(target) or !isNumberInput(target)) return;
-    focus.willEditByUser(target);
-    const end = form_associated.utf16Length(text);
-    if (!(dom.form_controls.userEdit(target, .{ .text = text, .selection_start = end, .selection_end = end }) catch return)) return;
+    var value = getValue(target) orelse return;
+    defer value.deinit(target.ctx.allocator);
+    const current = value.asSlice();
+    if (!editField(target, .value_only, current, .{ 0, form_associated.utf16Length(current) }, text, .apart)) return;
     _ = fireInputEvent(target, "input", "insertReplacementText", text);
     if (isConnected(target)) focus.commitUserEdit(target);
 }
@@ -3964,19 +4001,7 @@ fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirectio
     const live_length = form_associated.utf16Length(live_text);
     range[0] = @min(range[0], live_length);
     range[1] = @min(range[1], live_length);
-    focus.willEditByUser(target);
-    if (kind == .none) return;
-    const cut_start = form_associated.byteOffsetOfUtf16(live_text, range[0]);
-    const cut_end = form_associated.byteOffsetOfUtf16(live_text, range[1]);
-    const joined = std.mem.concat(target.ctx.allocator, u8, &.{ live_text[0..cut_start], live_text[cut_end..] }) catch return;
-    defer target.ctx.allocator.free(joined);
-    if (!(dom.form_controls.userEdit(target, .{ .text = joined, .selection_start = range[0], .selection_end = range[0] }) catch return)) {
-        switch (kind) {
-            .selection => setRangeText(target, "", range[0], range[1]),
-            .value_only => setValue(target, joined),
-            .none => invariant.fail(@src(), "a text control with no kind returned above"),
-        }
-    }
+    if (!editField(target, kind, live_text, range, "", if (direction == .cut) .apart else .deletes)) return;
     _ = fireInputEvent(target, "input", input_type, null);
 }
 
