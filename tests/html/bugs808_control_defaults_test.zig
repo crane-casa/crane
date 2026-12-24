@@ -46,10 +46,15 @@ fn values() !void {
         .{ "same([...types('date time month week datetime-local'), '<textarea></textarea>'], 'font-size font-family font-style font-weight line-height')", "13.3333px|monospace|normal|400|normal" },
         .{ "same(['<meter></meter>', '<progress></progress>', '<output>x</output>', '<label>x</label>', '<fieldset>x</fieldset>'], 'font-size font-family font-style color')", "20px|serif|italic|rgb(1, 2, 3)" },
         // The padding and the border.
-        .{ "same([...types('text search password email url tel number date time month week datetime-local'), '<input>'], 'padding border-width border-style border-top-color background-color color cursor margin')", "1px 2px|2px|inset|rgb(118, 118, 118)|rgb(255, 255, 255)|rgb(0, 0, 0)|text|0px" },
+        .{ "same([...types('text search password email url tel number'), '<input>'], 'padding border-width border-style border-top-color background-color color cursor margin')", "1px 2px|2px|inset|rgb(118, 118, 118)|rgb(255, 255, 255)|rgb(0, 0, 0)|text|0px" },
+        .{ "same(types('date time month week datetime-local'), 'padding border-width border-style border-top-color background-color color cursor margin')", "0px 0px 0px 1px|2px|inset|rgb(118, 118, 118)|rgb(255, 255, 255)|rgb(0, 0, 0)|default|0px" },
         .{ "same([...types('submit reset button'), '<button>x</button>', '<button></button>'], 'padding border-width border-style border-top-color background-color color cursor text-align margin')", "1px 6px|2px|outset|rgb(118, 118, 118)|rgb(239, 239, 239)|rgb(0, 0, 0)|default|center|0px" },
         .{ "of('<textarea></textarea>', 'padding border-width border-style border-top-color background-color color cursor white-space resize overflow-x overflow-y')", "2px|1px|solid|rgb(118, 118, 118)|rgb(255, 255, 255)|rgb(0, 0, 0)|text|pre-wrap|both|auto|auto" },
-        .{ "same(['<select><option>x</select>', '<select size=3><option>x</select>'], 'padding border-width border-style border-top-color background-color color cursor')", "0px|1px|solid|rgb(118, 118, 118)|rgb(255, 255, 255)|rgb(0, 0, 0)|default" },
+        .{ "same(['<select><option>x</select>', '<select size=3><option>x</select>'], 'padding border-width border-style border-top-color color cursor')", "0px|1px|solid|rgb(118, 118, 118)|rgb(0, 0, 0)|default" },
+        .{ "['<select></select>', '<select size=1></select>', '<select size=2></select>', '<select multiple></select>'].map(m => of(m, 'background-color')).join()", "rgb(239, 239, 239),rgb(239, 239, 239),rgb(255, 255, 255),rgb(255, 255, 255)" },
+        // A drop-down box has the line of its font, unless the page draws it.
+        .{ "['', ';appearance:none', ';border:5px solid;background:red'].map(s => of(`<select style=\"line-height:50px${s}\"></select>`, 'line-height')).join()", "normal,50px,normal" },
+        .{ "of('<select size=3 style=\"line-height:50px\"></select>', 'line-height')", "50px" },
         .{ "[of('<select></select>', 'vertical-align white-space'), of('<select size=2></select>', 'vertical-align')].join()", "baseline|pre,text-bottom" },
         .{ "of('<input type=color>', 'padding border-width border-style background-color cursor box-sizing')", "1px 2px|1px|solid|rgb(239, 239, 239)|default|border-box" },
         .{ "same(types('checkbox radio range file image hidden'), 'padding border-width border-style background-image')", "0px|0px|none|none" },
@@ -60,7 +65,7 @@ fn values() !void {
         // One that is not to be used.
         .{ "same(['<button disabled>x</button>', '<input disabled>', '<input type=submit disabled>', '<select disabled></select>', '<textarea disabled></textarea>'], 'color')", "rgb(128, 128, 128)" },
         // In a dark page.
-        .{ "document.documentElement.style.colorScheme = 'dark'; const all = ['<input>', '<textarea></textarea>', '<select></select>', '<button>x</button>'].map(m => of(m, 'border-top-color background-color color')).join(); document.documentElement.style.colorScheme = ''; all", "rgb(133, 133, 133)|rgb(59, 59, 59)|rgb(255, 255, 255),rgb(133, 133, 133)|rgb(59, 59, 59)|rgb(255, 255, 255),rgb(133, 133, 133)|rgb(59, 59, 59)|rgb(255, 255, 255),rgb(255, 255, 255)|rgb(107, 107, 107)|rgb(255, 255, 255)" },
+        .{ "document.documentElement.style.colorScheme = 'dark'; const all = ['<input>', '<textarea></textarea>', '<select></select>', '<button>x</button>'].map(m => of(m, 'border-top-color background-color color')).join(); document.documentElement.style.colorScheme = ''; all", "rgb(133, 133, 133)|rgb(59, 59, 59)|rgb(255, 255, 255),rgb(133, 133, 133)|rgb(59, 59, 59)|rgb(255, 255, 255),rgb(133, 133, 133)|rgb(107, 107, 107)|rgb(255, 255, 255),rgb(255, 255, 255)|rgb(107, 107, 107)|rgb(255, 255, 255)" },
         // What the page says wins, and what it takes away is gone.
         .{ "same(['<button style=\"all:unset\">x</button>', '<input style=\"all:unset\">', '<textarea style=\"all:unset\"></textarea>', '<select style=\"all:unset\"></select>'], 'font-size font-family font-style padding border-width color background-color')", "20px|serif|italic|0px|0px|rgb(1, 2, 3)|rgba(0, 0, 0, 0)" },
         .{ "same(['<button style=\"appearance:none\">x</button>', '<input type=submit style=\"appearance:none\">'], 'font-size padding border-width border-style')", "13.3333px|1px 6px|2px|outset" },
