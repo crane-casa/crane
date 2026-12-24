@@ -126,6 +126,13 @@ fn column() !void {
     try page.run("document.getElementById('area').setSelectionRange(12, 12)");
     press(page, &keyboard, "ArrowDown");
     try harness.expectEval(page, "at('area')", "15-15 f");
+    // Also where that is the end of what the key had selected.
+    try page.run("put('area', 'a long line\\nab\\nanother one', 8, 8)");
+    press(page, &keyboard, "Shift+ArrowDown");
+    try harness.expectEval(page, "at('area')", "8-14 f");
+    try page.run("document.getElementById('area').setSelectionRange(14, 14)");
+    press(page, &keyboard, "ArrowDown");
+    try harness.expectEval(page, "at('area')", "17-17 f");
 }
 
 test "the up and down arrows keep the column that they came from, over a line that is shorter" {

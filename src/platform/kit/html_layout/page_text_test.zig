@@ -280,6 +280,23 @@ test "a line break that a text begins with ends the line of what stands before i
     }
 }
 
+test "a line break that comes behind spaces which collapse ends the line of what stands before it too" {
+    var f = try open();
+    defer f.deinit();
+    var style = blockOf(300);
+    style.white_space_collapse = .preserve_breaks;
+    const box = try f.tree.element(3, "div", style);
+    const before = try f.tree.text(box, "ab");
+    const behind = try f.tree.text(box, "  \n cd");
+    try f.start();
+    const end = (try of(&f, before, 2)).caret;
+    const letter = (try of(&f, behind, 4)).caret;
+    try testing.expectEqual([2]f64{ 20, 0 }, [2]f64{ end.x - letter.x, end.y - letter.y + 20 });
+    // The line break is at the end of the first line, and no empty line is there beside its letters.
+    try testing.expectEqual(end, (try of(&f, behind, 2)).caret);
+    try testing.expectEqual(Found{ before, 0 }, try at(&f, box, 0, end.y + 5));
+}
+
 test "a page that is scrolled has its letters where they are seen" {
     var f = try open();
     defer f.deinit();

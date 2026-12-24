@@ -294,7 +294,7 @@ pub const Asked = struct {
             .height = style_mod.lineHeight(box.style, .of(box.style)),
             .empty_x = origin.x + start_of_lines,
         };
-        if (isLineBreak(made.text[0]) and keepsLineBreaks(box.style)) {
+        if (beginsWithBreak(made.text, box.style)) {
             made.before = self.endBefore(index);
             made.text = box_tree.textOf(self.tree, self.reader, index);
         }
@@ -403,6 +403,18 @@ pub const Asked = struct {
     }
 };
 
+/// Whether a line break that is kept comes before the first letter of `text`. (The spaces around one collapse where
+/// spaces do.)
+fn beginsWithBreak(text: []const u8, style: *const LayoutStyle) bool {
+    if (!keepsLineBreaks(style)) return false;
+    const collapses = letters_mod.collapsesSpaces(style);
+    for (text) |byte| {
+        if (isLineBreak(byte)) return true;
+        if (!collapses or !isSpace(byte)) return false;
+    }
+    return false;
+}
+
 /// The lines of a text, made from its first letter on (`Asked.linesOf`).
 const Made = struct {
     allocator: Allocator,
@@ -412,8 +424,8 @@ const Made = struct {
     height: f64,
     /// Where an empty line has its caret.
     empty_x: f64,
-    /// Where the text goes on in the line of what stands before it (`Asked.endBefore`): a line break that it
-    /// begins with ends that one.
+    /// Where the text goes on in the line of what stands before it (`Asked.endBefore`): a line break that comes
+    /// before its first letter ends that one.
     before: ?Rect = null,
     /// What is before it is in the lines, or on none.
     at: usize = 0,

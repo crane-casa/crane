@@ -69,9 +69,10 @@ pub const Carets = struct {
     }
 };
 
-/// The caret that the user has moved last, for as long as it is where he put it.
+/// The caret that the user has moved last, for as long as what is selected is what he has left.
 const Last = struct {
     field: Link,
+    selection: dom.form_controls.EditorSelection,
     caret: u32,
     /// It is at the end of a line that wraps there: the next line begins at the same offset.
     upstream: bool,
@@ -248,7 +249,8 @@ fn isUpstream(field: *Instance, caret: u32) bool {
 
 fn lastAt(field: *Instance, caret: u32) ?Last {
     const last = (existing(field) orelse return null).last orelse return null;
-    return if (last.field.instance == field and last.field.isLive() and last.caret == caret) last else null;
+    if (last.field.instance != field or !last.field.isLive() or last.caret != caret) return null;
+    return if (std.meta.eql(dom.form_controls.editorSelection(field), last.selection)) last else null;
 }
 
 /// Where a key takes a caret by the lines that the field shows.
@@ -275,7 +277,8 @@ pub const To = struct {
     pub fn pressed(self: To, field: *Instance) void {
         if (!has_layout) return;
         const carets = runtime.BrowserScope.ofInstance(field).of(Carets) catch return;
-        carets.last = .{ .field = .to(field), .caret = self.offset, .upstream = self.upstream, .column = self.column };
+        const selection = dom.form_controls.editorSelection(field) orelse return;
+        carets.last = .{ .field = .to(field), .selection = selection, .caret = self.offset, .upstream = self.upstream, .column = self.column };
     }
 };
 
