@@ -1800,7 +1800,8 @@ def load_shape(worklist):
 
 
 def subtest_model(worklist, records, shape):
-    """How many subtests each source TARGETS, and how many of them pass.
+    """How many subtests of each source are KNOWN TO EXIST, and how many of them pass:
+    the report's measure of coverage, never the total that it gives (`published`).
 
     The unit is WPT's own: one count per test URL - per (source, implemented
     global, declared variant) - which is what MANIFEST.json lists and what the
@@ -1884,6 +1885,8 @@ def build(worklist, records, shape=None):
         if rec is None:
             areas[a]['unrun'] += 1
             continue
+        areas[a][sub('sub_passed')] += rec.get('passed', 0)
+        areas[a][sub('sub_reported')] += subtotal(rec)
         status = gate_status(rec, path)
         areas[a]['run'] += 1
         if status == EXEMPT:
@@ -1919,11 +1922,12 @@ def build(worklist, records, shape=None):
 
 
 def subtest_cell(c):
-    """An area row's subtests: WPT's, or - for the crane row - its cases, said as such."""
-    if c['case_targeted'] or c['case_pass'] or c['case_fail']:
-        return (f"{round(c['case_passing']):,}<span class=\"dim\"> / {round(c['case_targeted']):,} "
+    """An area row's subtests, passing of reported: WPT's, or - for the crane row - its
+    cases, said as such."""
+    if c['case_reported']:
+        return (f"{c['case_passed']:,}<span class=\"dim\"> / {c['case_reported']:,} "
                 f"Crane cases, not WPT subtests</span>")
-    return f"{round(c['sub_passing']):,}<span class=\"dim\"> / {round(c['sub_targeted']):,}</span>"
+    return f"{c['sub_passed']:,}<span class=\"dim\"> / {c['sub_reported']:,}</span>"
 
 
 def bar(numer, denom, cls):
@@ -2255,6 +2259,18 @@ def subtest_sums(worklist, records):
         for k in out:
             out[k] += rec.get(k, 0) or 0
     return out
+
+
+def published(g):
+    """A generation's subtests, (passing, in all), as every place gives them
+    (.claude/rules/wpt-workflow.md, "The total is what the runs reported", GitHub #499).
+    One from before the sums were recorded has the count of those known to exist, as on
+    the results site (tools/wpt_site/chart.zig `subTotal`); (None, None) where it has neither."""
+    if g.get('subs'):
+        return g['subs']['passed'], sum(g['subs'].values())
+    if g.get('sub_targeted') is None:
+        return None, None
+    return g['sub_passing'], max(g['sub_targeted'], g['sub_passing'])
 
 
 def crane_sums(worklist, records):
@@ -2736,14 +2752,15 @@ def _render_history_chart(gens):
         prev = gens[i - 1] if i > 0 else None
         def d(key):
             return None if prev is None or g.get(key) is None or prev.get(key) is None else g[key] - prev[key]
-        st, sp = g.get('sub_targeted'), g.get('sub_passing')
+        sp, st = published(g)
+        sp_before = published(prev)[0] if prev else None
         at = g['at'][:16].replace('T', ' ')
         entry = {
             'n': g['n'], 'at': html.escape(at), 'head': html.escape(str(g.get('head', ''))),
             'x': round(x(i), 1), 'ytop': round(min(y(g[k]) for k, _ in series), 1),
             'run': g['run'], 'blocking': g['blocking'], 'clean': g['clean'],
             'd_run': d('run'), 'd_blocking': d('blocking'), 'd_clean': d('clean'),
-            'sub_passing': sp, 'd_sub': d('sub_passing'),
+            'sub_passing': sp, 'd_sub': None if sp is None or sp_before is None else sp - sp_before,
             'sub_pct': f'{sp / st * 100:.2f}' if st else None,
             'moves': html.escape(moves_text(g)),
         }
@@ -2834,12 +2851,13 @@ def render_history(history):
                         items.append(f'<li class="{key}">{html.escape(line_)}</li>')
                 movement += (f'<details><summary class="dim">files</summary>'
                              f'<ul class="samples">{"".join(items)}</ul></details>')
-        st_, sp_ = g.get('sub_targeted'), g.get('sub_passing')
+        sp_, st_ = published(g)
         if st_ is None:
             subcell = '<span class="dim">&mdash;</span>'
         else:
             pct_ = (sp_ / st_ * 100) if st_ else 0.0
-            subcell = (f'{sp_:,} {_delta(g, prev, "sub_passing", False)}'
+            before_ = {'passing': published(prev)[0]} if prev else None
+            subcell = (f'{sp_:,} {_delta({"passing": sp_}, before_, "passing", False)}'
                        f'<br><span class="dim">{pct_:.2f}% of {st_:,}</span>')
         if g.get('flaky') is None:
             flakycell = '<span class="dim" title="measured from generation 199 on: the runner retries files that did not fully pass">&mdash;</span>'
@@ -2883,8 +2901,8 @@ def render_history(history):
 <p class="dim">{since} A generation is one run of this report where at least one file changed
 status; deltas are against the previous generation. <em>Newly run</em> is coverage, not regression -
 a file measured for the first time that blocks was always blocking, it just was not counted.
-The same applies to the subtest percentage, and harder: a newly run file adds its whole
-declared set to the denominator at once, so the % can drop sharply on a generation in which
+The same applies to the subtest percentage, and harder: a newly run file adds all that it
+reports to the total at once, so the % can drop sharply on a generation in which
 nothing got worse.
 Rows marked <span class="dim">~</span> are reconstructed from the state file's per-record timestamps: a
 lower bound on coverage at that time, and they can only show "newly run", since only each file's latest
@@ -3371,9 +3389,9 @@ def render(areas, worklist, records, files, out_path, history=None, shape=None, 
 
     # The two senses of "how far along are we". They answer different questions
     # and routinely disagree, so the page shows both rather than picking one.
-    sub_targeted = round(tot['sub_targeted'])
-    sub_passing = round(tot['sub_passing'])
-    sub_pct = (sub_passing / sub_targeted * 100) if sub_targeted else 0.0
+    sub_passing, sub_reported = published({'subs': subtest_sums(worklist, records)})
+    sub_pct = (sub_passing / sub_reported * 100) if sub_reported else 0.0
+    sub_known = round(tot['sub_targeted'])
     clean_pct = (clean / total * 100) if total else 0.0
     non_enc_pct, file_mean_pct = alt_rates(worklist, records)
 
@@ -3392,29 +3410,33 @@ def render(areas, worklist, records, files, out_path, history=None, shape=None, 
     # rather than asserting it - and read the evidence out of the history, which
     # moves, instead of writing today's numbers into the prose.
     cov_note = ''
-    usable = [g for g in (history or {}).get('generations', []) if g.get('sub_targeted')]
+    usable = [(g, *published(g)) for g in (history or {}).get('generations', []) if published(g)[1]]
     if len(usable) >= 2:
-        peak = max(usable, key=lambda g: g['sub_passing'] / g['sub_targeted'])
-        peak_pct = peak['sub_passing'] / peak['sub_targeted'] * 100
+        peak, peak_passing, peak_all = max(usable, key=lambda u: u[1] / u[2])
+        peak_pct = peak_passing / peak_all * 100
         if peak_pct > sub_pct + 0.005:
             cov_note = (f' It read {peak_pct:.2f}% at generation {peak["n"]}, when only '
-                        f'{peak["run"]:,} of {peak["total"]:,} sources had run and just '
-                        f'{peak["sub_targeted"]:,} subtests were known to exist.')
+                        f'{peak["run"]:,} of {peak["total"]:,} sources had run, with '
+                        f'{peak_all:,} subtests.')
 
     subtest_html = f"""
 <div class="panel">
-  <h2 class="panelh">Subtests targeted</h2>
-  <div class="headline">{sub_passing:,}<span class="dim"> of </span>{sub_targeted:,}
+  <h2 class="panelh">Subtests</h2>
+  <div class="headline">{sub_passing:,}<span class="dim"> of </span>{sub_reported:,}
     <span class="pct">{sub_pct:.2f}%</span></div>
-  <div class="dim sub2">Subtests passing, of the subtests the 0.1 worklist targets.
+  <div class="dim sub2">Subtests passing, of the subtests that the latest run of each worklist
+    file reported: passed, failed, timed out and not run. The results site, README, CHANGELOG and
+    every release give this total (<code>.claude/rules/wpt-workflow.md</code>).
     Counted once per test URL &mdash; per source, implemented global and declared
     <code>&lt;meta name="variant"&gt;</code> &mdash; the unit MANIFEST.json and wpt.fyi use.
     The other sense of &ldquo;progressed&rdquo; is whole files:
     <b>{clean:,} of {total:,}</b> ran clean, <b class="pct2">{clean_pct:.2f}%</b>.
     <br><b>This percentage falls when coverage grows.</b> A subtest only exists once its
-    file runs, so every newly run file adds its whole declared set to the denominator
-    before it adds anything to the numerator.{cov_note}
+    file runs, so every newly run file adds all that it reports to the total
+    before it adds anything to the passes.{cov_note}
     Read it against the generation table, never alone.</div>
+  <p class="dim sub2"><b>{sub_known:,}</b> subtests are known to exist, which says how much the
+    runs cover and is never given as the total:</p>
   <table class="comp"><tbody>{''.join(comp_rows)}</tbody></table>
   <p class="dim note">{variant_files:,} files that have reported declare variants. Each
     variant's query reaches <code>location.search</code>, so a slice variant
@@ -3424,9 +3446,9 @@ def render(areas, worklist, records, files, out_path, history=None, shape=None, 
     (2026-09-22) are the exception: <code>location.search</code> was empty, every variant
     run registered the whole set, and such a run is divided by the file's variant count
     ({pre_fix_files:,} file{"s" if pre_fix_files != 1 else ""} still counted that way).
-    A file's target uses the most subtests reported under its latest measured WPT
+    What is known of a file is the most subtests reported under its latest measured WPT
     revision; a newer snapshot resets that floor, a crash in the same snapshot
-    preserves it. Its passes use only the current run.</p>
+    preserves it.</p>
 </div>"""
 
     ref_areas = compare_reference(worklist, records, reference)['areas'] if reference else None
@@ -3654,7 +3676,7 @@ def render(areas, worklist, records, files, out_path, history=None, shape=None, 
   {f'<div class="card"><div class="k">Exempt: one browser ships it</div><div class="v">{tot["exempt_single_shipper"]:,}</div></div>' if any(e['kind'] == 'single-shipper' for e in EXEMPTIONS.values()) else ''}
   {crane_card}
   <div class="card"><div class="k">Clean files</div><div class="v" style="color:var(--ok)">{clean:,}</div></div>
-  <div class="card"><div class="k">Subtests passing</div><div class="v">{sub_passing:,}<span class="dim" style="font-size:14px"> / {sub_targeted:,}</span></div></div>
+  <div class="card"><div class="k">Subtests passing</div><div class="v">{sub_passing:,}<span class="dim" style="font-size:14px"> / {sub_reported:,}</span></div></div>
   <div class="card"><div class="k">Pass rate outside encoding/</div><div class="v">{non_enc_pct:.1f}%</div></div>
   <div class="card"><div class="k">Mean per-file pass rate</div><div class="v">{file_mean_pct:.1f}%</div></div>
 </div>
@@ -3678,7 +3700,7 @@ def render(areas, worklist, records, files, out_path, history=None, shape=None, 
     <th>Area</th><th>Subset</th><th>Run</th><th>Blocking</th>
     <th>Timeout</th><th>Crash</th><th>Clean</th>
     <th class="hide-sm">Partial</th><th class="hide-sm">Unrun</th>
-    <th class="hide-sm">Subtests&nbsp;pass&nbsp;/&nbsp;target</th>
+    <th class="hide-sm">Subtests&nbsp;pass&nbsp;/&nbsp;reported</th>
     {f'<th class="hide-sm">{ref_name}&nbsp;pass&nbsp;/&nbsp;reported</th><th class="hide-sm">{ref_name}&nbsp;blocking</th>' if reference else ''}
     <th class="hide-sm">Clean&nbsp;%</th>
   </tr></thead>
@@ -3686,11 +3708,9 @@ def render(areas, worklist, records, files, out_path, history=None, shape=None, 
 </table>
 
 <footer>
-  <strong>Subtests targeted</strong> is one count per source per implemented global
-  (window, worker), with a file's <code>&lt;meta name="variant"&gt;</code> slices folded
-  back together, since a variant partitions a file's subtests rather than adding any.
-  Where a file has never reported a subtest the number is estimated from its source and
-  labelled as such above; nothing estimated is presented as measured.
+  <strong>Subtests</strong> are those that the latest run of each file reported, one count per
+  test URL. Where a file has never reported one, the number known to exist is estimated from its
+  source and labelled as such above; nothing estimated is in a total.
   <br><br><strong>Blocking</strong> = timeouts + crashes + errors + files with none passing,
   less the files <code>tools/wpt_gate_exemptions.txt</code> exempts. That is the gate:
   a crash means the engine is unsound, a failing subtest only means a feature
@@ -3768,7 +3788,7 @@ def main():
     tot = collections.Counter()
     for c in areas.values():
         tot.update(c)
-    targeted, passing = round(tot['sub_targeted']), round(tot['sub_passing'])
+    passing, reported = published({'subs': subtest_sums(worklist, records)})
     unexplained = unexplained_losses(history, dispositions)
     kinds = crashtest_counts(worklist, records)
     print(f"files: {kinds['testharness']:,} testharness + {kinds['crashtests']:,} crashtests "
@@ -3781,8 +3801,8 @@ def main():
     print(f"{run:,} of {total:,} sources run  |  {gating:,} blocking  |  "
           f"{retry_summary(retry_counts(worklist, records))}  |  {clean:,} clean  |  "
           f"{len(unexplained):,} unexplained subtest losses")
-    print(f"subtests: {passing:,} passing of {targeted:,} targeted  "
-          f"({passing / targeted * 100 if targeted else 0:.2f}%)  |  "
+    print(f"subtests: {passing:,} passing of {reported:,} reported  "
+          f"({passing / reported * 100 if reported else 0:.2f}%)  |  "
           f"files clean {clean / total * 100 if total else 0:.2f}%")
     non_enc_pct, file_mean_pct = alt_rates(worklist, records)
     listed_bug = sum(1 for e in EXEMPTIONS.values() if e['kind'] == 'test-bug')
@@ -3809,7 +3829,7 @@ def main():
               + ', '.join(stale))
     print(f"  of which OK with none passed: {tot['none-passed']:,}  |  pass rate outside encoding/ "
           f"{non_enc_pct:.1f}%  |  mean per-file pass rate {file_mean_pct:.1f}%")
-    print('  composition: ' + '  '.join(
+    print(f"  known to exist: {round(tot['sub_targeted']):,}, which is coverage and never the total: " + '  '.join(
         f"{t}={round(tot['sub_t_' + t]):,}/{tot['tier_' + t]}f" for t in TIERS))
     unknown_revisions = sum(1 for p in worklist if p in records and not records[p].get('_wpt_revision'))
     if unknown_revisions:
