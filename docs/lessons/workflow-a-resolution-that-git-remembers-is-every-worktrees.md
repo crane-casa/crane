@@ -13,4 +13,8 @@
 3. A wrong answer stays until it is taken out: `git rerere forget <file>` while the conflict stands.
 4. For the lessons, ask the question itself: every `docs/lessons/*.md` has its line in the index.
 
+**Again, 2026-12-24**: a trial join of sixteen branches had been answered by hand once. Two branches moved on, and the next join took the old answer: a function of 51 lines that one of them had added since, outside every conflict, was gone, because git applies the difference between the conflict and its answer, and the answer had been a whole file from before. The compile named it 20 minutes later; a deleted test row would have been named by nobody. The same join had lost a caller as well: the first answer had needed one line in a file without a conflict, and git remembers nothing of such a file.
+5. After a join, ask every merge at once: which lines did one side add to a file that both changed, and the merge does not have? Each is read. 152 lines came of sixteen merges, 34 of them the lost function, in a few seconds.
+6. What an answer needs outside the conflicts is a commit on top of the join, by name, and is picked again after the next one.
+
 **Takeaway**: **"Resolved using previous resolution" is a stranger's answer: read it against both parents, and give a throwaway merge no memory.**
