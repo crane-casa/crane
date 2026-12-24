@@ -3392,8 +3392,22 @@ pub fn build(b: *std.Build) void {
         .target = b.graph.host,
         .optimize = .ReleaseSafe,
         .link_libc = true,
+        // What the training pages are served by.
+        .imports = &.{.{ .name = "static_server", .module = b.createModule(.{
+            .root_source_file = b.path("tools/fw_matrix/server.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+        }) }},
     });
     const counted_profile_tool = b.addExecutable(.{ .name = "counted_profile", .root_module = counted_profile_module });
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = counted_profile_module }), "tools-counted_profile", null).step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/release/training.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+        .link_libc = true,
+        .imports = &.{.{ .name = "static_server", .module = counted_profile_module.import_table.get("static_server").? }},
+    }) }), "tools-training", null).step);
     const release_counts = releaseCounts(b, counted_profile_tool, target.result, production_build.modes, b.option(
         []const u8,
         "counted-profile",
@@ -6756,6 +6770,20 @@ pub fn build(b: *std.Build) void {
         },
     });
     const fw_matrix_exe = b.addExecutable(.{ .name = "fw_matrix", .root_module = fw_matrix_module });
+    // The counted profile's recording starts the TodoMVC apps through it.
+    if (crane_release.recording) |recording| {
+        const record = b.addRunArtifact(counted_profile_tool);
+        record.setCwd(b.path("."));
+        record.has_side_effects = true;
+        record.addArg("record");
+        record.addPrefixedArtifactArg("--program=", recording.exe);
+        record.addPrefixedFileArg("--functions=", recording.functions);
+        record.addPrefixedArtifactArg("--fw-matrix=", fw_matrix_exe);
+        const name = b.fmt("{t}-{t}", .{ target.result.cpu.arch, target.result.os.tag });
+        record.addArgs(&.{ b.fmt("--target={s}", .{name}), "--pages=tests/profile", "--wpt=tests/wpt" });
+        record.addPassthruArgs();
+        b.step("record-profile", "Record a counted profile: the training pages run in the recording program (-- --commit=<this tree's> --out=<file> --work=<a directory of this run's> --frameworks-dir=<the framework matrix's> [--at-once=<n>]; docs/releasing.md, \"The counted profile\")").dependOn(&record.step);
+    }
     const install_fw_matrix = b.addInstallArtifact(fw_matrix_exe, .{});
     const fw_matrix_step = b.step("fw-matrix", "Build the JS framework matrix's harness alone (zig-out/bin/fw_matrix)");
     fw_matrix_step.dependOn(&install_fw_matrix.step);

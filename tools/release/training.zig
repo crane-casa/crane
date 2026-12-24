@@ -1,0 +1,605 @@
+//! The training pages of the counted profile, and how they are run (GitHub
+//! #790; counted_profile.zig has the why, tests/profile/README.md the pages).
+//!
+//! What a counted profile knows of is fast; what it does not know of is
+//! compiled as ever. So the pages have to use what pages use, each area of the
+//! browser in the ways that applications, tests and agents do. And none of them
+//! is a page that Crane's speed is measured with (tests/perf): a published
+//! figure is then what a page gets that nobody trained on.
+//!
+//! Four groups, each of which counts for as much as any other whatever it runs:
+//!
+//! - `own`: tests/profile/*.html, small programs written for this, and long
+//!   documents made here (`writeDocuments`), read as HTML and as Markdown;
+//! - `agent`: the documents again in sessions over MCP, as an agent holds one:
+//!   open, look, read, ask, fill, click;
+//! - `todomvc`: the TodoMVC apps of the framework matrix, each driven through
+//!   TodoMVC's own specification (tools/fw_matrix, which starts them over CDP);
+//! - `wpt`: the files of the web platform tests that tests/profile/wpt.txt
+//!   names, a few from every area.
+//!
+//! Every process that a group starts leaves its counters in the group's
+//! directory (counted_runtime.zig).
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const testing = std.testing;
+const Server = @import("static_server").Server;
+
+pub const Options = struct {
+    /// The recording program, the commit of its tree, and the matrix's tool.
+    program: []const u8,
+    commit: []const u8,
+    fw_matrix: []const u8,
+    /// Where the matrix keeps the trees that it fetches (its --frameworks-dir).
+    frameworks_dir: []const u8,
+    /// tests/profile and tests/wpt.
+    pages: []const u8,
+    wpt: []const u8,
+    /// A directory of this run's own: `<work>/<group>/` gets the counters.
+    work: []const u8,
+    at_once: usize,
+    environ: *const std.process.Environ.Map,
+};
+
+pub const groups = [_][]const u8{ "own", "agent", "todomvc", "wpt" };
+
+/// Runs every training page. A page that fails is named, and fails the
+/// recording: its area would be missing from the profile, and nothing else
+/// would say so.
+pub fn run(gpa: Allocator, arena: Allocator, io: Io, options: Options) !void {
+    const made = try std.fs.path.join(arena, &.{ options.work, "made" });
+    try Io.Dir.cwd().createDirPath(io, made);
+    for (groups) |group| try Io.Dir.cwd().createDirPath(io, try std.fs.path.join(arena, &.{ options.work, group }));
+    var made_dir = try Io.Dir.cwd().openDir(io, made, .{});
+    defer made_dir.close(io);
+    try writeDocuments(arena, io, made_dir);
+
+    var runner: Runner = .{ .gpa = gpa, .io = io, .options = options };
+    const own = try Server.start(gpa, io, .{ .root = options.pages, .also = made });
+    defer own.stop();
+    for (try htmlFiles(arena, io, options.pages)) |name| try runner.jobs.append(arena, .{ .group = "own", .what = name, .kind = .{ .page = .{
+        .urls = try urls(arena, own.port(), &.{name}),
+        .done = "#done",
+    } } });
+    for (documents) |document| {
+        const url = try urls(arena, own.port(), &.{document.name});
+        for ([_][]const []const u8{ &.{"--html-dump=html,links"}, &.{"--html-dump=markdown"}, &.{ "--html-dump=markdown", "--html-markdown-mode=fit" } }) |dump|
+            try runner.jobs.append(arena, .{ .group = "own", .what = document.name, .kind = .{ .page = .{ .urls = url, .dump = dump } } });
+        try runner.jobs.append(arena, .{ .group = "agent", .what = document.name, .kind = .{ .session = url[0] } });
+    }
+
+    const list = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ options.pages, "wpt.txt" }), arena, .limited(1 << 20));
+    const files = try writeWptPages(arena, io, options.wpt, made_dir, list);
+    const wpt = try Server.start(gpa, io, .{ .root = options.wpt, .also = made });
+    defer wpt.stop();
+    var from: usize = 0;
+    while (from < files.len) : (from += tabs) {
+        const some = files[from..@min(from + tabs, files.len)];
+        // Whether a test passes is no matter here; that it ends is.
+        try runner.jobs.append(arena, .{ .group = "wpt", .what = some[0], .kind = .{ .page = .{ .urls = try urls(arena, wpt.port(), some), .done = "#summary", .give_up_ms = 10_000 } } });
+    }
+    try runner.runAll(arena);
+
+    // The matrix starts its own cranes, and says itself what went wrong. It
+    // fails when an app fails its specification, which is no matter here.
+    const trees = try std.fmt.allocPrint(arena, "--frameworks-dir={s}", .{options.frameworks_dir});
+    if (try runner.start("fw_matrix fetch", &.{ options.fw_matrix, "fetch", trees, "--suite=todomvc" }, null) != 0) return error.TodoMvcNotFetched;
+    const matrix = [_][]const u8{
+        options.fw_matrix,
+        "run",
+        trees,
+        "--suite=todomvc",
+        "--label=training",
+        "--no-exclusions",
+        try std.fmt.allocPrint(arena, "--crane={s}", .{options.program}),
+        try std.fmt.allocPrint(arena, "--crane-commit={s}", .{options.commit}),
+        try std.fmt.allocPrint(arena, "--out={s}", .{try std.fs.path.join(arena, &.{ options.work, "todomvc-report" })}),
+        try std.fmt.allocPrint(arena, "--parallel={d}", .{options.at_once}),
+    };
+    _ = try runner.start("fw_matrix run", &matrix, "todomvc");
+}
+
+/// How many web platform tests one process opens, each in a tab of its own.
+const tabs = 8;
+
+fn urls(arena: Allocator, port: u16, paths: []const []const u8) ![]const []const u8 {
+    const out = try arena.alloc([]const u8, paths.len);
+    for (out, paths) |*url, path| url.* = try std.fmt.allocPrint(arena, "http://127.0.0.1:{d}/{s}", .{ port, path });
+    return out;
+}
+
+fn htmlFiles(arena: Allocator, io: Io, path: []const u8) ![]const []const u8 {
+    var dir = try Io.Dir.cwd().openDir(io, path, .{ .iterate = true });
+    defer dir.close(io);
+    var names: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| if (std.mem.endsWith(u8, entry.name, ".html")) try names.append(arena, try arena.dupe(u8, entry.name));
+    std.mem.sortUnstable([]const u8, names.items, {}, struct {
+        fn before(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.before);
+    return names.items;
+}
+
+// ----------------------------------------------------------------------------
+// Running them.
+
+const Job = struct {
+    group: []const u8,
+    what: []const u8,
+    kind: union(enum) {
+        page: struct {
+            urls: []const []const u8,
+            dump: []const []const u8 = &.{"--html-dump=html"},
+            /// What the page has once it is done; null: its load event is.
+            done: ?[]const u8 = null,
+            give_up_ms: u32 = 60_000,
+        },
+        /// An agent's session on this page.
+        session: []const u8,
+    },
+};
+
+const Runner = struct {
+    gpa: Allocator,
+    io: Io,
+    options: Options,
+    jobs: std.ArrayList(Job) = .empty,
+    next: std.atomic.Value(usize) = .init(0),
+    failed: std.atomic.Value(usize) = .init(0),
+
+    fn runAll(self: *Runner, arena: Allocator) !void {
+        const threads = try arena.alloc(std.Thread, @min(self.options.at_once, self.jobs.items.len));
+        for (threads) |*thread| thread.* = try std.Thread.spawn(.{}, work, .{self});
+        for (threads) |thread| thread.join();
+        if (self.failed.load(.acquire) != 0) return error.TrainingPageFailed;
+    }
+
+    fn work(self: *Runner) void {
+        while (true) {
+            const i = self.next.fetchAdd(1, .monotonic);
+            if (i >= self.jobs.items.len) return;
+            const job = self.jobs.items[i];
+            var state: std.heap.ArenaAllocator = .init(self.gpa);
+            defer state.deinit();
+            const problem: ?[]const u8 = self.runOne(state.allocator(), job) catch |err| @errorName(err);
+            if (problem) |text| {
+                std.debug.print("training: {s} {s}: {s}\n", .{ job.group, job.what, text });
+                _ = self.failed.fetchAdd(1, .acq_rel);
+            }
+        }
+    }
+
+    /// What went wrong with `job`, or null.
+    fn runOne(self: *Runner, arena: Allocator, job: Job) !?[]const u8 {
+        switch (job.kind) {
+            .session => |url| {
+                var environ = try self.environOf(arena, job.group);
+                return try session(arena, self.io, self.options.program, &environ, url);
+            },
+            .page => |page| {
+                var argv: std.ArrayList([]const u8) = .empty;
+                try argv.appendSlice(arena, &.{ self.options.program, "--isolated" });
+                try argv.appendSlice(arena, page.dump);
+                if (page.done) |selector| try argv.append(arena, try std.fmt.allocPrint(arena, "--wait-selector={s}", .{selector}));
+                try argv.append(arena, try std.fmt.allocPrint(arena, "--timeout={d}", .{page.give_up_ms}));
+                try argv.appendSlice(arena, page.urls);
+                var environ = try self.environOf(arena, job.group);
+                const result = try std.process.run(arena, self.io, .{ .argv = argv.items, .environ_map = &environ, .stdout_limit = .limited(256 << 20), .stderr_limit = .limited(16 << 20) });
+                switch (result.term) {
+                    .exited => |code| if (code != 0) return try std.fmt.allocPrint(arena, "exit {d}: {s}", .{ code, lastOf(result.stderr) }),
+                    else => return try std.fmt.allocPrint(arena, "ended abnormally: {s}", .{lastOf(result.stderr)}),
+                }
+                if (!std.mem.eql(u8, job.group, "own") or page.done == null) return null;
+                return try saidByPage(arena, result.stdout);
+            },
+        }
+    }
+
+    fn environOf(self: *Runner, arena: Allocator, group: ?[]const u8) !std.process.Environ.Map {
+        var environ = try self.options.environ.clone(arena);
+        if (group) |name| try environ.put("CRANE_COUNTERS", try std.fs.path.resolve(arena, &.{ self.options.work, name }));
+        return environ;
+    }
+
+    /// Runs `argv` to its end, its output on ours, its cranes' counters in
+    /// `group`'s directory. Its exit code.
+    fn start(self: *Runner, what: []const u8, argv: []const []const u8, group: ?[]const u8) !u8 {
+        var state: std.heap.ArenaAllocator = .init(self.gpa);
+        defer state.deinit();
+        var environ = try self.environOf(state.allocator(), group);
+        var child = std.process.spawn(self.io, .{ .argv = argv, .stdin = .ignore, .environ_map = &environ }) catch |err| {
+            std.debug.print("training: {s}: {t}\n", .{ what, err });
+            return err;
+        };
+        return switch (try child.wait(self.io)) {
+            .exited => |code| code,
+            else => 1,
+        };
+    }
+};
+
+fn lastOf(text: []const u8) []const u8 {
+    const trimmed = std.mem.trimEnd(u8, text, "\n");
+    return trimmed[trimmed.len -| 400..];
+}
+
+/// What a page of tests/profile says at its end (_page.js): nothing, or what
+/// failed in it.
+fn saidByPage(arena: Allocator, html: []const u8) !?[]const u8 {
+    if (std.mem.indexOf(u8, html, "<div class=\"fine\" id=\"done\">") != null) return null;
+    const opening = "<div class=\"failed\" id=\"done\">";
+    const at = std.mem.indexOf(u8, html, opening) orelse return "it did not come to its end";
+    const rest = html[at + opening.len ..];
+    return try arena.dupe(u8, rest[0 .. std.mem.indexOf(u8, rest, "</div>") orelse rest.len]);
+}
+
+/// A session over MCP on standard input and output, as an agent holds one with
+/// `url`: what went wrong, or null.
+fn session(arena: Allocator, io: Io, program: []const u8, environ: *std.process.Environ.Map, url: []const u8) !?[]const u8 {
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ program, "--mcp", "--isolated", "--no-startup-window", "--no-page-id-routing" },
+        .environ_map = environ,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    defer child.kill(io);
+    const in_buffer = try arena.alloc(u8, 16 << 20);
+    var out_buffer: [64 << 10]u8 = undefined;
+    var talk: Talk = .{ .arena = arena, .reader = child.stdout.?.reader(io, in_buffer), .writer = child.stdin.?.writer(io, &out_buffer) };
+    _ = try talk.ask("initialize", .{ .protocolVersion = "2025-06-18", .capabilities = .{}, .clientInfo = .{ .name = "training", .version = "1" } });
+    try talk.tell("notifications/initialized");
+    _ = try talk.ask("tools/list", .{});
+    _ = try talk.tool("new_page", .{ .url = url });
+    for (0..3) |round| {
+        const seen = try talk.tool("take_snapshot", .{});
+        _ = try talk.tool("get_page_markdown", .{});
+        _ = try talk.tool("list_page_links", .{});
+        _ = try talk.tool("evaluate_script", .{ .function = "() => ({ title: document.title, links: [...document.links].slice(0, 50).map((a) => a.href), text: document.body.innerText.length })" });
+        if (uidOf(seen, " searchbox ")) |uid| _ = try talk.tool("fill", .{ .uid = uid, .value = "time and people" });
+        if (round > 0) if (uidOf(seen, " button ")) |uid| {
+            _ = try talk.tool("click", .{ .uid = uid });
+        };
+    }
+    _ = try talk.tool("list_console_messages", .{});
+    _ = try talk.tool("list_network_requests", .{});
+    if (talk.problem) |problem| return problem;
+    child.stdin.?.close(io);
+    child.stdin = null;
+    return switch (try child.wait(io)) {
+        .exited => |code| if (code == 0) null else try std.fmt.allocPrint(arena, "exit {d}", .{code}),
+        else => "ended abnormally",
+    };
+}
+
+/// The uid that a snapshot (take_snapshot's text) gives the first element of
+/// the role `role`, which stands between spaces: "uid=1_12 button \"Search\"".
+fn uidOf(snapshot: []const u8, role: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, snapshot, '\n');
+    while (lines.next()) |line| {
+        const at = std.mem.indexOf(u8, line, "uid=") orelse continue;
+        const said = line[at + "uid=".len ..];
+        const end = std.mem.indexOfScalar(u8, said, ' ') orelse continue;
+        if (std.mem.startsWith(u8, said[end..], role)) return said[0..end];
+    }
+    return null;
+}
+
+/// JSON-RPC, a message a line.
+const Talk = struct {
+    arena: Allocator,
+    reader: Io.File.Reader,
+    writer: Io.File.Writer,
+    id: u32 = 0,
+    problem: ?[]const u8 = null,
+
+    fn say(self: *Talk, message: anytype) !void {
+        try std.json.Stringify.value(message, .{}, &self.writer.interface);
+        try self.writer.interface.writeByte('\n');
+        try self.writer.interface.flush();
+    }
+
+    fn tell(self: *Talk, method: []const u8) !void {
+        try self.say(.{ .jsonrpc = "2.0", .method = method, .params = .{} });
+    }
+
+    fn ask(self: *Talk, method: []const u8, params: anytype) !std.json.Value {
+        self.id += 1;
+        try self.say(.{ .jsonrpc = "2.0", .id = self.id, .method = method, .params = params });
+        while (true) {
+            const line = try self.reader.interface.takeDelimiter('\n') orelse return error.SessionEnded;
+            const answer = std.json.parseFromSliceLeaky(std.json.Value, self.arena, line, .{ .allocate = .alloc_always }) catch continue;
+            if (answer != .object) continue;
+            const id = answer.object.get("id") orelse continue;
+            if (id == .integer and id.integer == self.id) return answer.object.get("result") orelse error.Refused;
+        }
+    }
+
+    /// The text of a tool's answer. A tool that fails is the session's problem.
+    fn tool(self: *Talk, name: []const u8, arguments: anytype) ![]const u8 {
+        const result = try self.ask("tools/call", .{ .name = name, .arguments = arguments });
+        var text: std.ArrayList(u8) = .empty;
+        if (result == .object) if (result.object.get("content")) |content| if (content == .array) for (content.array.items) |part| {
+            if (part == .object) if (part.object.get("text")) |said| if (said == .string) try text.appendSlice(self.arena, said.string);
+        };
+        const failed = result == .object and if (result.object.get("isError")) |flag| flag == .bool and flag.bool else false;
+        if (failed and self.problem == null) self.problem = try std.fmt.allocPrint(self.arena, "{s}: {s}", .{ name, text.items[0..@min(text.items.len, 200)] });
+        return text.items;
+    }
+};
+
+// ----------------------------------------------------------------------------
+// The web platform tests.
+
+/// The pages of the files that `list` names, one a line (`#` begins a comment).
+/// A file of the tree that is a page is that page. A script (`x.any.js`,
+/// `x.window.js`) gets the page that WPT's own server makes of it
+/// (tests/wpt/tools/serve/serve.py `WindowHandler`, `AnyHtmlHandler`), written
+/// into `made`.
+fn writeWptPages(arena: Allocator, io: Io, wpt: []const u8, made: Io.Dir, list: []const u8) ![]const []const u8 {
+    var tree = try Io.Dir.cwd().openDir(io, wpt, .{});
+    defer tree.close(io);
+    var pages: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, list, '\n');
+    while (lines.next()) |line| {
+        const path = std.mem.trim(u8, line[0 .. std.mem.indexOfScalar(u8, line, '#') orelse line.len], " \t\r");
+        if (path.len == 0) continue;
+        if (!std.mem.endsWith(u8, path, ".js")) {
+            tree.access(io, path, .{}) catch |err| return missing(path, err);
+            try pages.append(arena, path);
+            continue;
+        }
+        const script = tree.readFileAlloc(io, path, arena, .limited(16 << 20)) catch |err| return missing(path, err);
+        const page = try std.fmt.allocPrint(arena, "{s}.html", .{path[0 .. path.len - ".js".len]});
+        if (std.fs.path.dirname(page)) |dir| try made.createDirPath(io, dir);
+        try made.writeFile(io, .{ .sub_path = page, .data = try pageOfScript(arena, script, path) });
+        try pages.append(arena, page);
+    }
+    return pages.items;
+}
+
+fn missing(path: []const u8, err: anyerror) anyerror {
+    std.debug.print("training: tests/profile/wpt.txt names {s}: {t}\n", .{ path, err });
+    return error.NoSuchTest;
+}
+
+fn pageOfScript(arena: Allocator, script: []const u8, path: []const u8) Allocator.Error![]const u8 {
+    var page: std.ArrayList(u8) = .empty;
+    try page.appendSlice(arena,
+        \\<!doctype html>
+        \\<meta charset=utf-8>
+        \\<script>self.GLOBAL = { isWindow: () => true, isWorker: () => false, isShadowRealm: () => false };</script>
+        \\<script src="/resources/testharness.js"></script>
+        \\<script src="/resources/testharnessreport.js"></script>
+        \\
+    );
+    var lines = std.mem.splitScalar(u8, script, '\n');
+    while (lines.next()) |line| if (std.mem.cutPrefix(u8, line, "// META: script=")) |src| {
+        try page.print(arena, "<script src=\"{s}\"></script>\n", .{std.mem.trimEnd(u8, src, " \r")});
+    };
+    try page.print(arena, "<div id=log></div>\n<script src=\"/{s}\"></script>\n", .{path});
+    return page.items;
+}
+
+// ----------------------------------------------------------------------------
+// The long documents.
+
+const Document = struct { name: []const u8, title: []const u8, write: *const fn (*Text) Allocator.Error!void };
+
+const documents = [_]Document{
+    .{ .name = "article.html", .title = "A long article", .write = writeArticle },
+    .{ .name = "shop.html", .title = "A shop", .write = writeShop },
+    .{ .name = "forum.html", .title = "A forum", .write = writeForum },
+};
+
+const words = "time year people way day man thing woman life child world school state family student group country problem hand part place case week company system program question work government number night point home water room mother area money story fact month lot right study book eye job word business issue side kind head house service friend father power hour game line end member law car city community name president team minute idea kid body information back parent face others level office door health person art war history party result change morning reason research moment air teacher force education foot boy age policy process music market sense nation plan college interest death experience effect use class control field development role effort rate heart drug show leader light voice wife police mind price report decision son view relationship town road arm difference value building action season society tax director position player record paper space ground form event official matter center couple site project activity star table need court";
+
+/// Words and markup in the order that one seed gives: the same bytes on every
+/// machine and every day.
+const Text = struct {
+    arena: Allocator,
+    out: std.ArrayList(u8) = .empty,
+    random: std.Random.DefaultPrng = .init(790),
+
+    fn put(self: *Text, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
+        try self.out.print(self.arena, fmt, args);
+    }
+    fn below(self: *Text, n: u32) u32 {
+        return self.random.random().uintLessThan(u32, n);
+    }
+    fn word(self: *Text) []const u8 {
+        const all = comptime list: {
+            @setEvalBranchQuota(20_000);
+            var it = std.mem.splitScalar(u8, words, ' ');
+            var found: []const []const u8 = &.{};
+            while (it.next()) |w| found = found ++ &[_][]const u8{w};
+            break :list found;
+        };
+        return all[self.below(all.len)];
+    }
+    /// `n` words, the first with a capital letter.
+    fn phrase(self: *Text, n: usize) Allocator.Error![]const u8 {
+        var text: std.ArrayList(u8) = .empty;
+        for (0..n) |i| try text.print(self.arena, "{s}{s}", .{ if (i == 0) "" else " ", self.word() });
+        text.items[0] = std.ascii.toUpper(text.items[0]);
+        return text.items;
+    }
+    /// About `n` words of prose, with the links and emphasis that prose has.
+    fn prose(self: *Text, n: usize) Allocator.Error!void {
+        var left = n;
+        while (left > 0) {
+            const len = 6 + self.below(12);
+            left -|= len;
+            switch (self.below(8)) {
+                0, 1 => try self.put("{s} <a href=\"/{s}/{d}\">{s}</a>", .{ try self.phrase(len / 2), self.word(), self.below(900), try self.phrase(len - len / 2) }),
+                2 => try self.put("{s} <em>{s}</em>", .{ try self.phrase(len - 1), self.word() }),
+                3 => try self.put("{s} &mdash; <code>{s}()</code>", .{ try self.phrase(len), self.word() }),
+                else => try self.put("{s}", .{try self.phrase(len)}),
+            }
+            try self.put("{s} ", .{([_][]const u8{ ".", ".", ".", "?", "!" })[self.below(5)]});
+        }
+    }
+};
+
+fn writeDocuments(arena: Allocator, io: Io, dir: Io.Dir) !void {
+    for (documents) |document| {
+        var text: Text = .{ .arena = arena };
+        try text.put(
+            \\<!DOCTYPE html>
+            \\<html lang="en">
+            \\<head>
+            \\<meta charset="utf-8">
+            \\<title>{s}</title>
+            \\<meta name="description" content="{s}">
+            \\<link rel="canonical" href="https://example.com/{s}">
+            \\<link rel="stylesheet" href="_page.css">
+            \\<style>.lead {{ font-size: 1.2em }} .side {{ float: right; width: 30% }} @media print {{ nav {{ display: none }} }}</style>
+            \\</head>
+            \\<body>
+            \\<header class="bar"><a href="/" class="logo"><img src="data:," alt="Logo"></a><nav aria-label="Main"><ul>
+        , .{ document.title, try text.phrase(14), document.name });
+        for (0..9) |i| try text.put("<li><a href=\"/{d}\">{s}</a></li>", .{ i, try text.phrase(1) });
+        try text.put("</ul></nav><form role=\"search\" action=\"/search\"><input type=\"search\" name=\"q\" aria-label=\"Search\"><button>Search</button></form></header>\n<main>\n", .{});
+        try document.write(&text);
+        try text.put("</main>\n<footer><p>&copy; 2026 Example. <a href=\"/legal\">Legal</a></p><ul>", .{});
+        for (0..20) |i| try text.put("<li><a href=\"/f/{d}\">{s}</a></li>", .{ i, try text.phrase(2) });
+        try text.put("</ul></footer>\n</body>\n</html>\n", .{});
+        try dir.writeFile(io, .{ .sub_path = document.name, .data = text.out.items });
+    }
+    // What the pages fetch (tests/profile/net.html).
+    var items: std.ArrayList(u8) = .empty;
+    for (0..200) |i| try items.print(arena, "{s}{{\"id\":{d},\"name\":\"Item {d}\",\"tags\":[\"a{d}\",\"b{d}\"],\"done\":{},\"price\":{d}.25}}", .{ if (i == 0) "[" else ",", i, i, i % 7, i % 5, i % 3 == 0, i });
+    try items.append(arena, ']');
+    try dir.writeFile(io, .{ .sub_path = "items.json", .data = items.items });
+    var plain: Text = .{ .arena = arena };
+    while (plain.out.items.len < 200_000) try plain.put("{s}. ", .{try plain.phrase(11)});
+    try dir.writeFile(io, .{ .sub_path = "text.txt", .data = plain.out.items });
+}
+
+fn writeArticle(text: *Text) Allocator.Error!void {
+    try text.put("<article><h1>{s}</h1><p class=\"lead\">", .{try text.phrase(6)});
+    try text.prose(30);
+    try text.put("</p>\n", .{});
+    for (0..26) |i| {
+        try text.put("<h2 id=\"s{d}\">{s}</h2>\n", .{ i, try text.phrase(4) });
+        for (0..4) |_| {
+            try text.put("<p>", .{});
+            try text.prose(30 + text.below(80));
+            try text.put("</p>\n", .{});
+        }
+        if (i % 4 == 1) {
+            try text.put("<ul>", .{});
+            for (0..7) |k| {
+                try text.put("<li>", .{});
+                try text.prose(12);
+                if (k % 3 == 0) try text.put("<ul><li>{s}</li><li>{s}</li></ul>", .{ try text.phrase(5), try text.phrase(4) });
+                try text.put("</li>", .{});
+            }
+            try text.put("</ul>\n", .{});
+        }
+        if (i % 5 == 2) {
+            try text.put("<table><caption>{s}</caption><thead><tr>", .{try text.phrase(4)});
+            for (0..5) |_| try text.put("<th scope=\"col\">{s}</th>", .{try text.phrase(1)});
+            try text.put("</tr></thead><tbody>", .{});
+            for (0..12) |_| {
+                try text.put("<tr><td>{s}</td>", .{try text.phrase(2)});
+                for (0..4) |_| try text.put("<td>{d}</td>", .{text.below(9999)});
+                try text.put("</tr>", .{});
+            }
+            try text.put("</tbody></table>\n", .{});
+        }
+        if (i % 6 == 3) {
+            try text.put("<pre><code class=\"language-js\">", .{});
+            for (0..12) |k| try text.put("const {s} = ({s}) =&gt; {s} &amp;&amp; {d} &lt; 3;\n", .{ text.word(), text.word(), text.word(), k });
+            try text.put("</code></pre>\n", .{});
+        }
+        if (i % 7 == 4) {
+            try text.put("<blockquote><p>", .{});
+            try text.prose(25);
+            try text.put("</p><cite>{s}</cite></blockquote><figure><img src=\"data:,\" alt=\"{s}\" width=\"600\" height=\"400\"><figcaption>{s}</figcaption></figure>\n", .{ try text.phrase(2), try text.phrase(5), try text.phrase(8) });
+        }
+    }
+    try text.put("</article><aside class=\"side\"><h2>Related</h2><ol>", .{});
+    for (0..15) |i| try text.put("<li><a href=\"/r/{d}\">{s}</a></li>", .{ i, try text.phrase(6) });
+    try text.put("</ol></aside>\n", .{});
+}
+
+fn writeShop(text: *Text) Allocator.Error!void {
+    try text.put("<h1>Shop</h1><div class=\"grid\">\n", .{});
+    for (0..180) |i| {
+        try text.put("<div class=\"card{s}\" data-id=\"{d}\" itemscope itemtype=\"https://schema.org/Product\"><a href=\"/p/{d}\"><img src=\"data:,\" alt=\"{s}\">", .{ if (i % 9 == 0) " paid" else "", i, i, try text.phrase(2) });
+        try text.put("<h3 itemprop=\"name\">{s}</h3></a><p class=\"price\"><span itemprop=\"price\">{d}.99</span> EUR</p><div role=\"img\" aria-label=\"{d} of 5 stars\"></div>", .{ try text.phrase(3), 1 + text.below(200), 1 + text.below(5) });
+        try text.put("<button type=\"button\" class=\"btn\" aria-describedby=\"d{d}\">Add to cart</button><p id=\"d{d}\" class=\"hidden\">{s}</p></div>\n", .{ i, i, try text.phrase(12) });
+    }
+    try text.put("</div>\n", .{});
+}
+
+fn writeForum(text: *Text) Allocator.Error!void {
+    try text.put("<h1>{s}</h1><table class=\"threads\"><tbody>\n", .{try text.phrase(5)});
+    for (0..150) |i| {
+        try text.put("<tr class=\"thread\" id=\"{d}\"><td align=\"right\" class=\"title\"><span class=\"rank\">{d}.</span></td><td class=\"vote\"><center><a id=\"up_{d}\" href=\"vote?id={d}\"><div class=\"arrow\" title=\"upvote\"></div></a></center></td>", .{ i, i, i, i });
+        try text.put("<td class=\"title\"><a href=\"https://{s}.example/{d}\">{s}</a><span class=\"from\"> (<a href=\"from?site=x\">x.example</a>)</span></td></tr>", .{ text.word(), i, try text.phrase(8) });
+        const who = text.word();
+        try text.put("<tr><td colspan=\"2\"></td><td class=\"below\"><span class=\"score\">{d} points</span> by <a href=\"user?id={s}\" class=\"user\">{s}</a> <span class=\"age\"><a href=\"item?id={d}\">{d} hours ago</a></span> | <a href=\"hide?id={d}\">hide</a> | <a href=\"item?id={d}\">{d}&nbsp;comments</a></td></tr><tr class=\"gap\" style=\"height:5px\"></tr>\n", .{ text.below(900), who, who, i, 1 + text.below(23), i, i, text.below(300) });
+    }
+    try text.put("</tbody></table>\n", .{});
+}
+
+// ----------------------------------------------------------------------------
+// Tests.
+
+test "a page says whether it came to its end, and what failed on the way" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    try testing.expectEqual(null, try saidByPage(arena, "<body><p>x</p><div class=\"fine\" id=\"done\"></div></body>"));
+    try testing.expectEqualStrings("events: TypeError: x", (try saidByPage(arena, "<div class=\"failed\" id=\"done\">events: TypeError: x</div></body>")).?);
+    try testing.expectEqualStrings("it did not come to its end", (try saidByPage(arena, "<body></body>")).?);
+}
+
+test "a snapshot's first element of a role" {
+    const snapshot = "uid=1_0 RootWebArea \"A shop\"\n  uid=1_4 link \"Logo\"\n  uid=1_12 searchbox \"Search\"\n  uid=1_13 button \"Search\"\n  uid=1_20 button \"Add\"\n";
+    try testing.expectEqualStrings("1_13", uidOf(snapshot, " button ").?);
+    try testing.expectEqualStrings("1_12", uidOf(snapshot, " searchbox ").?);
+    try testing.expectEqual(null, uidOf(snapshot, " slider "));
+}
+
+test "a list's scripts get a page that runs them, and a name that is not there is an error" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    const io = testing.io;
+    var tree = testing.tmpDir(.{});
+    defer tree.cleanup();
+    try tree.dir.createDirPath(io, "streams");
+    try tree.dir.writeFile(io, .{ .sub_path = "streams/tee.any.js", .data = "// META: global=window,worker\n// META: script=../resources/rs-utils.js\ntest(() => {});\n" });
+    try tree.dir.writeFile(io, .{ .sub_path = "streams/idl.html", .data = "<!doctype html>" });
+    var made = testing.tmpDir(.{});
+    defer made.cleanup();
+    const wpt = try tree.dir.realPathFileAlloc(io, ".", arena);
+    const pages = try writeWptPages(arena, io, wpt, made.dir, "# streams\nstreams/idl.html\nstreams/tee.any.js  # split in two\n\n");
+    try testing.expectEqual(2, pages.len);
+    try testing.expectEqualStrings("streams/idl.html", pages[0]);
+    try testing.expectEqualStrings("streams/tee.any.html", pages[1]);
+    const page = try made.dir.readFileAlloc(io, "streams/tee.any.html", arena, .limited(4096));
+    try testing.expect(std.mem.indexOf(u8, page, "<script src=\"../resources/rs-utils.js\"></script>\n<div id=log></div>\n<script src=\"/streams/tee.any.js\"></script>\n") != null);
+}
+
+test "the documents are the same bytes each time, and long" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var twice: [2]testing.TmpDir = .{ testing.tmpDir(.{}), testing.tmpDir(.{}) };
+    defer for (&twice) |*dir| dir.cleanup();
+    for (&twice) |*dir| try writeDocuments(arena, testing.io, dir.dir);
+    for (documents) |document| {
+        const first = try twice[0].dir.readFileAlloc(testing.io, document.name, arena, .limited(1 << 20));
+        try testing.expectEqualStrings(first, try twice[1].dir.readFileAlloc(testing.io, document.name, arena, .limited(1 << 20)));
+        try testing.expect(first.len > 40_000);
+        try testing.expect(std.mem.endsWith(u8, first, "</html>\n"));
+    }
+}

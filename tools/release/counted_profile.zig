@@ -24,6 +24,12 @@
 //!       its counter, and the names of the program's functions are written
 //!   counted_profile check <report> --least=<percent>
 //!       exit 1 when less of the profile than that still fits: record it again
+//!   counted_profile record --program=<recording program> --functions=<names>
+//!                          --target=<name> --commit=<sha> --out=<file> --work=<directory>
+//!                          --pages=<tests/profile> --wpt=<tests/wpt> --fw-matrix=<tool>
+//!                          --frameworks-dir=<directory> [--at-once=<n>]
+//!       the training pages (training.zig) run in the recording program, and
+//!       what they counted as a profile
 //!   counted_profile merge --program=<recording program> --functions=<names>
 //!                         --target=<name> --commit=<sha> --out=<file> <directory>[:<weight>]...
 //!       the profile of the counters that the recording program's processes left
@@ -688,9 +694,14 @@ pub fn main(init: std.process.Init) !u8 {
     const args: []const []const u8 = @ptrCast(argv[@min(argv.len, 2)..]);
     const verb: []const u8 = if (argv.len > 1) argv[1] else "";
     if (std.mem.eql(u8, verb, "optimize")) return runOptimize(init.gpa, arena, init.io, args);
-    if (std.mem.eql(u8, verb, "merge")) return runMerge(arena, init.io, args);
+    if (std.mem.eql(u8, verb, "record")) return runRecord(init, args);
+    if (std.mem.eql(u8, verb, "merge")) {
+        var directories: std.ArrayList([]const u8) = .empty;
+        for (args) |arg| if (!std.mem.startsWith(u8, arg, "--")) try directories.append(arena, arg);
+        return merge(arena, init.io, args, directories.items);
+    }
     if (std.mem.eql(u8, verb, "check")) return runCheck(arena, init.io, args);
-    fail("optimize, merge or check (tools/release/counted_profile.zig says how)", .{});
+    fail("optimize, record, merge or check (tools/release/counted_profile.zig says how)", .{});
 }
 
 /// What the optimizer is told beside its own arguments, with a profile and for
@@ -782,13 +793,39 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     return 0;
 }
 
-fn runMerge(arena: Allocator, io: Io, args: []const []const u8) !u8 {
+fn runRecord(init: std.process.Init, args: []const []const u8) !u8 {
+    const training = @import("training.zig");
+    const arena = init.arena.allocator();
+    const io = init.io;
+    const work = need(args, "work");
+    // What an earlier run left there would be counted again.
+    try Io.Dir.cwd().deleteTree(io, work);
+    try Io.Dir.cwd().createDirPath(io, work);
+    try training.run(init.gpa, arena, io, .{
+        .program = need(args, "program"),
+        .commit = need(args, "commit"),
+        .fw_matrix = need(args, "fw-matrix"),
+        .frameworks_dir = need(args, "frameworks-dir"),
+        .pages = need(args, "pages"),
+        .wpt = need(args, "wpt"),
+        .work = work,
+        .at_once = if (option(args, "at-once")) |n| std.fmt.parseInt(usize, n, 10) catch fail("--at-once=: a number", .{}) else @max(1, (std.Thread.getCpuCount() catch 4) / 2),
+        .environ = init.environ_map,
+    });
+    var directories: [training.groups.len][]const u8 = undefined;
+    for (&directories, training.groups) |*path, group| path.* = try std.fs.path.join(arena, &.{ work, group });
+    const code = try merge(arena, io, args, &directories);
+    try Io.Dir.cwd().deleteTree(io, work);
+    return code;
+}
+
+/// Writes the profile of what `directories` hold, each `<path>[:<weight>]`.
+fn merge(arena: Allocator, io: Io, args: []const []const u8, directories: []const []const u8) !u8 {
     const program_path = need(args, "program");
     const program = readProgram(arena, read(arena, io, program_path)) catch |err| fail("{s}: no recording program ({t})", .{ program_path, err });
     const functions = try parseFunctions(arena, read(arena, io, need(args, "functions")));
     var tally: Tally = try .init(arena, program);
-    for (args) |arg| {
-        if (std.mem.startsWith(u8, arg, "--")) continue;
+    for (directories) |arg| {
         const colon = std.mem.lastIndexOfScalar(u8, arg, ':');
         const path = arg[0 .. colon orelse arg.len];
         const weight = if (colon) |at| std.fmt.parseFloat(f64, arg[at + 1 ..]) catch fail("{s}: not a weight", .{arg}) else 1;
@@ -1136,4 +1173,9 @@ test "a report says its share, and another text says none" {
     const text = try reportText(state.allocator(), small, .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = 987 });
     try testing.expectEqual(98.7, reportedPercent(text).?);
     try testing.expectEqual(null, reportedPercent("no such report\n"));
+}
+
+test "the recorder reads the counters where the recording program's runtime puts them" {
+    try testing.expect(std.mem.indexOf(u8, @embedFile("counted_runtime.zig"), "\nconst file_page = 64 * 1024;\n") != null);
+    try testing.expectEqual(64 * 1024, Program.page);
 }

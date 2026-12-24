@@ -16,8 +16,8 @@ const builtin = @import("builtin");
 const c = std.c;
 
 /// The page that a counter's place in the file is counted from
-/// (counted_profile.zig `Program.page`).
-const file_page = @import("counted_profile.zig").Program.page;
+/// (counted_profile.zig `Program.page`, whose test holds the two together).
+const file_page = 64 * 1024;
 
 /// The first counter, and the end of the last: names that the linker makes for
 /// a section of this name.
