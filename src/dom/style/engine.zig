@@ -8992,6 +8992,14 @@ pub fn visitFontRules(document: *runtime.Instance, callback: anytype) !void {
     }
 }
 
+/// What `visitFontRules` visits is the same for as long as this is: every build of the active sheets, which are built here if
+/// they are not, moves it (`StyleEngine.rulesEpoch`).
+pub fn fontRulesVersion(document: *runtime.Instance) Error!u64 {
+    const engine = hooks.engineOf(document) orelse return 0;
+    _ = try engine.ensureActive(document);
+    return engine.rulesEpoch();
+}
+
 fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *Active, sheets: []const ActiveSheet, root: *runtime.Instance, callback: anytype) !void {
     const generation = engine.generation;
     const sheets_version = engine.sheets_version;

@@ -2103,6 +2103,8 @@ const Described = struct {
     families: []const Family = &.{},
     /// No face is left that nobody asked for: none ever is again, for as long as this stands.
     all_asked: bool = false,
+    /// One of them is of another realm than the set's, which may end before the set and says nothing to it then (`stands`).
+    of_other_realms: bool = false,
     /// Room for one search, a place for each face in either.
     room: [2][]usize = .{ &.{}, &.{} },
     marks: []bool = &.{},
@@ -2136,6 +2138,7 @@ const Described = struct {
             const ranges = try parseUnicodeRanges(arena, face.getDescriptor("unicode-range")) orelse continue;
             faces.appendAssumeCapacity(.{ .family = family.name, .ranges = ranges, .matching = try matchingDescriptors(set.allocator, &face.descriptors.block) });
             links.appendAssumeCapacity(member.face);
+            if (member.face.realm != set.realm) self.of_other_realms = true;
             failed.appendAssumeCapacity(face.status == .failure);
         }
         self.faces = faces.items;
@@ -2179,6 +2182,13 @@ const Described = struct {
         for (families, 0..) |*family, i| if (std.mem.eql(u8, family.name, name)) return i;
         for (families, 0..) |*family, i| if (@import("infra").unicode_case.eqlFold(family.name, name)) return i;
         return null;
+    }
+
+    /// Whether each of its faces is there: the set names one of its own realm for as long as it stands itself, and one that is
+    /// retired tells it (`Face.discard`).
+    fn stands(self: *const Described) bool {
+        if (self.of_other_realms) for (self.links) |link| if (!link.isLive()) return false;
+        return true;
     }
 
     /// The face at `place`, unless it has gone.
@@ -2469,7 +2479,13 @@ pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) 
     defer hold.release();
     var selector: UsedFonts = .{ .described = try set.takeDescribed(), .auditing = which.auditing };
     defer set.giveDescribed(selector.described);
-    if (!selector.described.hasUnasked()) return;
+    if (!selector.described.hasUnasked()) {
+        // Nothing that the page shows asks for one, until another face comes or one could not be had (`Set.environmentChanged`).
+        if (hooks.engineOf(document)) |style| if (style.resourceState()) |resources| {
+            resources.font_interested = false;
+        };
+        return;
+    }
     if (members <= prior) if (which.touched) |touched| {
         for (touched) |*one| if (one.nodeIn(document)) |node| try selector.selectTouched(selection, node, one.below);
         // What an animation puts on its target is another at each frame.
@@ -2549,6 +2565,9 @@ pub const Set = struct {
     /// takes it out (`takeDescribed`), so that no change can free it under them.
     described: ?*Described = null,
     faces_version: u64 = 0,
+    /// The active sheets that the CSS-connected members were made from (engine.fontRulesVersion), once `reconcile` has gone over
+    /// all of their rules.
+    reconciled: ?u64 = null,
     /// The set entries as the binding's setlike members read them
     /// (`setlikeView`).
     entries_view: @import("webidl").setlike.PlatformObjects = undefined,
@@ -2568,6 +2587,7 @@ pub const Set = struct {
     }
 
     fn takeDescribed(self: *Set) Allocator.Error!*Described {
+        if (self.described) |kept| if (!kept.stands()) self.facesChanged();
         const kept = self.described orelse return Described.of(self, true);
         self.described = null;
         errdefer kept.destroy(self.allocator);
@@ -2831,27 +2851,12 @@ pub const Set = struct {
     pub fn reconcile(self: *Set) !void {
         if (self.retired) return;
         const document = self.liveDocument() orelse return;
-        const Gather = struct {
-            allocator: Allocator,
-            document: *runtime.Instance,
-            rules: std.ArrayList(*Rule) = .empty,
-
-            pub fn visit(gather: *@This(), rule: *Rule, root: *runtime.Instance) !void {
-                // Q37: document scope only until typed tree-scoped font
-                // references arrive from row119. Never leak a shadow face.
-                if (root != gather.document or rule.data != .font_face) return;
-                const font = &rule.data.font_face;
-                if (font.sources == null or descriptorValue(&font.block, "font-family").len == 0) return;
-                for (gather.rules.items) |existing| if (existing == rule) return;
-                try gather.rules.append(gather.allocator, rule);
-                rule.ref();
-            }
-            fn deinit(gather: *@This()) void {
-                for (gather.rules.items) |rule| rule.unref();
-                gather.rules.deinit(gather.allocator);
-            }
-        };
-        var gather: Gather = .{ .allocator = self.allocator, .document = document };
+        // Every frame that looks for fonts asks. The rules are the ones that were gone over for as long as the build of the sheets
+        // is: a rule that comes, goes or is edited, and a media query that answers otherwise, make another.
+        const rules = try @import("engine.zig").fontRulesVersion(document);
+        if (self.reconciled == rules) return if (audits) self.auditRules(document);
+        self.reconciled = null;
+        var gather: RuleGathering = .{ .allocator = self.allocator, .document = document };
         defer gather.deinit();
         // The active-rule visitor lends its compiled pointers and forbids
         // mutation. Finish the whole borrowed walk before changing faces.
@@ -2905,6 +2910,46 @@ pub const Set = struct {
                 self.facesChanged();
             }
         }
+        self.reconciled = rules;
+    }
+
+    /// The @font-face rules that a document's own sheets have, each once and held, in the order of the sheets.
+    const RuleGathering = struct {
+        allocator: Allocator,
+        document: *runtime.Instance,
+        rules: std.ArrayList(*Rule) = .empty,
+
+        pub fn visit(gather: *RuleGathering, rule: *Rule, root: *runtime.Instance) !void {
+            // Q37: document scope only until typed tree-scoped font
+            // references arrive from row119. Never leak a shadow face.
+            if (root != gather.document or rule.data != .font_face) return;
+            const font = &rule.data.font_face;
+            if (font.sources == null or descriptorValue(&font.block, "font-family").len == 0) return;
+            for (gather.rules.items) |existing| if (existing == rule) return;
+            try gather.rules.append(gather.allocator, rule);
+            rule.ref();
+        }
+        fn deinit(gather: *RuleGathering) void {
+            for (gather.rules.items) |rule| rule.unref();
+            gather.rules.deinit(gather.allocator);
+        }
+    };
+
+    /// Debug: the CSS-connected members are those of the rules that a walk finds now, in their order.
+    fn auditRules(self: *Set, document: *runtime.Instance) !void {
+        var gather: RuleGathering = .{ .allocator = self.allocator, .document = document };
+        defer gather.deinit();
+        try @import("engine.zig").visitFontRules(document, &gather);
+        const same = same: {
+            var position: usize = 0;
+            for (self.members.items) |member| if (member.css_connected) {
+                const face = (if (member.face.isLive()) hooks.fontFaceOf(member.face.instance) else null) orelse break :same false;
+                if (position == gather.rules.items.len or face.css_rule != gather.rules.items[position]) break :same false;
+                position += 1;
+            };
+            break :same position == gather.rules.items.len;
+        };
+        if (!same) invariant.fail(@src(), "the @font-face rules of a document are others than those that its font set was made from");
     }
 
     fn anyLoading(self: *const Set) bool {
