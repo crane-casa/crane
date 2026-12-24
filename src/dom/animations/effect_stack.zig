@@ -191,6 +191,28 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     return index;
 }
 
+/// The elements that an effect applies to now, in every document of the tab whose realm `realm` is; null where there is none.
+pub fn targetsIn(realm: runtime.Context) ?Targets {
+    const registry = registry_mod.of(realm) orelse return null;
+    if (registry.animations.items.len == 0) return null;
+    const index = current(registry) orelse return null;
+    return .{ .keys = index.map.keyIterator() };
+}
+
+/// `targetsIn`'s: nothing may ask for a style that an animation has a part in between two of them but of the same frame's
+/// values.
+pub const Targets = struct {
+    keys: std.AutoHashMapUnmanaged(TargetIndex.Key, std.ArrayListUnmanaged(model.Link)).KeyIterator,
+
+    pub fn next(self: *Targets) ?*runtime.Instance {
+        while (self.keys.next()) |key| {
+            const element: *runtime.Instance = @ptrFromInt(key.address);
+            if (runtime.SlabAllocator.generationOf(element) == key.generation) return element;
+        }
+        return null;
+    }
+};
+
 /// Each target's style may be another than when the index was last built, one's
 /// that no effect is for any more too: the layout of its document reads it
 /// again. (The browsers push it: Blink's KeyframeEffect::ApplyEffects calls the

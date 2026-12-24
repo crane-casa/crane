@@ -67,6 +67,10 @@ pub fn Member(comptime Interface: type, comptime checked: direct_members.Receive
                 try direct_members.answerBytes(read, receiver, isolate, info);
                 return protocol_agents.countReadPath(isolate, "direct_member_calls");
             }
+            if (comptime direct_members.writesUtf8(read)) {
+                try direct_members.answerUtf8(read, info);
+                return protocol_agents.countReadPath(isolate, "direct_member_calls");
+            }
             if (comptime direct_members.takesCharacters(read)) {
                 try direct_members.answerCharacters(read, receiver, isolate, info);
                 return protocol_agents.countReadPath(isolate, "direct_member_calls");

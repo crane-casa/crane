@@ -1,6 +1,6 @@
 //! PR-N1 (tmp/analysis/fix-list.md), custom elements: a definition kept its
 //! registry as a bare pointer (definition.zig `registry`), and the HTML
-//! element constructor's push (driver.pushConstructor) took an engine root on
+//! element constructor's push (html Construction.begin) took an engine root on
 //! it. A definition can outlive its registry - an element or a queued upgrade
 //! retains it - so on a teardown order that frees the registry first, the
 //! root was taken on a freed or reissued slot. Definition.setRegistry records
@@ -51,8 +51,9 @@ fn staleRegistryIsNeverTouched() !void {
 
     // Its registry, recorded with its generation, is live: the push succeeds.
     try testing.expect(definition.liveRegistry() == registry);
-    const state = try html.custom_elements.pushConstructor(realm, definition);
-    state.popConstructor();
+    var construction: html.custom_elements.Construction = undefined;
+    try construction.begin(realm, definition);
+    construction.end();
 
     // The same definition with a registry that is gone (its slot's
     // generation moved on): none to read, and the push fails before any
@@ -61,7 +62,7 @@ fn staleRegistryIsNeverTouched() !void {
     definition.registry_generation +%= 1;
     defer definition.registry_generation = generation;
     try testing.expect(definition.liveRegistry() == null);
-    try testing.expectError(error.InvalidStateError, html.custom_elements.pushConstructor(realm, definition));
+    try testing.expectError(error.InvalidStateError, construction.begin(realm, definition));
 }
 
 test "a definition whose registry is gone reads none and its constructor push is InvalidStateError" {

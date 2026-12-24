@@ -416,8 +416,10 @@ extern "c" fn malloc_zone_pressure_relief(zone: ?*anyopaque, goal: usize) usize;
 // 6.2 Clocks: today's src/platform/clock.zig
 // ---------------------------------------------------------------------------
 
+/// In 64 bits: every event that a page makes reads it (dom performance_timeline.zig `momentNow`).
 pub fn monotonicNow() platform.Instant {
-    return .{ .ns = @intCast(@max(0, clock.monotonicNanos())) };
+    // Never negative: it counts from the system's start.
+    return .{ .ns = @bitCast(clock.monotonicNow()) };
 }
 
 pub fn wallNow() platform.WallTime {

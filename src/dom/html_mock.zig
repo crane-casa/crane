@@ -10,7 +10,7 @@ const std = @import("std");
 const infra = @import("infra");
 const Allocator = std.mem.Allocator;
 
-/// Ordered set parser per DOM §3.1
+/// Ordered set parser per DOM §1.2
 /// Takes a string input and returns an ordered set of tokens.
 /// Used for parsing space-separated class names.
 ///

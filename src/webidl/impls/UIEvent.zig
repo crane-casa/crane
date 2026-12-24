@@ -57,6 +57,13 @@ pub const InternalState = struct {
     /// (runtime.window_holders.Link), beside a traced edge from this event
     /// to the view's WindowProxy (`view_slot`).
     view_window: ?runtime.window_holders.Link = null,
+
+    /// runtime.VTable.ends_plainly: a view of another realm's is what `deinit`
+    /// ends, and what this block is made for.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(@TypeOf(state.own), &.{ "view", "detail", "sourceCapabilities", "which", "_internal" });
+        return state.own._internal == null;
+    }
 };
 
 /// The member a UIEvent keeps another realm's view (its WindowProxy) in

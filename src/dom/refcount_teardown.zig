@@ -319,6 +319,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
             left -= slice.freeAlike(dead[0..left]);
             if (left == 0) break;
         }
+        if (frees) askAhead(dead[0..left]);
         const wrapper = dead[left - 1];
         // Freed, or its teardown begun, since the collection: that teardown
         // let the reference go.
@@ -350,6 +351,30 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
         slice.settle();
     }
     return dead.len - left;
+}
+
+/// Ask the processor for what the ends of the nodes before the last of `dead` will read and write, each address out of what
+/// was asked for before it: a node's slot and State, then its rare block, or the listeners it has alone. A page that makes
+/// tens of thousands of nodes between two collections used each of them last that long ago, and each read waited for the one
+/// before: an element that a page had listened to took three reads of main memory, 600 cycles, with its end. (Of the ones that
+/// are alike `Slice.freeAlike` asks for more, and earlier: they have no more than their State.)
+///
+/// Each is a hint. The State of an instance that stands is there to be read; one freed since is not asked further.
+inline fn askAhead(dead: []const runtime.lifetime.DeadWrapper) void {
+    if (dead.len > 16) {
+        const next = &dead[dead.len - 17];
+        @prefetch(next.instance, .{ .rw = .write });
+        const state = @as([*]const u8, @ptrCast(next.target)) - @import("node_base.zig").offset_in_state;
+        @prefetch(state, .{ .rw = .write });
+        @prefetch(state + 64, .{ .rw = .write });
+        @prefetch(state + 128, .{ .rw = .write });
+    }
+    if (dead.len > 8) {
+        const next = &dead[dead.len - 9];
+        if (runtime.SlabAllocator.generationOf(next.instance) != next.generation) return;
+        const node: *const NodeBase = @ptrCast(@alignCast(next.target));
+        if (node.rare.placeOf()) |place| @prefetch(place, .{ .rw = .write });
+    }
 }
 
 const garbage_tree_steps: DeferredTeardown.Steps = .{ .run = runGarbageTree };
@@ -427,6 +452,15 @@ fn runGarbageTree(item: *DeferredTeardown.Item, budget: usize) DeferredTeardown.
 pub fn ownWorkReferences(instance: *runtime.Instance) u32 {
     const pending = @import("document_state.zig").PendingLifecycleTasks.of(instance) orelse return 0;
     return pending.countFor(instance);
+}
+
+/// `ownWorkReferences` of the tree's node: 0 for nearly every document, and said at once. While it has more references than
+/// these and the ones that end, their end leaves nothing to do (`documentDereffed`), its parser at work or not: a range that a
+/// page's script made and dropped while the page was parsed was ended by itself, and looked its document up four times.
+pub inline fn ownWorkOf(document: *NodeBase) u32 {
+    const instance = instanceOf(document) orelse return 0;
+    const pending = @import("document_state.zig").PendingLifecycleTasks.of(instance) orelse return 0;
+    return if (pending.head == null) 0 else pending.countFor(instance);
 }
 
 /// Whether `document` has what `documentDereffed` looks for: a parser, a pending task, references of its own state. A document

@@ -355,7 +355,7 @@ fn firePointerEventOnly(target: *Instance, comptime event_type: []const u8, poin
     // other buttons make none. docs/deviations.md.
     if (comptime std.mem.eql(u8, event_type, "pointerdown") or std.mem.eql(u8, event_type, "pointerup")) if (button == 0) {
         @import("popover.zig").lightDismiss(target, comptime std.mem.eql(u8, event_type, "pointerdown"));
-        @import("dialog.zig").lightDismiss(target, comptime std.mem.eql(u8, event_type, "pointerdown"));
+        @import("dialog.zig").lightDismiss(target, pointer.point, comptime std.mem.eql(u8, event_type, "pointerdown"));
     };
     return result;
 }

@@ -21,7 +21,14 @@ pub const ImplError = error{
 };
 
 /// Internal state for implementation-specific data
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// runtime.VTable.ends_plainly: a pointerType of its own is what `deinit`
+    /// frees; a click has the empty one.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(@TypeOf(state.own), &.{ "pointerId", "width", "height", "pressure", "tangentialPressure", "tiltX", "tiltY", "twist", "altitudeAngle", "azimuthAngle", "pointerType", "isPrimary", "persistentDeviceId" });
+        return state.own.pointerType != .owned;
+    }
+};
 
 /// Initialize instance (creates the instance)
 pub fn init(
@@ -43,6 +50,47 @@ pub fn deinit(instance: *runtime.Instance) void {
     interfaces.MouseEvent.deinit(instance);
 }
 
+/// The hooks this type owns (src/dom), installed once, at process start,
+/// by crane.Process through the generated interface (docs/instances.md).
+pub fn installHooks() void {
+    event_construction.installPointerEvent(.{ .new_synthetic = &newSynthetic });
+}
+
+/// dom.event_construction.newSyntheticPointerEvent. The State comes from the
+/// heap all zero, which is what a PointerEventInit with no member gives nearly
+/// every attribute: the constructor's steps read each of them from a
+/// dictionary that was made for the call, one instruction in seven of a click
+/// that is heard (GitHub #947).
+fn newSynthetic(realm: runtime.Context, event_type: []const u8, view: ?*runtime.Instance) error{OutOfMemory}!*runtime.Instance {
+    const event = PointerEvent.init(realm.allocator, realm) catch return error.OutOfMemory;
+    const state = event.getState(State);
+    // DOM "inner event creation steps" 2 to 4, and the type.
+    const base = event_construction.start(interfaces.Event.State, State, realm, event);
+    base.own.type = runtime.DOMString.initInterned(event_type);
+    base.own.bubbles = true;
+    base.own.cancelable = true;
+    base.own.composed = true;
+    // UIEventInit's view; another realm's is kept as its WindowProxy.
+    if (view) |window| if (window.ctx == realm) {
+        state.base.base.own.view = window;
+    } else event_construction.initializeUIEvent(event, .{ .view = window, .detail = 0, .which = 0 });
+    // MouseEventInit's coordinates, which are 0: where that is on the page.
+    event_construction.placeMouseEvent(&state.base.own, 0, 0, view);
+    // PointerEventInit's members whose default is not 0, false or null.
+    state.own.width = 1.0;
+    state.own.height = 1.0;
+    state.own.altitudeAngle = std.math.pi / 2.0;
+    state.own.pointerType = runtime.DOMString.initInterned("");
+    // Pointer Events 4, 3.3.12.1: of a click that no pointing device made, a script's
+    // among them, "pointerId MUST be -1 and pointerType MUST be an empty string"
+    // (Chrome 160 and Firefox 162; GitHub #998).
+    state.own.pointerId = -1;
+    return event;
+}
+
+/// What the JavaScript value undefined converts to: no member of the five dictionaries.
+const nothing_passed: dictionaries.PointerEventInit = .{ .base = .{ .base = .{ .base = .{ .base = .{} } } } };
+
 /// Constructor implementation
 /// Spec: https://w3c.github.io/pointerevents/#dom-pointerevent-pointerevent
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.PointerEventInit)) !void {
@@ -50,27 +98,19 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // Its state: the UIEvent, MouseEvent and own attributes are set below
     const state = instance.getState(State);
 
-    // Build default dictionary chain
-    // PointerEventInit extends MouseEventInit extends EventModifierInit extends UIEventInit extends EventInit
-    const default_event_init = dictionaries.EventInit{};
-    const default_ui_init = dictionaries.UIEventInit{ .base = default_event_init };
-    const default_modifier_init = dictionaries.EventModifierInit{ .base = default_ui_init };
-    const default_mouse_init = dictionaries.MouseEventInit{ .base = default_modifier_init };
-    const default_pointer_init = dictionaries.PointerEventInit{ .base = default_mouse_init };
-
-    const event_init = if (eventInitDict.was_passed) eventInitDict.value else default_pointer_init;
-
-    // Access nested base fields for inherited dictionary properties
-    const mouse_init = event_init.base;
-    const modifier_init = mouse_init.base;
-    const ui_init = modifier_init.base;
-    const base_init = ui_init.base;
+    // The dictionaries are read where they are: each level of the five was a
+    // copy of its own, and what was not passed another, 1,000 of the 2,000
+    // instructions of a click's event (GitHub #947).
+    const event_init: *const dictionaries.PointerEventInit = if (eventInitDict.was_passed) &eventInitDict.value else &nothing_passed;
+    const mouse_init = &event_init.base;
+    const modifier_init = &mouse_init.base;
+    const ui_init = &modifier_init.base;
 
     // DOM "inner event creation steps" and the constructor's step 2 - Event's
     // part: its internal state, the initialized flag, the timeStamp,
     // EventInit's members and the type - through Event's own steps
     // (dom.event_construction), never its state's type.
-    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(base_init));
+    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(&ui_init.base));
 
     // UIEventInit's members, through UIEvent's own steps
     // (dom.event_construction): it keeps another realm's view as its
@@ -78,18 +118,21 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(ui_init));
 
     // Initialize MouseEvent attributes (in state.base.own)
-    event_construction.setMouseCoordinates(&state.base.own, mouse_init);
-    state.base.own.ctrlKey = modifier_init.ctrlKey orelse false;
-    state.base.own.shiftKey = modifier_init.shiftKey orelse false;
-    state.base.own.altKey = modifier_init.altKey orelse false;
-    state.base.own.metaKey = modifier_init.metaKey orelse false;
-    state.base.own.button = mouse_init.button orelse 0;
-    state.base.own.buttons = mouse_init.buttons orelse 0;
-    // MouseEvent keeps it (dom.event_construction): an edge from this event.
-    try event_construction.setMouseRelatedTarget(instance, mouse_init.relatedTarget orelse null);
+    const mouse = &state.base.own;
+    event_construction.setMouseCoordinates(mouse, mouse_init);
+    mouse.ctrlKey = modifier_init.ctrlKey orelse false;
+    mouse.shiftKey = modifier_init.shiftKey orelse false;
+    mouse.altKey = modifier_init.altKey orelse false;
+    mouse.metaKey = modifier_init.metaKey orelse false;
+    mouse.button = mouse_init.button orelse 0;
+    mouse.buttons = mouse_init.buttons orelse 0;
+    // MouseEvent keeps it (dom.event_construction): an edge from this event. A
+    // new event has none.
+    if (mouse_init.relatedTarget) |target| try event_construction.setMouseRelatedTarget(instance, target);
     // The rest of the modifier state, for getModifierState() (UI Events
     // 3.5.3), kept by MouseEvent as its own constructor keeps it.
-    try event_construction.setMouseModifierState(instance, @import("dom").modifier_state.fromInit(modifier_init));
+    const modifiers = @import("dom").modifier_state.fromInit(modifier_init);
+    if (modifiers.count() != 0) try event_construction.setMouseModifierState(instance, modifiers);
 
     // Initialize PointerEvent-specific attributes (in state.own)
     state.own.pointerId = event_init.pointerId orelse 0;

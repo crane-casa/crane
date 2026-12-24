@@ -164,6 +164,7 @@ pub fn installHooks() void {
         .lookup = lookUpCustomElementDefinition,
         .definition_for_constructor = definitionForConstructor,
         .create = html.custom_element_creation.create,
+        .construct = html.custom_element_creation.construct,
         .try_upgrade = html.upgrade.tryToUpgrade,
         .enqueue_callback = html.custom_elements.callbackFromMutation,
         .cancel_element = html.custom_elements.cancelElement,
@@ -359,6 +360,7 @@ pub fn call_define(instance: *runtime.Instance, name: runtime.DOMString, constru
     def.form_associated = collected.form_associated;
     def.disable_internals = collected.disable_internals;
     def.disable_shadow = collected.disable_shadow;
+    def.constructs_plainly = engine.constructsPlainly(realm, constructor_value);
     var registered = false;
     errdefer if (!registered) def.deinit();
 

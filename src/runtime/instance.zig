@@ -499,11 +499,14 @@ pub const VTable = struct {
     /// it (engines/v8 wrapper_cache.zig `endPlainly`). Composed at comptime
     /// from what every level of its State chain answers, and null - the
     /// default - when one level answers nothing (`endsPlainlyOf`: an
-    /// allowlist; GitHub #650). With true, a hold of an engine value the
-    /// instance had is let go of already (a level's `letGo`), so the caller
-    /// frees it; with false, nothing was done. It allocates nothing and runs
-    /// no script. On the agent's thread, outside a collection.
-    ends_plainly: ?*const fn (*Instance) bool = null,
+    /// allowlist; GitHub #650). With true, a hold of an engine value or of a
+    /// node the instance had is let go of already (a level's `letGo`), so the
+    /// caller frees it; with false, nothing was done. It runs no script and
+    /// frees nothing: a tree that it leaves with no hold waits in the agent's
+    /// queue. On the agent's thread, outside a collection. `queue` is the
+    /// agent's where the caller ends what is left with it (gc.DeferredTeardown.
+    /// takeLastHold), and null where a hold is given back there and then.
+    ends_plainly: ?*const fn (*Instance, queue: ?*@import("gc_integration.zig").DeferredTeardown) bool = null,
 
     /// Asks the processor for what `ends_plainly` will write beside the State
     /// of an object whose turn is some objects away: a block of its own that a

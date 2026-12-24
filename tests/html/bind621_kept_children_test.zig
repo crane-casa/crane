@@ -1,6 +1,7 @@
-//! Lane bind621 (GitHub #621): `form.elements`, `select.options`, `table.rows`, `row.cells`, `el.attributes` - the [SameObject]
-//! objects an element's impl keeps itself - are answered by the binding from where the impl keeps them (codegen writer.zig,
-//! impl_kept_same_object; engines/v8 direct_members.zig answerKept), as `el.children` and `el.classList` are.
+//! Lane bind621 (GitHub #621): `form.elements`, `select.options`, `table.rows`, `row.cells` - the [SameObject] objects an
+//! element's impl keeps itself - are answered by the binding from where the impl keeps them (codegen writer.zig,
+//! impl_kept_same_object; engines/v8 direct_members.zig answerKept), as `el.children` is. (`el.attributes` was one of them
+//! while it had an instance: node650_kept_children_test.zig.)
 //!
 //! Each was 780 to 800 instructions and Chrome's 340 to 440: every read ran the generic getter. And the owner's edge to a collection was
 //! drawn twice, in a slot of the impl's own and in the attribute's (dom.same_object_cache.KeptCollection).
@@ -32,7 +33,6 @@ const members = [_]struct { of: []const u8, attribute: []const u8, length: []con
     .{ .of = "tab", .attribute = "tBodies", .length = "1" },
     .{ .of = "group", .attribute = "rows", .length = "1" },
     .{ .of = "row", .attribute = "cells", .length = "2" },
-    .{ .of = "one", .attribute = "attributes", .length = "2" },
 };
 
 test "the read that makes a collection links it to its owner, once, and each read after it is answered once, outside the DOM-algorithm bracket" {
@@ -62,7 +62,7 @@ test "an owner's collection is the same object, with what script wrote on it, fo
     inline for (members) |member| try fixture.expectOk(member.of ++ "." ++ member.attribute ++ ".mark = '" ++ member.of ++ "'; 'ok'");
     // Owners nothing but their collection holds.
     try fixture.expectOk(
-        \\globalThis.alone = [['form', 'elements'], ['fieldset', 'elements'], ['select', 'options'], ['select', 'selectedOptions'], ['table', 'rows'], ['table', 'tBodies'], ['tbody', 'rows'], ['tr', 'cells'], ['b', 'attributes']]
+        \\globalThis.alone = [['form', 'elements'], ['fieldset', 'elements'], ['select', 'options'], ['select', 'selectedOptions'], ['table', 'rows'], ['table', 'tBodies'], ['tbody', 'rows'], ['tr', 'cells']]
         \\  .map(([tag, attribute]) => { const e = document.createElement(tag); e[attribute].mark = tag; return e[attribute]; }); 'ok'
     );
     for (0..2) |_| {

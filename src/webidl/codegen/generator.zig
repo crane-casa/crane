@@ -1945,11 +1945,10 @@ fn generateInterfaceFile(
     // The objects the engine keeps with no native half (held_results.zig).
     try writer.writeHeldResults(w, impl_name, interface.name, &held_results.entries);
     if (held_results.ancestorsOnChain(&held_results.entries, interface.name)) |ancestors|
-        try writer.writeHeldMembers(w, .held, impl_name, interface.name, own_attrs.items, own_overload_ops.items, type_reg, ir, ancestors);
+        try writer.writeHeldMembers(w, impl_name, interface.name, own_attrs.items, own_overload_ops.items, type_reg, ir, ancestors);
     // A mixin has no objects: the row is in each interface that includes it.
     if (!interface.mixin) try writer.writeKeptObjects(w, same_object_owner, own_attrs.items, &held_results.kept);
-    if (held_results.ancestorsOnChain(&held_results.kept, interface.name)) |ancestors|
-        try writer.writeHeldMembers(w, .kept, impl_name, interface.name, own_attrs.items, own_overload_ops.items, type_reg, ir, ancestors);
+    try writer.writeKeptMembers(w, &held_results.kept, impl_name, interface.name, own_attrs.items, own_overload_ops.items, type_reg, ir);
 
     // WebIDL 3.11 "call a user object's operation": typed invoke helpers for
     // callback interfaces (EventListener, NodeFilter, XPathNSResolver).
@@ -4091,6 +4090,25 @@ pub fn generateNamespace(
                 try w.writeAll("    }\n\n");
             }
         }
+    }
+
+    // The operations that the binding answers of the call's arguments alone.
+    const direct_members = @import("direct_members.zig");
+    var any_direct = false;
+    for (direct_members.of_namespaces) |entry| {
+        if (!std.mem.eql(u8, entry.definer, namespace.name)) continue;
+        for (overload_sets) |set| {
+            if (std.mem.eql(u8, set.name, entry.member)) break;
+        } else {
+            std.debug.print("codegen: direct_members.zig: {s} has no operation {s}\n", .{ namespace.name, entry.member });
+            return error.DirectMember;
+        }
+        if (!any_direct) {
+            try w.writeAll("    /// Direct members (codegen direct_members.zig `of_namespaces`): each is a function\n");
+            try w.writeAll("    /// of its arguments alone, which the binding answers script with.\n");
+        }
+        any_direct = true;
+        try w.print("    pub const direct_{s} = {s}_impl.direct_{s};\n", .{ entry.member, namespace.name, entry.member });
     }
 
     try w.writeAll("};\n");

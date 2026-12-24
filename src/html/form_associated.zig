@@ -57,9 +57,14 @@ pub fn parentOf(node: *Instance) ?*Instance {
 /// `node`'s parent in the flat tree: its assigned slot, else its parent, a
 /// shadow root's host in the shadow root's place.
 pub fn flatParentOf(node: *Instance) ?*Instance {
-    if (@import("dom").shadow_dom_algorithms.assignedSlotOf(node)) |slot| return slot;
-    const parent = parentOf(node) orelse return null;
-    if (parent.stateAs(interfaces.ShadowRoot.State) != null) return interfaces.ShadowRoot.get_host(parent) catch null;
+    const dom = @import("dom");
+    const base = dom.instance_bridge.getNodeBase(node) orelse return null;
+    const above = base.parent_node orelse return null;
+    // Only a shadow host's child has a slot, and only a fragment is a shadow
+    // root: most parents are neither.
+    if (above.is_shadow_host) if (dom.shadow_dom_algorithms.assignedSlotOf(node)) |slot| return slot;
+    const parent = above.registeredInstance() orelse return null;
+    if (above.node_type == dom.NodeBase.DOCUMENT_FRAGMENT_NODE and parent.stateAs(interfaces.ShadowRoot.State) != null) return interfaces.ShadowRoot.get_host(parent) catch null;
     return parent;
 }
 

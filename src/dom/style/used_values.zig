@@ -2,6 +2,7 @@
 //! (CSSOM 9; css.used_values; GitHub #710): the style engine knows none, the
 //! renderer does.
 
+const std = @import("std");
 const css = @import("css");
 const runtime = @import("runtime");
 const layout_source = @import("../layout_source.zig");
@@ -15,6 +16,14 @@ pub const UsedBox = css.used_values.UsedBox;
 pub fn boxFor(element: *runtime.Instance, pseudo: ?[]const u8, style: *const css.computed_style.ComputedStyle, property: css.properties.Property) ?UsedBox {
     if (!css.used_values.asksForBox(style, property)) return null;
     return boxOf(element, pseudo);
+}
+
+/// ComputedStyle.serializeResolvedProperty of a property that may ask
+/// (css.used_values.mayAsk), with the box where it does: not in line, for the
+/// size of a box in the frame of every other property's read.
+pub noinline fn serialize(element: *runtime.Instance, pseudo: ?[]const u8, style: *const css.computed_style.ComputedStyle, property: css.properties.Property, out: *std.ArrayList(u8), out_allocator: std.mem.Allocator, allocator: std.mem.Allocator) std.mem.Allocator.Error!void {
+    const box = boxFor(element, pseudo, style, property);
+    return style.serializeResolvedProperty(property, if (box) |*b| b else null, out, out_allocator, allocator);
 }
 
 /// Those values, whatever they are for: a reader of many properties asks once.
@@ -34,5 +43,5 @@ pub noinline fn boxOf(element: *runtime.Instance, pseudo: ?[]const u8) ?UsedBox 
 
 /// The pseudo-element whose box a layout names; no other one's has a name.
 fn pseudoOf(name: []const u8) ?layout_source.Pseudo {
-    return @import("std").meta.stringToEnum(layout_source.Pseudo, name);
+    return std.meta.stringToEnum(layout_source.Pseudo, name);
 }

@@ -75,7 +75,7 @@ pub fn call_constructor(ctx: runtime.Context, @"type": runtime.DOMString, eventI
     const dictionary: dictionaries.DragEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{ .base = .{ .base = .{ .base = .{} } } } };
     return DragEvent.initWith(ctx.allocator, ctx, .{
         .mouse_type = @"type",
-        .mouse_init = dictionary.base,
+        .mouse_init = &dictionary.base,
         .drag_init = dictionary,
     });
 }

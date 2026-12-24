@@ -15,6 +15,7 @@ const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 
 const runtime = @import("runtime");
+const NodeBase = @import("node_base.zig").NodeBase;
 
 /// A range's start and end.
 pub const Boundaries = struct {
@@ -85,9 +86,9 @@ pub const LivePoints = struct {
 /// didSplitTextNode); a Range here also redraws the edges that hold its
 /// boundary nodes, and tells a Selection it belongs to, as its own methods do.
 pub const LiveRange = struct {
-    /// Set `range`'s start and end to (node, offset) and make it a live range
-    /// of node's node document.
-    collapse: *const fn (range: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void,
+    /// Set the start and end of `range`, which has just been made, to (node,
+    /// offset), and make it a live range of node's node document.
+    start: *const fn (range: *runtime.Instance, node: *NodeBase, offset: u32) anyerror!void,
     /// Move `range` to the live-range list of its start node's node document,
     /// if adoption has changed which document that is.
     update_owner_document: *const fn (range: *runtime.Instance) anyerror!void,
@@ -112,9 +113,9 @@ pub fn installLiveRange(impl: LiveRange) void {
 }
 
 /// Collapse a just-created live `range` at (node, offset) and register it.
-pub fn collapseLive(range: *runtime.Instance, node: *runtime.Instance, offset: u32) !void {
+pub fn startLive(range: *runtime.Instance, node: *NodeBase, offset: u32) !void {
     const impl = live_range.get() orelse return error.NotSupported;
-    return impl.collapse(range, node, offset);
+    return impl.start(range, node, offset);
 }
 
 /// A tree moved to another document: `range`, one of the old document's

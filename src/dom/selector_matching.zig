@@ -159,23 +159,29 @@ inline fn findFirst(operands: *AttributeOperands, in_quirks: *Narrowing, call: *
 
 /// DOM querySelectorAll(selectors): every element among `scope`'s
 /// descendants that scope-matches `selectors`, in tree order, appended to
-/// `out` as tree nodes. Parsed and searched as `querySelector` is; it declares
-/// the query's buffers as `DomCall.first` does.
+/// `out` as tree nodes. Parsed and searched as `querySelector` is.
 pub fn querySelectorAll(allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
-    @setRuntimeSafety(false);
-    var operands: AttributeOperands = undefined;
-    var in_quirks: Narrowing = undefined;
-    return querySelectorAllWith(&operands, &in_quirks, allocator, scope, selectors, out);
-}
-
-inline fn querySelectorAllWith(operands: *AttributeOperands, in_quirks: *Narrowing, allocator: std.mem.Allocator, scope: *runtime.Instance, selectors: []const u8, out: *std.ArrayList(*NodeBase)) Error!void {
     const scope_node = instance_bridge.getNodeBase(scope) orelse return querySelectorAllGeneral(allocator, scope, selectors, out);
     const call: DomCall = .of(scope_node, scope);
-    var matcher = call.matcher(scope_node);
     const parsed = try Selectors.get(call.caches(), scope, selectors);
     defer parsed.deinit();
-    const list = parsed.list;
-    const plan = parsed.plan;
+    return call.every(allocator, scope_node, parsed.list, parsed.plan, allocator, out);
+}
+
+/// `querySelectorAll` for a direct member, as `querySelectorText` is `querySelector`'s; `out` grows with `room`. False, and nothing
+/// found, where the generic callback has to answer: a selector that does not parse, a document that keeps none.
+pub fn querySelectorAllText(scope: *const NodeBase, selectors: *CallText, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!bool {
+    const scope_node: *NodeBase = @constCast(scope);
+    const instance = scope.instance();
+    const call: DomCall = .of(scope_node, instance);
+    const entry = Selectors.kept(call.caches(), selectors) orelse return false;
+    try call.every(instance.ctx.getAllocator(), scope_node, &entry.list, &entry.plan, room, out);
+    return true;
+}
+
+/// `DomCall.every` with its buffers.
+inline fn findEvery(operands: *AttributeOperands, in_quirks: *Narrowing, call: *const DomCall, allocator: std.mem.Allocator, scope_node: *NodeBase, list: *const SelectorList, plan: *QueryPlan, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!void {
+    var matcher = call.matcher(scope_node);
     const narrowing = plan.narrowingIn(matcher.quirks, list, in_quirks);
     var nth_cache = NthIndexCache{ .allocator = allocator };
     defer nth_cache.deinit();
@@ -200,7 +206,7 @@ inline fn querySelectorAllWith(operands: *AttributeOperands, in_quirks: *Narrowi
             found.copyTo(try self.list.addManyAsSlice(self.allocator, found.count()));
         }
     };
-    const sink: Sink = .{ .list = out, .allocator = allocator };
+    const sink: Sink = .{ .list = out, .allocator = room };
     if (try forEachById(&matcher, scope_node, list, fast, narrowing, &sink, Sink.take)) return;
     var asked: Asked = .{};
     if (narrowing.subject) if (try forEachByIndex(true, &matcher, scope_node, list, fast, &asked, call.caches(), &sink, Sink.take)) |read| return asked.pay(&matcher, scope_node, read);
@@ -1325,7 +1331,7 @@ const DomCall = struct {
     ///
     /// This function declares the query's buffers - its attribute operands and,
     /// for a quirks mode document, what narrows it - and nothing else, and so
-    /// do `querySelectorAll` and `closestFrom`. ReleaseSafe writes 0xAA over an
+    /// do `every` and `closestFrom`. ReleaseSafe writes 0xAA over an
     /// `undefined` buffer where it is declared: 576 bytes and more on every
     /// query, and few use either. Runtime safety is off for the declarations
     /// only - the user's approval, 2026-11-06 ("ok to turn off ReleaseSafe's
@@ -1338,6 +1344,15 @@ const DomCall = struct {
         var found: ?*NodeBase = null;
         findFirst(&operands, &in_quirks, self, scope_node, scope, list, plan, &found) catch return .ask;
         return .of(found);
+    }
+
+    /// DOM querySelectorAll's search below `scope_node`: each match to `out`, which grows with `room`. It declares the query's
+    /// buffers and nothing else, as `first` does.
+    inline fn every(self: *const DomCall, allocator: std.mem.Allocator, scope_node: *NodeBase, list: *const SelectorList, plan: *QueryPlan, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!void {
+        @setRuntimeSafety(false);
+        var operands: AttributeOperands = undefined;
+        var in_quirks: Narrowing = undefined;
+        return findEvery(&operands, &in_quirks, self, allocator, scope_node, list, plan, room, out);
     }
 
     /// Step 3 of matches(): "match a selector against an element", `node`, with

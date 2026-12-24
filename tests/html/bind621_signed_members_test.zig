@@ -69,11 +69,11 @@ test "no direct member asks what kind of object its receiver is" {
     defer fixture.stop();
     try fixture.expectOk(objects);
     inline for (direct_members) |body| {
-        const direct = try fixture.counter("direct_member_calls");
+        const direct = try fixture.answeredAtOnce();
         const asked = try fixture.counter("receiver_type_checks");
         errdefer std.debug.print("member: {s}\n", .{body});
         try fixture.expectOk(comptime loopOf(body));
-        try testing.expectEqual(@as(i64, 100), try fixture.counter("direct_member_calls") - direct);
+        try testing.expectEqual(@as(i64, 100), try fixture.answeredAtOnce() - direct);
         try testing.expectEqual(@as(i64, 0), try fixture.counter("receiver_type_checks") - asked);
     }
 }
@@ -83,9 +83,8 @@ test "an operation of an object with named properties asks for itself: V8 would 
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(objects);
-    // An attribute's node is made where it is first asked for.
-    try fixture.expectOk("attrs.item(0) !== null ? 'ok' : 'none'");
-    inline for (.{ "if (coll.item(0) !== null) k++;", "if (options.item(0) !== null) k++;", "if (attrs.item(0) !== null) k++;", "if (attrs.getNamedItem('id') !== null) k++;" }) |body| {
+    // Not an attribute map's: it has no native half, and says itself what it is (node650_kept_children_test.zig).
+    inline for (.{ "if (coll.item(0) !== null) k++;", "if (options.item(0) !== null) k++;" }) |body| {
         const direct = try fixture.counter("direct_member_calls");
         const asked = try fixture.counter("receiver_type_checks");
         errdefer std.debug.print("member: {s}\n", .{body});

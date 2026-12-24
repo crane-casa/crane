@@ -32,6 +32,8 @@ const Init = typedefs.SequenceOfSequenceUSVStringOrRecordOfUSVStringToUSVStringO
 pub const InternalState = struct {
     /// In the object's own State (runtime.OwnState), its first four tuples with it.
     pub const embedded_in_state = true;
+    /// Its wrapper's place for that of the url whose query object it is (codegen same_object_children.zig, `in_fields`).
+    pub const traced_fields: u8 = 1;
 
     list: infra.List(Tuple),
     url_object: ?*runtime.Instance, // Back-reference to URL

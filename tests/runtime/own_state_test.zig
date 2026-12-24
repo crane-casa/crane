@@ -271,3 +271,26 @@ test "OwnState's sweep frees what no deinit reached, in its own Browser only, an
     MidOwn.remove(in_b);
     try testing.expectEqual(@as(usize, 0), MidOwn.count(&b));
 }
+
+test "newIsZeroed: a type whose every default is what zeroed memory reads as, and no other" {
+    const Kind = enum(u8) { none, some };
+    const Inner = struct { at: ?*u8 = null, n: u32 = 0 };
+    const Zeros = struct { flag: bool = false, n: u64 = 0, f: f64 = 0, kind: Kind = .none, to: ?*u32 = null, maybe: ?u32 = null, inner: Inner = .{}, nothing: void = {} };
+    try testing.expect(comptime runtime.newIsZeroed(Zeros, &.{}));
+    // A new one, made over zeros, is them.
+    var bytes: [@sizeOf(Zeros)]u8 align(@alignOf(Zeros)) = @splat(0);
+    const read: *const Zeros = @ptrCast(&bytes);
+    try testing.expectEqual(Zeros{}, read.*);
+
+    // One field that is not, wherever it stands.
+    try testing.expect(comptime !runtime.newIsZeroed(struct { flag: bool = true }, &.{}));
+    try testing.expect(comptime !runtime.newIsZeroed(struct { a: u8 = 0, n: i32 = -1 }, &.{}));
+    try testing.expect(comptime !runtime.newIsZeroed(struct { f: f64 = -0.0 }, &.{}));
+    try testing.expect(comptime !runtime.newIsZeroed(struct { kind: Kind = .some }, &.{}));
+    try testing.expect(comptime !runtime.newIsZeroed(struct { inner: Inner = .{ .n = 1 } }, &.{}));
+    try testing.expect(comptime !runtime.newIsZeroed(struct { maybe: ?u32 = 0 }, &.{}));
+    // One with no default, or of a type nobody answered for, unless it is named as one that has no value yet.
+    try testing.expect(comptime !runtime.newIsZeroed(struct { n: u32 }, &.{}));
+    try testing.expect(comptime !runtime.newIsZeroed(struct { bytes: [4]u8 = @splat(0) }, &.{}));
+    try testing.expect(comptime runtime.newIsZeroed(struct { bytes: [4]u8 = undefined, n: u8 = 0 }, &.{"bytes"}));
+}
