@@ -636,6 +636,14 @@ pub const Display = struct {
     legacy_webkit_box: bool = false,
     /// For `box == .internal`.
     internal: Internal = .table_row_group,
+    /// Of an absolutely positioned box, whose outer display type is always
+    /// block: it was inline before that (CSS 2 9.7). The layout alone reads it,
+    /// for the box's static position (10.3.7: where it would be had it not been
+    /// positioned); it is no part of the value that script reads, compares or
+    /// animates (`eql`). (Blink: ComputedStyle's IsOriginalDisplayInlineType;
+    /// Gecko: nsStyleDisplay::mOriginalDisplay; WebKit: RenderStyle's
+    /// isOriginalDisplayInlineType.)
+    was_inline: bool = false,
 
     pub const Box = enum(u8) { normal, none, contents, internal };
     pub const Outer = enum(u8) { block, inline_, run_in };
@@ -666,6 +674,7 @@ pub const Display = struct {
     pub const none: Display = .{ .box = .none };
     pub const contents: Display = .{ .box = .contents };
 
+    /// Whether the two are one computed value.
     pub fn eql(a: Display, b: Display) bool {
         if (a.box != b.box) return false;
         return switch (a.box) {

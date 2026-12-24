@@ -1873,6 +1873,10 @@ pub const LayoutDisplay = extern struct {
     inner: Inner = .flow,
     list_item: bool = false,
     internal: Internal = .table_row_group,
+    /// Of an absolutely positioned box, whose `outer` is always `block`: it was
+    /// inline before that (CSS 2 9.7), so that its static position is on the
+    /// line where it is met, not under it (10.3.7).
+    was_inline: bool = false,
 
     pub const Box = enum(u8) { normal = 0, none = 1, contents = 2, internal = 3 };
     pub const Outer = enum(u8) { block = 0, inline_ = 1, run_in = 2 };

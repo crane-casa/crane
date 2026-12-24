@@ -1499,6 +1499,7 @@ test "position: relative on an inline box moves its fragments and what is in it:
     const deep = try f.tree.text(nested, "X");
     var out_of_flow = sized(test_tree.block(), 5, 5);
     out_of_flow.position = .absolute;
+    out_of_flow.display.was_inline = true;
     const absolute = try f.tree.element(nested, "u", out_of_flow);
     const tail = try f.tree.text(p, "X");
     f.start();
@@ -2536,10 +2537,9 @@ test "a button's contents are in the middle of it, whatever its height is (HTML 
     const button = try f.tree.element(line, "button", style);
     const says = try f.tree.element(button, "i", onALine(test_tree.inlineBox()));
     _ = try f.tree.text(says, "XXX");
-    var out = test_tree.block();
+    var out = sized(test_tree.block(), 5, 5);
     out.position = .absolute;
-    out.width = LayoutLength.fixed(5);
-    out.height = LayoutLength.fixed(5);
+    out.display.was_inline = true;
     const absolute = try f.tree.element(button, "u", out);
     // A field beside it, as high, with nothing in it.
     style.width = LayoutLength.fixed(40);
@@ -2607,4 +2607,50 @@ test "an inline-block of long text wraps in a float as it wraps in a block (CSS 
     f.start();
     try expectRect(.{ .x = 0, .y = 0, .width = 100, .height = 20 }, try f.rect(around));
     try expectRect(.{ .x = 0, .y = 0, .width = 100, .height = 20 }, try f.rect(inner));
+}
+
+test "an absolutely positioned box that was a block's stands under what its line has before it, one that was inline on the line (CSS 2 10.3.7, 10.6.4; GitHub #1073)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var out = sized(test_tree.block(), 5, 5);
+    out.position = .absolute;
+    var was_inline = out;
+    was_inline.display.was_inline = true;
+    // Of each line: what is on it before the two, and how far down the first is.
+    const Before = struct { *const fn (*TestTree, u64) anyerror!void, f64 };
+    const cases = [_]Before{
+        .{ struct {
+            fn text(tree: *TestTree, line: u64) !void {
+                _ = try tree.text(line, "XX");
+            }
+        }.text, 10 },
+        .{ struct {
+            fn nothing(tree: *TestTree, line: u64) !void {
+                _ = try tree.element(line, "i", test_tree.inlineBox());
+                _ = try tree.text(line, " ");
+            }
+        }.nothing, 0 },
+        .{ struct {
+            fn padded(tree: *TestTree, line: u64) !void {
+                var style = test_tree.inlineBox();
+                style.padding[3] = LayoutLength.fixed(20);
+                _ = try tree.element(line, "i", style);
+            }
+        }.padded, 10 },
+    };
+    var places: [cases.len][2]u64 = undefined;
+    for (cases, &places) |case, *place| {
+        const line = try f.tree.element(body, "p", sized(test_tree.block(), 200, null));
+        try case[0](&f.tree, line);
+        place.* = .{ try f.tree.element(line, "u", out), try f.tree.element(line, "u", was_inline) };
+        _ = try f.tree.text(line, "XX");
+    }
+    f.start();
+    for (cases, places, 0..) |case, place, i| {
+        const top: f64 = @floatFromInt(i * 10);
+        const x: f64 = if (case[1] == 0) 0 else 20;
+        try expectRect(.{ .x = 0, .y = top + case[1], .width = 5, .height = 5 }, try f.rect(place[0]));
+        try expectRect(.{ .x = x, .y = top, .width = 5, .height = 5 }, try f.rect(place[1]));
+    }
 }

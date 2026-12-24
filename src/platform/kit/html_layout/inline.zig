@@ -829,34 +829,20 @@ const Breaker = struct {
                 else => {},
             }
             if (p.skipped) continue;
+            if (!visible) visible = shows(tree, p);
             switch (p.kind) {
-                .word => visible = true,
-                .space => if (!p.collapsible) {
-                    visible = true;
-                },
-                .forced_break => visible = true,
-                // One with an edge at its start or its end makes a line, as in
-                // the three browsers and CSS Inline 3 2.1 ("inline-axis
-                // margins, padding, or borders"); one with an edge above or
-                // below alone makes none.
                 .open => {
                     const b = tree.get(p.box);
                     const m = metricsOf(b.style, Font.of(b.style));
                     extent.add(alignOf(tree, p.box, m.above, m.below), m.above, m.below);
-                    if (hasEdge(b, left)) visible = true;
-                },
-                .close => if (hasEdge(tree.get(p.box), right)) {
-                    visible = true;
                 },
                 .atomic => {
-                    visible = true;
                     const a = tree.get(p.box);
                     const outer_height = a.height + a.margin[top] + a.margin[bottom];
                     const base = atomicBaseline(a);
                     extent.add(alignOf(tree, p.box, base, outer_height - base), base, outer_height - base);
                 },
-                // A block has a line of its own (`placeBlock`).
-                .out_of_flow, .block => {},
+                .word, .space, .forced_break, .close, .out_of_flow, .block => {},
             }
         }
         if (!visible) return;
@@ -872,6 +858,22 @@ const Breaker = struct {
         if (self.result.baseline == null or self.available.last_line) self.result.baseline = line.top + line.baseline;
     }
 };
+
+/// Whether a line with `p` on it is one that is seen (CSS 2 9.4.2).
+fn shows(tree: *const Tree, p: *const Piece) bool {
+    if (p.skipped) return false;
+    return switch (p.kind) {
+        .word, .atomic, .forced_break => true,
+        .space => !p.collapsible,
+        // One with an edge at its start or its end makes a line, as in the three
+        // browsers and CSS Inline 3 2.1 ("inline-axis margins, padding, or
+        // borders"); one with an edge above or below alone makes none.
+        .open => hasEdge(tree.get(p.box), left),
+        .close => hasEdge(tree.get(p.box), right),
+        // A block has a line of its own (`placeBlock`).
+        .out_of_flow, .block => false,
+    };
+}
 
 /// Whether inline box `b` has a margin, a border or a padding on `side`.
 fn hasEdge(b: *const Box, side: usize) bool {
@@ -895,7 +897,10 @@ fn place(ctx: *block.Context, index: Index, pieces: []Piece, line: *const Line) 
         .start, .match_parent, .justify => if (container.style.direction == .rtl) slack else 0,
         .left => 0,
     };
-    for (pieces[line.start..line.end]) |*p| {
+    // Whether something shows on the line before piece `asked`.
+    var shown = false;
+    var asked = line.start;
+    for (pieces[line.start..line.end], line.start..) |*p, i| {
         p.x += shift;
         switch (p.kind) {
             .atomic => {
@@ -908,7 +913,15 @@ fn place(ctx: *block.Context, index: Index, pieces: []Piece, line: *const Line) 
             .out_of_flow => {
                 const o = tree.get(p.box);
                 switch (o.out_of_flow) {
-                    .absolute, .fixed, .fixed_held => try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top }),
+                    // Where its first box would be, had it not been positioned
+                    // (CSS 2 10.3.7, 10.6.4): an inline one here on the line, a
+                    // block's under what the line has before it, at the left.
+                    .absolute, .fixed, .fixed_held => if (o.style.display.was_inline) {
+                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top });
+                    } else {
+                        while (!shown and asked < i) : (asked += 1) shown = shows(tree, &pieces[asked]);
+                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = 0, .y = if (shown) line.top + line.height else line.top });
+                    },
                     // Placed as the lines were built (Breaker).
                     .float_left, .float_right => {},
                     .no => {},

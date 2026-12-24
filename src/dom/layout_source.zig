@@ -1226,7 +1226,9 @@ pub fn layoutValuesDiffer(old: *const ComputedStyle, new: *const ComputedStyle) 
         const a = old.slots[g.group];
         const b = new.slots[g.group];
         if (a != b) inline for (g.indexes) |i| {
-            if (!css.computed_style.identical(a[i], b[i]) and !a[i].eql(b[i])) return true;
+            // A display that is not identical is another one to the layout,
+            // which reads what `eql` leaves out (css.style_values.Display.was_inline).
+            if (!css.computed_style.identical(a[i], b[i]) and (a[i] == .display or !a[i].eql(b[i]))) return true;
         };
     }
     return false;
@@ -1260,6 +1262,7 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
         },
         .list_item = display.list_item,
         .internal = @fromBackingInt(@as(u8, @backingInt(display.internal))),
+        .was_inline = display.was_inline,
     };
     out.position = switch (computed.keyword(.position)) {
         .relative => .relative,

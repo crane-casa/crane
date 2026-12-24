@@ -1907,7 +1907,8 @@ const Fuzz = struct {
     /// containment, which hold the fixed ones in them; 14: the positioned
     /// boxes have insets on any side, automatic margins and sizes; 15: a third
     /// of the elements are buttons and fields, on lines and higher than what is
-    /// in them, and some boxes are inline-blocks, flex or grid containers).
+    /// in them, some boxes are inline-blocks, flex or grid containers, and a
+    /// positioned one knows whether it was inline).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2078,6 +2079,12 @@ const Fuzz = struct {
         if (r.uintLessThan(u8, 3) == 0) s.height = LayoutLength.fixed(@floatFromInt(30 + r.uintLessThan(u32, 60)));
         if (r.uintLessThan(u8, 6) == 0) s.text_wrap_mode = .nowrap;
         if (r.uintLessThan(u8, 8) == 0) s.width = .{ .kind = .min_content };
+        // As the source has a positioned one: a block's, that knows if it was inline.
+        if (s.display.box == .normal and s.display.outer == .inline_ and (s.position == .absolute or s.position == .fixed)) {
+            s.display.was_inline = true;
+            s.display.outer = .block;
+            if (s.display.inner == .flow_root) s.display.inner = .flow;
+        }
         return s;
     }
 
