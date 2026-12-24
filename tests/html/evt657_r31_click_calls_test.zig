@@ -50,10 +50,11 @@ test "evt657 r31: a click is a direct call" {
 }
 
 const answers = [_]struct { []const u8, []const u8 }{
-    // Its event is what `new PointerEvent('click', { bubbles, cancelable, composed, view })` is, to every attribute.
+    // Its event is what `new PointerEvent('click', { bubbles, cancelable, composed, view, pointerId: -1 })` is, to every
+    // attribute: no pointer made it (Pointer Events 4, 3.3.12.1; GitHub #998).
     .{
         \\let e; loud.addEventListener('click', (x) => { e = x; }, { once: true }); loud.click();
-        \\const own = new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: window });
+        \\const own = new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, pointerId: -1 });
         \\const differs = [...attributes(PointerEvent), 'type', 'bubbles', 'cancelable', 'composed', 'defaultPrevented', 'returnValue', 'cancelBubble', 'isTrusted', 'eventPhase'].filter((k) => !Object.is(e[k], own[k]) && k !== 'offsetX' && k !== 'offsetY' && k !== 'layerX' && k !== 'layerY');
         \\[Object.getPrototypeOf(e) === PointerEvent.prototype, differs.join('+'), attributes(PointerEvent).length > 30, e.view === window, e.target === loud, e.getModifierState('Shift'), e.timeStamp > 0 && e.timeStamp <= own.timeStamp].join()
         ,

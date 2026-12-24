@@ -5,7 +5,7 @@
 //! read and write one drag data store item list (HTML 6.11.3.1: "the drag
 //! data store with which the DataTransferItemList object's DataTransfer
 //! object is associated"). The store is per-DataTransfer data: DataTransfer
-//! makes it in its constructor and frees it in its teardown. Neither the item
+//! makes it when something first asks for it and frees it in its teardown. Neither the item
 //! list nor an item may reach into DataTransfer's impl, and DataTransfer may
 //! not set their state, so the store lives here, as a shared structure, and
 //! the item list and item impls install how they are made already associated
@@ -306,8 +306,8 @@ fn forgetFile(owner: *runtime.Instance, id: u32) void {
 /// What DataTransferItemList supplies.
 pub const ItemListSteps = struct {
     /// A new DataTransferItemList associated with `data_transfer` and its
-    /// `store`, in `data_transfer`'s realm.
-    make: *const fn (data_transfer: *runtime.Instance, store: *Store) anyerror!*runtime.Instance,
+    /// `store`, in `data_transfer`'s realm; with null, one in the disabled mode.
+    make: *const fn (data_transfer: *runtime.Instance, store: ?*Store) anyerror!*runtime.Instance,
 };
 
 /// What DataTransferItem supplies.
@@ -396,7 +396,7 @@ pub fn installItem(steps: ItemSteps) void {
     implementation.installField("item", steps);
 }
 
-pub fn makeItemList(data_transfer: *runtime.Instance, store: *Store) !*runtime.Instance {
+pub fn makeItemList(data_transfer: *runtime.Instance, store: ?*Store) !*runtime.Instance {
     const steps = implementation.read().item_list orelse return error.NotSupported;
     return steps.make(data_transfer, store);
 }

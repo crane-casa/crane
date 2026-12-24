@@ -289,39 +289,78 @@ pub const PlainDeclarations = struct {
     };
 };
 
-/// One style rule whose selector and declarations are plain text: `.a { color: red }`, as a script gives most rules to insertRule(). The
-/// selector is names and the marks `.#:,>+~*` with single spaces, so that the token stream writes it back as it stands; it holds no number,
-/// for a name begins as an identifier does, and no bracket, string, escape or comment; the body is `PlainDeclarations`'. Whatever the text, the
-/// rule is `parseRule`'s; Debug compares them (dom style/rules.zig `buildPlain`).
-pub const PlainRule = struct {
-    /// Borrowed from the text.
-    prelude: []const u8,
-    body: PlainDeclarations,
+/// The block of a style rule whose declarations are plain, and behind them perhaps rules, each to be read by itself (CSS Nesting 1): what most
+/// rules have that a script inserts. No byte in it is a string's, a bracket's, a comment's or an escape's, so its `;`s and braces are where they
+/// stand (CSS Syntax 3 5.5.4 "consume a block's contents").
+pub const PlainBlock = struct {
+    declarations: PlainDeclarations,
+    /// How many declarations it has, at most: the pieces between its `;`s.
+    most: u32,
+    /// From the first rule in it to its end.
+    rules: []const u8,
 
-    /// Null for a text that is no such rule: it is the token stream's.
-    pub fn of(text: []const u8) ?PlainRule {
-        const rule = std.mem.trim(u8, text, PlainDeclarations.white_space);
-        if (rule.len == 0 or rule[rule.len - 1] != '}') return null;
-        // (Every step ends before the last byte, which is none of a selector's.)
-        var at: usize = 0;
-        while (rule[at] != '{') switch (rule[at]) {
-            '.', '#', ':', ',', '>', '+', '~', '*' => at += 1,
-            ' ' => {
-                at += 1;
-                if (rule[at] == ' ') return null;
-            },
-            else => {
-                const start = at;
-                while (PlainDeclarations.isNameByte(rule[at])) at += 1;
-                const name = rule[start..at];
-                // A `-->`, or a lone `-`, is no name.
-                if (name.len == 0 or !tokenizer.startsPlainIdent(name) or std.mem.allEqual(u8, name, '-')) return null;
-            },
+    const Use = enum(u8) {
+        none,
+        declaration,
+        /// `&`, `>`, `*`, `~`: of a selector alone.
+        selector,
+        semicolon,
+        open,
+    };
+
+    const uses: [256]Use = blk: {
+        var out: [256]Use = @splat(.none);
+        for (0..256) |c| if (PlainDeclarations.plain_bytes[c]) {
+            out[c] = .declaration;
         };
-        const prelude = std.mem.trimEnd(u8, rule[0..at], " ");
-        // `--x:hover { }` is a declaration that went wrong (`customPropertyPrelude`).
-        if (prelude.len == 0 or std.mem.startsWith(u8, prelude, "--")) return null;
-        return .{ .prelude = prelude, .body = PlainDeclarations.of(rule[at + 1 .. rule.len - 1]) orelse return null };
+        for ("&>*~") |c| out[c] = .selector;
+        out[';'] = .semicolon;
+        out['{'] = .open;
+        break :blk out;
+    };
+
+    /// `text` is what stands between the rule's braces. Null where there is anything else.
+    pub fn of(text: []const u8) ?PlainBlock {
+        var most: u32 = 0;
+        // Of the piece behind the last `;`: where it begins, and whether it can be a declaration.
+        var piece: usize = 0;
+        var declares = true;
+        for (text, 0..) |c, at| switch (uses[c]) {
+            .declaration => {},
+            .selector => declares = false,
+            .semicolon => {
+                if (!declares) return null;
+                most += 1;
+                piece = at + 1;
+            },
+            // The piece is a rule's selector, and whatever it is read as, it is no declaration: that has no block in it. (`--x: {}` is one; its
+            // name is no plain selector's.)
+            .open => return .{ .declarations = .{ .text = text[0..piece] }, .most = most, .rules = std.mem.trimStart(u8, text[piece..], PlainDeclarations.white_space) },
+            .none => return null,
+        };
+        if (!declares) return null;
+        if (std.mem.trimStart(u8, text[piece..], PlainDeclarations.white_space).len != 0) most += 1;
+        return .{ .declarations = .{ .text = text }, .most = most, .rules = "" };
+    }
+
+    /// The first rule of `rules`, to its `}`; what is behind it is in `rules` then. Null where a declaration comes next: behind a rule it is one of
+    /// another kind (CSSNestedDeclarations). Every byte of the answer is still to be asked whether it is plain.
+    pub fn nextRule(rules: *[]const u8) ?[]const u8 {
+        var depth: usize = 0;
+        for (rules.*, 0..) |c, at| switch (c) {
+            ';' => if (depth == 0) return null,
+            '{' => depth += 1,
+            '}' => {
+                if (depth == 0) return null;
+                depth -= 1;
+                if (depth != 0) continue;
+                const rule = rules.*[0 .. at + 1];
+                rules.* = std.mem.trimStart(u8, rules.*[at + 1 ..], PlainDeclarations.white_space ++ ";");
+                return rule;
+            },
+            else => {},
+        };
+        return null;
     }
 };
 

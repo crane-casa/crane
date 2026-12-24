@@ -48,6 +48,7 @@ const style_hooks = @import("style/hooks.zig");
 const element_style = @import("style/element_style.zig");
 const held_style = @import("style/held_style.zig");
 const script_timing = @import("script_timing.zig");
+const scroll_events = @import("scroll_events.zig");
 const refcount = @import("refcount.zig");
 const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
@@ -283,6 +284,7 @@ pub const Source = struct {
             .beginPass = beginPass,
             .endPass = endPass,
             .passRanOutOfMemory = passRanOutOfMemory,
+            .scrolled = scrolled,
             .boxesMade = boxesMade,
             .styleChanged = styleChanged,
             .styleNumber = styleNumber,
@@ -459,6 +461,16 @@ fn passRanOutOfMemory(context: ?*anyopaque, document: LayoutNode) callconv(.c) b
     const self = sourceOf(context);
     if (self.pass_depth == 0) return false;
     return self.passes[@min(self.pass_depth, pass_capacity) - 1].ran_out;
+}
+
+/// Protocol 6.9 LayoutSource.scrolled: a layout moved the scroll position of
+/// `node`'s scrolling box, to the end of what there is now. The page hears of it
+/// as of any scroll (CSSOM View 13.2), in the next frame.
+fn scrolled(context: ?*anyopaque, document: LayoutNode, node: LayoutNode) callconv(.c) void {
+    const self = sourceOf(context);
+    const of = (self.resolveId(document) orelse return).node;
+    if (node.id == document.id) return scroll_events.queueViewportScroll(of);
+    scroll_events.queueTargetScroll(of, (self.resolveId(node) orelse return).node, true);
 }
 
 fn endPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
@@ -1015,7 +1027,7 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
 fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine) u64 {
     var mix: u64 = 0x70756c6c6564;
     if (engine) |e| {
-        mix = combine(mix, e.generation);
+        mix = combine(mix, e.layoutGeneration());
         mix = combine(mix, e.sheets_version);
         mix = combine(mix, e.slotVersion());
     }
@@ -1510,7 +1522,7 @@ fn containIntrinsic(value: Value) f64 {
     };
 }
 
-fn size(value: Value) LayoutLength {
+pub fn size(value: Value) LayoutLength {
     return switch (value) {
         .length => |l| switch (l.unit) {
             .px => LayoutLength.fixed(bounded(l.value)),

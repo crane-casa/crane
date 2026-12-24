@@ -107,7 +107,7 @@ test "each read or call of a direct member is answered from the node, once, outs
 /// and members that are not direct.
 const generic_calls = [_][]const u8{
     "try { get(Node.prototype, 'nodeType').call({}); } catch (e) { k++; }",
-    "try { get(Node.prototype, 'firstChild').call(new EventTarget()); } catch (e) { k++; }",
+    "try { get(Node.prototype, 'firstChild').call(performance); } catch (e) { k++; }",
     "try { get(Node.prototype, 'parentNode').call(new Proxy(el, {})); } catch (e) { k++; }",
     "try { get(Node.prototype, 'parentNode').call({ 0: 1, a: 2 }); } catch (e) { k++; }",
     "try { get(Element.prototype, 'firstElementChild').call(doc); } catch (e) { k++; }",

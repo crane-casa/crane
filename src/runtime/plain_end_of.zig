@@ -15,6 +15,8 @@
 //! State, and a counted type, whose end is its counts'. A level whose state is in a block of its own, which has to be freed,
 //! says yes for an object that never needed one.
 //!
+//! A level that never holds anything - a DOMRect's four numbers - says so by `HoldsNothing`, which reads it off the types.
+//!
 //! What a level holds of the engine's, one cell that nothing else names - a CustomEvent's detail - is no reason to say
 //! false, when the level says how it is let go of:
 //!
@@ -29,7 +31,8 @@
 //!     pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void
 //!
 //! which takes a last reference over, to end it with the others of the same run (`takeLastHold`; GitHub #947): an event's
-//! target (dom.event_dispatch). Null is an end by itself, which gives the reference back.
+//! target (dom.event_dispatch). Null is an end by itself, which gives the reference back. And one whose hold is counted in its
+//! Browser's tables - a MutationRecord's of an attribute's name - is told whose State it is, `instance: *Instance`, after that.
 //!
 //! Such a block is written once more as it goes back, long after the object was used, and the one that ends a run of objects asks the
 //! processor for it some objects ahead (`VTable.ends_ahead`), where the level says which it is:
@@ -57,6 +60,50 @@ pub fn knowsFields(comptime T: type, comptime names: []const []const u8) void {
     }
 }
 
+/// The `endsPlainly` of a level that never holds anything, for its InternalState to declare:
+///
+///     pub const endsPlainly = runtime.HoldsNothing(&.{}).endsPlainly;
+///
+/// Its generated fields, and what its impl keeps in the State, are values - numbers, booleans, enumerations, and structs of
+/// them - or named in `borrowed`: a text or an object that is another's. A field that is neither does not compile. An object
+/// that needed the block of its impl's own (`own._internal`) holds that, and says no.
+pub fn HoldsNothing(comptime borrowed: []const []const u8) type {
+    return struct {
+        pub fn endsPlainly(state: anytype) bool {
+            comptime {
+                @setEvalBranchQuota(20_000);
+                const State = @typeInfo(@TypeOf(state)).pointer.child;
+                for (borrowed) |name| if (!@hasField(@FieldType(State, "own"), name)) @compileError(@typeName(State) ++ " has no generated field " ++ name ++ " any more: its HoldsNothing names it");
+                for ([_]type{ @FieldType(State, "own"), @FieldType(State, "_embedded") }) |Part| {
+                    if (@typeInfo(Part) != .@"struct") continue;
+                    const fields = @typeInfo(Part).@"struct";
+                    each: for (fields.field_names, fields.field_types) |name, Field| {
+                        // The block of its own, asked for below.
+                        if (std.mem.eql(u8, name, "_internal")) continue;
+                        for (borrowed) |known| if (std.mem.eql(u8, name, known)) continue :each;
+                        if (!isValue(Field)) @compileError(@typeName(Part) ++ "." ++ name ++ " is no value: the level holds something, and says what is to be asked of it in an endsPlainly of its own (runtime.VTable.ends_plainly)");
+                    }
+                }
+            }
+            if (comptime @hasField(@TypeOf(state.own), "_internal")) return state.own._internal == null;
+            return true;
+        }
+    };
+}
+
+/// Whether a `T` is nothing but its bits: there is nobody to give it back to.
+fn isValue(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .int, .float, .bool, .@"enum", .void => true,
+        .optional => |optional| isValue(optional.child),
+        .array => |array| isValue(array.child),
+        .@"struct" => |fields| for (fields.field_types) |Field| {
+            if (!isValue(Field)) break false;
+        } else true,
+        else => false,
+    };
+}
+
 /// The VTable's `ends_plainly` for an interface whose generated State is `State`.
 pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance, ?*DeferredTeardown) bool {
     if (comptime !everyLevelAnswers(State)) return null;
@@ -64,7 +111,7 @@ pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance, ?*DeferredTear
         fn ends(instance: *Instance, queue: ?*DeferredTeardown) bool {
             const state: *State = @ptrCast(@alignCast(instance.state));
             if (!levelsEnd(State, state)) return false;
-            levelsLetGo(State, state, queue);
+            levelsLetGo(State, state, queue, instance);
             return true;
         }
     }.ends;
@@ -104,13 +151,17 @@ inline fn levelsEnd(comptime State: type, state: *const State) bool {
 }
 
 /// The derived level's first, as the destruction chain goes.
-inline fn levelsLetGo(comptime State: type, state: *State, queue: ?*DeferredTeardown) void {
+inline fn levelsLetGo(comptime State: type, state: *State, queue: ?*DeferredTeardown, instance: *Instance) void {
     const Internal = State.internal_state.?;
     // hasdecl: a level's impl InternalState (CustomEvent's) - one that holds something of the engine's, or a node, declares letGo pub, every other one has none
     if (comptime @hasDecl(Internal, "letGo")) {
-        if (comptime @typeInfo(@TypeOf(Internal.letGo)).@"fn".param_types.len == 2) Internal.letGo(state, queue) else Internal.letGo(state);
+        switch (comptime @typeInfo(@TypeOf(Internal.letGo)).@"fn".param_types.len) {
+            1 => Internal.letGo(state),
+            2 => Internal.letGo(state, queue),
+            else => Internal.letGo(state, queue, instance),
+        }
     }
-    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base, queue);
+    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base, queue, instance);
 }
 
 fn everyLevelAnswers(comptime State: type) bool {

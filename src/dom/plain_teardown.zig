@@ -19,11 +19,11 @@
 //!     `slot`   - its slab slot's lifecycle flags. An engine object is bound to it in some realm
 //!                or world, or its teardown has begun. One that was bound and is gone left
 //!                nothing (below).
-//!     `rare`   - its rare block: registered and transient observers, an Attr node, a shadow
-//!                root, a custom element definition. Not its event listeners where it has nothing
-//!                rare beside them (dom.node_rare_data.hasListenersAlone), which are its content,
-//!                as its attributes are; nor the hold of an object that the engine alone kept for
-//!                it - its style, class list, attributes or data set - and the collector took
+//!     `rare`   - its rare block: an Attr node, a shadow root, a custom element definition. Not
+//!                its event listeners, or its registered observers, where it has nothing rare
+//!                beside them (dom.node_rare_data.hasListAlone), which are its content, as its
+//!                attributes are; nor the hold of an object that the engine alone kept for it -
+//!                its style, class list, attributes or data set - and the collector took
 //!                (dom.node_rare_data.isSpent): it ends with the node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
@@ -104,6 +104,13 @@ pub const Level = union(enum) {
     /// table's `rows`), so that its live bit is clear on every other node, or in a block of its own
     /// (a button's validity), so that its pointer to one is null.
     nothing_until_made,
+    /// The same, and a state that was made is ended by this, the level's own teardown, with nothing of the chain beside it, where
+    /// the engine has no part in it: false, and nothing done, where it has. A text that script gave a control, or that it checked
+    /// one, is no reason to run the chain of a whole element.
+    ended_by: *const fn (instance: *runtime.Instance) bool,
+    /// HTMLTemplateElement's: the same, of a state that is there for its contents, which goes when they do. They go before it, with
+    /// what is in them (`Slice.intoContents`).
+    contents: ContentsFields,
     /// Nothing while a word of its state is 0, which stands this many bytes from the state's start: a level whose state is
     /// made with the node, and which owns nothing before something writes that word (a slot's lists).
     nothing_until_marked: usize,
@@ -122,6 +129,14 @@ pub const Level = union(enum) {
 
     pub const Composed = Plain;
 
+    /// Whether a new node of the type has no state of the level's yet.
+    pub fn madeLater(comptime self: Level) bool {
+        return switch (self) {
+            .nothing_until_made, .ended_by, .contents => true,
+            else => false,
+        };
+    }
+
     /// `runtime.plainTeardownOf`'s: the teardown of a State chain whose levels declare `levels`,
     /// base first. Null for a chain that is no node's, for a node that is none of an element, character
     /// data and a fragment, for one with a level that makes a block of its own with the node, and for a
@@ -134,13 +149,22 @@ pub const Level = union(enum) {
             var live: u8 = 0;
             // The words of its State that are null in a new node and until something asks for what they name.
             var asked: []const usize = shape.objects;
+            var ends: ?*const fn (instance: *runtime.Instance) bool = null;
+            var ends_live: u8 = 0;
+            var contents: ContentsFields = .{};
             for (levels, shape.blocks, 0..) |level, block, i| {
                 if (block) |at| {
-                    if (level != .nothing_until_made) return null;
+                    if (!level.madeLater()) return null;
                     asked = asked ++ [_]usize{at};
                 }
                 switch (level) {
                     .nothing, .nothing_until_made => {},
+                    .ended_by => |end| {
+                        if (ends != null) @compileError("dom.plain_teardown: two levels of one type each end their own state");
+                        ends = end;
+                        if (shape.kept[i]) ends_live = @as(u8, 1) << @intCast(i - (node_level orelse return null));
+                    },
+                    .contents => |fields| contents = fields.from((shape.states[i] orelse return null) - node_base.offset_in_state, i - (node_level orelse return null)),
                     .nothing_until_marked => |word| asked = asked ++ [_]usize{(shape.states[i] orelse return null) + word},
                     .node => node_level = i,
                     .text => content = .text,
@@ -149,7 +173,7 @@ pub const Level = union(enum) {
                     .shadow_root => |fields| content = .{ .shadow_root = fields.from((shape.states[i] orelse return null) - node_base.offset_in_state) },
                 }
                 const above = i - (node_level orelse continue);
-                if (shape.kept[i] and level != .nothing_until_made) live |= @as(u8, 1) << @intCast(above);
+                if (shape.kept[i] and !level.madeLater()) live |= @as(u8, 1) << @intCast(above);
             }
             if (node_level == null) return null;
             const what = content orelse return null;
@@ -167,6 +191,9 @@ pub const Level = union(enum) {
                 .object = if (asked.len == 0) 0 else asked[0] - node_base.offset_in_state,
                 .second = if (own_words < 2) 0 else asked[1] - node_base.offset_in_state,
                 .more = &more,
+                .ends = ends,
+                .ends_live = ends_live,
+                .contents = contents,
                 .flags = @bitCast(Flags{
                     .live = live,
                     .child_facts = if (what == .text) a_leaf else 0,
@@ -237,6 +264,12 @@ pub const Plain = struct {
     second: usize,
     /// As `object`, those beyond the first two, of an SVG element's; none where `second` is 0.
     more: []const u32,
+    /// What ends the state that one of these words points at, or that is in the node's State (`Level.ended_by`), of a type that has
+    /// such a level; and that one's live bit, 0 of a state in a block of its own.
+    ends: ?*const fn (instance: *runtime.Instance) bool,
+    ends_live: u8,
+    /// A template's (`Level.contents`), nothing of any other type.
+    contents: ContentsFields,
     /// What the node's flag bytes read, under `flags_mask`. A shadow root's say that it has its host and is a detached tree of
     /// its document's, which no node is: so nothing that goes by itself, with its wrapper or its tree, is taken for one that may
     /// go (`plainOf`), while its host stands or once that has gone. Its host's end asks for it, and for more
@@ -261,6 +294,35 @@ pub const Plain = struct {
 
     inline fn isSet(node: *const NodeBase, at: usize) bool {
         return @as(*const ?*anyopaque, @ptrFromInt(@intFromPtr(node) + at)).* != null;
+    }
+};
+
+/// Where a template keeps its contents, in bytes from its state's start as its impl says them, from its NodeBase once composed.
+pub const ContentsFields = struct {
+    /// `?*runtime.Instance`, and its slab generation when they were made.
+    pointer: usize = 0,
+    generation: usize = 0,
+    /// The live bit (NodeBase.live) of the state they are in; 0 for a type that has none.
+    live: u8 = 0,
+
+    fn from(comptime self: ContentsFields, comptime at: usize, comptime above: usize) ContentsFields {
+        return .{ .pointer = at + self.pointer, .generation = at + self.generation, .live = 1 << above };
+    }
+
+    /// The contents of `node`, a template, or null while it has none.
+    fn of(self: *const ContentsFields, node: *const NodeBase) ?*runtime.Instance {
+        if (self.live == 0 or node.live & self.live == 0) return null;
+        const pointer: *const ?*runtime.Instance = @ptrFromInt(@intFromPtr(node) + self.pointer);
+        const generation: *const u64 = @ptrFromInt(@intFromPtr(node) + self.generation);
+        const contents = pointer.* orelse return null;
+        return if (SlabAllocator.generationOf(contents) == generation.*) contents else null;
+    }
+
+    /// `node`, a template, has none from here on.
+    fn gone(self: *const ContentsFields, node: *NodeBase) void {
+        const pointer: *?*runtime.Instance = @ptrFromInt(@intFromPtr(node) + self.pointer);
+        pointer.* = null;
+        node.live &= ~self.live;
     }
 };
 
@@ -323,6 +385,9 @@ const root_mask: u64 = flags_mask & ~foreign_root;
 
 /// The marks of a shadow root in `Plain.flags`; the one it has while it has its host is the first alone.
 const hosted_and_foreign: u8 = @bitCast(NodeBase.RcFlags{ .hosted = true, .foreign = true, .creator = false });
+
+/// The mark of a template's contents while they are that.
+const a_hosted: u64 = @bitCast(Flags{ .rc_flags = @bitCast(NodeBase.RcFlags{ .hosted = true, .creator = false }) });
 
 /// The mark of a shadow host, which goes when its shadow root goes before it.
 const a_host: u64 = @bitCast(Flags{ .is_shadow_host = 1 });
@@ -463,24 +528,37 @@ pub fn isAsConstructed(node: *const NodeBase) bool {
     return node.rare.loneDefinition() != null and !name.is_static;
 }
 
+/// Whether `node` is a fragment as `createDocumentFragment` leaves it: nothing of it is anywhere but in its State, as `isAsMade` says it of
+/// an element.
+pub fn isNewFragment(node: *const NodeBase) bool {
+    const plain = plainOfNew(node, 0) orelse return false;
+    return plain.content == .fragment and node.rare.isEmpty();
+}
+
 /// The name of `node` when it is a new element, whose flags are its type's but for `apart`, and has nothing beside its rare data.
 fn nameOfNew(node: *const NodeBase, apart: u64) ?*const element_name.ElementName {
-    const instance = node.registeredInstance() orelse return null;
-    const plain = Plain.of(instance) orelse return null;
+    const plain = plainOfNew(node, apart) orelse return null;
     const fields = switch (plain.content) {
         .element => |fields| fields,
         .text, .fragment, .shadow_root => return null,
     };
+    const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
+    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
+    return if (style.* == null and data.attrs == null) data.name else null;
+}
+
+/// How `node` is freed when it is the root of a detached tree of its own that its creator alone holds, its flags its type's but for
+/// `apart`: it was given no wrapper, no child and no listener, and is in nobody's hand.
+fn plainOfNew(node: *const NodeBase, apart: u64) ?*const Plain {
+    const instance = node.registeredInstance() orelse return null;
+    const plain = Plain.of(instance) orelse return null;
     const made: NodeBase.RcFlags = .{ .creator = true, .foreign = true };
     const flags = flagsOf(node);
     const own_flags: u64 = comptime @bitCast(Flags{ .rc_flags = 0xff });
     if (flags & flags_mask & ~own_flags != plain.flags ^ apart or @as(u8, @bitCast(node.rc_flags)) != @as(u8, @bitCast(made))) return null;
     if (node.traces_held.values or node.traces_held.waits or node.is_connected or plain.keepsObject(node)) return null;
     if (countsOf(node) != lone_counts or node.firstChild() != null) return null;
-    if (SlabAllocator.lifecycleBitsOf(instance) != 0 or !node.wrapper.isEmpty()) return null;
-    const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
-    const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
-    return if (style.* == null and data.attrs == null) data.name else null;
+    return if (SlabAllocator.lifecycleBitsOf(instance) == 0 and node.wrapper.isEmpty()) plain else null;
 }
 
 /// How `node`, whose Instance is `instance`, below the root of a tree, is freed when nothing was ever added to it: when it
@@ -488,7 +566,7 @@ fn nameOfNew(node: *const NodeBase, apart: u64) ?*const element_name.ElementName
 /// to or observed. So nobody can tell its removal from its never having been there (dom.mutation dropChildren). Null for
 /// any other.
 pub inline fn untouched(node: *const NodeBase, instance: *const runtime.Instance) ?*const Plain {
-    if (rare_data.hasListenersAlone(node.rare)) return null;
+    if (rare_data.hasListAlone(node.rare)) return null;
     return plainOf(node, instance, flags_mask);
 }
 
@@ -555,7 +633,7 @@ pub const Slice = struct {
     /// now. Null, and nothing changed, when the node has to go through its chain.
     pub inline fn free(self: *Slice, parent: *NodeBase, node: *NodeBase, instance: *runtime.Instance) ?*NodeBase {
         if (!self.allowed) return null;
-        const plain = plainOf(node, instance, flags_mask) orelse self.withoutItsLists(node, instance, flags_mask) orelse {
+        const plain = plainOf(node, instance, flags_mask) orelse self.withoutWhatItMade(node, instance, flags_mask) orelse {
             if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() != 0, @src());
             return null;
         };
@@ -581,7 +659,7 @@ pub const Slice = struct {
             const plain = customPlainOf(node, instance) orelse break :custom null;
             definitionGoes(node);
             break :custom plain;
-        } orelse self.withoutItsLists(node, instance, root_mask) orelse {
+        } orelse self.withoutWhatItMade(node, instance, root_mask) orelse {
             setCounts(node, holds);
             return false;
         };
@@ -603,11 +681,38 @@ pub const Slice = struct {
         return true;
     }
 
-    /// `plainOf` of `node`, which it refused, once the block goes that lists of its children made and that is there for none any
-    /// more (node_rare_data.dropListsBlock): script read `childNodes` of a copy that it dropped.
-    noinline fn withoutItsLists(self: *Slice, node: *NodeBase, instance: *runtime.Instance, comptime mask: u64) ?*const Plain {
-        if (!rare_data.dropListsBlock(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &node.rare)) return null;
-        return plainOf(node, instance, mask);
+    /// `plainOf` of `node`, which it refused, once what script had it make has gone that can go by itself: the block that lists of
+    /// its children made and that is there for none any more (node_rare_data.dropListsBlock: script read `childNodes` of a copy
+    /// that it dropped), and its level's own state (`Level.ended_by`: script checked a box).
+    noinline fn withoutWhatItMade(self: *Slice, node: *NodeBase, instance: *runtime.Instance, comptime mask: u64) ?*const Plain {
+        if (rare_data.dropListsBlock(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &node.rare)) {
+            if (plainOf(node, instance, mask)) |plain| return plain;
+        }
+        const plain = Plain.of(instance) orelse return null;
+        const ends = plain.ends orelse return null;
+        // Last, and of a node that nothing else sends through its chain, which would find the state gone.
+        const its_state: u64 = @bitCast(Flags{ .live = plain.ends_live });
+        if (flagsOf(node) & mask & ~its_state != plain.flags or !rare_data.isSpent(node.rare) or countsOf(node) & counts_mask != 0 or !nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return null;
+        return if (ends(instance)) plainOf(node, instance, mask) else null;
+    }
+
+    /// Where the walk goes on at `host`, which `plainOf` refused: into its template contents, at the last node in them; or, when
+    /// nothing is in them, at `host` again, which has none any more. Null, and nothing changed, for what is no template with
+    /// contents, and for contents that take their chain or that something holds.
+    noinline fn intoContents(self: *Slice, host: *NodeBase, instance: *const runtime.Instance) ?*NodeBase {
+        const plain = Plain.of(instance) orelse return null;
+        const contents = plain.contents.of(host) orelse return null;
+        const root = node_base.ofLiveNode(contents) orelse return null;
+        const of_contents = Plain.of(contents) orelse return null;
+        // As they stand: their template's, and otherwise as any fragment that goes.
+        if (flagsOf(root) & flags_mask != of_contents.flags | a_hosted or !hasNothingElse(root, contents, of_contents)) return null;
+        if (root.lastChild()) |child| return child;
+        if (builtin.mode == .debug) invariant.assert(root.wrapper.isEmpty() and root.parent_node == null and root.subtree_holds == 0, @src());
+        refcount.hostedGoes(root);
+        plain.contents.gone(host);
+        self.owe(root, of_contents.storage_bytes + releaseContent(root, of_contents, self.scope));
+        if (!self.whole_trees or !self.leaveStorage(contents)) self.freeNode(contents);
+        return host;
     }
 
     /// Free the shadow root of `host`, whose light children and whose shadow tree have gone, the plain way: the last of what goes
@@ -652,7 +757,8 @@ pub const Slice = struct {
     pub noinline fn freeTree(self: *Slice, root: *NodeBase) bool {
         if (!self.allowed) return false;
         const instance = root.registeredInstance() orelse return false;
-        if (if (root.is_shadow_host) !isPlainHost(root, instance) else plainOf(root, instance, root_mask) == null and self.withoutItsLists(root, instance, root_mask) == null) return false;
+        const has_contents = if (Plain.of(instance)) |plain| plain.contents.of(root) != null else false;
+        if (if (root.is_shadow_host) !isPlainHost(root, instance) else !has_contents and plainOf(root, instance, root_mask) == null and self.withoutWhatItMade(root, instance, root_mask) == null) return false;
         var left: usize = @min(most_of_a_tree, self.below);
         var at = root;
         while (true) {
@@ -670,15 +776,22 @@ pub const Slice = struct {
                 self.below -= 1;
                 continue;
             }
-            if (at == root) break;
+            if (at == root) {
+                if (!has_contents) break;
+                at = self.intoContents(root, instance) orelse break;
+                if (left == 0) return false;
+                left -= 1;
+                self.below -= 1;
+                continue;
+            }
             const parent = at.parent_node orelse {
-                // A shadow root whose tree has gone: its host is next.
+                // A shadow root, or a template's contents, whose tree has gone: the host is next.
                 at = refcount.hostIncludingParent(at) orelse return false;
                 continue;
             };
             const of_node = at.registeredInstance() orelse return false;
             if (left == 0) return false;
-            at = self.free(parent, at, of_node) orelse return false;
+            at = self.free(parent, at, of_node) orelse self.intoContents(at, of_node) orelse return false;
             left -= 1;
             self.below -= 1;
         }
@@ -914,8 +1027,9 @@ pub const Slice = struct {
 };
 
 /// Whether `root`, the root of a garbage tree whose children are still there, is a node `freeRoot` frees: what the frees of
-/// its tree cost, by one of its nodes. A node with an observer, or one that a wrapper still keeps, takes its whole destruction
-/// chain, and so does a shadow host from which, or from whose shadow root, more hangs than the one of the other.
+/// its tree cost, by one of its nodes. A node that has more beside its listeners or its observers, or that a wrapper still keeps,
+/// takes its whole destruction chain, and so does a shadow host from which, or from whose shadow root, more hangs than the one of
+/// the other.
 pub fn rootIsPlain(root: *NodeBase, instance: *const runtime.Instance) bool {
     if (!allowed() or Plain.of(instance) == null or !nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return false;
     if (!root.is_shadow_host) return rare_data.endsPlainly(root.rare);
@@ -947,11 +1061,19 @@ fn documentCountsOf(node: *const NodeBase) ?*refcount.DocumentCounts {
     return refcount.documentCounts(document);
 }
 
+/// Release what listens to `node` or observes it, which is all that its rare data has: every registration goes, and the observer
+/// that observes nothing more lets its own go with it. No node ends by that, and no script runs: an observer whose records wait
+/// keeps them.
+fn releaseList(node: *NodeBase) void {
+    if (rare_data.hasListenersAlone(node.rare)) return @import("event_handlers.zig").releaseNodeListeners(node.instance());
+    @import("observer_registrations.zig").releaseList(node.instance(), node);
+}
+
 /// Release what a plain node holds beside its storage, as its levels' teardowns do. Answers what its Browser's DOM memory
 /// counts of it still: a text's block. The words that name what went go with the node's storage, so they are written for the
 /// audit alone.
 inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.BrowserScope) usize {
-    if (rare_data.hasListenersAlone(node.rare)) @import("event_handlers.zig").releaseNodeListeners(node.instance());
+    if (rare_data.hasListAlone(node.rare)) releaseList(node);
     var held: usize = 0;
     switch (plain.content) {
         .text => {

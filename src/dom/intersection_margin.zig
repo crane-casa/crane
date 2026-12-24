@@ -52,6 +52,17 @@ pub const Margins = struct {
     }
 };
 
+/// The offsets in px of the sides of `margins` for a scrollport or a root of
+/// `width` by `height`: a top or bottom percentage is of its height, a left or
+/// right one of its width, as in all three browsers (probed 2026-11-24).
+pub fn resolve(margins: Margins, width: f64, height: f64) [4]f64 {
+    var out = margins.values;
+    for (&out, 0..) |*side, i| {
+        if (margins.isPercent(@intCast(i))) side.* *= (if (i % 2 == 0) height else width) / 100;
+    }
+    return out;
+}
+
 /// "0px 0px 0px 0px": what "0px" - the members' default - parses to
 /// (a test pins it), so an absent member needs no parse.
 pub const zero: Margins = .{};

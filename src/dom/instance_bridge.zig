@@ -83,8 +83,11 @@ pub const Bridge = struct {
     /// The documents that keep prepared elements, linked by them
     /// (dom.prepared_elements): the window agent's thread's.
     prepared: ?*@import("prepared_elements.zig").PreparedElements = null,
-    /// Those of their storages a safe point has something to do with.
-    busy_storages: runtime.DeadStorage.Busy = .{},
+    /// What its nodes left when they died, that a safe point has something to do with: the documents' storages, and the blocks
+    /// below.
+    dead: runtime.DeadOfNodes = .{},
+    /// The blocks that its dead nodes' listeners were in (dom.listener_blocks).
+    listener_blocks: @import("listener_blocks.zig").Blocks = .{},
     /// A Debug build's count of the dead elements' storages its safe points opened (dom.prepared_elements.opened).
     storages_opened: if (@import("builtin").mode == .debug) usize else void = if (@import("builtin").mode == .debug) 0 else {},
 
@@ -94,6 +97,7 @@ pub const Bridge = struct {
     }
 
     pub fn deinit(self: *Bridge) void {
+        self.listener_blocks.deinit();
         self.* = undefined;
     }
 
