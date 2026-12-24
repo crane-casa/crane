@@ -6,7 +6,7 @@
 //! when a collection finds it alive, and its anchor when something needs that (engines/v8/young_objects.zig).
 //!
 //! What this file pins:
-//! - an object that a constructor made and that is dropped young never had an anchor;
+//! - an object that is dropped young never had an anchor, whether a constructor made it or a member of another object;
 //! - one that lives has one from the first full collection if it holds something for script, which that asks the anchor for, and else
 //!   none; and what has one gets no other;
 //! - whatever stands beside it, it is what it is: its identity, its members, what script puts on it, what native code asks its record for;
@@ -144,6 +144,34 @@ test "node650: an object that is dropped young never had an anchor, and one that
         full(&page);
         safePoint(&page);
         try testing.expect(try counter("wrapper_cache_entries") <= records + 12);
+    }
+}
+
+test "node650: an object that native code makes and script drops never had an anchor either" {
+    if (!haveYoung()) return error.SkipZigTest;
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    var page = try Page.makeWithQueue(.{}, &queue);
+    defer page.end();
+    try ok(page.realm, "globalThis.p = document.body.appendChild(document.createElement('p')); p.append('a', document.createElement('b')); globalThis.range = document.createRange(); range.setStart(p, 0); range.setEnd(p, 1); 'ok'");
+    for ([_][]const u8{
+        "document.createEvent('Event')",
+        "document.createTreeWalker(document.body)",
+        "document.createNodeIterator(document.body)",
+        "document.querySelectorAll('b')",
+        "range.cloneRange()",
+        "document.implementation",
+    }) |make| {
+        errdefer std.debug.print("{s}\n", .{make});
+        var source: [512]u8 = undefined;
+        try ok(page.realm, try std.fmt.bufPrint(&source, "for (let i = 0; i < 3; i++) {s}; 'ok'", .{make}));
+        try settle(&page);
+        const before = try anchorsGiven();
+        try ok(page.realm, try std.fmt.bufPrint(&source, "(() => {{ for (let i = 0; i < 300; i++) {s}; }})(); 'ok'", .{make}));
+        try settle(&page);
+        const given = try anchorsGiven() - before;
+        errdefer std.debug.print("{d} anchors for 300\n", .{given});
+        try testing.expect(given <= 8);
     }
 }
 
