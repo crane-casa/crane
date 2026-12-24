@@ -3839,7 +3839,7 @@ pub fn layoutSaid(document: *runtime.Instance, element: *runtime.Instance, id: u
     const containers = rare.containers orelse return;
     const moved = try containers.told(engine.allocator, id, size);
     const node = instance_bridge.getNodeBase(element) orelse return;
-    if (moved and node.is_connected) if (invalidation.containerSized(engine.allocator, node, instance_bridge.getNodeBase(document) orelse return) catch return error.OutOfMemory) {
+    if (moved and node.is_connected) if (try invalidation.containerSized(engine.allocator, node, instance_bridge.getNodeBase(document) orelse return)) {
         // Styles that the reader found valid on its way are not.
         if (rare.tree_reader) |reader| reader.lineage.clearRetainingCapacity();
         engine.stateChangeHandled(document);
@@ -3852,7 +3852,7 @@ pub fn containerWent(document: *runtime.Instance, id: u64) void {
     const engine = hooks.engineOf(document) orelse return;
     const rare = engine.rare orelse return;
     const containers = rare.containers orelse return;
-    _ = containers.told(engine.allocator, id, null) catch {};
+    _ = containers.told(engine.allocator, id, null) catch false;
 }
 
 /// What the open layout of `document`, which has nothing else to read, has left
@@ -8306,7 +8306,8 @@ fn updateStyles(document: *runtime.Instance, engine: *StyleEngine, rare: *StyleE
         // resolves everything.
         const any_volatile = updateInvalidated(engine.allocator, root) catch |err| {
             rare.animations.updated = null;
-            return if (err == error.Unsized) error.Unsized;
+            if (err == error.Unsized) return error.Unsized;
+            return;
         };
         if (any_volatile) rare.animations.updated_volatile = true;
         return;
@@ -8793,6 +8794,7 @@ const UpdateWalk = struct {
         try addViewTransitionPseudos(allocator, &self.names, node);
         for (self.names.items) |n| _ = resolvedStyleWith(element, n, self.filter, self.reader) catch |err| {
             if (err == error.Unsized) return err;
+            continue;
         };
         return any_volatile;
     }
