@@ -164,6 +164,30 @@ test "a positional rule the walk's ancestor filter rejects reads no position: a 
     try helpers.onFreshThread(rejectedPositionalRuleReadsNoPosition);
 }
 
+fn itemsOneAtATime() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // The same rule and a list whose items come one at a time, each with an
+    // update of its own (GitHub #1086): an update of two elements makes the
+    // filter for it, though a filter costs more than the two matches would. An
+    // item that was matched without one had the list marked, and each later
+    // insertion resolved every item.
+    try page.run(
+        \\document.head.innerHTML = '<style>.list > li:nth-child(2n) { color: rgb(0, 128, 0) } li { transition: opacity 0.2s }</style>';
+        \\const list = document.createElement('ul');
+        \\list.id = 'list';
+        \\document.body.append(list);
+        \\for (let i = 0; i < 100; i++) { const li = document.createElement('li'); li.innerHTML = '<a>x</a>'; list.append(li); document.body.clientHeight; }
+    );
+    const count = try resolutionsDuring(page, "const li = document.createElement('li'); li.innerHTML = '<a>n</a>'; document.getElementById('list').prepend(li);");
+    if (count > 20) std.debug.print("a prepend to a list whose 100 items came one at a time resolved {d} styles\n", .{count});
+    try testing.expect(count <= 20);
+}
+
+test "items that come one at a time leave no position read by a rule for another list" {
+    try helpers.onFreshThread(itemsOneAtATime);
+}
+
 // [ruling load119-40]: two false negatives. (1) The filter's 8-bit counters
 // saturated at 255 on add and were decremented on remove, so a slot that
 // had seen more than 255 adds went back to 0 while a matching ancestor was

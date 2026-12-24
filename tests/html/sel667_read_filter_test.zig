@@ -38,7 +38,7 @@ fn singleReads() !void {
     try check(page,
         \\// (The first walk of a page's styles makes what counts.)
         \\document.body.innerText;
-        \\let sheet = '.walk * { flex-grow: 3 }';
+        \\let sheet = '.walk * { flex-grow: 3 } .read { flex-shrink: 2 }';
         \\for (let i = 0; i < 40; i++) sheet += `.part${i} .title${i} a { order: ${i + 1} } .part${i} > div a::before { content: "x"; order: ${i + 1} }`;
         \\document.head.append(Object.assign(document.createElement('style'), { textContent: sheet }));
         \\document.body.innerHTML = '<div class=part0><div class=title0><p><a>first</a></p></div></div>' + '<div class=box><div><p><a>x</a></p></div></div>'.repeat(30);

@@ -68,6 +68,7 @@ const top_layer_mod = @import("../top_layer.zig");
 const svg_use_shadow = @import("../svg_use_shadow.zig");
 const view_transition_tree = @import("../view_transitions.zig");
 const selector_matching = @import("../selector_matching.zig");
+const attribute_names = @import("../attribute_names.zig");
 const attribute_values = @import("../attribute_values.zig");
 const html_pseudo_classes = @import("../html_pseudo_classes.zig");
 const inspector_probes = @import("../inspector_probes.zig");
@@ -566,6 +567,10 @@ pub const StyleEngine = struct {
         /// this Rare exists - void in every other build. The same test reads
         /// it.
         made_paths: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds: the rules that those elements were asked for again,
+        /// because the first one's match read more than its path
+        /// (tests/html/sel667_languages_test.zig).
+        path_retests: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #436): the freshness checks of the active
         /// sheets that compared each sheet's contents version
         /// (`contentsFresh`), while this Rare exists. A test reads it
@@ -2421,6 +2426,8 @@ const Sharing = struct {
     memo: *match_sharing.Memo,
     /// Allocates the memo's lists: the reader's.
     allocator: Allocator,
+    /// What the paths are made by.
+    mentions: *match_sharing.Mentions,
     path: match_sharing.Path,
     mode: match_sharing.Mode,
 };
@@ -4318,11 +4325,12 @@ fn hasInlineDeclarations(state: *const ElementStyle) bool {
 /// The memo's part in the match of `node`, the element below the reader's
 /// last lineage entry; its path to `path_out`, for the entry it becomes.
 /// Null while the walk is too short for what the sheets name (`Rare.mentions`)
-/// to be worth making: an element for eight of the rules it reads.
+/// to be worth reading: an element for each thirty-two rules that were not read
+/// yet, of which one costs less than a hundredth of an element's match.
 fn sharingOf(reader: *TreeStyleReader, res: *const Resolution, node: *NodeBase, path_out: *match_sharing.Path) Error!?Sharing {
     const rare = res.engine.rare orelse return null;
     if (rare.mentions == null or rare.mentions.?.epoch != res.engine.rulesEpoch()) {
-        const least = match_sharing.start_after + namingRules(res) / 8;
+        const least = match_sharing.start_after + unreadRules(res) / 32;
         if (reader.memo.resolved < least) {
             reader.memo.lookAfter(least);
             return null;
@@ -4335,7 +4343,7 @@ fn sharingOf(reader: *TreeStyleReader, res: *const Resolution, node: *NodeBase, 
     if (builtin.mode == .debug) rare.made_paths += reader.memo.entries.items.len - known;
     path_out.* = path;
     const mode = reader.memo.modeOf(path) orelse return null;
-    return .{ .memo = &reader.memo, .allocator = reader.allocator, .path = path, .mode = mode };
+    return .{ .memo = &reader.memo, .allocator = reader.allocator, .mentions = &rare.mentions.?, .path = path, .mode = mode };
 }
 
 /// `node`'s path below the reader's lineage entry `above` (null: `node` is
@@ -4381,10 +4389,10 @@ const ElementSheets = struct {
     res: *const Resolution,
     next_index: usize = 0,
 
-    fn next(self: *ElementSheets) ?*const Contents {
+    fn next(self: *ElementSheets) ?*Contents {
         defer self.next_index += 1;
         const agent: usize = if (ua_sheet.get()) |ua| own: {
-            const lists = [_]*const Contents{ ua.rules, ua.hints, ua.quirks, ua.fullscreen };
+            const lists = [_]*Contents{ ua.rules, ua.hints, ua.quirks, ua.fullscreen };
             if (self.next_index < lists.len) return lists[self.next_index];
             break :own lists.len;
         } else 0;
@@ -4394,11 +4402,13 @@ const ElementSheets = struct {
     }
 };
 
-/// How many of their rules name an attribute or an ID.
-fn namingRules(res: *const Resolution) usize {
+/// How many of their rules were not asked what they name.
+fn unreadRules(res: *const Resolution) usize {
     var sheets: ElementSheets = .{ .res = res };
     var count: usize = 0;
-    while (sheets.next()) |contents| count += contents.naming.items.len;
+    while (sheets.next()) |contents| {
+        if (!contents.names_read) count += contents.rules.items.len;
+    }
     return count;
 }
 
@@ -4408,7 +4418,10 @@ noinline fn buildMentions(res: *const Resolution, rare: *StyleEngine.Rare) Error
     const mentions = &rare.mentions.?;
     mentions.begin();
     var sheets: ElementSheets = .{ .res = res };
-    while (sheets.next()) |contents| try mentions.addContents(contents);
+    while (sheets.next()) |contents| {
+        try contents.readNames();
+        try mentions.addContents(contents);
+    }
     mentions.epoch = res.engine.rulesEpoch();
 }
 
@@ -6723,44 +6736,89 @@ noinline fn recordMatched(scratch: *KeyScratch, sharing: Sharing, res: *Resoluti
 
 /// collectMatched of an element whose path's answers are recorded: the
 /// declarations of the rules that matched on the path alone, and the others
-/// matched again, in the order a full match finds them; then those of its own
+/// matched again, in the order a full match finds them, with its own hints
+/// between the user agent's rules and the author's; then those of its own
 /// style attribute.
 noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *selector_matching.StateReads) Error!void {
     const answers = sharing.memo.recorded(sharing.path);
     res.query_subject = .{ .node = node, .pseudo = false };
     res.smil_entry = null;
     res.smil_computed = false;
-    var generated: element_style.Generated = .{};
-    var made: ?selector_matching.StyleMatcher = null;
-    var from: usize = 0;
-    for (answers.retests) |again| {
-        try res.matched.appendSlice(res.allocator, answers.matched[from..again.at]);
-        from = again.at + 1;
-        const rule = again.rule;
-        if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
-        if (made == null) made = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
-        if (made.?.isIn(node, rule.own_states) and matchesUnscoped(&made.?, node, rule, again.covered)) try res.matched.append(res.allocator, answers.matched[again.at]);
+    // An element with a path is in the document's own tree (`pathBelow`).
+    const data = element_data.ofNode(node) orelse return;
+    const document = instance_bridge.getNodeBase(res.document) orelse return;
+    var replay: Replay = .{ .res = res, .answers = &answers, .document = document, .node = node, .reads = reads };
+    if (answers.hints.any()) {
+        try replay.takeUpTo(answers.hints_at);
+        try appendHints(res, element, node, state, data, answers.hints, &.of(data, answers.hints), scopeSerial(document));
     }
-    try res.matched.appendSlice(res.allocator, answers.matched[from..]);
+    try replay.takeUpTo(answers.matched.len);
+    var generated: element_style.Generated = .{};
     for (answers.generated) |step| {
         const name = step.rule.pseudo.?;
         if (generated.has(name)) continue;
         if (step.retest) {
-            if (made == null) made = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
-            if (!made.?.isIn(node, step.rule.own_states) or !made.?.matchesCandidate(node, step.rule.complex, name)) continue;
+            replay.noteRetest();
+            const matcher = replay.matcherOf() orelse return;
+            if (!matcher.isIn(node, step.rule.own_states) or !matcher.matchesCandidate(node, step.rule.complex, name)) continue;
         }
         noteGenerated(&generated, name);
     }
     res.generated = generated;
-    // An element with a path is in the document's own tree (`pathBelow`).
-    const data = element_data.ofNode(node) orelse return;
-    const document = instance_bridge.getNodeBase(res.document) orelse return;
     try appendStyleAttribute(res, element, data, state, res.active.quirks, 0, scopeSerial(document));
+    if (answers.hints.svg) try appendAnimated(res, element, 0, scopeSerial(document));
     if (builtin.mode == .debug) {
         if (res.engine.rare) |rare| rare.shared_matches += 1;
         try checkReplayed(res, element, node, state, reads);
     }
 }
+
+/// An element's part of the answers that its path keeps, taken in their order.
+const Replay = struct {
+    res: *Resolution,
+    answers: *const match_sharing.Memo.Recorded,
+    document: *NodeBase,
+    node: *NodeBase,
+    reads: *selector_matching.StateReads,
+    /// Made for the first rule to match again.
+    matcher: ?selector_matching.StyleMatcher = null,
+    /// How many of the answers' declarations and of their rules to match again
+    /// were gone over.
+    from: usize = 0,
+    asked: usize = 0,
+
+    /// Debug: a rule is asked again.
+    inline fn noteRetest(self: *const Replay) void {
+        if (builtin.mode == .debug) if (self.res.engine.rare) |rare| {
+            rare.path_retests += 1;
+        };
+    }
+
+    fn matcherOf(self: *Replay) ?*selector_matching.StyleMatcher {
+        if (self.matcher == null) self.matcher = selector_matching.StyleMatcher.in(self.document, self.reads, self.res.has_cache) orelse return null;
+        return &self.matcher.?;
+    }
+
+    /// The declarations before the `end`th, of the rules that match this element.
+    fn takeUpTo(self: *Replay, end: usize) Error!void {
+        const res = self.res;
+        const matched = self.answers.matched;
+        const retests = self.answers.retests;
+        while (self.asked < retests.len and retests[self.asked].at < end) {
+            const again = &retests[self.asked];
+            self.asked += 1;
+            self.noteRetest();
+            try res.matched.appendSlice(res.allocator, matched[self.from..again.at]);
+            self.from = again.at + 1;
+            const rule = again.rule;
+            if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
+            const matcher = self.matcherOf() orelse continue;
+            if (matcher.isIn(self.node, rule.own_states) and matchesUnscoped(matcher, self.node, rule, again.covered)) try res.matched.append(res.allocator, matched[again.at]);
+        }
+        try res.matched.appendSlice(res.allocator, matched[self.from..end]);
+        self.from = end;
+    }
+};
 
 /// Debug builds: what the element took and what its full match found, on
 /// stderr before checkReplayed's panic.
@@ -6786,6 +6844,7 @@ fn describeReplayed(res: *const Resolution, node: *NodeBase, taken: []const Matc
 fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *const selector_matching.StateReads) Error!void {
     const taken = res.matched;
     const generated = res.generated;
+    const animated = .{ res.smil_entry, res.smil_computed };
     res.matched = .empty;
     defer {
         res.matched.deinit(res.allocator);
@@ -6807,7 +6866,7 @@ fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, 
         @panic("a shared match took other declarations than the full match");
     }
     if (res.generated != generated) @panic("a shared match found other generated pseudo-elements than the full match");
-    if (res.smil_entry != null or res.smil_computed) @panic("a shared match left out the element's own declarations");
+    if (!std.meta.eql(animated, .{ res.smil_entry, res.smil_computed })) @panic("a shared match took another animation's declarations than the full match");
     if (full.any_focus != reads.any_focus or full.any_hover != reads.any_hover or full.any_active != reads.any_active or
         full.any_target != reads.any_target or full.@"volatile" != reads.@"volatile") @panic("a shared match read other states than the full match");
     if (full.new_marks != 0) @panic("a shared match left out an invalidation mark the full match leaves");
@@ -6854,30 +6913,11 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     const name_buffers = &scratch.name_buffers;
     var name_count: usize = 0;
     var all_attribute_names = true;
-    const background_eligible = pseudo == null and is_html and resource_loading.hasBackgroundHint(local);
-    var background: ?[]const u8 = null;
-    // HTML 15.3.4: an HTML font element's color, face and size hints.
-    const font_eligible = pseudo == null and is_html and std.mem.eql(u8, local, "font");
-    // SVG 2 §6.6: an SVG element's presentation attributes. An HTML element
-    // pays only the `is_html` test here.
-    const svg_eligible = pseudo == null and data.name.namespace == .svg;
-    var font_attributes: font_hints.Attributes = .{};
-    // HTML 15's dimension, pixel length and aspect-ratio hints
-    // (dimension_hints.zig; GitHub #522).
-    const dimension_eligible = pseudo == null and is_html and dimension_hints.eligible(local);
-    var dimension_attributes: dimension_hints.Attributes = .{};
+    const hint_kinds: match_sharing.HintKinds = if (pseudo == null) hintKindsOf(data) else .{};
+    var hint_attributes: HintAttributes = .{};
     var it = data.attributeIterator();
     while (it.nextName()) |entry| {
-        if (entry.namespace_uri == null) {
-            // The attributes that give an element's hints: a style attribute
-            // gives none, and its value is left as it is.
-            if ((font_eligible or dimension_eligible or background_eligible) and !std.mem.eql(u8, entry.local_name, "style")) {
-                const value = it.value();
-                if (font_eligible) font_attributes.take(entry.local_name, value);
-                if (dimension_eligible) dimension_attributes.take(entry.local_name, value);
-                if (background_eligible and std.mem.eql(u8, entry.local_name, "background")) background = value;
-            }
-        }
+        if (hint_kinds.any()) hint_attributes.take(hint_kinds, entry, &it);
         if (entry.namespace_uri != null or !all_attribute_names) continue;
         if (name_count == names_storage.len) {
             all_attribute_names = false;
@@ -6936,6 +6976,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         // The heading bucket's rules (B2b): an HTML h1-h6, the elements
         // :heading can match (html.pseudo_classes `heading`).
         .is_heading = pseudo == null and is_html and local.len == 2 and local[0] == 'h' and local[1] >= '1' and local[1] <= '6',
+        .is_svg = pseudo == null and data.name.namespace == .svg,
         .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(local_lowercase, is_html) else 0,
         .is_focused = pseudo == null and res.isFocused(element, node),
         .is_root = is_root,
@@ -6958,6 +6999,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     var root = node;
     while (root.parent_node) |p| root = p;
     var matcher = selector_matching.StyleMatcher.in(root, reads, res.has_cache) orelse return;
+    if (recording) matcher.matcher.mentions = res.sharing.?.mentions;
     const own_scope = scopeSerial(root);
 
     // The UA origin, and HTML's presentational hints.
@@ -6980,40 +7022,11 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         if (quirks) try matchContents(recording, res, &matcher, element, node, &keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         try matchContents(recording, res, &matcher, element, node, &keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero, &scratch.candidate_lists);
     }
-    if (background_eligible) if (try resource_loading.backgroundHint(element, state, background)) |hint| {
-        try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
-        res.own_blocks = true;
-        if (res.inspect_collector) |ic| try ic.recordHint(hint);
-    };
-    if (font_eligible) if (try font_hints.fontHint(state, font_attributes)) |hint| {
-        try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true } });
-        res.own_blocks = true;
-        if (res.inspect_collector) |ic| try ic.recordHint(hint);
-    };
-    if (dimension_eligible) {
-        // 15.3.8: a td's or th's table's cellpadding (the table the cell's
-        // row is in: tr, then a row group or the table itself).
-        if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) dimension_attributes.set(.table_cellpadding, tableCellpadding(node));
-        if (try dimension_hints.dimensionHint(state, local, dimension_attributes)) |hint| {
-            try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
-            res.own_blocks = true;
-            if (res.inspect_collector) |ic| try ic.recordHint(hint);
-        }
+    if (hint_kinds.any()) {
+        // Another element of its path has the same rules around its own.
+        if (recording) res.sharing.?.memo.noteHints(res.sharing.?.path, hint_kinds);
+        try appendHints(res, element, node, state, data, hint_kinds, &hint_attributes, own_scope);
     }
-    // At the author presentational hint origin, specificity 0, before every
-    // author rule (SVG 2 §6.6; CSS Cascade 5 §6.2), as HTML's hints.
-    if (svg_eligible) if (try svg_hints.svgHint(element, state, data, local, res.engine.svgHintCache(), res.document)) |hint| {
-        try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
-        res.own_blocks = true;
-        if (res.inspect_collector) |ic| try ic.recordHint(hint);
-    };
-
-    // What can declare for the element between the rules of two origins:
-    // another element of its path has the attribute, or its table has, with
-    // another value (match_sharing), so none of them takes this one's answers.
-    // A style attribute declares after every rule: each element adds its own
-    // to the answers it takes (`replayMatched`).
-    if (recording and (!is_html or background != null or font_attributes.any() or dimension_attributes.any())) res.sharing.?.memo.refuse = true;
 
     // The author origin (CSS Scoping 3): the sheets of the element's own
     // tree - the document's, or its shadow tree's - in that tree's context.
@@ -7137,29 +7150,96 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         }
     };
 
-    // Nothing but rules has declared for an element whose answers its path
-    // keeps: what else could is an attribute the path has, refused where one is
-    // read, whether or not this element's value gives a declaration.
-    if (builtin.mode == .debug and recording) invariant.assert(!res.own_blocks or res.sharing.?.memo.refuse, @src());
     if (pseudo == null) try appendStyleAttribute(res, element, data, state, quirks, own_depth, own_scope);
-    // SVG Animations 2 2.6: an animation of a CSS property sets the
-    // property's override style - element-attached, after the style
-    // attribute, normal (Blink StyleResolver::MatchAllRules adds an SVG
-    // element's AnimatedSMILStyleProperties after its inline style; Gecko's
-    // cascade level SMILOverride follows StyleAttrNormal).
-    // Its computed values (an interpolated color, number or length) come in
-    // resolveSmil, after the cascade without them.
     res.smil_entry = null;
-    res.smil_computed = svg_eligible and smil_animations.hasComputedEffects(res.document, element);
-    res.smil_source = .{ .origin = .author, .element_attached = true, .per_element = true, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } };
-    if (svg_eligible) if (smil_animations.animatedStyleBlock(res.document, element)) |block| {
-        res.smil_entry = res.matched.items.len;
-        try res.matched.append(res.allocator, .{ .block = block, .source = res.smil_source });
-        res.own_blocks = true;
-    };
+    res.smil_computed = false;
+    if (hint_kinds.svg) try appendAnimated(res, element, own_depth, own_scope);
     // The pseudo-elements with a box of their own a rule can match: the
     // ones the step-16 update resolves without a read (Cached.generated).
     if (pseudo == null) res.generated = try pseudoRulesFor(recording, res, &matcher, element, node, root, &keys, quirks);
+}
+
+/// The kinds of presentational hints that are no rules which `data`'s
+/// element may have, by its name: HTML's background attribute, the font
+/// element's color, face and size (15.3.4), the attributes of HTML 15 that map
+/// to a dimension, a pixel length or an aspect ratio (dimension_hints.zig;
+/// GitHub #522), and an SVG element's presentation attributes (SVG 2 6.6).
+fn hintKindsOf(data: element_data.View) match_sharing.HintKinds {
+    if (data.name.namespace == .svg) return .{ .svg = true };
+    if (!data.name.isHtml()) return .{};
+    const local = data.localName();
+    return .{
+        .background = resource_loading.hasBackgroundHint(local),
+        .font = std.mem.eql(u8, local, "font"),
+        .dimension = dimension_hints.eligible(local),
+    };
+}
+
+/// The values of an HTML element's attributes that its hints read, as one pass
+/// over them finds them (borrowed for the resolution).
+const HintAttributes = struct {
+    background: ?[]const u8 = null,
+    font: font_hints.Attributes = .{},
+    dimension: dimension_hints.Attributes = .{},
+
+    fn of(data: element_data.View, kinds: match_sharing.HintKinds) HintAttributes {
+        var self: HintAttributes = .{};
+        if (kinds.svg) return self;
+        var it = data.attributeIterator();
+        while (it.nextName()) |entry| self.take(kinds, entry, &it);
+        return self;
+    }
+
+    /// `entry`, the attribute that `it` is at. A style attribute gives no hint,
+    /// and its value is left as it is.
+    inline fn take(self: *HintAttributes, kinds: match_sharing.HintKinds, entry: *const attribute_names.QualifiedName, it: anytype) void {
+        if (kinds.svg or entry.namespace_uri != null or std.mem.eql(u8, entry.local_name, "style")) return;
+        const value = it.value();
+        if (kinds.font) self.font.take(entry.local_name, value);
+        if (kinds.dimension) self.dimension.take(entry.local_name, value);
+        if (kinds.background and std.mem.eql(u8, entry.local_name, "background")) self.background = value;
+    }
+};
+
+/// The hints of `kinds` that `element` has, which stand after the user agent's
+/// rules, those for its presentational hints among them, and before every
+/// author rule: at the author presentational hint origin, specificity 0 (CSS
+/// Cascade 5 6.5; for SVG's too, SVG 2 6.6).
+noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, data: element_data.View, kinds: match_sharing.HintKinds, given: *const HintAttributes, own_scope: u64) Error!void {
+    const local = data.localName();
+    if (kinds.background) try appendHint(res, try resource_loading.backgroundHint(element, state, given.background), .{ .serial = own_scope });
+    if (kinds.font) try appendHint(res, try font_hints.fontHint(state, given.font), .{});
+    if (kinds.dimension) {
+        var attributes = given.dimension;
+        // 15.3.8: a td's or th's table's cellpadding (the table the cell's
+        // row is in: tr, then a row group or the table itself).
+        if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.set(.table_cellpadding, tableCellpadding(node));
+        try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
+    }
+    if (kinds.svg) try appendHint(res, try svg_hints.svgHint(element, state, data, local, res.engine.svgHintCache(), res.document), .{ .serial = own_scope });
+}
+
+fn appendHint(res: *Resolution, hint: ?*const css.declarations.DeclarationBlock, scope: @FieldType(css.cascade.Source, "tree_scope")) Error!void {
+    const block = hint orelse return;
+    try res.matched.append(res.allocator, .{ .block = block, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = scope } });
+    res.own_blocks = true;
+    if (res.inspect_collector) |ic| try ic.recordHint(block);
+}
+
+/// SVG Animations 2 2.6: an animation of a CSS property sets the property's
+/// override style - element-attached, after the style attribute, normal (Blink
+/// StyleResolver::MatchAllRules adds an SVG element's
+/// AnimatedSMILStyleProperties after its inline style; Gecko's cascade level
+/// SMILOverride follows StyleAttrNormal). Its computed values (an interpolated
+/// color, number or length) come in resolveSmil, after the cascade without
+/// them.
+fn appendAnimated(res: *Resolution, element: *runtime.Instance, depth: u16, scope: u64) Error!void {
+    res.smil_computed = smil_animations.hasComputedEffects(res.document, element);
+    res.smil_source = .{ .origin = .author, .element_attached = true, .per_element = true, .tree_depth = depth, .tree_scope = .{ .serial = scope } };
+    const block = smil_animations.animatedStyleBlock(res.document, element) orelse return;
+    res.smil_entry = res.matched.items.len;
+    try res.matched.append(res.allocator, .{ .block = block, .source = res.smil_source });
+    res.own_blocks = true;
 }
 
 /// Element-attached declarations: those of `element`'s style attribute, after
@@ -7422,7 +7502,8 @@ const Above = struct {
     filter: ?*const ancestor_filter.Filter = null,
 
     /// How many such candidates a read of one element by itself matches before it makes a filter, whose memory such reads keep: to fill it
-    /// costs as much as some ten of them that walk up. (An update's own walk counts for itself, ancestor_filter.Walk.pays.)
+    /// costs as much as some ten of them that walk up. (An update's own walk counts for itself, ancestor_filter.Walk.pays.) One whose match
+    /// would leave a mark waits for none, there as here: rejected, it leaves none, and a later insertion asks no sibling again.
     const least = 8;
 
     /// Whether `rule` names an ID, a class or a type of an ancestor that no
@@ -7432,7 +7513,7 @@ const Above = struct {
     /// there.
     inline fn lacks(self: *Above, res: *Resolution, matcher: *const selector_matching.StyleMatcher, element: *runtime.Instance, rule: *const RuleData, pseudo: ?[]const u8) bool {
         if (rule.ancestor_hashes.len == 0) return false;
-        if (!self.asked) self.ask(res);
+        if (!self.asked) self.ask(res, rule.ancestor_hashes.leaves_marks);
         const filter = self.filter orelse return false;
         if (!rule.ancestor_hashes.rejectedBy(filter)) return false;
         if (builtin.mode == .debug) {
@@ -7444,11 +7525,11 @@ const Above = struct {
         return true;
     }
 
-    noinline fn ask(self: *Above, res: *Resolution) void {
+    noinline fn ask(self: *Above, res: *Resolution, leaves_marks: bool) void {
         if (res.ancestor_walk) |walk| {
-            if (!walk.pays()) return;
+            if (!walk.pays(leaves_marks)) return;
         } else if (res.alone_at) |version| {
-            if (res.unfiltered < least) {
+            if (res.unfiltered < least and !leaves_marks) {
                 res.unfiltered += 1;
                 return;
             }

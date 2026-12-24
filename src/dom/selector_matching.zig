@@ -50,6 +50,7 @@ const focus_matching = @import("focus_matching.zig");
 const custom_elements = @import("custom_elements.zig");
 const target_element = @import("target_element.zig");
 const element_style = @import("style/element_style.zig");
+const Mentions = @import("style/match_sharing.zig").Mentions;
 const document_internals = @import("document_internals.zig");
 const invariant = @import("invariant");
 
@@ -3118,10 +3119,11 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
     switch (kind) {
         // Decided by the path alone (match_sharing.zig): the document
         // element is the one whose parent is the document; a link is an
-        // element whose name and attributes make it one; the logical
-        // combinations record what their arguments read. Nothing here
-        // leaves a mark.
-        .Root, .Is, .Where, .Not, .Link, .AnyLink => return,
+        // element whose name and attributes make it one; a language is what
+        // the `lang` attributes of the element and of those above it say, or
+        // the document's; the logical combinations record what their
+        // arguments read. Nothing here leaves a mark.
+        .Root, .Is, .Where, .Not, .Link, .AnyLink, .Lang => return,
         // Matches nothing, but where DevTools forces it on an element.
         .Visited => {
             reads.beyond_path = reads.beyond_path or inspector_probes.active();
@@ -4144,6 +4146,10 @@ const Matcher = struct {
     /// the per-element dynamic state a match read is recorded.
     pseudo_target: ?[]const u8 = null,
     state_reads: ?*StateReads = null,
+    /// What the selectors of the active sheets can tell of an attribute, while
+    /// the match is recorded for the elements of the same path
+    /// (style/match_sharing.zig): the value of one may be no path's own.
+    mentions: ?*Mentions = null,
     /// The style matching's :has() results while a style update or a
     /// reader scope is open (`HasCache`; null for every DOM query).
     has_cache: ?*HasCache = null,
@@ -4857,15 +4863,35 @@ const Matcher = struct {
             .Type => |type_selector| self.matchesType(data, type_selector.tag_name, type_selector.lower_name, type_selector.namespace),
             .Class => |*class| self.hasClass(data, class),
             .Id => |id| idIs(self.quirks, data, id.id),
-            .Attribute => |*attribute| self.matchesAttribute(data, attribute),
+            .Attribute => |*attribute| blk: {
+                if (self.mentions) |mentions| self.recordValueRead(mentions, data, attribute);
+                break :blk self.matchesAttribute(data, attribute);
+            },
             .NamespaceURI => |constraint| namespaceMatches(data, constraint.uri),
-            .NamespacedAttribute => |attribute| self.matchesNamespacedAttribute(data, &attribute.attribute, attribute.uri),
+            .NamespacedAttribute => |attribute| blk: {
+                if (self.mentions) |mentions| self.recordValueRead(mentions, data, &attribute.attribute);
+                break :blk self.matchesNamespacedAttribute(data, &attribute.attribute, attribute.uri);
+            },
             .PseudoClass => |*pseudo| self.matchesPseudoClassRead(node, data, pseudo.kind),
             // A pseudo-element is no element of the tree - except to the
             // style engine resolving that pseudo-element's style, for which
             // the compound's other simple selectors match its originating
             // element.
             .PseudoElement => |*pseudo| if (self.pseudo_target) |wanted| pseudoTargetMatches(wanted, pseudo, node) else false,
+        };
+    }
+
+    /// The match asks for the value of an attribute that the element has: where
+    /// that is not its path's (style/match_sharing.zig, `Mentions.Told`), it is
+    /// read beyond the path. An element without the attribute answers by its
+    /// path, which says that it has none.
+    noinline fn recordValueRead(self: *const Matcher, mentions: *Mentions, data: ElementData, attribute: *const AttributeSelector) void {
+        const reads = self.state_reads orelse return;
+        if (reads.beyond_path or attribute.matcher == .Presence or mentions.keepsValue(attribute.lower_name)) return;
+        var it = data.attributeIterator();
+        while (it.nextName()) |name| if (std.ascii.eqlIgnoreCase(name.local_name, attribute.lower_name)) {
+            reads.beyond_path = true;
+            return;
         };
     }
 

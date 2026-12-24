@@ -62,6 +62,10 @@ pub fn hashOf(kind: Kind, name: []const u8) u32 {
 pub const Hashes = struct {
     items: [capacity]u32 = undefined,
     len: u8 = 0,
+    /// Matching the rule may leave a mark of the tree's structure on what it
+    /// looks at (selector_matching's recordPseudoClassRead, recordAdjacent):
+    /// that a change among siblings, or below, may be another answer.
+    leaves_marks: bool = false,
 
     pub const capacity = 4;
 
@@ -94,6 +98,7 @@ pub const Hashes = struct {
             };
             if (out.len == capacity) break;
         }
+        if (out.len != 0) out.leaves_marks = leavesMarks(complex);
         return out;
     }
 
@@ -104,6 +109,26 @@ pub const Hashes = struct {
         return false;
     }
 };
+
+fn leavesMarks(complex: *const selector.ComplexSelector) bool {
+    for (complex.combinators) |*pair| switch (pair.combinator) {
+        .NextSibling, .SubsequentSibling => return true,
+        .Descendant, .Child => if (compoundLeavesMarks(&pair.compound)) return true,
+    };
+    return compoundLeavesMarks(&complex.compound);
+}
+
+fn compoundLeavesMarks(compound: *const selector.CompoundSelector) bool {
+    for (compound.simple_selectors) |*simple| switch (simple.*) {
+        .PseudoClass => |pseudo| switch (pseudo.kind) {
+            .FirstChild, .LastChild, .OnlyChild, .FirstOfType, .LastOfType, .OnlyOfType, .NthChild, .NthLastChild, .NthOfType, .NthLastOfType, .Empty, .Has => return true,
+            .Is, .Where, .Not => |list| for (list.selectors) |*argument| if (leavesMarks(argument)) return true,
+            else => {},
+        },
+        else => {},
+    };
+    return false;
+}
 
 /// Whether a compound leaves the selector's ancestors in the element's own
 /// tree.
@@ -171,9 +196,13 @@ pub const Walk = struct {
     /// up for some 150. So an update pays at the most twice what it had to,
     /// whatever its size: one that inserts a card, one of a page, and one of
     /// many elements here and there.
-    pub fn pays(self: *Walk) bool {
+    ///
+    /// A candidate whose match `leaves_marks` is worth one by itself: a rule
+    /// for every other item of another list, left unrejected, has each later
+    /// insertion into this one resolve all of its items again.
+    pub fn pays(self: *Walk, leaves_marks: bool) bool {
         if (self.begun) return true;
-        if (self.unfiltered < least) {
+        if (self.unfiltered < least and !leaves_marks) {
             self.unfiltered += 1;
             return false;
         }

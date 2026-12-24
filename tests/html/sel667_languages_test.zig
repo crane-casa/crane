@@ -8,6 +8,7 @@
 //! attributes, under any prefix, on elements of other namespaces and in shadow trees - with a walk in script, as languages come and go
 //! and elements move.
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -61,6 +62,32 @@ fn languagesRead() !void {
 
 test "an update looks through an element for its language once, and not through those above it" {
     try helpers.onFreshThread(languagesRead);
+}
+
+fn pathsLanguages() !void {
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    // 200 paragraphs of two languages: what a rule for a language says of the first of each, it says of the others.
+    try check(page,
+        \\document.head.innerHTML = '<style>p:lang(fr) b { color: rgb(200, 0, 0) } b:not(:lang(fr)) { color: rgb(0, 0, 200) }</style>';
+        \\document.body.innerHTML = '<div lang=en><p>a <b>x</b></p></div><section xml:lang=de lang=fr><p>b <b>x</b></p></section>'.repeat(100);
+        \\document.body.innerText;
+    );
+    const rare = (dom.style.engine.engineOf(page.browser.current_context.?.document_instance.?) orelse return error.NoStyleEngine).rare orelse return error.NoRareState;
+    if (rare.shared_matches < 500 or rare.path_retests != 0) std.debug.print("of 600 elements {d} shared a match, for which {d} rules were asked again\n", .{ rare.shared_matches, rare.path_retests });
+    try testing.expect(rare.shared_matches >= 500);
+    try testing.expectEqual(@as(usize, 0), rare.path_retests);
+    try check(page,
+        \\for (const b of document.querySelectorAll('b')) { const want = b.closest('section') ? 'rgb(200, 0, 0)' : 'rgb(0, 0, 200)'; if (getComputedStyle(b).color !== want) return b.parentNode.parentNode.outerHTML; }
+        \\// One that comes to another language, and one whose parent does.
+        \\const [first, second] = document.querySelectorAll('div b'); first.lang = 'fr'; second.parentNode.lang = 'fr-CA'; document.body.innerText;
+        \\if (getComputedStyle(first).color !== 'rgb(0, 0, 0)') return 'its own'; if (getComputedStyle(second).color !== 'rgb(200, 0, 0)') return 'that of its parent';
+    );
+}
+
+test "elements of one path take what a rule for a language says of the first" {
+    try helpers.onFreshThread(pathsLanguages);
 }
 
 const random_page =

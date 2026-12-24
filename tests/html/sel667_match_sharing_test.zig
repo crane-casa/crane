@@ -67,7 +67,7 @@ test "a walk's repeated elements take the answers an earlier element's match rec
 }
 
 test "the match-sharing counters are compiled out of every build but Debug" {
-    inline for (.{ "shared_matches", "made_paths" }) |name| {
+    inline for (.{ "shared_matches", "made_paths", "path_retests" }) |name| {
         try std.testing.expect(@FieldType(Rare, name) == (if (builtin.mode == .debug) usize else void));
     }
 }
@@ -77,8 +77,9 @@ fn distinctStops() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(
-        \\let html = '';
-        \\for (let i = 0; i < 1500; i++) html += '<p class=a' + i + '><b class=b' + i + '>x</b></p>';
+        \\let html = '', sheet = '';
+        \\for (let i = 0; i < 1500; i++) { html += '<p class=a' + i + '><b class=b' + i + '>x</b></p>'; sheet += '.a' + i + ', .b' + i + ' { top: 1px }'; }
+        \\document.head.innerHTML = '<style>' + sheet + '</style>';
         \\document.body.innerHTML = html;
         \\document.body.innerText;
     );
