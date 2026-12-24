@@ -12,6 +12,7 @@ const script =
     \\globalThis.show = (markup, rules = '') => { for (const d of document.querySelectorAll('dialog')) d.close(); $('st').textContent = rules; document.body.innerHTML = markup; scrollTo(0, 0); };
     \\globalThis.at = (x, y) => { const all = document.elementsFromPoint(x, y), one = document.elementFromPoint(x, y); return (one === all[0] ? '' : 'another ') + all.map(e => e.id || e.localName).join('>'); };
     \\globalThis.box = id => { const r = $(id).getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(v => Math.round(v * 100) / 100).join(); };
+    \\globalThis.tall = '<p style="height:3000px"></p>';
     \\globalThis.cover = '<div id=cover style="position:absolute;left:0;top:0;width:400px;height:400px;z-index:99"></div>';
     \\globalThis.pop = (id, style = '', inside = '') => `<div id=${id} class=p popover=manual style="${style}">${inside}</div>`;
     \\globalThis.dialog = (id, style = '', inside = '') => `<dialog id=${id} class=d style="${style}">${inside}</dialog>`;
@@ -57,7 +58,7 @@ fn above() !void {
         // It goes with its style, and comes with it.
         .{ "show(cover + pop('p')); $('p').showPopover(); $('p').style.display = 'none'; const one = at(5, 5); $('p').style.display = ''; const two = at(5, 5); $('p').remove(); [one, two, at(5, 5)].join(' ')", "cover>html p>cover>html cover>html" },
         // A text in it is found there.
-        .{ "show(cover + pop('p', '', 'menu')); $('p').showPopover(); const c = document.caretPositionFromPoint(5, 5); c.offsetNode.data", "menu" },
+        .{ "show(cover + pop('p', '', '<b id=m>menu</b>')); $('p').showPopover(); at(5, 5)", "m>p>cover>html" },
     });
 }
 
@@ -72,7 +73,7 @@ fn around() !void {
         .{ "['transform:translate(50px,60px)', 'contain:paint;position:absolute;left:70px;top:70px', 'position:fixed;left:7px;top:7px'].map(s => { show(`<div style=\"${s};width:10px;height:10px\">` + pop('p', 'left:100px') + '</div>'); $('p').showPopover(); return box('p') + ' ' + at(110, 5).split('>')[0]; }).join(' ')", "100,0,50,50 p 100,0,50,50 p 100,0,50,50 p" },
         .{ "show('<div id=c style=\"overflow:auto;width:100px;height:100px\"><p style=\"height:500px\"></p>' + pop('p', 'left:200px') + '</div>'); $('p').showPopover(); $('c').scrollTop = 200; [box('p'), at(210, 5).split('>')[0], $('c').scrollHeight].join(' ')", "200,0,50,50 p 500" },
         // `position: absolute` is in the page's own block, not in the box around it: it scrolls with the page, which scrolls to it.
-        .{ "globalThis.tall = '<p style=\"height:3000px\"></p>'; show(tall + '<div style=\"position:relative;margin-left:50px\">' + pop('p', 'position:absolute;left:20px;top:300px') + '</div>'); $('p').showPopover(); const one = box('p'); scrollTo(0, 100); [one, box('p'), at(25, 205).split('>')[0]].join(' ')", "20,300,50,50 20,200,50,50 p" },
+        .{ "show(tall + '<div style=\"position:relative;margin-left:50px\">' + pop('p', 'position:absolute;left:20px;top:300px') + '</div>'); $('p').showPopover(); const one = box('p'); scrollTo(0, 100); [one, box('p'), at(25, 205).split('>')[0]].join(' ')", "20,300,50,50 20,200,50,50 p" },
         .{ "show('<div id=c style=\"position:relative;overflow:hidden;width:100px;height:100px\">' + pop('p', 'position:absolute;top:5000px') + '</div>'); $('p').showPopover(); const one = [document.documentElement.scrollHeight, $('c').scrollHeight]; $('p').style.position = 'fixed'; [...one, document.documentElement.scrollHeight === innerHeight].join()", "5050,100,true" },
         .{ "show('<div style=\"position:fixed;left:5px;top:5px;width:90px;height:90px\">' + pop('p', 'position:absolute;top:40px') + '</div>' + tall); $('p').showPopover(); scrollTo(0, 30); [box('p'), at(1, 11).split('>')[0]].join(' ')", "0,10,50,50 p" },
         .{ "show('<div style=\"position:relative;width:100px;height:100px\">' + pop('p', 'position:absolute;width:50%;height:50%') + '</div>'); $('p').showPopover(); const r = $('p').getBoundingClientRect(); [r.width * 2 === document.documentElement.clientWidth, r.height * 2 === innerHeight].join()", "true,true" },
