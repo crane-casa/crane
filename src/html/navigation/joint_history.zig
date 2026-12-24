@@ -991,7 +991,8 @@ pub const JointHistory = struct {
     /// one that has what the window shows: the late page's own, ahead of the step,
     /// or for a way forward the one before it. When others were shown something
     /// since that way forward began, its entries go ahead of that. False when no
-    /// step has it, for another page is late as well, or another apply runs.
+    /// step has it: the traversal changed another frame too, and that one's page has
+    /// come or is late as well; or when another apply runs.
     fn stays(self: *JointHistory, navigable: u64) bool {
         const shown = self.lateEntry(navigable) orelse return false;
         const now = self.entryAt(navigable, self.current_step) orelse return false;
@@ -1007,10 +1008,11 @@ pub const JointHistory = struct {
             self.current_step = next.step - 1;
             return true;
         }
+        const steps = &self.entries.steps;
+        if (steps.items[steps.items.len - 1].step > self.current_step) return false;
         while (self.entryAfter(navigable, shown)) |entry| {
             if (entry.step > self.current_step) break;
-            const last = self.entries.steps.items[self.entries.steps.items.len - 1].step;
-            self.entries.setStep(entry, last + 1);
+            self.entries.setStep(entry, steps.items[steps.items.len - 1].step + 1);
         }
         return true;
     }
@@ -1130,10 +1132,10 @@ pub const JointHistory = struct {
     /// `navigable`'s entry as its document's own steps read it - History's
     /// state and scroll restoration, the navigation API's current entry, the
     /// entry a reload or a navigation replaces: its latest pending entry,
-    /// which a synchronous navigation made active, else its listed current
-    /// entry (`listedCurrentEntry`).
+    /// which a synchronous navigation made active; the one that it shows still, when
+    /// it is late (`held`); else its listed current entry (`listedCurrentEntry`).
     pub fn currentEntry(self: *JointHistory, navigable: u64) ?*Entry {
-        return self.lastPending(navigable) orelse self.listedCurrentEntry(navigable);
+        return self.lastPending(navigable) orelse self.lateEntry(navigable) orelse self.listedCurrentEntry(navigable);
     }
 
     /// `navigable`'s active session history entry: its latest pending entry
@@ -1142,7 +1144,7 @@ pub const JointHistory = struct {
     /// document (`keepActiveEntry`) - then the entry it still displays. The
     /// navigation API's current entry is this one.
     pub fn activeEntry(self: *JointHistory, navigable: u64) ?*Entry {
-        if (self.lastPending(navigable)) |entry| return entry;
+        if (self.lastPending(navigable) orelse self.lateEntry(navigable)) |entry| return entry;
         const current = self.listedCurrentEntry(navigable);
         return self.keptFor(navigable, current) orelse current;
     }

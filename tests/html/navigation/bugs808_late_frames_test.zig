@@ -355,7 +355,15 @@ const Model = struct {
     /// not when the page of another frame has come that was to change with it, and
     /// changed first.
     fn hasPlaceFor(self: *const Model, n: usize) bool {
-        return self.late[n].? < self.current or self.stepAhead(n) != null;
+        if (self.late[n].? > self.current) return self.stepAhead(n) != null;
+        return self.current + 1 == self.steps.items.len or std.meta.eql(self.window, self.steps.items[self.beforeNext(n)]);
+    }
+
+    /// The last step before `n`'s next page, from the one that it shows on.
+    fn beforeNext(self: *const Model, n: usize) usize {
+        var next = self.late[n].? + 1;
+        while (self.steps.items[next][n] == self.window[n]) next += 1;
+        return next - 1;
     }
 
     /// The step is the one that has what the window shows.
@@ -367,10 +375,8 @@ const Model = struct {
         }
         // On its way forward: its pages from there on are ahead as they were, or
         // come after what the others were shown since.
-        var first = own + 1;
-        while (self.steps.items[first][n] == self.window[n]) first += 1;
-        var with = self.steps.items[self.current];
-        with[n] = self.window[n];
+        const first = self.beforeNext(n) + 1;
+        const with = self.window;
         if (std.meta.eql(with, self.steps.items[first - 1])) {
             self.current = first - 1;
             return;

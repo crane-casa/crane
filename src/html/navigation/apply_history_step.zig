@@ -523,7 +523,7 @@ pub const ApplyItem = struct {
             const shown = late orelse current;
             const same_document = !reload_pending and shown.document_state == target_entry.document_state and
                 target_entry.document != null and target_entry.document == bc.getActiveDocument();
-            const displayed = late orelse history.activeEntry(bc.id) orelse current;
+            const displayed = history.activeEntry(bc.id) orelse current;
             const old_url = try allocator.dupe(u8, displayed.url);
             self.changes.append(allocator, .{
                 .navigable = bc.id,
