@@ -5593,6 +5593,30 @@ pub inline fn traceWrapperOf(tracer: *Tracer, instance: *Instance) void {
     impl.traceWrapperOf(tracer, instance);
 }
 
+/// `instance`, a platform object that is no node, gets its relevant realm's
+/// wrapper if it has none - an object that native code makes for script has none
+/// yet, one that a constructor made has - and a walk of native objects names
+/// that one to the collector (`traceWrapperOf`, inside a trace_held_nodes hook)
+/// for as long as script may ask for the object again: a style sheet's rule,
+/// which script reads from the sheet. So what is on the wrapper is on it at the
+/// next look, whoever wrote it. A full collection keeps the wrapper where the walk comes
+/// by, whatever edges the binding draws from it; a young one, which walks
+/// nothing, drops it only while script cannot tell it from a new one. The
+/// object is its wrapper's from here, and a holder that names it asks before
+/// it hands it out again whether the collector took that
+/// (instance_lifecycle.isWrapperCollected). On an error it has none, and is
+/// the caller's as before.
+///
+/// Blink: a rule's object is a traced Member of its sheet's
+/// (CSSStyleSheet::child_rule_cssom_wrappers_), and its wrapper a droppable
+/// reference of it. V8: the record's traced reference, from the start - a new
+/// object's is a handle that V8 asks nothing of and no walk can trace
+/// (young_objects.zig). JavaScriptCore, QuickJS and the test adapter drop no
+/// wrapper in a young collection, and none of their walks is there yet.
+pub inline fn wrapForWalk(instance: *Instance) Error!void {
+    return impl.wrapForWalk(instance);
+}
+
 /// Inside runtime.lifetime's `traceTree` hook - and its `dyingWith` hook,
 /// at the end of the same collection's marking, with the same set: a root
 /// the walk kept answers false there, and each tree of the dead is taken

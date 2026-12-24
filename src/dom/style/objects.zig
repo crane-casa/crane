@@ -5,25 +5,35 @@
 //! their object for identity (`style.sheet === document.styleSheets[0]`,
 //! `cssRules[0] === cssRules[0]`).
 //!
-//! Blink keeps these by tracing, and so does this (engine.traceChild: edges,
-//! never roots):
+//! Blink keeps these by tracing: a style element its sheet's object
+//! (StyleElement, LinkStyle: sheet_), that the object of each of its rules
+//! (CSSStyleSheet's child_rule_cssom_wrappers_, a group rule's object
+//! likewise), a rule's object its parent's (CSSRule::Trace visits parent_),
+//! an @import rule's its sheet's (style_sheet_) and that its rule's
+//! (owner_rule_). So whoever reaches one of them reaches them all, until a
+//! rule is removed or the sheet's element lets it go.
 //!
-//! - a style or link element keeps its sheet's object (StyleElement /
-//!   LinkStyle trace their sheet_), until the sheet is removed;
-//! - a sheet object keeps its CSSRuleList and its MediaList (the generated
-//!   [SameObject] edges), and the object of each of its rules a rule list
-//!   handed out (CSSStyleSheet's child_rule_cssom_wrappers_; a group rule's
-//!   object likewise); a rule list keeps the object whose rules it lists
-//!   (StyleSheetCSSRuleList traces style_sheet_), and a rule object keeps its
-//!   parent's (CSSRule::Trace visits parent_) - until the rule is removed;
-//! - an @import rule's object keeps its sheet's (CSSImportRule traces
-//!   style_sheet_).
+//! Here that is what is said, once: THE OBJECTS OF A SHEET LIVE TOGETHER
+//! (`traceSheet`). While the collector reaches one of them, or the document
+//! whose element owns the sheet, it is told of all there are, of the sheets
+//! that it imports and of the one that imports it: by the models, which name
+//! their objects, and with no edge drawn between two of them. A sheet's object
+//! had one private property for each of its rules' objects, and each of those
+//! one back: 17,000 instructions for a rule that a script looked at (Chrome:
+//! 12,000 with its declarations), and an object with a private property is one
+//! that no young collection drops, so all of them stayed as long as the sheet.
 //!
-//! An element script never touched can be reached through
-//! document.styleSheets; it is wrapped first, so its edge is drawn on a
-//! wrapper the tree keeps, never held strongly while it waits for one
-//! (same_object.zig: a hold on an unwrapped owner is a root that can keep a
-//! realm alive).
+//! So an object that script let go of goes with the next young collection, and
+//! the next look makes another: nobody can tell, unless script put something
+//! on it, and then the engine keeps it for this walk to name
+//! (engine.wrapForWalk).
+//!
+//! The object of a style rule's declarations, `rule.style`, is one of them
+//! (`declarationsObject`), and so is a sheet's `cssRules` (`sheetRules`). What
+//! hangs from one of them alone - a group rule's `cssRules`, a MediaList,
+//! another rule's `style` - is tied to it by edges of its own (the generated
+//! [SameObject] attributes'), which keep the one it hangs from too: V8 drops
+//! no wrapper that has one written on it.
 //!
 //! Spec: https://drafts.csswg.org/cssom-1/#the-cssstylesheet-interface
 //! Spec: https://drafts.csswg.org/cssom-1/#the-cssrule-interface
@@ -37,12 +47,11 @@ const rules_mod = @import("rules.zig");
 
 const SheetRecord = sheet_mod.SheetRecord;
 const Rule = rules_mod.Rule;
+const hooks = @import("hooks.zig");
 
 /// The traced slots, in the "CSSOM:" namespace.
 pub const slots = struct {
-    pub const sheet: engine.TracedSlot = .{ .name = "CSSOM:sheet" };
     pub const parent: engine.TracedSlot = .{ .name = "CSSOM:parent" };
-    pub const style_sheet: engine.TracedSlot = .{ .name = "CSSOM:styleSheet" };
     pub const parent_rule: engine.TracedSlot = .{ .name = "CSSOM:parentRule" };
     pub const font_feature_map_owner: engine.TracedSlot = .{ .name = "CSSOM:fontFeatureMapOwner" };
 
@@ -56,31 +65,181 @@ pub const slots = struct {
             .styleset => "CSSOM:fontFeature:styleset",
         } };
     }
+};
 
-    /// A rule list's slot for the object of `rule`.
-    pub fn rule(buffer: []u8, model: *const Rule) engine.TracedSlot {
-        return .{ .name = std.fmt.bufPrint(buffer, "CSSOM:rule:{x}", .{@intFromPtr(model)}) catch "CSSOM:rule" };
+/// What an object of a rule's or of a sheet's keeps, in its own state, where it stays until the object goes: a rule's own (`Rule.object`), the one
+/// of its declarations (`Rule.style_object`), or the list of a sheet's rules (`SheetRecord.list`). The rule or the sheet names it there, for there
+/// to be one, and the sheet that it is of names it among all of its objects (`SheetRecord.views`).
+pub const View = struct {
+    instance: *runtime.Instance,
+    /// Held; null for a sheet's list.
+    rule: ?*Rule,
+    /// The sheet, held; null once the rule was removed, and for one that never was in any.
+    record: ?*SheetRecord = null,
+    /// Where it is in `record.views`.
+    at: u32 = 0,
+
+    pub const Of = enum { rule, declarations };
+
+    /// Of `instance`, which is being made for `rule`.
+    pub fn begin(self: *View, instance: *runtime.Instance, rule: *Rule, comptime of: Of) !void {
+        self.* = .{ .instance = instance, .rule = rule };
+        if (rule.sheet()) |record| try self.enterSheet(record);
+        rule.ref();
+        switch (of) {
+            .rule => rule.object = self,
+            .declarations => rule.style_object = self,
+        }
+    }
+
+    /// Of `instance`, which is being made for the list of `record`'s rules.
+    pub fn beginList(self: *View, instance: *runtime.Instance, record: *SheetRecord) !void {
+        self.* = .{ .instance = instance, .rule = null };
+        try self.enterSheet(record);
+        record.list = self;
+    }
+
+    pub fn end(self: *View) void {
+        const held = self.rule;
+        if (held) |rule| {
+            if (rule.object == self) rule.object = null;
+            if (rule.style_object == self) rule.style_object = null;
+        } else if (self.record) |record| {
+            if (record.list == self) record.list = null;
+        }
+        self.leaveSheet();
+        if (held) |rule| rule.unref();
+    }
+
+    fn enterSheet(self: *View, record: *SheetRecord) !void {
+        // Each of them leads to the sheet's own, which a constructor made as it makes any other.
+        if (!record.object_is_named) if (record.object.get()) |object| if (engine.hasWrapper(object)) {
+            try engine.wrapForWalk(object);
+            record.object_is_named = true;
+        };
+        self.at = @intCast(record.views.items.len);
+        try record.views.append(record.allocator, self);
+        record.ref();
+        self.record = record;
+    }
+
+    fn leaveSheet(self: *View) void {
+        const record = self.record orelse return;
+        self.record = null;
+        const views = &record.views;
+        _ = views.swapRemove(self.at);
+        if (self.at < views.items.len) views.items[self.at].at = self.at;
+        if (views.items.len == 0) views.clearAndFree(record.allocator);
+        record.unref();
     }
 };
 
-/// The CSSStyleSheet object of `record`, made now (in `realm`) if it has
-/// none. Its owner element, if any, keeps it.
-pub fn sheetObject(record: *SheetRecord, realm: runtime.Context) anyerror!*runtime.Instance {
-    if (record.object.get()) |object| return object;
-    const object = try interfaces.CSSStyleSheet.initWith(realm.allocator, realm, .{ .sheet_record = record });
-    record.object.set(object);
-    if (record.owner_node) |owner| keepFrom(owner, object, slots.sheet);
+/// The object of `view`, unless the collector took its wrapper: that one waits for its end, and the next look makes another.
+pub inline fn offered(view: ?*const View) ?*runtime.Instance {
+    const its = view orelse return null;
+    return if (runtime.instance_lifecycle.isWrapperCollected(its.instance)) null else its.instance;
+}
+
+/// `object`, which was made for script just now, with its wrapper: that owns it, as the model that names it does not.
+fn forScript(object: *runtime.Instance) engine.Error!*runtime.Instance {
+    engine.wrapForWalk(object) catch |err| {
+        runtime.gc.releaseFreshResult(object);
+        return err;
+    };
     return object;
 }
 
+/// The CSSStyleSheet object of `record`, made now (in `realm`) if it has
+/// none.
+pub fn sheetObject(record: *SheetRecord, realm: runtime.Context) anyerror!*runtime.Instance {
+    if (record.object.get()) |object| return object;
+    const object = try forScript(try interfaces.CSSStyleSheet.initWith(realm.allocator, realm, .{ .sheet_record = record }));
+    record.object.set(object);
+    record.object_is_named = true;
+    // From here the document's walk asks its sheets for their objects.
+    if (documentOfSheet(record)) |document| if (hooks.engineOf(document)) |its| {
+        its.names_sheet_objects = true;
+    };
+    return object;
+}
+
+/// The CSSRuleList of `record`'s rules, `cssRules` of its object, made now (in
+/// `realm`) if it has none.
+pub fn sheetRules(record: *SheetRecord, realm: runtime.Context) anyerror!*runtime.Instance {
+    if (offered(record.list)) |list| return list;
+    return forScript(try interfaces.CSSRuleList.initWith(realm.allocator, realm, .{ .rules_of = sheet_mod.RulesOf{ .sheet = record } }));
+}
+
+/// The document whose style engine has the element that owns `record`'s sheet, or the one that imports it: null for a constructed sheet, and
+/// for one whose element let it go.
+fn documentOfSheet(record: *SheetRecord) ?*runtime.Instance {
+    const top = switch (topOf(record)) {
+        .sheet => |sheet| sheet,
+        .rule => return null,
+    };
+    return interfaces.Node.get_ownerDocument(top.owner_node orelse return null) catch null;
+}
+
+/// What leads to the objects of a sheet: the sheet that no other imports, or a rule that was removed, which no sheet has.
+const Top = union(enum) { sheet: *SheetRecord, rule: *Rule };
+
+fn topOf(record: *SheetRecord) Top {
+    return if (record.owner_rule) |rule| topOfRule(rule) else .{ .sheet = record };
+}
+
+fn topOfRule(rule: *Rule) Top {
+    var top = rule;
+    while (true) {
+        while (top.parent_rule) |parent| top = parent;
+        const record = top.parent_sheet orelse return .{ .rule = top };
+        top = record.owner_rule orelse return .{ .sheet = record };
+    }
+}
+
+/// The collector reached an object of `record`'s sheet, or the document whose element owns it: the wrappers of all of the sheet's objects are
+/// kept, of those that it imports and of the one that imports it. Once for them all in a collection. In the collector's atomic pause
+/// (runtime.VTable.trace_held_nodes): reads only.
+pub fn traceSheet(record: *SheetRecord, tracer: *engine.Tracer) void {
+    traceFrom(topOf(record), tracer);
+}
+
+/// `traceSheet` from the object of `rule`.
+pub fn traceRule(rule: *Rule, tracer: *engine.Tracer) void {
+    traceFrom(topOfRule(rule), tracer);
+}
+
+fn traceFrom(top: Top, tracer: *engine.Tracer) void {
+    switch (top) {
+        // Most sheets of a page of many were never asked for an object: no note is taken of those.
+        .sheet => |record| if (mayHaveObjects(record) and engine.traceVisitOnce(tracer, record)) traceRecord(record, tracer),
+        .rule => |rule| if (engine.traceVisitOnce(tracer, rule)) traceRemoved(rule, tracer),
+    }
+}
+
+fn mayHaveObjects(record: *const SheetRecord) bool {
+    return record.object.instance != null or record.views.items.len != 0 or record.import_slots.items.len != 0;
+}
+
+fn traceRecord(record: *SheetRecord, tracer: *engine.Tracer) void {
+    if (record.object.get()) |object| engine.traceWrapperOf(tracer, object);
+    for (record.views.items) |view| engine.traceWrapperOf(tracer, view.instance);
+    for (record.import_slots.items) |slot| if (slot) |rule| if (rule.data.import.child) |child| traceRecord(child, tracer);
+}
+
+/// A removed rule, and those in it: few, and on no sheet's list.
+fn traceRemoved(rule: *Rule, tracer: *engine.Tracer) void {
+    for ([_]?*const View{ rule.object, rule.style_object }) |view| if (view) |its| engine.traceWrapperOf(tracer, its.instance);
+    if (rule.data == .import) if (rule.data.import.child) |child| traceRecord(child, tracer);
+    if (rule.children()) |list| for (list.items) |child| traceRemoved(child, tracer);
+}
+
 /// The CSSRule object of `rule`, made now (in `realm`) if it has none, of
-/// the interface its kind is. It keeps its parent's object, while it has a
-/// parent.
+/// the interface its kind is.
 pub fn ruleObject(rule: *Rule, realm: runtime.Context) anyerror!*runtime.Instance {
-    if (rule.object.get()) |object| return object;
+    if (offered(rule.object)) |object| return object;
     const args = .{ .css_rule = rule };
     const a = realm.allocator;
-    const object = try switch (rule.kind()) {
+    return forScript(try switch (rule.kind()) {
         .style => interfaces.CSSStyleRule.initWith(a, realm, args),
         .nested_declarations => interfaces.CSSNestedDeclarations.initWith(a, realm, args),
         .container => interfaces.CSSContainerRule.initWith(a, realm, args),
@@ -105,40 +264,36 @@ pub fn ruleObject(rule: *Rule, realm: runtime.Context) anyerror!*runtime.Instanc
         .view_transition => interfaces.CSSViewTransitionRule.initWith(a, realm, args),
         .function => interfaces.CSSFunctionRule.initWith(a, realm, args),
         .function_declarations => interfaces.CSSFunctionDeclarations.initWith(a, realm, args),
-    };
-    rule.object.set(object);
-    // traced-edges: leak-shape: CSSOM objects are named by their models only through generation ObjectLinks, for identity (the file comment), so a lost edge loses identity, never reads a freed object
-    if (try parentObject(rule, realm)) |parent| engine.traceChild(object, parent, slots.parent);
-    return object;
+    });
 }
 
-/// The object of `rule`'s parent CSS rule, or else of its parent CSS style
-/// sheet; null for a removed rule.
-pub fn parentObject(rule: *Rule, realm: runtime.Context) anyerror!?*runtime.Instance {
-    if (rule.parent_rule) |parent| return try ruleObject(parent, realm);
-    if (rule.parent_sheet) |record| return try sheetObject(record, realm);
-    return null;
+/// The object of the declarations of `rule`, a style rule, made now (in
+/// `realm`) if it has none.
+pub fn declarationsObject(rule: *Rule, realm: runtime.Context) anyerror!*runtime.Instance {
+    if (offered(rule.style_object)) |object| return object;
+    return forScript(try interfaces.CSSStyleProperties.initWith(realm.allocator, realm, .{ .rule_block_of = rule }));
 }
 
-/// `rule` is being removed from its list ("remove a CSS rule" steps 5-6):
-/// its parent's object no longer keeps its object, nor it its parent's, and
-/// it has no parents.
+/// `rule` is being removed from its list ("remove a CSS rule" steps 5-6): it
+/// has no parents, and its object and those of its own rules live together from
+/// here, without the sheet's.
 pub fn ruleRemoved(rule: *Rule) void {
     @import("font_loading.zig").disconnectRule(rule);
-    if (rule.object.get()) |object| {
-        const parent: ?*runtime.Instance = if (rule.parent_rule) |p| p.object.get() else if (rule.parent_sheet) |p| p.object.get() else null;
-        if (parent) |p| {
-            var buffer: [48]u8 = undefined;
-            engine.forgetTracedChild(p, slots.rule(&buffer, rule));
-        }
-        engine.forgetTracedChild(object, slots.parent);
-    }
+    const record = rule.sheet();
     rule.parent_rule = null;
     rule.parent_sheet = null;
+    if (record) |sheet| if (sheet.views.items.len != 0) leaveSheet(rule);
 }
 
-/// `owner` - an element, a rule object - keeps `child` in `slot`. An owner
-/// script has not wrapped yet is wrapped first (see the file comment).
+fn leaveSheet(rule: *Rule) void {
+    for ([_]?*View{ rule.object, rule.style_object }) |view| if (view) |its| its.leaveSheet();
+    if (rule.children()) |list| for (list.items) |child| leaveSheet(child);
+}
+
+/// `owner` - a rule object, a declaration, an element's typed style map - keeps
+/// `child` in `slot`. An owner script has not wrapped yet is wrapped first: an
+/// edge that waits for its owner's wrapper holds the child strongly, and can
+/// keep a realm alive (same_object.zig).
 pub fn keepFrom(owner: *runtime.Instance, child: *runtime.Instance, slot: engine.TracedSlot) void {
     if (!engine.hasWrapper(owner)) {
         const held = engine.retainValue(owner.ctx, .{ .instance = owner }) catch return;
@@ -148,37 +303,13 @@ pub fn keepFrom(owner: *runtime.Instance, child: *runtime.Instance, slot: engine
     engine.traceChild(owner, child, slot);
 }
 
-/// The style or link element `owner` let its sheet go ("remove a CSS style
-/// sheet"): it no longer keeps the sheet's object.
-pub fn ownerReleased(owner: *runtime.Instance) void {
-    engine.forgetTracedChild(owner, slots.sheet);
-}
-
-/// A new CSSRuleList of `of`, for `owner` - the sheet or group rule object
-/// whose cssRules it is - which it keeps.
-pub fn ruleList(of: sheet_mod.RulesOf, owner: *runtime.Instance) !*runtime.Instance {
-    const list = try newRuleList(of, owner);
+/// A new CSSRuleList of the rules in `rule`, for its object `owner`, whose
+/// cssRules it is and which it keeps.
+pub fn ruleList(rule: *Rule, owner: *runtime.Instance) !*runtime.Instance {
+    const list = try interfaces.CSSRuleList.initWith(owner.ctx.allocator, owner.ctx, .{ .rules_of = sheet_mod.RulesOf{ .rule = rule } });
     // traced-edges: leak-shape: a rule list reads its rules through its model (RulesOf), never through its owner object, so a lost edge loses the owner's identity, never reads a freed object
     engine.traceChild(list, owner, slots.parent);
     return list;
-}
-
-/// `ruleList` for a getter that ties the two itself (a sheet's `cssRules`; dom.same_object_cache.madeInFields).
-pub fn newRuleList(of: sheet_mod.RulesOf, owner: *runtime.Instance) !*runtime.Instance {
-    return interfaces.CSSRuleList.initWith(owner.ctx.allocator, owner.ctx, .{ .rules_of = of });
-}
-
-/// The object of `rule`, a rule a CSSRuleList of `realm` hands out: kept by
-/// its parent's object (Blink's child_rule_cssom_wrappers_ on CSSStyleSheet
-/// and CSSGroupingRule), until the rule is removed.
-pub fn listRuleObject(realm: runtime.Context, rule: *Rule) !*runtime.Instance {
-    const object = try ruleObject(rule, realm);
-    if (try parentObject(rule, realm)) |parent| {
-        var buffer: [48]u8 = undefined;
-        // traced-edges: leak-shape: a rule's object is named by its rule only through a generation ObjectLink (the file comment), so a lost edge loses identity, never reads a freed object
-        engine.traceChild(parent, object, slots.rule(&buffer, rule));
-    }
-    return object;
 }
 
 /// HTML "associated Document" of `realm`'s global object, when it is a

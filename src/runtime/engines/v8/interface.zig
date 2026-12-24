@@ -6022,6 +6022,8 @@ pub fn V8Interface(comptime Interface: type) type {
             null
         else if (direct_item_of) |Definer| if (direct_members.givesText(@field(Definer, direct_members.declarationOf(indexed_getter_name.?))))
             list_arrays.Texts(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)))
+        else if (direct_members.givesObject(@field(Definer, direct_members.declarationOf(indexed_getter_name.?))))
+            list_arrays.Items(Interface, is_held_view)
         else
             list_arrays.Nodes(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?)) else list_arrays.Items(Interface, is_held_view);
 

@@ -4112,6 +4112,7 @@ pub fn generateNamespace(
         }
         any_direct = true;
         try w.print("    pub const direct_{s} = {s}_impl.direct_{s};\n", .{ entry.member, namespace.name, entry.member });
+        if (entry.second_overload) try w.print("    pub const direct_{s}__1 = {s}_impl.direct_{s}__1;\n", .{ entry.member, namespace.name, entry.member });
     }
 
     try w.writeAll("};\n");

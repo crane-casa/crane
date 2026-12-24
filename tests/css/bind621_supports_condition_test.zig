@@ -49,6 +49,8 @@ test "a comment before a condition is no part of it" {
         .{ "/**/display: grid", true },
         .{ "/**/display: nope", false },
         .{ "display/**/: grid", true },
+        .{ "(--x: a !important/**/)", true },
+        .{ "(--x: a !important/**/", true },
     }) |row| {
         errdefer std.debug.print("`{s}`\n", .{row[0]});
         try testing.expectEqual(row[1], supports.supportsCondition(testing.allocator, row[0], null, null));
