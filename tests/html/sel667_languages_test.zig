@@ -45,13 +45,13 @@ fn languagesRead() !void {
     try testing.expect(counts.languages_read <= 4 * elements);
     try testing.expect(counts.languages_read >= 1);
 
-    // One element's style, read by itself: the walk up from it, once.
-    try check(page, "const last = [...document.querySelectorAll('i')].pop(); last.title = 'z'; getComputedStyle(last).orphans; last.className = 'other';");
+    // One element's style, read by itself after its class changed to one that a rule names: the walk up from it, once.
+    try check(page, "const last = [...document.querySelectorAll('i')].pop(); getComputedStyle(last).orphans; last.className = 'p7';");
     counts = .{};
     {
         const counting = dom.work_counts.overrideForTest(&counts);
         defer counting.restore();
-        try check(page, "const last = [...document.querySelectorAll('i')].pop(); if (getComputedStyle(last).orphans !== '5') return 'no language';");
+        try check(page, "const last = [...document.querySelectorAll('i')].pop(); if (getComputedStyle(last).orphans !== '5' || getComputedStyle(last).top !== '7px') return 'no language';");
     }
     const deep = 13;
     if (counts.languages_read > 2 * deep) std.debug.print("one element's read: {d} looked through for a language\n", .{counts.languages_read});
