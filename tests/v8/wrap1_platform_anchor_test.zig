@@ -262,7 +262,7 @@ const non_node_names = [_][]const u8{ "made", "url", "event", "disguised", "rela
 /// holds the link's value.
 const non_node_wrappers_use_object_wrap = true;
 
-test "a non-node platform object's wrapper has no internal field but for an edge, and the binding's read finds its instance" {
+test "a non-node platform object's wrapper has no internal field but for an edge and its record's name, and the binding's read finds its instance" {
     const page = try Page.open();
     defer page.close();
     try page.run(objects);
@@ -271,12 +271,13 @@ test "a non-node platform object's wrapper has no internal field but for an edge
     for ([_][]const u8{ "doc", "div" } ++ non_node_names, 0..) |name, index| {
         // A node's wrapper has had no field since the wrapper redesign's P4; every other wrapper since the link. An Event's
         // has one again, for the wrapper of a target that is no node (dom.event_dispatch `target_slot`; GitHub #873), and a URL's and
-        // its query object's have one each for the other's (GitHub #950).
+        // its query object's have one each for the other's (GitHub #950). Behind those each has one for the name that leads to
+        // its record while it has no anchor (engines/v8/young_objects.zig; GitHub #650).
         const is_node = index < 2;
         const has_edge = for ([_][]const u8{ "made", "event", "url", "disguised", "params" }) |tied| {
             if (std.mem.eql(u8, name, tied)) break true;
         } else false;
-        const expected: c_int = if (has_edge) 1 else if (is_node or non_node_wrappers_use_object_wrap) 0 else 1;
+        const expected: c_int = @as(c_int, if (has_edge) 1 else if (is_node or non_node_wrappers_use_object_wrap) 0 else 1) + @intFromBool(!is_node and @import("v8").young_objects.enabled);
         var source: [64]u8 = undefined;
         const got = try page.evalOwned(try std.fmt.bufPrint(&source, "o.{s}", .{name}));
         defer got.release();
@@ -343,13 +344,17 @@ test "members still reach their receivers' and arguments' instances, a proxy's t
     );
 }
 
-test "a kept holder of nodes costs one cppgc object, as a plain platform object does" {
+/// Whether an object has its anchor only when something needs it (young_objects.zig): one that holds no node and no value for script has none.
+const anchored_when_needed = @import("v8").young_objects.enabled;
+
+test "a kept holder of nodes costs one cppgc object, and an object that holds nothing for script none" {
     // Per kept wrapper on the agent's C++ heap today: V8's slot wrapper for the field (24 B), and for a holder
     // of nodes wr1's HolderAnchor beside it (32 B): 56 B. With the link the anchor is the one object: 24 B
     // {vptr, instance}, 32 B for a holder {vptr, instance, generation}. Lane lean1 gave every platform anchor, a
     // holder's too, 8 B more for the [SameObject] owner it was last linked to ([ruling lean1-10]); lane bind621
     // moved that word into the wrapper cache's record of the wrapper (v8_wrapper.cpp CraneWrapperCell::
-    // same_object_owner), so an anchor is 24 B with its cppgc header again and the record 8 B more.
+    // same_object_owner), so an anchor is 24 B with its cppgc header again and the record 8 B more. Since December
+    // 2026 an object has one when something asks it (young_objects.zig): a full collection asks the holder's.
     const page = try Page.open();
     defer page.close();
     try page.run(objects);
@@ -358,8 +363,8 @@ test "a kept holder of nodes costs one cppgc object, as a plain platform object 
     const holder_least: f64 = if (non_node_wrappers_use_object_wrap) 16.0 else 58.0;
     const holder_most: f64 = if (non_node_wrappers_use_object_wrap) 34.0 else 66.0;
     const kinds = [_]struct { name: []const u8, make: []const u8, least: f64, most: f64 }{
-        .{ .name = "createEvent's Event (a plain platform object)", .make = "o.keep.push(doc2.createEvent('Event'))", .least = 16.0, .most = 26.0 },
-        .{ .name = "a constructed URLSearchParams (a plain platform object)", .make = "o.keep.push(new URLSearchParams('a=b'))", .least = 16.0, .most = 26.0 },
+        .{ .name = "createEvent's Event (it may hold a target)", .make = "o.keep.push(doc2.createEvent('Event'))", .least = 16.0, .most = 26.0 },
+        .{ .name = "a constructed URLSearchParams (a plain platform object)", .make = "o.keep.push(new URLSearchParams('a=b'))", .least = if (anchored_when_needed) 0 else 16.0, .most = if (anchored_when_needed) 1 else 26.0 },
         .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .least = holder_least, .most = holder_most },
     };
     var wrong: usize = 0;
@@ -377,18 +382,20 @@ test "a kept holder of nodes costs one cppgc object, as a plain platform object 
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
-test "a kept non-node wrapper is a 16-byte object on V8's heap, an Event's one of 24, and a rectangle one of 56 with nothing beside it" {
+test "a kept non-node wrapper is a 24-byte object on V8's heap, an Event's one of 32, and a rectangle one of 56 with nothing beside it" {
     // 12 B of header and the 4 B CppHeap pointer handle (Blink's wrapper: design 1.1); an internal field is 8
-    // more, which an Event has for its target and a URLSearchParams for its URL (above). A DOMRect has five: what says that it is
+    // more: the last one has the name of the object's record (young_objects.zig), in place of an anchor's 24 and an entry's 8,
+    // and an Event has one for its target, a URLSearchParams one for its URL (above). A DOMRect has five: what says that it is
     // one, and its four numbers, which are its whole state (GitHub #1041, engines/v8 number_objects.zig). Kept in an array made at
     // its full length before the first reading, so the difference between the readings is the wrappers alone.
     const page = try Page.open();
     defer page.close();
     const n = 20000;
+    const name: f64 = if (anchored_when_needed) 8 else 0;
     const kinds = [_]struct { make: []const u8, bytes: f64, alone: bool = false }{
-        .{ .make = "new EventTarget()", .bytes = if (non_node_wrappers_use_object_wrap) 16 else 24 },
-        .{ .make = "new URLSearchParams('a=b')", .bytes = 24 },
-        .{ .make = "new Event('x')", .bytes = 24 },
+        .{ .make = "new EventTarget()", .bytes = name + @as(f64, if (non_node_wrappers_use_object_wrap) 16 else 24) },
+        .{ .make = "new URLSearchParams('a=b')", .bytes = name + 24 },
+        .{ .make = "new Event('x')", .bytes = name + 24 },
         // Small integers: another number is a box of 12 B more.
         .{ .make = "new DOMRect(1, 2, 3, 4)", .bytes = 56, .alone = true },
     };
@@ -512,6 +519,23 @@ const KeptShape = struct {
     handles_most: f64,
     /// The entries of the wrapper cache: one, or none for an object that no cache knows of.
     entries: f64 = 1,
+    /// Its object holds no node and no value for script: it has no anchor, and a weak handle in place of a traced one
+    /// (young_objects.zig). A full collection has its anchor made for any other.
+    holds_nothing: bool = false,
+
+    const anchor_bytes = 24;
+
+    fn cppLeast(shape: KeptShape) f64 {
+        return if (anchored_when_needed and shape.holds_nothing) shape.cpp_least - anchor_bytes else shape.cpp_least;
+    }
+
+    fn cppMost(shape: KeptShape) f64 {
+        return if (anchored_when_needed and shape.holds_nothing) shape.cpp_most - anchor_bytes else shape.cpp_most;
+    }
+
+    fn handlesMost(shape: KeptShape) f64 {
+        return if (anchored_when_needed and shape.holds_nothing) @max(shape.handles_most, 32.5) else shape.handles_most;
+    }
 };
 
 /// Every wrapper shape the binding makes for a non-node platform object (lesson
@@ -522,10 +546,10 @@ const KeptShape = struct {
 /// the hold it is kept by is one more traced reference. Nor are its childNodes and its children.
 const kept_shapes = [_]KeptShape{
     .{ .name = "Event (a constructor's receiver; born with an own property: a weak handle)", .make = "o.keep.push(new Event('x'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 32.5 },
-    .{ .name = "URLSearchParams (a constructor's receiver)", .make = "o.keep.push(new URLSearchParams('a=b'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
-    .{ .name = "Headers (a constructor's receiver)", .make = "o.keep.push(new Headers())", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
+    .{ .name = "URLSearchParams (a constructor's receiver)", .make = "o.keep.push(new URLSearchParams('a=b'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5, .holds_nothing = true },
+    .{ .name = "Headers (a constructor's receiver)", .make = "o.keep.push(new Headers())", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5, .holds_nothing = true },
     .{ .name = "createEvent's Event (wrapped by Crane; a weak handle)", .make = "o.keep.push(doc2.createEvent('Event'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 32.5 },
-    .{ .name = "an output's DOMTokenList (indexed properties; a [SameObject] edge: a weak handle; with its output)", .make = "o.keep.push(doc2.createElement('output').htmlFor)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
+    .{ .name = "an output's DOMTokenList (indexed properties; a [SameObject] edge: a weak handle; with its output)", .make = "o.keep.push(doc2.createElement('output').htmlFor)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5, .holds_nothing = true },
     .{ .name = "a div's class list (no instance; with its div)", .make = "o.keep.push(doc2.createElement('div').classList)", .cpp_least = 16.0, .cpp_most = 36.0, .handles_most = 32.5, .entries = 0 },
     .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
     .{ .name = "a fieldset's HTMLCollection (a holder; a [SameObject] edge: a weak handle; with its fieldset)", .make = "o.keep.push(doc2.createElement('fieldset').elements)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
@@ -603,7 +627,7 @@ test "the four holders the wrapper batches named are holders: each one's type tr
     page.fullGC();
 }
 
-test "a kept non-node wrapper of every shape costs one handle in the cache's own record and one anchor on the C++ heap" {
+test "a kept non-node wrapper of every shape costs one handle in the cache's own record, and one anchor on the C++ heap if its object holds nodes" {
     // Until lane wrap1's batch 3 the wrapper cache kept each non-node wrapper by a weak v8::Global with a
     // callback record: a 32 B global-handle node of V8's, a 16 B box, a 48 B record, a node in the adapter's
     // armed-handle map and an 88 B cache entry - about 200 of the 312-320 B a kept wrapper cost (gc_bench,
@@ -615,7 +639,9 @@ test "a kept non-node wrapper of every shape costs one handle in the cache's own
     // (platform/bindings/script_wrappable.h:147, dom_data_store.h). The record's own size is pinned where it is
     // declared (wrapper_cache.zig `Cell`: 40 bytes, checked at compile time). A wrapper V8 would not drop in a
     // young collection is held by a weak v8::Global made in that same record (the tests below): 32 B of V8's
-    // handles, with no box and no 88-byte entry.
+    // handles, with no box and no 88-byte entry. And one that nothing needs an anchor of has none, but that handle
+    // and 8 B in its wrapper for the record's name (December 2026, young_objects.zig): 40 B, where the traced
+    // reference, the anchor and its entry in V8's pointer table were 48.
     //
     // The readings are process-wide counters, so a window counts whatever ELSE dies inside it. Every shape's
     // objects, and each iteration's documents and observer, are kept to the test's end (o.kept), so nothing a
@@ -659,14 +685,14 @@ test "a kept non-node wrapper of every shape costs one handle in the cache's own
         std.debug.print("{s}: {d:.1} B of V8 handles, {d:.1} B of CppHeap, {d:.2} cache entries per kept object\n", .{ shape.name, handles, cpp, entries });
         // The cache still knows each one (identity), by one entry - and an element its class list, by no cache's.
         if (@abs(entries - shape.entries) > 0.01) wrong += 1;
-        if (handles > shape.handles_most) wrong += 1;
-        if (cpp < shape.cpp_least or cpp > shape.cpp_most) wrong += 1;
+        if (handles > shape.handlesMost()) wrong += 1;
+        if (cpp < shape.cppLeast() or cpp > shape.cppMost()) wrong += 1;
     }
     try page.run("o.kept = null; o.keep = null; 0");
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
-test "a young collection takes every dead wrapper the cache knows of: unchanged, born with an own property, or changed by the binding; one script changed waits for a full collection" {
+test "a young collection takes every dead wrapper the cache knows of: unchanged, born with an own property, changed by the binding, or by script before a collection saw it" {
     // V8 drops a wrapper held by a DROPPABLE traced reference in a young-generation collection only while it is
     // an unmodified API object - its map still its constructor's initial map, no elements, no identity hash
     // (15.7.112.43 src/handles/traced-handles.cc:519-533, src/objects/js-objects.cc:3152-3168); any other is a
@@ -679,7 +705,9 @@ test "a young collection takes every dead wrapper the cache knows of: unchanged,
     // - a URL once its searchParams was read: the binding drew the [SameObject] edge on the wrapper.
     // A wrapper SCRIPT changed (an expando) the cache does not know of: it waits for a full collection, as in
     // Blink, and as a node's wrapper does. (With traced references alone 650,000 dropped Events ended at
-    // 198 MB against main's 88: tmp/plans/wrap1-evidence/b3-meas3-drop-l.out.)
+    // 198 MB against main's 88: tmp/plans/wrap1-evidence/b3-meas3-drop-l.out.) But one that no collection has seen
+    // has no reference at all, and the young collection asks V8 whether it was copied, whatever its map
+    // (young_objects.zig): those die there too, and only such an object of a build without that waits.
     const page = try Page.open();
     defer page.close();
     const n = 1000;
@@ -703,9 +731,10 @@ test "a young collection takes every dead wrapper the cache knows of: unchanged,
         if (page.fullCollections() != full_before) continue;
         const entries_young = try page.counter("wrapper_cache_entries");
         std.debug.print("after young collections: {d} dead wrappers are still cached, of {d} each of: unchanged URLSearchParams, Events, URLs with their searchParams, URLSearchParams with an expando\n", .{ entries_young - entries_before, n });
-        // Only the ones script changed wait.
-        try testing.expect(entries_young >= entries_before + n - 8);
-        try testing.expect(entries_young <= entries_before + n + 8);
+        // Only the ones script changed wait, where an object has its reference from the start.
+        const waiting: i64 = if (anchored_when_needed) 0 else n;
+        try testing.expect(entries_young >= entries_before + waiting - 8);
+        try testing.expect(entries_young <= entries_before + waiting + 8);
         page.fullGC();
         try testing.expect(try page.counter("wrapper_cache_entries") <= entries_before + 8);
         return;

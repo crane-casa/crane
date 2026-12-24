@@ -1,6 +1,7 @@
-//! /performance/'s charts as inline SVG, drawn by the generator (the results-site rules: the
-//! content is in the HTML and every number is in the HTML beside its chart; site.js only adds the
-//! crosshair readout, and each point carries a native tooltip without it). The classes are the WPT
+//! The charts of the archived macOS series' page (report.zig, performance/macos/) as inline SVG,
+//! drawn by the generator (the results-site rules: the content is in the HTML and every number is
+//! in the HTML beside its chart; site.js only adds the crosshair readout, and each point carries a
+//! native tooltip without it). The live page's bars are linux_report.zig's. The classes are the WPT
 //! site's chart classes (site.css: .chart-svg, .grid, .axis, .hit) plus the page's own (report.zig
 //! `style`), so light and dark both read.
 //!

@@ -100,6 +100,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.stateAs(State) orelse return;
     const internal = state.own._internal orelse return;
     state.own._internal = null;
+    internal.context_kept.endHandOut(instance, context_slot);
     if (internal.context()) |made| internal.context_kept.releaseOwned(made);
     if (internal.language) |language| internal.allocator.free(language);
     internal.allocator.destroy(internal);

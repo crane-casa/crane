@@ -300,12 +300,14 @@ pub fn installHooks() void {
         .prohibits_mixed_security_contexts = &settingsProhibitsMixedSecurityContexts,
         .is_secure_context = &settingsIsSecureContext,
         .cross_origin_isolated = &settingsCrossOriginIsolated,
-        .performance = &settingsPerformance,
-        .caches = &settingsCaches,
+        .objects = .{
+            .indexed_db = &settingsIndexedDB,
+            .caches = &settingsCaches,
+            .performance = &settingsPerformance,
+            .crypto = &settingsCrypto,
+            .trusted_types = &settingsTrustedTypes,
+        },
         .time_origin = &settingsTimeOrigin,
-        .crypto = &settingsCrypto,
-        .trusted_types = &settingsTrustedTypes,
-        .indexed_db = &settingsIndexedDB,
         .cookie_jar = &settingsCookieJar,
         .policy_container = &settingsPolicyContainer,
         .reporting = &settingsReporting,
@@ -649,9 +651,9 @@ pub fn get_self(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// the WorkerGlobalScope object when the worker was created."
 pub fn get_location(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.NotImplemented;
+    const internal = state.own._internal orelse return error.InvalidStateError;
     if (internal.location_instance) |loc_inst| return loc_inst;
-    const loc = internal.internal_location orelse return error.NotImplemented;
+    const loc = internal.internal_location orelse return error.InvalidStateError;
 
     // This scope lends its location record: WorkerLocation's construction
     // argument.
@@ -673,9 +675,9 @@ pub fn get_location(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// the WorkerGlobalScope object when the worker was created."
 pub fn get_navigator(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.NotImplemented;
+    const internal = state.own._internal orelse return error.InvalidStateError;
     if (internal.navigator_instance) |nav_inst| return nav_inst;
-    const nav = internal.internal_navigator orelse return error.NotImplemented;
+    const nav = internal.internal_navigator orelse return error.InvalidStateError;
 
     // This scope lends its navigator record: WorkerNavigator's construction
     // argument.
@@ -708,7 +710,7 @@ pub fn get_navigator(instance: *runtime.Instance) anyerror!*runtime.Instance {
 ///    it throws aborts these steps and reaches the calling script.
 pub fn call_importScripts(instance: *runtime.Instance, urls: []const typedefs.TrustedScriptURLOrUSVString) anyerror!void {
     const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.NotImplemented;
+    const internal = state.own._internal orelse return error.InvalidStateError;
     const worker_host = @import("html").worker_host;
 
     // importScripts(...urls) steps 1-2: "Let urlStrings be « »"; for each url,

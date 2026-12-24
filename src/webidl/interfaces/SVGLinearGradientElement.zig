@@ -376,7 +376,7 @@ pub const SVGLinearGradientElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x1(state)) |cached| return cached;
         const value = try SVGLinearGradientElementImpl.get_x1(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x1", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x1", .per_miss);
         state.own.cached_x1 = value;
         state.own.cached_x1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -394,7 +394,7 @@ pub const SVGLinearGradientElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y1(state)) |cached| return cached;
         const value = try SVGLinearGradientElementImpl.get_y1(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y1", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y1", .per_miss);
         state.own.cached_y1 = value;
         state.own.cached_y1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -412,7 +412,7 @@ pub const SVGLinearGradientElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x2(state)) |cached| return cached;
         const value = try SVGLinearGradientElementImpl.get_x2(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x2", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x2", .per_miss);
         state.own.cached_x2 = value;
         state.own.cached_x2_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -430,7 +430,7 @@ pub const SVGLinearGradientElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y2(state)) |cached| return cached;
         const value = try SVGLinearGradientElementImpl.get_y2(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y2", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y2", .per_miss);
         state.own.cached_y2 = value;
         state.own.cached_y2_generation = runtime.SlabAllocator.generationOf(value);
         return value;

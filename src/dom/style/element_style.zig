@@ -38,7 +38,7 @@ pub const Key = struct {
     /// The engine's slot-assignment version.
     slot_version: u64 = 0,
     /// The document's focused, hovered, pointed, activated and target
-    /// elements, by address and generation.
+    /// elements, by their generations.
     singletons: [5]u64,
 
     pub fn eql(a: Key, b: Key) bool {
@@ -365,10 +365,6 @@ pub const ElementStyle = struct {
         /// A resolution of pseudo-element `name` that may have moved a value.
         pub fn markPseudo(self: *LayoutRead, name: []const u8) void {
             self.setPseudo(name, true);
-        }
-
-        pub fn anyChanged(self: LayoutRead) bool {
-            return self.own or self.before or self.after or self.marker;
         }
 
         pub fn pseudoChanged(self: LayoutRead, name: []const u8) bool {

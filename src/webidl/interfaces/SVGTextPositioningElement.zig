@@ -401,7 +401,7 @@ pub const SVGTextPositioningElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x(state)) |cached| return cached;
         const value = try SVGTextPositioningElementImpl.get_x(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x", .per_miss);
         state.own.cached_x = value;
         state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -419,7 +419,7 @@ pub const SVGTextPositioningElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y(state)) |cached| return cached;
         const value = try SVGTextPositioningElementImpl.get_y(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y", .per_miss);
         state.own.cached_y = value;
         state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -437,7 +437,7 @@ pub const SVGTextPositioningElement = struct {
         // [SameObject] - Return cached instance
         if (kept_dx(state)) |cached| return cached;
         const value = try SVGTextPositioningElementImpl.get_dx(instance);
-        try @import("dom").same_object_cache.made(instance, value, "dx", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "dx", .per_miss);
         state.own.cached_dx = value;
         state.own.cached_dx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -455,7 +455,7 @@ pub const SVGTextPositioningElement = struct {
         // [SameObject] - Return cached instance
         if (kept_dy(state)) |cached| return cached;
         const value = try SVGTextPositioningElementImpl.get_dy(instance);
-        try @import("dom").same_object_cache.made(instance, value, "dy", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "dy", .per_miss);
         state.own.cached_dy = value;
         state.own.cached_dy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -473,7 +473,7 @@ pub const SVGTextPositioningElement = struct {
         // [SameObject] - Return cached instance
         if (kept_rotate(state)) |cached| return cached;
         const value = try SVGTextPositioningElementImpl.get_rotate(instance);
-        try @import("dom").same_object_cache.made(instance, value, "rotate", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "rotate", .per_miss);
         state.own.cached_rotate = value;
         state.own.cached_rotate_generation = runtime.SlabAllocator.generationOf(value);
         return value;

@@ -3171,6 +3171,7 @@ crane/p2-parser-checkpoint-mo.html
 crane/p2-parser-form-association.html
 crane/pages3-child-resource-after-load.html
 crane/parse-document-write.html
+crane/parse2-smil-spline-discrete-switch.html
 crane/parser-character-reference-flush.html
 crane/partition1-storage-cross-site-ancestor.html
 crane/partition1-storage-event-partition.html

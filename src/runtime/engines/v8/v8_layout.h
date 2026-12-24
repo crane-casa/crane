@@ -13,6 +13,10 @@
 //
 // One entry a line; `value` is a decimal or 0x integer.
 
+// v8-version.h: which V8 the rest of this file is of. Two facts that no header has are read of that one alone
+// (young_objects.zig `read_from`).
+CRANE_V8_LAYOUT(v8_version, 0xf00070070002b, (uint64_t{V8_MAJOR_VERSION} << 48) | (uint64_t{V8_MINOR_VERSION} << 32) | (uint64_t{V8_BUILD_NUMBER} << 16) | V8_PATCH_LEVEL)
+
 // v8-function-callback.h, FunctionCallbackInfo<T>: indexes into values_, eight bytes each.
 CRANE_V8_FRAME(new_target_index, -1, kNewTargetIndex)
 CRANE_V8_FRAME(argc_index, 0, kArgcIndex)
@@ -100,9 +104,20 @@ CRANE_V8_LAYOUT(map_object_words_offset, 4, internal::Internals::kMapInstanceTyp
 CRANE_V8_LAYOUT(internal_fields_offset, 16, internal::Internals::kJSAPIObjectWithEmbedderSlotsHeaderSize)
 CRANE_V8_LAYOUT(internal_field_size, 8, internal::Internals::kEmbedderDataSlotSize)
 
+// v8-internal.h, Internals: an Array whose items are all there, each a tagged word of one block (V8's PACKED_ELEMENTS, the
+// kind of the Array that v8::Array::New makes of the items it is given). The block is the last word of the header every
+// object has, the length the first after it; the block's own header is its map and its size. No public header names the
+// first two; every build with Debug modules compares the length and each item with the API's own (v8_Debug_ArrayItem).
+CRANE_V8_LAYOUT(object_elements_offset, 8, internal::Internals::kJSObjectHeaderSize - internal::kApiTaggedSize)
+CRANE_V8_LAYOUT(array_length_offset, 12, internal::Internals::kJSObjectHeaderSize)
+CRANE_V8_LAYOUT(elements_header_size, 8, internal::Internals::kFixedArrayHeaderSize)
+
 // v8_wrapper.cpp's own: which internal field of an iterator object is which (IteratorField).
 CRANE_V8_LAYOUT(iterator_target_field, 0, kIteratorTarget)
 CRANE_V8_LAYOUT(iterator_place_field, 1, kIteratorPlace)
+
+// v8_wrapper.cpp's own: the field of an observable array's handler that has its list (ObservableArrayField).
+CRANE_V8_LAYOUT(observable_array_list_field, 0, kObservableArrayList)
 
 // v8_wrapper.cpp's own: a node wrapper's anchor (NodeAnchor), the tag it is wrapped with, and its slot field.
 CRANE_V8_LAYOUT(node_anchor_tag, 2, crane_tags::kNodeAnchor)

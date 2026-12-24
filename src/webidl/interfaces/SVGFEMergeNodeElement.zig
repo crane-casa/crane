@@ -354,7 +354,7 @@ pub const SVGFEMergeNodeElement = struct {
         // [SameObject] - Return cached instance
         if (kept_in1(state)) |cached| return cached;
         const value = try SVGFEMergeNodeElementImpl.get_in1(instance);
-        try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
         state.own.cached_in1_generation = runtime.SlabAllocator.generationOf(value);
         return value;

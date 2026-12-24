@@ -55,6 +55,17 @@
 //! (`numberOf`), which the object itself carries: a member that is called on one
 //! asks it whether the object is one of its own interface's, and of which view.
 //!
+//! A word of the rare data is one kind's, or that of several kinds which no
+//! interface has two of: a table's `rows`, a link's `relList` and a control's
+//! `labels` are each the one list that their kind of element has beside those that
+//! every element has. The word that a node has alone in its rare data has room for
+//! the number of eight.
+//!
+//! An attribute that is not [SameObject] can be one where the specification says in
+//! words that its object is always the same (`same_in_words`), and a nullable one
+//! where its impl declares `kept_none_<attribute>`, a function of the node: whether
+//! it is null now, which the binding asks before it answers (`may_be_null`).
+//!
 //! A legacy platform object (WebIDL 3.9) can be one: `element.attributes`,
 //! `element.dataset`. Its anonymous getter, setter and deleter are members like
 //! any other, `kept_call_getter`, and its impl declares
@@ -111,10 +122,15 @@ pub const Kept = struct {
     field: []const u8,
     /// Where the attribute's own getter keeps the object it makes, with an
     /// instance, when that is an impl's word and has another name than the
-    /// attribute (dom.node_rare_data.Kept).
+    /// attribute (dom.node_rare_data.Kept). "": in the interface's own State,
+    /// which its `kept_<attribute>` reads.
     own: ?[]const u8 = null,
     /// The object's interface and its ancestors, the most derived first.
     chain: []const []const u8,
+    /// The IDL does not say [SameObject]: `spec` does.
+    same_in_words: bool = false,
+    /// The attribute is null at times (the head comment).
+    may_be_null: bool = false,
     spec: []const u8,
 };
 
@@ -178,7 +194,54 @@ pub const kept = [_]Kept{
         .chain = &.{"DOMTokenList"},
         .spec = "CSS Shadow Parts 5.5: \"The part attribute's getter must return a DOMTokenList object whose associated element is the context object and whose associated attribute's local name is part.\"",
     },
+    tableList("HTMLTableElement", "rows", "HTML 4.9.1: \"The rows attribute must return an HTMLCollection rooted at the table node, whose filter matches only tr elements that are either children of the element, or children of thead, tbody, or tfoot elements that are themselves children of the element.\""),
+    tableList("HTMLTableSectionElement", "rows", "HTML 4.9.5: \"The rows attribute must return an HTMLCollection rooted at this element, whose filter matches only tr elements that are children of this element.\""),
+    tableList("HTMLTableRowElement", "cells", "HTML 4.9.8: \"The cells attribute must return an HTMLCollection rooted at this tr element, whose filter matches only td and th elements that are children of the tr element.\""),
+    .{
+        .definer = "HTMLTableElement",
+        .attribute = "tBodies",
+        .view = "bodies",
+        .field = "more_list_object",
+        .own = "",
+        .chain = &.{"HTMLCollection"},
+        .spec = "HTML 4.9.1: \"The tBodies attribute must return an HTMLCollection rooted at the table node, whose filter matches only tbody elements that are children of the table element.\"",
+    },
+    labels("HTMLButtonElement"),
+    labels("HTMLInputElement"),
+    labels("HTMLMeterElement"),
+    labels("HTMLOutputElement"),
+    labels("HTMLProgressElement"),
+    labels("HTMLSelectElement"),
+    labels("HTMLTextAreaElement"),
 };
+
+/// The rows and the cells of a table's elements: one kind of object, which the element it is of says what it has.
+fn tableList(comptime definer: []const u8, comptime attribute: []const u8, comptime spec: []const u8) Kept {
+    return .{
+        .definer = definer,
+        .attribute = attribute,
+        .view = "rows",
+        .field = "own_list_object",
+        .own = "",
+        .chain = &.{"HTMLCollection"},
+        .spec = spec,
+    };
+}
+
+/// `labels`, which seven interfaces declare. (ElementInternals' is an object of an object that is no node.)
+fn labels(comptime definer: []const u8) Kept {
+    return .{
+        .definer = definer,
+        .attribute = "labels",
+        .view = "labels",
+        .field = "own_list_object",
+        .own = "",
+        .chain = &.{"NodeList"},
+        .same_in_words = true,
+        .may_be_null = std.mem.eql(u8, definer, "HTMLInputElement"),
+        .spec = "HTML 4.10.4: \"Labelable elements and all input elements have a live NodeList object associated with them that represents the list of label elements, in tree order, whose labeled control is the element in question. The labels IDL attribute of labelable elements that are not form-associated custom elements, and the labels IDL attribute of input elements, on getting, must return that NodeList object, and that same value must always be returned, unless this element is an input element whose type attribute is in the Hidden state, in which case it must instead return null.\"",
+    };
+}
 
 /// `relList`, which five interfaces declare, each its own.
 fn relList(comptime definer: []const u8) Kept {
@@ -186,7 +249,7 @@ fn relList(comptime definer: []const u8) Kept {
         .definer = definer,
         .attribute = "relList",
         .view = "rel",
-        .field = "rel_list_object",
+        .field = "own_list_object",
         .chain = &.{"DOMTokenList"},
         .spec = "HTML 2.6.1, for an attribute of type DOMTokenList that reflects one: \"its getter steps are to return a DOMTokenList object whose associated element is this and associated attribute's local name is the reflected content attribute name.\" It reflects rel, in SVG 2 16.4.1 too.",
     };
@@ -308,7 +371,10 @@ pub fn check(model: *const ir.IR, list: []const Entry, sources: Sources) CheckEr
 pub fn checkKept(model: *const ir.IR, list: []const Kept, sources: Sources) CheckError!void {
     for (list) |*entry| if (numberOf(list, entry) > most_kinds) return refuseKept(entry.*, "there are more kinds than an object can say");
     for (list) |*entry| for (list) |*other| {
-        if (std.mem.eql(u8, entry.field, other.field) != sameKind(entry, other)) return refuseKept(entry.*, "one word of the rare data is for the objects of one kind, and all of them");
+        const one_word = std.mem.eql(u8, entry.field, other.field);
+        if (sameKind(entry, other)) {
+            if (!one_word) return refuseKept(entry.*, "the objects of one kind have one word of the rare data");
+        } else if (one_word and meet(model, entry, other)) return refuseKept(entry.*, "an interface has another kind of the same word of the rare data");
         // A struct of an interface is of one kind's objects.
         if (!sameKind(entry, other) and sameView(entry.view, other.view)) for (entry.chain) |name| {
             for (other.chain) |others| if (std.mem.eql(u8, name, others)) return refuseKept(entry.*, "an interface of its chain has another kind's view of the same name");
@@ -321,11 +387,12 @@ pub fn checkKept(model: *const ir.IR, list: []const Kept, sources: Sources) Chec
             const attr = member.asAttribute() orelse continue;
             if (keptOf(&.{entry}, interface.key_ptr.*, attr) == null) continue;
             found = true;
-            if (!attr.readonly or attr.static or attr.idlType.nullable or !std.mem.eql(u8, attr.idlType.type, entry.chain[0])) return refuseKept(entry, "the attribute is not a read-only one of its chain's first interface");
+            if (attr.idlType.nullable != entry.may_be_null) return refuseKept(entry, "whether the attribute can be null is not what the entry says");
+            if (!attr.readonly or attr.static or !std.mem.eql(u8, attr.idlType.type, entry.chain[0])) return refuseKept(entry, "the attribute is not a read-only one of its chain's first interface");
             const same = for (attr.extAttrs) |ext| {
                 if (std.mem.eql(u8, ext.name, "SameObject")) break true;
             } else false;
-            if (!same) return refuseKept(entry, "the attribute is not [SameObject]");
+            if (same == entry.same_in_words) return refuseKept(entry, "the attribute is not [SameObject], or it is and the entry says it is so in words alone");
         };
         if (sources == .some and (!found or !hasChain(model, entry.chain))) continue;
         if (!found) return refuseKept(entry, "no interface has its attribute");
@@ -335,6 +402,25 @@ pub fn checkKept(model: *const ir.IR, list: []const Kept, sources: Sources) Chec
             return error.HeldResult;
         }
     }
+}
+
+/// Whether an object can have the attributes of both: an interface has the one, itself or by a mixin or an ancestor, and the other too.
+fn meet(model: *const ir.IR, one: *const Kept, other: *const Kept) bool {
+    var interfaces = model.interfaces.iterator();
+    while (interfaces.next()) |interface| {
+        if (hasAttributeOf(model, interface.key_ptr.*, one) and hasAttributeOf(model, interface.key_ptr.*, other)) return true;
+    }
+    return false;
+}
+
+fn hasAttributeOf(model: *const ir.IR, interface_name: []const u8, entry: *const Kept) bool {
+    var name: ?[]const u8 = interface_name;
+    while (name) |at| {
+        const interface = model.interfaces.get(at) orelse return false;
+        for (interface.members.items) |member| if (member.asAttribute()) |attr| if (keptOf(entry[0..1], at, attr) != null) return true;
+        name = interface.inheritance;
+    }
+    return false;
 }
 
 fn refuseKept(entry: Kept, why: []const u8) CheckError {

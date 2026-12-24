@@ -386,7 +386,7 @@ pub const SVGFilterElement = struct {
         // [SameObject] - Return cached instance
         if (kept_filterUnits(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_filterUnits(instance);
-        try @import("dom").same_object_cache.made(instance, value, "filterUnits", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "filterUnits", .per_miss);
         state.own.cached_filterUnits = value;
         state.own.cached_filterUnits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -404,7 +404,7 @@ pub const SVGFilterElement = struct {
         // [SameObject] - Return cached instance
         if (kept_primitiveUnits(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_primitiveUnits(instance);
-        try @import("dom").same_object_cache.made(instance, value, "primitiveUnits", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "primitiveUnits", .per_miss);
         state.own.cached_primitiveUnits = value;
         state.own.cached_primitiveUnits_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -422,7 +422,7 @@ pub const SVGFilterElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_x(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x", .per_miss);
         state.own.cached_x = value;
         state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -440,7 +440,7 @@ pub const SVGFilterElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_y(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y", .per_miss);
         state.own.cached_y = value;
         state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -458,7 +458,7 @@ pub const SVGFilterElement = struct {
         // [SameObject] - Return cached instance
         if (kept_width(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_width(instance);
-        try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "width", .per_miss);
         state.own.cached_width = value;
         state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -476,7 +476,7 @@ pub const SVGFilterElement = struct {
         // [SameObject] - Return cached instance
         if (kept_height(state)) |cached| return cached;
         const value = try SVGFilterElementImpl.get_height(instance);
-        try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "height", .per_miss);
         state.own.cached_height = value;
         state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;

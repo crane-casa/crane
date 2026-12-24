@@ -106,7 +106,10 @@
 //!       the suite against its pages (zig build test runs it)
 //!   perf_bench check-suite ... --cost-rows=<map> --memory-paths=<list>
 //!       also every workload named by a targeted line of the row map or its
-//!       baseline, and the memory list parsed (lane costfast1)
+//!       baseline, and the memory list parsed (lane costfast1); and, for the
+//!       same suite, what /performance/ knows its tests by: each name with
+//!       plain words (words.zig) is a test of it, and each group of tests is
+//!       a kind of work or named as none (linux_report.zig)
 //!   perf_bench daily-report --cost=<cost-tip-vs-base.txt> --merges=<git log file>
 //!                  --today=<sha> --previous=<sha> [--host=<name>] [--out=<file>]
 //!       the daily full cost run of main's report (daily.zig): the verdict,
@@ -131,10 +134,8 @@
 //!                  [--safari=<Safari weekly dir>] --out=<dir> [--site-url=<url>]
 //!       the Linux series' page (linux_report.zig, docs/performance.md "The
 //!       Linux series"): <out>/index.html and card.png from the Linux
-//!       journals, the progress chained from the archived macOS rounds, and
-//!       Safari's weekly section; the archive's own page in <out>/macos/. A
-//!       daily round's note is a note.txt below <journals> whose first line
-//!       is `round=<n>`
+//!       journals and Safari's weekly ones; the archived macOS series' own
+//!       page in <out>/macos/
 //!   perf_bench relabel --out=<journal> [--round=<n>] [--drop=<engine>,...]
 //!                  [--rename=<from>:<to> ...] [--build=<engine>:<text> ...] <journal>...
 //!       a journal made into a published round's by a stated rule
@@ -189,6 +190,7 @@ pub const window = @import("window.zig");
 pub const load = @import("load.zig");
 pub const daily = @import("daily.zig");
 pub const linux_report = @import("linux_report.zig");
+pub const words = @import("words.zig");
 pub const relabel = @import("relabel.zig");
 pub const shadow = @import("shadow.zig");
 pub const toolchain = @import("toolchain.zig");
@@ -276,7 +278,10 @@ pub fn main(init: std.process.Init) !void {
     if (std.mem.eql(u8, cmd, "check-suite")) {
         const s = try loadSuite(arena, io, args.need("suite"), args.need("root"));
         std.debug.print("perf_bench: suite OK: {d} pages, {d} workloads\n", .{ s.pages.len, countWorkloads(s) });
-        if (args.get("cost-rows")) |path| try checkCostRows(arena, io, s, path);
+        if (args.get("cost-rows")) |path| {
+            try checkCostRows(arena, io, s, path);
+            try checkPageNames(arena, s);
+        }
         if (args.get("memory-paths")) |path| {
             const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20)) catch |err| fail("{s}: {t}", .{ path, err });
             var problem: cost_rows.Problem = .{};
@@ -472,6 +477,19 @@ fn checkCostRows(arena: Allocator, io: Io, s: suite.Suite, path: []const u8) !vo
     for (left) |w| std.debug.print("perf_bench: {s}: no line with workload globs, and not the baseline, names {s}\n", .{ path, w });
     if (left.len > 0) fail("{d} workloads of the suite are measured only by a whole-suite pair: name each in {s}", .{ left.len, path });
     std.debug.print("perf_bench: {s} OK: {d} lines; every workload is named by a targeted line or the baseline\n", .{ path, map.lines.len });
+}
+
+/// What /performance/ knows the suite's tests by - the suite of the row map,
+/// the one every round runs: the tests it has plain words for are there, and
+/// every group of tests is a kind of work or named as none. A test renamed, or
+/// a new group, would else leave the page in silence.
+fn checkPageNames(arena: Allocator, s: suite.Suite) !void {
+    const gone = try words.unknown(arena, s);
+    for (gone) |w| std.debug.print("perf_bench: tools/perf_bench/words.zig: {s} is no workload of the suite\n", .{w});
+    const groups = try linux_report.unplaced(arena, s);
+    for (groups) |g| std.debug.print("perf_bench: tools/perf_bench/linux_report.zig: no kind of work has the group {s}, and `kindless` does not name it\n", .{g});
+    if (gone.len + groups.len > 0) fail("{d} names on /performance/ do not fit the suite", .{gone.len + groups.len});
+    std.debug.print("perf_bench: /performance/'s names OK: {d} tests in plain words, {d} kinds of work\n", .{ words.table.len, linux_report.kinds.len });
 }
 
 fn countWorkloads(s: suite.Suite) usize {
@@ -1325,21 +1343,6 @@ fn runShadow(arena: Allocator, io: Io, args: *const Args) !void {
     std.process.exit(if (r.agrees()) 0 else 1);
 }
 
-/// The daily rounds' notes: every note.txt below `dir_path` (linux_report.parseNote).
-fn readNotes(arena: Allocator, io: Io, dir_path: []const u8) ![]const linux_report.Note {
-    var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ dir_path, err });
-    defer dir.close(io);
-    var walker = try dir.walk(arena);
-    defer walker.deinit();
-    var notes: std.ArrayList(linux_report.Note) = .empty;
-    while (try walker.next(io)) |e| {
-        if (e.kind != .file or !std.mem.eql(u8, e.basename, "note.txt")) continue;
-        const bytes = try dir.readFileAlloc(io, e.path, arena, .limited(1 << 20));
-        try notes.append(arena, linux_report.parseNote(bytes) orelse fail("{s}/{s}: the first line is not round=<n>", .{ dir_path, e.path }));
-    }
-    return notes.items;
-}
-
 /// Writes one page's files into `out_dir`, only those that changed.
 fn writePageFiles(io: Io, arena: Allocator, out_dir: []const u8, out: report.Output) !usize {
     try Io.Dir.cwd().createDirPath(io, out_dir);
@@ -1372,8 +1375,7 @@ fn writeLinuxReport(arena: Allocator, io: Io, args: *const Args) !void {
         std.debug.print("perf_bench: round {d}L: crane_control {s} ({s}) over crane: instructions {d:.4}, time {d:.4}, steady {d:.4}, peak {d:.4} over {d} workloads; furthest {s} {d:.4}\n", .{ linux.latest_round, sc.control_version, if (sc.same_binary) "a byte copy" else "another console", sc.versus.instr_ratio orelse 0, sc.versus.time_ratio orelse 0, sc.versus.memory_ratio orelse 0, sc.versus.peak_ratio orelse 0, sc.versus.instr_n, sc.worst_workload, sc.worst_instr orelse 0 });
     }
     const site_url = args.get("site-url") orelse report.default_site_url;
-    const notes = try readNotes(arena, io, args.need("journals"));
-    const page = try linux_report.render(arena, .{ .linux = &linux, .archive = &archive, .safari = safari, .notes = notes }, .{ .site_url = site_url });
+    const page = try linux_report.render(arena, .{ .linux = &linux, .safari = safari }, .{ .site_url = site_url });
     const archive_page = try linux_report.renderArchive(arena, &archive, .{ .site_url = site_url });
     const out_dir = args.need("out");
     const written = try writePageFiles(io, arena, out_dir, page);
@@ -1407,6 +1409,7 @@ test {
     _ = load;
     _ = daily;
     _ = linux_report;
+    _ = words;
     _ = relabel;
     _ = shadow;
     _ = toolchain;

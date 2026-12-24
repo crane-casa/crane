@@ -15,7 +15,8 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const AbortController = interfaces.AbortController;
-const same_object = @import("dom").same_object;
+const dom = @import("dom");
+const abort_algorithms = dom.abort_algorithms;
 
 pub const State = AbortController.State;
 
@@ -24,6 +25,10 @@ pub const ImplError = error{
     InvalidState,
     OutOfMemory,
 };
+
+/// The one place that a controller's wrapper has for an edge (`traced_fields`): its signal's, or a reason's that came before it.
+const signal_place = 0;
+const signal_slot: engine.TracedSlot = .{ .name = "signal", .same_object = true, .field = signal_place };
 
 /// Internal state for AbortController
 ///
@@ -35,15 +40,21 @@ pub const InternalState = struct {
     /// (runtime.lifetime.tracedFieldsOf).
     pub const traced_fields: u8 = 1;
 
-    /// The controller's signal, once script or abort() asked for it (`signalOf`).
+    /// The controller's signal, once anybody asked for it (`signalOf`).
     signal: ?*runtime.Instance = null,
 
-    /// The controller's wrapper keeps the signal's once the signal has been
-    /// handed out (an edge, not a root: same_object.Traced) - Blink traces
+    /// The controller's wrapper keeps the signal's, once the signal has been
+    /// handed out (`signal_slot`: an edge, not a root) - Blink traces
     /// `signal_` from the controller. In a place of the wrapper's own, and with
     /// no edge back: a signal asks nothing of its controller, which goes when
     /// script lets go of it, as in the browsers.
-    signal_edge: same_object.Traced = .{ .slot = .{ .name = "signal", .same_object = true, .field = 0 } },
+    keeps_signal: bool = false,
+
+    /// A page's abort() came before anybody asked for the signal
+    /// (`direct_abort`). There is none yet: it is made when it is asked for,
+    /// aborted, and until then the controller's wrapper keeps the reason in
+    /// the place that will be the signal's.
+    aborted: bool = false,
 
     /// The generation of the signal as this controller made it. A context's
     /// teardown sweep frees cached objects in no particular order: the signal
@@ -51,14 +62,14 @@ pub const InternalState = struct {
     signal_generation: u64 = 0,
 
     /// runtime.VTable.ends_plainly: there is no signal, or script was handed it - it has a wrapper then, which ends it, and
-    /// the edge to that went with the controller's own.
+    /// the edge to that went with the controller's own, as a reason did that the wrapper kept.
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(InternalState, &.{ "signal", "signal_edge", "signal_generation" });
+            runtime.endKnowsFields(InternalState, &.{ "signal", "keeps_signal", "aborted", "signal_generation" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.signal == null or self.signal_edge.drawn;
+        return self.signal == null or self.keeps_signal;
     }
 
     /// `controller`: the object this state is, whose edge goes - from its
@@ -67,8 +78,9 @@ pub const InternalState = struct {
     fn releaseSignal(self: *InternalState, controller: *runtime.Instance) void {
         const signal = self.signal orelse return;
         self.signal = null;
-        const wrapped = self.signal_edge.drawn;
-        self.signal_edge.release(controller);
+        const wrapped = self.keeps_signal;
+        if (wrapped) engine.forgetTracedChild(controller, signal_slot);
+        self.keeps_signal = false;
         // The edge is drawn from wrapper to wrapper: the signal had one, so the
         // wrapper cache owns it, and frees it when that wrapper goes - in this
         // collection too, where its own teardown is still to run (`endsPlainly`
@@ -105,7 +117,9 @@ const Own = runtime.OwnState(State, InternalState);
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = allocator;
     _ = args;
-    Own.createFor(StateType, instance).* = .{};
+    // What the bytes of a new State are.
+    if (comptime !runtime.newIsZeroed(InternalState, &.{})) @compileError("a new AbortController's state is not zeros any more: write what differs");
+    _ = Own.createFor(StateType, instance);
 }
 
 /// AbortController's own teardown: the signal nobody was handed.
@@ -128,10 +142,17 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     _ = instance;
 }
 
-/// This's signal, made now if nobody asked before (the constructor's two steps).
+/// This's signal, made now if nobody asked before (the constructor's two steps) - and aborted, if a page's abort() came first.
 fn signalOf(instance: *runtime.Instance, internal: *InternalState) !*runtime.Instance {
     if (internal.signal) |signal| return signal;
     const signal = try interfaces.AbortSignal.init(instance.ctx.allocator, instance.ctx);
+    if (internal.aborted) {
+        errdefer runtime.gc.releaseOwned(signal);
+        // Out of its place before the signal's wrapper takes that.
+        const reason = engine.valueInPlace(instance, signal_place) orelse return error.InvalidState;
+        defer reason.release();
+        try abort_algorithms.signalAbort(signal, reason.value, .unasked);
+    }
     internal.signal = signal;
     internal.signal_generation = runtime.SlabAllocator.generationOf(signal);
     return signal;
@@ -141,24 +162,24 @@ fn signalOf(instance: *runtime.Instance, internal: *InternalState) !*runtime.Ins
 /// `impl_kept_same_object`).
 pub inline fn kept_signal(state: *const State) ?*runtime.Instance {
     const internal = &state._embedded;
-    if (!internal.signal_edge.drawn) return null;
+    if (!internal.keeps_signal) return null;
     const signal = internal.signal orelse return null;
-    return if (@import("dom").same_object_cache.liveChild(signal, internal.signal_generation)) signal else null;
+    return if (dom.same_object_cache.liveChild(signal, internal.signal_generation)) signal else null;
 }
 
 /// The first read of `signal`, which the binding answers with no call of the getter: it ties the two wrappers between these halves
 /// (engines/v8 direct_members.zig `answerFirst`; lane bind621, GitHub #950).
 pub const first_signal = struct {
-    pub const owner_field = 0;
+    pub const owner_field = signal_place;
     pub const object_field: ?u8 = null;
-    pub const how: @import("dom").same_object_cache.Made = .impl_keeps;
+    pub const how: dom.same_object_cache.Made = .impl_keeps;
 
     pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {
         return signalOf(instance, Own.get(instance) orelse return error.InvalidState);
     }
 
     pub inline fn name(instance: *runtime.Instance, _: *runtime.Instance) void {
-        instance.getState(State)._embedded.signal_edge.drawn = true;
+        instance.getState(State)._embedded.keeps_signal = true;
     }
 };
 
@@ -170,11 +191,11 @@ pub fn get_signal(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const signal = try signalOf(instance, internal);
     // [SameObject], and the signal carries `onabort` and its listeners: keep
     // its wrapper for as long as this controller's (once).
-    if (!internal.signal_edge.drawn) {
-        try internal.signal_edge.hold(instance, signal);
+    if (!internal.keeps_signal) {
+        try engine.traceChildChecked(instance, signal, signal_slot);
         // In a realm that wraps nothing any more there is no edge, and no wrapper that would end the signal: it stays this
         // controller's (`releaseSignal`).
-        internal.signal_edge.drawn = engine.hasWrapper(signal);
+        internal.keeps_signal = engine.hasWrapper(signal);
     }
     return signal;
 }
@@ -192,16 +213,44 @@ pub fn call_abort(instance: *runtime.Instance, reason: webidl.Opt(runtime.JSValu
         reason.value
     else
         runtime.JSValue.jsUndefined;
+    // (A page's abort() of a signal that nobody asked for: `direct_abort`.)
+    if (internal.aborted) return;
     const signal = try signalOf(instance, internal);
     // An object may reach this controller. The signal's wrapper names the
     // reason to the collector; for a signal that script has not read the
     // engine holds it, whatever it reaches (AbortSignal's `reason`). So the
     // signal is given out first, as a read of it would.
     if ((reason_value == .handle or reason_value == .instance) and !engine.hasWrapper(signal)) _ = try get_signal(instance);
-    @import("dom").abort_algorithms.signalAbort(signal, reason_value) catch |err| {
-        return switch (err) {
-            error.InvalidState => error.InvalidState,
-            else => error.InvalidState,
-        };
+    abort_algorithms.signalAbort(signal, reason_value, .unasked) catch return error.InvalidState;
+}
+
+/// `abort(reason)` of a page's script (codegen direct_members.zig): `controller` is the call's receiver, whose wrapper is in the
+/// calling frame to its end, `reason` what the call was given, in that frame too, and `script` the bracket that the generic callback
+/// runs in, for what may run script. `error.AskGeneric` with nothing done.
+///
+/// Of a signal that nobody asked for nobody can tell that it is not there: the controller keeps the reason itself, by an edge of its
+/// wrapper's, and `signalOf` does the rest when it is asked. `new AbortController().abort(1)` made a signal, listed it with its
+/// realm's objects that have no wrapper, and ended it with the controller, 4,000 of its 6,600 instructions (GitHub #927). (The browsers
+/// make the signal with the controller.)
+pub inline fn direct_abort(controller: dom.ToWrite(State), reason: anytype, script: anytype) error{AskGeneric}!void {
+    const internal = &controller.state._embedded;
+    const signal = internal.signal orelse {
+        // "Signal abort" step 1: If signal is aborted, then return.
+        if (internal.aborted) return;
+        // Step 2, of a signal with no algorithm, no dependent signal and no listener.
+        if (reason.isGiven()) {
+            reason.keepIn(signal_place);
+        } else {
+            const exception = engine.newDOMException(controller.instance.ctx, "AbortError", abort_algorithms.default_message) catch return error.AskGeneric;
+            reason.keepObjectIn(signal_place, exception);
+        }
+        internal.aborted = true;
+        return;
     };
+    // One that script was never handed is what a native algorithm asked for (`Navigation`), and nothing keeps it for this call.
+    if (!internal.keeps_signal) return error.AskGeneric;
+    const bracket = script.enter();
+    defer script.leave(bracket);
+    var lent: usize = undefined;
+    abort_algorithms.signalAbort(signal, reason.value(&lent), .by_caller) catch return error.AskGeneric;
 }

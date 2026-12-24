@@ -71,59 +71,82 @@ const world =
     \\boxes();
 ;
 
-fn walk() !void {
+/// Goes about the page that `seed` makes, by steps that are its choice too. In one that is `asked`, the layout is asked for
+/// after each step; in the others every third time, and what the pointer moved until then is told together.
+fn walkIn(seed: u32, asked: bool) !void {
     const allocator = testing.allocator;
-    // Each seed a page and a sheet of its own.
-    for (0..6) |round| {
-        const seed = @as(u32, @truncate(testing.random_seed)) +% @as(u32, @intCast(round)) *% 7919;
-        const page = try helpers.Page.open();
-        defer page.close();
-        const script = try std.fmt.allocPrint(allocator, "{{ let seed = {d} | 0;\n{s} }}", .{ seed, world });
-        defer allocator.free(script);
-        try page.run(script);
-        var mouse: user_input.Pointer = .{};
-        var keyboard: user_input.Keyboard = .{};
-        var done: std.ArrayList(u8) = .empty;
-        defer done.deinit(allocator);
-        for (1..91) |step| {
-            const action = try page.evaluate("next()");
-            defer allocator.free(action);
-            try done.print(allocator, "{s}\n", .{action});
-            const space = std.mem.indexOfScalar(u8, action, ' ') orelse action.len;
-            const what = action[0..space];
-            if (std.mem.eql(u8, what, "hover") or std.mem.eql(u8, what, "press")) {
-                if (try byId(page, action[space + 1 ..])) |element| {
-                    user_input.pointerMove(&mouse, element, .{});
-                    if (what[0] == 'p') user_input.pointerDown(&mouse, 0, .{});
-                }
-            } else if (std.mem.eql(u8, what, "release")) {
-                user_input.pointerUp(&mouse, 0, .{});
-            } else if (std.mem.eql(u8, what, "key")) {
-                const key: user_input.Key = .{ .key = "Shift", .code = "ShiftLeft", .key_code = 16 };
-                user_input.keyDown(&keyboard, documentOf(page), key, .{ .shift = true });
-                user_input.keyUp(&keyboard, documentOf(page), key, .{});
+    const page = try helpers.Page.open();
+    defer page.close();
+    const script = try std.fmt.allocPrint(allocator, "{{ let seed = {d} | 0;\n{s} }}", .{ seed, world });
+    defer allocator.free(script);
+    try page.run(script);
+    var mouse: user_input.Pointer = .{};
+    var keyboard: user_input.Keyboard = .{};
+    var done: std.ArrayList(u8) = .empty;
+    defer done.deinit(allocator);
+    for (1..91) |step| {
+        const action = try page.evaluate("next()");
+        defer allocator.free(action);
+        try done.print(allocator, "{s}\n", .{action});
+        const space = std.mem.indexOfScalar(u8, action, ' ') orelse action.len;
+        const what = action[0..space];
+        if (std.mem.eql(u8, what, "hover") or std.mem.eql(u8, what, "press")) {
+            if (try byId(page, action[space + 1 ..])) |element| {
+                user_input.pointerMove(&mouse, element, .{});
+                if (what[0] == 'p') user_input.pointerDown(&mouse, 0, .{});
             }
-            // Two steps in the layout as it was kept through the one before, and the third
-            // beside one made anew. In every other page nobody asks for the layout after the
-            // two, and what the pointer moved in all three is told together.
-            if (step % 3 != 0) {
-                if (round % 2 == 0) try page.run("boxes()");
-                continue;
-            }
-            const wrong = try page.evaluate("differs()");
-            defer allocator.free(wrong);
-            if (wrong.len == 0) continue;
-            const told = try page.evaluate("told()");
-            defer allocator.free(told);
-            std.debug.print("seed {d}: {s}\nafter\n{s}{s}\n", .{ seed, wrong, done.items, told });
-            return error.KeptLayoutIsStale;
+        } else if (std.mem.eql(u8, what, "release")) {
+            user_input.pointerUp(&mouse, 0, .{});
+        } else if (std.mem.eql(u8, what, "key")) {
+            const key: user_input.Key = .{ .key = "Shift", .code = "ShiftLeft", .key_code = 16 };
+            user_input.keyDown(&keyboard, documentOf(page), key, .{ .shift = true });
+            user_input.keyUp(&keyboard, documentOf(page), key, .{});
         }
+        // Two steps in the layout as it was kept through the one before, and the third
+        // beside one made anew.
+        if (step % 3 != 0) {
+            if (asked) try page.run("boxes()");
+            continue;
+        }
+        const wrong = try page.evaluate("differs()");
+        defer allocator.free(wrong);
+        if (wrong.len == 0) continue;
+        const told = try page.evaluate("told()");
+        defer allocator.free(told);
+        std.debug.print("seed {d}{s}: {s}\nafter\n{s}{s}\n", .{ seed, if (asked) ", asked" else "", wrong, done.items, told });
+        return error.KeptLayoutIsStale;
     }
+}
+
+fn walk() !void {
+    // Each seed a page and a sheet of its own.
+    for (0..6) |round| try walkIn(@as(u32, @truncate(testing.random_seed)) +% @as(u32, @intCast(round)) *% 7919, round % 2 == 0);
 }
 
 test "fuzz: whatever the mouse, the focus, the address and the top layer do, the kept layout is the one made anew" {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(walk);
+}
+
+fn onceFailed(comptime seed: u32, comptime asked: bool) !void {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            try walkIn(seed, asked);
+        }
+    }.run);
+}
+
+test "a walk that once failed: a focus hides its element, and the mouse moves before the update that takes it away (GitHub #1090)" {
+    try onceFailed(934038468, true);
+}
+
+test "a walk that once failed: a click on a label gives a field the focus that hides it, and a dialog opens before the update (GitHub #1090)" {
+    try onceFailed(2886631211, false);
+}
+
+test "a walk that once failed: the html element is absolutely positioned, and the mouse leaves it for a popover (GitHub #1105)" {
+    try onceFailed(2886592852, true);
 }
 
 const Counts = struct {
