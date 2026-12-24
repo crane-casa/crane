@@ -17,7 +17,16 @@ pub const ImplError = error{
 };
 
 /// It has none of its own beside DOMException's.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// runtime.VTable.ends_plainly: two numbers.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "quota", "requested" });
+            runtime.endKnowsFields(InternalState, &.{});
+        }
+        return true;
+    }
+};
 
 /// Constructor implementation
 /// This is called when the interface is constructed from JavaScript

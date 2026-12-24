@@ -186,6 +186,8 @@ pub const usage =
     \\  --no-startup-window              Do not navigate the initial tab on startup
     \\  --disable-back-forward-cache     Keep no page in the back/forward cache (a
     \\                                   traversal back loads the page again)
+    \\  --enable-automation              Tell pages that a program runs the browser:
+    \\                                   navigator.webdriver is true
     \\  --enable-test-utils              Expose the TestUtils namespace (TestUtils.gc()) to
     \\                                   pages and workers, for running tests; off by default
     \\  --headless[=new|old]             Accepted (Crane is always headless)

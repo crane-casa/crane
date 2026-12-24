@@ -298,6 +298,15 @@ fn StorageOf(comptime Kind: type) type {
         /// storage, and where a page removed frames that was 1,000,000 instructions a frame.
         pub const Busy = struct {
             first: ?*Self = null,
+            /// The figure of the Browser whose agent has more of these to free (runtime.lifetime.LetGo.waits): its queue is told
+            /// once, when the first maker began on the last of what the step before left it. BORROWED: their scope's.
+            wakes: ?*@import("gc_integration.zig").ExternalMemory = null,
+
+            fn wake(self: *Busy) void {
+                const memory = self.wakes orelse return;
+                self.wakes = null;
+                if (memory.queue) |queue| queue.oweReleases();
+            }
 
             pub fn open(self: *Busy, count: usize) void {
                 var at = self.first;
@@ -477,6 +486,8 @@ fn StorageOf(comptime Kind: type) type {
             self.left = run_length;
             if (Kind.Of == *const VTable) self.generations = self.slab.takeGenerations(run_length);
             self.setNext();
+            // The last run: more are asked for while it is issued.
+            if (!self.has_next) if (self.busy) |busy| busy.wake();
             return true;
         }
 

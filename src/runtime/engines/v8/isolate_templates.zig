@@ -420,6 +420,9 @@ pub const IsolateTemplates = struct {
     /// The constructors the agent's realms answer from the call's own words
     /// (plain_object_wrap.zig).
     constructors: @import("plain_object_wrap.zig").Constructors = .{},
+    /// The names of the agent's objects that no collection has seen
+    /// (young_objects.zig).
+    young: @import("young_objects.zig").Names = .{},
 
     /// Initialize isolate-local template storage
     pub fn init(allocator: std.mem.Allocator) IsolateTemplates {
@@ -445,6 +448,7 @@ pub const IsolateTemplates = struct {
             self.listed_names.end();
         }
         self.call_roots.deinit(self.allocator, dispose);
+        self.young.deinit(self.allocator);
         self.registered.deinit(self.allocator);
         self.templates.deinit();
     }
@@ -541,6 +545,8 @@ pub fn forgetTemplateStorage(isolate: *v8.Isolate) void {
 
 fn endStorage(isolate: *v8.Isolate, dispose: bool) void {
     const storage = getTemplateStorage(isolate) orelse return;
+    // Its isolate's collections ask it no more: a worker's agent lives past its realm, which ends this.
+    @import("young_objects.zig").uninstall(isolate);
     v8.v8_Isolate_SetData(isolate, TEMPLATE_SLOT, null);
     // The storage's own allocator: the isolate's agent allocator it was made
     // with (`storageFor`).

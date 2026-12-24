@@ -204,6 +204,20 @@ test "dur ends the interval; fill=freeze keeps contributing, fill=remove stops" 
     }
 }
 
+test "the simple time at a key time is that key time, not a number beside it (GitHub #142)" {
+    // Rounded to 32 bits, 0.7 is less than the 0.7 of a keyTimes list: at 7 s of 10 s a values list still had the value before it.
+    var f: Fixture = undefined;
+    try f.init("0s", null);
+    defer f.deinit();
+    f.element.setDur("10s");
+    try f.start();
+    testing.allocator.free(try f.runTo(9));
+    for ([_]f64{ 0.1, 0.3, 0.6, 0.7, 0.9 }) |key_time| {
+        const fraction: f64 = f.element.calculateProgress(secs(10 * key_time)).fraction;
+        try testing.expectEqual(key_time, fraction);
+    }
+}
+
 test "repeatCount: a repeat event per new iteration, numbered from 1" {
     var f: Fixture = undefined;
     try f.init(null, null);

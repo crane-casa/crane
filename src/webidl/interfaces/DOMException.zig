@@ -88,6 +88,10 @@ pub const DOMException = struct {
         pub const has_constructor = implemented.call_constructor;
     };
 
+    /// The object the constructor steps make for one string argument (codegen
+    /// direct_members.zig `constructors`).
+    pub const direct_constructor = DOMExceptionImpl.direct_constructor;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,
@@ -404,28 +408,31 @@ pub const DOMException = struct {
     }
 
     pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_name) @compileError("DOMExceptionImpl declares no get_name: DOMException.name is not implemented");
-        return try DOMExceptionImpl.get_name(instance);
+        return if (comptime @hasDecl(DOMExceptionImpl, "get_name")) try DOMExceptionImpl.get_name(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_name);
     }
 
     pub fn get_message(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_message) @compileError("DOMExceptionImpl declares no get_message: DOMException.message is not implemented");
-        return try DOMExceptionImpl.get_message(instance);
+        return if (comptime @hasDecl(DOMExceptionImpl, "get_message")) try DOMExceptionImpl.get_message(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_message);
     }
 
     pub fn get_code(instance: *runtime.Instance) anyerror!u16 {
-        if (comptime !implemented.get_code) @compileError("DOMExceptionImpl declares no get_code: DOMException.code is not implemented");
-        return try DOMExceptionImpl.get_code(instance);
+        return if (comptime @hasDecl(DOMExceptionImpl, "get_code")) try DOMExceptionImpl.get_code(instance) else try @import("dom").direct_getter.value(u16, instance, direct_code);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_name = DOMExceptionImpl.direct_name;
+    pub const direct_message = DOMExceptionImpl.direct_message;
+    pub const direct_code = DOMExceptionImpl.direct_code;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_name = @hasDecl(DOMExceptionImpl, "get_name"),
-        .get_message = @hasDecl(DOMExceptionImpl, "get_message"),
-        .get_code = @hasDecl(DOMExceptionImpl, "get_code"),
+        .get_name = true,
+        .get_message = true,
+        .get_code = true,
         .call_constructor = @hasDecl(DOMExceptionImpl, "call_constructor"),
     };
 };

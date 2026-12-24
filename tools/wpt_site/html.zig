@@ -7,6 +7,11 @@ const Io = std.Io;
 const W = *Io.Writer;
 pub const Error = Io.Writer.Error;
 
+/// The site's stylesheet, for the tests of a page that another tool writes
+/// beside this site with a style of its own: no class of that page's may be
+/// one the site has a rule for (tools/perf_bench/linux_report.zig).
+pub const site_css = @embedFile("assets/site.css");
+
 /// Text or attribute content: `& < > " '` escaped, and C0 controls (which a
 /// failure message can carry) shown as their Unicode control pictures
 /// (U+2400 + c), so nothing invisible or invalid reaches the document.

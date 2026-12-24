@@ -310,11 +310,11 @@ pub fn direct_tabIndex(element: *const dom.NodeBase) i32 {
 /// Operation: focus: the focusing steps (src/html/focus.zig).
 /// Spec: https://html.spec.whatwg.org/multipage/interaction.html#dom-focus
 pub fn call_focus(instance: *runtime.Instance, options: webidl.Opt(dictionaries.FocusOptions)) anyerror!void {
-    // preventScroll: nothing is scrolled. focusVisible decides whether focus
-    // is indicated (:focus-visible) - "does not exist" leaves it to the user
-    // agent's heuristic.
+    // focusVisible decides whether focus is indicated (:focus-visible) - "does
+    // not exist" leaves it to the user agent's heuristic.
     const focus_visible: ?bool = if (options.was_passed) options.value.focusVisible else null;
-    @import("html").focus.focusMethod(instance, focus_visible);
+    const prevent_scroll = if (options.was_passed) options.value.preventScroll orelse false else false;
+    @import("html").focus.focusMethod(instance, focus_visible, prevent_scroll);
 }
 
 /// Operation: blur: the unfocusing steps (src/html/focus.zig).

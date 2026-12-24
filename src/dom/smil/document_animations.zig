@@ -338,7 +338,7 @@ pub const ComputedLayer = struct {
     /// read again when the style asks.
     fixed: ?[]const u8,
     /// The animation's simple-time fraction and iteration at the sample.
-    fraction: f32,
+    fraction: f64,
     repeat: u32,
 };
 

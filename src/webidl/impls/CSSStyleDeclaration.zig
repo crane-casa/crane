@@ -249,7 +249,7 @@ fn writableBlock(internal: *InternalState) !?*DeclarationBlock {
             const owner = internal.inlineOwner() orelse break :blk null;
             break :blk try dom.style.inline_style.blockOf(owner);
         },
-        .rule => |rule| rule.block(),
+        .rule => |rule| try rule.block(),
         .computed => null,
     };
 }
@@ -395,7 +395,7 @@ fn computedItem(allocator: std.mem.Allocator, target: Target, index: u32) !runti
 pub fn call_getPropertyValue(instance: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
     if (internal.ruleOf()) |rule| if (rule.kind() == .font_face)
-        return ownedString(instance.ctx.allocator, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.block().?, property.asSlice()));
+        return ownedString(instance.ctx.allocator, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.blockPlace().?, property.asSlice()));
     if (internal.kind == .computed) return computedPropertyValue(instance.ctx.allocator, internal.kind.computed.target() orelse return .initEmpty(), property.asSlice());
     // The block writes `out` with its own allocator.
     var out: std.ArrayList(u8) = .empty;
@@ -503,7 +503,7 @@ pub fn call_setProperty(instance: *runtime.Instance, property: typedefs.CSSOMStr
 pub fn call_removeProperty(instance: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (internal.ruleOf()) |rule| if (rule.kind() == .font_face) {
-        const previous = try instance.ctx.allocator.dupe(u8, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.block().?, property.asSlice()));
+        const previous = try instance.ctx.allocator.dupe(u8, dom.style.engine.resource_loading.font_loading.descriptorValue(rule.blockPlace().?, property.asSlice()));
         defer instance.ctx.allocator.free(previous);
         if (try rule.data.font_face.setProperty(.{ .allocator = instance.ctx.allocator }, property.asSlice(), "", "")) changed(internal);
         return ownedString(instance.ctx.allocator, previous);

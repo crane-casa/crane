@@ -188,7 +188,7 @@ fn shadowStyleSheets(instance: *runtime.Instance) anyerror!*runtime.Instance {
         internal.style_sheets_kept.made(made);
         break :blk made;
     };
-    try internal.style_sheets_kept.handOut(instance, sheets, .{ .name = "styleSheets" });
+    try internal.style_sheets_kept.handOut(instance, sheets, @import("dom").document_state.kept_slots.style_sheets);
     return sheets;
 }
 
@@ -263,6 +263,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 pub fn deinitOwn(instance: *runtime.Instance) void {
     // Get internal state from registry (where it was stored in init)
     if (Registry.get(instance)) |internal| {
+        internal.style_sheets_kept.endHandOut(instance, @import("dom").document_state.kept_slots.style_sheets);
         if (internal.style_sheets_kept.get()) |ss| internal.style_sheets_kept.releaseOwned(ss);
         internal.registry_edge.release(instance);
         internal.deinit();

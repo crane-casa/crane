@@ -55,13 +55,28 @@ fn touchIsWhereItTouches() !void {
     user_input.touchFrame(&.{&touch}, .{});
     touch.touch_change = .released;
     user_input.touchFrame(&.{&touch}, .{});
+    // It may be a tap still, and is one: no touchmove tells of so small a move (GitHub #1028).
     try expectLog(page,
         \\pointermove 112 47 112 147 112 47 offset 59 24 moved 10
-        \\touchmove 112 47 112 147 112 47
         \\pointerup 112 47 112 147 112 47 offset 59 24 moved 0
         \\touchend 112 47 112 147 112 47
         \\mousedown 112 47 112 147 112 47 offset 59 24 moved 0
         \\click 112 47 112 147 112 47 offset 59 24 moved 0
+    );
+    // One that goes further, sideways, where this page has nowhere to go.
+    touch.touch_change = .pressed;
+    user_input.touchFrame(&.{&touch}, .{});
+    touch.place(.{ .origin = Weak.of(a), .x = 39, .y = 4 });
+    touch.touch_change = .moved;
+    user_input.touchFrame(&.{&touch}, .{});
+    touch.touch_change = .released;
+    user_input.touchFrame(&.{&touch}, .{});
+    try expectLog(page,
+        \\pointerdown 112 47 112 147 112 47 offset 59 24 moved 0
+        \\touchstart 112 47 112 147 112 47
+        \\pointermove 142 47 142 147 142 47 offset 89 24 moved 30
+        \\touchmove 142 47 142 147 142 47
+        \\touchend 142 47 142 147 142 47
     );
 }
 

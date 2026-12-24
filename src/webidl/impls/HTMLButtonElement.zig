@@ -432,6 +432,12 @@ pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMSt
     return forms.validationMessage(instance.ctx.allocator, try get_willValidate(instance), constraintFlags(instance), (try validationState(instance)).custom_error);
 }
 
+/// The list of `labels` that has an instance, while it lives: a page's has none (codegen held_results.zig, "Kept objects").
+pub inline fn kept_labels(state: *const State) ?*runtime.Instance {
+    const internal = state.own._internal orelse return null;
+    return internal.labels.live();
+}
+
 /// Getter for labels
 pub fn get_labels(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // Reuse the existing lazy state; parsing an untouched button adds no work.
@@ -446,8 +452,7 @@ pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    // HTML reportValidity steps 1–2; a headless host has no validation UI.
-    return forms.checkValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    return forms.reportValidity(instance, try get_willValidate(instance), constraintFlags(instance));
 }
 
 /// Operation: setCustomValidity
