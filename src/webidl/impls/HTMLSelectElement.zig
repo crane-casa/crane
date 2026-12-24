@@ -127,7 +127,7 @@ fn nodeOf(instance: *const runtime.Instance) *dom.NodeBase {
 /// What the select suffers from (HTML 4.10.21.1, 4.10.7).
 fn problemsOf(select: *const dom.NodeBase) forms.Problems {
     const instance = select.instance();
-    const internal = instance.getState(State).own._internal;
+    const internal = (instance.stateAs(State) orelse return .{}).own._internal;
     const given: forms.Given = .of(element_data.ofElement(select));
     return .{
         .custom_error = if (internal) |state| !state.validation.custom_error.isEmpty() else false,
@@ -137,7 +137,8 @@ fn problemsOf(select: *const dom.NodeBase) forms.Problems {
 
 /// Its custom validity error message (HTML 4.10.21.1).
 fn customError(instance: *runtime.Instance) []const u8 {
-    return if (instance.getState(State).own._internal) |state| state.validation.custom_error.asSlice() else "";
+    const internal = (instance.stateAs(State) orelse return "").own._internal orelse return "";
+    return internal.validation.custom_error.asSlice();
 }
 
 /// HTML 4.10.7 constraint validation: "If the element has its required attribute specified, and either none of the option elements in the

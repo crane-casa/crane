@@ -1528,19 +1528,7 @@ fn roundedLength(value: f64) i32 {
 
 /// CSSOM View 7 currentCSSZoom: "the effective zoom of the element, or 1.0 if the element isn't being rendered".
 pub fn get_currentCSSZoom(instance: *runtime.Instance) anyerror!f64 {
-    if (!try dom.style.isBeingRendered(instance)) return 1;
-    // CSS Viewport 1 4: "the product of its computed value of zoom and all flat tree ancestors' computed values of zoom."
-    var zoom: f64 = 1;
-    var at: ?*runtime.Instance = instance;
-    while (at) |element| : (at = dom.style.engine.flatTreeParentElement(element)) {
-        const held = (try dom.style.computedStyle(element, null)) orelse break;
-        defer held.release();
-        switch (held.style.get(.zoom)) {
-            .number => |own| zoom *= own,
-            else => {},
-        }
-    }
-    return zoom;
+    return dom.zoom.of(instance);
 }
 
 /// Setter for id: `id` reflects "id".

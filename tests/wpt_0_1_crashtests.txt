@@ -2,7 +2,7 @@
 # Do not hand-edit, and do not run from it: the worklist holds these files too.
 # It is the gate's index of which worklist files are crashtests (MANIFEST.json
 # items.crashtest), judged by the crashtest rule (tools/wpt_progress.py gate_status).
-# 613 sources, 613 test URLs
+# 670 sources, 670 test URLs
 FileAPI/blob/Blob-stream-byob-crash.html
 FileAPI/blob/Blob-stream-sync-xhr-crash.html
 accessibility/crashtests/activedescendant-crash.html
@@ -128,6 +128,7 @@ custom-elements/iframe-custom-id-setter-crash.html
 custom-elements/many-slots-crash.html
 custom-elements/prevent-extensions-crash.html
 custom-elements/when-defined-reentry-crash.html
+custom-elements/xhtml-crash.xhtml
 dom/abort/abort-signal-any-crash.html
 dom/abort/crashtests/any-on-abort.html
 dom/abort/crashtests/timeout-close.html
@@ -351,6 +352,7 @@ html/semantics/document-metadata/the-base-element/crashtests/base-with-speculati
 html/semantics/document-metadata/the-link-element/link-error-handler-triggers-abort-crash.html
 html/semantics/document-metadata/the-link-element/link-href-attribute-crash.html
 html/semantics/document-metadata/the-link-element/link-type-attribute-crash.html
+html/semantics/document-metadata/the-style-element/crashtests/style-with-title-mutations-while-parsing.xhtml
 html/semantics/embedded-content/media-elements/crashtests/no-blocking-loads-gc-crash.html
 html/semantics/embedded-content/media-elements/crashtests/reinsert-audio-element-onerror-crash.html
 html/semantics/embedded-content/media-elements/track/track-element/crashtests/track-element-src-aborted-load-onerror-crash.html
@@ -565,6 +567,61 @@ streams/readable-streams/crashtests/from-cross-realm.https.html
 streams/readable-streams/crashtests/strategy-worker-terminate.html
 streams/readable-streams/tee-detached-context-crash.html
 streams/transferable/gc-crash.html
+svg/animations/animated-classname-crash.svg
+svg/animations/crashtests/empty-values-list-paced-animation.html
+svg/animations/crashtests/firefox-bug-1930221.html
+svg/animations/crashtests/firefox-bug-1949899.html
+svg/animations/crashtests/firefox-bug-1957178.html
+svg/animations/crashtests/firefox-bug-1974334.html
+svg/animations/end-of-time-001-crash.html
+svg/animations/end-of-time-002-crash.html
+svg/animations/mpath-zero-radius-crash.html
+svg/animations/svg-style-animate-crash.html
+svg/crashtests/chrome-bug-1172059.html
+svg/crashtests/chrome-bug-1205852.html
+svg/crashtests/chrome-bug-1207590.html
+svg/crashtests/chrome-bug-1238412.html
+svg/crashtests/chrome-bug-1345806.html
+svg/crashtests/chrome-bug-1371700.html
+svg/crashtests/chrome-bug-1474157.html
+svg/crashtests/chrome-bug-333487749.html
+svg/crashtests/chrome-bug-452651700.html
+svg/crashtests/chrome-bug-485819134.html
+svg/crashtests/chrome-bug-517309206.html
+svg/crashtests/chrome-bug-565674533.html
+svg/crashtests/deep-nesting.html
+svg/crashtests/firefox-bug-1688293.html
+svg/crashtests/firefox-bug-1703592.html
+svg/crashtests/firefox-bug-1719483.html
+svg/crashtests/firefox-bug-1723249.html
+svg/crashtests/firefox-bug-1724237.html
+svg/crashtests/firefox-bug-1753105.html
+svg/crashtests/firefox-bug-1883804.html
+svg/crashtests/firefox-bug-1966754.html
+svg/crashtests/firefox-bug-1980267.html
+svg/crashtests/firefox-bug-2018671.html
+svg/crashtests/image-dispatch-event-on-destruct.html
+svg/crashtests/negative-viewbox.html
+svg/crashtests/svg-zero-width-img-crash.html
+svg/embedded/svg-zero-size-crash.html
+svg/extensibility/foreignObject/foreign-object-circular-filter-reference-crash.html
+svg/extensibility/foreignObject/foreign-object-under-clip-path-crash.html
+svg/extensibility/foreignObject/foreign-object-under-defs-crash.html
+svg/linking/scripted/use-iframe-crash.html
+svg/painting/marker-with-clip-path-cycle-crash.html
+svg/painting/marker-with-mask-cycle-crash.html
+svg/struct/crashtests/chrome-bug-425405650.html
+svg/styling/cx-sibling-index-crash.html
+svg/styling/font-size-number-calc-crash.svg
+svg/svg-in-svg/svg-in-svg-circular-filter-reference-crash.html
+svg/text/crashtests/abspos-pseudo.html
+svg/text/crashtests/ruby-crash.svg
+svg/text/crashtests/textlength-zwj-crash.svg
+svg/text/crashtests/unicode-bidi-crash.html
+svg/text/reftests/text-display-contents-crash.html
+svg/text/reftests/text-huge-font-size-crash.html
+svg/text/scripted/reattach-crash.html
+svg/types/scripted/svglength-value-access-when-in-detached-document-crash.html
 trusted-types/navigate-to-javascript-url-007-crash.html
 web-animations/animation-model/keyframe-effects/effect-in-removed-iframe-crash.html
 web-animations/animation-model/keyframe-effects/effect-on-marquee-parent-crash.html
