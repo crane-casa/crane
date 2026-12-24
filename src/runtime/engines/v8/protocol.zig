@@ -1724,6 +1724,28 @@ pub fn keepInNativeFrame(instance: *Instance) bool {
     return dom_algorithm.keepWrapper(isolate, instance);
 }
 
+/// engine.FrameHold: a handle scope of the algorithm's own, with one local, of the wrapper that the object has in the main world or
+/// that is made in one entry into V8 where its realm knows what of (conversions.plainWrapper). Not where a world may be handed the
+/// object too, as `keepInNativeFrame`.
+///
+/// `keepInNativeFrame`'s Global, with its place among the call roots, was 390 of the 11,200 instructions of a controller that is made,
+/// listened to and aborted, and as many of every event that the browser fires.
+pub const FrameHold = struct {
+    keep: ffi.WrapperKeep = .{},
+
+    pub fn enter(self: *FrameHold, instance: *Instance) bool {
+        const isolate = realm_entry.agentOf(instance.ctx) orelse return false;
+        if (ffi.v8_Isolate_GetCurrent() != isolate or protocol_worlds.realmMayHaveWorlds(instance.ctx)) return false;
+        const wrapper = @import("conversions.zig").plainWrapper(isolate, instance) orelse return false;
+        self.keep.enter(isolate, @ptrCast(wrapper));
+        return true;
+    }
+
+    pub fn leave(self: *FrameHold) void {
+        self.keep.leave();
+    }
+};
+
 /// engine.keepForCall: one of the agent's call roots (dom_algorithm.keepForCall). What is no handle has nothing to keep.
 pub fn keepForCall(realm: Context, value: Owned) Error!bool {
     const handle = support.handleOf(value.value) orelse return true;

@@ -279,7 +279,12 @@ const Walk = struct {
 /// No is exact. Yes may be wrong, where the walk asks less than `build` does: at a shadow host, any of whose children may be
 /// assigned to a slot in a tree of its own, and at a shadow root that an event with its composed flag unset does not leave.
 pub fn mayBeHeard(target: *runtime.Instance, event_type: []const u8) bool {
-    const hears = event_listener_types.hasListenersOfType;
+    return mayHear(target, &.of(event_type));
+}
+
+/// `mayBeHeard` for a type that is looked up already.
+pub fn mayHear(target: *runtime.Instance, event_type: *const event_listener_types.Key) bool {
+    const hears = event_listener_types.hears;
     // A target that is no node has no parent, but for IndexedDB's chain.
     var node = instance_bridge.getNodeBase(@ptrCast(target)) orelse return hears(target, event_type) or indexeddb.getTheParent(target) != null;
     while (true) {
@@ -292,7 +297,7 @@ pub fn mayBeHeard(target: *runtime.Instance, event_type: []const u8) bool {
         } else break;
     }
     // A load goes no further than its document (`Walk.parentOf`).
-    if (node.node_type != NodeBase.DOCUMENT_NODE or std.mem.eql(u8, event_type, "load")) return false;
+    if (node.node_type != NodeBase.DOCUMENT_NODE or event_type.isOneOf(&.{"load"})) return false;
     const window = (interfaces.Document.get_defaultView(node.instance()) catch null) orelse return false;
     return hears(window, event_type);
 }

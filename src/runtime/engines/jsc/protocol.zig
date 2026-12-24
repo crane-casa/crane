@@ -981,6 +981,13 @@ pub fn endNativeFrame(_: *Agent, _: usize) void {}
 pub fn keepInNativeFrame(_: *Instance) bool {
     return false;
 }
+/// None is kept (engine.FrameHold).
+pub const FrameHold = struct {
+    pub fn enter(_: *FrameHold, _: *Instance) bool {
+        return false;
+    }
+    pub fn leave(_: *FrameHold) void {}
+};
 pub fn keepForCall(_: Context, _: Owned) Error!bool {
     return false;
 }

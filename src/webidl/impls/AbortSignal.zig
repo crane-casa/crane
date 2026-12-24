@@ -644,7 +644,7 @@ fn setReason(signal: *runtime.Instance, internal: *InternalState, reason: runtim
 
 /// Whether `signal` has a listener for `abort`, `onabort`'s with them.
 fn isHeard(signal: *runtime.Instance) bool {
-    return event_listener_types.hasListenersOfType(signal, "abort");
+    return event_listener_types.hears(signal, event_listener_types.known("abort"));
 }
 
 /// DOM § 3.3 "run the abort steps" for `signal`, which its caller holds.
@@ -672,10 +672,7 @@ fn runAbortSteps(signal: *runtime.Instance) void {
 /// "Fire an event named abort at signal", which has a listener for it: trusted
 /// (DOM 2.10).
 fn fireAbort(signal: *runtime.Instance, kept: abort_algorithms.Kept) void {
-    _ = @import("dom").fire_event.fireHeard(signal, "abort", .{}, switch (kept) {
-        .by_caller => .by_caller,
-        .unasked => .unasked,
-    }) catch {};
+    _ = @import("dom").fire_event.fireHeard(signal, "abort", .{}, .{ .target_stays = kept == .by_caller }) catch {};
 }
 
 /// DOM § 3.3 "create a dependent abort signal" from `signals`, using

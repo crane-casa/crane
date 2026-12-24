@@ -14,13 +14,14 @@ const runtime = @import("runtime");
 const Fixture = @import("bind621_page.zig").Fixture;
 const helpers = @import("edges_node_holders_helpers.zig");
 
-/// Trusted events sent through EventTarget since a test began to count.
+/// Events that the browser fired and forgot since a test began to count.
 var sent: usize = 0;
 var installed: dom.fire_event.Implementation = undefined;
 
-fn counted(target: *runtime.Instance, event: *runtime.Instance) anyerror!bool {
-    sent += 1;
-    return installed.dispatch_trusted(target, event);
+fn counted(target: *runtime.Instance, event: *runtime.Instance, said: dom.fire_event.Said) anyerror!bool {
+    // The click itself is no event that the browser vouches for.
+    sent += @intFromBool(said.trusted);
+    return installed.dispatch_forgotten(target, event, said);
 }
 
 const page_start =
@@ -55,7 +56,7 @@ test "evt657 r18: what a checkbox's click fires is made when somebody listens fo
     defer fixture.stop();
     installed = dom.fire_event.installedForTest();
     var counting = installed;
-    counting.dispatch_trusted = &counted;
+    counting.dispatch_forgotten = &counted;
     const override = dom.fire_event.overrideForTest(counting);
     defer override.restore();
     var failed = false;

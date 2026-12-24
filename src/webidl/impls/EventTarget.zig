@@ -638,7 +638,7 @@ pub fn installHooks() void {
     // No event can be fired before a target exists.
     @import("dom").fire_event.install(.{
         .dispatch_trusted = dispatchTrusted,
-        .dispatch_trusted_at_kept = dispatchTrustedAtKept,
+        .dispatch_forgotten = dispatchForgotten,
         .dispatch_trusted_legacy_target_override = dispatchTrustedLegacyTargetOverride,
         .dispatch_trusted_with_throws = dispatchTrustedWithThrows,
         .dispatch_trusted_in_world = dispatchTrustedInWorld,
@@ -968,10 +968,14 @@ fn releaseNodesListeners(scope: *runtime.BrowserScope, registry: ?*Registry, eng
     dom_module.instance_bridge.visitNodes(scope, std.math.maxInt(usize), &walk, Walk.visit);
 }
 
-fn getInternalFromRegistry(instance: *runtime.Instance) ?*InternalState {
+inline fn getInternalFromRegistry(instance: *runtime.Instance) ?*InternalState {
     // A chained EventTarget's state: a field of the object.
     if (Own.get(instance)) |internal| return internal;
     // Otherwise an entry made lazily, if any.
+    return lazyEntryOf(instance);
+}
+
+noinline fn lazyEntryOf(instance: *runtime.Instance) ?*InternalState {
     const registry = registryOf(instance) orelse return null;
     registry.lock();
     const map = registry.ensure();
@@ -1958,10 +1962,10 @@ fn dispatchTrusted(target: *runtime.Instance, event: *runtime.Instance) anyerror
     return dispatchEventWithTrust(target, event, true, null, null, dom_module.event_dispatch.DispatchPath.any_world, .no);
 }
 
-/// The same, at a target whose wrapper stays to the end of the dispatch: its
-/// caller knows what keeps it (ActiveDispatch.event_kept).
-fn dispatchTrustedAtKept(target: *runtime.Instance, event: *runtime.Instance) anyerror!bool {
-    return dispatchEventWithTrust(target, event, true, null, null, dom_module.event_dispatch.DispatchPath.any_world, .target_alone);
+/// dom.fire_event.dispatchForgotten: an event that its caller made and never
+/// looks at again, which this dispatch keeps (ActiveDispatch.event_kept).
+fn dispatchForgotten(target: *runtime.Instance, event: *runtime.Instance, said: dom_module.fire_event.Said) anyerror!bool {
+    return dispatchEventWithTrust(target, event, said.trusted, null, null, dom_module.event_dispatch.DispatchPath.any_world, if (said.target_stays) .forgotten_at_kept else .forgotten);
 }
 
 /// dom.fire_event.dispatchTrustedInWorld: a trusted dispatch whose listeners
@@ -2492,13 +2496,11 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
     // ran, and nothing made the event a wrapper, since script asked for it.
     if (active.event_kept == .unasked) active.event_kept = if (callerKeepsEvent(current_target, event)) .yes else .no;
     // An event that the browser made: the engine keeps it for the algorithm
-    // that did, from its first listener on. Said once, every listener's call is
-    // the short one, as for an event script passed.
+    // that did, or for this dispatch alone, from its first listener on. Said
+    // once, every listener's call is the short one, as for an event script
+    // passed.
     switch (active.event_kept) {
-        .no => if (engine.keepInNativeFrame(event)) {
-            active.event_kept = .in_frame;
-        },
-        .target_alone => active.event_kept = if (engine.keepInNativeFrame(event)) .in_frame_with_target else .no,
+        .no, .forgotten, .forgotten_at_kept => active.keepEvent(event),
         .unasked, .yes, .in_frame, .in_frame_with_target => {},
     }
     // Step 8 of "invoke": "Let listeners be a clone of event's currentTarget
@@ -3211,9 +3213,9 @@ fn hasListeners(instance: *runtime.Instance) bool {
 /// dom.event_listener_types: whether `instance`'s event listener list holds
 /// a listener of `event_type` whose removed is false - an activated event
 /// handler's included.
-fn hasListenersOfType(instance: *runtime.Instance, event_type: []const u8) bool {
+fn hasListenersOfType(instance: *runtime.Instance, event_type: *const EventTypeKey) bool {
     const listeners = listenersOf(instance) orelse return false;
-    return listeners.current().holdsType(.of(event_type));
+    return listeners.current().holdsType(event_type.*);
 }
 
 /// dom.event_listener_types: snapshot every active listener on `instance` for

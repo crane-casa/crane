@@ -677,7 +677,7 @@ fn fireSyntheticPointerEvent(node: *const dom.NodeBase, target: *runtime.Instanc
     const generation = runtime.SlabAllocator.generationOf(event);
     defer event.releaseIfUnwrapped(generation);
     // Step 5: isTrusted stays false (the not trusted flag). Step 9: dispatch.
-    _ = interfaces.EventTarget.call_dispatchEvent(target, event) catch {};
+    _ = dom.fire_event.dispatchForgotten(target, event, .{ .trusted = false }) catch {};
 }
 
 /// Operation: showPopover
