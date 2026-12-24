@@ -59,6 +59,14 @@ pub fn sanitizeC(mode: Mode) ?std.zig.SanitizeC {
     };
 }
 
+/// Whether the generator is built without debug information. `option`:
+/// -Dsnapshot-generator-strip, if given. `thread_checked`: the build is a
+/// -Dsanitize-thread one.
+pub fn strips(option: ?bool, thread_checked: bool) bool {
+    _ = thread_checked;
+    return option orelse false;
+}
+
 const testing = std.testing;
 
 test "the snapshot generator is a Debug build unless asked otherwise" {
@@ -80,4 +88,21 @@ test "a ReleaseSafe generator links the full UBSan runtime its Debug-built C lib
     try testing.expectEqual(@as(?std.zig.SanitizeC, .full), sanitizeC(.ReleaseSafe));
     try testing.expectEqual(@as(?std.zig.SanitizeC, null), sanitizeC(.Debug));
     try testing.expectEqual(@as(?std.zig.SanitizeC, null), sanitizeC(.ReleaseFast));
+}
+
+test "the snapshot generator is built without debug information unless asked otherwise" {
+    // Pins the DEFAULT: every build that needs a snapshot compiles this
+    // program first and runs it once, and nobody debugs it.
+    try testing.expect(strips(null, false));
+}
+
+test "a thread-checked build's generator keeps its debug information: a race report names lines" {
+    try testing.expect(!strips(null, true));
+}
+
+test "-Dsnapshot-generator-strip brings the debug information back, or leaves it out of a thread-checked build too" {
+    try testing.expect(!strips(false, false));
+    try testing.expect(!strips(false, true));
+    try testing.expect(strips(true, false));
+    try testing.expect(strips(true, true));
 }
