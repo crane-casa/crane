@@ -2043,6 +2043,30 @@ pub fn matchingDescriptors(allocator: Allocator, block: *const Block) Allocator.
     return result;
 }
 
+/// How often the descriptors of a face were read, for what the face says of itself to whoever looks for the face of a text. A
+/// Browser's count, which a Debug build keeps (runtime.BrowserScope) and no other.
+pub const DescriptorReads = struct {
+    count: if (counts) u64 else void = if (counts) 0 else {},
+
+    const counts = @import("builtin").mode == .debug;
+
+    pub fn init(_: Allocator) DescriptorReads {
+        return .{};
+    }
+
+    pub fn deinit(_: *DescriptorReads) void {}
+
+    fn note(set: *const Set) void {
+        if (comptime counts) (runtime.BrowserScope.ofInstance(set.owner).of(DescriptorReads) catch return).count += 1;
+    }
+
+    /// `scope`'s count so far; 0 outside Debug.
+    pub fn read(scope: *runtime.BrowserScope) u64 {
+        if (comptime !counts) return 0;
+        return if (scope.existing(DescriptorReads)) |self| self.count else 0;
+    }
+};
+
 /// One rendering/ready-flush pass. The owning set traces its members;
 /// these synchronous borrowed links never survive the caller's hold.
 /// Font Loading3 §3.1 step 4: all live set members, INCLUDING failed faces
@@ -2067,6 +2091,7 @@ const LoadingFaces = struct {
             if (!member.face.isLive()) continue;
             const face = hooks.fontFaceOf(member.face.instance) orelse continue;
             if (face.retired) continue;
+            DescriptorReads.note(set);
             var stream = Stream.init(face.getDescriptor("font-family"));
             const family = try readFamily(self.allocator, &stream) orelse continue;
             var owns_family = true;
@@ -2115,6 +2140,7 @@ const UsedFonts = struct {
             // Fonts 4 §5.2 step 3: failed resources are not present in the
             // matching family. Pending ones still block older composites.
             if (face.retired or face.status == .failure) continue;
+            DescriptorReads.note(set);
             var stream = Stream.init(face.getDescriptor("font-family"));
             const family = (try readFamily(self.allocator, &stream)) orelse continue;
             errdefer self.allocator.free(family.name);
