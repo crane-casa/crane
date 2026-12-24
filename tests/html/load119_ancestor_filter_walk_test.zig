@@ -112,6 +112,14 @@ fn resolutionsDuring(page: helpers.Page, source: []const u8) !u64 {
 }
 
 fn rejectedPositionalRuleReadsNoPosition() !void {
+    // Every element resolved again; and none, but each given the document
+    // element's new custom property, which a Debug build checks by matching its
+    // rules without a filter (GitHub #1043). That check leaves no mark.
+    try prependResolvesTheFirstItems("document.documentElement.className = 'walk';");
+    try prependResolvesTheFirstItems("document.documentElement.style.setProperty('--walk', '1');");
+}
+
+fn prependResolvesTheFirstItems(walk: []const u8) !void {
     const page = try helpers.Page.open();
     defer page.close();
     // `.list > li:nth-child(2n)` names an ancestor no item has (the list's
@@ -131,13 +139,13 @@ fn rejectedPositionalRuleReadsNoPosition() !void {
         \\list.innerHTML = items;
         \\document.body.append(list);
         \\document.body.clientHeight;
-        \\document.documentElement.className = 'walk';
-        \\document.body.clientHeight;
     );
+    try page.run(walk);
+    try page.run("document.body.clientHeight;");
     // A new first item: it and its subtree, and the old first item's
     // (:first-child no longer matches it) - not the other 299.
     const count = try resolutionsDuring(page, "const li = document.createElement('li'); li.id = 'new'; li.innerHTML = '<a><b>n</b></a>'; document.getElementById('list').prepend(li);");
-    if (count > 20) std.debug.print("a prepend under a rejected positional rule resolved {d} styles\n", .{count});
+    if (count > 20) std.debug.print("after {s} a prepend under a rejected positional rule resolved {d} styles\n", .{ walk, count });
     try testing.expect(count <= 20);
     try page.run(
         \\if (getComputedStyle(document.getElementById('new')).color !== 'rgb(1, 2, 3)') throw new Error('new: ' + getComputedStyle(document.getElementById('new')).color);
