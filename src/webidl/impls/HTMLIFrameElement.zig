@@ -11340,13 +11340,6 @@ pub fn get_contentDocument(instance: *runtime.Instance) anyerror!?*runtime.Insta
 // URL Attributes (§4.8.5)
 // ============================================================================
 
-/// Setter for src
-/// HTML "reflect": set the src content attribute - whose change steps
-/// (`iframeAttributeChangeSteps`) process the iframe attributes.
-pub fn set_src(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    try interfaces.Element.call_setAttribute(instance, runtime.DOMString.initInterned("src"), .{ .domstring = runtime.DOMString.initInterned(value) });
-}
-
 /// Getter for srcdoc
 /// HTML "reflect": the srcdoc content attribute, or "". A copy - the binding
 /// frees what a getter returns, and the attribute can change under it.
@@ -11378,7 +11371,9 @@ pub fn set_srcdoc(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrDOMS
     try attributes.append(instance, .{ .namespace = null, .prefix = null, .local_name = "srcdoc", .value = compliant });
 }
 
-/// The attributes `iframeAttributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+/// The attributes `iframeAttributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps). `name` is none: it initializes the navigable
+/// target name only at creation (HTML 7.3.1.3 steps 4-6). Chrome and Safari preserve an existing target name on mutation; Firefox
+/// synchronizes it (name-attribute.window.js).
 const Stepped = enum { sandbox, loading, srcdoc, src };
 
 /// dom.attribute_change_steps for iframe elements (HTML §4.8.5):
@@ -11429,14 +11424,6 @@ fn hasContentNavigable(instance: *runtime.Instance) bool {
     return interfaces.Node.get_isConnected(instance) catch false;
 }
 
-/// Setter for name
-pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    // The attribute initializes the navigable target name only at creation
-    // (HTML 7.3.1.3 steps 4-6). Chrome and Safari preserve an existing target
-    // name on mutation; Firefox synchronizes it (name-attribute.window.js).
-    try dom_module.reflection.set(runtime.DOMString, instance, .{ .name = "name" }, value);
-}
-
 // ============================================================================
 // Sandbox Attribute (§4.8.5)
 // ============================================================================
@@ -11468,14 +11455,6 @@ pub fn get_sandbox(instance: *runtime.Instance) anyerror!*runtime.Instance {
     try dom_module.token_lists.associate(token_list, instance, "sandbox");
 
     return token_list;
-}
-
-// ============================================================================
-// Permissions Policy Attributes (§4.8.5)
-// ============================================================================
-
-pub fn set_allow(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    try dom_module.reflection.set(runtime.DOMString, instance, .{ .name = "allow" }, value);
 }
 
 // ============================================================================

@@ -2306,6 +2306,7 @@ pub fn get_size(instance: *runtime.Instance) anyerror!u32 {
 pub const direct_size = reflection.Direct(u32, size_reflection).read;
 
 /// Setter for size
+// own setter: a size is limited to positive numbers and has a default (`size_reflection`; HTML 4.10.5.3.2)
 pub fn set_size(instance: *runtime.Instance, value: u32) anyerror!void {
     return reflection.set(u32, instance, size_reflection, value);
 }
