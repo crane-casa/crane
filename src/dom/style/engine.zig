@@ -1409,6 +1409,12 @@ pub const StyleEngine = struct {
     /// sheets is looked for where a style is made with it, resource_loading's
     /// `State.touch`.)
     fn treeSheetsChanged(self: *StyleEngine, document: *runtime.Instance, root: *NodeBase) void {
+        // Neither in the document nor in what was built: one that is made before it
+        // comes, or that came since the last build and is gone. No style is of it.
+        if (!root.is_connected and !(if (self.active) |*a| a.scopes.contains(root) else false)) {
+            if (self.rare) |rare| _ = rare.changed.trees.swapRemove(root);
+            return;
+        }
         self.markTree(root);
         self.sheets_version +%= 1;
         self.askForUpdate(document);
@@ -1418,12 +1424,7 @@ pub const StyleEngine = struct {
     /// version moves: a build of all is due until the first one, and where nobody
     /// wrote the changes down.
     fn markTree(self: *StyleEngine, root: *NodeBase) void {
-        const active = if (self.active) |*a| a else return;
-        // One that came since the last build, and is gone: nobody has a style of it.
-        if (!root.is_connected and !active.scopes.contains(root)) {
-            if (self.rare) |rare| _ = rare.changed.trees.swapRemove(root);
-            return;
-        }
+        if (self.active == null) return;
         const rare = self.ensureRare() catch return;
         if (rare.changed.all) return;
         const ref = slot_helpers.NodeRef.to(root) orelse {
