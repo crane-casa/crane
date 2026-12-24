@@ -57,11 +57,16 @@ const Mouse = struct {
             return testing.expectEqualStrings(expected, try std.fmt.allocPrint(arena, "{s} | {s}", .{ now[0..std.mem.indexOf(u8, now, " | ").?], said }));
         }
         // And no more than that, in two frames that the test asks for.
-        _ = try self.f.call("Runtime.evaluate", "{\"expression\":\"new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))\",\"awaitPromise\":true}");
+        try frames(self.f);
         const after = try self.f.evaluate(source);
         try testing.expectEqualStrings("", after[std.mem.indexOf(u8, after, " | ").? + 3 ..]);
     }
 };
+
+/// The page has had two frames.
+fn frames(f: *events.Fixture) !void {
+    _ = try f.call("Runtime.evaluate", "{\"expression\":\"new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))\",\"awaitPromise\":true}");
+}
 
 /// The boundary events of the pointer and then the mouse's, from one element to another in one list.
 fn goes(comptime from: []const u8, comptime to: []const u8) []const u8 {
@@ -166,6 +171,8 @@ test "an element that the mouse over it takes away comes and goes once, and not 
         errdefer std.debug.print("{s}\n", .{script});
         try f.navigate("/rows");
         _ = try f.evaluate(script);
+        // The frames that the page has as it loads are over, and nobody asks for another one.
+        try frames(&f);
         _ = try f.evaluate("heard()");
         try mouse.send("mouseMoved", "");
         // Onto the row, which goes, and onto the one that is there then.
