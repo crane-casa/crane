@@ -4816,6 +4816,20 @@ static constexpr size_t kPlatformAnchorLinkOffset = offsetof(PlatformAnchor, lin
 /// Number, `iterator_objects.Place`. A target is an object, null once the
 /// iterator let go of it, and undefined in the one a realm prepares.
 enum IteratorField : int { kIteratorTarget, kIteratorPlace, kIteratorFieldCount };
+/// The slots of an observable array's handler (WebIDL 3.10, "create an
+/// observable array exotic object", step 2): fields of an instance of the
+/// isolate's template (IsolateData::observable_array_handler).
+enum ObservableArrayField : int {
+    /// [[BackingList]]: an Array of its values, which script never sees. It is
+    /// made as v8::Array::New makes one of the items it is given, so that an
+    /// item of an ObservableArray<I> can be read where it is
+    /// (v8_layout_reads.zig packedItems).
+    kObservableArrayList,
+    /// [[Type]], [[SetAlgorithm]] and [[DeleteAlgorithm]]: the adapter's state,
+    /// an aligned pointer (observable_array.zig ObservableArrayState).
+    kObservableArrayState,
+    kObservableArrayFieldCount,
+};
 static_assert(kPlatformAnchorLinkOffset == kNodeAnchorSlotOffset && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::slot_),
               "an anchor's first own word says which kind it is (NodeWrapperRootsHandler::namesCell)");
 
@@ -4960,6 +4974,22 @@ static PlatformAnchor* platformAnchorAt(Isolate* isolate, uintptr_t address) {
     Local<Object> object = *reinterpret_cast<const Local<Object>*>(&slot);
     if (!object->IsApiWrapper()) return nullptr;
     return Object::Unwrap<PlatformAnchor>(isolate, object, crane_tags::kPlatformObjectAnchorRange);
+}
+
+/// The item at `index` of the Array at `address` - an object's tagged address,
+/// as the answer is one - and the Array's length in `*length`: v8_layout_reads.zig
+/// packedItems' own answers, by Array::Get and Array::Length. Debug comparisons
+/// only.
+uintptr_t v8_Debug_ArrayItem(Isolate* isolate, uintptr_t address, uint32_t index, uint32_t* length) {
+    HandleScope handle_scope(isolate);
+    uintptr_t* slot = &address;
+    Local<Value> object = Local<Value>::New(isolate, *reinterpret_cast<const Local<Value>*>(&slot));
+    if (!object->IsArray()) return 0;
+    *length = object.As<Array>()->Length();
+    Local<Context> context;
+    Local<Value> item;
+    if (!object.As<Object>()->GetCreationContext(isolate).ToLocal(&context) || !object.As<Array>()->Get(context, index).ToLocal(&item)) return 0;
+    return *reinterpret_cast<const uintptr_t*>(*item);
 }
 
 /// Its link; 0 for any other object. Debug comparisons only.
@@ -6189,27 +6219,14 @@ struct IsolateData {
     /// every invalidation through the use counter (isolateUseCounter), which
     /// clears this, once and for good, as the protector itself stays invalid.
     bool array_iteration_default = true;
-    /// GitHub #659: what every ObservableArray handler of this isolate is
-    /// made from (v8_ObservableArray_New), made at its first array and
-    /// released at v8_Isolate_Dispose.
-    struct ObservableArrayHandler {
-        /// A template whose instances carry WebIDL's eight traps as own data
-        /// properties: functions each realm makes once and every array of
-        /// it shares (V8's template instantiation cache), where each array
-        /// made eight of its own.
-        Global<ObjectTemplate> handler;
-        /// The private name each handler keeps its array's state under (an
-        /// External), which a trap reads from its this value, the handler.
-        Global<Private> state_key;
-        /// The handler last read and its state (observableArrayStateOf): a
-        /// trap's this, or a Proxy's handler, read again - a script's push and
-        /// pop run four to seven traps of one array - takes them from here,
-        /// not from the private property's lookup (about 1,000 instructions
-        /// through the API). A weak handle: it keeps no handler alive.
-        /// Forgotten when that array's state goes (v8_ObservableArray_Forget).
-        Global<Object> last_handler;
-        void* last_state = nullptr;
-    } observable_array_handler;
+    /// GitHub #659: what every ObservableArray's handler of this isolate is an
+    /// instance of (v8_ObservableArray_New), made at its first array and
+    /// released at v8_Isolate_Dispose. Its instances have the array's list and
+    /// its state in fields of their own (ObservableArrayField) and WebIDL's
+    /// eight traps as own data properties: functions each realm makes once and
+    /// every array of it shares (V8's template instantiation cache), where each
+    /// array made eight of its own.
+    Global<FunctionTemplate> observable_array_handler;
 
     /// GitHub #652: the template of every promise reaction's holder
     /// (v8_Promise_React), made at the isolate's first reaction and released
@@ -6432,6 +6449,8 @@ static void installUseCounter(Isolate* isolate) {
 
 extern "C" {
 
+static Local<Value> keptArrayPrototype(Isolate* isolate, Local<Context> context);
+
 /// GitHub #659, #948, WebIDL 3.2.21 "create a sequence from an iterable": whether
 /// `value` is an Array whose iteration is the default one, so that reading
 /// it by index - its length read before each step, one [[Get]] per index -
@@ -6443,6 +6462,9 @@ extern "C" {
 /// forEachInIterable (IterationMode::FastArray); Blink's IsArray shortcut
 /// skips the check (its TODO, crbug 715122), which a patched iterator would
 /// observe. An Array of another realm walks the protocol. No handle is kept.
+/// The realm's Array.prototype is the one it keeps (keepArrayPrototype): an
+/// Array was made at each question to read it from, 340 instructions of 430
+/// (GitHub #678).
 bool v8_Sequence_IteratesByDefault(Global<Value>* value) {
     Isolate* isolate = Isolate::GetCurrent();
     IsolateData* record = isolateData(isolate);
@@ -6450,9 +6472,9 @@ bool v8_Sequence_IteratesByDefault(Global<Value>* value) {
     HandleScope handle_scope(isolate);
     Local<Value> local = value->Get(isolate);
     if (!local->IsArray()) return false;
-    if (isolate->GetCurrentContext().IsEmpty()) return false;
-    // An Array the current realm makes has its initial Array.prototype.
-    return local.As<Object>()->GetPrototype() == Array::New(isolate)->GetPrototype();
+    Local<Context> context = isolate->GetCurrentContext();
+    if (context.IsEmpty()) return false;
+    return local.As<Object>()->GetPrototype() == keptArrayPrototype(isolate, context);
 }
 
 /// The length of `array`, an Array (v8_Sequence_IteratesByDefault): its own
@@ -11222,10 +11244,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             for (SyntheticJsonExport* entry : record->synthetic_json_exports) deleteSyntheticExport(entry);
             record->synthetic_json_exports.clear();
             record->null_value.Reset();
-            record->observable_array_handler.handler.Reset();
-            record->observable_array_handler.state_key.Reset();
-            record->observable_array_handler.last_handler.Reset();
-            record->observable_array_handler.last_state = nullptr;
+            record->observable_array_handler.Reset();
             record->reaction_holder.Reset();
             record->dictionary_templates.clear();
             record->dictionary_shapes = {};
@@ -11992,6 +12011,8 @@ enum CraneContextSlot : int {
     kEngineConsoleIndex,
     /// %Uint8Array% of the context's realm, or undefined (keepUint8Array).
     kUint8ArrayIndex,
+    /// %Array.prototype% of the context's realm (keepArrayPrototype).
+    kArrayPrototypeIndex,
     /// The first of the realm's prepared objects, one slot an interface to the
     /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
     /// slots grow. Any other goes above it.
@@ -12000,8 +12021,8 @@ enum CraneContextSlot : int {
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
                   kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
                   kWasmIntrinsicsIndex == 7 && kEngineConsoleIndex == 8 && kUint8ArrayIndex == 9 &&
-                  kPreparedObjectsIndex == 10,
-              "a context's embedder-data slots are 1..9, one user each, and the prepared objects from 10");
+                  kArrayPrototypeIndex == 10 && kPreparedObjectsIndex == 11,
+              "a context's embedder-data slots are 1..10, one user each, and the prepared objects from 11");
 
 /// The value `context` keeps in `slot`, undefined before one is set.
 ///
@@ -12067,6 +12088,21 @@ static void keepUint8Array(Isolate* isolate, Local<Context> context) {
     context->SetEmbedderDataV2(kUint8ArrayIndex, constructor);
 }
 
+/// Keep %Array.prototype% of `context`'s realm in its slot, for the question
+/// whether an Array iterates by default (v8_Sequence_IteratesByDefault): the
+/// prototype of the Arrays that the realm makes, which no script can replace.
+static void keepArrayPrototype(Isolate* isolate, Local<Context> context) {
+    Context::Scope scope(context);
+    context->SetEmbedderDataV2(kArrayPrototypeIndex, Array::New(isolate)->GetPrototype());
+}
+
+/// It; of a context that no realm was registered for, which keeps none, too:
+/// `context` is the current one.
+static Local<Value> keptArrayPrototype(Isolate* isolate, Local<Context> context) {
+    Local<Value> prototype = valueInSlot(isolate, context, kArrayPrototypeIndex);
+    return prototype->IsObject() ? prototype : Array::New(isolate)->GetPrototype();
+}
+
 /// Record `entry` as `context_handle`'s realm in Crane's registry
 /// (context_manager.ContextEntry), for v8_FunctionCallbackInfo_CurrentGlobalEntry
 /// to read with no lookup. BORROWED: the registry owns it, keeps it until its
@@ -12080,6 +12116,7 @@ void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
     Local<Context> context = context_handle->Get(isolate);
     context->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
     keepUint8Array(isolate, context);
+    keepArrayPrototype(isolate, context);
     forgetLastCall(isolate);
 }
 
@@ -17908,21 +17945,6 @@ void v8_FunctionCallbackInfo_SetReturnValueGlobal(const FunctionCallbackInfo<Val
     info->GetReturnValue().Set(*global);
 }
 
-/// The call's result is `array[index]`, read in the call's current context,
-/// with no handle made for it: a trap that answers an element of a list the
-/// adapter keeps in an Array (observable_array.zig's get trap). Undefined
-/// when the element cannot be read.
-void v8_FunctionCallbackInfo_SetReturnValueArrayElement(const FunctionCallbackInfo<Value>* info, Global<Array>* arr, uint32_t index) {
-    Isolate* isolate = info->GetIsolate();
-    HandleScope handle_scope(isolate);
-    Local<Value> value;
-    if (!arr || arr->IsEmpty() || !arr->Get(isolate)->Get(isolate->GetCurrentContext(), index).ToLocal(&value)) {
-        info->GetReturnValue().SetUndefined();
-        return;
-    }
-    info->GetReturnValue().Set(value);
-}
-
 void v8_Function_Dispose(Global<Function>* fn) {
     // Snapshot mode: trackHandle queued this handle for bulk cleanup (see
     // v8_ObjectTemplate_Dispose), so deleting it here too is a double free.
@@ -23408,6 +23430,10 @@ namespace {
 // the V8 string; and whether P is "length".
 enum ObservableArrayKeyKind : int { kObservableArrayKeyOther = 0, kObservableArrayKeyIndex = 1, kObservableArrayKeyLength = 2 };
 
+Local<Array> ObservableArrayListOf(Local<Object> handler) {
+    return handler->GetInternalField(kObservableArrayList).As<Value>().As<Array>();
+}
+
 int ObservableArrayKeyOf(Isolate* isolate, Local<Value> key, uint32_t* index) {
     // 1. If P is not a String, then return false.
     if (!key->IsString()) return kObservableArrayKeyOther;
@@ -23579,13 +23605,13 @@ extern "C" {
 /// WebIDL 3.10 "create an observable array exotic object" in `context`'s
 /// realm, its traps the eight native `traps` (in this order: defineProperty,
 /// deleteProperty, get, getOwnPropertyDescriptor, has, ownKeys,
-/// preventExtensions, set), its state `state` - kept on the handler under
-/// the isolate's private name (IsolateData::observable_array_handler), where
-/// each trap reads it from its this value. `*made_traps` is true when this
-/// call made the isolate's handler template (GitHub #659: a Debug count).
-/// The Proxy, OWNED by the caller (a new Global); null on failure.
-Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, const ZigCallback* traps, bool* made_traps) {
+/// preventExtensions, set), its state `state`, in a field of the handler where
+/// each trap reads it. `*made_traps` is true when this call made the isolate's
+/// handler template (GitHub #659: a Debug count). The Proxy, and in `*handler`
+/// its handler, each OWNED by the caller (a new Global); null on failure.
+Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, const ZigCallback* traps, bool* made_traps, Global<Object>** handler_out) {
     *made_traps = false;
+    *handler_out = nullptr;
     if (!context || !traps) return nullptr;
     Isolate* isolate = Isolate::GetCurrent();
     IsolateData* record = isolateData(isolate);
@@ -23604,102 +23630,82 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, co
     // ObservableArrayProxyHandler. Each array made its eight with
     // Function::New - a FunctionTemplateInfo, a SharedFunctionInfo and a
     // JSFunction apiece, their names internalized and added one by one.
-    if (record->observable_array_handler.handler.IsEmpty()) {
+    //
+    // A trap's signature is the handlers' template: V8 throws for a call on
+    // anything else, so a trap reads its handler's fields unasked. No page has
+    // a handler, but a DevTools client is shown a Proxy's as an object.
+    if (record->observable_array_handler.IsEmpty()) {
         static const struct { const char* name; int length; } kTraps[8] = {
             { "defineProperty", 3 }, { "deleteProperty", 2 }, { "get", 3 }, { "getOwnPropertyDescriptor", 2 },
             { "has", 2 }, { "ownKeys", 1 }, { "preventExtensions", 0 }, { "set", 4 },
         };
-        Local<ObjectTemplate> handler_template = ObjectTemplate::New(isolate);
+        Local<FunctionTemplate> made_by = FunctionTemplate::New(isolate);
+        Local<Signature> of_a_handler = Signature::New(isolate, made_by);
+        Local<ObjectTemplate> handler_template = made_by->InstanceTemplate();
+        handler_template->SetInternalFieldCount(kObservableArrayFieldCount);
         for (int i = 0; i < 8; i++) {
             Local<String> name = String::NewFromUtf8(isolate, kTraps[i].name, NewStringType::kInternalized).ToLocalChecked();
-            Local<FunctionTemplate> trap = FunctionTemplate::New(isolate, reinterpret_cast<FunctionCallback>(traps[i]), Local<Value>(), Local<Signature>(), kTraps[i].length, ConstructorBehavior::kThrow);
+            Local<FunctionTemplate> trap = FunctionTemplate::New(isolate, reinterpret_cast<FunctionCallback>(traps[i]), Local<Value>(), of_a_handler, kTraps[i].length, ConstructorBehavior::kThrow);
             trap->RemovePrototype();
             handler_template->Set(name, trap);
         }
-        record->observable_array_handler.handler.Reset(isolate, handler_template);
-        record->observable_array_handler.state_key.Reset(isolate, Private::New(isolate, String::NewFromUtf8Literal(isolate, "crane:observableArray:state")));
+        record->observable_array_handler.Reset(isolate, made_by);
         *made_traps = true;
     }
     // 1. Let innerArray be ! ArrayCreate(0).
     Local<Array> inner_array = Array::New(isolate, 0);
     // 2-5. Let handler be OrdinaryObjectCreate(null, << [[Type]],
-    // [[SetAlgorithm]], [[DeleteAlgorithm]], [[BackingList]] >>) - its slots
-    // the state, its prototype null: a trap the handler does not have reads
-    // undefined, never a property a page put on Object.prototype. An
-    // instance of the template, its prototype then set to null, as Blink's
-    // GetProxyHandlerObject does: its traps are added through V8's ordinary
-    // property addition, which sets the map's may-have-interesting-properties
-    // flag that the builtin ProxyGetProperty's GetInterestingMethod reads
-    // ("get" is an interesting name: 15.7.112.43 src/objects/name-inl.h:256;
-    // Object::New's dictionary path never set it, and `array.length` read
-    // the target's own 0 - lane oarray2). The state is a private property of
-    // the handler: no internal field, so nothing that reads a platform
-    // object's field 0 (the realm global's) can mistake it for one.
+    // [[SetAlgorithm]], [[DeleteAlgorithm]], [[BackingList]] >>), its prototype
+    // null: a trap the handler does not have reads undefined, never a property
+    // a page put on Object.prototype. An instance of the template, its
+    // prototype then set to null, as Blink's GetProxyHandlerObject does: its
+    // traps are added through V8's ordinary property addition, which sets the
+    // map's may-have-interesting-properties flag that the builtin
+    // ProxyGetProperty's GetInterestingMethod reads ("get" is an interesting
+    // name: 15.7.112.43 src/objects/name-inl.h:256; Object::New's dictionary
+    // path never set it, and `array.length` read the target's own 0 - lane
+    // oarray2). The list and the state are fields of it (ObservableArrayField),
+    // as Blink's backing list is: they were private properties, 1,000
+    // instructions to look one up through the API (GitHub #678).
     Local<Object> handler;
-    if (!record->observable_array_handler.handler.Get(isolate)->NewInstance(ctx).ToLocal(&handler)) return nullptr;
-    Local<Private> state_key = record->observable_array_handler.state_key.Get(isolate);
-    if (!handler->SetPrivate(ctx, state_key, External::New(isolate, state, kCraneExternalTag)).FromMaybe(false)) return nullptr;
+    if (!record->observable_array_handler.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&handler)) return nullptr;
+    handler->SetInternalField(kObservableArrayList, Array::New(isolate, static_cast<Local<Value>*>(nullptr), 0));
+    handler->SetAlignedPointerInInternalField(kObservableArrayState, state, kCraneEmbedderDataTag);
     if (!handler->SetPrototype(ctx, Null(isolate)).FromMaybe(false)) return nullptr;
     // 22. Return ! ProxyCreate(innerArray, handler).
     Local<Proxy> proxy;
     if (!Proxy::New(ctx, inner_array, handler).ToLocal(&proxy)) return nullptr;
+    *handler_out = trackHandle(new Global<Object>(isolate, handler));
     return trackHandle(new Global<Object>(isolate, proxy.As<Object>()));
 }
 
-/// The state `handler` (an observable array's handler) keeps; null for any
-/// other object. No handle.
-static void* observableArrayStateOf(Isolate* isolate, Local<Context> context, Local<Value> handler) {
-    IsolateData* record = isolateData(isolate);
-    if (!record) return nullptr;
-    IsolateData::ObservableArrayHandler& made = record->observable_array_handler;
-    if (made.state_key.IsEmpty() || !handler->IsObject()) return nullptr;
-    if (made.last_state && made.last_handler == handler) return made.last_state;
-    if (context.IsEmpty()) context = isolate->GetCurrentContext();
-    if (context.IsEmpty()) return nullptr;
-    Local<Value> data;
-    if (!handler.As<Object>()->GetPrivate(context, made.state_key.Get(isolate)).ToLocal(&data)) return nullptr;
-    if (!data->IsExternal()) return nullptr;
-    void* state = data.As<External>()->Value(kCraneExternalTag);
-    // Weak (phantom): the cache keeps nothing alive - a handler reaches its
-    // backing list, whose values may reach the array itself (lane
-    // hleakcss1's leak through a strong handle) - and V8 empties it when the
-    // handler dies, so no later handler can match it.
-    made.last_handler.Reset(isolate, handler.As<Object>());
-    made.last_handler.SetWeak();
-    made.last_state = state;
-    return state;
+/// The array whose handler is `handler` has no state from here on: its agent
+/// ends, and what a DevTools client still holds of it answers nothing.
+void v8_ObservableArray_Forget(Global<Object>* handler) {
+    if (!handler || handler->IsEmpty()) return;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    handler->Get(isolate)->SetAlignedPointerInInternalField(kObservableArrayState, nullptr, kCraneEmbedderDataTag);
 }
 
-/// The array whose state is `state` is going (its state is freed next):
-/// the last-read cache forgets it, so no read can answer a freed state.
-void v8_ObservableArray_Forget(void* state) {
-    IsolateData* record = isolateData(Isolate::GetCurrent());
-    if (!record || record->observable_array_handler.last_state != state) return;
-    record->observable_array_handler.last_handler.Reset();
-    record->observable_array_handler.last_state = nullptr;
-}
-
-/// The state of the array whose trap this is: its handler's - the trap's
-/// this value. Null when it is no handler. No handle.
+/// The state of the array whose trap this is: its handler's, the trap's this
+/// value, which its signature says it is. Null once it is forgotten. No handle.
 void* v8_ObservableArray_State(const FunctionCallbackInfo<Value>* info) {
-    // The current context only for the private property's lookup (a miss).
-    return observableArrayStateOf(info->GetIsolate(), Local<Context>(), info->This());
+    return info->This()->GetAlignedPointerFromInternalField(info->GetIsolate(), kObservableArrayState, kCraneEmbedderDataTag);
 }
 
-/// The state of the array whose Proxy `proxy` is: its handler's (O(1); the
-/// agent's arrays were searched one by one). Null for anything else.
+/// The state of the array whose Proxy `proxy` is: its handler's. Null for
+/// anything else - a Proxy that a page made, whatever its handler has.
 void* v8_ObservableArray_StateOfProxy(Global<Value>* proxy) {
     Isolate* isolate = Isolate::GetCurrent();
-    if (!proxy || proxy->IsEmpty()) return nullptr;
+    IsolateData* record = isolateData(isolate);
+    if (!record || record->observable_array_handler.IsEmpty() || !proxy || proxy->IsEmpty()) return nullptr;
     HandleScope handle_scope(isolate);
     Local<Value> local = proxy->Get(isolate);
     if (!local->IsProxy()) return nullptr;
-    // A private name reads the same in any realm: the current one, else
-    // the Proxy's own (a host read outside script).
-    Local<Context> context = isolate->GetCurrentContext();
-    if (context.IsEmpty() && !local.As<Object>()->GetCreationContext(isolate).ToLocal(&context)) return nullptr;
-    Context::Scope context_scope(context);
-    return observableArrayStateOf(isolate, context, local.As<Proxy>()->GetHandler());
+    Local<Value> handler = local.As<Proxy>()->GetHandler();
+    if (!record->observable_array_handler.Get(isolate)->HasInstance(handler)) return nullptr;
+    return handler.As<Object>()->GetAlignedPointerFromInternalField(isolate, kObservableArrayState, kCraneEmbedderDataTag);
 }
 
 /// What argument `arg` of a trap is as a key: 2 "length", 1 an array index
@@ -23821,17 +23827,15 @@ void v8_ObservableArray_ReturnLengthDescriptor(const FunctionCallbackInfo<Value>
 }
 
 /// The getOwnPropertyDescriptor trap's step 4.3-4.5 (WebIDL 3.10.4), for
-/// the index of a value the adapter keeps in `list` (the backing list's V8
-/// Array): "Return FromPropertyDescriptor(PropertyDescriptor{
-/// [[Configurable]]: true, [[Enumerable]]: true, [[Writable]]: true,
-/// [[Value]]: jsValue })".
-void v8_ObservableArray_ReturnElementDescriptor(const FunctionCallbackInfo<Value>* info, Global<Array>* list, uint32_t index) {
+/// the index of a value in the handler's list: "Return
+/// FromPropertyDescriptor(PropertyDescriptor{ [[Configurable]]: true,
+/// [[Enumerable]]: true, [[Writable]]: true, [[Value]]: jsValue })".
+void v8_ObservableArray_ReturnElementDescriptor(const FunctionCallbackInfo<Value>* info, uint32_t index) {
     Isolate* isolate = info->GetIsolate();
-    if (!list || list->IsEmpty()) return;
     HandleScope handle_scope(isolate);
     Local<Context> context = isolate->GetCurrentContext();
     Local<Value> value;
-    if (!list->Get(isolate)->Get(context, index).ToLocal(&value)) return;
+    if (!ObservableArrayListOf(info->This())->Get(context, index).ToLocal(&value)) return;
     Local<Object> descriptor;
     if (!ObservableArrayDataDescriptor(isolate, context, value, true, true, true).ToLocal(&descriptor)) return;
     info->GetReturnValue().Set(descriptor);
@@ -23896,33 +23900,84 @@ bool v8_ObservableArray_ToLength(const FunctionCallbackInfo<Value>* info, int ar
     return true;
 }
 
-/// The attribute setter's store (WebIDL 4.5.10.10 step 5.2 for each kept
-/// value, observable_array.zig assignValues): the backing list's V8 Array
-/// `list` becomes exactly the `count` `values` (BORROWED) - each index
-/// written in place (CreateDataProperty: a define, so no setter a page put
-/// on Array.prototype runs), the length shortened only when the list
-/// shrinks - in one HandleScope, in the list's own realm, with no handle
-/// made for the caller. The setter used to empty the list (an API "length"
-/// store) and then store each value with a call of its own. False if it
-/// could not be written.
-bool v8_ObservableArray_AssignList(Global<Array>* list, Global<Value>* const* values, uint32_t count) {
-    if (!list || list->IsEmpty()) return false;
+/// The get trap's step 4 (WebIDL 3.10.3): the value at `index` of the handler's
+/// list, into the trap's return slot. observable_array.zig reads an item of an
+/// ObservableArray<I> where it is (v8_layout_reads.zig returnPackedItem).
+void v8_ObservableArray_ReturnItem(const FunctionCallbackInfo<Value>* info, uint32_t index) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Value> value;
+    if (!ObservableArrayListOf(info->This())->Get(isolate->GetCurrentContext(), index).ToLocal(&value)) return;
+    info->GetReturnValue().Set(value);
+}
+
+/// The value at `index` of the list of the array whose handler is `handler`, for
+/// the host: OWNED (a new Global); null when it could not be read.
+Global<Value>* v8_ObservableArray_Item(Global<Object>* handler, uint32_t index) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Object> keeper = handler->Get(isolate);
+    Local<Context> context;
+    Local<Value> value;
+    if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return nullptr;
+    if (!ObservableArrayListOf(keeper)->Get(context, index).ToLocal(&value)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, value));
+}
+
+// The list of the array whose handler is `handler`, changed. The values are
+// BORROWED: the list keeps them. It is written in the realm the array was made
+// in, whichever realm's script changes it: a list made in another would keep
+// that realm for as long as the array.
+
+void v8_ObservableArray_Shorten(Global<Object>* handler, uint32_t length);
+
+/// The list becomes the `count` `values`.
+void v8_ObservableArray_KeepValues(Global<Object>* handler, Global<Value>* const* values, uint32_t count) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Object> keeper = handler->Get(isolate);
+    Local<Context> context;
+    if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return;
+    Context::Scope context_scope(context);
+    std::vector<Local<Value>> items(count);
+    for (uint32_t i = 0; i < count; i++) items[i] = values[i]->Get(isolate);
+    keeper->SetInternalField(kObservableArrayList, Array::New(isolate, items.data(), count));
+}
+
+/// The list becomes `array`'s first `count` items: a copy of `array`, an Array
+/// just like the list (v8_layout_reads.zig packedItems) - of the same realm, each
+/// item its own, and no property beside them.
+void v8_ObservableArray_KeepCopy(Global<Object>* handler, Global<Value>* array, uint32_t count) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Object> copy = array->Get(isolate).As<Object>()->Clone(isolate);
+    handler->Get(isolate)->SetInternalField(kObservableArrayList, copy);
+    if (count < copy.As<Array>()->Length()) v8_ObservableArray_Shorten(handler, count);
+}
+
+/// The value at `index` becomes `value`; at the list's length it is appended.
+/// Defined, never [[Set]]: no setter a page put on Array.prototype runs. False
+/// when it could not be written.
+bool v8_ObservableArray_KeepItem(Global<Object>* handler, uint32_t index, Global<Value>* value) {
     Isolate* isolate = Isolate::GetCurrent();
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     HandleScope handle_scope(isolate);
-    Local<Array> array = list->Get(isolate);
+    Local<Object> keeper = handler->Get(isolate);
     Local<Context> context;
-    if (!array->GetCreationContext(isolate).ToLocal(&context)) return false;
-    const uint32_t old_length = array->Length();
-    for (uint32_t i = 0; i < count; i++) {
-        if (!values[i]) return false;
-        if (!array->CreateDataProperty(context, i, values[i]->Get(isolate)).FromMaybe(false)) return false;
-    }
-    if (old_length > count) {
-        Local<String> length_key = String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized);
-        if (!array->Set(context, length_key, Integer::NewFromUnsigned(isolate, count)).FromMaybe(false)) return false;
-    }
-    return true;
+    if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return false;
+    return ObservableArrayListOf(keeper)->CreateDataProperty(context, index, value->Get(isolate)).FromMaybe(false);
+}
+
+/// The list's values from `length` on go.
+void v8_ObservableArray_Shorten(Global<Object>* handler, uint32_t length) {
+    Isolate* isolate = Isolate::GetCurrent();
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    HandleScope handle_scope(isolate);
+    Local<Object> keeper = handler->Get(isolate);
+    Local<Context> context;
+    if (!keeper->GetCreationContext(isolate).ToLocal(&context)) return;
+    Local<String> length_key = String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized);
+    ObservableArrayListOf(keeper)->Set(context, length_key, Integer::NewFromUnsigned(isolate, length)).FromMaybe(false);
 }
 
 /// A property descriptor the defineProperty trap converted (WebIDL 3.10.1

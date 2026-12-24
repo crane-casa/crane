@@ -167,23 +167,12 @@ pub fn get(owner: *runtime.Instance) !runtime.JSValue {
     return (try array(owner)).take();
 }
 
-/// adoptedStyleSheets' setter for `owner` (WebIDL's for an observable array
-/// attribute): `value` converted to a sequence, then the backing list
-/// replaced.
+/// adoptedStyleSheets' setter for `owner`: WebIDL's, for an observable array
+/// attribute.
 pub fn set(owner: *runtime.Instance, value: runtime.JSValue) !void {
-    const realm = engine.currentRealm() orelse owner.ctx;
-    const allocator = owner.ctx.allocator;
-    const values = try engine.convertToSequenceOfObjects(realm, value, allocator);
-    defer {
-        for (values) |v| v.release();
-        allocator.free(values);
-    }
-    const plain = try allocator.alloc(runtime.JSValue, values.len);
-    defer allocator.free(plain);
-    for (values, 0..) |v, i| plain[i] = v.value;
     const held = try array(owner);
     defer held.release();
-    try engine.replaceObservableArrayItems(held.value, plain);
+    try engine.assignObservableArray(held.value, engine.currentRealm() orelse owner.ctx, value);
 }
 
 /// Clear an already-created adoptedStyleSheets array at cross-document
