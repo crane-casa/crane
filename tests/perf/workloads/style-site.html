@@ -1,0 +1,267 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Style: a page under a sheet of the size and the mix that a site's have</title>
+<!-- The suite's other style pages have small sheets of a few kinds of rules, and a page whose elements are nearly all the same.
+     A change that makes those faster can do nothing for a site's page, or make it slower, and no row would show it (GitHub #731).
+
+     What this page is made after: the counts of eight public pages with all their sheets, read as text on 2026-12-21, no script
+     run: of a news site, a code host, a forum, two manuals, an API reference, an encyclopedia and a blog. Each of them, and this
+     page (counted the same way):
+
+                                                          the eight pages: smallest, middle, largest     this page
+       elements                                           540        2,700      16,000                   2,328
+       that repeat the type, the classes, the ID and
+         the ancestors of an element before them          29 %       54 %       95 %                     58 %
+       classes of an element, and their letters           0.1, 1     1.0, 11    1.7, 49                  3.2, 21
+       nodes above the middle element                     10         12         26                       11
+       selectors                                          126        860        20,660                   1,878
+         under an @media                                  13 %       28 %       58 %                     36 %
+         under one that does not match at 1280 by 720     6 %        12 %       38 %                     24 %
+         one class and nothing else                       5 %        14 %       54 %                     45 %
+         with a descendant combinator                     7 %        38 %       74 %                     42 %
+         with a child combinator                          0 %        4 %        23 %                     8 %
+         with an attribute                                4 %        12 %       36 %                     8 %
+         with :hover, :focus or :active                   2 %        6 %        17 %                     7 %
+         with :is(), :where(), :not(), :has() or :lang()  0 %        8 %        29 %                     7 %
+
+     Beside them the few rules that most elements are asked about on a real page: space between any two neighbours (`* + *`),
+     :has() on lists and boxes, :lang() with no element named, :is() and :where() groups, and hover and focus rules on links,
+     list items and buttons. A third of the elements carry eight generated classes of one declaration each, and a third of those
+     classes have copies for four widths of the window, two that match and two that do not (GitHub #327). The widths are far from
+     any window that a browser of the suite opens, so every browser matches the same rules, and the page asks for no color scheme,
+     no pointer and no motion that they answer differently.
+
+     Every row reads the color, which is inherited, of elements that are rendered. Where the read makes the browser bring all
+     its styles up to date it does that once, at the first one. -->
+<script src="../harness.js"></script>
+<body>
+<script>
+// The sheet's text.
+function sheetOfASite() {
+  const css = [];
+  const rule = (selectors, declarations) => css.push(selectors + ' { ' + declarations + ' }');
+  const under = (query, inside) => { css.push('@media ' + query + ' {'); inside(); css.push('}'); };
+  const wide = '(min-width: 400px)', wider = '(min-width: 600px)', huge = '(min-width: 2400px)', wall = '(min-width: 3200px)', narrow = '(max-width: 360px)';
+
+  // The theme: names for colors and lengths, and another set of colors under a class of the root.
+  const colors = (by) => Array.from({ length: 16 }, (_, i) => '--c' + i + ': rgb(' + (by + 9 * i) % 250 + ', ' + (by + 13 * i) % 250 + ', ' + (by + 5 * i) % 250 + ')').join('; ');
+  rule(':root', colors(10) + '; ' + Array.from({ length: 24 }, (_, i) => '--s' + i + ': ' + (i + 1) + 'px').join('; '));
+  rule(':root.dark', colors(120) + '; color-scheme: dark');
+  under('(prefers-color-scheme: dark)', () => rule(':root:not(.light)', colors(120)));
+
+  // What every element of a type gets.
+  rule('*, ::before, ::after', 'box-sizing: border-box');
+  rule('html', 'color: var(--c1); line-height: 1.5');
+  rule('body', 'margin: 0; font: 16px sans-serif');
+  ['h1', 'h2', 'h3', 'h4'].forEach((type, i) => rule(type, 'margin: 0; font-size: ' + (28 - 4 * i) + 'px; font-weight: 600'));
+  rule('p, ul, ol, dl, figure, table', 'margin: 0; padding: 0');
+  rule('ul, ol', 'list-style: none');
+  rule('a', 'color: var(--c2); text-decoration: none');
+  rule('a:hover, a:focus', 'text-decoration: underline');
+  rule('a:active', 'color: var(--c3)');
+  rule('li:hover > a, li:focus-within > a', 'color: var(--c4)');
+  rule('button, input, select, textarea', 'font: inherit; color: inherit');
+  rule('button:hover:not(:disabled)', 'opacity: 0.9');
+  rule('img, svg', 'display: block; max-width: 100%');
+  rule('code, pre, kbd, samp', 'font-family: monospace; font-size: 14px');
+  rule('td, th', 'padding: var(--s3); text-align: left');
+  rule('tr:nth-child(even) td', 'background-color: var(--c15)');
+  rule('tr:hover td', 'background-color: var(--c14)');
+  rule(':focus-visible', 'outline: 2px solid var(--c5)');
+  rule('[hidden]', 'display: none');
+
+  // The rules that ask most elements something.
+  rule('.stack > * + *', 'margin-top: var(--s11)');
+  rule('li + li', 'margin-top: var(--s1)');
+  rule('.divided > :not([hidden]) ~ :not([hidden])', 'border-top: 1px solid var(--c13)');
+  rule('li:has(> ul)', 'font-weight: 600');
+  rule('div:has(> img), figure:has(img)', 'padding: var(--s2)');
+  rule('p:has(+ ul)', 'margin-bottom: var(--s2)');
+  rule(':lang(ja), :lang(zh), :lang(ko)', 'line-break: strict');
+  rule(':lang(ar), :lang(he), :lang(fa), :lang(ur)', 'line-height: 1.8');
+  rule(':is(h1, h2, h3, h4):hover > a', 'text-decoration: underline');
+  rule(':where(p, li, td) :is(b, strong)', 'font-weight: 700');
+
+  // Generated classes of one declaration, and their copies for other widths.
+  const declare = [
+    (k) => 'margin-left: ' + k + 'px', (k) => 'padding-top: ' + k + 'px', (k) => 'padding-left: ' + k + 'px', (k) => 'width: ' + (100 - k) + '%',
+    (k) => 'font-size: ' + (12 + k) + 'px', (k) => 'line-height: ' + (18 + k) + 'px', (k) => 'color: var(--c' + k + ')', (k) => 'background-color: var(--c' + k + ')',
+    (k) => 'border-top-width: ' + k + 'px', (k) => 'opacity: 0.' + (9 - k % 9), (k) => 'letter-spacing: ' + k + 'px', (k) => 'min-height: ' + 2 * k + 'px',
+    (k) => 'text-indent: ' + k + 'px', (k) => 'border-radius: ' + k + 'px', (k) => 'gap: ' + k + 'px', (k) => 'order: ' + k,
+  ];
+  const generated = (first, step, by, state) => { for (let i = first; i < 240; i += step) rule('.' + classOfASite(i) + state, declare[i % 16]((i / 16 + by) % 15 | 0)); };
+  generated(0, 1, 0, '');
+  for (const [query, by] of [[wide, 1], [wider, 2], [huge, 3], [wall, 4]]) under(query, () => generated(0, 3, by, ''));
+  generated(1, 6, 5, ':hover');
+
+  // Components, a third of which the page has.
+  const components = ['menu', 'layout', 'prose', 'feed', 'filter', 'footer', 'panel', 'note', 'facts', 'crumbs', 'figure', 'search', 'alert', 'avatar', 'badge', 'banner', 'brand',
+    'byline', 'callout', 'chip', 'dialog', 'drawer', 'gallery', 'grid', 'hero', 'media', 'pager', 'player', 'quote', 'rating', 'tabs', 'toast', 'toolbar', 'video', 'wizard', 'zoom'];
+  components.forEach((name, i) => {
+    const c = '.' + name;
+    rule(c, 'display: block; padding: var(--s' + i % 24 + '); color: var(--c' + i % 12 + ')');
+    rule(c + '-head, ' + c + '-foot', 'padding: var(--s4); border-bottom: 1px solid var(--c12)');
+    rule(c + ' ' + c + '-title', 'font-weight: 600; color: var(--c6)');
+    rule(c + ' ' + c + '-title a', 'color: inherit');
+    rule(c + ' ' + c + '-title a:hover', 'color: var(--c7)');
+    rule(c + ' ' + c + '-list li', 'padding: var(--s1) 0');
+    rule(c + ' ' + c + '-list li a', 'display: inline-block');
+    rule(c + ' ' + c + '-body p', 'line-height: 1.6');
+    rule(c + ' :is(em, cite)', 'font-style: italic');
+    rule(c + ' > ' + c + '-media', 'float: left; width: 30%');
+    rule(':where(' + c + ') > h2 > a', 'color: var(--c8)');
+    rule(c + ':hover ' + c + '-title', 'text-decoration: underline');
+    rule(c + '.is-wide ' + c + '-body', 'max-width: none');
+    rule(c + ':not(.is-flat) ' + c + '-body', 'border: 1px solid var(--c13)');
+    rule(c + '[data-state="open"] ' + c + '-panel, ' + c + ' ' + c + '-item[aria-current] > a', 'display: block');
+    rule(c + ' input[type="checkbox"], ' + c + ' a[href^="http"]', 'margin-right: var(--s2)');
+    rule(c + '-title::before', 'content: ""');
+    rule(c + ' ' + c + '-meta::after', 'content: " "; color: var(--c9)');
+    rule('.dark ' + c, 'border-color: var(--c10)');
+    if (i % 3 === 0) rule(c + ' li:first-child, ' + c + ' li:last-child', 'margin: 0');
+    if (i % 4 === 0) rule(c + ' p + p', 'margin-top: var(--s7)');
+    if (i % 4 === 1) rule(c + ' ' + c + '-button:focus, ' + c + ' ' + c + '-button:active', 'outline-offset: 2px');
+    if (i % 6 === 2) rule(':lang(' + ['de', 'fr', 'ja', 'he', 'pl', 'ru'][i % 36 / 6 | 0] + ') ' + c + ' q', 'quotes: none');
+  });
+  under(wider, () => components.forEach((name) => { rule('.' + name, 'padding: var(--s9)'); rule('.' + name + ' .' + name + '-body', 'padding: var(--s8)'); }));
+  under(huge, () => components.forEach((name) => { rule('.' + name, 'max-width: 2000px'); rule('.' + name + ' .' + name + '-title, .' + name + ' .' + name + '-body', 'font-size: 20px'); }));
+  under(narrow, () => components.forEach((name) => { rule('.' + name, 'padding: 0'); rule('.' + name + ' > .' + name + '-media, .' + name + ' .' + name + '-list li', 'float: none; width: auto'); }));
+  under('print', () => components.forEach((name) => rule('.' + name + '-media, .' + name + '-foot', 'display: none')));
+
+  // What the page's own parts add.
+  rule('.menu-panel', 'display: none; position: absolute');
+  rule('.menu-item.open > .menu-panel', 'display: block');
+  rule('.menu-item.open > a', 'color: var(--c11)');
+  rule('.prose > section > * + *', 'margin-top: var(--s12)');
+  rule('.prose :is(h2, h3) > a', 'color: inherit');
+  rule('.prose p code, .prose li code', 'background-color: var(--c15); border-radius: var(--s3)');
+  rule('.prose :not(pre) > code', 'padding: 0 var(--s2)');
+  rule('.prose li > ul', 'padding-left: var(--s15)');
+  rule('.filter-field:has(:checked) label', 'font-weight: 600');
+  return css.join('\n');
+}
+
+// The i-th generated class.
+function classOfASite(i) { return 'x' + (((i + 1) * 2654435761) >>> 8).toString(36); }
+
+// The page's markup.
+function markupOfASite() {
+  const several = (n, each) => Array.from({ length: n }, (_, i) => each(i)).join('');
+  // Eight generated classes: of the sixteen properties every second one, so that no two are for the same.
+  const eight = (seed) => several(8, (k) => (k ? ' ' : '') + classOfASite(2 * k + seed % 2 + 16 * ((seed + k * (3 + (seed / 15 | 0))) % 15)));
+  const link = (to, text) => '<a href="#' + to + '">' + text + '</a>';
+  const menu = '<nav class="menu"><ul class="menu-list">' + several(8, (i) => '<li class="menu-item">' + link('m' + i, 'Topic ' + i) +
+    '<ul class="menu-panel">' + several(6, (j) => '<li>' + link('m' + i + '-' + j, 'Page ' + j) + '</li>') + '</ul></li>') + '</ul></nav>';
+  const section = (i) => '<section id="part-' + i + '"><h2>' + link('part-' + i, 'Part ' + i) + '</h2>' +
+    several(3, (j) => '<p>Some words with <em>weight</em>, ' + (j % 2 ? link('w' + j, 'a link') : '<strong>more</strong>') + ' and <code>code</code>.</p>') +
+    '<ul>' + several(4 + i % 3, (j) => '<li>A point with ' + link('p' + j, 'a link') + (j === 1 && i % 3 === 0 ? '<ul><li>under it</li><li>and <code>one</code> more</li></ul>' : '') + '</li>') + '</ul>' +
+    (i % 4 === 1 ? '<table><tbody>' + several(5, () => '<tr><th>Name</th><td>12</td><td><code>value</code></td></tr>') + '</tbody></table>' : '') +
+    (i % 5 === 2 ? '<figure class="figure"><img alt=""><figcaption class="figure-title">What it shows</figcaption></figure>' : '') + '</section>';
+  const card = (i) => {
+    const seed = i % 2 ? i % 15 : i;
+    return '<div class="' + eight(seed) + '"><div class="' + eight(seed + 1) + '"><a class="' + eight(seed + 2) + '" href="#c' + i + '"><span class="' + eight(seed + 3) + '">Item ' + i + '</span></a>' +
+      '<div class="' + eight(seed + 4) + '"><span class="' + eight(seed + 5) + '">today</span><span class="' + eight(seed + 6) + '">' + i + ' answers</span></div></div></div>';
+  };
+  const field = (i) => '<div class="filter-field"><label><input type="checkbox"' + (i % 4 ? '' : ' checked') + '> <span>Kind ' + i + '</span></label></div>';
+  const column = (i) => '<div class="footer-body"><h3 class="footer-title">More ' + i + '</h3><ul class="footer-list">' + several(9, (j) => '<li>' + link('f' + i + '-' + j, 'About ' + j) + '</li>') + '</ul></div>';
+  return '<div class="page"><header class="banner">' + menu + '</header><div class="layout is-wide"><div class="layout-body"><main class="panel"><div class="panel-body"><article class="prose stack">' +
+    several(32, section) + '</article></div></main><aside class="note"><div class="note-body"><form class="filter">' + several(12, field) + '</form><div class="feed divided"><div class="feed-body stack">' +
+    several(130, card) + '</div></div></div></aside></div></div><footer class="footer">' + several(6, column) + '</footer></div>';
+}
+
+(function () {
+  const root = document.documentElement;
+  let sheet, page, styles;
+  // The page, its styles up to date, and what reads the style of each element that is rendered.
+  function build() {
+    sheet = document.createElement('style');
+    sheet.textContent = sheetOfASite();
+    document.head.append(sheet);
+    const host = document.createElement('div');
+    host.innerHTML = markupOfASite();
+    page = host.firstChild;
+    document.body.append(page);
+    styles = Array.from(page.querySelectorAll('*')).filter((el) => !el.closest('.menu-panel')).map((el) => getComputedStyle(el));
+    return readAll();
+  }
+  function readAll() { let k = 0; for (const style of styles) k += style.color.length; return k; }
+  function clear() { page.remove(); sheet.remove(); root.removeAttribute('class'); sheet = page = styles = null; }
+
+  // The first style of every element: the page is put in anew.
+  perf.add('style.site-first', {
+    ops: 3,
+    setup() { this.sink = build(); },
+    run(n) {
+      let k = 0;
+      for (let i = 0; i < n; i++) {
+        page.remove();
+        document.body.append(page);
+        k += readAll();
+      }
+      this.sink = k;
+    },
+    teardown: clear,
+  });
+  // The page gets its other theme: a class of the root, on which every color hangs.
+  perf.add('style.site-theme', {
+    ops: 4,
+    setup() { this.sink = build(); },
+    run(n) {
+      let k = 0;
+      for (let i = 0; i < n; i++) {
+        root.classList.toggle('dark');
+        k += readAll();
+      }
+      this.sink = k;
+    },
+    teardown: clear,
+  });
+  // A menu opens, or closes: a class of one element, for which its own link, what it holds and the next menu's link are read.
+  perf.add('style.site-menu', {
+    ops: 200,
+    setup() {
+      this.sink = build();
+      this.items = Array.from(page.querySelectorAll('.menu-item'), (item) => ({
+        item,
+        own: getComputedStyle(item.firstChild),
+        panel: getComputedStyle(item.lastChild),
+        links: Array.from(item.lastChild.querySelectorAll('a'), (link) => getComputedStyle(link)),
+      }));
+    },
+    run(n) {
+      const items = this.items;
+      let k = 0;
+      for (let i = 0; i < n; i++) {
+        const { item, own, panel, links } = items[i % items.length];
+        const open = item.classList.toggle('open');
+        k += own.color.length + panel.display.length + items[(i + 1) % items.length].own.color.length;
+        if (open) for (const link of links) k += link.color.length;
+      }
+      this.sink = k;
+    },
+    teardown: clear,
+  });
+  // An item of eight generated classes an element comes into the list, and goes.
+  perf.add('style.site-insert', {
+    ops: 200,
+    setup() {
+      this.sink = build();
+      this.list = page.querySelector('.feed-body');
+      this.places = Array.from(this.list.children);
+      this.item = this.places[5].cloneNode(true);
+      this.styles = [this.item, ...this.item.querySelectorAll('*')].map((el) => getComputedStyle(el));
+    },
+    run(n) {
+      const { list, places, item } = this;
+      let k = 0;
+      for (let i = 0; i < n; i++) {
+        list.insertBefore(item, places[(i * 37) % places.length]);
+        for (const style of this.styles) k += style.color.length;
+        item.remove();
+      }
+      this.sink = k;
+    },
+    teardown: clear,
+  });
+})();
+</script>

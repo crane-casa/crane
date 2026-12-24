@@ -50,6 +50,7 @@ const focus_matching = @import("focus_matching.zig");
 const custom_elements = @import("custom_elements.zig");
 const target_element = @import("target_element.zig");
 const element_style = @import("style/element_style.zig");
+const Mentions = @import("style/match_sharing.zig").Mentions;
 const document_internals = @import("document_internals.zig");
 const invariant = @import("invariant");
 
@@ -2654,6 +2655,11 @@ pub const StateReads = struct {
     /// rejected - would have an invalidation reach there what it does not in a
     /// release build (GitHub #1043).
     checks: if (debug_checks) bool else void = if (debug_checks) false else {},
+    /// The element whose language a :lang() asked for last outside every
+    /// extent (`Languages` is an extent's), and that: the next rule asks it
+    /// of the same element (GitHub #1088).
+    language_of: ?*const NodeBase = null,
+    language: []const u8 = "",
 
     /// For a part of a match whose reads are kept apart from `outer`'s.
     fn within(outer: *const StateReads) StateReads {
@@ -2670,6 +2676,73 @@ inline fn mark(reads: *StateReads, flag: anytype) void {
     }
     flag.* = true;
 }
+
+/// The languages of the elements that a walk of a tree is under, of the one
+/// it asked for last and of those above it, in an extent in which none
+/// changes (`HasCache.languages`; GitHub #1088). An element's language is its
+/// parent's where it gives none (HTML 3.2.6.2), so a walk that asks a page's
+/// elements in tree order looks through each for its own and at no other.
+///
+/// WebKit keeps no walk: it marks each element whose language is that of the
+/// document's root, and keeps the language of any other in its rare data
+/// (Element::updateEffectiveLangState), as elements are put in, taken out and
+/// given a language. Blink and Gecko walk up from the element each time
+/// (Element::ComputeInheritedLanguage, nsIContent::GetLang).
+pub const Languages = struct {
+    /// Each the language parent of the next, but where some were not asked.
+    elements: [most]*const NodeBase = undefined,
+    of_each: [most][]const u8 = undefined,
+    len: usize = 0,
+
+    const most = 32;
+
+    fn of(self: *Languages, element: *NodeBase) []const u8 {
+        if (self.len != 0 and self.elements[self.len - 1] == element) return self.of_each[self.len - 1];
+        const parent = languageParent(element);
+        while (self.len != 0 and self.elements[self.len - 1] != parent) self.len -= 1;
+        const own = if (dataOf(element)) |data| ownLanguage(data) else null;
+        const language = own orelse if (self.len != 0) self.of_each[self.len - 1] else inherited: {
+            const above = parent orelse break :inherited documentLanguage(element);
+            const language = languageOf(above);
+            self.keep(above, language);
+            break :inherited language;
+        };
+        self.keep(element, language);
+        return language;
+    }
+
+    fn keep(self: *Languages, element: *const NodeBase, language: []const u8) void {
+        // (A deeper walk begins again: the next element's parent is the last kept.)
+        if (self.len == most) self.len = 0;
+        self.elements[self.len] = element;
+        self.of_each[self.len] = language;
+        self.len += 1;
+    }
+};
+
+/// States that few elements are in, of those that a subject compound requires
+/// by a pseudo-class of its own: `a.x:hover`, not `a:not(:hover)`
+/// (`StyleMatcher.isIn`).
+pub const OwnStates = packed struct(u8) {
+    hover: bool = false,
+    active: bool = false,
+    visited: bool = false,
+    _: u5 = 0,
+
+    pub fn of(compound: *const CompoundSelector) OwnStates {
+        var states: OwnStates = .{};
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .PseudoClass => |*pseudo| switch (pseudo.kind) {
+                .Hover => states.hover = true,
+                .Active => states.active = true,
+                .Visited => states.visited = true,
+                else => {},
+            },
+            else => {},
+        };
+        return states;
+    }
+};
 
 /// The :has() results of one extent in which no element's tree, attributes
 /// or states can change (GitHub #622): a document's style update and every
@@ -2737,6 +2810,8 @@ pub const HasCache = struct {
     /// were made for (`forRead`).
     dom_version: u64 = 0,
     generation: u64 = 0,
+    /// The languages that the extent's walk is under; gone with the entries.
+    languages: Languages = .{},
     /// The reads that found those moved under entries and emptied them:
     /// never expected inside an extent.
     resets: u32 = 0,
@@ -2886,6 +2961,7 @@ pub const HasCache = struct {
     fn advance(self: *HasCache) void {
         self.count = 0;
         self.recent = 0;
+        self.languages.len = 0;
         if (self.epoch == std.math.maxInt(u32)) {
             @memset(&self.inline_slots, .{});
             if (self.heap_slots.len != 0) @memset(std.mem.sliceAsBytes(self.heap_slots), 0);
@@ -2915,6 +2991,7 @@ pub const HasCache = struct {
                 self.resets += 1;
                 self.drop();
             }
+            self.languages.len = 0;
             self.dom_version = dom_version;
             self.generation = generation;
         }
@@ -3068,10 +3145,11 @@ noinline fn recordPseudoClassRead(reads: *StateReads, node: *NodeBase, kind: Pse
     switch (kind) {
         // Decided by the path alone (match_sharing.zig): the document
         // element is the one whose parent is the document; a link is an
-        // element whose name and attributes make it one; the logical
-        // combinations record what their arguments read. Nothing here
-        // leaves a mark.
-        .Root, .Is, .Where, .Not, .Link, .AnyLink => return,
+        // element whose name and attributes make it one; a language is what
+        // the `lang` attributes of the element and of those above it say, or
+        // the document's; the logical combinations record what their
+        // arguments read. Nothing here leaves a mark.
+        .Root, .Is, .Where, .Not, .Link, .AnyLink, .Lang => return,
         // Matches nothing, but where DevTools forces it on an element.
         .Visited => {
             reads.beyond_path = reads.beyond_path or inspector_probes.active();
@@ -3195,6 +3273,10 @@ noinline fn recordStructure(reads: *StateReads, node: *NodeBase, read: Structure
 /// is the root element, as for a style sheet's rules).
 pub const StyleMatcher = struct {
     matcher: Matcher,
+    /// Of the element whose rules are matched: the states that it was asked
+    /// for, and those that it is in (`isIn`).
+    asked: OwnStates = .{},
+    in_states: OwnStates = .{},
 
     /// For `element`, in the tree it is in - its document, or the shadow
     /// tree it is in (whose host is featureless to it, CSS Scoping 3.1.1).
@@ -3215,6 +3297,34 @@ pub const StyleMatcher = struct {
         matcher.state_reads = reads;
         matcher.has_cache = has_cache;
         return .{ .matcher = matcher };
+    }
+
+    /// Whether `node`, the element whose rules this matches, is in `states`,
+    /// which a rule's subject requires: asked before anything else of the
+    /// rule, whose other parts are matched in the order they are written in.
+    /// A sheet has a rule for a link under the pointer, one for a pressed one
+    /// and one for a visited one beside every rule for a link, and no element
+    /// is in one of these but a few (GitHub #1086).
+    pub inline fn isIn(self: *StyleMatcher, node: *NodeBase, states: OwnStates) bool {
+        return @as(u8, @bitCast(states)) == 0 or self.askStates(node, states);
+    }
+
+    /// Each state is read from the document once for all the rules, and noted
+    /// as read for each of them, as its pseudo-class does.
+    noinline fn askStates(self: *StyleMatcher, node: *NodeBase, states: OwnStates) bool {
+        const matcher = &self.matcher;
+        inline for (.{ "visited", "hover", "active" }, .{ .Visited, .Hover, .Active }) |name, kind| {
+            if (@field(states, name)) {
+                if (matcher.state_reads) |reads| recordPseudoClassRead(reads, node, kind);
+                if (!@field(self.asked, name)) {
+                    const data = matcher.dataOfIn(node) orelse return false;
+                    @field(self.asked, name) = true;
+                    @field(self.in_states, name) = matcher.matchesPseudoClass(node, data, kind);
+                }
+                if (!@field(self.in_states, name)) return false;
+            }
+        }
+        return true;
     }
 
     /// For the shadow host `host`, matched against the rules of its shadow
@@ -4061,6 +4171,10 @@ const Matcher = struct {
     /// the per-element dynamic state a match read is recorded.
     pseudo_target: ?[]const u8 = null,
     state_reads: ?*StateReads = null,
+    /// What the selectors of the active sheets can tell of an attribute, while
+    /// the match is recorded for the elements of the same path
+    /// (style/match_sharing.zig): the value of one may be no path's own.
+    mentions: ?*Mentions = null,
     /// The style matching's :has() results while a style update or a
     /// reader scope is open (`HasCache`; null for every DOM query).
     has_cache: ?*HasCache = null,
@@ -4381,9 +4495,12 @@ const Matcher = struct {
             const pair = &pairs[index];
             switch (pair.combinator) {
                 .Descendant => {
+                    // A style rule's class is looked up by its name: once for the walk, and not for each element that it comes to.
+                    const named: ?AskedClass = if (self.class_ids) null else .of(self, &pair.compound);
                     var ancestor = element;
                     while (true) {
                         ancestor = elementParent(ancestor) orelse return false;
+                        if (named) |*class| if (!class.mayBeOf(self, ancestor)) continue;
                         if (self.matchesEasyCompound(ancestor, &pair.compound)) break;
                     }
                     restart_index = index;
@@ -4405,6 +4522,36 @@ const Matcher = struct {
         }
         return true;
     }
+
+    /// The first class of a compound that a walk asks each element for, by
+    /// the number of its name (attribute_values.Table).
+    const AskedClass = struct {
+        table: *attribute_values.Table,
+        token: attribute_values.ValueId,
+
+        /// Null where there is no class, or its name has no record: a list of
+        /// several classes that nobody has read has none for its names yet.
+        fn of(matcher: *const Matcher, compound: *const CompoundSelector) ?AskedClass {
+            if (!matcher.reader.exists()) return null;
+            const name = for (compound.simple_selectors) |*simple| {
+                if (simple.* == .Class) break simple.Class.class_name;
+            } else return null;
+            const table = attribute_values.classTable(matcher.reader.scope) orelse return null;
+            if (!matcher.quirks) return .{ .table = table, .token = table.findForStyle(name) orelse return null };
+            var buffer: [256]u8 = undefined;
+            if (name.len > buffer.len) return null;
+            return .{ .table = table, .token = table.find(std.ascii.lowerString(buffer[0..name.len], name)) orelse return null };
+        }
+
+        /// Whether `node` has it: true too where its classes cannot be read.
+        inline fn mayBeOf(self: *const AskedClass, matcher: *const Matcher, node: *const NodeBase) bool {
+            const id = matcher.reader.classIdOf(node);
+            if (id == .empty) return false;
+            if (matcher.quirks) return self.table.hasFoldedToken(id, self.token) catch true;
+            if (id.isOneToken()) return id == self.token;
+            return self.table.hasToken(id, self.token) catch true;
+        }
+    };
 
     /// An easy compound (parser's `easyCompound`: type, `*`, class and ID
     /// selectors) against the element `node`.
@@ -4741,15 +4888,35 @@ const Matcher = struct {
             .Type => |type_selector| self.matchesType(data, type_selector.tag_name, type_selector.lower_name, type_selector.namespace),
             .Class => |*class| self.hasClass(data, class),
             .Id => |id| idIs(self.quirks, data, id.id),
-            .Attribute => |attribute| self.matchesAttribute(data, attribute),
+            .Attribute => |attribute| blk: {
+                if (self.mentions) |mentions| self.recordValueRead(mentions, data, attribute);
+                break :blk self.matchesAttribute(data, attribute);
+            },
             .NamespaceURI => |constraint| namespaceMatches(data, constraint.uri),
-            .NamespacedAttribute => |attribute| self.matchesNamespacedAttribute(data, &attribute.attribute, attribute.uri),
+            .NamespacedAttribute => |attribute| blk: {
+                if (self.mentions) |mentions| self.recordValueRead(mentions, data, &attribute.attribute);
+                break :blk self.matchesNamespacedAttribute(data, &attribute.attribute, attribute.uri);
+            },
             .PseudoClass => |*pseudo| self.matchesPseudoClassRead(node, data, pseudo.kind),
             // A pseudo-element is no element of the tree - except to the
             // style engine resolving that pseudo-element's style, for which
             // the compound's other simple selectors match its originating
             // element.
             .PseudoElement => |pseudo| if (self.pseudo_target) |wanted| pseudoTargetMatches(wanted, pseudo, node) else false,
+        };
+    }
+
+    /// The match asks for the value of an attribute that the element has: where
+    /// that is not its path's (style/match_sharing.zig, `Mentions.Told`), it is
+    /// read beyond the path. An element without the attribute answers by its
+    /// path, which says that it has none.
+    noinline fn recordValueRead(self: *const Matcher, mentions: *Mentions, data: ElementData, attribute: *const AttributeSelector) void {
+        const reads = self.state_reads orelse return;
+        if (reads.beyond_path or attribute.matcher == .Presence or mentions.keepsValue(attribute.lower_name)) return;
+        var it = data.attributeIterator();
+        while (it.nextName()) |name| if (std.ascii.eqlIgnoreCase(name.local_name, attribute.lower_name)) {
+            reads.beyond_path = true;
+            return;
         };
     }
 
@@ -5262,12 +5429,24 @@ const Matcher = struct {
     /// of the ranges by extended filtering (RFC 4647 3.3.2), ASCII
     /// case-insensitively.
     fn matchesLang(self: *const Matcher, node: *NodeBase, ranges: []const []const u8) bool {
-        _ = self;
-        const language = languageOf(node);
+        const language = self.languageFor(node);
         for (ranges) |range| {
             if (languageRangeMatches(language, range)) return true;
         }
         return false;
+    }
+
+    /// `languageOf`, which every :lang() that is matched against the element
+    /// asks for: kept while nothing changes, for a style's whole match and, in
+    /// an extent, for the elements below.
+    fn languageFor(self: *const Matcher, node: *NodeBase) []const u8 {
+        if (self.has_cache) |cache| return cache.languages.of(node);
+        const reads = self.state_reads orelse return languageOf(node);
+        if (reads.language_of != node) {
+            reads.language = languageOf(node);
+            reads.language_of = node;
+        }
+        return reads.language;
     }
 };
 
@@ -5500,23 +5679,45 @@ pub fn matchesNth(index: i64, pattern: NthPattern) bool {
 /// final fallback is the empty string (unknown).
 pub fn languageOf(start: *NodeBase) []const u8 {
     var current: ?*NodeBase = start;
-    while (current) |node| {
-        if (node.node_type == ELEMENT_NODE) {
-            if (dataOf(node)) |data| {
-                if (element_data.getAttributeByNamespaceAndLocalName(data, xml_namespace, "lang")) |attr| return attr.value;
-                if (isHtml(data) or namespaceIs(data, svg_namespace)) {
-                    if (element_data.getAttributeByNamespaceAndLocalName(data, null, "lang")) |attr| return attr.value;
-                }
-            }
-        }
-        const parent = node.parent_node orelse break;
-        if (isShadowRoot(parent)) {
-            current = hostOf(parent);
-        } else if (parent.node_type == ELEMENT_NODE) {
-            current = parent;
-        } else break;
+    while (current) |node| : (current = languageParent(node)) {
+        if (node.node_type == ELEMENT_NODE) if (dataOf(node)) |data| if (ownLanguage(data)) |language| return language;
     }
-    const instance = instanceOf(start) orelse return "";
+    return documentLanguage(start);
+}
+
+/// The element that `node` has its language from where it gives none: its
+/// parent element, or its shadow root's host.
+inline fn languageParent(node: *const NodeBase) ?*NodeBase {
+    const parent = node.parent_node orelse return null;
+    if (parent.node_type == ELEMENT_NODE) return parent;
+    return if (isShadowRoot(parent)) hostOf(parent) else null;
+}
+
+/// The language that an element's own attributes give: its lang in the XML
+/// namespace, whatever its prefix is, or else, for an HTML or an SVG element,
+/// its lang in no namespace. Null where it has neither.
+fn ownLanguage(data: ElementData) ?[]const u8 {
+    work_counts.add(.languages_read);
+    // One look at each name, by its number: the two names have one each, and
+    // another prefix's is a record of the Browser's.
+    const plain = comptime attribute_names.comptimeLocalId("lang");
+    const xml = comptime attribute_names.staticId(xml_namespace, "xml", "lang").?;
+    var own: ?usize = null;
+    for (data.data.stored(), 0..) |entry, index| {
+        if (entry.name == plain) {
+            own = index;
+        } else if (entry.name == xml or !entry.name.isStatic() and data.tables().name(entry.name).isNamed(xml_namespace, "lang")) {
+            return data.valueAt(index);
+        }
+    }
+    const index = own orelse return null;
+    return if (isHtml(data) or namespaceIs(data, svg_namespace)) data.valueAt(index) else null;
+}
+
+/// The language of an element that nothing in its tree gives one: its
+/// document's pragma-set default, or "".
+fn documentLanguage(node: *NodeBase) []const u8 {
+    const instance = instanceOf(node) orelse return "";
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return "";
     return @import("document_language.zig").get(document) orelse "";
 }
@@ -5527,6 +5728,8 @@ pub fn languageOf(start: *NodeBase) []const u8 {
 pub fn languageRangeMatches(language: []const u8, range: []const u8) bool {
     if (range.len == 0) return language.len == 0;
     if (language.len == 0) return false;
+    // Most rules are for another language, whose first letter is another.
+    if (range[0] != '*' and std.ascii.toLower(range[0]) != std.ascii.toLower(language[0])) return false;
     var range_tags = std.mem.splitScalar(u8, range, '-');
     var tags = std.mem.splitScalar(u8, language, '-');
     // 1-2: the first subtags match, or the range's is "*".

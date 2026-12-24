@@ -68,6 +68,7 @@ const top_layer_mod = @import("../top_layer.zig");
 const svg_use_shadow = @import("../svg_use_shadow.zig");
 const view_transition_tree = @import("../view_transitions.zig");
 const selector_matching = @import("../selector_matching.zig");
+const attribute_names = @import("../attribute_names.zig");
 const attribute_values = @import("../attribute_values.zig");
 const html_pseudo_classes = @import("../html_pseudo_classes.zig");
 const inspector_probes = @import("../inspector_probes.zig");
@@ -427,9 +428,10 @@ pub const StyleEngine = struct {
         /// (matchContents) while this Rare exists. A test reads it
         /// (tests/html/load119_ancestor_filter_walk_test.zig).
         ancestor_filter_rejections: usize = 0,
-        /// Debug builds (GitHub #1087): the candidate rules that a sheet's
-        /// buckets gave for an element while this Rare exists. A test reads
-        /// it (tests/html/sel667_quirks_candidates_test.zig).
+        /// Debug builds (GitHub #1087, #327): the candidate rules that a
+        /// sheet's buckets gave for an element while this Rare exists. Tests
+        /// read it (tests/html/sel667_quirks_candidates_test.zig,
+        /// sel667_media_candidates_test.zig).
         candidate_rules: usize = 0,
         /// Debug builds (lane sel667, GitHub #667, [rulings sel667-1, -2]
         /// B2c): the candidate rules bucket coverage took without matching
@@ -565,6 +567,10 @@ pub const StyleEngine = struct {
         /// this Rare exists - void in every other build. The same test reads
         /// it.
         made_paths: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds: the rules that those elements were asked for again,
+        /// because the first one's match read more than its path
+        /// (tests/html/sel667_languages_test.zig).
+        path_retests: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #436): the freshness checks of the active
         /// sheets that compared each sheet's contents version
         /// (`contentsFresh`), while this Rare exists. A test reads it
@@ -590,9 +596,17 @@ pub const StyleEngine = struct {
         /// close it), which style matching reads through each read's
         /// Resolution.has_cache.
         has_cache: selector_matching.HasCache = .{},
+        /// The ancestor filter of the reads of one element each (`readWalk`),
+        /// once one was made.
+        read_filter: ?ReadFilter = null,
+
+        /// `walk` holds what is above elements of the document as it was at
+        /// the tree version `dom_version`.
+        const ReadFilter = struct { walk: ancestor_filter.Walk, dom_version: u64 };
 
         fn deinit(self: *Rare, allocator: Allocator) void {
             self.has_cache.deinit();
+            if (self.read_filter) |*kept| kept.walk.deinit();
             if (self.read_proof) |proof| allocator.destroy(proof);
             if (self.custom_names) |kept| {
                 kept.clear(allocator);
@@ -834,6 +848,34 @@ pub const StyleEngine = struct {
         rare.* = .{};
         self.rare = rare;
         return rare;
+    }
+
+    /// The ancestor filter for a read of one element by itself, at the
+    /// document's tree version `version` (GitHub #1089): the last such read's,
+    /// while nothing changed, whose steps from one element to the next push
+    /// and pop a few; and one that is made, or begun again, where `made` says
+    /// that it pays. Null otherwise, and with no memory.
+    ///
+    /// Every insertion, removal and change of an attribute moves the version
+    /// (refcount DocumentCounts), and an SVG animation of a class does. Blink
+    /// needs none: a read there brings the whole document's styles up to date
+    /// first, in one walk with its SelectorFilter (Document::
+    /// UpdateStyleAndLayoutTreeForElement), as WebKit's and Gecko's do.
+    fn readWalk(self: *StyleEngine, version: u64, made: bool) ?*ancestor_filter.Walk {
+        const rare = self.rare orelse if (made) self.ensureRare() catch return null else return null;
+        if (rare.read_filter == null) {
+            if (!made) return null;
+            rare.read_filter = .{ .walk = .{ .allocator = self.allocator }, .dom_version = version };
+        }
+        const kept = &rare.read_filter.?;
+        if (kept.dom_version != version) {
+            if (!made) return null;
+            kept.walk.clear();
+            kept.dom_version = version;
+        }
+        // (Its first candidates were counted by the reads themselves.)
+        if (made) kept.walk.begun = true;
+        return &kept.walk;
     }
 
     fn ensureReadProof(self: *StyleEngine) Error!*ReadProof {
@@ -1921,6 +1963,7 @@ pub const StyleEngine = struct {
         if (depth > 16) return;
         var url_context = record.urlContext(document);
         const contents = try record.contentsOf(record.parseOptions(&url_context));
+        try contents.fileFor(media, isQuirks(document));
         // The sheet's layer declarations, in order, under `parent_layer`.
         const layer_nodes = try self.allocator.alloc(usize, contents.layers.items.len);
         var layer_nodes_owned = true;
@@ -2383,6 +2426,8 @@ const Sharing = struct {
     memo: *match_sharing.Memo,
     /// Allocates the memo's lists: the reader's.
     allocator: Allocator,
+    /// What the paths are made by.
+    mentions: *match_sharing.Mentions,
     path: match_sharing.Path,
     mode: match_sharing.Mode,
 };
@@ -2391,11 +2436,16 @@ const Resolution = struct {
     /// The update walk's ancestor filter (ancestor_filter.Walk) for
     /// `ancestor_node`, the element being resolved: a candidate it rules out
     /// is not matched. Asked for only when a candidate has ancestor hashes
-    /// (matchContents), so a resolution that matches none costs the walk
-    /// nothing ([ruling load119-42]). Null for every other resolution,
-    /// whose candidates are all matched.
+    /// (`Above`), so a resolution that matches none costs the walk nothing
+    /// ([ruling load119-42]). Null where all candidates are matched.
     ancestor_walk: ?*ancestor_filter.Walk = null,
     ancestor_node: ?*NodeBase = null,
+    /// A read of one element by itself, of the document at this tree version:
+    /// it may have the engine's filter (`StyleEngine.readWalk`).
+    alone_at: ?u64 = null,
+    /// How many candidates with ancestor hashes such a read matched before it
+    /// asked for that filter (`Above.least`).
+    unfiltered: u8 = 0,
     allocator: Allocator,
     document: *runtime.Instance,
     engine: *StyleEngine,
@@ -3944,6 +3994,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         .page_color_scheme = prepared.page_color_scheme,
         .registered = prepared.registered,
         .has_cache = if (engine.rare) |rare| rare.has_cache.forRead(prepared.dom_version, prepared.key.generation) else null,
+        .alone_at = if (reader == null and walk == null) prepared.dom_version else null,
         // R3-5: the prepared top-layer state, not a lookup per read.
         .top_layer = prepared.top_layer,
         .top_layer_read = true,
@@ -4046,8 +4097,9 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
         // The walk's filter holds the ancestors of the element it visits,
         // the lineage's first entry (index 0; the root is the last): only
         // that element's candidates, and its pseudo-elements' after the
-        // loop, are filtered.
-        res.ancestor_walk = if (i == 0) walk else null;
+        // loop, are filtered. A read by itself goes down the lineage, and its
+        // filter with it.
+        res.ancestor_walk = if (res.alone_at) |version| engine.readWalk(version, false) else if (i == 0) walk else null;
         res.ancestor_node = entry.node;
         // H-R3-ENGINE-KEY: the element's own animation component, and its
         // parent's style serial (an animated parent resolves alone).
@@ -4273,11 +4325,12 @@ fn hasInlineDeclarations(state: *const ElementStyle) bool {
 /// The memo's part in the match of `node`, the element below the reader's
 /// last lineage entry; its path to `path_out`, for the entry it becomes.
 /// Null while the walk is too short for what the sheets name (`Rare.mentions`)
-/// to be worth making: an element for eight of the rules it reads.
+/// to be worth reading: an element for each thirty-two rules that were not read
+/// yet, of which one costs less than a hundredth of an element's match.
 fn sharingOf(reader: *TreeStyleReader, res: *const Resolution, node: *NodeBase, path_out: *match_sharing.Path) Error!?Sharing {
     const rare = res.engine.rare orelse return null;
     if (rare.mentions == null or rare.mentions.?.epoch != res.engine.rulesEpoch()) {
-        const least = match_sharing.start_after + namingRules(res) / 8;
+        const least = match_sharing.start_after + unreadRules(res) / 32;
         if (reader.memo.resolved < least) {
             reader.memo.lookAfter(least);
             return null;
@@ -4290,7 +4343,7 @@ fn sharingOf(reader: *TreeStyleReader, res: *const Resolution, node: *NodeBase, 
     if (builtin.mode == .debug) rare.made_paths += reader.memo.entries.items.len - known;
     path_out.* = path;
     const mode = reader.memo.modeOf(path) orelse return null;
-    return .{ .memo = &reader.memo, .allocator = reader.allocator, .path = path, .mode = mode };
+    return .{ .memo = &reader.memo, .allocator = reader.allocator, .mentions = &rare.mentions.?, .path = path, .mode = mode };
 }
 
 /// `node`'s path below the reader's lineage entry `above` (null: `node` is
@@ -4336,10 +4389,10 @@ const ElementSheets = struct {
     res: *const Resolution,
     next_index: usize = 0,
 
-    fn next(self: *ElementSheets) ?*const Contents {
+    fn next(self: *ElementSheets) ?*Contents {
         defer self.next_index += 1;
         const agent: usize = if (ua_sheet.get()) |ua| own: {
-            const lists = [_]*const Contents{ ua.rules, ua.hints, ua.quirks, ua.fullscreen };
+            const lists = [_]*Contents{ ua.rules, ua.hints, ua.quirks, ua.fullscreen };
             if (self.next_index < lists.len) return lists[self.next_index];
             break :own lists.len;
         } else 0;
@@ -4349,11 +4402,13 @@ const ElementSheets = struct {
     }
 };
 
-/// How many of their rules name an attribute or an ID.
-fn namingRules(res: *const Resolution) usize {
+/// How many of their rules were not asked what they name.
+fn unreadRules(res: *const Resolution) usize {
     var sheets: ElementSheets = .{ .res = res };
     var count: usize = 0;
-    while (sheets.next()) |contents| count += contents.naming.items.len;
+    while (sheets.next()) |contents| {
+        if (!contents.names_read) count += contents.rules.items.len;
+    }
     return count;
 }
 
@@ -4363,7 +4418,10 @@ noinline fn buildMentions(res: *const Resolution, rare: *StyleEngine.Rare) Error
     const mentions = &rare.mentions.?;
     mentions.begin();
     var sheets: ElementSheets = .{ .res = res };
-    while (sheets.next()) |contents| try mentions.addContents(contents);
+    while (sheets.next()) |contents| {
+        try contents.readNames();
+        try mentions.addContents(contents);
+    }
     mentions.epoch = res.engine.rulesEpoch();
 }
 
@@ -6735,44 +6793,89 @@ noinline fn recordMatched(scratch: *KeyScratch, sharing: Sharing, res: *Resoluti
 
 /// collectMatched of an element whose path's answers are recorded: the
 /// declarations of the rules that matched on the path alone, and the others
-/// matched again, in the order a full match finds them; then those of its own
+/// matched again, in the order a full match finds them, with its own hints
+/// between the user agent's rules and the author's; then those of its own
 /// style attribute.
 noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *selector_matching.StateReads) Error!void {
     const answers = sharing.memo.recorded(sharing.path);
     res.query_subject = .{ .node = node, .pseudo = false };
     res.smil_entry = null;
     res.smil_computed = false;
-    var generated: element_style.Generated = .{};
-    var made: ?selector_matching.StyleMatcher = null;
-    var from: usize = 0;
-    for (answers.retests) |again| {
-        try res.matched.appendSlice(res.allocator, answers.matched[from..again.at]);
-        from = again.at + 1;
-        const rule = again.rule;
-        if (rule.condition != null and !again.contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
-        if (made == null) made = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
-        if (matchesUnscoped(&made.?, node, rule, again.covered)) try res.matched.append(res.allocator, answers.matched[again.at]);
+    // An element with a path is in the document's own tree (`pathBelow`).
+    const data = element_data.ofNode(node) orelse return;
+    const document = instance_bridge.getNodeBase(res.document) orelse return;
+    var replay: Replay = .{ .res = res, .answers = &answers, .document = document, .node = node, .reads = reads };
+    if (answers.hints.any()) {
+        try replay.takeUpTo(answers.hints_at);
+        try appendHints(res, element, node, state, data, answers.hints, &.of(data, answers.hints), scopeSerial(document));
     }
-    try res.matched.appendSlice(res.allocator, answers.matched[from..]);
+    try replay.takeUpTo(answers.matched.len);
+    var generated: element_style.Generated = .{};
     for (answers.generated) |step| {
         const name = step.rule.pseudo.?;
         if (generated.has(name)) continue;
         if (step.retest) {
-            if (made == null) made = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
-            if (!made.?.matchesCandidate(node, step.rule.complex, name)) continue;
+            replay.noteRetest();
+            const matcher = replay.matcherOf() orelse return;
+            if (!matcher.isIn(node, step.rule.own_states) or !matcher.matchesCandidate(node, step.rule.complex, name)) continue;
         }
         noteGenerated(&generated, name);
     }
     res.generated = generated;
-    // An element with a path is in the document's own tree (`pathBelow`).
-    const data = element_data.ofNode(node) orelse return;
-    const document = instance_bridge.getNodeBase(res.document) orelse return;
     try appendStyleAttribute(res, element, data, state, res.active.quirks, 0, scopeSerial(document));
+    if (answers.hints.svg) try appendAnimated(res, element, 0, scopeSerial(document));
     if (builtin.mode == .debug) {
         if (res.engine.rare) |rare| rare.shared_matches += 1;
         try checkReplayed(res, element, node, state, reads);
     }
 }
+
+/// An element's part of the answers that its path keeps, taken in their order.
+const Replay = struct {
+    res: *Resolution,
+    answers: *const match_sharing.Memo.Recorded,
+    document: *NodeBase,
+    node: *NodeBase,
+    reads: *selector_matching.StateReads,
+    /// Made for the first rule to match again.
+    matcher: ?selector_matching.StyleMatcher = null,
+    /// How many of the answers' declarations and of their rules to match again
+    /// were gone over.
+    from: usize = 0,
+    asked: usize = 0,
+
+    /// Debug: a rule is asked again.
+    inline fn noteRetest(self: *const Replay) void {
+        if (builtin.mode == .debug) if (self.res.engine.rare) |rare| {
+            rare.path_retests += 1;
+        };
+    }
+
+    fn matcherOf(self: *Replay) ?*selector_matching.StyleMatcher {
+        if (self.matcher == null) self.matcher = selector_matching.StyleMatcher.in(self.document, self.reads, self.res.has_cache) orelse return null;
+        return &self.matcher.?;
+    }
+
+    /// The declarations before the `end`th, of the rules that match this element.
+    fn takeUpTo(self: *Replay, end: usize) Error!void {
+        const res = self.res;
+        const matched = self.answers.matched;
+        const retests = self.answers.retests;
+        while (self.asked < retests.len and retests[self.asked].at < end) {
+            const again = &retests[self.asked];
+            self.asked += 1;
+            self.noteRetest();
+            try res.matched.appendSlice(res.allocator, matched[self.from..again.at]);
+            self.from = again.at + 1;
+            const rule = again.rule;
+            if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
+            const matcher = self.matcherOf() orelse continue;
+            if (matcher.isIn(self.node, rule.own_states) and matchesUnscoped(matcher, self.node, rule, again.covered)) try res.matched.append(res.allocator, matched[again.at]);
+        }
+        try res.matched.appendSlice(res.allocator, matched[self.from..end]);
+        self.from = end;
+    }
+};
 
 /// Debug builds: what the element took and what its full match found, on
 /// stderr before checkReplayed's panic.
@@ -6798,6 +6901,7 @@ fn describeReplayed(res: *const Resolution, node: *NodeBase, taken: []const Matc
 fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, reads: *const selector_matching.StateReads) Error!void {
     const taken = res.matched;
     const generated = res.generated;
+    const animated = .{ res.smil_entry, res.smil_computed };
     res.matched = .empty;
     defer {
         res.matched.deinit(res.allocator);
@@ -6819,7 +6923,7 @@ fn checkReplayed(res: *Resolution, element: *runtime.Instance, node: *NodeBase, 
         @panic("a shared match took other declarations than the full match");
     }
     if (res.generated != generated) @panic("a shared match found other generated pseudo-elements than the full match");
-    if (res.smil_entry != null or res.smil_computed) @panic("a shared match left out the element's own declarations");
+    if (!std.meta.eql(animated, .{ res.smil_entry, res.smil_computed })) @panic("a shared match took another animation's declarations than the full match");
     if (full.any_focus != reads.any_focus or full.any_hover != reads.any_hover or full.any_active != reads.any_active or
         full.any_target != reads.any_target or full.@"volatile" != reads.@"volatile") @panic("a shared match read other states than the full match");
     if (full.new_marks != 0) @panic("a shared match left out an invalidation mark the full match leaves");
@@ -6866,30 +6970,11 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     const name_buffers = &scratch.name_buffers;
     var name_count: usize = 0;
     var all_attribute_names = true;
-    const background_eligible = pseudo == null and is_html and resource_loading.hasBackgroundHint(local);
-    var background: ?[]const u8 = null;
-    // HTML 15.3.4: an HTML font element's color, face and size hints.
-    const font_eligible = pseudo == null and is_html and std.mem.eql(u8, local, "font");
-    // SVG 2 §6.6: an SVG element's presentation attributes. An HTML element
-    // pays only the `is_html` test here.
-    const svg_eligible = pseudo == null and data.name.namespace == .svg;
-    var font_attributes: font_hints.Attributes = .{};
-    // HTML 15's dimension, pixel length and aspect-ratio hints
-    // (dimension_hints.zig; GitHub #522).
-    const dimension_eligible = pseudo == null and is_html and dimension_hints.eligible(local);
-    var dimension_attributes: dimension_hints.Attributes = .{};
+    const hint_kinds: match_sharing.HintKinds = if (pseudo == null) hintKindsOf(data) else .{};
+    var hint_attributes: HintAttributes = .{};
     var it = data.attributeIterator();
     while (it.nextName()) |entry| {
-        if (entry.namespace_uri == null) {
-            // The attributes that give an element's hints: a style attribute
-            // gives none, and its value is left as it is.
-            if ((font_eligible or dimension_eligible or background_eligible) and !std.mem.eql(u8, entry.local_name, "style")) {
-                const value = it.value();
-                if (font_eligible) font_attributes.take(entry.local_name, value);
-                if (dimension_eligible) dimension_attributes.take(entry.local_name, value);
-                if (background_eligible and std.mem.eql(u8, entry.local_name, "background")) background = value;
-            }
-        }
+        if (hint_kinds.any()) hint_attributes.take(hint_kinds, entry, &it);
         if (entry.namespace_uri != null or !all_attribute_names) continue;
         if (name_count == names_storage.len) {
             all_attribute_names = false;
@@ -6948,6 +7033,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         // The heading bucket's rules (B2b): an HTML h1-h6, the elements
         // :heading can match (html.pseudo_classes `heading`).
         .is_heading = pseudo == null and is_html and local.len == 2 and local[0] == 'h' and local[1] >= '1' and local[1] <= '6',
+        .is_svg = pseudo == null and data.name.namespace == .svg,
         .cover_allows = if (pseudo == null) sheet_mod.Cover.allows(local_lowercase, is_html) else 0,
         .is_focused = pseudo == null and res.isFocused(element, node),
         .is_root = is_root,
@@ -6970,6 +7056,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     var root = node;
     while (root.parent_node) |p| root = p;
     var matcher = selector_matching.StyleMatcher.in(root, reads, res.has_cache) orelse return;
+    if (recording) matcher.matcher.mentions = res.sharing.?.mentions;
     const own_scope = scopeSerial(root);
 
     // The UA origin, and HTML's presentational hints.
@@ -6992,40 +7079,11 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         if (quirks) try matchContents(recording, res, &matcher, element, node, &keys, ua.quirks, pseudo, is_html, quirks, .{ .origin = .user_agent, .order = 1 << 20, .tree_scope = .{ .serial = own_scope } }, null, null, &scratch.candidate_lists);
         try matchContents(recording, res, &matcher, element, node, &keys, ua.hints, pseudo, is_html, quirks, .{ .origin = .presentational_hint, .tree_scope = .{ .serial = own_scope } }, null, .zero, &scratch.candidate_lists);
     }
-    if (background_eligible) if (try resource_loading.backgroundHint(element, state, background)) |hint| {
-        try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
-        res.own_blocks = true;
-        if (res.inspect_collector) |ic| try ic.recordHint(hint);
-    };
-    if (font_eligible) if (try font_hints.fontHint(state, font_attributes)) |hint| {
-        try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true } });
-        res.own_blocks = true;
-        if (res.inspect_collector) |ic| try ic.recordHint(hint);
-    };
-    if (dimension_eligible) {
-        // 15.3.8: a td's or th's table's cellpadding (the table the cell's
-        // row is in: tr, then a row group or the table itself).
-        if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) dimension_attributes.set(.table_cellpadding, tableCellpadding(node));
-        if (try dimension_hints.dimensionHint(state, local, dimension_attributes)) |hint| {
-            try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
-            res.own_blocks = true;
-            if (res.inspect_collector) |ic| try ic.recordHint(hint);
-        }
+    if (hint_kinds.any()) {
+        // Another element of its path has the same rules around its own.
+        if (recording) res.sharing.?.memo.noteHints(res.sharing.?.path, hint_kinds);
+        try appendHints(res, element, node, state, data, hint_kinds, &hint_attributes, own_scope);
     }
-    // At the author presentational hint origin, specificity 0, before every
-    // author rule (SVG 2 §6.6; CSS Cascade 5 §6.2), as HTML's hints.
-    if (svg_eligible) if (try svg_hints.svgHint(element, state, data, local, res.engine.svgHintCache(), res.document)) |hint| {
-        try res.matched.append(res.allocator, .{ .block = hint, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = .{ .serial = own_scope } } });
-        res.own_blocks = true;
-        if (res.inspect_collector) |ic| try ic.recordHint(hint);
-    };
-
-    // What can declare for the element between the rules of two origins:
-    // another element of its path has the attribute, or its table has, with
-    // another value (match_sharing), so none of them takes this one's answers.
-    // A style attribute declares after every rule: each element adds its own
-    // to the answers it takes (`replayMatched`).
-    if (recording and (!is_html or background != null or font_attributes.any() or dimension_attributes.any())) res.sharing.?.memo.refuse = true;
 
     // The author origin (CSS Scoping 3): the sheets of the element's own
     // tree - the document's, or its shadow tree's - in that tree's context.
@@ -7149,29 +7207,96 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         }
     };
 
-    // Nothing but rules has declared for an element whose answers its path
-    // keeps: what else could is an attribute the path has, refused where one is
-    // read, whether or not this element's value gives a declaration.
-    if (builtin.mode == .debug and recording) invariant.assert(!res.own_blocks or res.sharing.?.memo.refuse, @src());
     if (pseudo == null) try appendStyleAttribute(res, element, data, state, quirks, own_depth, own_scope);
-    // SVG Animations 2 2.6: an animation of a CSS property sets the
-    // property's override style - element-attached, after the style
-    // attribute, normal (Blink StyleResolver::MatchAllRules adds an SVG
-    // element's AnimatedSMILStyleProperties after its inline style; Gecko's
-    // cascade level SMILOverride follows StyleAttrNormal).
-    // Its computed values (an interpolated color, number or length) come in
-    // resolveSmil, after the cascade without them.
     res.smil_entry = null;
-    res.smil_computed = svg_eligible and smil_animations.hasComputedEffects(res.document, element);
-    res.smil_source = .{ .origin = .author, .element_attached = true, .per_element = true, .tree_depth = own_depth, .tree_scope = .{ .serial = own_scope } };
-    if (svg_eligible) if (smil_animations.animatedStyleBlock(res.document, element)) |block| {
-        res.smil_entry = res.matched.items.len;
-        try res.matched.append(res.allocator, .{ .block = block, .source = res.smil_source });
-        res.own_blocks = true;
-    };
+    res.smil_computed = false;
+    if (hint_kinds.svg) try appendAnimated(res, element, own_depth, own_scope);
     // The pseudo-elements with a box of their own a rule can match: the
     // ones the step-16 update resolves without a read (Cached.generated).
     if (pseudo == null) res.generated = try pseudoRulesFor(recording, res, &matcher, element, node, root, &keys, quirks);
+}
+
+/// The kinds of presentational hints that are no rules which `data`'s
+/// element may have, by its name: HTML's background attribute, the font
+/// element's color, face and size (15.3.4), the attributes of HTML 15 that map
+/// to a dimension, a pixel length or an aspect ratio (dimension_hints.zig;
+/// GitHub #522), and an SVG element's presentation attributes (SVG 2 6.6).
+fn hintKindsOf(data: element_data.View) match_sharing.HintKinds {
+    if (data.name.namespace == .svg) return .{ .svg = true };
+    if (!data.name.isHtml()) return .{};
+    const local = data.localName();
+    return .{
+        .background = resource_loading.hasBackgroundHint(local),
+        .font = std.mem.eql(u8, local, "font"),
+        .dimension = dimension_hints.eligible(local),
+    };
+}
+
+/// The values of an HTML element's attributes that its hints read, as one pass
+/// over them finds them (borrowed for the resolution).
+const HintAttributes = struct {
+    background: ?[]const u8 = null,
+    font: font_hints.Attributes = .{},
+    dimension: dimension_hints.Attributes = .{},
+
+    fn of(data: element_data.View, kinds: match_sharing.HintKinds) HintAttributes {
+        var self: HintAttributes = .{};
+        if (kinds.svg) return self;
+        var it = data.attributeIterator();
+        while (it.nextName()) |entry| self.take(kinds, entry, &it);
+        return self;
+    }
+
+    /// `entry`, the attribute that `it` is at. A style attribute gives no hint,
+    /// and its value is left as it is.
+    inline fn take(self: *HintAttributes, kinds: match_sharing.HintKinds, entry: *const attribute_names.QualifiedName, it: anytype) void {
+        if (kinds.svg or entry.namespace_uri != null or std.mem.eql(u8, entry.local_name, "style")) return;
+        const value = it.value();
+        if (kinds.font) self.font.take(entry.local_name, value);
+        if (kinds.dimension) self.dimension.take(entry.local_name, value);
+        if (kinds.background and std.mem.eql(u8, entry.local_name, "background")) self.background = value;
+    }
+};
+
+/// The hints of `kinds` that `element` has, which stand after the user agent's
+/// rules, those for its presentational hints among them, and before every
+/// author rule: at the author presentational hint origin, specificity 0 (CSS
+/// Cascade 5 6.5; for SVG's too, SVG 2 6.6).
+noinline fn appendHints(res: *Resolution, element: *runtime.Instance, node: *NodeBase, state: *ElementStyle, data: element_data.View, kinds: match_sharing.HintKinds, given: *const HintAttributes, own_scope: u64) Error!void {
+    const local = data.localName();
+    if (kinds.background) try appendHint(res, try resource_loading.backgroundHint(element, state, given.background), .{ .serial = own_scope });
+    if (kinds.font) try appendHint(res, try font_hints.fontHint(state, given.font), .{});
+    if (kinds.dimension) {
+        var attributes = given.dimension;
+        // 15.3.8: a td's or th's table's cellpadding (the table the cell's
+        // row is in: tr, then a row group or the table itself).
+        if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) attributes.set(.table_cellpadding, tableCellpadding(node));
+        try appendHint(res, try dimension_hints.dimensionHint(state, local, attributes), .{ .serial = own_scope });
+    }
+    if (kinds.svg) try appendHint(res, try svg_hints.svgHint(element, state, data, local, res.engine.svgHintCache(), res.document), .{ .serial = own_scope });
+}
+
+fn appendHint(res: *Resolution, hint: ?*const css.declarations.DeclarationBlock, scope: @FieldType(css.cascade.Source, "tree_scope")) Error!void {
+    const block = hint orelse return;
+    try res.matched.append(res.allocator, .{ .block = block, .source = .{ .origin = .presentational_hint, .per_element = true, .tree_scope = scope } });
+    res.own_blocks = true;
+    if (res.inspect_collector) |ic| try ic.recordHint(block);
+}
+
+/// SVG Animations 2 2.6: an animation of a CSS property sets the property's
+/// override style - element-attached, after the style attribute, normal (Blink
+/// StyleResolver::MatchAllRules adds an SVG element's
+/// AnimatedSMILStyleProperties after its inline style; Gecko's cascade level
+/// SMILOverride follows StyleAttrNormal). Its computed values (an interpolated
+/// color, number or length) come in resolveSmil, after the cascade without
+/// them.
+fn appendAnimated(res: *Resolution, element: *runtime.Instance, depth: u16, scope: u64) Error!void {
+    res.smil_computed = smil_animations.hasComputedEffects(res.document, element);
+    res.smil_source = .{ .origin = .author, .element_attached = true, .per_element = true, .tree_depth = depth, .tree_scope = .{ .serial = scope } };
+    const block = smil_animations.animatedStyleBlock(res.document, element) orelse return;
+    res.smil_entry = res.matched.items.len;
+    try res.matched.append(res.allocator, .{ .block = block, .source = res.smil_source });
+    res.own_blocks = true;
 }
 
 /// Element-attached declarations: those of `element`'s style attribute, after
@@ -7192,7 +7317,8 @@ fn appendStyleAttribute(res: *Resolution, element: *runtime.Instance, data: elem
 /// during the element's own matching (ElementRuleCollector::DidMatchRule ->
 /// SetHasPseudoElementStyle; Element::CanGeneratePseudoElement then makes
 /// only those): the rules its keys select (sheet.Buckets.generated), matched
-/// with the pseudo-element (ignoring @media and @container conditions and
+/// with the pseudo-element (ignoring @container conditions, and the @media
+/// ones of a sheet that is not filed by them, and
 /// taking a scoped rule as matching - a superset, which only costs a
 /// resolution). A shadow host's, a slotted element's, a part's and a use
 /// element's instance's are reached by other trees' rules (:host::before,
@@ -7207,19 +7333,19 @@ fn pseudoRulesFor(comptime recording: bool, res: *Resolution, matcher: *selector
     }
     var found: element_style.Generated = .{};
     if (ua_sheet.get()) |ua| {
-        try generatedIn(recording, res, matcher, node, keys, ua.rules, quirks, &found);
-        if (res.engine.rare) |rare| if (rare.fullscreen_rules) try generatedIn(recording, res, matcher, node, keys, ua.fullscreen, quirks, &found);
-        if (quirks) try generatedIn(recording, res, matcher, node, keys, ua.quirks, quirks, &found);
+        try generatedIn(recording, res, matcher, element, node, keys, ua.rules, quirks, &found);
+        if (res.engine.rare) |rare| if (rare.fullscreen_rules) try generatedIn(recording, res, matcher, element, node, keys, ua.fullscreen, quirks, &found);
+        if (quirks) try generatedIn(recording, res, matcher, element, node, keys, ua.quirks, quirks, &found);
     }
     if (root.node_type == NodeBase.DOCUMENT_NODE) {
-        for (res.active.sheets.items) |*s| try generatedIn(recording, res, matcher, node, keys, s.contents, quirks, &found);
+        for (res.active.sheets.items) |*s| try generatedIn(recording, res, matcher, element, node, keys, s.contents, quirks, &found);
     } else if (res.active.scopeOf(root)) |scope| {
-        for (scope.sheets.items) |*s| try generatedIn(recording, res, matcher, node, keys, s.contents, quirks, &found);
+        for (scope.sheets.items) |*s| try generatedIn(recording, res, matcher, element, node, keys, s.contents, quirks, &found);
     }
     return found;
 }
 
-fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
+fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, quirks: bool, found: *element_style.Generated) Error!void {
     if (found.before and found.after and found.marker) return;
     // A sheet with no ::before, ::after or ::marker rule (most author
     // sheets): nothing to collect (lane sel667, GitHub #667).
@@ -7227,9 +7353,12 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
     res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
     try contents.buckets.generated.collect(keys, contents.findsByName(keys, quirks), &res.candidates, res.allocator);
     noteCandidates(res, res.candidates.items);
+    var above: Above = .{};
     for (res.candidates.items) |index| {
         const rule = &contents.rules.items[index];
         const name = rule.pseudo orelse continue;
+        // (Nor is it a rule for another element of the path, which has the same above it.)
+        if (above.lacks(res, matcher, element, rule, name)) continue;
         if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
@@ -7244,7 +7373,7 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         // otherwise give every element both).
         if (!std.mem.eql(u8, name, "marker") and !declaresContent(try rule.declarations(contents))) continue;
         if (recording) matcher.matcher.state_reads.?.beyond_path = false;
-        const holds = rule.scope != null or matcher.matchesCandidate(node, rule.complex, name);
+        const holds = matcher.isIn(node, rule.own_states) and (rule.scope != null or matcher.matchesCandidate(node, rule.complex, name));
         if (recording) {
             const retest = matcher.matcher.state_reads.?.beyond_path;
             if (holds or retest) try noteGeneratedStep(res, rule, retest);
@@ -7287,6 +7416,8 @@ fn otherDocumentSheets(res: *Resolution, other: *runtime.Instance) Error![]const
     const engine = hooks.engineOf(other) orelse return &.{};
     if (engine == res.engine) return &.{};
     const active = try engine.ensureActive(other);
+    // They are filed for that document's media values, and asked here for this one's.
+    if (!active.media.eql(res.active.media)) for (active.sheets.items) |*sheet| try sheet.contents.fileAll();
     return active.sheets.items;
 }
 
@@ -7312,7 +7443,7 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
         // apply to after-change style."
         if (rule.starting and !res.starting) continue;
         if (res.container_probe) |probe| probe.pending = false;
-        if (!contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
+        if (rule.condition) |condition| if (!contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             const Args = struct { host: *runtime.Instance, complex: ComplexRef, pseudo: ?[]const u8 };
@@ -7369,7 +7500,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
         // apply to after-change style."
         if (rule.starting and !res.starting) continue;
         if (res.container_probe) |probe| probe.pending = false;
-        if (!contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
+        if (rule.condition) |condition| if (!contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             const args: Args = .{ .kind = kind, .element = element, .outer = outer, .complex = rule.complex, .pseudo = pseudo, .exposed = exposed };
@@ -7398,14 +7529,21 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
 
 /// Debug builds ([rulings load119-38, load119-39] (iv-c)): a rule filed
 /// under a key its subject compound's :is() or :where() arguments share
-/// (sheet.sharedArgumentKey) matches no element without that key - the
-/// elements whose candidates leave it out. A scoped rule's match needs its
-/// scoping roots, and is not checked here.
+/// (sheet.sharedArgumentKey), or under the type of each of them
+/// (sheet.argumentTypes), matches no element without that key, or without any
+/// of those - the elements whose candidates leave it out. A scoped rule's
+/// match needs its scoping roots, and is not checked here.
 fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, quirks: bool) void {
     const generated = if (pseudo) |name| sheet_mod.isGenerated(name) else false;
     if (pseudo != null and !generated) return;
-    for (contents.buckets.argument_keyed.items) |entry| {
-        if (entry.generated != generated or keys.carries(entry.key, contents.findsByName(keys, quirks))) continue;
+    const by_name = contents.findsByName(keys, quirks);
+    const filed = contents.buckets.argument_keyed.items;
+    var next: usize = 0;
+    while (next < filed.len) {
+        const entry = filed[next];
+        var carried = false;
+        while (next < filed.len and filed[next].index == entry.index) : (next += 1) carried = carried or keys.carries(filed[next].key, by_name);
+        if (entry.generated != generated or carried) continue;
         const rule = &contents.rules.items[entry.index];
         if (rule.scope != null) continue;
         var check = matcher.*;
@@ -7413,6 +7551,51 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
         if (check.matches(element, rule.complex, pseudo)) @panic("a rule filed under its :is() arguments' shared key matched an element without that key");
     }
 }
+
+/// What is above the element whose candidates are looked at, as the resolution's ancestor filter has it: asked for at the first of them that
+/// names something there (ancestor_filter.Hashes).
+const Above = struct {
+    asked: bool = false,
+    filter: ?*const ancestor_filter.Filter = null,
+
+    /// How many such candidates a read of one element by itself matches before it makes a filter, whose memory such reads keep: to fill it
+    /// costs as much as some ten of them that walk up. (An update's own walk counts for itself, ancestor_filter.Walk.pays.) One whose match
+    /// would leave a mark waits for none, there as here: rejected, it leaves none, and a later insertion asks no sibling again.
+    const least = 8;
+
+    /// Whether `rule` names an ID, a class or a type of an ancestor that no
+    /// ancestor carries, and so cannot match ([ruling load119-34]; Blink's
+    /// SelectorFilter::FastRejectSelector). Debug builds match it all the
+    /// same: a rejection of a matching rule is a wrong style, and panics
+    /// there.
+    inline fn lacks(self: *Above, res: *Resolution, matcher: *const selector_matching.StyleMatcher, element: *runtime.Instance, rule: *const RuleData, pseudo: ?[]const u8) bool {
+        if (rule.ancestor_hashes.len == 0) return false;
+        if (!self.asked) self.ask(res, rule.ancestor_hashes.leaves_marks);
+        const filter = self.filter orelse return false;
+        if (!rule.ancestor_hashes.rejectedBy(filter)) return false;
+        if (builtin.mode == .debug) {
+            if (res.engine.rare) |rare| rare.ancestor_filter_rejections += 1;
+            var check = matcher.*;
+            check.matcher.state_reads = null;
+            if (check.matches(element, rule.complex, pseudo)) @panic("the ancestor filter rejected a rule that matches");
+        }
+        return true;
+    }
+
+    noinline fn ask(self: *Above, res: *Resolution, leaves_marks: bool) void {
+        if (res.ancestor_walk) |walk| {
+            if (!walk.pays(leaves_marks)) return;
+        } else if (res.alone_at) |version| {
+            if (res.unfiltered < least and !leaves_marks) {
+                res.unfiltered += 1;
+                return;
+            }
+            res.ancestor_walk = res.engine.readWalk(version, true);
+        }
+        self.asked = true;
+        if (res.ancestor_walk) |walk| self.filter = walk.filterFor(res.ancestor_node.?);
+    }
+};
 
 /// Debug: `candidates`, rules that a sheet's buckets gave for an element, are looked at.
 inline fn noteCandidates(res: *Resolution, candidates: []const u32) void {
@@ -7450,31 +7633,11 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
             return m.matches(args.element, args.complex, args.pseudo);
         }
     };
-    // The walk's ancestor filter, asked for at the first candidate with
-    // ancestor hashes.
-    var filter: ?*const ancestor_filter.Filter = null;
-    var filter_asked = false;
+    var above: Above = .{};
     const cover_allows = coverAllowed(keys, contents, quirks);
     for (in_place.lists()) |candidates| for (candidates) |index| {
         const rule = &contents.rules.items[index];
-        // The walk's ancestor filter: a hash of the rule's ancestor
-        // compounds no ancestor carries ([ruling load119-34]; Blink's
-        // SelectorFilter::FastRejectSelector). Debug builds match every
-        // rejected candidate too: a rejection of a matching rule is a wrong
-        // style, and panics there.
-        if (rule.ancestor_hashes.len != 0) if (res.ancestor_walk) |walk| if (!filter_asked) {
-            filter_asked = true;
-            filter = walk.filterFor(res.ancestor_node.?);
-        };
-        if (filter) |f| if (rule.ancestor_hashes.len != 0 and rule.ancestor_hashes.rejectedBy(f)) {
-            if (builtin.mode == .debug) {
-                if (res.engine.rare) |rare| rare.ancestor_filter_rejections += 1;
-                var check = matcher.*;
-                check.matcher.state_reads = null;
-                if (check.matches(element, rule.complex, pseudo)) @panic("the ancestor filter rejected a rule that matches");
-            }
-            continue;
-        };
+        if (above.lacks(res, matcher, element, rule, pseudo)) continue;
         // CSS Transitions 2 3.3: "Style rules in @starting-style do not
         // apply to after-change style."
         if (rule.starting and !res.starting) continue;
@@ -7486,10 +7649,11 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
             // A scoped rule's answer is its scoping roots'.
             res.sharing.?.memo.refuse = true;
         }
+        if (!matcher.isIn(node, rule.own_states)) continue;
         if (res.container_probe) |probe| probe.pending = false;
         // A rule with no @media or @container around it - most - holds with
         // no call (lane sel667, GitHub #667, [ruling sel667-1] B1b).
-        if (rule.condition != null and !contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
+        if (rule.condition) |condition| if (!contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             proximity = (try scopedProximity(res, matcher, subject, contents, scope_index, Args{ .element = element, .complex = rule.complex, .pseudo = pseudo }, Run.run)) orelse continue;
@@ -7552,7 +7716,8 @@ fn recordRule(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: 
     reads.beyond_path = false;
     res.container_read = false;
     const covered = sheet_mod.Cover.covers(rule.cover, cover_allows);
-    const holds = (rule.condition == null or contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) and
+    const holds = matcher.isIn(node, rule.own_states) and
+        (if (rule.condition) |condition| contents.candidateHolds(condition, &res.active.media, res.containerQueries()) else true) and
         matchesUnscoped(matcher, node, rule, covered);
     const retest = reads.beyond_path or res.container_read;
     if (!holds and !retest) return;
@@ -8297,15 +8462,17 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
     defer if (reader) |*r| r.deinit();
     var walk: UpdateWalk = .{ .allocator = allocator };
     defer walk.deinit();
-    // One ancestor filter for every subtree this update walks: a root next
-    // to the last pushes only the ancestors they do not share, not its
-    // whole chain and a fresh 4 KB filter ([ruling load119-42]). Made at
-    // the first subtree: an update that walks none pays nothing for it.
-    var filter: ?ancestor_filter.Walk = null;
-    defer if (filter) |*f| {
-        if (builtin.mode == .debug) countFilterPushes(root, f.pushes);
-        f.deinit();
-    };
+    // One ancestor filter for all that this update walks, the marked elements
+    // and what is below them: one next to the last pushes only the ancestors
+    // they do not share, not its whole chain and a fresh 4 KB filter
+    // ([ruling load119-42]). An update of few candidates makes none
+    // (ancestor_filter.Walk.pays).
+    var filter: ancestor_filter.Walk = .{ .allocator = allocator };
+    defer {
+        if (builtin.mode == .debug) countFilterPushes(root, filter.pushes);
+        filter.deinit();
+    }
+    walk.filter = &filter;
     var any_volatile = false;
     var i: usize = 0;
     while (i < subtrees.items.len) : (i += 1) {
@@ -8333,16 +8500,19 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
             reader.?.in_update = true;
             walk.reader = &reader.?;
         }
-        if (try walk.update(node)) any_volatile = true;
+        const done = try walk.update(node);
+        if (done.@"volatile") any_volatile = true;
+        if (done.below == .still_hidden) continue;
         if (keep_candidate and cachedSerialOf(node) == serial) {
             try collectMarked(lists, node, false, &subtrees);
             continue;
         }
-        if (filter == null) filter = .{ .allocator = allocator };
         // Its subtree below it: it was resolved just above (GitHub #586: the
         // walk resolved each such element twice, once here and once as its
         // subtree's root).
-        if (try updateSubtreeWith(allocator, node, &filter.?, &reader.?, .below_root)) any_volatile = true;
+        if (done.below == .shown) if (try updateSubtreeWith(allocator, node, &filter, &reader.?, .below_root)) {
+            any_volatile = true;
+        };
         // Bounded: past it the rest resolve when read, or at the next full
         // update.
         if (subtrees.items.len < max_slotted_subtrees) try appendSlotted(lists, &subtrees, node);
@@ -8354,7 +8524,9 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
 /// whole subtree the update resolves (`ElementStyle.walk.subtree`, or no
 /// style state at all), found through the marks on their shadow-including
 /// ancestors (`walk.descendants`), which it clears as it passes; appended
-/// to `out` in tree order.
+/// to `out` in tree order. Not those below an element that is not displayed,
+/// nor in a closed details: their marks stay where they are, until the walk of
+/// all that is below when that is shown (`UpdateWalk.update`).
 fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *std.ArrayList(*NodeBase)) Allocator.Error!void {
     var room: [32 * @sizeOf(*NodeBase)]u8 align(@alignOf(*NodeBase)) = undefined;
     var first: std.heap.BufferFirstAllocator = .init(&room, allocator);
@@ -8364,11 +8536,12 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
     if (inclusive) try stack.append(general, from) else try pushChildren(general, &stack, from);
     while (stack.pop()) |node| {
         if (node.node_type == NodeBase.ELEMENT_NODE) {
+            if (isSkippedContent(node)) continue;
             const element = instanceOf(node) orelse continue;
             // An element never styled under a marked ancestor - no style
             // state, or one with no style in it (made since for something
             // else: its inline declaration block, element_style.of): inserted
-            // since the last update (a full update leaves every connected
+            // since the last update (a full update leaves every displayed
             // element a style, and an insertion makes no state -
             // invalidation's markInserted, [ruling stylerecalc1-18]). Its
             // whole subtree is resolved, as Blink's recalc resolves a node
@@ -8383,14 +8556,14 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
                 continue;
             }
             const walk = state.walk;
-            // `resolved` stays for updateInvalidated, whose walk.update
-            // clears it.
-            state.walk = .{ .resolved = walk.subtree and walk.resolved };
+            // `resolved` and `below_hidden` stay for updateInvalidated, whose
+            // walk.update reads and clears them.
+            state.walk = .{ .resolved = walk.subtree and walk.resolved, .below_hidden = walk.below_hidden };
             if (walk.subtree) {
                 try out.append(allocator, node);
                 continue;
             }
-            if (!walk.descendants) continue;
+            if (!walk.descendants or (walk.below_hidden and !state.cached.?.rendered)) continue;
         } else if (node.node_type != NodeBase.DOCUMENT_NODE and !isShadowRoot(node)) continue;
         try pushChildren(general, &stack, node);
     }
@@ -8441,8 +8614,15 @@ fn shadowIncludingInclusiveAncestor(ancestor: *NodeBase, node: *NodeBase) bool {
     return false;
 }
 
+/// Whether `node` is of the contents that its parent, a closed details, does
+/// not show (dom.details_contents).
+inline fn isSkippedContent(node: *const NodeBase) bool {
+    return details_contents.skips(node.parent_node orelse return false, node);
+}
+
 /// Resolve every connected element of the shadow-including subtree of
-/// `root` (and the pseudo-element styles each has cached). Returns whether
+/// `root` that is displayed, and each that is not where its parent is (and
+/// the pseudo-element styles each has cached). Returns whether
 /// any resolved style is volatile. `begun`: the caller began the style
 /// recalculation this is (`TreeStyleReader.in_update`).
 fn updateSubtree(allocator: Allocator, root: *NodeBase, begun: bool) !bool {
@@ -8464,35 +8644,26 @@ const SubtreeStart = enum { inclusive, below_root };
 /// re-syncs to each subtree's root (ancestor_filter.Walk.enter; [ruling
 /// load119-42]), and one reader (`UpdateWalk.reader`).
 fn updateSubtreeWith(allocator: Allocator, root: *NodeBase, filter: *ancestor_filter.Walk, reader: *TreeStyleReader, start: SubtreeStart) !bool {
-    var nodes = try @import("../tree_helpers.zig").getShadowIncludingInclusiveDescendants(allocator, root);
-    defer nodes.deinit();
-    // In tree order: the ancestor filter follows the walk down and up - for
-    // a subtree large enough to repay it ([ruling load119-42]). Its fixed
-    // cost per update is the 4 KB made and zeroed and the root's ancestors
-    // pushed: perf_bench's style.geometry-read-toggle-300 re-walks one
-    // card's subtree (12 elements, about 25 nodes) 2,600 times a launch and
-    // read +11.9 M instructions with the filter on the Linux shadow pair -
-    // about 4,600 an update. A rejected candidate saves one failed ancestor
-    // match, a few hundred instructions (the saved espn.com copy: 361,201
-    // rejections took a walk from 78 to 14 ms), and a page's elements
-    // reject a handful each, so the filter breaks even somewhere around 10
-    // to 25 elements; 64 nodes (about 30 elements with their text) is on
-    // the safe side of that. Matching gives the same result either way.
-    const filtered = nodes.items().len >= filtered_subtree_nodes;
-    var walk: UpdateWalk = .{ .allocator = allocator, .filter = if (filtered) filter else null, .reader = reader };
+    // In tree order: the ancestor filter follows the walk down and up, from
+    // where it pays on (ancestor_filter.Walk.pays). A style that is resolved
+    // changes no tree (the reader's inputs hold for the whole update).
+    var nodes = @import("../tree_helpers.zig").ShadowIncludingWalk.init(root);
+    if (start == .below_root) _ = nodes.next();
+    var walk: UpdateWalk = .{ .allocator = allocator, .filter = filter, .reader = reader };
     defer walk.deinit();
     var any_volatile = false;
-    for (nodes.items(), 0..) |node, index| {
-        if (index == 0 and start == .below_root) continue;
+    while (nodes.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) continue;
-        if (try walk.update(node)) any_volatile = true;
+        if (isSkippedContent(node)) {
+            nodes.passOver(node);
+            continue;
+        }
+        const done = try walk.update(node);
+        if (done.@"volatile") any_volatile = true;
+        if (done.below != .shown) nodes.passOver(node);
     }
     return any_volatile;
 }
-
-/// The nodes (elements and others) a subtree walk needs before it uses the
-/// ancestor filter (`updateSubtreeWith`).
-const filtered_subtree_nodes = 64;
 
 /// Debug builds: `pushes` elements an update's ancestor filter pushed,
 /// counted on the document's engine (Rare.ancestor_filter_pushes) when that
@@ -8508,8 +8679,8 @@ fn countFilterPushes(node: *NodeBase, pushes: usize) void {
 /// One update's per-element step (updateSubtree, updateInvalidated).
 const UpdateWalk = struct {
     allocator: Allocator,
-    /// The ancestor filter of a walk over a subtree in tree order
-    /// (updateSubtree); null for single elements.
+    /// The update's ancestor filter, which follows the elements that are
+    /// updated in tree order.
     filter: ?*ancestor_filter.Walk = null,
     /// The update's walk context (GitHub #586): every read of the update
     /// goes through one TreeStyleReader, so its inputs are prepared once and
@@ -8534,19 +8705,60 @@ const UpdateWalk = struct {
         self.names.deinit(self.allocator);
     }
 
+    /// What `update` leaves to its caller.
+    const Done = struct {
+        /// The element's style is volatile.
+        @"volatile": bool = false,
+        below: enum {
+            /// What is below the element is to be updated too.
+            shown,
+            /// The element is not displayed, so nothing below it is: that was
+            /// noted there (`hideBelow`).
+            hidden,
+            /// And was noted by an update before this one.
+            still_hidden,
+        } = .shown,
+    };
+
     /// Resolve `node`'s style, the pseudo-element styles it has cached, and
     /// the pseudo-elements a browser makes a box for without a read; clear
-    /// its walk marks. Returns whether its style is volatile.
-    fn update(self: *UpdateWalk, node: *NodeBase) !bool {
-        const allocator = self.allocator;
-        const element = instanceOf(node) orelse return false;
+    /// its walk marks.
+    ///
+    /// Of an element that is not displayed - it, or what it is slotted into,
+    /// has `display: none` - nothing below has a box, and no style there is
+    /// resolved before script reads it (`getComputedStyle`), or the element is
+    /// displayed: its display is another then, so its serial is, and all that
+    /// is below it is walked. So the browsers do: Blink's
+    /// Element::RecalcStyle leaves the children of an element without a box
+    /// alone, WebKit's Style::TreeResolver and Gecko's traversal do not go
+    /// below `display: none` either. On a page of a web reference four
+    /// elements of five are in the closed parts of its side bar or below one
+    /// that is hidden (GitHub #1101).
+    fn update(self: *UpdateWalk, node: *NodeBase) !Done {
+        const element = instanceOf(node) orelse return .{};
         if (builtin.mode == .debug) countWalkVisit(element);
-        // Walked: no mark of the invalidation's is left on it.
-        if (element_style.existingOf(element)) |state| state.walk = .{};
-        _ = resolvedStyleWith(element, null, self.filter, self.reader) catch return false;
+        // Walked: no mark of the invalidation's is left on it. A read may have
+        // found it hidden since the last update, so what it has cached does not
+        // say that what is below it was noted.
+        var noted = false;
+        if (element_style.existingOf(element)) |state| {
+            noted = state.walk.below_hidden and if (state.cached) |*cached| !cached.rendered else false;
+            state.walk = .{};
+        }
+        _ = resolvedStyleWith(element, null, self.filter, self.reader) catch return .{};
         if (self.generated == null) self.generated = generatedPseudoRules(node);
-        const state = element_style.existingOf(element) orelse return false;
-        const any_volatile = if (state.cached) |cached| cached.@"volatile" else false;
+        const state = element_style.existingOf(element) orelse return .{};
+        const cached = if (state.cached) |*cached| cached.* else return .{};
+        if (cached.rendered or !noted) try self.updatePseudos(node, element, state);
+        if (cached.rendered) return .{ .@"volatile" = cached.@"volatile" };
+        if (!noted) try self.hideBelow(node);
+        state.walk.below_hidden = true;
+        return .{ .@"volatile" = cached.@"volatile", .below = if (noted) .still_hidden else .hidden };
+    }
+
+    /// Resolve the styles of `element`'s pseudo-elements, whose own is `state`'s.
+    fn updatePseudos(self: *UpdateWalk, node: *NodeBase, element: *runtime.Instance, state: *ElementStyle) !void {
+        const allocator = self.allocator;
         // The pseudo-element styles already cached, by name: resolving one
         // may replace the list's entries.
         for (self.names.items) |n| allocator.free(n);
@@ -8570,7 +8782,28 @@ const UpdateWalk = struct {
         if (selectKind(element) == .drop_down) try addPseudo(allocator, &self.names, "picker");
         try addViewTransitionPseudos(allocator, &self.names, node);
         for (self.names.items) |n| _ = resolvedStyleWith(element, n, self.filter, self.reader) catch continue;
-        return any_volatile;
+    }
+
+    /// Note below `node`, which is not displayed, that nothing there is: no
+    /// style there is one that a transition starts from when the element is
+    /// displayed again (CSS Transitions 2 section 3), as none of an element that
+    /// left the document is. The animations and the transitions that run there
+    /// end (CSS Animations 2 2.1, "If the display property of an element is set
+    /// to none", and for an element below one; css_animations.styleChangeEvent),
+    /// at a resolution of each element that has any.
+    fn hideBelow(self: *UpdateWalk, node: *NodeBase) !void {
+        var nodes = @import("../tree_helpers.zig").ShadowIncludingWalk.init(node);
+        _ = nodes.next();
+        while (nodes.next()) |below| {
+            if (below.node_type != NodeBase.ELEMENT_NODE or !below.child_facts.styled) continue;
+            const state = element_style.existingOfNode(below) orelse continue;
+            state.walk = .{};
+            if (state.animations != null) if (instanceOf(below)) |element| {
+                _ = resolvedStyleWith(element, null, self.filter, self.reader) catch continue;
+                try self.updatePseudos(below, element, state);
+            };
+            state.markRemoved();
+        }
     }
 };
 

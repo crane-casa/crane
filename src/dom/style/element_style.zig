@@ -395,7 +395,11 @@ pub const ElementStyle = struct {
         /// so the update walks its whole subtree even when its own
         /// re-resolution keeps its serial (engine.updateInvalidated).
         resolved: bool = false,
-        _: u5 = 0,
+        /// The element was not displayed at the last update, which noted that
+        /// below it and goes there no more while it is not
+        /// (engine.UpdateWalk.update).
+        below_hidden: bool = false,
+        _: u4 = 0,
     };
 
     /// Blink's dynamic restyle flags (ContainerNode::
@@ -692,7 +696,8 @@ pub const ElementStyle = struct {
         self.layout.own = true;
     }
 
-    /// The element left the document (its removing steps): no cached style
+    /// The element left the document (its removing steps), or what is above it
+    /// is displayed no more (engine.UpdateWalk.hideBelow): no cached style
     /// of it is a before-change style any more. And what the layout read of
     /// it is unknown from here, as after `dropCache`: a resolution tells
     /// that an element lost its ::before and ::after boxes by `rendered`,
