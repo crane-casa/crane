@@ -4046,39 +4046,37 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
 
 pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
-    const range = interfaces.Range.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    range_boundaries.startLive(range, @constCast(document), 0) catch {
-        runtime.gc.releaseOwned(range);
-        return error.AskGeneric;
-    };
-    return range;
+    return interfaces.Range.initWith(runtime.allocatorOf(instance), instance.ctx, .{ .within = @constCast(document) }) catch error.AskGeneric;
 }
 
 // `createTreeWalker(root, whatToShow)` and `createNodeIterator(root, whatToShow)`, of a call that gives no filter.
 
 pub fn direct_createTreeWalker(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
-    const walker = interfaces.TreeWalker.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    traversal.setUpTreeWalker(walker, root, what_to_show.value(), null) catch {
-        runtime.gc.releaseOwned(walker);
-        return error.AskGeneric;
-    };
-    return walker;
+    return interfaces.TreeWalker.initWith(runtime.allocatorOf(instance), instance.ctx, .{
+        .walk = traversal.Walk{ .root = root, .what_to_show = what_to_show.value() },
+    }) catch error.AskGeneric;
 }
 
 pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
     const root_document = (root.getNodeDocument() orelse return error.AskGeneric).instance();
-    const iterator = interfaces.NodeIterator.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    traversal.setUpNodeIterator(iterator, root, what_to_show.value(), null, root_document) catch {
-        runtime.gc.releaseOwned(iterator);
-        return error.AskGeneric;
-    };
-    return iterator;
+    return interfaces.NodeIterator.initWith(runtime.allocatorOf(instance), instance.ctx, .{
+        .walk = traversal.Walk{ .root = root, .what_to_show = what_to_show.value() },
+        .document = root_document,
+    }) catch error.AskGeneric;
 }
 
+/// `call_createEvent`, a direct member (codegen direct_members.zig). An Event itself is begun where its State is: its
+/// constructor's steps would be given an empty type to look up and to keep.
 pub fn direct_createEvent(document: *const NodeBase, interface: *@import("dom").CallText) error{AskGeneric}!*runtime.Instance {
-    return call_createEvent(@constCast(document.instance()), .initInterned(interface.bytes())) catch error.AskGeneric;
+    const instance = @constCast(document.instance());
+    if (legacyEventInterface(interface.bytes()) == .Event) {
+        const event = interfaces.Event.init(instance.ctx.allocator, instance.ctx) catch return error.AskGeneric;
+        @import("dom").event_construction.startUninitialized(interfaces.Event.State, interfaces.Event.State, instance.ctx, event);
+        return event;
+    }
+    return call_createEvent(instance, .initInterned(interface.bytes())) catch error.AskGeneric;
 }
 
 pub fn direct_createTextNode(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
@@ -4094,7 +4092,12 @@ pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").Cal
 }
 
 pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric}!*NodeBase {
-    if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| return fragment;
+    const prepared_elements = @import("dom").prepared_elements;
+    if (prepared_elements.makeFragment(document)) |fragment| return fragment;
+    if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| {
+        prepared_elements.learnFragment(document, fragment);
+        return fragment;
+    }
     return madeNode(call_createDocumentFragment(@constCast(document.instance())));
 }
 
@@ -6417,6 +6420,8 @@ fn completeLoading(document: *runtime.Instance) void {
     updateReadiness(document, ._complete_);
     // Steps 9.2-9.3: no browsing context, nothing more.
     const window = (get_defaultView(document) catch null) orelse return;
+    // What its fragment names may have moved since the parser ended.
+    @import("dom").fragment_scroll.loaded(document);
     // Step 9.4: the load event start time.
     @import("dom").performance_timeline.recordLoadTiming(document.ctx, .load_event_start);
     // Step 9.5: "Fire an event named load at window, with legacy target

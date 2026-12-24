@@ -229,6 +229,29 @@ pub const Flags = packed struct(u16) {
     block_line: bool = false,
 };
 
+/// More of `Flags`, which has no room left.
+pub const More = packed struct(u8) {
+    /// Known with `extent_right` and `extent_bottom`: a child with no area, which
+    /// they leave out, reaches past them and the box itself (fragments.flatReach).
+    flat_reaches: bool = false,
+    /// The baseline that its last layout was asked for (block.Available).
+    asked: AskedBaseline = .first,
+    /// Its contents do not begin at its content box's top: `Tree.content_shifts`
+    /// says how far below it.
+    contents_shifted: bool = false,
+    _: u4 = 0,
+};
+
+/// Which of the baselines of what is in a box is its own (CSS Align 3 9.1).
+pub const AskedBaseline = enum(u2) {
+    first,
+    last,
+    /// "The baseline of an 'inline-block' is the baseline of its last line box
+    /// in the normal flow" (CSS 2 10.8.1): the last one, and none of a table's,
+    /// as in Chrome, Firefox and Safari.
+    last_line,
+};
+
 pub const Box = struct {
     /// The element, Text node or pseudo-element box this is; `.none` for an
     /// anonymous box and a pseudo-element's generated text. Its element for
@@ -237,7 +260,8 @@ pub const Box = struct {
     node_kind: platform.LayoutNodeKind,
     kind: Kind,
     replaced: Replaced = .no,
-    /// The element is the HTML root, body, table, td or th (offsetParent).
+    /// The element is the HTML root, body, table, td or th (offsetParent), or a
+    /// button.
     html_role: HtmlRole = .other,
     out_of_flow: OutOfFlow = .no,
     flags: Flags = .{},
@@ -267,11 +291,10 @@ pub const Box = struct {
     /// `flags.overflow_valid`.
     extent_right: f64 = 0,
     extent_bottom: f64 = 0,
-    /// Known with them: a child with no area, which they leave out, reaches
-    /// past them and the box itself (fragments.flatReach).
-    flat_reaches: bool = false,
-    /// The first line's baseline, from the border box's top (atomic inline
-    /// alignment); NaN when the box has no line box.
+    more: More = .{},
+    /// The baseline that it is aligned by, from the border box's top: its first
+    /// line's, or its last one's in an inline-block (`More.asked`), and a
+    /// form control's text's; NaN when the box has no line box.
     baseline: f64 = std.math.nan(f64),
     /// A block-level or atomic box's layout cache. A pseudo-element's
     /// generated text box, which no block layout reaches, keeps in its
@@ -283,6 +306,12 @@ pub const Box = struct {
     /// style is read again - `content` is no LayoutStyle value).
     pub fn textHash(text: []const u8) f64 {
         return @bitCast(std.hash.Wyhash.hash(0, text));
+    }
+
+    /// Whether its element's children have no box: it is replaced, or a button
+    /// whose contents are its label.
+    pub fn isChildless(self: *const Box) bool {
+        return self.replaced != .no or self.html_role == .input_button;
     }
 
     pub fn isBlockLevel(self: *const Box) bool {
@@ -347,7 +376,23 @@ pub const Box = struct {
     }
 };
 
-pub const HtmlRole = enum(u8) { other, root, body, table, cell };
+pub const HtmlRole = enum(u8) {
+    other,
+    root,
+    body,
+    table,
+    cell,
+    /// A `<button>`.
+    button,
+    /// An `<input>` that is a button (`type` submit, reset or button), whose
+    /// label is its text (LayoutSource.text).
+    input_button,
+
+    /// Whether the element uses HTML 15.5.3's button layout (block.zig).
+    pub fn isButton(self: HtmlRole) bool {
+        return self == .button or self == .input_button;
+    }
+};
 
 /// An absolutely positioned or fixed box's static position (CSS 2 10.3.7):
 /// where its top-left margin edge would have been in the flow, relative to
@@ -357,6 +402,11 @@ pub const Static = struct {
     origin_box: Index,
     x: f64,
     y: f64,
+    /// `x` is the right margin edge's: `origin_box` is right-to-left, so that
+    /// its blocks and its lines begin at that side ("if the 'direction' property
+    /// of the element establishing the static-position containing block is
+    /// 'ltr' set 'left' to the static position ... otherwise, set 'right'").
+    from_right: bool = false,
     /// The width that its contents were offered where it was placed last
     /// (block.Placing.room), which its own style and its containing block do
     /// not say: it has no inset across, and stands where it was met.
@@ -393,6 +443,11 @@ pub const Tree = struct {
     /// boxes, as `offsets`: few boxes are lower than what is in them. Each
     /// layout of the box sets it or drops it (`setContentEnd`).
     content_ends: std.AutoArrayHashMapUnmanaged(Index, ContentEnd) = .empty,
+    /// How far below the top of its content box the contents of each box begin
+    /// that has them in its middle (`More.contents_shifted`): a button's, higher
+    /// than they are (block.zig). What is in such a box is placed from there
+    /// (`contentOrigin`).
+    content_shifts: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
     /// The rectangle of an inline box without the lines that the blocks in it
     /// have to themselves, for one that has such a line (`Flags.block_line`):
     /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
@@ -455,6 +510,7 @@ pub const Tree = struct {
         self.naturals.deinit(allocator);
         self.offsets.deinit(allocator);
         self.content_ends.deinit(allocator);
+        self.content_shifts.deinit(allocator);
         self.line_areas.deinit(allocator);
         self.lefts.deinit(allocator);
         self.boxes.deinit(allocator);
@@ -478,6 +534,7 @@ pub const Tree = struct {
         self.naturals.clearRetainingCapacity();
         self.offsets.clearRetainingCapacity();
         self.content_ends.clearRetainingCapacity();
+        self.content_shifts.clearRetainingCapacity();
         self.line_areas.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
         self.has_rtl = false;
@@ -645,6 +702,7 @@ pub const Tree = struct {
         if (box.replaced != .no) _ = self.naturals.swapRemove(index);
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
+        if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         self.dropContentEnd(index);
         self.styles.release(allocator, box.style);
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
@@ -844,6 +902,20 @@ pub const Tree = struct {
         return self.content_ends.get(index);
     }
 
+    /// `content_shifts` of `index`.
+    pub fn setContentShift(self: *Tree, allocator: Allocator, index: Index, shift: f64) Allocator.Error!void {
+        const box = self.get(index);
+        if (shift != 0) {
+            try self.content_shifts.put(allocator, index, shift);
+        } else if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
+        box.more.contents_shifted = shift != 0;
+    }
+
+    /// How far below the top of `index`'s content box its contents begin.
+    pub fn contentShift(self: *const Tree, index: Index) f64 {
+        return if (self.get(index).more.contents_shifted) self.content_shifts.get(index) orelse 0 else 0;
+    }
+
     /// `line_areas` of inline box `index`: `area`, or null when it has no
     /// block's line.
     pub fn setLineArea(self: *Tree, allocator: Allocator, index: Index, area: ?platform.Rect) Allocator.Error!void {
@@ -854,8 +926,9 @@ pub const Tree = struct {
         box.flags.block_line = area != null;
     }
 
-    /// The absolute position of frame `frame`'s content box: (0, 0) for
-    /// none, the initial containing block's.
+    /// The absolute position that what is in frame `frame` is placed from: its
+    /// content box's (`content_shifts`), and (0, 0) for none, the initial
+    /// containing block's.
     pub fn contentOrigin(self: *const Tree, frame: Index) struct { f64, f64 } {
         var point: platform.Point = .{};
         var at = frame;
@@ -863,7 +936,7 @@ pub const Tree = struct {
             const f = self.get(at);
             const b = f.border();
             point.x += f.x + b[left] + f.padding[left];
-            point.y += f.y + b[top] + f.padding[top];
+            point.y += f.y + b[top] + f.padding[top] + self.contentShift(at);
             at = self.moveInFrame(at, &point);
         }
         return .{ point.x, point.y };
@@ -1053,12 +1126,27 @@ pub const Offered = struct {
         box: Index,
         /// Its parent in the level as it was: `level`, or an anonymous box.
         parent: Index,
+        /// What its layout read of that one.
+        around: Around,
         /// How many counted boxes it was in, more than the level's own are.
         deeper: u8 = 0,
         /// Whether a box around it held the fixed boxes in it there; false in
         /// a tree that has none.
         held: bool,
         linked: bool = false,
+    };
+
+    /// What a box reads of the one that it is laid out in, besides the room it
+    /// is offered: which of its margins and insets give way, and whether it is
+    /// an item (block.establishesBfc).
+    pub const Around = struct {
+        kind: Kind,
+        inner: platform.LayoutDisplay.Inner,
+        direction: LayoutStyle.Direction,
+
+        pub fn of(box: *const Box) Around {
+            return .{ .kind = box.kind, .inner = box.style.display.inner, .direction = box.style.direction };
+        }
     };
 
     fn holds(self: *const Offered, parent: Index) bool {
@@ -1211,8 +1299,11 @@ pub const Builder = struct {
 
     /// The box kind an element's (or pseudo-element box's) style makes, and
     /// what it is out of flow as - before block-in-inline (`fixup`), and
-    /// before what holds a fixed one is known (`element`).
-    pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, is_br: bool) struct { Kind, OutOfFlow } {
+    /// before what holds a fixed one is known (`element`). A button "behaves as
+    /// 'inline-block'" where it is inline (HTML 15.5.3). A replaced element whose
+    /// display is a table part's "is handled instead as though the author had
+    /// declared [...] inline" (CSS Tables 3 2.1), as a button is in the browsers.
+    pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, what: enum { other, line_break, button }) struct { Kind, OutOfFlow } {
         const out_of_flow: OutOfFlow = switch (style.position) {
             .absolute => .absolute,
             .fixed => .fixed,
@@ -1223,16 +1314,20 @@ pub const Builder = struct {
             },
         };
         var kind: Kind = undefined;
-        if (style.display.box == .internal) {
+        const internal = style.display.box == .internal;
+        const as_inline = internal and out_of_flow == .no and (replaced != .no or what == .button);
+        if (as_inline) {
+            kind = .atomic_inline;
+        } else if (internal) {
             kind = switch (style.display.internal) {
                 .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => .inline_box,
                 else => .block,
             };
         } else if (style.display.outer == .block or out_of_flow != .no) {
             kind = .block;
-        } else if (replaced != .no or style.display.inner != .flow) {
+        } else if (replaced != .no or style.display.inner != .flow or what == .button) {
             kind = .atomic_inline;
-        } else if (is_br) {
+        } else if (what == .line_break) {
             kind = .line_break;
         } else {
             kind = .inline_box;
@@ -1261,14 +1356,16 @@ pub const Builder = struct {
         }
         // `local` is borrowed until the next read: what it decides, first.
         const is_br = html and std.mem.eql(u8, local, "br");
-        const role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else .other;
+        const is_input = html and std.mem.eql(u8, local, "input");
+        var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else .other;
         const foreign_svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg") and parent != none;
         const reads_attributes = (html and readsAttributes(local)) or foreign_svg;
         // A customizable select (appearance: base-select) is no replaced
         // box: it lays out its own children (HTML 15.5.16).
         const base_select = html and style.base_select and std.mem.eql(u8, local, "select");
         const replaced: Replaced = if (base_select) .no else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
-        const kind, var out_of_flow = kindOf(style, replaced, is_br);
+        if (is_input and replaced == .no and role == .other) role = .input_button;
+        const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other);
         if (out_of_flow == .fixed) {
             self.tree.has_fixed = true;
             if (self.tree.holderOfFixed(parent) != none) {
@@ -1292,8 +1389,9 @@ pub const Builder = struct {
             return index;
         }
         if (style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
-        if (node_kind != .element) {
-            // A pseudo-element's generated text, read when laid out.
+        if (node_kind != .element or role == .input_button) {
+            // A pseudo-element's generated text, or a button's label, read when
+            // laid out.
             const content = self.reader.text(node);
             if (content.len > 0) {
                 self.tree.styles.retain(style);
@@ -1788,7 +1886,8 @@ pub const Builder = struct {
 };
 
 /// A text box's text: its Text node's data, or its pseudo-element's
-/// generated text (the parent box's node). Borrowed until the next read.
+/// generated text or its button's label (the parent box's node). Borrowed until
+/// the next read.
 pub fn textOf(tree: *const Tree, reader: source_mod.Reader, index: Index) []const u8 {
     const box = tree.get(index);
     if (box.node.id != 0) return reader.text(box.node);

@@ -269,7 +269,7 @@ fn parseOptions(instance: *runtime.Instance, internal: *InternalState, text: []c
 /// is compiled again.
 fn changed(internal: *InternalState) void {
     const rule = internal.ruleOf() orelse return;
-    if (rule.sheet()) |sheet| sheet.changed();
+    if (rule.sheet()) |sheet| sheet.ruleChanged(rule);
 }
 
 /// What a computed declaration's members read: its element and

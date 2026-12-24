@@ -271,7 +271,7 @@ fn createGlobalScope(registry: *Registry, worklet: *Worklet, outside: runtime.Co
     const made = try engine.createWorkletRealm(agent, &.{
         .global = worklet.kind.global(),
         .owner = outside,
-        .api_base_url = outside.documentUrl() orelse "",
+        .api_base_url = dom.global_settings.apiBaseUrl(outside) orelse "",
         .allocator = outside.allocator,
         .on_realm = onRealm,
         // HTML "create a new realm" step 5: the worklet's agent cluster is its

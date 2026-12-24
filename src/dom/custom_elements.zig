@@ -424,6 +424,7 @@ pub const InternalsSteps = struct {
     append_form_entries: *const fn (*runtime.Instance, *runtime.Instance) anyerror!void,
     validation_state: *const fn (*runtime.Instance) ValidationState,
     disabled_state: *const fn (*runtime.Instance) ?bool,
+    validation_anchor: *const fn (*runtime.Instance) ?*runtime.Instance,
 };
 pub const ValiditySteps = struct {
     set_internals: *const fn (*runtime.Instance, *runtime.Instance) anyerror!void,
@@ -517,6 +518,12 @@ pub fn setValidityControl(validity: *runtime.Instance, control: *runtime.Instanc
 pub fn validityFlags(internals: *runtime.Instance) ValidityFlags {
     return (implementation.read().internals orelse return .{}).validity_flags(internals);
 }
+/// A form-associated custom element's validation anchor (HTML 4.13.7.3), what
+/// its problem is shown at; null for one whose setValidity() was never called.
+pub fn validationAnchor(element: *runtime.Instance) ?*runtime.Instance {
+    const internals = attachedInternals(element) orelse return null;
+    return (implementation.read().internals orelse return null).validation_anchor(internals);
+}
 pub fn validationState(element: *runtime.Instance) ValidationState {
     return (implementation.read().internals orelse return .inapplicable).validation_state(element);
 }
@@ -545,6 +552,9 @@ pub fn ensureInternals(element: *runtime.Instance) !*runtime.Instance {
     return (implementation.read().html_element orelse return error.InvalidStateError).ensure_internals(element);
 }
 pub fn isFormAssociated(element: *runtime.Instance) bool {
+    // Its own byte says that nearly every element is no custom one, with nothing looked up.
+    const node = @import("node_base.zig").ofLiveNode(element) orelse return false;
+    if (node.node_type != @import("node_base.zig").NodeBase.ELEMENT_NODE or node.element.customElementState() != .custom) return false;
     const data = get(element) orelse return false;
     const definition = data.definition orelse return false;
     return definition.form_associated and data.state == .custom;

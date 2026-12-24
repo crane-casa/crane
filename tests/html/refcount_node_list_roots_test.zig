@@ -29,8 +29,17 @@ fn nodeListsCountTheirRoots() !void {
     try page.run("named = null;");
     try page.collect();
     try expectCount(1, doc, "the document, after its list was collected");
-    try page.run("owner.childNodes; owner.childNodes;");
-    try expectCount(2, owner, "the owner of its childNodes, read twice ([SameObject])");
+    // The list that script reads has no instance (engines/v8/held_objects.zig): it holds the owner's wrapper, and no reference.
+    try page.run("globalThis.children = owner.childNodes; owner.childNodes;");
+    try expectCount(1, owner, "the owner of the childNodes that script has");
+    // Native code's has one, a live list as any other.
+    const held = try page.browser.evaluateScript("owner");
+    defer held.release();
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const instance = engine.convertToPlatformObject(realm, held.borrow()) orelse return error.NotAPlatformObject;
+    const interfaces = @import("interfaces");
+    try testing.expectEqual(try interfaces.Node.get_childNodes(instance), try interfaces.Node.get_childNodes(instance));
+    try expectCount(2, owner, "the owner of the childNodes that native code read twice ([SameObject])");
 }
 
 test "a live NodeList takes one counted reference on its root, and releases it" {

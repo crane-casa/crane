@@ -1905,7 +1905,10 @@ const Fuzz = struct {
     /// are right-to-left; 12: all of 9 and 11; 13: and where a box clips is
     /// another edge, moved out, and some boxes have layout or paint
     /// containment, which hold the fixed ones in them; 14: the positioned
-    /// boxes have insets on any side, automatic margins and sizes).
+    /// boxes have insets on any side, automatic margins and sizes; 15: a third
+    /// of the elements are buttons and fields, on lines and higher than what is
+    /// in them, some boxes are inline-blocks, flex or grid containers, and a
+    /// positioned one knows whether it was inline).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -1948,6 +1951,7 @@ const Fuzz = struct {
     /// What a new element is called.
     fn newName(self: *Fuzz) []const u8 {
         if (!self.skipsContents()) return "div";
+        if (self.version >= 15 and self.rand.uintLessThan(u8, 3) == 0) return if (self.rand.uintLessThan(u8, 3) == 0) "input" else "button";
         return switch (self.rand.uintLessThan(u8, 8)) {
             0, 1 => "details",
             2, 3 => "summary",
@@ -2066,7 +2070,34 @@ const Fuzz = struct {
             if (r.boolean()) s.width = .{};
             if (r.boolean()) s.height = .{};
         }
+        if (self.version < 15) return s;
+        if (s.display.box == .normal and s.display.outer == .inline_ and r.boolean()) s.display.inner = switch (r.uintLessThan(u8, 4)) {
+            0 => .flex,
+            1 => .grid,
+            else => .flow_root,
+        };
+        if (r.uintLessThan(u8, 3) == 0) s.height = LayoutLength.fixed(@floatFromInt(30 + r.uintLessThan(u32, 60)));
+        if (r.uintLessThan(u8, 6) == 0) s.text_wrap_mode = .nowrap;
+        if (r.uintLessThan(u8, 8) == 0) s.width = .{ .kind = .min_content };
+        // As the source has a positioned one: a block's, that knows if it was inline.
+        if (s.display.box == .normal and s.display.outer == .inline_ and (s.position == .absolute or s.position == .fixed)) {
+            s.display.was_inline = true;
+            s.display.outer = .block;
+            if (s.display.inner == .flow_root) s.display.inner = .flow;
+        }
+        if (r.uintLessThan(u8, 5) == 0) s.baseline_source = if (r.boolean()) .first else .last;
+        if (r.uintLessThan(u8, 8) == 0) s.min_width = .{ .kind = if (r.boolean()) .min_content else .fit_content };
+        if (r.uintLessThan(u8, 8) == 0) s.max_width = .{ .kind = if (r.boolean()) .min_content else .max_content };
+        if (s.display.box == .normal and s.display.outer == .block and r.uintLessThan(u8, 10) == 0) s.display.inner = .table;
         return s;
+    }
+
+    /// What a new element of that name has besides a style.
+    fn dress(self: *Fuzz, id: u64) !void {
+        if (self.version < 15 or !std.mem.eql(u8, self.f.tree.at(id).name, "input")) return;
+        if (self.rand.boolean()) return;
+        self.f.tree.at(id).text = self.word();
+        try self.f.tree.setAttribute(id, "type", "button");
     }
 
     /// A pseudo-element box (::before first, ::after last, as Crane lists
@@ -2116,6 +2147,7 @@ const Fuzz = struct {
         const tree = &self.f.tree;
         const called = self.newName();
         const id = try tree.element(parent, called, self.styleOf(called));
+        try self.dress(id);
         try self.elements.append(testing.allocator, id);
         return id;
     }
@@ -2184,6 +2216,11 @@ const Fuzz = struct {
             1, 2 => {
                 if (self.elements.items.len == 0) return;
                 const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
+                // A button that says something else: its attribute's report.
+                if (self.version >= 15 and std.mem.eql(u8, f.tree.at(element).name, "input") and r.boolean()) {
+                    f.tree.at(element).text = self.word();
+                    return f.mutated(element, .attribute);
+                }
                 const was = f.tree.at(element).style;
                 f.tree.at(element).style = self.styleOf(f.tree.at(element).name);
                 const now = f.tree.at(element).style;
@@ -2213,6 +2250,7 @@ const Fuzz = struct {
                 } else blk: {
                     const called = self.newName();
                     const id = try f.tree.create(.{ .kind = .element, .name = called, .style = self.styleOf(called) });
+                    try self.dress(id);
                     try self.elements.append(testing.allocator, id);
                     // Now and then with children of its own, made before it
                     // is inserted (their reports before its own).
@@ -2397,6 +2435,10 @@ test "fuzz (version 12): boxes that scroll, clip and are right-to-left, with det
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 12);
 }
 
+test "a fuzz round that once differed (version 12): a relatively positioned block in a details element that had no box is moved by the side its new container says (GitHub #640)" {
+    try fuzzRound(0x99250075ca1ecfda, 12);
+}
+
 test "fuzz rounds that once differed (versions 13 and 9): a fixed box is made again when a box around it comes to hold it, or holds it no more (GitHub #959)" {
     try fuzzRound(0xf8340112340dd00a, 13);
     try fuzzRound(0xfa304fed8297e5c6, 9);
@@ -2410,6 +2452,11 @@ test "fuzz (version 13): boxes that clip at each edge of theirs, moved out, and 
 test "fuzz (version 14): absolutely positioned boxes that fill their insets, take their size from what they hold, or are centred by automatic margins, in boxes whose size changes (GitHub #980)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x980);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 14);
+}
+
+test "fuzz (version 15): buttons and fields, inline-blocks, flex and grid containers, on lines that wrap and lines that do not, in boxes that are sized by them: every baseline and every place is the whole layout's (GitHub #1029, #1049, #1058)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1029);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 15);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both
@@ -2479,6 +2526,37 @@ test "a relatively positioned float with both sides set is moved by the other on
     try f.expectWhole();
     try testing.expectEqual(full, f.layout.full_passes);
     try testing.expectEqual(@as(f64, -30), (try f.rect(moved)).x);
+}
+
+test "a relatively positioned block with both sides set, in a details element that comes to have a box with another direction, is moved by the other one (GitHub #640)" {
+    // The box that holds the element's contents is made again, and the new one may have the old one's place in the tree's list: it has beside one
+    // of these numbers of anonymous blocks.
+    for (0..4) |others| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const level = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+        var style = test_tree.contents();
+        style.details = true;
+        style.details_open = true;
+        const details = try f.tree.element(level, "details", style);
+        const moved = try f.tree.element(details, "p", movedBySide(test_tree.block()));
+        for (0..others) |_| {
+            _ = try f.tree.text(details, "XX");
+            _ = try f.tree.element(details, "div", sized(test_tree.block(), null, 10));
+        }
+        try f.start();
+        const full = f.layout.full_passes;
+        try testing.expectEqual(@as(f64, 10), (try f.rect(moved)).x);
+        style.display = test_tree.block().display;
+        style.direction = .rtl;
+        f.tree.at(details).style = style;
+        f.restyled(details);
+        try f.expectWhole();
+        try testing.expectEqual(full, f.layout.full_passes);
+        // At the right edge, 280, then 30 to the left.
+        try testing.expectEqual(@as(f64, 250), (try f.rect(moved)).x);
+    }
 }
 
 test "a fuzz round that once differed (version 5): relatively positioned boxes under an element that is a block with its own direction now (GitHub #647; launch seed 0xe938f34f3cad8a86)" {

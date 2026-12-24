@@ -135,8 +135,9 @@ test "focus, :target, a Web Animation's time, a slot assignment or a style updat
     defer p.close();
     try p.expectAfter("c.focus()", "rgb(1, 1, 1)|1px|rgb(4, 4, 4)|0px|0px|1");
     try p.expectAfter("c.blur()", plain);
-    try p.expectAfter("location.hash = '#c'", "rgb(1, 1, 1)|1px|rgb(1, 1, 1)|5px|0px|1");
-    try p.expectAfter("location.hash = '#none'", plain);
+    // A fragment gives its element the focus, where that can have it (GitHub #1019).
+    try p.expectAfter("location.hash = '#c'", "rgb(1, 1, 1)|1px|rgb(4, 4, 4)|5px|0px|1");
+    try p.expectAfter("location.hash = '#none'; c.blur()", plain);
     try p.run("window.anim = c.animate([{ opacity: 0 }, { opacity: 1 }], 1000); anim.pause(); anim.currentTime = 250;");
     try p.expectAfter("anim.currentTime = 750", "rgb(1, 1, 1)|1px|rgb(1, 1, 1)|0px|0px|0.75");
     try p.expectAfter("anim.cancel()", plain);

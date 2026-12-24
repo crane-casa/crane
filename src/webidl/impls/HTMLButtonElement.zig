@@ -93,7 +93,7 @@ fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
 pub fn installHooks() void {
     dom.form_controls.install(.{ .is = &isValidationControl, .validity_flags = &constraintFlags });
     // Installed before any button exists (idempotent).
-    dom.activation.install(.{ .has = &hasActivationBehavior, .run = &runActivationBehavior });
+    dom.activation.install(.{ .only_of = &interfaces.HTMLButtonElement.vtable, .has = &hasActivationBehavior, .run = &runActivationBehavior });
     dom.attribute_change_steps.install("button", InternalState.node_steps.attribute_changed.?);
     // The states no deinit reached - orphaned buttons' - at their Browser's
     // end.
@@ -446,8 +446,7 @@ pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    // HTML reportValidity steps 1–2; a headless host has no validation UI.
-    return forms.checkValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    return forms.reportValidity(instance, try get_willValidate(instance), constraintFlags(instance));
 }
 
 /// Operation: setCustomValidity

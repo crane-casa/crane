@@ -193,16 +193,30 @@ pub fn installHooks() void {
     traversal.installNodeIterator(.{ .set_up = &setUp, .pre_remove = &preRemoveSteps });
 }
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    Own.createFor(StateType, instance).* = .{};
-    return instance;
+/// What an iterator may be given at construction (`initWith`): the root and whatToShow of a createNodeIterator() with no filter
+/// (dom.traversal.Walk), and the document that lists it.
+pub const construction_args = .{ "walk", "document" };
+
+/// The iterator's own construction steps, and with `walk` steps 2 to 4 of createNodeIterator() in the same writes, as a tree walker's.
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    const internal = Own.createFor(StateType, instance);
+    if (comptime !@hasField(@TypeOf(args), "walk")) {
+        internal.* = .{};
+        return;
+    }
+    // Steps 3 and 4: "Set iterator's pointer before reference to true.", "Set iterator's whatToShow to whatToShow."
+    internal.* = .{ .what_to_show = args.walk.what_to_show };
+    errdefer Own.remove(instance);
+    try enlist(instance, internal, args.document);
+    // Step 2: "Set iterator's root and iterator's reference to root."
+    internal.root_hold.takeBoth(&internal.reference_hold, instance, args.walk.root, root_slot, reference_slot);
+}
+
+/// `document` lists `instance`, and is recorded so that the iterator can leave the list when it is freed.
+inline fn enlist(instance: *runtime.Instance, internal: *InternalState, document: *runtime.Instance) !void {
+    try document_internals.registerNodeIterator(document, instance, &internal.link);
+    internal.document = document;
+    internal.document_generation = runtime.SlabAllocator.generationOf(document);
 }
 
 /// Deinitialize instance
@@ -239,11 +253,7 @@ fn setUp(
     internal.what_to_show = what_to_show;
     // Step 5: "Set iterator's filter to filter."
     if (filter != null) internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
-    // The document lists it, and is recorded so that the iterator can leave
-    // the list when it is freed.
-    try document_internals.registerNodeIterator(document, instance, &internal.link);
-    internal.document = document;
-    internal.document_generation = runtime.SlabAllocator.generationOf(document);
+    try enlist(instance, internal, document);
 }
 
 // ============================================================================

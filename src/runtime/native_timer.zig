@@ -108,6 +108,7 @@ const TimerCallback = runtime.TimerCallback;
 const TimerInterface = runtime.TimerInterface;
 const TimerVTable = runtime.TimerVTable;
 const TimerDrop = runtime.TimerDrop;
+const TimerMemory = runtime.TimerMemory;
 
 const log = std.log.scoped(.native_timer);
 const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
@@ -281,31 +282,9 @@ pub fn TimerIdMap(comptime V: type) type {
 // The manager
 // ============================================================================
 
-/// One scheduled timer.
-const Entry = struct {
-    callback: TimerCallback,
-    user_data: ?*anyopaque,
-    /// For a timer armed with `setTimeoutOwned`: frees `user_data` when the
-    /// manager ends with the timer unfired.
-    drop: ?TimerDrop = null,
-    id: TimerId,
-    /// Absolute monotonic deadline in nanoseconds. Monotonic, NOT wall clock: a
-    /// wall-clock deadline moves under an NTP step and the timer fires early or
-    /// never. i128 to match the monotonic clock's nanoseconds (`nowNs`).
-    deadline_ns: i128,
-    /// Its place in its heap (`NativeTimerManager.heap`, `.background` for a
-    /// background timer, `.unreferenced` for an unreferenced one), kept by
-    /// every move there - what WebKit's
-    /// ThreadTimerHeapItem keeps as heapIndex, so that clearTimeout finds it
-    /// without a search.
-    heap_index: usize,
-    /// A background timer (`setBackgroundTimeout`): in `background`, not
-    /// `heap`.
-    background: bool = false,
-    /// An unreferenced timer (`setUnreferencedTimeout`): in `unreferenced`,
-    /// not `heap`.
-    unreferenced: bool = false,
-};
+/// One scheduled timer: a block of the manager's, or its caller's
+/// (`setTimeoutIn`).
+const Entry = runtime.TimerMemory;
 
 /// A binary min-heap of timers in firing order (`firesBefore`).
 const Heap = std.ArrayListUnmanaged(*Entry);
@@ -355,7 +334,8 @@ pub const NativeTimerManager = struct {
     const Self = @This();
 
     allocator: Allocator,
-    /// Every armed timer by id, for clearTimeout and remainingMs. Every
+    /// Every armed timer of the manager's own memory by id, for clearTimeout
+    /// and remainingMs. Every
     /// timer is a key the map never saw - ids only grow - put when it is
     /// armed and removed when it fires or is cleared, for every page the
     /// Browser's loop runs: `TimerIdMap` keeps its tombstones and its size
@@ -420,8 +400,10 @@ pub const NativeTimerManager = struct {
         self.initialized = false;
         for (&heaps) |*heap| {
             for (heap.items) |entry| {
+                // One in its caller's memory may go with what it is for.
+                const callers = entry.callers;
                 if (entry.drop) |drop| drop(entry.user_data);
-                self.allocator.destroy(entry);
+                if (!callers) self.allocator.destroy(entry);
             }
             heap.deinit(self.allocator);
         }
@@ -439,6 +421,17 @@ pub const NativeTimerManager = struct {
     /// 0 on failure, and the caller still owns `user_data`.
     pub fn setTimeoutOwned(self: *Self, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
         return self.arm(ms, callback, user_data, drop, false);
+    }
+
+    /// `setTimeoutOwned`, with the timer in the caller's `memory`
+    /// (TimerVTable.setTimeoutIn): no block of the manager's, and no number
+    /// in its table.
+    pub fn setTimeoutIn(self: *Self, memory: *TimerMemory, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
+        if (!self.initialized) return 0;
+        self.reserveHeapSlot(&self.heap) catch return 0;
+        self.armIn(memory, &self.heap, ms, callback, user_data, drop);
+        memory.callers = true;
+        return memory.name();
     }
 
     /// Schedule a one-shot background timer (the file's comment) that owns
@@ -480,25 +473,27 @@ pub const NativeTimerManager = struct {
         };
         self.timers.ensureUnusedCapacity(self.allocator, 1) catch return 0;
         self.reserveHeapSlot(heap) catch return 0;
-        const id = self.next_id;
         const entry = self.allocator.create(Entry) catch return 0;
+        self.armIn(entry, heap, ms, callback, user_data, drop);
+        entry.background = kind == .background;
+        entry.unreferenced = kind == .unreferenced;
+        self.timers.putAssumeCapacityNoClobber(entry.id, entry);
+        return entry.id;
+    }
+
+    /// `entry` is a new timer of `heap`, which has room for it, under the next
+    /// number: one that could not be made uses none.
+    fn armIn(self: *Self, entry: *Entry, heap: *Heap, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: ?TimerDrop) void {
         entry.* = .{
             .callback = callback,
             .user_data = user_data,
             .drop = drop,
-            .id = id,
+            .id = self.next_id,
             .deadline_ns = self.nowNs() + @as(i128, @intCast(ms)) * std.time.ns_per_ms,
             .heap_index = undefined,
-            .background = kind == .background,
-            .unreferenced = kind == .unreferenced,
         };
-        self.timers.putAssumeCapacityNoClobber(id, entry);
-        heapPushAssumeCapacity(heap, entry);
-
-        // Only consume the id once the timer is actually registered, so a failed
-        // schedule does not burn one.
         self.next_id += 1;
-        return id;
+        heapPushAssumeCapacity(heap, entry);
     }
 
     /// Cancel a pending timer.
@@ -510,6 +505,10 @@ pub const NativeTimerManager = struct {
         if (!self.initialized) return false;
         if (id == 0) return false;
 
+        if (TimerMemory.named(id)) |memory| {
+            _ = heapRemove(self.heapOf(memory), memory.heap_index);
+            return true;
+        }
         const kv = self.timers.fetchRemove(id) orelse return false;
         const entry = kv.value;
         _ = heapRemove(self.heapOf(entry), entry.heap_index);
@@ -564,8 +563,10 @@ pub const NativeTimerManager = struct {
             // to clearTimeout from inside their own callback, and the callback may
             // reschedule under a new id.
             self.noteSlots(heapRemove(self.heapOf(entry), 0));
-            _ = self.timers.remove(entry.id);
-            self.allocator.destroy(entry);
+            if (!entry.callers) {
+                _ = self.timers.remove(entry.id);
+                self.allocator.destroy(entry);
+            }
 
             invoked = true;
             self.callback_invoked = true;
@@ -655,6 +656,7 @@ pub const NativeTimerManager = struct {
     const vtable: TimerVTable = .{
         .setTimeout = setTimeoutVTable,
         .setTimeoutOwned = setTimeoutOwnedVTable,
+        .setTimeoutIn = setTimeoutInVTable,
         .setBackgroundTimeout = setBackgroundTimeoutVTable,
         .setUnreferencedTimeout = setUnreferencedTimeoutVTable,
         .clearTimeout = clearTimeoutVTable,
@@ -690,7 +692,7 @@ pub const NativeTimerManager = struct {
     pub fn remainingMs(self: *Self, id: TimerId) ?u64 {
         if (!self.initialized or id == 0) return null;
         // A fired timer left the map before its callback ran (`pollEach`).
-        const entry = self.timers.get(id) orelse return null;
+        const entry = TimerMemory.named(id) orelse self.timers.get(id) orelse return null;
         const now = self.nowNs();
         if (entry.deadline_ns <= now) return 0;
         const left_ns: u128 = @intCast(entry.deadline_ns - now);
@@ -705,6 +707,11 @@ pub const NativeTimerManager = struct {
     fn setTimeoutOwnedVTable(ctx: *anyopaque, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
         const self: *Self = @ptrCast(@alignCast(ctx));
         return self.setTimeoutOwned(ms, callback, user_data, drop);
+    }
+
+    fn setTimeoutInVTable(ctx: *anyopaque, memory: *TimerMemory, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
+        const self: *Self = @ptrCast(@alignCast(ctx));
+        return self.setTimeoutIn(memory, ms, callback, user_data, drop);
     }
 
     fn setBackgroundTimeoutVTable(ctx: *anyopaque, ms: u64, callback: TimerCallback, user_data: ?*anyopaque, drop: TimerDrop) TimerId {
@@ -815,21 +822,25 @@ pub const NativeTimerManager = struct {
         return 0;
     }
 
-    /// Whether the heap and the id map agree: the same timers, each at its
-    /// `heap_index`, none firing before its parent. For tests.
+    /// Whether the heap and the id map agree: the same timers, but for those
+    /// in their callers' memory, each at its `heap_index`, none firing before
+    /// its parent. For tests.
     pub fn isConsistent(self: *const Self) bool {
-        if (self.heap.items.len + self.background.items.len + self.unreferenced.items.len != self.timers.count()) return false;
+        var numbered: usize = 0;
         for ([3]*const Heap{ &self.heap, &self.background, &self.unreferenced }) |heap| {
             const items = heap.items;
             for (items, 0..) |entry, i| {
                 if (entry.heap_index != i) return false;
                 if (entry.background != (heap == &self.background)) return false;
                 if (entry.unreferenced != (heap == &self.unreferenced)) return false;
-                if (self.timers.get(entry.id) != entry) return false;
+                if (!entry.callers) {
+                    numbered += 1;
+                    if (self.timers.get(entry.id) != entry) return false;
+                }
                 if (i > 0 and firesBefore(entry, items[(i - 1) / 2])) return false;
             }
         }
-        return true;
+        return numbered == self.timers.count();
     }
 
     // ------------------------------------------------------------------------

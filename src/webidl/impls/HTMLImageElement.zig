@@ -860,7 +860,19 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
         const same = if (old_value) |o| (if (value) |v| std.ascii.eqlIgnoreCase(o, v) else false) else value == null;
         if (same) return;
     }
+    if (hasNothingToUpdate(element)) return;
     updateTheImageData(element);
+}
+
+/// Whether "update the image data" would find the img as it leaves it: with no source - no src, no srcset, no picture around it -
+/// it makes the current request unavailable and tells nobody, and one that nothing was ever asked of has none. A page gives an
+/// img its size before its source, or makes a hundred of them so (`new Image(3, 4)`); each took a microtask and a keep for it.
+fn hasNothingToUpdate(element: *runtime.Instance) bool {
+    if (getInternal(element) != null) return false;
+    const node = dom.node_base.ofState(element.state);
+    if (node.parent_node) |parent| if (isPictureNode(parent)) return false;
+    const data = dom.element_data.of(element) orelse return false;
+    return !dom.element_data.hasAttribute(data, "src") and !dom.element_data.hasAttribute(data, "srcset");
 }
 
 /// The img `node` is, when it is an HTML img element. Allocation-free:

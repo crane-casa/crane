@@ -51,13 +51,16 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   `engine_headers_checked`), libc's malloc, V8
   linked statically (the production graph, `tests/wpt_runner/build_mode.zig`; `crane.modes` beside
   the binary names them), and Crane's own code optimized once more at link time as one program
-  (GitHub #746, build_mode.zig `linkTimeOptimization`), in a build step of its own that begins when
-  the compile has ended and given its memory back (GitHub #970, build.zig `addProgram`) - on x86_64
-  Linux only (kit_build.zig
+  (GitHub #746, build_mode.zig `linkTimeOptimization`) - on x86_64 Linux only (kit_build.zig
   `linkTimeOptimization` lists the targets): the pinned toolchain has no link-time optimization for
   macOS's Mach-O files and refuses the setting ("LTO requires using LLD"), and for arm64 Linux its
   LLVM stops on an assertion of its own in the loop vectorizer ("VPlan cost model and legacy cost
-  model disagreed"). Such a program's own crash traces are read by tools/crash_symbols.zig, because Zig std's
+  model disagreed"). That optimization is a build step of its own, which begins when the compile has
+  ended and given its memory back (GitHub #970, build.zig `addProgram`) and makes the machine code in
+  eight parts at once (GitHub #805, kit_build.zig `optimizeAtLink`): 886 s for the release build alone on
+  linux-1 where one thread took 1,048, and the same program to run - the suite's instructions 1.0000, its
+  cycles 1.003, no more than two links of one program differ by. BUILD_INFO's `link=whole-8` says
+  so (`perf_bench toolchain`), and `link=plain` where there is none. Such a program's own crash traces are read by tools/crash_symbols.zig, because Zig std's
   reader cannot follow a function inlined from another compile unit. Never the correctness runner, whose Crane modules are Debug. Every
   headline compares this build (journal engine `crane`). Until #549's batch 3b the suite timed
   the console (`repl <url>`, `zig build repl-exe -Dwpt-runner-release`), one source over the same
@@ -399,6 +402,10 @@ touched: both its sides run the harness of one tree.
 | `style.custom-one` | one parent's custom property changed, then its child's `clientHeight`: one miss and one entry per op, the cache's smallest unit | |
 | `style.css-escape` | `CSS.escape()` of eight class names and IDs in turn, five of which need it (GitHub #971) | |
 | `style.css-supports` | `CSS.supports(property, value)` of eight declarations in turn (GitHub #971) | |
+| `style.rule-insert` | `insertRule()` of one of eight rules as a style library writes them, at the end of a sheet of 1,000, and `deleteRule()` (GitHub #1011) | |
+| `style.rule-insert-nested` | the same with four rules that have rules in them | |
+| `style.rule-change` | `rule.style.color =` of one of the 1,000, two values in turn | |
+| `style.rule-insert-read` | the rule of `style.rule-insert`, an element's `getComputedStyle().display`, and the rule's end: the sheet's index is made again at each | |
 | `style.adopted-set` | `document.adoptedStyleSheets =` one of two 4-sheet arrays, in turn: the observable array attribute's setter (the sequence conversion, then set the length to 0 and the set steps per sheet; lanes hleakcss1 and oarray2, 2026-11-29) | |
 | `style.adopted-push-pop` | `push` then `pop` of a sheet on a 4-sheet adoptedStyleSheets: the array's set, deleteProperty and get traps | |
 | `style.adopted-read` | `adoptedStyleSheets[i & 7]` and `.length` of an 8-sheet array: its get trap | |

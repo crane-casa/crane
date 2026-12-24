@@ -185,11 +185,11 @@ test "gradient metadata uses the element scheme when parent and root differ" {
     defer child_block.deinit();
     const child_style = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = parent_style }, &.{.{ .block = &child_block, .source = .{ .origin = .author } }});
     defer child_style.destroy();
-    try testing.expectEqual(css.color_scheme.Scheme.light, root_style.used_color_scheme);
-    try testing.expectEqual(css.color_scheme.Scheme.light, parent_style.used_color_scheme);
-    try testing.expectEqual(css.color_scheme.Scheme.dark, child_style.used_color_scheme);
+    try testing.expectEqual(css.color_scheme.Scheme.light, root_style.flags.used_color_scheme);
+    try testing.expectEqual(css.color_scheme.Scheme.light, parent_style.flags.used_color_scheme);
+    try testing.expectEqual(css.color_scheme.Scheme.dark, child_style.flags.used_color_scheme);
     const original = child_block.entries.items[1].typed.value.value.color;
     try testing.expect(original.usesLegacyGradientInterpolation(.specified));
-    try testing.expect(!original.usesLegacyGradientInterpolation(.{ .computed = child_style.used_color_scheme }));
-    try testing.expect(original.usesLegacyGradientInterpolation(.{ .computed = parent_style.used_color_scheme }));
+    try testing.expect(!original.usesLegacyGradientInterpolation(.{ .computed = child_style.flags.used_color_scheme }));
+    try testing.expect(original.usesLegacyGradientInterpolation(.{ .computed = parent_style.flags.used_color_scheme }));
 }

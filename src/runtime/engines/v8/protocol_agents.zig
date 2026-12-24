@@ -189,10 +189,11 @@ pub const ReadPathCounts = struct {
     /// its global (`document`, `window`, `self`, `frames`): run only for a
     /// call of the getter itself, never for a property read.
     window_cached_getter_calls: u64 = 0,
-    /// GitHub #659: the sequence conversions (webidl_conversions.zig
-    /// `iterateIfIterable`) that read an Array by index because its
-    /// iteration is the default one, and the ones that walked the iterator
-    /// protocol. A test reads them (tests/v8/style2_sequence_test.zig).
+    /// GitHub #659, #948: the sequence conversions
+    /// (protocol_conversions.createSequence) that read an Array by index
+    /// because its iteration is the default one, and the ones that walked the
+    /// iterator protocol. Tests read them (tests/v8/style2_sequence_test.zig,
+    /// tests/html/evt657_r39_sequence_by_index_test.zig).
     sequence_array_fast_reads: u64 = 0,
     sequence_protocol_walks: u64 = 0,
     /// GitHub #659: the sets of WebIDL's eight trap functions made for
@@ -267,11 +268,15 @@ pub const ReadPathCounts = struct {
     /// node has, and the objects made for one (held_objects.returnedKept).
     kept_reads: DebugCount = debug_zero,
     kept_objects_made: DebugCount = debug_zero,
+    /// Objects of numbers that became the wrapper of an instance (number_objects.zig `become`).
+    number_objects_bound: DebugCount = debug_zero,
     /// GitHub #766: the CSS properties set through a kept object with a String
-    /// the argument table had or took (interface.keptCssPropertySetter).
+    /// the argument table had or took (interface.setKeptCssProperty).
     kept_property_writes: DebugCount = debug_zero,
     /// GitHub #918: of those, the Numbers whose text was not made.
     kept_property_numbers: DebugCount = debug_zero,
+    /// GitHub #918: of `kept_property_writes`, those with no bracket around them.
+    direct_property_writes: DebugCount = debug_zero,
     /// GitHub #621: String arguments read from, and results answered with,
     /// what an earlier call kept (string_caches.zig).
     argument_string_hits: DebugCount = debug_zero,
@@ -1354,6 +1359,10 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
     // wrapper (Chrome 157 and Firefox 160 pass
     // webidl/ecmascript-binding/es-exceptions/DOMException-is-error.any.js).
     ffi.v8_Isolate_SetNativeErrorInstancePredicate(isolate, &@import("conversions.zig").isDOMExceptionInstance);
+    // An object of an interface that has no state asks its realm for the instance that stands for all of them.
+    @import("stateless_objects.zig").install(isolate);
+    // One whose state is numbers becomes an instance's wrapper when something asks for the platform object itself.
+    @import("number_objects.zig").install(isolate);
 
     // The hooks the host supplied, and only those: a hook left null is the
     // host's choice to have no such behaviour.

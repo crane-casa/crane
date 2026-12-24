@@ -49,7 +49,7 @@ const Registry = runtime.InstanceRegistry(.html_form_element, InternalState);
 /// script makes, fills and shows is its tree until then.
 pub const InternalState = struct {
     /// (dom.plain_teardown.)
-    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .ended_by = &endState };
 
     /// What the tree names now: each name's candidates (`NamedElements`).
     named: NamedElements = .{},
@@ -248,6 +248,15 @@ fn ownState(form: *runtime.Instance) !*InternalState {
     return internal;
 }
 
+/// `deinitOwn`, where nobody but the heap hears of it: script was not given the form's `elements` (dom.plain_teardown.Level.
+/// ended_by). False, and nothing done, otherwise.
+fn endState(instance: *runtime.Instance) bool {
+    const internal = madeState(instance) orelse return true;
+    if (internal.elements.child != null or internal.elements.traced) return false;
+    deinitOwn(instance);
+    return true;
+}
+
 /// HTMLFormElement's own teardown: the generated chain runs HTMLElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const internal = madeState(instance) orelse return;
@@ -408,14 +417,14 @@ pub inline fn direct_getter(state: *const State, index: u32) error{AskGeneric}!?
 }
 
 /// `form[name]`: the element the name has (`call_getter__1`), or null for a name the form has not - which is what most reads
-/// of a form are, as V8 asks for every member's name first. A name with more than one candidate is a live list, the generic
-/// callback's to make.
+/// of a form are, as V8 asks for every member's name first: of a form that has no state yet too, when it holds nothing. A name with
+/// more than one candidate is a live list, the generic callback's to make.
 ///
 /// What is kept is the place of the name's entry in the past names map, where step 5 wrote the element: the entry is made, or
 /// found, by the search, and stands for as long as the answer does.
 pub inline fn direct_getter__1(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const NodeBase {
-    const internal = state.own._internal orelse return error.AskGeneric;
     const form = dom.node_base.ofState(state);
+    const internal = state.own._internal orelse return if (holdsNothing(form)) null else error.AskGeneric;
     if (internal.named.arena == null or !internal.named.key.freshForms(form)) return error.AskGeneric;
     if (comptime debug_checks) checkNamed(form.instance(), internal);
     const place = if (internal.answers.has(name)) name_answers.NameAnswers.placeOf(name) else try findPlace(form, internal, name);
@@ -493,8 +502,7 @@ pub fn call_getter(instance: *runtime.Instance, index: u32) anyerror!*runtime.In
 pub fn call_getter__1(instance: *runtime.Instance, name: runtime.DOMString) anyerror!typedefs.RadioNodeListOrElement {
     const key = name.asSlice();
     if (key.len == 0) return error.NotFoundError;
-    if (namesNothing(instance)) return error.NotFoundError;
-    const internal = try ownState(instance);
+    const internal = (try stateWithNames(instance)) orelse return error.NotFoundError;
     const named = try namedElements(instance, internal);
     if (named.map.get(key)) |candidates| {
         if (candidates.control) |first| {
@@ -752,19 +760,24 @@ pub fn isSupportedPropertyName(instance: *runtime.Instance, name: runtime.DOMStr
     const key = name.asSlice();
     // Step 6: no empty name.
     if (key.len == 0) return false;
-    if (namesNothing(instance)) return false;
-    const internal = try ownState(instance);
+    const internal = (try stateWithNames(instance)) orelse return false;
     const named = try namedElements(instance, internal);
     if (named.map.contains(key)) return true;
     return internal.past_names.get(key) != null;
 }
 
-/// Whether the form can name nothing, found without a walk: it has no child, no control that the parser gave it from beside
-/// it, no document whose controls could name it by their form attribute, and no state, where the names of the past are. A page
-/// asks a form that it has just made for its members, and each read of one asks for a control of that name first.
-fn namesNothing(form: *runtime.Instance) bool {
-    const node = dom.node_base.ofState(form.state);
-    return node.firstChild() == null and !node.child_facts.of_type.holds_outside and !node.is_connected and madeState(form) == null;
+/// The state that `form` keeps its names in, made now where it has none; or null for one that has no state, where the names of the past are,
+/// and holds nothing: it names nothing. A page asks a form that it has just made for its members, and each read of one asks for a control of
+/// that name first.
+inline fn stateWithNames(form: *runtime.Instance) !?*InternalState {
+    if (madeState(form)) |internal| return internal;
+    return if (holdsNothing(dom.node_base.ofState(form.state))) null else try ownState(form);
+}
+
+/// Whether the form has no control and no image for certain: no child, none that the parser gave it from beside it, and no document whose
+/// controls could name it by their form attribute.
+inline fn holdsNothing(form: *const NodeBase) bool {
+    return form.firstChild() == null and !form.child_facts.of_type.holds_outside and !form.is_connected;
 }
 
 /// The form's `NamedElements`, read again when the tree version moved: one
@@ -915,19 +928,22 @@ pub fn call_reset(instance: *runtime.Instance) anyerror!void {
 
 /// Operation: checkValidity
 pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
-    return validateControls(instance);
+    return validateControls(instance, .statically);
 }
 
-fn validateControls(form: *runtime.Instance) !bool {
+/// HTML 4.10.21.2: "statically validate the constraints" of `form`, or
+/// "interactively", with the first problem shown to the user.
+fn validateControls(form: *runtime.Instance, how: enum { statically, interactively }) !bool {
     // HTML 4.10.21.2 steps 1–4: snapshot every invalid candidate before
     // firing any events. In script realms, owned roots keep each control
     // alive if an earlier invalid listener detaches it and collects garbage.
     const allocator = form.ctx.allocator;
     const realm = form.ctx;
-    var invalid: std.ArrayList(engine.Owned) = .empty;
+    const Invalid = struct { control: engine.Owned, unhandled: bool = false };
+    var invalid: std.ArrayList(Invalid) = .empty;
     var any_invalid = false;
     defer {
-        for (invalid.items) |held| held.release();
+        for (invalid.items) |held| held.control.release();
         invalid.deinit(allocator);
     }
     var controls = form_associated.heldBy(form);
@@ -955,21 +971,30 @@ fn validateControls(form: *runtime.Instance) !bool {
         // validateCustomControls's pre-event break in base 63d0e68b2a.
         if (!realm.hasEngine()) continue;
         const held = try engine.retainValue(realm, .{ .instance = element });
-        invalid.append(allocator, held) catch |err| {
+        invalid.append(allocator, .{ .control = held }) catch |err| {
             held.release();
             return err;
         };
     }
     // Steps 5–7: fire invalid at the saved list, even if a preceding listener
     // repaired a later control. Canceling the event does not change the result.
-    for (invalid.items) |held| {
+    for (invalid.items) |*held| {
         if (!realm.hasEngine()) break;
-        const element = engine.convertToPlatformObject(realm, held.value) orelse continue;
+        const element = engine.convertToPlatformObject(realm, held.control.value) orelse continue;
         const event = try interfaces.Event.call_constructor(realm, runtime.DOMString.initInterned("invalid"), .passed(.{ .cancelable = true }));
         const generation = runtime.SlabAllocator.generationOf(event);
         defer event.releaseIfUnwrapped(generation);
-        _ = try @import("dom").fire_event.dispatchTrusted(element, event);
+        held.unhandled = try @import("dom").fire_event.dispatchTrusted(element, event);
     }
+    // "Interactively validate the constraints" step 3: "Report the problems with
+    // the constraints of at least one of the elements given in unhandled invalid
+    // controls to the user" (GitHub #1020).
+    if (how == .interactively) for (invalid.items) |held| {
+        if (!realm.hasEngine()) break;
+        if (!held.unhandled) continue;
+        const element = engine.convertToPlatformObject(realm, held.control.value) orelse continue;
+        if (@import("html").forms.showProblem(element)) break;
+    };
     return !any_invalid;
 }
 
@@ -1511,8 +1536,6 @@ fn submit(form: *runtime.Instance, submitter: *runtime.Instance, options: Submit
         // 5.1-5.2: firing submission events.
         if (internal.firing_submission_events) return;
         internal.firing_submission_events = true;
-        // 5.4: statically validate all native and form-associated custom
-        // controls; a headless host has no additional validation UI.
         defer if (Registry.get(form)) |after| {
             after.firing_submission_events = false;
         };
@@ -1523,7 +1546,10 @@ fn submit(form: *runtime.Instance, submitter: *runtime.Instance, options: Submit
         while (held.next()) |element| try @import("dom").form_controls.setUserValidity(element, true);
         const no_validate = hasAttribute(form, "novalidate") or
             (submitter != form and hasAttribute(submitter, "formnovalidate"));
-        if (!no_validate and !(try validateControls(form))) return;
+        // 5.4: "If the submitter element's no-validate state is false, then
+        // interactively validate the constraints of form and examine the
+        // result. If the result is negative ...: ... Return."
+        if (!no_validate and !(try validateControls(form, .interactively))) return;
 
         // 5.5: submitterButton is null if submitter is form.
         const submitter_button: ?*runtime.Instance = if (submitter == form) null else submitter;
@@ -2100,5 +2126,5 @@ fn navigateSteps(data: ?*anyopaque) void {
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    return validateControls(instance);
+    return validateControls(instance, .interactively);
 }

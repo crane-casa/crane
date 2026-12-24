@@ -63,6 +63,32 @@ pub fn contentSize(box: *const Box, own: ?platform.NaturalSize, cb_width: f64, c
     return .{ @max(0, w), @max(0, h) };
 }
 
+/// How far below the top of its border box a form control's baseline is, by
+/// which it stands on a line (HTML 15.5 leaves it to the user agent); null for
+/// one that stands on its bottom margin edge as an image does (CSS 2 10.8.1).
+///
+/// A field and a drop-down box: their one line's, which is in the middle of the
+/// content box, higher than it or lower. A file's: its line's, at the top. A
+/// colour's: the content box's bottom edge. A box to tick stands on its own edge,
+/// whatever its margins are, unless the page draws it (`appearance: none`). Chrome 159, Firefox 161 and Safari 27.3 have all of
+/// these, but for a pixel or two of a box to tick in the last two; a textarea
+/// has its margin edge in Chrome and Safari.
+pub fn baseline(box: *const Box, own: ?platform.NaturalSize, content_height: f64) ?f64 {
+    const border = box.border();
+    const start = border[style_mod.top] + box.padding[style_mod.top];
+    const font = text_metrics.Font.of(box.style);
+    const line = style_mod.lineHeight(box.style, font);
+    const from_line_top = (line - font.ascent() - font.descent()) / 2 + font.ascent();
+    return switch (box.replaced) {
+        .text_input => start + (content_height - line) / 2 + from_line_top,
+        .select => if (own != null and own.?.height > 1) null else start + (content_height - line) / 2 + from_line_top,
+        .file => start + from_line_top,
+        .color => start + content_height,
+        .checkbox, .radio => if (box.style.appearance_none) null else start + content_height + box.padding[style_mod.bottom] + border[style_mod.bottom],
+        else => null,
+    };
+}
+
 /// The natural size a replaced element is sized from: its own (an image's
 /// decoded size, a canvas's bitmap) or HTML's and Chrome's defaults for the
 /// kind.
