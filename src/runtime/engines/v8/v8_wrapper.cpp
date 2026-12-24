@@ -15654,7 +15654,10 @@ static bool seeNumberReads(Isolate* isolate, Local<Context> context, IsolateData
 /// getters, and again at each time that is twice as many: what is not the interface's
 /// own costs the page that made it so no more than a fraction of what it asks for.
 /// (At once: the matrix that a call with such an argument is called on would have an
-/// instance for good from the first call that the generic callback answers.)
+/// instance for good from the first call that the generic callback answers. And what
+/// was found the interface's own is not counted, for the same reason: a young
+/// collection moves the dictionary of a prototype that nobody has read through, twice
+/// until it is old, and that says nothing of the getters.)
 V8_NOINLINE static bool learnNumberReads(Isolate* isolate, IsolateData* record, Local<Object> object, uint16_t kind) {
     const uint32_t map = static_cast<uint32_t>(mapOf(taggedAddress(object)));
     NumberReads& reads = numberReadsAt(record, map);
@@ -15673,6 +15676,7 @@ V8_NOINLINE static bool learnNumberReads(Isolate* isolate, IsolateData* record, 
     // A full collection came between: what was noted may be elsewhere.
     if (reads.map != map || reads.epoch != record->last_full_epoch) return false;
     reads.known = true;
+    reads.asked = 0;
     return true;
 }
 
