@@ -5132,6 +5132,34 @@ pub inline fn keepInNativeFrame(instance: *Instance) bool {
     return impl.keepInNativeFrame(instance);
 }
 
+/// `keepInNativeFrame` for an algorithm that is the last to look at its object:
+/// "fire an event", whose event nobody but the listeners ever sees. Its own
+/// frame keeps the wrapper, from `enter` to `leave`, and nothing keeps it after
+/// that. Where the other one makes a handle that the frame below lets go of, a
+/// stack of the engine's own does (V8: a handle scope with one local): holds
+/// nest, so that the last one entered is the first one left, and a hold does not
+/// move while it stands. A Debug build refuses one that is left in another's
+/// place, and one that is not where it was entered.
+///
+/// Blink's event is a pointer on the stack there, which Oilpan scans; WebKit's
+/// is on the stack that JavaScriptCore scans; Gecko's DOM event is held by the
+/// caller's RefPtr, which keeps its wrapper traced.
+pub const FrameHold = struct {
+    of: impl.FrameHold = .{},
+
+    /// Whether `instance`'s wrapper in its relevant realm, made now if script
+    /// has not seen the object, stays until `leave`. False, with nothing kept
+    /// and nothing to leave, for an object that this is not said of -
+    /// `keepInNativeFrame` may be asked then.
+    pub inline fn enter(self: *FrameHold, instance: *Instance) bool {
+        return self.of.enter(instance);
+    }
+
+    pub inline fn leave(self: *FrameHold) void {
+        self.of.leave();
+    }
+};
+
 /// Keep `value` until the innermost binding call or native frame on the stack
 /// of `realm`'s agent returns (`enterNativeFrame`): what an algorithm made for
 /// script and hands to its caller by the instance alone, across whatever runs

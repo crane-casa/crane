@@ -356,11 +356,7 @@ fn fireSlotChange(slot: *runtime.Instance) void {
         runtime.DOMString.initInterned("slotchange"),
         webidl.Opt(dictionaries.EventInit).passed(.{ .bubbles = true, .cancelable = false, .composed = false }),
     ) catch return;
-    // Not `defer deinit`: a listener can keep the event, and its wrapper
-    // then owns it.
-    const generation = runtime.SlabAllocator.generationOf(event);
-    defer event.releaseIfUnwrapped(generation);
-    _ = @import("fire_event.zig").dispatchTrusted(slot, event) catch {};
+    _ = @import("fire_event.zig").dispatchForgotten(slot, event, .{}) catch {};
 }
 
 /// Whether an event that bubbles from `slot` and is not composed can pass an

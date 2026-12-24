@@ -9,11 +9,15 @@
 //! those pages. Now a target's list is one block made with its first
 //! listener: a header and 32-byte listeners.
 //!
-//! Each case counts the bytes a Browser allocates from its own allocator
-//! (every byte a target's list holds comes from it: runtime.allocatorOf) while
-//! script gives 64 elements, made and wrapped beforehand, one listener each,
-//! and divides by 64. "Rounded" counts each allocation at the 16-byte quantum
-//! libc malloc hands out (macOS's tiny classes, glibc's chunks).
+//! Each case counts the bytes that a Browser has from its own allocator and
+//! out of its heap while script gives 64 elements, made and wrapped beforehand,
+//! one listener each, and divides by 64. "Rounded" counts each allocation at the
+//! 16-byte quantum libc malloc hands out (macOS's tiny classes, glibc's chunks),
+//! and each block of the heap at its slot.
+//!
+//! (The heap takes its pages from the operating system itself: from the day that
+//! lists were in it until lane evt657, this read the allocator alone, saw no
+//! list and could not fail.)
 //!
 //! - a target with no listener allocates nothing to be asked about one;
 //! - one addEventListener listener: at most 64 B (rounded);
@@ -101,8 +105,14 @@ const Page = struct {
         };
     }
 
-    fn now(self: Page) Bytes {
-        return .{ .live = self.counting.live.load(.monotonic), .rounded = self.counting.rounded.load(.monotonic) };
+    fn now(self: Page) !Bytes {
+        var bytes: Bytes = .{ .live = self.counting.live.load(.monotonic), .rounded = self.counting.rounded.load(.monotonic) };
+        const stats = (try self.browser.scope.heapEngine()).stats();
+        for ([_]@TypeOf(stats.bytes){ stats.node, stats.objects, stats.general_objects, stats.bytes, stats.satellite }) |partition| {
+            bytes.live += @intCast(partition.requested_bytes);
+            bytes.rounded += @intCast(partition.live_bytes);
+        }
+        return bytes;
     }
 
     /// The bytes per element `script` leaves allocated, over `count`
@@ -110,11 +120,11 @@ const Page = struct {
     /// engine and the binding, no listener) is subtracted, so what script
     /// itself keeps cancels.
     fn perElement(self: Page, count: isize, control: []const u8, script: []const u8) !Bytes {
-        const before_control = self.now();
+        const before_control = try self.now();
         try self.run(control);
-        const after_control = self.now();
+        const after_control = try self.now();
         try self.run(script);
-        const after = self.now();
+        const after = try self.now();
         const control_live = after_control.live - before_control.live;
         const control_rounded = after_control.rounded - before_control.rounded;
         return .{
