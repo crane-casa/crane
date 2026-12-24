@@ -33,8 +33,8 @@ const steps = [_]struct { what: []const u8, step: []const u8 }{
     .{ .what = "one comes behind another", .step = "there[there.length >> 1].after(fresh[n++])" },
     .{ .what = "one comes before another", .step = "there[there.length >> 1].before(fresh[n++])" },
     .{ .what = "one comes in a component", .step = "const host = document.createElement('div'); host.attachShadow({ mode: 'open' }).append(fresh[n++]); box.append(host)" },
-    .{ .what = "one goes", .step = "there[(there.length >> 1) + n++].remove()" },
-    .{ .what = "one has another text", .step = "there[(there.length >> 1) + n++].textContent = '.c { left: 1px }'" },
+    .{ .what = "one goes", .step = "there[gone++].remove()" },
+    .{ .what = "one has another text", .step = "there[there.length - 1 - other++].textContent = '.c { left: 1px }'" },
 };
 
 test "a style element comes and goes in as many steps, however many the document has" {
@@ -46,7 +46,7 @@ test "a style element comes and goes in as many steps, however many the document
         var source: [512]u8 = undefined;
         try fixture.expectOk(try std.fmt.bufPrint(&source,
             \\box.innerHTML = '<style>.b {{ top: 1px }}</style>'.repeat({d}); globalThis.there = [...box.children];
-            \\globalThis.fresh = Array.from({{ length: {d} }}, () => made('.a {{ color: red }}')); globalThis.n = 0; 'ok'
+            \\globalThis.fresh = Array.from({{ length: {d} }}, () => made('.a {{ color: red }}')); globalThis.n = globalThis.gone = globalThis.other = 0; 'ok'
         , .{ count, taken * rounds * steps.len }));
         // The load events are over, and the elements that wait for them are few.
         try loop_settle.settle(fixture.browser);
