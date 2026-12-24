@@ -130,6 +130,10 @@ pub const SheetRecord = struct {
     /// "constructor document" (a raw back link with its generation).
     constructed: bool = false,
     disallow_modification: bool = false,
+    /// Every rule in it was asked, and none can load a resource (`mayLoad`),
+    /// or none declares a transition or an animation (`mayAnimate`).
+    loads_nothing: bool = false,
+    animates_nothing: bool = false,
     constructor_document: ?*runtime.Instance = null,
     constructor_document_generation: u64 = 0,
     mode: ParseMode = .{},
@@ -279,9 +283,61 @@ pub const SheetRecord = struct {
 
     /// What the sheet contributes changed.
     pub fn changed(self: *SheetRecord) void {
+        self.loads_nothing = false;
+        self.animates_nothing = false;
+        self.tellOfChange();
+    }
+
+    /// `changed` where `rule` alone is new, or another than it was: insertRule(),
+    /// a property of its style. The others were asked before. Each was asked
+    /// twice at every one of these: the last rule of 500 took 168,000
+    /// instructions to come and go, and Chrome's 7,000 (GitHub #1011).
+    pub fn ruleChanged(self: *SheetRecord, rule: *Rule) void {
+        if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
+        if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
+        self.tellOfChange();
+    }
+
+    /// `changed` where a rule went, and nothing came: deleteRule().
+    pub fn ruleWent(self: *SheetRecord) void {
+        self.tellOfChange();
+    }
+
+    fn tellOfChange(self: *SheetRecord) void {
         self.contents_version +%= 1;
         @import("resource_loading.zig").sheetChanged(self);
         @import("engine.zig").animationsSheetChanged(self);
+    }
+
+    /// Whether a rule of the sheet may load a resource. All are asked, until it
+    /// is known that none does.
+    pub fn mayLoad(self: *SheetRecord) bool {
+        if (self.loads_nothing) {
+            if (builtin.mode == .debug and self.isSmall() and @import("resource_loading.zig").sheetMayHaveResources(self)) invariant.fail(@src(), "a sheet that is said to load nothing may");
+            return false;
+        }
+        if (@import("resource_loading.zig").sheetMayHaveResources(self)) return true;
+        // (An @import's sheet comes later, and may change by itself.)
+        self.loads_nothing = self.import_slots.items.len == 0;
+        return false;
+    }
+
+    /// Debug: whether every rule is asked again to hold a kept answer to it. A
+    /// test counts what a rule costs beside many more than these.
+    fn isSmall(self: *const SheetRecord) bool {
+        return if (self.rules) |list| list.items.len <= 64 else true;
+    }
+
+    /// Whether a rule of the sheet declares a transition or an animation, as
+    /// `mayLoad`.
+    pub fn mayAnimate(self: *SheetRecord) bool {
+        if (self.animates_nothing) {
+            if (builtin.mode == .debug and self.isSmall() and @import("engine.zig").sheetDeclaresAnimations(self)) invariant.fail(@src(), "a sheet that is said to animate nothing does");
+            return false;
+        }
+        if (@import("engine.zig").sheetDeclaresAnimations(self)) return true;
+        self.animates_nothing = self.import_slots.items.len == 0;
+        return false;
     }
 
     /// The media changed (the owner's media attribute, MediaList).
