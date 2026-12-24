@@ -2918,7 +2918,7 @@ pub const ReadProof = struct {
     states: [slots]?*const ElementStyle = @splat(null),
     /// Those of them that are in a size container, whose styles stand while the
     /// document's layout does as well (`containersMove`).
-    in_containers: std.StaticBitSet(slots) = .initEmpty(),
+    in_containers: std.StaticBitSet(slots) = .empty,
     /// GitHub #598: what the last lone read of a navigable's document read
     /// outside its engine and its document, taken before it prepared; null
     /// before one, and for any other document. `provenRead` compares it.
