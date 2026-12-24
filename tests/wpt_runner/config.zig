@@ -152,6 +152,7 @@ pub const in_scope_categories: []const TestCategory = &.{
     .{ .name = "dom", .description = "DOM Standard" },
     .{ .name = "html", .description = "HTML Standard (non-rendering)" },
     .{ .name = "fullscreen", .description = "Fullscreen API" },
+    .{ .name = "pointerlock", .description = "Pointer Lock 2.0" },
     // Lane tpw (the integrator, 2026-11-22): in the worklist under the scope line (tools/wpt_subset.py).
     .{ .name = "page-visibility", .description = "Page Visibility (HTML 6.2)" },
     .{ .name = "screen-orientation", .description = "Screen Orientation API" },
