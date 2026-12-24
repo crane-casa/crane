@@ -367,7 +367,7 @@ pub const SVGFEPointLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x(state)) |cached| return cached;
         const value = try SVGFEPointLightElementImpl.get_x(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x", .per_miss);
         state.own.cached_x = value;
         state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -385,7 +385,7 @@ pub const SVGFEPointLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y(state)) |cached| return cached;
         const value = try SVGFEPointLightElementImpl.get_y(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y", .per_miss);
         state.own.cached_y = value;
         state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -403,7 +403,7 @@ pub const SVGFEPointLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_z(state)) |cached| return cached;
         const value = try SVGFEPointLightElementImpl.get_z(instance);
-        try @import("dom").same_object_cache.made(instance, value, "z", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "z", .per_miss);
         state.own.cached_z = value;
         state.own.cached_z_generation = runtime.SlabAllocator.generationOf(value);
         return value;
