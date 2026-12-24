@@ -4,30 +4,32 @@
 <!-- The suite's other style pages have small sheets of a few kinds of rules, and a page whose elements are nearly all the same.
      A change that makes those faster can do nothing for a site's page, or make it slower, and no row would show it (GitHub #731).
 
-     What this page is made after: the counts of eight public pages with all their sheets (their text, no script run), of a news
-     site, a code host, a forum, two manuals, an API reference, an encyclopedia and a blog's front page. Each of them, and this
-     page:
+     What this page is made after: the counts of eight public pages with all their sheets, read as text on 2026-12-21, no script
+     run: of a news site, a code host, a forum, two manuals, an API reference, an encyclopedia and a blog. Each of them, and this
+     page (counted the same way):
 
-                                                            the eight pages, smallest, middle, largest      this page
-       elements                                             540      2,700     16,000                       2,360
-       with the type, classes, id and ancestors
-         of an element before them                          29 %     54 %      95 %                         54 %
-       classes of an element, and their bytes               0.1, 1   1.1, 11   1.7, 49                      2.7, 26
-       ancestors of an element                              9        11        25                           11
-       selectors                                            126      860       20,660                       2,010
-         under an @media, and under one that
-           does not match                                   13, 6 %  33, 12 %  58, 38 %                     37, 22 %
-         one class and nothing else                         5 %      14 %      54 %                         36 %
-         with a descendant combinator                       7 %      37 %      74 %                         39 %
-         with a child combinator                            0 %      4 %       23 %                         7 %
-         with an attribute                                  4 %      12 %      36 %                         7 %
-         with :hover, :focus or :active                     2 %      7 %       17 %                         8 %
+                                                          the eight pages: smallest, middle, largest     this page
+       elements                                           540        2,700      16,000                   2,328
+       that repeat the type, the classes, the ID and
+         the ancestors of an element before them          29 %       54 %       95 %                     58 %
+       classes of an element, and their letters           0.1, 1     1.0, 11    1.7, 49                  3.2, 21
+       nodes above the middle element                     10         12         26                       11
+       selectors                                          126        860        20,660                   1,878
+         under an @media                                  13 %       28 %       58 %                     36 %
+         under one that does not match at 1280 by 720     6 %        12 %       38 %                     24 %
+         one class and nothing else                       5 %        14 %       54 %                     45 %
+         with a descendant combinator                     7 %        38 %       74 %                     42 %
+         with a child combinator                          0 %        4 %        23 %                     8 %
+         with an attribute                                4 %        12 %       36 %                     8 %
+         with :hover, :focus or :active                   2 %        6 %        17 %                     7 %
+         with :is(), :where(), :not(), :has() or :lang()  0 %        8 %        29 %                     7 %
 
      Beside them the few rules that most elements are asked about on a real page: space between any two neighbours (`* + *`),
      :has() on lists and boxes, :lang() with no element named, :is() and :where() groups, and hover and focus rules on links,
      list items and buttons. A third of the elements carry eight generated classes of one declaration each, and a third of those
      classes have copies for four widths of the window, two that match and two that do not (GitHub #327). The widths are far from
-     any window that a browser of the suite opens, so every browser matches the same rules.
+     any window that a browser of the suite opens, so every browser matches the same rules, and the page asks for no color scheme,
+     no pointer and no motion that they answer differently.
 
      Every row reads the color, which is inherited, of elements that are rendered. Where the read makes the browser bring all
      its styles up to date it does that once, at the first one. -->
@@ -105,9 +107,9 @@ function sheetOfASite() {
     rule(c + ' ' + c + '-list li', 'padding: var(--s1) 0');
     rule(c + ' ' + c + '-list li a', 'display: inline-block');
     rule(c + ' ' + c + '-body p', 'line-height: 1.6');
-    rule(c + ' em, ' + c + ' cite', 'font-style: italic');
+    rule(c + ' :is(em, cite)', 'font-style: italic');
     rule(c + ' > ' + c + '-media', 'float: left; width: 30%');
-    rule(c + ' > h2 > a', 'color: var(--c8)');
+    rule(':where(' + c + ') > h2 > a', 'color: var(--c8)');
     rule(c + ':hover ' + c + '-title', 'text-decoration: underline');
     rule(c + '.is-wide ' + c + '-body', 'max-width: none');
     rule(c + ':not(.is-flat) ' + c + '-body', 'border: 1px solid var(--c13)');
