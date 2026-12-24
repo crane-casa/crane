@@ -96,7 +96,8 @@ fn staying() !void {
     const tree = try helpers.Page.open();
     defer tree.close();
     try tree.run(setup);
-    try countOf(tree, "five of a tree", "for (let i = 0; i < 5; i++) { inner.insertRule('.stay' + i + ' { height: 9px }', 1); const e = document.createElement('p'); e.className = 'stay' + i; root.append(e); is('its height', getComputedStyle(e).height, '9px'); }", 30);
+    // (Not a child of the root itself: whichever comes there has all of its children made anew.)
+    try countOf(tree, "five of a tree", "for (let i = 0; i < 5; i++) { inner.insertRule('.stay' + i + ' { height: 9px; display: block }', 1); const e = document.createElement('i'); e.className = 'stay' + i; root.querySelector('p').append(e); is('its height', getComputedStyle(e).height, '9px'); }", 30);
 }
 
 test "bst598 edited rules: a rule and the element that it is for come one after another, and no other element is resolved" {
