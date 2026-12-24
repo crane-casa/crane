@@ -2264,6 +2264,27 @@ test "the pseudo-elements of a size container are in it (GitHub #1046)" {
     try testing.expectError(error.NoBox, f.rect(pseudo));
 }
 
+test "a list in what becomes a size container, read before the report that says so: the ::before of its row has no size yet, and has it once the container's is said (GitHub #1046)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const around = try f.tree.element(body, "div", sized(test_tree.block(), 200, null));
+    const list = try f.tree.element(around, "div", test_tree.block());
+    const row = try f.tree.element(list, "div", test_tree.block());
+    const pseudo = try f.tree.pseudo(row, .before, "X", test_tree.inlineBlock());
+    f.tree.at(pseudo).of_container = 50;
+    try f.start();
+    try f.expectWhole();
+    // In this order: the list's level asks its row for its style, which is the
+    // one that it had.
+    try addRow(&f, list, 3);
+    f.restyled(row);
+    f.tree.at(around).style = sizeContainer(200);
+    f.restyled(around);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 100), (try f.rect(pseudo)).width);
+}
+
 test "a pass that the source finds outdated is made again, whole (GitHub #1046)" {
     var f = try Fixture.init();
     defer f.deinit();
