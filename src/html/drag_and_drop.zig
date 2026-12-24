@@ -154,8 +154,7 @@ pub fn pressed(pointer: *Pointer, candidate: ?*Instance) void {
 pub fn moved(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) bool {
     if (pointer.drag) |operation| {
         operation.modifiers = modifiers;
-        pointer.hit = Weak.of(hit);
-        if (nodeDocument(hit)) |document| pointer.hit_document = Weak.of(document);
+        pointer.placeOver(hit);
         iterate(operation, false);
         return true;
     }
@@ -274,8 +273,7 @@ fn start(pointer: *Pointer, candidate: *Instance, hit: *Instance, modifiers: Mod
     user_input.suppressPointerStream(pointer, modifiers);
     // The move that began the drag put the pointer over `hit`: the first
     // immediate user selection.
-    pointer.hit = Weak.of(hit);
-    if (nodeDocument(hit)) |document| pointer.hit_document = Weak.of(document);
+    pointer.placeOver(hit);
     // 11. "Initiate the drag-and-drop operation": the pointer's moves are
     // the operation's from now on; its first iteration runs at once, the
     // next every 350ms.

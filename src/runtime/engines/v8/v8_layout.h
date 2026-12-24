@@ -14,6 +14,7 @@
 // One entry a line; `value` is a decimal or 0x integer.
 
 // v8-function-callback.h, FunctionCallbackInfo<T>: indexes into values_, eight bytes each.
+CRANE_V8_FRAME(new_target_index, -1, kNewTargetIndex)
 CRANE_V8_FRAME(argc_index, 0, kArgcIndex)
 CRANE_V8_FRAME(frame_type_index, 2, kFrameTypeIndex)
 CRANE_V8_FRAME(isolate_index, 5, kIsolateIndex)

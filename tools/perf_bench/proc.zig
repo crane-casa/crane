@@ -70,6 +70,11 @@ pub const Usage = struct {
     /// `ri_cycles`); 0 where it does not (Linux), as `instructions`.
     cycles: u64,
     footprint: u64,
+    /// macOS: the pages the process holds that `footprint` leaves out, those it
+    /// gave back in a way that lets the system take them and that it may be
+    /// using again (proc_darwin.zig `reusableOf`, GitHub #901). Null where the
+    /// host has no such pages, or does not say.
+    reusable: ?u64 = null,
     resident: u64,
     /// #692, the OS's waiting counters (Linux, /proc/<pid>/stat): user and
     /// system CPU apart (`cpu_ns` is their sum), and page faults, minor and
@@ -271,6 +276,26 @@ pub const Reading = struct {
     pub fn footprint(r: *const Reading) u64 {
         var t: u64 = 0;
         for (r.all()) |u| t += u.footprint;
+        return t;
+    }
+
+    /// The instructions the set has retired since it was launched: each
+    /// process's own (macOS) or the launch's counters (Linux); 0 where the
+    /// host counts neither.
+    pub fn launchInstructions(r: *const Reading) u64 {
+        var t: u64 = r.counted.instructions;
+        for (r.all()) |u| t += u.instructions;
+        return t;
+    }
+
+    /// The most the set can hold: its footprint and the reusable pages beside
+    /// it. What it does hold lies between the two: a reusable page is either
+    /// free, and the system's to take, or in use again and not counted. Null
+    /// when a member's are not known.
+    pub fn held(r: *const Reading) ?u64 {
+        if (r.count == 0) return null;
+        var t: u64 = 0;
+        for (r.all()) |u| t += u.footprint + (u.reusable orelse return null);
         return t;
     }
 
@@ -593,6 +618,39 @@ test "the kernel's high-water mark of this process's footprint: a spike between 
     try testing.expectEqual(@as(?u64, again.peak_interval), r.peakInterval());
     r.usages[0].peak_interval = 0;
     try testing.expectEqual(@as(?u64, null), r.peakInterval());
+}
+
+test "a page given back and written again: the footprint leaves it out, the most the process can hold does not (GitHub #901)" {
+    if (builtin.os.tag != .macos) return error.SkipZigTest;
+    const me: i32 = @intCast(std.c.getpid());
+    const size = 64 << 20;
+    const mem = try std.heap.page_allocator.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_min), size);
+    defer std.heap.page_allocator.free(mem);
+    const now = struct {
+        fn reading(pid: i32) !Reading {
+            var r: Reading = .{ .count = 1 };
+            r.usages[0] = usageOf(pid) orelse return error.TestUnexpectedResult;
+            return r;
+        }
+    }.reading;
+    @memset(mem, 0xa5);
+    const written = try now(me);
+    // As macOS's malloc gives a freed block's pages back, and takes them again.
+    try testing.expectEqual(@as(c_int, 0), std.c.madvise(mem.ptr, size, std.c.MADV.FREE_REUSABLE));
+    @memset(mem, 0x5a);
+    std.mem.doNotOptimizeAway(mem[size - 1]);
+    const again = try now(me);
+    // All 64 MiB are in use, and the footprint has lost them (32: the test's
+    // process may move a little on its own).
+    try testing.expect(again.footprint() + (32 << 20) <= written.footprint());
+    try testing.expect(again.held().? + (32 << 20) >= written.held().?);
+    try testing.expect(again.held().? >= again.footprint() + (32 << 20));
+    // A set with a member that does not say has no such figure.
+    var two = again;
+    two.usages[1] = again.usages[0];
+    two.usages[1].reusable = null;
+    two.count = 2;
+    try testing.expectEqual(@as(?u64, null), two.held());
 }
 
 test "a set: the root and its descendants, with no pid twice" {

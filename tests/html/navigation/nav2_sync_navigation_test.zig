@@ -169,8 +169,7 @@ test "a traversal's activation drops the navigable's pending entries, and their 
     try testing.expect(h.finalizeSameDocument(top, nav.entry, nav.replaces) == null);
     try testing.expectEqual(@as(usize, 1), h.entryCount(top));
     try testing.expectEqual(@as(u32, 0), h.current_step);
-    // The view is written from the history again.
-    h.updateViews();
+    // The view reads the listed history again.
     try testing.expectEqual(@as(u32, 1), h.historyView(top).length);
 }
 
@@ -266,9 +265,9 @@ test "a finalize that jumps a waiting traversal (14.1) lists its entry, but the 
     const at_1 = h.entryAt(frame, 1).?.id;
     // A traversal to step 1 waits for its change jobs: the frame changes;
     // every view is held.
+    h.holdAllViews();
     h.beginApply(9, 1);
     h.setCurrentEntry(frame, at_1);
-    h.holdAllViews();
     // Meanwhile the frame navigates to #3: its own document's view is written
     // as the synchronous steps write it; the held others are not.
     const nav = try h.navigateSameDocument(frame, "about:srcdoc#3", .null, .push, null);
@@ -308,7 +307,6 @@ test "a pending entry is its navigable's current one in the views, even while a 
     // released) and has not reached its step 20.
     h.beginApply(3, 0);
     h.setCurrentEntry(top, base);
-    h.updateViews();
     try testing.expectEqual(base, h.apiCurrentView(top).?.id);
     var ids: std.ArrayListUnmanaged(u64) = .empty;
     defer ids.deinit(testing.allocator);
@@ -338,9 +336,9 @@ test "a same-document navigation while an apply runs does not settle it (E flipp
     try single(&h);
     try h.addChildInitialEntry(frame, top, "about:srcdoc", null, "http://x.test", .{});
     try h.commitSameDocument(frame, "about:srcdoc#1", .null, .push, null);
+    h.holdAllViews();
     h.beginApply(4, 0);
     h.setCurrentEntry(frame, h.entryAt(frame, 0).?.id);
-    h.holdAllViews();
     const nav = try h.navigateSameDocument(top, "http://x.test/p#t", .null, .push, null);
     try testing.expect(h.isApplying(4));
     try testing.expectEqual(@as(u32, 1), h.current_step);

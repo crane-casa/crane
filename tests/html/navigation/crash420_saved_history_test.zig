@@ -40,7 +40,8 @@ fn crashedHistory() !joint.JointHistory {
 }
 
 fn keyOf(h: *joint.JointHistory, url: []const u8) [36]u8 {
-    for (h.entries.items) |entry| if (std.mem.eql(u8, entry.url, url)) return entry.api_key;
+    var all = h.entries.all();
+    while (all.next()) |entry| if (std.mem.eql(u8, entry.url, url)) return entry.api_key;
     return @splat(0);
 }
 
@@ -110,7 +111,8 @@ test "restored afresh, the current entry has no classic state and a new navigati
     try testing.expectEqualSlices(u8, &keyOf(&crashed, "http://a.test/one.html"), &keyOf(&h, "http://a.test/one.html"));
     try testing.expectEqualSlices(u8, &keyOf(&crashed, "http://a.test/three.html"), &keyOf(&h, "http://a.test/three.html"));
     // Its document state is its own now.
-    for (h.entries.items) |entry| {
+    var all = h.entries.all();
+    while (all.next()) |entry| {
         if (entry.id == two.id) continue;
         try testing.expect(entry.document_state != two.document_state);
     }

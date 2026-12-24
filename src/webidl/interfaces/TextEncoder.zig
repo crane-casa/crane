@@ -210,6 +210,7 @@ pub const TextEncoder = struct {
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_encode = TextEncoderImpl.direct_encode;
+    pub const direct_encodeInto = TextEncoderImpl.direct_encodeInto;
 
     /// WebIDL [NewObject] operations: a new platform object per call, which
     /// the binding frees itself when it cannot wrap it.

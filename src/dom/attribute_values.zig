@@ -1150,7 +1150,9 @@ fn create(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}!*V
     const memory = allocator.rawAlloc(total, .of(Value), @returnAddress()) orelse return error.OutOfMemory;
     const value: *Value = @ptrCast(@alignCast(memory));
     value.* = .{ .references = 1, .len_and_flags = @as(u32, @intCast(bytes.len)) | ValueId.flagsOf(bytes) };
-    @memcpy(memory[@sizeOf(Value)..total], bytes);
+    const kept = memory[@sizeOf(Value)..total];
+    // Most values are a few bytes, which take fewer instructions than the call that copies them.
+    if (bytes.len <= Words.most) _ = Words.copy(kept.ptr, bytes.ptr, bytes.len) else @memcpy(kept, bytes);
     return value;
 }
 

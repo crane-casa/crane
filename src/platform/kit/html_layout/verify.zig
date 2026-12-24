@@ -69,7 +69,7 @@ const Check = struct {
             return self.say("box of node {d} where the whole layout has node {d}", .{ a.node.id, b.node.id });
         if (a.kind != b.kind or a.replaced != b.replaced or a.out_of_flow != b.out_of_flow or a.html_role != b.html_role)
             return self.say("node {d}: kind {s}/{s}/{s}, the whole layout {s}/{s}/{s}", .{ node, @tagName(a.kind), @tagName(a.replaced), @tagName(a.out_of_flow), @tagName(b.kind), @tagName(b.replaced), @tagName(b.out_of_flow) });
-        if (!style_mod.sameStyle(a.style, b.style)) return self.say("node {d}: a stale style", .{node});
+        if (!style_mod.sameStyle(a.style, b.style)) return self.say("node {d}: a stale style ({s})", .{ node, style_mod.firstDifference(a.style, b.style) });
         if (a.node.id != 0) {
             if (self.a.of(a.node) != ia) return self.say("node {d}: its box is not the one the node maps to", .{node});
         }

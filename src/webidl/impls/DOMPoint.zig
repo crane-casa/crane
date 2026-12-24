@@ -29,7 +29,16 @@ pub const ImplError = error{
 };
 
 /// Implementation-specific data: none - the point is DOMPointReadOnly's.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// runtime.VTable.ends_plainly: nothing of its own.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{});
+        }
+        return true;
+    }
+};
 
 /// Initialize instance: a DOMPointReadOnly's state first, through its
 /// interface (the point (0, 0, 0, 1)).

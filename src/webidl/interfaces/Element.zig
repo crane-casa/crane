@@ -2033,6 +2033,7 @@ pub const Element = struct {
     pub const direct_append = mixins.ParentNode.direct_append;
     pub const direct_replaceChildren = mixins.ParentNode.direct_replaceChildren;
     pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
+    pub const direct_querySelectorAll = mixins.ParentNode.direct_querySelectorAll;
     pub const direct_before = mixins.ChildNode.direct_before;
     pub const direct_after = mixins.ChildNode.direct_after;
     pub const direct_replaceWith = mixins.ChildNode.direct_replaceWith;
@@ -2504,5 +2505,16 @@ pub const Element = struct {
         .call_pseudo = false, // ElementImpl.call_pseudo is a NotImplemented stub
         .call_removeAttributeNS = @hasDecl(ElementImpl, "call_removeAttributeNS"),
         .call_checkVisibility = @hasDecl(ElementImpl, "call_checkVisibility"),
+    };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_classList", "DOMTokenList", "class_list_object", "class_list", 2 },
+        .{ "get_attributes", "NamedNodeMap", "attributes_object", "named_node_map", 3 },
+        .{ "get_part", "DOMTokenList", "part_object", "part", 6 },
     };
 };

@@ -263,7 +263,6 @@ pub fn redactUrlForLogging(arena: Allocator, value: []const u8) Allocator.Error!
     // URL serializer 1: the scheme and ":".
     try out.appendSlice(arena, record.scheme());
     try out.append(arena, ':');
-    const opaque_path = record.path == .opaque_path;
     if (record.host) |host| {
         // 2: "//", (no credentials: url.username = url.password = ''), the
         // host serialized, and ":" and the port when there is one.
@@ -272,19 +271,9 @@ pub fn redactUrlForLogging(arena: Allocator, value: []const u8) Allocator.Error!
         try out.appendSlice(arena, serialized);
         if (record.port) |port| try out.print(arena, ":{d}", .{port});
     }
-    switch (record.path) {
-        .opaque_path => |p| try out.appendSlice(arena, p),
-        .segments => |*segments| {
-            const list = segments.toSlice();
-            // 3: no host, a path of more than one segment whose first is
-            // empty: "/." first.
-            if (record.host == null and !opaque_path and list.len > 1 and list[0].len == 0) try out.appendSlice(arena, "/.");
-            for (list) |segment| {
-                try out.append(arena, '/');
-                try out.appendSlice(arena, segment);
-            }
-        },
-    }
+    // 3: no host, a path of more than one segment whose first is empty: "/." first.
+    if (record.host == null and !record.has_opaque_path and std.mem.startsWith(u8, record.path(), "//")) try out.appendSlice(arena, "/.");
+    try out.appendSlice(arena, record.path());
     // 5: the query; `if (url.search) url.search = '?REDACTED'` - an empty
     // query's search is "", which is left as it is.
     if (record.query()) |q| {

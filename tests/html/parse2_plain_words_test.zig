@@ -107,11 +107,15 @@ fn listener() !void {
     defer page.close();
     const first = try furnish(page, "'<p onclick=\"1\"><b>x</b></p><p><b>y</b></p>'");
     try testing.expect(first.hasEventListenerBlock());
-    try expectWords(only(.rare), first, "a p with an event handler content attribute");
-    try dropped(page, 6, 1);
+    try expectWords(.empty, first, "a p with an event handler content attribute");
+    try dropped(page, 6, 0);
+    // With something rare beside it, a name of its own here, all of that is its chain's.
+    const named = try furnish(page, "'<iframe onload=\"1\"></iframe><p>y</p>'");
+    try testing.expect(named.hasEventListenerBlock());
+    try testing.expect(plain_teardown.refusedBy(named).count() != 0);
 }
 
-test "a node with an event listener goes through its chain" {
+test "a node with an event listener is freed the plain way, and through its chain where more is rare of it" {
     try h.onFreshThread(listener);
 }
 

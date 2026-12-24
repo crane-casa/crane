@@ -660,7 +660,12 @@ pub fn lookAtChanges(loop: *EventLoop) void {
         while (frames.changed.pop()) |one| {
             const document = one.document;
             if (runtime.SlabAllocator.generationOf(document) != one.generation) continue;
-            if (instance_lifecycle.isCleanupStarted(document) or !document.ctx.hasEngine()) continue;
+            // Its frame went, or was navigated, in the very task that changed it, or the back/forward cache has it: no update comes
+            // for it, whatever waits in it, and there is nothing to look for. The watch stays for one that is shown yet.
+            if (whereShown(document) == null) {
+                if (!instance_lifecycle.isCleanupStarted(document)) dom_mod.refcount.watchRendering(document, true);
+                continue;
+            }
             switch (update_the_rendering.look(document)) {
                 .work => askForFrame(document, false, frames.changed_ns),
                 .nothing => dom_mod.refcount.watchRendering(document, true),
@@ -670,17 +675,29 @@ pub fn lookAtChanges(loop: *EventLoop) void {
     }
 }
 
+/// Where a document is shown: the window that has it, and the navigable of that.
+const ShownAt = struct { window: *runtime.Instance, navigable_id: u64 };
+
+/// Where `document` is shown: it is the active document of a navigable. Null for one that no update of the rendering is for
+/// (HTML 8.1.7.3 "update the rendering" goes over the documents that are fully active): its frame was removed or navigated, or
+/// it is being torn down, or its realm ended.
+fn whereShown(document: *runtime.Instance) ?ShownAt {
+    if (instance_lifecycle.isCleanupStarted(document) or !document.ctx.hasEngine()) return null;
+    const window = Context.realmWindow(document.ctx) orelse return null;
+    const navigable = Context.realmNavigable(document.ctx, window) orelse return null;
+    if (navigable.active_document != @as(?*anyopaque, @ptrCast(document))) return null;
+    return .{ .window = window, .navigable_id = navigable.id };
+}
+
 /// `since`: the moment from which the frame is due, when that is before now.
 fn askForFrame(document: *runtime.Instance, event_timing_only: bool, since: ?i64) void {
-    // A document being torn down, or whose realm ended, has no next frame.
     if (instance_lifecycle.isCleanupStarted(document)) return;
     const realm = document.ctx;
     if (!realm.hasEngine()) return;
     const frames = framesOf(realm) orelse return;
     if (isAskedFor(frames, document, event_timing_only)) return;
-    const window = Context.realmWindow(realm) orelse return;
-    const navigable = Context.realmNavigable(realm, window) orelse return;
-    if (navigable.active_document != @as(?*anyopaque, @ptrCast(document))) return;
+    // A document that is shown nowhere has no next frame.
+    const shown = whereShown(document) orelse return;
     retireRequests(frames);
     for (frames.requests.items) |*request| {
         if (request.document.document == document) {
@@ -693,9 +710,9 @@ fn askForFrame(document: *runtime.Instance, event_timing_only: bool, since: ?i64
         }
     }
     frames.requests.append(frames.allocator, .{ .asked_in = frames.frame_number, .event_timing_only = event_timing_only, .document = .{
-        .navigable_id = navigable.id,
-        .window = window,
-        .window_generation = runtime.SlabAllocator.generationOf(window),
+        .navigable_id = shown.navigable_id,
+        .window = shown.window,
+        .window_generation = runtime.SlabAllocator.generationOf(shown.window),
         .document = document,
         .document_generation = runtime.SlabAllocator.generationOf(document),
         .realm = realm,

@@ -52,6 +52,7 @@ const support = @import("protocol_support.zig");
 const realm_finalizers = @import("realm_finalizers.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 const context_manager = @import("context_manager.zig");
+const held_objects = @import("held_objects.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const realm_entry = @import("realm_entry.zig");
@@ -107,6 +108,7 @@ pub const Inspector = struct {
             .quit_message_loop_on_pause = quitMessageLoopOnPause,
             .default_context = defaultContext,
             .value_subtype = valueSubtype,
+            .held_subtype = heldSubtype,
             .description = description,
             .any_interface = anyInterface,
         };
@@ -411,10 +413,23 @@ fn valueSubtype(host: ?*anyopaque, instance: *anyopaque) callconv(.c) ?[*:0]cons
     const inspector = inspectorOfHost(host) orelse return null;
     const client = inspector.client orelse return null;
     const steps = client.valueSubtype orelse return null;
-    const subtype = steps(client.host, @ptrCast(@alignCast(instance))) orelse return null;
-    // The protocol's subtypes, as static NUL-terminated text.
+    return subtypeText(steps(client.host, @ptrCast(@alignCast(instance))));
+}
+
+/// The same of a held object, which has no instance (held_objects.zig): the
+/// host's answer for its interface (engine.InspectorClient.interfaceSubtype).
+fn heldSubtype(host: ?*anyopaque, object: *ffi.Object) callconv(.c) ?[*:0]const u8 {
+    const inspector = inspectorOfHost(host) orelse return null;
+    const client = inspector.client orelse return null;
+    const steps = client.interfaceSubtype orelse return null;
+    return subtypeText(steps(client.host, held_objects.interfaceOf(inspector.isolate, object) orelse return null));
+}
+
+/// One of the protocol's subtypes, as static NUL-terminated text.
+fn subtypeText(subtype: ?[]const u8) ?[*:0]const u8 {
+    const text = subtype orelse return null;
     inline for (.{ "node", "array", "error", "blob", "trustedtype" }) |known| {
-        if (std.mem.eql(u8, subtype, known)) return known;
+        if (std.mem.eql(u8, text, known)) return known;
     }
     return null;
 }

@@ -644,8 +644,17 @@ pub const WptServer = struct {
         const io = host.io();
         const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", self.port) catch return false;
         const stream = address.connect(io, .{ .mode = .stream }) catch return false;
-        stream.close(io);
-        return true;
+        defer stream.close(io);
+        return !connectedToItself(stream, address);
+    }
+
+    /// Whether `stream`, a connection to `asked`, is its own other end. Where
+    /// nothing listens on a port, the kernel may give the probe that very
+    /// port as its own, and TCP then connects it to itself (GitHub #969): no
+    /// server answered.
+    fn connectedToItself(stream: std.Io.net.Stream, asked: std.Io.net.IpAddress) bool {
+        // A connected socket's address is its own end's.
+        return stream.socket.address.eql(&asked);
     }
 
     /// Stop the WPT server - but ONLY one we spawned ourselves.
@@ -881,6 +890,9 @@ const HeldPort = struct {
     }
 };
 
+/// The tests' alone: the runner itself is built without it.
+const loopback_listener = @import("loopback_listener");
+
 /// Listen on `port`, which the test holds (`HeldPort`) or which something else
 /// listens on already: then it fails, as a server's bind does.
 fn listenOn(port: u16) !std.Io.net.Server {
@@ -962,6 +974,27 @@ test "a lockfile naming a dead process is cleared" {
     try std.testing.expect(!try server.checkExistingServer());
     try std.testing.expect(server.pid == null);
     try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, LOCKFILE_NAME, .{}));
+}
+
+test "a probe that the kernel connected to itself found no server (GitHub #969)" {
+    // The kernel picks the probe's port; here its socket is bound to the port it asks.
+    const loopback: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(0) };
+    const socket = try loopback.bind(std.testing.io, .{ .mode = .stream });
+    if (loopback_listener.connectFrom(socket, socket.address)) |itself| {
+        defer loopback_listener.resetClose(itself);
+        try std.testing.expect(WptServer.connectedToItself(itself, socket.address));
+    } else |err| {
+        // macOS makes no such connection, so no probe there meets one.
+        try std.testing.expectEqual(error.OwnAddress, err);
+        try std.testing.expect(@import("builtin").os.tag.isDarwin());
+    }
+
+    var listener = try listenAnywhere();
+    defer listener.deinit(std.testing.io);
+    const asked = listener.socket.address;
+    const answered = try asked.connect(std.testing.io, .{ .mode = .stream });
+    defer answered.close(std.testing.io);
+    try std.testing.expect(!WptServer.connectedToItself(answered, asked));
 }
 
 test "no lockfile and nothing on the port means no server to adopt" {

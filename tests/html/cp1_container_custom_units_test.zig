@@ -14,6 +14,8 @@ fn run(script: []const u8) !void {
         \\globalThis.sheet = document.createElement('style'); document.head.appendChild(sheet);
         \\globalThis.equal = (actual, expected, label) => { if (actual !== expected) throw Error(label + ': expected ' + expected + ', got ' + actual); };
         \\globalThis.register = (syntax, initialValue) => CSS.registerProperty({name:'--cq',syntax,initialValue,inherits:false});
+        \\// The computed value of a size or a margin: its resolved one is the box's, in px (CSSOM 9).
+        \\globalThis.computed = name => String(target.computedStyleMap().get(name));
         \\globalThis.custom = () => getComputedStyle(target).getPropertyValue('--cq').trim();
     );
     try page.run(script);
@@ -142,7 +144,7 @@ test "cp1 pending selected length retains geometry and unused branches do not ta
 fn selectedPending() !void {
     try run(
         \\target.style.margin = 'random-item(fixed 0, 2cqw, 3px)';
-        \\for (const side of ['Top','Right','Bottom','Left']) equal(getComputedStyle(target)['margin' + side], '2cqw', 'selected length ' + side);
+        \\for (const side of ['top','right','bottom','left']) equal(computed('margin-' + side), '2cqw', 'selected length ' + side);
         \\target.style.margin = 'random-item(fixed 1, calc(sign(2cqw - 10px) * 1px), 3px)';
         \\for (const side of ['Top','Right','Bottom','Left']) equal(getComputedStyle(target)['margin' + side], '3px', 'unused input ' + side);
     );
@@ -160,7 +162,7 @@ fn unregisteredPending() !void {
         \\equal(getComputedStyle(target).fontSize, '7px', 'custom lower font');
         \\target.style.setProperty('--cq', 'random-item(fixed 0, 2cqw, 3px)');
         \\equal(custom(), '2cqw', 'unregistered selected text');
-        \\equal(getComputedStyle(target).width, '2cqw', 'selected custom geometry');
+        \\equal(computed('width'), '2cqw', 'selected custom geometry');
         \\equal(getComputedStyle(target).fontSize, '14px', 'selected custom nongeometry skips');
     );
 }

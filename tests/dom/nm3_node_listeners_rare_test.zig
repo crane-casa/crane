@@ -8,8 +8,9 @@
 //!
 //! - the list's address is a slot of the node's rare block
 //!   (dom.node_rare_data's `event_listeners`), there only once the node
-//!   has a listener, an event handler or a watching owner - a 16-byte block
-//!   for a node with nothing else rare. Gecko keeps a node's listener
+//!   has a listener, an event handler or a watching owner - and of a node
+//!   with nothing else rare it is that word itself, with no block (lane
+//!   evt657 round 19; it was a 16-byte block). Gecko keeps a node's listener
 //!   manager in its slots the same way (nsINode::mSlotsOrListenerManager,
 //!   nsSlots::mListenerManager); Blink and WebKit pay a word in every
 //!   EventTarget (EventTarget::data_; WeakPtrImplWithEventTargetData);
@@ -149,7 +150,7 @@ test "each level of a node's chain has its live bit in the NodeBase, and Node's 
 // The list
 // ============================================================================
 
-test "a node with no listener has no rare block; its first event handler makes a 16-byte one" {
+test "a node has no rare block for its first event handler, nor without one; with the next rare thing it has one for both" {
     if (comptime !in_rare) return error.ListenersNotInTheRareBlock;
     var page: Page = undefined;
     try page.open(testing.allocator);
@@ -165,11 +166,17 @@ test "a node with no listener has no rare block; its first event handler makes a
     try testing.expectEqual(@as(usize, 0), base.rare.blockBytes());
 
     try dom.event_handlers.setRaw(div, "click", raw("1"));
-    try testing.expectEqual(@as(usize, 16), base.rare.blockBytes());
-    try testing.expectEqual(@as(usize, 1), base.eventListeners().len());
-    try testing.expect(dom.event_handlers.hasListeners(div));
-    try testing.expect(dom.event_listener_types.hasListenersOfType(div, "click"));
-    try testing.expect(!dom.event_listener_types.hasListenersOfType(div, "input"));
+    try testing.expectEqual(@as(usize, 0), base.rare.blockBytes());
+    try testing.expect(!base.rare.isEmpty() and rare_data.hasListenersAlone(base.rare));
+    for (0..2) |beside| {
+        try testing.expectEqual(@as(usize, 1), base.eventListeners().len());
+        try testing.expect(dom.event_handlers.hasListeners(div));
+        try testing.expect(dom.event_listener_types.hasListenersOfType(div, "click"));
+        try testing.expect(!dom.event_listener_types.hasListenersOfType(div, "input"));
+        if (beside != 0) break;
+        try rare_data.putBytes(base.rareContext(), &base.rare, .nonce, "n");
+        try testing.expectEqual(@as(usize, 32), base.rare.blockBytes());
+    }
 }
 
 test "the list keeps its listeners while the rare block and its own block grow and move" {
@@ -185,8 +192,8 @@ test "the list keeps its listeners while the rare block and its own block grow a
     const rare_block = base.rare.block();
     const first_list = base.eventListeners().header;
 
-    // Other rare fields: the rare block grows past its one slot and moves
-    // (16 -> 32 bytes at the second field, 32 -> 64 at the fourth).
+    // Other rare fields: the list goes into the rare block that the second
+    // field makes, of 32 bytes, which moves at the fourth (32 -> 64).
     try base.setStaticNodeName("EMBED");
     try testing.expect(base.rare.block() != rare_block);
     try testing.expectEqual(@as(usize, 32), base.rare.blockBytes());
