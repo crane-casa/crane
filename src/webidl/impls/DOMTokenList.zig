@@ -80,6 +80,107 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
     return Accessor.get(instance);
 }
 
+/// The lists that an element keeps for the page - its classList, its relList, its part - which have no instance and no state
+/// (codegen held_results.zig, "Kept objects"; GitHub #945): the views that its table names.
+pub const kept_class = KeptList("class");
+pub const kept_rel = KeptList("rel");
+pub const kept_part = KeptList("part");
+
+/// The members of the list that an element keeps of its attribute `name`: functions of the element, each the member of its name
+/// without `kept_` of a list with an instance. The direct ones are of the node; `{}` says that the attribute has none of that name.
+fn KeptList(comptime name: []const u8) type {
+    return struct {
+        const of_class = std.mem.eql(u8, name, "class");
+
+        /// The list for the functions below that take one.
+        fn listOf(element: *runtime.Instance) InternalState {
+            return .{ .allocator = element.ctx.allocator, .element = element, .attr_name = runtime.DOMString.initInterned(name), .of_class = of_class };
+        }
+
+        pub fn kept_get_length(element: *runtime.Instance) anyerror!u32 {
+            return lengthOf(&listOf(element), element);
+        }
+
+        pub fn kept_get_value(element: *runtime.Instance) anyerror!runtime.DOMString {
+            return valueOf(&listOf(element), element);
+        }
+
+        pub fn kept_set_value(element: *runtime.Instance, value: runtime.DOMString) anyerror!void {
+            try interfaces.Element.call_setAttributeNS(element, null, runtime.DOMString.initInterned(name), .{ .domstring = value });
+        }
+
+        pub fn kept_call_item(element: *runtime.Instance, index: u32) anyerror!?runtime.DOMString {
+            return itemOf(&listOf(element), element, index);
+        }
+
+        pub fn kept_call_contains(element: *runtime.Instance, token: runtime.DOMString) anyerror!bool {
+            return containsOf(&listOf(element), element, token);
+        }
+
+        pub fn kept_call_add(element: *runtime.Instance, tokens: []const runtime.DOMString) anyerror!void {
+            var list = listOf(element);
+            return addTo(&list, element, tokens);
+        }
+
+        pub fn kept_call_remove(element: *runtime.Instance, tokens: []const runtime.DOMString) anyerror!void {
+            var list = listOf(element);
+            return removeFrom(&list, element, tokens);
+        }
+
+        pub fn kept_call_toggle(element: *runtime.Instance, token: runtime.DOMString, force: webidl.Opt(bool)) anyerror!bool {
+            var list = listOf(element);
+            return toggleIn(&list, element, token, force);
+        }
+
+        pub fn kept_call_replace(element: *runtime.Instance, token: runtime.DOMString, newToken: runtime.DOMString) anyerror!bool {
+            var list = listOf(element);
+            return replaceIn(&list, element, token, newToken);
+        }
+
+        pub fn kept_call_supports(element: *runtime.Instance, token: runtime.DOMString) anyerror!bool {
+            return isSupported(supportedTokens(element, name), token);
+        }
+
+        /// The token set, as `readForDirect` reads a list's.
+        inline fn read(element: *const dom.NodeBase, set: *TokenSet) error{AskGeneric}!void {
+            const attributes = dom.element_data.ofElement(element);
+            const value = value: {
+                if (comptime of_class) break :value attributes.classAttributeId();
+                const index = attributes.indexOfStatic(comptime dom.attribute_names.comptimeLocalId(name)) orelse break :value .empty;
+                break :value attributes.recordedValueIdAt(index);
+            };
+            set.readValue(value, attributes.scope) catch return error.AskGeneric;
+        }
+
+        pub fn kept_direct_length(element: *const dom.NodeBase) error{AskGeneric}!u32 {
+            var set: TokenSet = .{};
+            try read(element, &set);
+            return @intCast(set.ids.len);
+        }
+
+        /// As `direct_value`: BORROWED from the element's attribute.
+        pub fn kept_direct_value(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+            const attributes = dom.element_data.ofElement(element);
+            // Not the class that selectors see: an SVG animation may give the element another.
+            if (comptime of_class) return attributes.classAttributeValue();
+            const index = attributes.indexOfStatic(comptime dom.attribute_names.comptimeLocalId(name)) orelse return "";
+            return attributes.valueAt(index) orelse "";
+        }
+
+        pub fn kept_direct_contains(element: *const dom.NodeBase, token: *dom.CallText) error{AskGeneric}!bool {
+            var set: TokenSet = .{};
+            try read(element, &set);
+            return set.indexOf(token.bytes()) != null;
+        }
+
+        // The writers are of a class list, as those of a list with an instance are.
+        pub const kept_direct_add = if (of_class) addClasses else {};
+        pub const kept_direct_remove = if (of_class) removeClasses else {};
+        pub const kept_direct_toggle = if (of_class) toggleClass else {};
+        pub const kept_direct_replace = if (of_class) replaceClass else {};
+    };
+}
+
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
@@ -121,27 +222,39 @@ fn associateWithAttribute(list: *runtime.Instance, element: *runtime.Instance, l
     const internal = getInternal(list) orelse return error.InvalidState;
     const name = try runtime.DOMString.initDupe(internal.allocator, local_name);
     setElement(list, element, name);
+    internal.supported_tokens = supportedTokens(element, local_name);
+}
+
+/// The supported tokens of `element`'s attribute `local_name` (DOM 7.1: "a set of supported tokens" that a specification can define
+/// for a token list's associated attribute); null for one that defines none.
+fn supportedTokens(element: *runtime.Instance, local_name: []const u8) ?[]const []const u8 {
     // HTML 2.5.8: the blocking attribute's supported tokens are the possible
     // blocking tokens. DOM validation ASCII-lowercases its input.
     if (std.mem.eql(u8, local_name, "blocking") and
         (element.stateAs(interfaces.HTMLScriptElement.State) != null or
             element.stateAs(interfaces.HTMLLinkElement.State) != null or
-            element.stateAs(interfaces.HTMLStyleElement.State) != null))
-    {
-        internal.supported_tokens = &.{"render"};
-    } else if (std.mem.eql(u8, local_name, "rel") and element.stateAs(interfaces.HTMLLinkElement.State) != null) {
-        // HTML link types this engine fetches, and expect, whose internal
-        // resource link this engine processes (HTMLLinkElement's
-        // processExpect: render-blocking until the target element is
-        // parsed; html/dom/render-blocking/link-rel-expect-supported.html,
-        // Safari 27.2 passes). Other supported rel tokens are a separate
-        // link-type feature, not implied by token syntax.
-        internal.supported_tokens = &.{ "stylesheet", "preload", "modulepreload", "prefetch", "expect" };
-    } else if (std.mem.eql(u8, local_name, "sandbox") and element.stateAs(interfaces.HTMLIFrameElement.State) != null) {
-        // HTML 4.8.5: the sandbox attribute's supported tokens are its
-        // allowed values the user agent supports.
-        internal.supported_tokens = &dom.sandboxing.supported_tokens;
-    }
+            element.stateAs(interfaces.HTMLStyleElement.State) != null)) return &.{"render"};
+    // HTML link types this engine fetches, and expect, whose internal
+    // resource link this engine processes (HTMLLinkElement's
+    // processExpect: render-blocking until the target element is
+    // parsed; html/dom/render-blocking/link-rel-expect-supported.html,
+    // Safari 27.2 passes). Other supported rel tokens are a separate
+    // link-type feature, not implied by token syntax.
+    if (std.mem.eql(u8, local_name, "rel") and element.stateAs(interfaces.HTMLLinkElement.State) != null)
+        return &.{ "stylesheet", "preload", "modulepreload", "prefetch", "expect" };
+    // HTML 4.6.1 and 4.10.3, SVG 2 16.4.1: of the link types allowed on
+    // these, those that change how the hyperlink is followed or the form
+    // submitted (HTMLIFrameElement's followHyperlink, html.forms.targetPolicy).
+    if (std.mem.eql(u8, local_name, "rel") and
+        (element.stateAs(interfaces.HTMLAnchorElement.State) != null or
+            element.stateAs(interfaces.HTMLAreaElement.State) != null or
+            element.stateAs(interfaces.HTMLFormElement.State) != null or
+            element.stateAs(interfaces.SVGAElement.State) != null)) return &.{ "noreferrer", "noopener", "opener" };
+    // HTML 4.8.5: the sandbox attribute's supported tokens are its
+    // allowed values the user agent supports.
+    if (std.mem.eql(u8, local_name, "sandbox") and element.stateAs(interfaces.HTMLIFrameElement.State) != null)
+        return &dom.sandboxing.supported_tokens;
+    return null;
 }
 
 /// Deinitialize instance
@@ -164,9 +277,14 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// Getter for length
 /// Spec: https://dom.spec.whatwg.org/#dom-domtokenlist-length
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-    const internal = getInternal(instance) orelse return 0;
+    return lengthOf(getInternal(instance) orelse return 0, instance);
+}
+
+// In the functions named `...Of`, `owner` is an object of the list's realm, for its memory: the list, or the element that keeps it.
+
+fn lengthOf(internal: *const InternalState, owner: *runtime.Instance) !u32 {
     var set: TokenSet = .{};
-    try set.read(internal, instance);
+    try set.read(internal, owner);
     return @intCast(set.ids.len);
 }
 
@@ -175,13 +293,16 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 /// not the token set re-serialized (`class="a  b"` reads back "a  b").
 /// Spec: https://dom.spec.whatwg.org/#dom-domtokenlist-value
 pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
-    const allocator = instance.ctx.allocator;
+    return valueOf(getInternal(instance) orelse return runtime.DOMString.initEmpty(), instance);
+}
+
+fn valueOf(internal: *const InternalState, owner: *runtime.Instance) !runtime.DOMString {
+    const allocator = owner.ctx.allocator;
     const element = internal.element orelse {
         // Not associated (never, once created through an element): the set
         // itself is all there is.
         var set: TokenSet = .{};
-        try set.read(internal, instance);
+        try set.read(internal, owner);
         var buffer: [256]u8 = undefined;
         var scratch: std.heap.BufferFirstAllocator = .init(&buffer, allocator);
         var tokens = try set.slices(scratch.allocator());
@@ -211,23 +332,29 @@ pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror
 /// Operation: item(index)
 /// Spec: https://dom.spec.whatwg.org/#dom-domtokenlist-item
 pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?runtime.DOMString {
-    const internal = getInternal(instance) orelse return null;
+    return itemOf(getInternal(instance) orelse return null, instance, index);
+}
+
+fn itemOf(internal: *const InternalState, owner: *runtime.Instance, index: u32) !?runtime.DOMString {
     var set: TokenSet = .{};
-    try set.read(internal, instance);
+    try set.read(internal, owner);
     // Step 1: "If index is equal to or greater than this's token set's size,
     // then return null."
     if (index >= set.ids.len) return null;
     // Step 2: "Return this's token set[index]" - a copy: the caller frees
     // what it is handed, and the token stays its record's.
-    return try runtime.DOMString.initDupe(instance.ctx.allocator, set.bytesAt(index));
+    return try runtime.DOMString.initDupe(owner.ctx.allocator, set.bytesAt(index));
 }
 
 /// Operation: contains(token)
 /// Spec: https://dom.spec.whatwg.org/#dom-domtokenlist-contains
 pub fn call_contains(instance: *runtime.Instance, token: runtime.DOMString) anyerror!bool {
-    const internal = getInternal(instance) orelse return false;
+    return containsOf(getInternal(instance) orelse return false, instance, token);
+}
+
+fn containsOf(internal: *const InternalState, owner: *runtime.Instance, token: runtime.DOMString) !bool {
     var set: TokenSet = .{};
-    try set.read(internal, instance);
+    try set.read(internal, owner);
     return set.indexOf(token.asSlice()) != null;
 }
 
@@ -267,25 +394,48 @@ pub fn direct_contains(state: *const State, token: *dom.CallText) error{AskGener
 // few at a time: classList.add('on'), classList.toggle('on', isOn). Blink's DOMTokenList does the four through one `Update`,
 // whose serialized set is an AtomicString set as the attribute's value; so is this one, with the tokens compared by number.
 
+/// The element whose class list this list is; of another attribute's, whose change has steps of its own, nothing is written here.
+fn classElement(state: *State) error{AskGeneric}!*dom.NodeBase {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    if (!internal.of_class) return error.AskGeneric;
+    return dom.instance_bridge.getNodeBase(internal.element orelse return error.AskGeneric) orelse error.AskGeneric;
+}
+
 /// `call_add`, a direct member.
 pub fn direct_add(state: *State, tokens: *const dom.CallTexts) error{AskGeneric}!void {
-    _ = try writeTokens(state, .{ .first = tokens.first, .more = tokens }, .in, .always);
+    return addClasses(try classElement(state), tokens);
+}
+
+fn addClasses(element: *dom.NodeBase, tokens: *const dom.CallTexts) error{AskGeneric}!void {
+    _ = try writeTokens(element, .{ .first = tokens.first, .more = tokens }, .in, .always);
 }
 
 /// `call_remove`, a direct member.
 pub fn direct_remove(state: *State, tokens: *const dom.CallTexts) error{AskGeneric}!void {
-    _ = try writeTokens(state, .{ .first = tokens.first, .more = tokens }, .out, .always);
+    return removeClasses(try classElement(state), tokens);
+}
+
+fn removeClasses(element: *dom.NodeBase, tokens: *const dom.CallTexts) error{AskGeneric}!void {
+    _ = try writeTokens(element, .{ .first = tokens.first, .more = tokens }, .out, .always);
 }
 
 /// `call_toggle`, a direct member.
 pub fn direct_toggle(state: *State, token: *dom.CallText, force: ?bool) error{AskGeneric}!bool {
+    return toggleClass(try classElement(state), token, force);
+}
+
+fn toggleClass(element: *dom.NodeBase, token: *dom.CallText, force: ?bool) error{AskGeneric}!bool {
     // Steps 3 to 5: with a force, there is something to do where the token is not where it says; without one, always.
-    return writeTokens(state, .{ .first = token }, if (force) |in| (if (in) .in else .out) else .other_way, .on_change);
+    return writeTokens(element, .{ .first = token }, if (force) |in| (if (in) .in else .out) else .other_way, .on_change);
 }
 
 /// `call_replace`, a direct member.
 pub fn direct_replace(state: *State, token: *dom.CallText, new_token: *dom.CallText) error{AskGeneric}!bool {
-    return writeTokens(state, .{ .first = token, .second = new_token }, .instead, .on_change);
+    return replaceClass(try classElement(state), token, new_token);
+}
+
+fn replaceClass(element: *dom.NodeBase, token: *dom.CallText, new_token: *dom.CallText) error{AskGeneric}!bool {
+    return writeTokens(element, .{ .first = token, .second = new_token }, .instead, .on_change);
 }
 
 /// The longest class attribute that is written directly.
@@ -307,10 +457,10 @@ const Way = enum { in, out, other_way, instead };
 /// the new value's stack buffer and nothing else, unfilled: ReleaseSafe's 0xAA fill would write 512 bytes for every change of a
 /// class (the user's approval, 2026-11-06 18:04 UTC: "ok to turn off ReleaseSafe's safety around the buffer"). writeTokensWith,
 /// which uses it, keeps every check, and reads the part it has just written, whole.
-fn writeTokens(state: *State, texts: GivenTexts, way: Way, steps: enum { always, on_change }) error{AskGeneric}!bool {
+fn writeTokens(element: *dom.NodeBase, texts: GivenTexts, way: Way, steps: enum { always, on_change }) error{AskGeneric}!bool {
     @setRuntimeSafety(false);
     var buffer: [direct_capacity]u8 = undefined;
-    return writeTokensWith(&buffer, state, &texts, way, steps == .always);
+    return writeTokensWith(&buffer, element, &texts, way, steps == .always);
 }
 
 /// The tokens of a call, by number, each with one count of its record.
@@ -341,10 +491,7 @@ const GivenTokens = struct {
     }
 };
 
-fn writeTokensWith(buffer: *[direct_capacity]u8, state: *State, texts: *const GivenTexts, asked: Way, always: bool) error{AskGeneric}!bool {
-    const internal = state.own._internal orelse return error.AskGeneric;
-    if (!internal.of_class) return error.AskGeneric;
-    const element = dom.instance_bridge.getNodeBase(internal.element orelse return error.AskGeneric) orelse return error.AskGeneric;
+fn writeTokensWith(buffer: *[direct_capacity]u8, element: *dom.NodeBase, texts: *const GivenTexts, asked: Way, always: bool) error{AskGeneric}!bool {
     const attributes = dom.element_data.ofElement(element);
     const scope = attributes.scope;
     var given: GivenTokens = .{};
@@ -413,11 +560,14 @@ inline fn join(buffer: *[direct_capacity]u8, len: usize, token: []const u8) ?usi
 /// Operation: add(tokens...)
 /// Spec: https://dom.spec.whatwg.org/#dom-domtokenlist-add
 pub fn call_add(instance: *runtime.Instance, tokens: []const runtime.DOMString) anyerror!void {
-    const internal = getInternal(instance) orelse return;
+    return addTo(getInternal(instance) orelse return, instance, tokens);
+}
+
+fn addTo(internal: *InternalState, owner: *runtime.Instance, tokens: []const runtime.DOMString) !void {
     // Step 1: every token is validated before any is added.
     for (tokens) |token| try validateToken(token.asSlice());
     var edit: Edit = undefined;
-    try edit.begin(internal, instance);
+    try edit.begin(internal, owner);
     defer edit.end();
     // Step 2: append each to the set.
     for (tokens) |token| try edit.append(token.asSlice());
@@ -428,11 +578,14 @@ pub fn call_add(instance: *runtime.Instance, tokens: []const runtime.DOMString) 
 /// Operation: remove(tokens...)
 /// Spec: https://dom.spec.whatwg.org/#dom-domtokenlist-remove
 pub fn call_remove(instance: *runtime.Instance, tokens: []const runtime.DOMString) anyerror!void {
-    const internal = getInternal(instance) orelse return;
+    return removeFrom(getInternal(instance) orelse return, instance, tokens);
+}
+
+fn removeFrom(internal: *InternalState, owner: *runtime.Instance, tokens: []const runtime.DOMString) !void {
     // Step 1: every token is validated before any is removed.
     for (tokens) |token| try validateToken(token.asSlice());
     var edit: Edit = undefined;
-    try edit.begin(internal, instance);
+    try edit.begin(internal, owner);
     defer edit.end();
     // Step 2: remove each from the set.
     for (tokens) |token| edit.remove(token.asSlice());
@@ -443,11 +596,14 @@ pub fn call_remove(instance: *runtime.Instance, tokens: []const runtime.DOMStrin
 /// Operation: toggle(token, force?)
 /// Spec: https://dom.spec.whatwg.org/#dom-domtokenlist-toggle
 pub fn call_toggle(instance: *runtime.Instance, token: runtime.DOMString, force: webidl.Opt(bool)) anyerror!bool {
-    const internal = getInternal(instance) orelse return false;
+    return toggleIn(getInternal(instance) orelse return false, instance, token, force);
+}
+
+fn toggleIn(internal: *InternalState, owner: *runtime.Instance, token: runtime.DOMString, force: webidl.Opt(bool)) !bool {
     // Steps 1-2, whatever the set holds.
     try validateToken(token.asSlice());
     var edit: Edit = undefined;
-    try edit.begin(internal, instance);
+    try edit.begin(internal, owner);
     defer edit.end();
     // Step 3.
     if (edit.indexOf(token.asSlice()) != null) {
@@ -474,7 +630,10 @@ pub fn call_toggle(instance: *runtime.Instance, token: runtime.DOMString, force:
 /// Operation: replace(token, newToken)
 /// Spec: https://dom.spec.whatwg.org/#dom-domtokenlist-replace
 pub fn call_replace(instance: *runtime.Instance, token: runtime.DOMString, newToken: runtime.DOMString) anyerror!bool {
-    const internal = getInternal(instance) orelse return false;
+    return replaceIn(getInternal(instance) orelse return false, instance, token, newToken);
+}
+
+fn replaceIn(internal: *InternalState, owner: *runtime.Instance, token: runtime.DOMString, newToken: runtime.DOMString) !bool {
     const old = token.asSlice();
     const new = newToken.asSlice();
     // Steps 1-2.
@@ -482,7 +641,7 @@ pub fn call_replace(instance: *runtime.Instance, token: runtime.DOMString, newTo
     try validateToken(old);
     try validateToken(new);
     var edit: Edit = undefined;
-    try edit.begin(internal, instance);
+    try edit.begin(internal, owner);
     defer edit.end();
     // Step 3.
     const at_old = edit.indexOf(old) orelse return false;
@@ -507,20 +666,16 @@ pub fn call_replace(instance: *runtime.Instance, token: runtime.DOMString, newTo
 /// Spec: https://dom.spec.whatwg.org/#dom-domtokenlist-supports
 pub fn call_supports(instance: *runtime.Instance, token: runtime.DOMString) anyerror!bool {
     const internal = getInternal(instance) orelse return false;
+    return isSupported(internal.supported_tokens, token);
+}
 
-    // Check if supported tokens are defined
-    if (internal.supported_tokens) |supported| {
-        const token_slice = token.asSlice();
-        for (supported) |s| {
-            if (std.ascii.eqlIgnoreCase(s, token_slice)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    // No supported tokens defined - throw TypeError
-    return error.TypeError;
+/// The validation steps for `token`, of an attribute whose supported tokens are
+/// `supported`: a TypeError where it defines none, else whether the token, in
+/// ASCII lowercase, is one of them.
+/// Spec: https://dom.spec.whatwg.org/#concept-domtokenlist-validation
+fn isSupported(supported: ?[]const []const u8, token: runtime.DOMString) error{TypeError}!bool {
+    for (supported orelse return error.TypeError) |each| if (std.ascii.eqlIgnoreCase(each, token.asSlice())) return true;
+    return false;
 }
 
 // ============================================================================
@@ -542,10 +697,10 @@ const TokenSet = struct {
     one: [1]attribute_values.ValueId = undefined,
 
     /// Read in place: `ids` may point into this TokenSet.
-    fn read(self: *TokenSet, internal: *InternalState, instance: *runtime.Instance) !void {
+    fn read(self: *TokenSet, internal: *const InternalState, owner: *runtime.Instance) !void {
         self.* = .{};
         if (internal.element) |element| return self.readElement(internal, element);
-        return self.readValue(internal.own_value, runtime.BrowserScope.ofInstance(instance));
+        return self.readValue(internal.own_value, runtime.BrowserScope.ofInstance(owner));
     }
 
     /// `read` for the list of `element`'s attribute.
@@ -595,18 +750,18 @@ const TokenSet = struct {
 /// as Infra's ordered set, then serialized into the attribute.
 const Edit = struct {
     internal: *InternalState,
-    instance: *runtime.Instance,
+    owner: *runtime.Instance,
     buffer: [16 * @sizeOf([]const u8)]u8,
     scratch: std.heap.BufferFirstAllocator,
     tokens: std.ArrayListUnmanaged([]const u8),
 
     /// In place: `scratch` points into `buffer`.
-    fn begin(self: *Edit, internal: *InternalState, instance: *runtime.Instance) !void {
+    fn begin(self: *Edit, internal: *InternalState, owner: *runtime.Instance) !void {
         self.internal = internal;
-        self.instance = instance;
+        self.owner = owner;
         self.scratch = .init(&self.buffer, internal.allocator);
         var set: TokenSet = .{};
-        try set.read(internal, instance);
+        try set.read(internal, owner);
         self.tokens = try set.slices(self.scratch.allocator());
     }
 
@@ -643,7 +798,7 @@ const Edit = struct {
         // value's records, which setting the attribute may free.
         const text = try serialize(scratch.allocator(), self.tokens.items);
         defer scratch.allocator().free(text);
-        const element = internal.element orelse return setOwnValue(internal, self.instance, text);
+        const element = internal.element orelse return setOwnValue(internal, self.owner, text);
         const name = internal.attr_name orelse return;
         // Step 1: "If get an attribute by namespace and local name given
         // null, set's attribute name, and set's element returns null and

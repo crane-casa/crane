@@ -844,6 +844,7 @@ pub const Browser = struct {
                 .runMessageLoopOnPause = inspectorRunMessageLoopOnPause,
                 .quitMessageLoopOnPause = inspectorQuitMessageLoopOnPause,
                 .valueSubtype = @import("inspector_values.zig").valueSubtype,
+                .interfaceSubtype = @import("inspector_values.zig").interfaceSubtype,
                 .descriptionForValueSubtype = @import("inspector_values.zig").description,
             };
             engine.installInspectorClient(agent, &browser.inspector_client);

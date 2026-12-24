@@ -34,6 +34,13 @@ pub const Shadow = struct {
         for (self.lengths[0..self.count]) |value| value.retain();
     }
 
+    /// Whether nothing in it is counted: it can be written over.
+    fn holdsNothing(self: *const Shadow) bool {
+        if (self.color) |color| if (color == .expression) return false;
+        for (self.lengths[0..self.count]) |value| if (value != .length) return false;
+        return true;
+    }
+
     fn release(self: Shadow) void {
         if (self.color) |color| color.release();
         for (self.lengths[0..self.count]) |value| value.release();
@@ -109,6 +116,17 @@ pub const BoxShadow = struct {
     /// succeeded. On error, none of the caller's references are consumed.
     pub fn create(allocator: Allocator, items: []const Shadow) Allocator.Error!*BoxShadow {
         return createInternal(allocator, items, false);
+    }
+
+    /// `items`, which hold nothing, over this value's own where nobody else has it, it
+    /// has as many and they hold nothing either: whether it says something else now.
+    /// Null, and nothing is done, otherwise.
+    pub fn writeOver(self: *BoxShadow, items: []const Shadow) ?bool {
+        if (self.refs.load(.acquire) != 1 or self.computed or self.items.len != items.len) return null;
+        for (self.items) |*item| if (!item.holdsNothing()) return null;
+        for (self.items, items) |own, new| if (!own.eql(new)) break else return false;
+        @memcpy(@constCast(self.items), items);
+        return true;
     }
 
     fn createInternal(allocator: Allocator, items: []const Shadow, computed: bool) Allocator.Error!*BoxShadow {

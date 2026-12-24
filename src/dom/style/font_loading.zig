@@ -15,6 +15,9 @@ const fetch = @import("fetch");
 const hooks = @import("hooks.zig");
 const document_activity = @import("../document_activity.zig");
 const Rule = @import("rules.zig").Rule;
+const invariant = @import("invariant");
+const NodeBase = @import("../node_base.zig").NodeBase;
+const ShadowIncludingWalk = @import("../tree_helpers.zig").ShadowIncludingWalk;
 
 /// Q7's approved interim: resolving state is owned only while pending.
 /// Once settled, the owner keeps the promise through a collector-traced
@@ -251,8 +254,13 @@ pub const Face = struct {
     }
 
     pub fn setSource(self: *Face, text: []const u8) !bool {
-        const document = documentOfRealm(self.owner.ctx) orelse return false;
-        var context = try @import("resource_loading.zig").inlineParseContext(document, self.allocator, false, text);
+        const realm = self.owner.ctx;
+        var context = if (documentOfRealm(realm)) |document|
+            try resource_loading.inlineParseContext(document, self.allocator, false, text)
+        else if (realm.isWindow())
+            return false
+        else
+            try resource_loading.workerParseContext(self.owner, self.allocator, text);
         defer context.deinit();
         return self.descriptors.setProperty(context.options(), "src", text, "");
     }
@@ -332,6 +340,11 @@ pub const ResourceEntry = struct {
     validation: ?FontValidation = null,
     document: ?*runtime.Instance = null,
     document_generation: u64 = 0,
+    /// The realm it is fetched for: the document's, or a worker's.
+    realm: ?runtime.Context = null,
+    /// The load that has this entry to itself, in a worker: nothing there keeps
+    /// a cache for its faces.
+    sole: ?*FaceLoad = null,
     handle: ?*fetch.algorithms.AsyncFetch = null,
     started: bool = false,
     clients: std.ArrayList(*FaceLoad) = .empty,
@@ -347,14 +360,19 @@ pub const ResourceEntry = struct {
         try self.clients.append(self.allocator, client);
         client.retain();
         client.resource = self;
-        if (!self.started) self.start(client.document orelse unreachable) catch self.complete(.invalid);
+        if (!self.started) self.start(client) catch self.complete(.invalid);
     }
 
-    fn start(self: *ResourceEntry, document: *runtime.Instance) !void {
+    /// Fetch it for `client`, the first that waits for it.
+    fn start(self: *ResourceEntry, client: *const FaceLoad) !void {
         self.started = true;
-        self.document = document;
-        self.document_generation = runtime.SlabAllocator.generationOf(document);
-        const global = try interfaces.Document.get_defaultView(document) orelse return error.InvalidStateError;
+        self.document = client.document;
+        self.document_generation = client.document_generation;
+        self.realm = client.realm;
+        const global: *runtime.Instance = if (client.document) |document|
+            try interfaces.Document.get_defaultView(document) orelse return error.InvalidStateError
+        else
+            @import("../global_settings.zig").liveGlobalOf(client.realm) orelse return error.InvalidStateError;
         const request = try fetch.internal.InternalRequest.init(self.allocator, self.key.url);
         var request_owned = true;
         defer if (request_owned) request.deinit();
@@ -369,12 +387,12 @@ pub const ResourceEntry = struct {
         // Step 5: an integrity() modifier's metadata.
         try request.setIntegrityMetadata(self.key.integrity);
         request.initiator_type = if (self.key.origin_clean) .css else null;
-        var client = try @import("../global_settings.zig").requestClient(global);
-        defer client.deinit();
-        try fetch.internal.populateRequestFromClient(request, client.request);
+        var settings = try @import("../global_settings.zig").requestClient(global);
+        defer settings.deinit();
+        try fetch.internal.populateRequestFromClient(request, settings.request);
         if (self.key.referrer) |referrer| try request.setReferrerUrl(referrer);
         request_owned = false;
-        self.handle = try fetch.algorithms.AsyncFetch.start(self.allocator, request, .{}, @import("../agent_fetches.zig").of(document.ctx), .{
+        self.handle = try fetch.algorithms.AsyncFetch.start(self.allocator, request, .{}, @import("../agent_fetches.zig").of(client.realm), .{
             .context = self,
             .done = done,
             .alive = alive,
@@ -385,7 +403,7 @@ pub const ResourceEntry = struct {
 
     fn alive(context: *anyopaque) bool {
         const self: *ResourceEntry = @ptrCast(@alignCast(context));
-        const document = self.document orelse return false;
+        const document = self.document orelse return self.realm.?.hasEngine();
         return document_activity.activity(document, self.document_generation) != .gone;
     }
     fn gone(context: *anyopaque) void {
@@ -414,6 +432,8 @@ pub const ResourceEntry = struct {
     }
 
     fn complete(self: *ResourceEntry, validation: FontValidation) void {
+        const sole = self.keepSole();
+        defer if (sole) |load| load.release();
         const hold = engine.holdTeardowns(self.liveRealm());
         defer hold.release();
         self.validation = validation;
@@ -437,7 +457,17 @@ pub const ResourceEntry = struct {
         unreachable;
     }
 
+    /// The load that has this entry, held: what the entry tells it may be the
+    /// last that anybody has of it, and the entry goes with it.
+    fn keepSole(self: *ResourceEntry) ?*FaceLoad {
+        const load = self.sole orelse return null;
+        load.retain();
+        return load;
+    }
+
     pub fn cancel(self: *ResourceEntry) void {
+        const sole = self.keepSole();
+        defer if (sole) |load| load.release();
         const hold = engine.holdTeardowns(self.liveRealm());
         defer hold.release();
         self.abort_marked = false;
@@ -463,7 +493,10 @@ pub const ResourceEntry = struct {
     }
 
     fn liveRealm(self: *const ResourceEntry) ?runtime.Context {
-        const document = self.document orelse return null;
+        const document = self.document orelse {
+            const realm = self.realm orelse return null;
+            return if (realm.hasEngine()) realm else null;
+        };
         if (runtime.SlabAllocator.generationOf(document) != self.document_generation) return null;
         return document.ctx;
     }
@@ -533,6 +566,8 @@ const FaceLoad = struct {
     next_source: usize = 0,
     bytes: ?[]u8,
     resource: ?*ResourceEntry = null,
+    /// The fetch of the source under way, in a worker (`ResourceEntry.sole`).
+    own: ?*ResourceEntry = null,
     attached: bool = true,
     canceled: bool = false,
     kept: bool = false,
@@ -573,9 +608,16 @@ const FaceLoad = struct {
         self.refs -= 1;
         if (self.refs != 0) return;
         std.debug.assert(self.resource == null and !self.kept);
+        self.dropOwn();
         if (self.sources) |*sources| sources.deinit();
         if (self.bytes) |bytes| self.allocator.free(bytes);
         self.allocator.destroy(self);
+    }
+    fn dropOwn(self: *FaceLoad) void {
+        const entry = self.own orelse return;
+        self.own = null;
+        entry.sole = null;
+        entry.destroy();
     }
     fn ownerLive(self: *const FaceLoad) bool {
         return self.attached and self.realm.hasEngine() and runtime.SlabAllocator.generationOf(self.owner) == self.owner_generation;
@@ -670,11 +712,12 @@ const FaceLoad = struct {
         self.queue(.failure);
     }
     fn startFetch(self: *FaceLoad, resource: values.ResourceUrl) !void {
-        const document = self.document orelse return error.InvalidStateError;
-        if (document_activity.activity(document, self.document_generation) == .gone) return error.InvalidStateError;
-        const style = hooks.engineOf(document) orelse return error.InvalidStateError;
-        const state = try style.ensureResourceState(document);
-        const cache = try state.ensureFontCache();
+        const cache = if (self.document) |document| cache: {
+            if (document_activity.activity(document, self.document_generation) == .gone) return error.InvalidStateError;
+            const style = hooks.engineOf(document) orelse return error.InvalidStateError;
+            const state = try style.ensureResourceState(document);
+            break :cache try state.ensureFontCache();
+        } else if (self.realm.isWindow()) return error.InvalidStateError else null;
         var key: resource_loading.RequestKey = .{ .url = resource.url, .destination = .font, .mode = .cors, .credentials = .same_origin };
         if (resource.source) |source| {
             key.referrer = source.referrer;
@@ -683,8 +726,18 @@ const FaceLoad = struct {
         }
         // CSS Values 4 §4.5.4 step 5: the url()'s request modifier steps.
         resource_loading.applyModifiers(&key, resource.modifiers);
-        const result = try cache.getOrPut(key);
-        try result.entry.attach(self);
+        const entry = if (cache) |kept| (try kept.getOrPut(key)).entry else try self.makeOwn(key);
+        try entry.attach(self);
+    }
+
+    /// The entry of a worker's face for its next source: this load's own.
+    fn makeOwn(self: *FaceLoad, key: resource_loading.RequestKey) !*ResourceEntry {
+        self.dropOwn();
+        const entry = try self.allocator.create(ResourceEntry);
+        errdefer self.allocator.destroy(entry);
+        entry.* = .{ .allocator = self.allocator, .key = try key.clone(self.allocator), .sole = self };
+        self.own = entry;
+        return entry;
     }
 
     /// A URL face's load delays its document's load event from the moment
@@ -2093,6 +2146,8 @@ const LoadingFaces = struct {
 const UsedFonts = struct {
     allocator: Allocator,
     entries: std.ArrayList(Entry) = .empty,
+    /// Every face that is needed was started before (`Which.auditing`).
+    auditing: bool = false,
 
     const Entry = struct {
         face: *Face,
@@ -2129,6 +2184,61 @@ const UsedFonts = struct {
             self.allocator.free(entry.ranges);
         }
         self.entries.deinit(self.allocator);
+    }
+
+    /// The faces that what is shown in the element `node` needs: its own texts and generated ones and a control's value, and with
+    /// `below` those of everything under it. A host shows its shadow root's texts, and a slot those that are assigned to it.
+    fn selectTouched(self: *UsedFonts, selection: ?*ResourceSelection, node: *NodeBase, below: bool) !void {
+        if (below) {
+            var walk: ShadowIncludingWalk = .init(node);
+            while (walk.next()) |each| try self.selectNode(selection, each);
+            return;
+        }
+        try self.selectNode(selection, node);
+        try self.selectTextsIn(selection, node);
+        if (node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| try self.selectTextsIn(selection, shadow);
+        if (@import("../slot_helpers.zig").slotState(node)) |slot| for (slot.assigned_nodes.items) |link| {
+            const assigned = link.get() orelse continue;
+            if (assigned.node_type == NodeBase.TEXT_NODE) try self.selectNode(selection, assigned);
+        };
+    }
+
+    fn selectTextsIn(self: *UsedFonts, selection: ?*ResourceSelection, parent: *NodeBase) !void {
+        var child = parent.firstChild();
+        while (child) |node| : (child = node.next_sibling) if (node.node_type == NodeBase.TEXT_NODE) try self.selectNode(selection, node);
+    }
+
+    /// The faces that the text `node`, or the element `node` for what it generates and for its value, needs.
+    fn selectNode(self: *UsedFonts, selection: ?*ResourceSelection, node: *NodeBase) !void {
+        if (!node.is_connected) return;
+        const instance: *runtime.Instance = @ptrCast(@alignCast(@import("../instance_bridge.zig").getInstance(node) orelse return));
+        if (node.node_type == NodeBase.TEXT_NODE) {
+            const text = @import("../character_data.zig").dataOf(instance) orelse return;
+            if (text.len == 0) return;
+            const held = (try @import("engine.zig").fontStyleForText(selection, node)) orelse return;
+            defer held.release();
+            return self.selectText(held.style, text);
+        }
+        if (node.node_type != NodeBase.ELEMENT_NODE) return;
+        try self.selectControl(selection, instance);
+        for ([_][]const u8{ "before", "after" }) |pseudo| {
+            // No rule makes it: no box, no text (engine.pseudoMayGenerate).
+            if (!@import("engine.zig").pseudoMayGenerate(instance, pseudo)) continue;
+            ResourceSelection.noteRead(selection);
+            const held = (try @import("engine.zig").computedStyle(instance, pseudo)) orelse continue;
+            defer held.release();
+            const style = held.style;
+            if (style.display().box == .none or style.display().box == .contents) continue;
+            const content = style.get(.content);
+            if (content != .content) continue;
+            // Reads the originating element and its ancestors: the
+            // pseudo-element's style stays held across them.
+            if (!try @import("engine.zig").generatedTextSelectsFonts(selection, instance)) continue;
+            const visual_end = content.content.alternate orelse content.content.items.len;
+            for (content.content.items[0..visual_end]) |item| {
+                if (item.kind == .text) try self.selectText(style, item.text);
+            }
+        }
     }
 
     fn selectText(self: *UsedFonts, style: *const css.computed_style.ComputedStyle, content: []const u8) !void {
@@ -2256,7 +2366,10 @@ const UsedFonts = struct {
         var i = selected.len;
         while (i > 0) {
             i -= 1;
-            if (needed[i]) try self.entries.items[indices.items[selected[i]]].face.start();
+            if (!needed[i]) continue;
+            const face = self.entries.items[indices.items[selected[i]]].face;
+            if (self.auditing and face.status == .unloaded and !face.retired and !face.binary) invariant.fail(@src(), "a text uses a font face that was not asked for: its element was not touched");
+            try face.start();
         }
         // §4.8.1 permits requesting a computed fallback family even when
         // a preceding installed font might cover the run. Q2 supplies no
@@ -2267,67 +2380,42 @@ const UsedFonts = struct {
 /// CSS Fonts 4 §5.2: discover only fonts needed by rendered text. Read
 /// borrowed text through the owning DOM hook, never another impl's state.
 /// `selection`: the rendering step's resource selection, if one asks.
-/// What a step may skip (resource_loading.renderingSteps): the elements
-/// whose style is the one it had at `since` (engine.styleUnchangedSince)
-/// generate no text the last step did not read. `prior_entries` is how
-/// many faces the last step looked for; a step that looks for more reads
-/// everything. Their text nodes are always read: a text can be new under
-/// an unchanged element.
-pub const Skip = struct {
-    since: ?@import("engine.zig").StyleMark = null,
-    now: ?@import("engine.zig").StyleMark = null,
-    prior_entries: ?*usize = null,
+///
+/// Which texts it reads. `touched`: those of the elements whose style, texts or
+/// value are others since the last complete one (resource_loading.State.touch);
+/// null for every text. `prior_members`: how many faces the set had then, and
+/// has from here on: once there are more, every text is read. `auditing`:
+/// nothing is found that an earlier selection did not find.
+pub const Which = struct {
+    touched: ?[]const @import("resource_loading.zig").State.Touched = null,
+    prior_members: ?*usize = null,
+    auditing: bool = false,
 };
 
-pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, skip: Skip) !void {
+pub fn selectUsedFonts(set: *Set, selection: ?*ResourceSelection, which: Which) !void {
     const document = set.liveDocument() orelse return;
     if (set.retired or set.members.items.len == 0) return;
+    const members = set.members.items.len;
+    const prior = if (which.prior_members) |p| p.* else 0;
+    if (which.prior_members) |p| p.* = members;
     const hold = engine.holdTeardowns(set.realm);
     defer hold.release();
     var selector = try UsedFonts.init(set);
     defer selector.deinit();
     if (selector.entries.items.len == 0) return;
-    const entries = selector.entries.items.len;
-    const prior = if (skip.prior_entries) |p| p.* else 0;
-    if (skip.prior_entries) |p| p.* = entries;
-    const since: ?@import("engine.zig").StyleMark = if (entries <= prior) skip.since else null;
-    const bridge = @import("../instance_bridge.zig");
-    const NodeBase = @import("../node_base.zig").NodeBase;
-    const root = bridge.getNodeBase(document) orelse return;
-    var nodes = try @import("../tree_helpers.zig").getShadowIncludingInclusiveDescendants(set.allocator, root);
-    defer nodes.deinit();
-    for (nodes.items()) |node| {
-        if (!node.is_connected) continue;
-        const instance: *runtime.Instance = @ptrCast(@alignCast(bridge.getInstance(node) orelse continue));
-        if (node.node_type == NodeBase.TEXT_NODE) {
-            const text = @import("../character_data.zig").dataOf(instance) orelse continue;
-            if (text.len == 0) continue;
-            const held = (try @import("engine.zig").fontStyleForText(selection, node)) orelse continue;
-            defer held.release();
-            try selector.selectText(held.style, text);
-        } else if (node.node_type == NodeBase.ELEMENT_NODE) {
-            try selector.selectControl(selection, instance);
-            if (since) |s| if (skip.now) |n| if (@import("engine.zig").styleUnchangedSince(instance, s, n)) continue;
-            for ([_][]const u8{ "before", "after" }) |pseudo| {
-                // No rule makes it: no box, no text (engine.pseudoMayGenerate).
-                if (!@import("engine.zig").pseudoMayGenerate(instance, pseudo)) continue;
-                ResourceSelection.noteRead(selection);
-                const held = (try @import("engine.zig").computedStyle(instance, pseudo)) orelse continue;
-                defer held.release();
-                const style = held.style;
-                if (style.display().box == .none or style.display().box == .contents) continue;
-                const content = style.get(.content);
-                if (content != .content) continue;
-                // Reads the originating element and its ancestors: the
-                // pseudo-element's style stays held across them.
-                if (!try @import("engine.zig").generatedTextSelectsFonts(selection, instance)) continue;
-                const visual_end = content.content.alternate orelse content.content.items.len;
-                for (content.content.items[0..visual_end]) |item| {
-                    if (item.kind == .text) try selector.selectText(style, item.text);
-                }
-            }
+    selector.auditing = which.auditing;
+    if (members <= prior) if (which.touched) |touched| {
+        for (touched) |*one| if (one.nodeIn(document)) |node| try selector.selectTouched(selection, node, one.below);
+        // What an animation puts on its target is another at each frame.
+        var targets = @import("../animations/effect_stack.zig").targetsIn(document.ctx) orelse return;
+        while (targets.next()) |target| {
+            const node = @import("../instance_bridge.zig").getNodeBase(target) orelse continue;
+            if (node.is_connected and node.documentInstance() == document) try selector.selectTouched(selection, node, false);
         }
-    }
+        return;
+    };
+    var walk: ShadowIncludingWalk = .init(@import("../instance_bridge.zig").getNodeBase(document) orelse return);
+    while (walk.next()) |node| try selector.selectNode(selection, node);
 }
 
 /// Q63: value writes change rendered glyphs without a DOM mutation. The
@@ -2345,6 +2433,7 @@ pub fn controlValueChanged(element: *runtime.Instance, has_style_state: bool) vo
     // connectedness query; keep that lookup on the active-font path only.
     const node = @import("../instance_bridge.zig").getNodeBase(element) orelse return;
     if (!node.is_connected) return;
+    resources.touch(element, false);
     resources.invalidate();
 }
 
@@ -2352,8 +2441,13 @@ pub fn controlValueChanged(element: *runtime.Instance, has_style_state: bool) vo
 /// ready promise is read after invalidation. Never select images or settle
 /// ready here; those actions belong to the rendering opportunity.
 pub fn flushSettledReady(set: *Set) !void {
-    if (!set.ready.fulfilled or set.retired) return;
-    const document = set.liveDocument() orelse return;
+    if (set.retired) return;
+    const document = set.liveDocument() orelse {
+        // A worker's set, asked for the first time: it is as far as its faces are (`facesChanged`).
+        if (set.environment_pending and !set.realm.isWindow()) set.environmentReady();
+        return;
+    };
+    if (!set.ready.fulfilled) return;
     const style = hooks.engineOf(document) orelse return;
     const resources = style.resourceState() orelse return;
     if (!resources.pending or !document_activity.fullyActive(document, resources.document_generation)) return;
@@ -2598,7 +2692,7 @@ pub const Set = struct {
         self.members.appendAssumeCapacity(.{ .face = InstanceLink.to(instance), .id = id, .css_connected = css_connected });
         face.memberships.appendAssumeCapacity(InstanceLink.to(self.owner));
         if (face.status == .loading) self.faceStatusChanged(face);
-        self.environmentChanged();
+        self.facesChanged();
     }
     fn endMember(self: *Set, member: Member) void {
         if (member.face.isLive()) if (hooks.fontFaceOf(member.face.instance)) |face| {
@@ -2617,7 +2711,7 @@ pub const Set = struct {
         if (self.members.items[index].css_connected) return false;
         const member = self.members.orderedRemove(index);
         self.endMember(member);
-        self.environmentChanged();
+        self.facesChanged();
         return true;
     }
     fn removeCss(self: *Set, face: *runtime.Instance) bool {
@@ -2635,7 +2729,7 @@ pub const Set = struct {
             if (self.members.items[index].css_connected) continue;
             self.endMember(self.members.orderedRemove(index));
         }
-        self.environmentChanged();
+        self.facesChanged();
     }
 
     /// Font Loading 3 §§2.3/4.2: reconcile native CSS entries without
@@ -2743,8 +2837,10 @@ pub const Set = struct {
             }
             self.queueEvent(.loading);
         }
-        if (!self.anyLoading()) self.environmentChanged();
+        if (!self.anyLoading()) self.facesChanged();
     }
+    /// The document may have become busy with its fonts again: its style sheets,
+    /// its styles. A worker's set has no document.
     pub fn environmentChanged(self: *Set) void {
         if (self.retired) return;
         self.environment_pending = true;
@@ -2754,9 +2850,24 @@ pub const Set = struct {
         resources.font_set = self.owner;
         resources.font_set_generation = self.generation;
         resources.font_interested = self.members.items.len != 0;
+        resources.touchAll();
         resources.pending = true;
         @import("../window_documents.zig").requestRendering(document);
     }
+
+    /// The set has other faces, or one of its faces is no longer on its way.
+    ///
+    /// Font Loading 3 §3, "pending on the environment", asks of a document - it loads, its style sheets, its layout - so by
+    /// the text no worker's set ever goes from pending to not pending, and its first [[ReadyPromise]] is fulfilled only once a
+    /// font that is in the set has loaded: Chrome 160's and Firefox 162's `self.fonts.ready` never answers in a worker whose
+    /// set is empty or got only faces that had loaded. §3.4 has it that a callback of `ready` "will always get called, even
+    /// when no font loads occur because the fonts in question are already loaded", and a page's set does so. Golden rule 2:
+    /// a worker's set is as far as its faces are (docs/deviations.md; GitHub #977).
+    fn facesChanged(self: *Set) void {
+        self.environmentChanged();
+        if (!self.realm.isWindow()) self.environmentReady();
+    }
+
     pub fn environmentReady(self: *Set) void {
         if (self.retired or self.anyLoading()) return;
         if (self.liveDocument()) |document| {

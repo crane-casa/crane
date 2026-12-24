@@ -23,6 +23,8 @@ pub const InternalState = struct {
         .moving = &movingSteps,
         .attribute_changed = .of(Stepped, attributeChanged),
     };
+    /// Made with the first src (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
     /// What the state owns, without its element (dom.orphan_states).
     pub fn deinit(self: *InternalState) void {
@@ -40,20 +42,13 @@ pub fn installHooks() void {
     // end.
     States.installSweep();
 }
-pub fn init(allocator: std.mem.Allocator, comptime StateType: type, vtable: *const runtime.VTable, ctx: runtime.Context) !*runtime.Instance {
-    const instance = try interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-    instance.getState(State).own._internal = null;
-    errdefer instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
-    instance.getState(State).own._internal = try States.create(instance, .{ .allocator = ctx.allocator });
-    return instance;
-}
-pub fn deinit(instance: *runtime.Instance) void {
+/// HTMLSourceElement's own teardown: the generated chain runs HTMLElement's after it.
+pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal != null) {
         state.own._internal = null;
         States.destroy(instance);
     }
-    interfaces.HTMLElement.deinit(instance);
 }
 pub fn call_constructor(instance: *runtime.Instance) !void {
     // The generated constructor made it (WebIDL 3.7.1 step 1.8): no steps.
@@ -73,10 +68,16 @@ fn attributeChanged(instance: *runtime.Instance, name: Stepped, _: ?[]const u8, 
         .srcset, .sizes, .media, .type, .width, .height => return updateFollowingImages(instance),
         .src => {},
     }
-    const data = instance.getState(State).own._internal orelse return;
     // Resource selection, children steps 4–7: the node document WHEN src
     // LAST CHANGED, so adopting a candidate does not silently rebase its URL.
     const url = if (value) |text| (if (text.len != 0) @import("html").encoding_parse.encodingParseAndSerialize(instance, text) catch null else null) else null;
+    const state = instance.getState(State);
+    const data = state.own._internal orelse made: {
+        if (url == null) return;
+        const made = States.create(instance, .{ .allocator = instance.ctx.allocator }) catch return instance.ctx.allocator.free(url.?);
+        state.own._internal = made;
+        break :made made;
+    };
     if (data.url) |old| instance.ctx.allocator.free(old);
     data.url = url;
 }

@@ -408,6 +408,28 @@ pub fn focusedAreaOf(document: *Instance) ?*Instance {
     return null;
 }
 
+/// Debug: whether `focusedAreaOf` would take the focus from `document`'s focused element, by its own test, which may resolve a
+/// style.
+pub fn fixupActs(document: *Instance) bool {
+    return !isFocusableArea(designatedAreaOf(document) orelse return dom.focused_area.get(document) != null);
+}
+
+/// Whether the next rendering opportunity's fixup (`focusedAreaOf`) may have something to do for `document`: its focused
+/// element is no focusable area any more, or nobody can say so without resolving a style. Asked at the end of a task that
+/// changed the document (dom.update_the_rendering, `look`), for `isFocusableArea`'s parts in its order.
+pub fn fixupWaits(document: *Instance) bool {
+    if (dom.focused_area.get(document) == null) return false;
+    const element = designatedAreaOf(document) orelse return true;
+    // Kinds that read a style beside the one that renders them: an area its image's, a slot its own display, an option and a
+    // list box their appearance (`isFocusableByDefault`).
+    if (element.stateAs(interfaces.HTMLAreaElement.State) != null or element.stateAs(interfaces.HTMLOptionElement.State) != null) return true;
+    if (element.vtable == &interfaces.HTMLSlotElement.vtable) return true;
+    if (form_associated.isSelect(element) and @import("forms/select_picker.zig").isListbox(element)) return true;
+    if (tabindexValue(element) == null and !isFocusableByDefault(element)) return true;
+    if (delegatingShadowRoot(element) != null or isActuallyDisabled(element) or isHostInert(element)) return true;
+    return !dom.style.engine.isKnownRenderedForFocus(element);
+}
+
 /// Whether the top-level traversable `document` is in has system focus
 /// (HTML 6.6.2) - its tab's answer, or a DevTools session's focus emulation
 /// (runtime.TabScope.hasSystemFocus). A document of no tab - a realm no

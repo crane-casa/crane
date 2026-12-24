@@ -5,7 +5,12 @@
      (GitHub #921), a div with a shadow root of its own, that script lets go without having put it in the page:
      its shadow root, its host and what is in it die together, and the next one is made in their place.
      `dom.attach-shadow` is the host and its empty shadow root alone; `dom.component-drop` fills the shadow root
-     with a clone of a template's content, as every component library does. One op is one component. -->
+     with a clone of a template's content, as every component library does. One op is one component.
+
+     The three rows of custom elements are the class that a page wrote for one (GitHub #951): `dom.custom-create` has a
+     constructor with nothing in it but super() and a field, `dom.custom-component` one that also makes a shadow root and
+     listens, as a component library's base class does, and `dom.custom-upgrade` is twenty of the first in a string that
+     innerHTML parses into the page, where each is made an HTMLElement first and its class runs after. -->
 <script src="../harness.js"></script>
 <script>
 function supported() {
@@ -38,5 +43,52 @@ perf.add('dom.component-drop', {
     }
     this.sum = sum;
   },
+});
+
+customElements.define('perf-plain', class extends HTMLElement {
+  constructor() { super(); this.state = 1; }
+});
+customElements.define('perf-component', class extends HTMLElement {
+  constructor() {
+    super();
+    this.root = this.attachShadow({ mode: 'open' });
+    this.addEventListener('click', this.clicked);
+  }
+  clicked() {}
+});
+
+perf.add('dom.custom-create', {
+  ops: 20000,
+  run(n) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += document.createElement('perf-plain').state;
+    this.sum = sum;
+  },
+});
+
+perf.add('dom.custom-component', {
+  ops: 10000,
+  run(n) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += document.createElement('perf-component').root.nodeType;
+    this.sum = sum;
+  },
+});
+
+perf.add('dom.custom-upgrade', {
+  ops: 10000,
+  setup() {
+    this.list = document.body.appendChild(document.createElement('div'));
+    this.text = '<perf-plain></perf-plain>'.repeat(20);
+  },
+  run(n) {
+    let sum = 0;
+    for (let i = 0; i < n; i += 20) {
+      this.list.innerHTML = this.text;
+      sum += this.list.lastChild.state;
+    }
+    this.sum = sum;
+  },
+  teardown() { this.list.remove(); },
 });
 </script>

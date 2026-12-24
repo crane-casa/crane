@@ -85,6 +85,17 @@ pub const InternalState = struct {
     // nsGlobalWindowInner::mEvent), and inner invoke swaps it through
     // dom.window_globals.
 
+    /// runtime.VTable.ends_plainly: it never had a listener or an event handler,
+    /// for which its list has its block. (One that its owner watches names what
+    /// says so, which is nobody's: AbortSignal.timeout()'s.)
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{"listeners"});
+        }
+        return state._embedded.listeners.allocatedBytes() == 0;
+    }
+
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what a
     /// chained, non-node target's holder anchor keeps when a collection
     /// reaches its wrapper - its listeners' traced values (`traceOwnListeners`;
@@ -442,7 +453,7 @@ const Listeners = struct {
                 try list.ensureUnusedCapacity(node.satelliteAllocator(), count, numbers);
                 node.setEventListeners(list);
                 // Its first block: the walk traces it from here.
-                if (made) if (node.registeredInstance()) |instance| dom_module.wrapper_tracing.noteNodeHoldsValues(instance, node);
+                if (made) dom_module.wrapper_tracing.noteNodeHoldsValues(node);
             },
         }
     }

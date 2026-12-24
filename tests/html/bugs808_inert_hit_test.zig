@@ -51,6 +51,10 @@ const cases = [_]Case{
 };
 
 fn points() !void {
+    try expectAt(&cases);
+}
+
+fn expectAt(asked: []const Case) !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(script);
@@ -58,7 +62,7 @@ fn points() !void {
     defer expected.deinit(testing.allocator);
     var got: std.ArrayList(u8) = .empty;
     defer got.deinit(testing.allocator);
-    for (cases) |case| {
+    for (asked) |case| {
         const value = try page.evaluate(case.source);
         defer testing.allocator.free(value);
         try expected.print(testing.allocator, "{s}: {s}\n", .{ case.source, case.expected });
@@ -112,4 +116,33 @@ fn reached() !void {
 test "absolutely positioned boxes are in what the page scrolls to" {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(reached);
+}
+
+/// beside(style, attributes): what is at a point beside a modal dialog, and at one in it.
+const backdrops = [_]Case{
+    .{ .source = "globalThis.beside = (style = '', extra = '') => { show(box('under') + `<style>${style}</style><div id=pop popover=manual style=\"margin:0;left:0;top:0;width:50px;height:50px\"></div><dialog id=d ${extra} style=\"left:200px;top:200px;margin:0;width:50px;height:50px\"></dialog>`); d.showModal(); return at(5, 5) + ' ' + at(230, 225); }; beside()", .expected = "d d>html d d>html" },
+    .{ .source = "pop.showPopover(); at(5, 5)", .expected = "d d>html" },
+    .{ .source = "d.close(); at(5, 5)", .expected = "pop pop>under>html" },
+    .{ .source = "d.show(); pop.hidePopover(); at(5, 5)", .expected = "under under>html" },
+    .{ .source = "beside('dialog::backdrop{display:none}')", .expected = "html html d d>html" },
+    .{ .source = "beside('dialog::backdrop{visibility:hidden}')", .expected = "html html d d>html" },
+    .{ .source = "beside('dialog::backdrop{pointer-events:none}')", .expected = "html html d d>html" },
+    .{ .source = "beside('dialog{pointer-events:none}')", .expected = "html html html html" },
+    .{ .source = "beside('dialog{pointer-events:none} dialog::backdrop{pointer-events:auto}')", .expected = "d d>html d d>html" },
+    .{ .source = "beside('dialog{visibility:hidden}')", .expected = "html html html html" },
+    .{ .source = "beside('dialog{display:none !important}')", .expected = "html html html html" },
+    .{ .source = "beside('dialog{opacity:0}')", .expected = "d d>html d d>html" },
+    .{ .source = "beside('', 'inert')", .expected = "html html html html" },
+    // The one that was opened last, whatever it is in.
+    .{ .source = "show(box('under') + '<dialog id=d style=\"left:200px;top:200px;margin:0;width:50px;height:50px\"><dialog id=e style=\"left:300px;top:200px;margin:0;width:50px;height:50px\"></dialog></dialog>'); d.showModal(); e.showModal(); at(5, 5) + ' ' + at(210, 210)", .expected = "e e>html e e>html" },
+    .{ .source = "e.close(); at(5, 5)", .expected = "d d>html" },
+};
+
+fn beside() !void {
+    try expectAt(&backdrops);
+}
+
+test "beside a modal dialog is its backdrop, which is the dialog's (HTML 15.3.2)" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(beside);
 }

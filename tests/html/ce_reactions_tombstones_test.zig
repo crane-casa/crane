@@ -29,7 +29,7 @@ const Waiting = struct {
     pub fn begin(_: *Waiting, _: u32) void {}
     pub fn end(_: *Waiting) void {}
 };
-const State = AgentState(u32, u32, Payload, Root, Root, Waiting, Returns, realmIsLive);
+const State = AgentState(u32, u32, Payload, u32, Root, Waiting, Returns, realmIsLive);
 fn acquire(_: void, _: u32) !Root {
     return .{};
 }

@@ -684,4 +684,13 @@ pub const SVGAElement = struct {
         .get_type = mixins.HyperlinkElementUtils.implemented.get_type,
         .set_type = mixins.HyperlinkElementUtils.implemented.set_type,
     };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_relList", "DOMTokenList", "rel_list_object", "", 5 },
+    };
 };

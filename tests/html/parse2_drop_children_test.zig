@@ -185,8 +185,8 @@ const cases = [_]Case{
     .{ .name = "a node in a row that script holds", .before = "keep.i = box.children[5].lastChild", .dropped = rows - 1, .after = "keep.i.parentNode.outerHTML", .finds = "<p class=\"x\">Row <i>5</i></p>" },
     .{ .name = "a custom element in a row", .extra = "<p><x-a></x-a></p>", .before = "log.length = 0", .dropped = rows, .after = "String(log)", .finds = "disconnected" },
     .{ .name = "a shadow host", .extra = "<p><span></span></p>", .before = "box.lastChild.firstChild.attachShadow({ mode: 'open' }).innerHTML = '<x-a></x-a>'; log.length = 0", .dropped = rows, .after = "String(log)", .finds = "disconnected" },
-    .{ .name = "a form and its control", .extra = "<form id=f><input name=n></form>", .before = "0", .dropped = rows, .after = "String(document.forms.length)", .finds = "0" },
-    .{ .name = "a control whose form is elsewhere", .extra = "<p><input form=other name=n></p>", .before = "const f = document.createElement('form'); f.id = 'other'; document.body.append(f); keep.form = f; keep.before = f.elements.length", .dropped = rows, .after = "[keep.before, keep.form.elements.length].join()", .finds = "1,0" },
+    .{ .name = "a form and its control", .extra = "<form id=f><input name=n></form>", .before = "0", .dropped = rows + 1, .after = "String(document.forms.length)", .finds = "0" },
+    .{ .name = "a control whose form is elsewhere", .extra = "<p><input form=other name=n></p>", .before = "const f = document.createElement('form'); f.id = 'other'; document.body.append(f); keep.form = f; keep.before = f.elements.length", .dropped = rows + 1, .after = "[keep.before, keep.form.elements.length].join()", .finds = "1,0" },
     .{ .name = "a button", .extra = "<p><button>x</button></p>", .before = "0", .dropped = rows + 1, .after = "String(box.childNodes.length)", .finds = "0" },
     .{ .name = "a button whose form, elsewhere, the parser gave it", .before = "const at = new DOMParser().parseFromString('<table><form><tr><td><button>x</button></table>', 'text/html'); keep.form = at.forms[0]; box = at.querySelector('td'); keep.before = [keep.form.contains(box), keep.form.elements.length].join()", .dropped = 0, .after = "[keep.before, keep.form.elements.length].join()", .finds = "false,1,0" },
     // Its unload handler runs between two removals: it finds the range where the first left it, and gets the record of all.
@@ -200,6 +200,8 @@ const cases = [_]Case{
     .{ .name = "a popover that shows", .extra = "<p popover>x</p>", .before = "box.lastChild.showPopover(); keep.row = box.lastChild; keep.open = keep.row.matches(':popover-open')", .dropped = rows, .after = "[keep.open, keep.row.matches(':popover-open')].join()", .finds = "true,false" },
     .{ .name = "rows whose styles were computed, by a read of their text", .before = "keep.text = box.innerText.split('\\n').filter((line) => line).length", .dropped = rows, .after = "keep.text", .finds = "200" },
     .{ .name = "a form-associated element that names a row", .extra = "<p id=named>x</p>", .before = "const f = document.createElement('form'), c = document.createElement('x-c'); f.id = 'named'; c.setAttribute('form', 'named'); document.body.append(f, c); keep.before = String(c.internals.form); log.length = 0", .dropped = rows, .after = "[keep.before, log.join()].join()", .finds = "null,FORM" },
+    // From here on the document counts what its forms hold (dom.form_watch): a control that goes is one of those who could tell.
+    .{ .name = "a form that script asked for its control", .extra = "<form id=f><input name=n></form>", .before = "keep.input = box.lastChild.n; keep.held = document.forms.f === box.lastChild", .dropped = rows, .after = "[keep.held, keep.input.form, document.forms.f].join()", .finds = "true,[object HTMLFormElement]," },
 };
 
 fn whoCouldTell(page: Page) !void {

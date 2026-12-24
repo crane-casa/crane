@@ -43,7 +43,26 @@
 //!
 //! What codegen writes for one: `kept_objects`, in each interface that has the
 //! attribute, and in each interface of the chain a `kept` struct with its
-//! members and their tables.
+//! members and their tables, named in its `kept_views`.
+//!
+//! An interface can have such objects of more than one attribute, whose members
+//! read another thing of the node: a DOMTokenList is of its element's `class`, of
+//! its `rel` or of its `part`. Each of those entries names its VIEW, and the impl
+//! declares the functions of that view, by the same names, in a container
+//! `kept_<view>`; the interface has a struct of that name for each.
+//!
+//! Every kind of kept object - an interface with one of its views - has a NUMBER
+//! (`numberOf`), which the object itself carries: a member that is called on one
+//! asks it whether the object is one of its own interface's, and of which view.
+//!
+//! A legacy platform object (WebIDL 3.9) can be one: `element.attributes`,
+//! `element.dataset`. Its anonymous getter, setter and deleter are members like
+//! any other, `kept_call_getter`, and its impl declares
+//! `kept_getSupportedPropertyNames`, its names as the node says them. And a
+//! member that has a direct one (direct_members.zig) has one for a kept object
+//! where the impl declares `kept_direct_<member>`: a function of the node, which
+//! the binding asks first. Without it such an object's calls run the generic
+//! steps.
 //!
 //! No IDL member may TAKE such an object - an argument, an attribute's or a
 //! dictionary member's value typed by its interface or an ancestor converts
@@ -83,9 +102,17 @@ pub const Kept = struct {
     /// The interface or the mixin that declares the attribute.
     definer: []const u8,
     attribute: []const u8,
+    /// Which of its interface's kept objects this is, where there are more than
+    /// one kind (the head comment): the impl's functions are in `kept_<view>`.
+    /// Null for an interface with one kind: they are the impl's own.
+    view: ?[]const u8 = null,
     /// The word of the node's rare data that keeps the object
-    /// (dom.node_rare_data.Field).
+    /// (dom.node_rare_data.Field; one of its `object_holds`).
     field: []const u8,
+    /// Where the attribute's own getter keeps the object it makes, with an
+    /// instance, when that is an impl's word and has another name than the
+    /// attribute (dom.node_rare_data.Kept).
+    own: ?[]const u8 = null,
     /// The object's interface and its ancestors, the most derived first.
     chain: []const []const u8,
     spec: []const u8,
@@ -99,7 +126,55 @@ pub const kept = [_]Kept{
         .chain = &.{ "CSSStyleProperties", "CSSStyleDeclaration" },
         .spec = "CSSOM 6.7: \"The style attribute must return a CSS declaration block object whose readonly flag is unset, whose parent CSS rule is null, and whose owner node is the context object.\"",
     },
+    .{
+        .definer = "Element",
+        .attribute = "classList",
+        .view = "class",
+        .field = "class_list_object",
+        .chain = &.{"DOMTokenList"},
+        .spec = "DOM 4.9: \"The classList getter steps are to return a DOMTokenList object whose associated element is this and whose associated attribute's local name is class.\" Its token set is the attribute's value, parsed, whenever that changes (DOM 7.1).",
+    },
+    .{
+        .definer = "Element",
+        .attribute = "attributes",
+        .field = "attributes_object",
+        .own = "named_node_map",
+        .chain = &.{"NamedNodeMap"},
+        .spec = "DOM 4.9: \"The attributes getter steps are to return the associated NamedNodeMap.\" 4.9.1: \"A NamedNodeMap has an associated element (an element). A NamedNodeMap object's attribute list is its element's attribute list.\"",
+    },
+    .{
+        .definer = "HTMLOrSVGOrMathMLElement",
+        .attribute = "dataset",
+        .field = "dataset_object",
+        .chain = &.{"DOMStringMap"},
+        .spec = "HTML 3.2.6.6: \"On getting, the dataset IDL attribute must return a DOMStringMap whose associated element is this element.\" Its name-value pairs are the element's data-* attributes, asked for at each use.",
+    },
+    relList("HTMLAnchorElement"),
+    relList("HTMLAreaElement"),
+    relList("HTMLLinkElement"),
+    relList("HTMLFormElement"),
+    relList("SVGAElement"),
+    .{
+        .definer = "Element",
+        .attribute = "part",
+        .view = "part",
+        .field = "part_object",
+        .chain = &.{"DOMTokenList"},
+        .spec = "CSS Shadow Parts 5.5: \"The part attribute's getter must return a DOMTokenList object whose associated element is the context object and whose associated attribute's local name is part.\"",
+    },
 };
+
+/// `relList`, which five interfaces declare, each its own.
+fn relList(comptime definer: []const u8) Kept {
+    return .{
+        .definer = definer,
+        .attribute = "relList",
+        .view = "rel",
+        .field = "rel_list_object",
+        .chain = &.{"DOMTokenList"},
+        .spec = "HTML 2.6.1, for an attribute of type DOMTokenList that reflects one: \"its getter steps are to return a DOMTokenList object whose associated element is this and associated attribute's local name is the reflected content attribute name.\" It reflects rel, in SVG 2 16.4.1 too.",
+    };
+}
 
 pub const CheckError = error{HeldResult};
 
@@ -113,11 +188,67 @@ pub fn keptOf(list: []const Kept, interface_name: []const u8, attr: types.Attrib
     return null;
 }
 
-/// The ancestors of `interface_name` on the chain of an entry of `list` - the
-/// results' or the kept objects' - that has it; null for an interface on none.
-pub fn ancestorsOnChain(list: anytype, interface_name: []const u8) ?[]const []const u8 {
+/// The ancestors of `interface_name` on the chain of an entry of `list` that has
+/// it; null for an interface on none.
+pub fn ancestorsOnChain(list: []const Entry, interface_name: []const u8) ?[]const []const u8 {
     for (list) |entry| {
         for (entry.chain, 0..) |name, i| if (std.mem.eql(u8, name, interface_name)) return entry.chain[i + 1 ..];
+    }
+    return null;
+}
+
+/// Whether `one` and `other` are of one kind: their objects have one interface
+/// and one view of it.
+fn sameKind(one: *const Kept, other: *const Kept) bool {
+    return std.mem.eql(u8, one.chain[0], other.chain[0]) and sameView(one.view, other.view);
+}
+
+fn sameView(one: ?[]const u8, other: ?[]const u8) bool {
+    if (one == null or other == null) return one == null and other == null;
+    return std.mem.eql(u8, one.?, other.?);
+}
+
+/// The most kinds of kept objects: a number has four bits of an object's field
+/// (engines/v8 held_objects.zig), and 0 is every held object's that is no kept one.
+pub const most_kinds = 15;
+
+/// The number of the kind of `entry`, one of `list`: from 1 on, in the order in
+/// which `list` has the kinds.
+pub fn numberOf(list: []const Kept, entry: *const Kept) u8 {
+    var number: u8 = 0;
+    for (list, 0..) |*each, i| {
+        const seen = for (list[0..i]) |*before| {
+            if (sameKind(before, each)) break true;
+        } else false;
+        if (!seen) number += 1;
+        if (sameKind(each, entry)) return number;
+    }
+    unreachable;
+}
+
+/// One view that an interface has of kept objects.
+pub const View = struct {
+    /// Its name (`Kept.view`).
+    name: ?[]const u8,
+    /// The number of the kind it is of.
+    number: u8,
+    /// The interface's ancestors.
+    ancestors: []const []const u8,
+};
+
+/// The `at`th view of kept objects that `interface_name` has; null past the
+/// last, and for an interface on no chain.
+pub fn viewOf(list: []const Kept, interface_name: []const u8, at: usize) ?View {
+    var views: usize = 0;
+    for (list, 0..) |*entry, i| {
+        const seen = for (list[0..i]) |*before| {
+            if (sameKind(before, entry)) break true;
+        } else false;
+        if (seen) continue;
+        for (entry.chain, 0..) |name, place| if (std.mem.eql(u8, name, interface_name)) {
+            if (views == at) return .{ .name = entry.view, .number = numberOf(list, entry), .ancestors = entry.chain[place + 1 ..] };
+            views += 1;
+        };
     }
     return null;
 }
@@ -159,6 +290,14 @@ pub fn check(model: *const ir.IR, list: []const Entry, sources: Sources) CheckEr
 
 /// Every kept object against the whole model, as `check` checks a result.
 pub fn checkKept(model: *const ir.IR, list: []const Kept, sources: Sources) CheckError!void {
+    for (list) |*entry| if (numberOf(list, entry) > most_kinds) return refuseKept(entry.*, "there are more kinds than an object can say");
+    for (list) |*entry| for (list) |*other| {
+        if (std.mem.eql(u8, entry.field, other.field) != sameKind(entry, other)) return refuseKept(entry.*, "one word of the rare data is for the objects of one kind, and all of them");
+        // A struct of an interface is of one kind's objects.
+        if (!sameKind(entry, other) and sameView(entry.view, other.view)) for (entry.chain) |name| {
+            for (other.chain) |others| if (std.mem.eql(u8, name, others)) return refuseKept(entry.*, "an interface of its chain has another kind's view of the same name");
+        };
+    };
     for (list) |entry| {
         var interfaces = model.interfaces.iterator();
         var found = false;

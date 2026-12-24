@@ -26,6 +26,17 @@ const focus = @import("focus.zig");
 pub const Rect = platform.Rect;
 pub const BoxMetrics = platform.BoxMetrics;
 
+/// `element`'s object, for a direct member that reads its box
+/// (codegen/direct_members.zig): a box read runs no script and makes no
+/// object, so a member that asks nothing else is one. But CSSOM View's reads
+/// are of an up-to-date style, and an update starts the transitions and the
+/// animations the document declares, which does both: that read is the generic
+/// callback's (dom.style.engine.updateStyleForRead).
+pub fn measured(element: *const dom.NodeBase) error{AskGeneric}!*runtime.Instance {
+    if (dom.style.engine.waitsForStyle(element)) return error.AskGeneric;
+    return @constCast(element).instance();
+}
+
 /// The element's client rects in content order - CSSOM View's getClientRects()
 /// steps 2-3, a border-area rect per box fragment, or the SVG layout box's
 /// bounding box - owned by the caller (free with `allocator`). Empty when the
@@ -164,8 +175,12 @@ fn laidOut(node: *runtime.Instance) ?struct { *platform.BrowserPlatform, *runtim
 /// browsing context is laid out by no renderer). A read about it lays it
 /// out: from here on its mutations are reported to the layout as they
 /// happen (dom.refcount's layout watch; GitHub #547), so the next read lays
-/// out what they reach.
+/// out what they reach. One that was destroyed (HTML 7.4.2: its frame was
+/// removed, or shows another) has no browsing context any more, though its
+/// Window still has it: Blink's Document::Shutdown detaches its layout tree,
+/// and Gecko's presentation shell goes with the frame.
 fn shownDocument(document: *runtime.Instance) ?*platform.BrowserPlatform {
+    if ((dom.document_state.ofBase(dom.node_base.ofState(document.state)) orelse return null).destroyed) return null;
     const browser = platform_state.of(document.ctx) orelse return null;
     const window = dom.global_settings.liveGlobalOf(document.ctx) orelse return null;
     if (window.stateAs(interfaces.Window.State) == null) return null;
@@ -173,6 +188,67 @@ fn shownDocument(document: *runtime.Instance) ?*platform.BrowserPlatform {
     if (shown != document) return null;
     dom.refcount.watchLayout(document);
     return browser;
+}
+
+/// Somebody who waits for a change of a box - a ResizeObserver, an IntersectionObserver, a lazy load, or what in a frame hears
+/// of the size that the page gives it (dom.update_the_rendering.viewportIsHeard) - was asked in this update of the rendering
+/// about boxes of `document`, and no script has run since: which layout had them is remembered, and which one each document
+/// around it had, where the viewports of those inside are boxes. The first of an update to ask counts, not the last: what moves
+/// a box between the two is news for the first.
+///
+/// A box may change and no layout be due when somebody asks whether there is anything to tell (`boxesMoved`): script changed it
+/// and read it in one task, or the callback of an observer did. That the layout is current does not say who was asked by it.
+/// Blink, WebKit and Gecko keep no such number: there a change asks for the frame where it is made, whatever comes of it.
+pub fn asked(document: *runtime.Instance) void {
+    var at = document;
+    while (true) {
+        const counts = dom.refcount.documentCounts(at) orelse return;
+        if (counts.boxes_asked) return;
+        counts.boxes_asked = true;
+        counts.boxes_layout = currentLayout(at);
+        const container = @import("focus.zig").containerOf(at) orelse return;
+        at = (interfaces.Node.get_ownerDocument(container) catch null) orelse return;
+    }
+}
+
+/// `asked` for the box that is the viewport of `document`, a frame's: something in the frame was told of its size.
+pub fn askedForViewport(document: *runtime.Instance) void {
+    const container = @import("focus.zig").containerOf(document) orelse return;
+    asked((interfaces.Node.get_ownerDocument(container) catch null) orelse return);
+}
+
+/// `asked` for the documents of an observer's targets: `observations` are whatever has a `target`, a dom.same_object.Link.
+pub fn askedOf(observations: anytype) void {
+    var last: ?*dom.NodeBase = null;
+    for (observations) |observation| {
+        if (!observation.target.isLive()) continue;
+        const node = dom.instance_bridge.getNodeBase(observation.target.instance) orelse continue;
+        const its = node.getNodeDocument() orelse continue;
+        if (its == last) continue;
+        last = its;
+        asked(its.registeredInstance() orelse continue);
+    }
+}
+
+/// Whether the boxes of `document` may be others than the ones that somebody was asked about last (`asked`). Lays nothing out,
+/// and says yes where that would be needed to know. No where nobody was asked about any: an observer of another begins with an
+/// update of its own.
+pub fn boxesMoved(document: *runtime.Instance) bool {
+    const counts = dom.refcount.documentCounts(document) orelse return false;
+    if (!counts.boxes_asked) return false;
+    return counts.boxes_layout == 0 or counts.boxes_layout != currentLayout(document);
+}
+
+/// The layout that a read of a box of `document` made now would answer from (platform.currentLayout), 0 where the read would
+/// lay the document out first or no renderer can say.
+fn currentLayout(document: *runtime.Instance) u32 {
+    if (platform.capabilities.layout == .unsupported) {
+        return 0;
+    } else {
+        if (!dom.refcount.layoutWatched(document)) return 0;
+        const browser = platform_state.of(document.ctx) orelse return 0;
+        return platform.currentLayout(browser, dom.layout_source.nodeId(document));
+    }
 }
 
 /// Tell the platform's layout that `element`'s box changed with nothing
@@ -247,9 +323,28 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         var inert: focus.InertWalk = .{};
         for (nodes, 1..) |id, count| {
             const node = dom.layout_source.nodeOf(document, id) orelse continue;
-            if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
+            if (targets == .pointer) if (count != nodes.len) {
+                if (inert.isInert(node)) continue;
+            } else if (backdropOf(document)) |dialog| {
+                if (std.mem.indexOfScalar(*runtime.Instance, out.items, dialog) == null) try out.append(allocator, dialog);
+            };
             try out.append(allocator, node);
         }
         return out.toOwnedSlice(allocator);
     }
+}
+
+/// The topmost modal dialog of `document`, if a pointer hits its ::backdrop (CSS
+/// Position 4 3.2: `position: fixed; inset: 0`), which stands below the dialog
+/// over everything around it: all of that is inert. A backdrop is no box of the
+/// layout, which has no top layer; one that the page gives another place is
+/// taken for the whole viewport too.
+fn backdropOf(document: *runtime.Instance) ?*runtime.Instance {
+    const layer = (dom.top_layer.ofDocument(document, false) catch null) orelse return null;
+    const dialog = layer.lastModal() orelse return null;
+    if (!dom.style.engine.generatedPseudos(dialog).backdrop) return null;
+    const held = (dom.style.engine.computedStyle(dialog, "backdrop") catch null) orelse return null;
+    defer held.release();
+    if (held.style.keyword(.visibility) != .visible or held.style.keyword(.pointer_events) == .none) return null;
+    return if (focus.isInertNode(dialog)) null else dialog;
 }

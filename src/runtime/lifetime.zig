@@ -101,7 +101,9 @@ pub const Hooks = struct {
 /// instance, and the slab generation the instance had when the collector
 /// found the wrapper dead - a forced teardown can free the object before the
 /// release, and is recognised by it. What an adapter records per dead
-/// wrapper, and what `dyingWith` hands the owner of the counts.
+/// wrapper, and what `dyingWith` hands the owner of the counts. Also the last
+/// reference that a dead object which is no node had of one
+/// (gc.DeferredTeardown.takeLastHold), for `releaseDead`.
 pub const DeadWrapper = struct {
     target: *anyopaque,
     instance: *Instance,
@@ -239,10 +241,10 @@ pub fn slotOf(target: *anyopaque) *engine.NodeWrapperSlot {
 }
 
 /// Whether `target`, a counted object about to get a wrapper, keeps values
-/// for script that the walk traces from it (`Hooks.keeps_values`): its
-/// wrapper is then made one that young-generation collections keep
-/// (engine.keepWrapperInYoungCollections says why). False when no owner
-/// of the counts answers.
+/// for script that the walk traces from it, and comes to by its wrapper alone
+/// (`Hooks.keeps_values`): its wrapper is then made one that young-generation
+/// collections keep (engine.keepWrapperInYoungCollections says why). False
+/// when no owner of the counts answers.
 pub fn keepsValues(target: *anyopaque) bool {
     const keeps_values = hooks.read().keeps_values orelse return false;
     return keeps_values(target);

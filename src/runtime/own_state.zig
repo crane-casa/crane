@@ -213,6 +213,41 @@ pub fn OwnState(comptime State: type, comptime T: type) type {
     };
 }
 
+/// Whether a new `T`, every field at its default, is zeros: what the bytes of a State are when it is made (Instance.init). The maker of one
+/// then writes what differs from that, and nothing else. `unset` names the fields that have no value until somebody writes them.
+pub fn newIsZeroed(comptime T: type, comptime unset: []const []const u8) bool {
+    comptime {
+        const info = @typeInfo(T).@"struct";
+        for (info.field_names, info.field_types, info.field_attrs) |name, Field, attributes| {
+            for (unset) |one| {
+                if (std.mem.eql(u8, one, name)) break;
+            } else {
+                const default: *const Field = @ptrCast(@alignCast(attributes.default_value_ptr orelse return false));
+                if (!readsZeroed(Field, default.*)) return false;
+            }
+        }
+        return true;
+    }
+}
+
+/// Whether zeroed memory reads as `value`. False for a type this has no answer for.
+fn readsZeroed(comptime Value: type, comptime value: Value) bool {
+    comptime {
+        return switch (@typeInfo(Value)) {
+            .void => true,
+            .bool => !value,
+            .int => value == 0,
+            .float => value == 0 and !std.math.signbit(value),
+            .optional => value == null,
+            .@"enum" => @backingInt(value) == 0,
+            .@"struct" => |info| for (info.field_names, info.field_types) |name, Field| {
+                if (!readsZeroed(Field, @field(value, name))) break false;
+            } else true,
+            else => false,
+        };
+    }
+}
+
 /// The root of `State`'s `base` chain.
 fn Root(comptime State: type) type {
     if (@FieldType(State, "base") == void) return State;
