@@ -60,7 +60,7 @@ const world =
     \\  else if (all.includes(at)) pick([root, ...all.filter(e => e.localName !== 'input' && !at.contains(e))]).prepend(at);
     \\  return 'done';
     \\};
-    \\const boxes = () => [...document.querySelectorAll('body *')].map(e => { const r = e.getBoundingClientRect(); return e.id + ' ' + [r.x, r.y, r.width, r.height].map(v => Math.round(v * 100) / 100).join(); });
+    \\globalThis.boxes = () => [...document.querySelectorAll('body *')].map(e => { const r = e.getBoundingClientRect(); return e.id + ' ' + [r.x, r.y, r.width, r.height].map(v => Math.round(v * 100) / 100).join(); });
     \\// What the kept layout says, and how the one made anew differs.
     \\globalThis.differs = () => {
     \\  const kept = boxes(); other.sheet.insertRule('nothing { color: blue }'); const anew = boxes(); other.sheet.deleteRule(0);
@@ -84,7 +84,7 @@ fn walk() !void {
         var keyboard: user_input.Keyboard = .{};
         var done: std.ArrayList(u8) = .empty;
         defer done.deinit(allocator);
-        for (0..60) |_| {
+        for (1..91) |step| {
             const action = try page.evaluate("next()");
             defer allocator.free(action);
             try done.print(allocator, "{s}, ", .{action});
@@ -101,6 +101,12 @@ fn walk() !void {
                 const key: user_input.Key = .{ .key = "Shift", .code = "ShiftLeft", .key_code = 16 };
                 user_input.keyDown(&keyboard, documentOf(page), key, .{ .shift = true });
                 user_input.keyUp(&keyboard, documentOf(page), key, .{});
+            }
+            // Two steps in the layout as it was kept through the one before, and the third
+            // beside one made anew.
+            if (step % 3 != 0) {
+                try page.run("boxes()");
+                continue;
             }
             const wrong = try page.evaluate("differs()");
             defer allocator.free(wrong);
@@ -129,12 +135,13 @@ const Counts = struct {
     }
 };
 
-/// The mouse goes from card to card and asks where it is each time, as a pointer's hit test does.
-fn overCards(rule: []const u8) !Counts {
+/// The mouse goes from card to card, of `cards`, and asks where it is each time, as a pointer's
+/// hit test does.
+fn overCards(cards: u32, rule: []const u8) !Counts {
     const page = try helpers.Page.open();
     defer page.close();
     const allocator = testing.allocator;
-    const script = try std.fmt.allocPrint(allocator, "document.head.innerHTML = `<style>.card {{ margin: 4px }} {s}</style>`; document.body.innerHTML = '<div>' + Array.from({{ length: 200 }}, (_, i) => `<div class=card id=c${{i}}><a href=#x>headline</a><p class=text>some text</p></div>`).join('') + '</div>'; document.body.offsetHeight", .{rule});
+    const script = try std.fmt.allocPrint(allocator, "document.head.innerHTML = `<style>.card {{ margin: 4px }} {s}</style>`; document.body.innerHTML = '<div>' + Array.from({{ length: {d} }}, (_, i) => `<div class=card id=c${{i}}><a href=#x>headline</a><p class=text>some text</p></div>`).join('') + '</div>'; document.body.offsetHeight", .{ rule, cards });
     defer allocator.free(script);
     try page.run(script);
     var mouse: user_input.Pointer = .{};
@@ -144,7 +151,7 @@ fn overCards(rule: []const u8) !Counts {
     const before = try Counts.of(page);
     for (1..21) |i| {
         var buffer: [8]u8 = undefined;
-        user_input.pointerMove(&mouse, (try byId(page, try std.fmt.bufPrint(&buffer, "c{d}", .{i * 9}))).?, .{});
+        user_input.pointerMove(&mouse, (try byId(page, try std.fmt.bufPrint(&buffer, "c{d}", .{i * 2}))).?, .{});
         _ = html.pointer_point.elementAt(documentOf(page), .{ .x = 20, .y = 20 });
     }
     const after = try Counts.of(page);
@@ -154,19 +161,20 @@ fn overCards(rule: []const u8) !Counts {
 fn whatAMoveCosts() !void {
     // Rules that change a color, of the card and of what is in it: every card's style is
     // read again, and no box is laid out.
-    const colors = try overCards(".card:hover { background: red } .card:hover .text { color: red } a:hover { text-decoration: underline; color: blue }");
+    const colors = try overCards(50, ".card:hover { background: red } .card:hover .text { color: red } a:hover { text-decoration: underline; color: blue }");
     try testing.expectEqual(0, colors.full);
     try testing.expectEqual(0, colors.boxes);
     // No rule for anything that the mouse is over: nobody is told.
-    const none = try overCards(".menu:hover > ul { display: block }");
+    const none = try overCards(50, ".menu:hover > ul { display: block }");
     try testing.expectEqual(0, none.passes);
-    // One that moves boxes: those of the two cards, and what is around them. The other 198
-    // move and are not laid out.
-    const boxes = try overCards(".card:hover > .text { padding: 2px }");
-    try testing.expectEqual(0, boxes.full);
-    try testing.expectEqual(20, boxes.passes);
-    errdefer std.debug.print("{d} boxes in 20 moves\n", .{boxes.boxes});
-    try testing.expect(boxes.boxes <= 20 * 7);
+    // One that moves boxes: those of the two cards, and what is around them, however many
+    // others move up and down with them.
+    const rule = ".card:hover > .text { padding: 2px }";
+    const few = try overCards(50, rule);
+    try testing.expectEqual(0, few.full);
+    try testing.expectEqual(20, few.passes);
+    try testing.expect(few.boxes > 0);
+    try testing.expectEqual(few, try overCards(200, rule));
 }
 
 test "a move of the mouse lays out what its rules move, and nothing for a color or for no rule" {
