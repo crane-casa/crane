@@ -8130,6 +8130,12 @@ pub fn stylesMoved(document: *runtime.Instance) bool {
     return reached or !(before orelse return true).eql(now orelse return true);
 }
 
+/// An update of the rendering is due for what `stylesMoved` found, and until it has been, the next question has the same answer.
+pub fn stylesStillMoved(document: *runtime.Instance) void {
+    const engine = hooks.engineOf(document) orelse return;
+    if (engine.rare) |rare| rare.invalidation.asked = null;
+}
+
 /// Whether it is known, with no style resolved, that `element` is being rendered as a focusable area is (`isRenderedForFocus`):
 /// each style of its flat-tree lineage is there and nothing has made it stale (`readStyleIn`'s test of a cached one), and none
 /// of them hides it. False may mean no more than that a read would have to resolve one.
