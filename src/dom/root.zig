@@ -59,6 +59,7 @@ pub const node_steps = @import("node_steps.zig");
 pub const abort_algorithms = @import("abort_algorithms.zig");
 pub const controller_signals = @import("controller_signals.zig");
 pub const task_signals = @import("task_signals.zig");
+pub const scheduling_state = @import("scheduling_state.zig");
 pub const crypto_keys = @import("crypto_keys.zig");
 pub const dom_exceptions = @import("dom_exceptions.zig");
 pub const fire_event = @import("fire_event.zig");
