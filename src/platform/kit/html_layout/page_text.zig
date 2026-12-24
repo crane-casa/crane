@@ -118,20 +118,22 @@ pub const Asked = struct {
         own: usize = 0,
         /// Nothing stands behind it.
         ends_line: bool = false,
+        /// It and the inline boxes that it is in stand on the baseline of their line.
+        on_baseline: bool,
         left: f64,
         right: f64,
         /// As high as it makes its line: a text has the leading around its letters.
         top: f64,
         bottom: f64,
 
-        fn of(box: Index, rect: Rect, leading: f64) Leaf {
-            return .{ .box = box, .left = rect.x, .right = rect.x + rect.width, .top = rect.y - leading / 2, .bottom = rect.y + rect.height + leading / 2 };
+        fn of(box: Index, rect: Rect, leading: f64, on_baseline: bool) Leaf {
+            return .{ .box = box, .on_baseline = on_baseline, .left = rect.x, .right = rect.x + rect.width, .top = rect.y - leading / 2, .bottom = rect.y + rect.height + leading / 2 };
         }
     };
 
     fn nearestOnLines(self: Asked, index: Index, point: Point) Allocator.Error!?TextPlace {
         var all: std.ArrayList(Leaf) = .empty;
-        try self.collect(index, &all);
+        try self.collect(index, true, &all);
         if (all.items.len == 0) return null;
         var rest: []const Leaf = all.items;
         var on_line: []const Leaf = &.{};
@@ -168,10 +170,13 @@ pub const Asked = struct {
     }
 
     /// How many of `leaves` are on the line of the first one. What is on a line stands to the
-    /// right of what comes before it there.
+    /// right of what comes before it there, and what is on its baseline is level with the rest
+    /// that is. (The next line begins farther to the right where it is at the right or in the
+    /// middle, and what floats leaves it more room.)
     fn lineLength(leaves: []const Leaf) usize {
         for (leaves[1..], leaves[0 .. leaves.len - 1], 1..) |leaf, before, i| {
             if (before.ends_line or leaf.box == before.box or leaf.left < before.right - slack) return i;
+            if (leaf.on_baseline and before.on_baseline and leaf.top > before.bottom + slack) return i;
         }
         return leaves.len;
     }
@@ -183,14 +188,17 @@ pub const Asked = struct {
         return if (on_line.len > 1 and last.ends_line and last.lines.len == 0) &on_line[on_line.len - 2] else last;
     }
 
-    fn collect(self: Asked, index: Index, out: *std.ArrayList(Leaf)) Allocator.Error!void {
+    /// What stands on the lines of box `index`, a block or an inline box: `on_baseline` says that the latter is
+    /// where its line has it.
+    fn collect(self: Asked, index: Index, on_baseline: bool, out: *std.ArrayList(Leaf)) Allocator.Error!void {
         const scratch = self.reader.scratch;
         var it = self.tree.children(index);
         while (it.next()) |child| {
             const box = self.tree.get(child);
             if (box.out_of_flow != .no) continue;
+            const is_level = on_baseline and (box.kind == .text or (box.style.vertical_align.kind == .baseline and box.style.position == .static));
             if (box.kind == .inline_box) {
-                try self.collect(child, out);
+                try self.collect(child, is_level, out);
                 continue;
             }
             if (!self.hasPlace(child)) continue;
@@ -198,7 +206,7 @@ pub const Asked = struct {
                 .text => {
                     const lines = try self.linesOf(child);
                     for (lines, 0..) |line, own| {
-                        var leaf: Leaf = .of(child, .{ .x = line.left, .y = line.top, .width = line.right - line.left, .height = line.height }, leadingOf(box.style));
+                        var leaf: Leaf = .of(child, .{ .x = line.left, .y = line.top, .width = line.right - line.left, .height = line.height }, leadingOf(box.style), is_level);
                         leaf.lines = lines;
                         leaf.own = own;
                         try out.append(scratch, leaf);
@@ -209,12 +217,14 @@ pub const Asked = struct {
                 .line_break => {
                     const origin = self.originOf(child);
                     const rect = self.tree.fragmentsOf(box)[0];
-                    var leaf: Leaf = .of(child, .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .height = rect.height }, leadingOf(box.style));
+                    var leaf: Leaf = .of(child, .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .height = rect.height }, leadingOf(box.style), is_level);
                     leaf.ends_line = true;
                     try out.append(scratch, leaf);
                 },
                 else => {
-                    var leaf: Leaf = .of(child, self.rectOf(child), 0);
+                    var leaf: Leaf = .of(child, self.rectOf(child), 0, is_level);
+                    leaf.bottom += box.margin[style_mod.bottom];
+                    leaf.top = @min(leaf.top - box.margin[style_mod.top], leaf.bottom);
                     // A block among the lines has its own.
                     leaf.ends_line = box.kind != .atomic_inline;
                     try out.append(scratch, leaf);

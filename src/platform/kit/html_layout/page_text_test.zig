@@ -297,6 +297,28 @@ test "a line break that comes behind spaces which collapse ends the line of what
     try testing.expectEqual(Found{ before, 0 }, try at(&f, box, 0, end.y + 5));
 }
 
+test "a line that begins farther to the right than the one before it ends is a line of its own" {
+    var f = try open();
+    defer f.deinit();
+    var style = blockOf(100);
+    style.text_align = .right;
+    const box = try f.tree.element(3, "div", style);
+    var float = blockOf(30);
+    float.height = LayoutLength.fixed(10);
+    float.float = .right;
+    _ = try f.tree.element(box, "div", float);
+    // The float leaves the first line 70 px, which the letters fill but for 10; the image under it has 100.
+    const text = try f.tree.text(box, "xxx xx");
+    const image = try f.tree.element(box, "img", spanOf(style));
+    f.tree.setNatural(image, .{ .has_width = true, .width = 15, .has_height = true, .height = 15 });
+    try f.start();
+    const first = (try of(&f, text, 0)).caret;
+    try testing.expectEqual(10, first.x);
+    try testing.expectEqual(Found{ text, 6 }, try at(&f, box, 99, first.y + 5));
+    try testing.expectEqual(Found{ image, 0 }, try at(&f, box, 86, first.y + 25));
+    try testing.expectEqual(Found{ image, 0 }, try at(&f, box, 0, first.y + 25));
+}
+
 test "a page that is scrolled has its letters where they are seen" {
     var f = try open();
     defer f.deinit();
