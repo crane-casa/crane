@@ -52,6 +52,7 @@ const values = @import("style_values.zig");
 const color_mod = @import("values/color.zig");
 const color_scheme = @import("color_scheme.zig");
 const custom_properties = @import("custom_properties.zig");
+const custom_reads_mod = @import("custom_reads.zig");
 const registered_properties = @import("registered_properties.zig");
 const used_values = @import("used_values.zig");
 
@@ -106,7 +107,7 @@ pub const ForcedColor = enum(u3) {
 };
 
 /// ComputedStyle's bits that are no property.
-pub const Flags = packed struct(u8) {
+pub const Flags = packed struct(u16) {
     /// Grid 2 §9: copied box ancestry (with box_context): a grid that
     /// cannot be a subgrid.
     subgrid_ineligible: bool = false,
@@ -131,6 +132,14 @@ pub const Flags = packed struct(u8) {
     in_forced_colors_mode: bool = false,
     /// Inherited UA-origin forced text color (CSS Color Adjustment 1 §3.1).
     forced_color: ForcedColor = .canvastext,
+    /// CSS Color Adjustment 1 2.2, the element color scheme: what its system
+    /// colors were resolved against.
+    used_color_scheme: color_scheme.Scheme = .light,
+    /// Grid 2 §9 / Display 4 §2.5: copied box ancestry facts, never a parent
+    /// style pointer. display:contents forwards its nearest principal box;
+    /// display:none suppresses all descendant boxes.
+    box_context: enum(u2) { suppressed, grid, other } = .other,
+    _: u5 = 0,
 };
 
 /// A counted group of values: this header, then `len` Values. One reference
@@ -415,17 +424,14 @@ pub const ComputedStyle = struct {
     slots: [groups.count][*]const Value = all_initial,
     /// The groups this style holds one reference on.
     held: Held = .empty,
-    /// CSS Color Adjustment 1 2.2, the element color scheme: what its system
-    /// colors were resolved against.
-    used_color_scheme: color_scheme.Scheme = .light,
-    /// Grid 2 §9 / Display 4 §2.5: copied box ancestry facts, never a parent
-    /// style pointer. display:contents forwards its nearest principal box;
-    /// display:none suppresses all descendant boxes.
-    box_context: enum { suppressed, grid, other } = .other,
-    /// One byte of bits, so that the fields narrower than a word (held, the
-    /// color scheme, the box context, these) share one: a byte more pads
+    /// Two bytes of bits, so that the fields narrower than a word (held,
+    /// these, the number below and the holders) share one: a byte more pads
     /// every style by a word (tests/css/css1_highlight_inheritance_test.zig).
     flags: Flags = .{},
+    /// Which of its parent's custom properties its cascade read, by the number
+    /// of the set in the document's style engine (custom_reads.zig): what the
+    /// cascade does not say is every one.
+    custom_reads: custom_reads_mod.Id = .all,
     /// Its holders: whoever made it (an element's style cache, a resolution's
     /// own) and each caller reading it now (dom.style.HeldStyle) - so a style
     /// a caller reads outlives the cache entry a later read replaces it in
@@ -729,11 +735,16 @@ pub const ComputedStyle = struct {
     /// customValue with the registrations of `snapshot` - the cascade reads
     /// a parent computed without any (the root's initial parent) this way.
     pub fn customValueIn(self: *const ComputedStyle, name: []const u8, registrations: ?*const registered_properties.Snapshot) ?*custom_properties.Text {
+        return self.customValueHashed(name, custom_properties.nameHash(name), registrations);
+    }
+
+    /// `customValueIn` for a name whose hash the caller holds.
+    pub fn customValueHashed(self: *const ComputedStyle, name: []const u8, hash: u32, registrations: ?*const registered_properties.Snapshot) ?*custom_properties.Text {
         if (registrations) |snapshot| if (snapshot.find(name)) |registration| {
             // A registered property: its record (the inherited one or this
             // element's own), else its initial value.
             const record = if (registration.inherits) self.custom else self.custom_own;
-            if (record) |r| switch (r.lookup(name)) {
+            if (record) |r| switch (r.lookupHashed(name, hash)) {
                 .value => |v| return v,
                 .invalid => return null,
                 .absent => {},
@@ -741,7 +752,10 @@ pub const ComputedStyle = struct {
             return registration.initial;
         };
         const record = self.custom orelse return null;
-        return record.get(name);
+        return switch (record.lookupHashed(name, hash)) {
+            .value => |v| v,
+            else => null,
+        };
     }
 
     /// The custom properties with a value, in code-point order (CSSOM
@@ -894,7 +908,7 @@ pub const ComputedStyle = struct {
         if (!self.flags.in_forced_colors_mode) return computed;
         if (computed.isSystemColor()) return computed;
         const sys = self.flags.forced_color.systemColor();
-        return .{ .resolved_system = .{ .rgba = sys.colorIn(self.used_color_scheme, true), .keyword = sys } };
+        return .{ .resolved_system = .{ .rgba = sys.colorIn(self.flags.used_color_scheme, true), .keyword = sys } };
     }
 
     /// The used color of a color property: currentcolor is the element's
@@ -914,7 +928,7 @@ pub const ComputedStyle = struct {
                 const orig = c.absolute() orelse values.RgbaColor.transparent;
                 if (orig.a <= 0) return values.RgbaColor.transparent;
                 const fg_sys = current.systemKeyword() orelse self.flags.forced_color.systemColor();
-                var bg = fg_sys.oppositeBackground().colorIn(self.used_color_scheme, true);
+                var bg = fg_sys.oppositeBackground().colorIn(self.flags.used_color_scheme, true);
                 bg.a = orig.a;
                 return bg;
             }
@@ -947,7 +961,7 @@ pub const ComputedStyle = struct {
                     return current;
                 }
                 const resolved = try color.resolveComputed(allocator, .{
-                    .scheme = self.used_color_scheme,
+                    .scheme = self.flags.used_color_scheme,
                     .current = current,
                     .forced_colors = true,
                 });
@@ -955,7 +969,7 @@ pub const ComputedStyle = struct {
                 const orig = resolved.absolute() orelse values.RgbaColor.transparent;
                 if (orig.a <= 0) return .{ .rgba = values.RgbaColor.transparent };
                 const fg_sys = current.systemKeyword() orelse self.flags.forced_color.systemColor();
-                var bg = fg_sys.oppositeBackground().colorIn(self.used_color_scheme, true);
+                var bg = fg_sys.oppositeBackground().colorIn(self.flags.used_color_scheme, true);
                 bg.a = orig.a;
                 return .{ .rgba = bg };
             }
@@ -965,7 +979,7 @@ pub const ComputedStyle = struct {
             }
         }
         return color.resolveComputed(allocator, .{
-            .scheme = self.used_color_scheme,
+            .scheme = self.flags.used_color_scheme,
             .current = self.effectiveCurrentColor(),
             .forced_colors = self.flags.forced_colors_active,
         });
@@ -975,7 +989,7 @@ pub const ComputedStyle = struct {
     /// resolved for this receiver, the computed list unchanged.
     pub fn resolvedGapList(self: *const ComputedStyle, l: Longhand, allocator: Allocator) Allocator.Error!Value {
         return @import("gap_decorations.zig").resolveValue(allocator, self.get(l), .{
-            .scheme = self.used_color_scheme,
+            .scheme = self.flags.used_color_scheme,
             .current = self.effectiveCurrentColor(),
             .forced_colors = self.flags.forced_colors_active,
         }, self.flags.in_forced_colors_mode);
@@ -985,7 +999,7 @@ pub const ComputedStyle = struct {
     /// receiver while preserving the inherited computed image (Color4 §15.5).
     pub fn resolvedImageValue(self: *const ComputedStyle, l: Longhand, allocator: Allocator) Allocator.Error!Value {
         return @import("image_values.zig").resolveCurrentColors(allocator, l, self.get(l), .{
-            .scheme = self.used_color_scheme,
+            .scheme = self.flags.used_color_scheme,
             .current = self.effectiveCurrentColor(),
             .forced_colors = self.flags.forced_colors_active,
         });
@@ -1123,7 +1137,7 @@ pub const ComputedStyle = struct {
         // it resolves without layout; the computed value is unchanged. (An
         // interpolation from 10px to 100% computes to calc(0% + 10px) at 0:
         // WPT css/css-sizing/animation/width-interpolation.html.)
-        if (usedValueProperty(l) and self.box_context != .suppressed) {
+        if (usedValueProperty(l) and self.flags.box_context != .suppressed) {
             const box = self.display().box;
             if (box != .none and box != .contents) if (zeroPercentLength(v)) |px| {
                 try values.appendNumber(px, out, allocator);
@@ -1133,7 +1147,7 @@ pub const ComputedStyle = struct {
         // Sizing 3 §3.2 / Q41: automatic minimums resolve to zero without
         // a generated box; their stored computed value remains auto.
         if ((l == .min_width or l == .min_height) and v.isKeyword(.auto) and
-            (self.box_context == .suppressed or self.display().box == .contents))
+            (self.flags.box_context == .suppressed or self.display().box == .contents))
             return out.appendSlice(allocator, "0px");
         // Transforms 1 §3.2 / Transforms 2 §2.1: only this property's list
         // becomes a matrix. Origins and individual transforms are independent.
@@ -1146,11 +1160,11 @@ pub const ComputedStyle = struct {
         }
         if (l == .transform_origin and v == .transform_origin) {
             const box = self.display().box;
-            return v.transform_origin.serializeResolved(self.box_context != .suppressed and box != .none and box != .contents, out, allocator);
+            return v.transform_origin.serializeResolved(self.flags.box_context != .suppressed and box != .none and box != .contents, out, allocator);
         }
         if (l == .perspective_origin and v == .image_position) {
             const box = self.display().box;
-            return @import("box_transform_values.zig").serializePerspectiveOrigin(v.image_position, self.box_context != .suppressed and box != .none and box != .contents, out, allocator);
+            return @import("box_transform_values.zig").serializePerspectiveOrigin(v.image_position, self.flags.box_context != .suppressed and box != .none and box != .contents, out, allocator);
         }
         // Grid 2 §§7.2.6, 9: only the resolved value of an ineligible
         // subgrid becomes none. The computed track object is unchanged.
@@ -1161,7 +1175,7 @@ pub const ComputedStyle = struct {
             return out.appendSlice(allocator, "normal");
         if (l == .animation_duration) return @import("animation_values.zig").serializeDurationResolved(v, self.get(.animation_timeline), out, allocator);
         if (l == .caret_color) return @import("ui_values.zig").serializeCaretResolved(v, .{
-            .scheme = self.used_color_scheme,
+            .scheme = self.flags.used_color_scheme,
             .current = self.effectiveCurrentColor(),
             .forced_colors = self.flags.forced_colors_active,
         }, self.flags.in_forced_colors_mode, out, allocator);
@@ -1173,7 +1187,7 @@ pub const ComputedStyle = struct {
                 if (i > 0) try out.append(allocator, ' ');
                 const color: Color = if (item == .color) item.color else .current;
                 const resolved = try color.resolveComputed(allocator, .{
-                    .scheme = self.used_color_scheme,
+                    .scheme = self.flags.used_color_scheme,
                     .current = current,
                     .forced_colors = self.flags.forced_colors_active,
                 });
@@ -1186,7 +1200,7 @@ pub const ComputedStyle = struct {
         // computed width (inherit passes it on) but resolves to zero.
         if (self.undrawnBorderWidth(l)) return out.appendSlice(allocator, "0px");
         if (v == .gap_list) return @import("gap_decorations.zig").serializeResolved(l, v.gap_list, .{
-            .scheme = self.used_color_scheme,
+            .scheme = self.flags.used_color_scheme,
             .current = self.effectiveCurrentColor(),
             .forced_colors = self.flags.forced_colors_active,
         }, self.flags.in_forced_colors_mode, out, allocator);

@@ -119,7 +119,7 @@ pub fn asksForBox(style: *const ComputedStyle, property: Property) bool {
 fn asks(style: *const ComputedStyle, l: Longhand) bool {
     if (!longhands[@backingInt(l)]) return false;
     // No box: it, or an element around it, is not displayed.
-    if (style.box_context == .suppressed) return false;
+    if (style.flags.box_context == .suppressed) return false;
     const display = style.display();
     if (display.box == .none or display.box == .contents) return false;
     const physical = style.physical(l);

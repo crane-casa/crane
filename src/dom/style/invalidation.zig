@@ -1886,10 +1886,27 @@ inline fn invalidateIn(node: *NodeBase, document_base: ?*NodeBase, subject_only:
     // (GitHub #547). One bit test on a document never laid out.
     if (document_base) |document| layoutHears(node, document);
     const state = styleOf(node) orelse return true;
-    return invalidateState(node, state, subject_only);
+    return invalidateState(node, state, subject_only, null);
 }
 
-fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_only: bool) bool {
+/// `node`, an element below `above` in the flat tree, reads a custom property that
+/// has another value there (custom_carry.zig): its next read resolves it again, as
+/// after a change of its own that no other element's rules name, and the next update
+/// walks it. The ancestors are marked for that up to `above`, whose own mark leads
+/// there, or whose update is the one under way. False when one cannot be.
+pub fn markReader(node: *NodeBase, state: *element_style.ElementStyle, document: *NodeBase, above: *NodeBase) bool {
+    layoutHears(node, document);
+    // The rules that match it are the ones that did: none matches by a custom
+    // property but in a container's style query, and where one asks for a name that
+    // changed, everything below is resolved (engine.carryCustoms).
+    const rules_moved = state.known.rules_moved;
+    defer state.known.rules_moved = rules_moved;
+    return invalidateState(node, state, true, above);
+}
+
+/// `invalidate` of the element `state` is of. `above`: an ancestor that needs no
+/// mark, nor what is above it.
+fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_only: bool, above: ?*NodeBase) bool {
     // Nothing cached: the next read resolves it anyway, and no update since
     // the last one that resolved everything has (see engine.recalculateStyles).
     const cached = if (state.cached) |*c| c else return true;
@@ -1905,6 +1922,7 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
     state.walk.subtree = true;
     var at = node;
     while (shadowIncludingParentElement(at)) |parent| {
+        if (parent == above) break;
         if (parent.registeredInstance() == null) return false;
         const parent_state = styleOf(parent) orelse return false;
         if (parent_state.walk.descendants) break;
@@ -2451,7 +2469,7 @@ inline fn invalidateOwn(node: *NodeBase, document_base: *NodeBase, engine: *engi
     const its = state orelse return true;
     const rules_moved = its.known.rules_moved;
     defer its.known.rules_moved = rules_moved;
-    return invalidateState(node, its, !node.is_shadow_host);
+    return invalidateState(node, its, !node.is_shadow_host, null);
 }
 
 /// A change handled (StyleEngine.domChangeHandled).

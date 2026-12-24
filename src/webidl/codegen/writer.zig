@@ -6033,6 +6033,8 @@ fn writeMembersOf(
             "        pub const setCssPropertyAttribute = {s}." ++ view ++ "_setCssPropertyAttribute;\n", .{scope});
         // The same of a Number, or false and nothing done where its text has to say.
         if (kind == .kept) try writer.print("        pub const setCssPropertyNumber = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyNumber);\n", .{scope});
+        // Either, where no reaction can follow: with no bracket, or error.AskGeneric and nothing done.
+        if (kind == .kept) try writer.print("        pub const writeCssPropertyDirectly = {s}." ++ view ++ "_writeCssPropertyDirectly;\n", .{scope});
     }
     try writer.writeAll("\n");
     try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);
