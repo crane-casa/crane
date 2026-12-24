@@ -37,8 +37,10 @@
 //!   HasExplicitInheritance + NonInheritedEqual);
 //! - cascade read no input of the element's own (css.cascade.Dependencies:
 //!   attr(), tree counts, random(), container, system fonts, font metrics).
-//! A hit's style is a clone of the entry's holder: its groups, records and
-//! header flags, adjusted already (Blink stores the adjusted style).
+//! A hit's style is the entry's itself, adjusted already (Blink stores the
+//! adjusted style): one more holder of the one object. WebKit hands out a
+//! `clonePtr` of it, as this cache did until GitHub #1086: a copy and the
+//! end of one were a fifth of what an element that hits costs.
 //!
 //! A miss runs the cascade; `add` then shares every group and custom
 //! property record the new style holds alone whose values equal an entry's
@@ -54,23 +56,35 @@
 //! compare, never a value.
 //!
 //! Holds and the steps that end them (lesson architecture-a-browsers-strong-
-//! hold-comes-with-the-step-that-ends-it). Each entry holds a
-//! ComputedStyle.clone of its style - one reference on each of its groups and
-//! records - and, when it can serve a hit, a clone of its parent's style (so a
-//! group address it compares cannot be freed and reused), a copy of its
-//! matched list and a snapshot of each own block in it (each declaration's
-//! value retained: the owner's later writes change nothing the entry
-//! holds). Released, entry and all:
+//! hold-comes-with-the-step-that-ends-it). Each entry is a holder of its
+//! style (ComputedStyle.keep) - whoever writes into a style that is held by
+//! another too writes into a copy (ComputedStyle.writable), so what an entry
+//! has stays as it was made - and, when it can serve a hit, of its parent's
+//! style (so a group address it compares cannot be freed and reused); it has
+//! a copy of its matched list and a snapshot of each own block in it (each
+//! declaration's value retained: the owner's later writes change nothing the
+//! entry holds). Released, entry and all:
 //! 1. every entry when the engine's generation moves: Blink's
 //!    StyleResolver::InvalidateMatchedPropertiesCache and
 //!    ClearViewportDependent, WebKit's invalidate and
 //!    clearEntriesAffectedByViewportUnits;
-//! 2. the least recently used beyond `limit` entries, down to `prune_target`
-//!    (the way Blink's CleanMatchedPropertiesCache trims its cache);
+//! 2. the least recently used beyond `room` entries, down to three fifths of
+//!    them (the way Blink's CleanMatchedPropertiesCache trims its cache);
 //! 3. a full key takes no more entries (as WebKit's MatchedDeclarationsCache
 //!    caps entries per hash);
 //! 4. everything, with the Document's style engine (StyleEngine.deinit).
 //! The entries hold values, never a node, a realm or a live declaration block.
+//!
+//! Room (GitHub #1086). Blink holds its cache to 500 entries at a garbage
+//! collection only, WebKit to 16,384 keys at any time. Held to 500 at every
+//! `add`, a page of 640 elements that goes back and forth between two states -
+//! a theme, a menu that opens - had no style of the one left when it came back
+//! to it, and ran each cascade again at each change. So `limit` is where a
+//! cache begins, and a prune that finds that what the ones before it let go of
+//! was asked for again (`gone`) doubles the room instead, up to `most`, and one
+//! that finds that nothing was halves it, down to `limit`. A page whose styles
+//! are all new at every frame - a custom property of its root's that they read -
+//! asks for none again, and stays at `limit`.
 //!
 //! Admission (lane style1 b5; design 3.6 item 9). A rule's block is one
 //! object for every element it matches; an own block's content may be held
@@ -215,6 +229,13 @@ pub const MatchedPropertiesCache = struct {
     /// The content keys of own-block resolutions that were given no entry
     /// (`admits`), one tag per slot; held only while `second_sighting`.
     seen: ?*[seen_slots]u32 = null,
+    /// How many entries are kept before a prune.
+    room: u32 = limit,
+    /// The keys whose entries prunes released, one tag per slot; made by the
+    /// first prune.
+    gone: ?*[gone_slots]u32 = null,
+    /// The misses since the last prune whose key is in `gone`.
+    asked_again: u32 = 0,
     /// GH #426: the custom-property records cascades resolved, by what they
     /// read (css/custom_store_cache.zig), handed to every cascade of this
     /// cache's miss path with the generation its lookups carry.
@@ -228,11 +249,19 @@ pub const MatchedPropertiesCache = struct {
     /// Tuning values, not spec facts: chosen to match the sizes the cited
     /// engines publish for their own caches (Blink's
     /// matched_properties_cache.cc for `limit` and `prune_target`, WebKit's
-    /// MatchedDeclarationsCache.cpp for `per_key`). TODO(perf): derive
-    /// them from Crane's own measurement.
+    /// MatchedDeclarationsCache.cpp for `per_key`; `most` is half of its
+    /// 16,384 keys, for an entry of a real page is some 1.5 KB). TODO(perf):
+    /// derive them from Crane's own measurement.
     pub const per_key = 4;
     pub const limit = 500;
     pub const prune_target = 300;
+    pub const most = 8000;
+    /// Keys remembered of released entries. One that another key overwrote is
+    /// not recognised.
+    pub const gone_slots = 8192;
+    /// The share of the misses between two prunes that must have been for
+    /// released entries (one in this many) for the room to be doubled.
+    pub const again_share = 4;
     /// Sightings remembered: about the cache's own size, so a content that
     /// comes again while an entry of it would still be held is recognised.
     pub const seen_slots = 256;
@@ -243,7 +272,8 @@ pub const MatchedPropertiesCache = struct {
     pub const own_served_share = 8;
 
     const Entry = struct {
-        holder: *ComputedStyle,
+        /// The style, which this entry keeps (ComputedStyle.keep).
+        style: *ComputedStyle,
         last_used: u32,
         /// What a hit must correspond to; null for a style that serves none
         /// (its cascade read an input of its element's own, or its
@@ -251,14 +281,15 @@ pub const MatchedPropertiesCache = struct {
         hit: ?*Correspondence = null,
     };
 
+    /// The first of one piece of memory (`Room`): its lists are after it.
     const Correspondence = struct {
-        /// The parent's style when the entry was made, held (a clone).
+        /// The parent's style when the entry was made, kept.
         parent: *ComputedStyle,
         /// The matched list, copied; an own block's entry points into `own`.
         matched: []Matched,
         /// A snapshot of each own block of the matched list, in order
         /// (DeclarationBlock.snapshot).
-        own: []css.declarations.DeclarationBlock = &.{},
+        own: []css.declarations.DeclarationBlock,
         /// The entry answered a lookup (what a prune weighs, `weigh`).
         served: bool = false,
         pseudo: Pseudo,
@@ -276,6 +307,31 @@ pub const MatchedPropertiesCache = struct {
         /// correspondence makes, so it orders the checks and never decides
         /// one: no hit is hidden.
         rejected_at: ?css.computed_style.Place = null,
+    };
+
+    /// Where the lists of a Correspondence are in its piece of memory: an
+    /// entry asked for three, and gave each back.
+    const Room = struct {
+        matched: usize,
+        own: usize,
+        size: usize,
+
+        const alignment: std.mem.Alignment = .fromByteUnits(@max(@alignOf(Correspondence), @alignOf(Matched), @alignOf(css.declarations.DeclarationBlock)));
+
+        fn of(matched: usize, own: usize) Room {
+            const rules = std.mem.alignForward(usize, @sizeOf(Correspondence), @alignOf(Matched));
+            const blocks = std.mem.alignForward(usize, rules + matched * @sizeOf(Matched), @alignOf(css.declarations.DeclarationBlock));
+            return .{ .matched = rules, .own = blocks, .size = blocks + own * @sizeOf(css.declarations.DeclarationBlock) };
+        }
+
+        fn list(memory: []align(alignment.toByteUnits()) u8, comptime T: type, at: usize, len: usize) []T {
+            return @as([*]T, @ptrCast(@alignCast(memory[at..].ptr)))[0..len];
+        }
+
+        fn free(self: *const MatchedPropertiesCache, hit: *Correspondence) void {
+            const memory: [*]align(alignment.toByteUnits()) u8 = @ptrCast(@alignCast(hit));
+            self.allocator.free(memory[0..Room.of(hit.matched.len, hit.own.len).size]);
+        }
     };
 
     const Bucket = struct {
@@ -308,15 +364,11 @@ pub const MatchedPropertiesCache = struct {
     }
 
     fn release(self: *MatchedPropertiesCache, entry: Entry) void {
-        noteHeldStyle(entry.holder, .release);
-        entry.holder.destroy();
+        entry.style.letGo();
         if (entry.hit) |hit| {
-            noteHeldStyle(hit.parent, .release);
-            hit.parent.destroy();
+            hit.parent.letGo();
             for (hit.own) |*block| block.deinit();
-            self.allocator.free(hit.own);
-            self.allocator.free(hit.matched);
-            self.allocator.destroy(hit);
+            Room.free(self, hit);
         }
     }
 
@@ -326,6 +378,9 @@ pub const MatchedPropertiesCache = struct {
         self.buckets.clearRetainingCapacity();
         self.entries = 0;
         self.keepFirstSightings();
+        if (self.gone) |gone| self.allocator.destroy(gone);
+        self.gone = null;
+        self.asked_again = 0;
     }
 
     /// Every resolution is kept as it comes (the state a cache starts in).
@@ -368,10 +423,14 @@ pub const MatchedPropertiesCache = struct {
             break :made table;
         };
         const slot = &seen[@as(usize, @truncate(key % seen_slots))];
-        const tag = @as(u32, @truncate(key >> 32)) | 1;
-        if (slot.* == tag) return true;
-        slot.* = tag;
+        if (slot.* == tagOf(key)) return true;
+        slot.* = tagOf(key);
         return false;
+    }
+
+    /// What a table of keys keeps of `key` in the slot that its low bits say.
+    fn tagOf(key: u64) u32 {
+        return @as(u32, @truncate(key >> 32)) | 1;
     }
 
     fn tick(self: *MatchedPropertiesCache) u32 {
@@ -387,9 +446,9 @@ pub const MatchedPropertiesCache = struct {
     }
 
     /// The kept style that stands for the cascade of `lookup` (borrowed: the
-    /// caller clones it), or null. Blink MatchedPropertiesCache::Find, most
-    /// recent entry first.
-    pub fn find(self: *MatchedPropertiesCache, lookup: Lookup) ?*const ComputedStyle {
+    /// caller holds it as well, `retain`), or null. Blink
+    /// MatchedPropertiesCache::Find, most recent entry first.
+    pub fn find(self: *MatchedPropertiesCache, lookup: Lookup) ?*ComputedStyle {
         var ignored = false;
         return self.findReporting(lookup, &ignored);
     }
@@ -397,10 +456,10 @@ pub const MatchedPropertiesCache = struct {
     /// `find`, and on a hit `parent_non_inherited` set to the hit entry's
     /// (its cascade took a non-inherited value from the parent), for the
     /// parent's child_explicit_inheritance ([ruling stylerecalc1-24]).
-    pub fn findReporting(self: *MatchedPropertiesCache, lookup: Lookup, parent_non_inherited: *bool) ?*const ComputedStyle {
+    pub fn findReporting(self: *MatchedPropertiesCache, lookup: Lookup, parent_non_inherited: *bool) ?*ComputedStyle {
         const entry = self.findEntry(lookup) orelse return null;
         parent_non_inherited.* = entry.hit.?.parent_non_inherited;
-        return entry.holder;
+        return entry.style;
     }
 
     /// The style that the rules of `lookup` make by themselves of any element under
@@ -408,7 +467,7 @@ pub const MatchedPropertiesCache = struct {
     /// `styleOver`): `find`, with what computing over it asks.
     pub fn rulesStyle(self: *MatchedPropertiesCache, lookup: Lookup) ?Rules {
         const entry = self.findEntry(lookup) orelse return null;
-        return .{ .style = entry.holder, .facts = entry.hit.?.facts, .parent_non_inherited = entry.hit.?.parent_non_inherited };
+        return .{ .style = entry.style, .facts = entry.hit.?.facts, .parent_non_inherited = entry.hit.?.parent_non_inherited };
     }
 
     /// Whether to make that style, which `rulesStyle` did not find: not for the first
@@ -468,6 +527,9 @@ pub const MatchedPropertiesCache = struct {
         self.enter(lookup.generation);
         const cacheable = if (dependencies) |d| d.cacheable() and lookup.parent != null else false;
         const found = self.buckets.getPtr(lookup.key);
+        if (self.gone) |gone| if (gone[@as(usize, @truncate(lookup.key % gone_slots))] == tagOf(lookup.key)) {
+            self.asked_again += 1;
+        };
         // Admission: an own block's content that has no entry (so nothing to
         // adopt from under this key either) gets one - on its second
         // sighting when the last prune found such entries serving no hit
@@ -498,7 +560,7 @@ pub const MatchedPropertiesCache = struct {
         bucket.items[bucket.len] = entry;
         bucket.len += 1;
         self.entries += 1;
-        if (self.entries > limit) self.prune();
+        if (self.entries > self.room) self.prune();
     }
 
     /// Adoption, the most recent entry first (Blink's Find scans
@@ -517,9 +579,9 @@ pub const MatchedPropertiesCache = struct {
         while (i > 0 and (scan.pending.mask != 0 or custom_alone)) {
             i -= 1;
             const entry = &bucket.items[i];
-            var adopted = style.adoptEqualGroupsIn(entry.holder, &scan, &self.difference_hints);
+            var adopted = style.adoptEqualGroupsIn(entry.style, &scan, &self.difference_hints);
             if (custom_alone) {
-                adopted += style.adoptEqualCustom(entry.holder);
+                adopted += style.adoptEqualCustom(entry.style);
                 custom_alone = style.customHeldAlone();
             }
             if (adopted != 0) entry.last_used = self.tick();
@@ -539,33 +601,34 @@ pub const MatchedPropertiesCache = struct {
         bucket.items[bucket.len] = self.makeEntry(lookup, null, style) catch return;
         bucket.len += 1;
         self.entries += 1;
-        if (self.entries > limit) self.prune();
+        if (self.entries > self.room) self.prune();
     }
 
-    fn makeEntry(self: *MatchedPropertiesCache, lookup: Lookup, dependencies: ?css.cascade.Dependencies, style: *const ComputedStyle) Allocator.Error!Entry {
-        const holder = try style.clone(self.allocator);
-        errdefer holder.destroy();
+    fn makeEntry(self: *MatchedPropertiesCache, lookup: Lookup, dependencies: ?css.cascade.Dependencies, style: *ComputedStyle) Allocator.Error!Entry {
         const read = dependencies orelse {
-            noteHeldStyle(holder, .hold);
-            return .{ .holder = holder, .last_used = self.tick() };
+            style.keep();
+            return .{ .style = style, .last_used = self.tick() };
         };
-        const hit = try self.allocator.create(Correspondence);
-        errdefer self.allocator.destroy(hit);
-        const matched = try self.allocator.dupe(Matched, lookup.matched);
-        errdefer self.allocator.free(matched);
         var own_count: usize = 0;
-        for (lookup.matched) |m| own_count += @intFromBool(m.source.per_element);
-        const own = try self.allocator.alloc(css.declarations.DeclarationBlock, own_count);
-        errdefer self.allocator.free(own);
+        for (lookup.matched) |*m| own_count += @intFromBool(m.source.per_element);
+        const room = Room.of(lookup.matched.len, own_count);
+        const memory = try self.allocator.alignedAlloc(u8, Room.alignment, room.size);
+        errdefer self.allocator.free(memory);
+        const hit: *Correspondence = @ptrCast(@alignCast(memory.ptr));
+        const matched = Room.list(memory, Matched, room.matched, lookup.matched.len);
+        @memcpy(matched, lookup.matched);
+        const own = Room.list(memory, css.declarations.DeclarationBlock, room.own, own_count);
         var made: usize = 0;
         errdefer for (own[0..made]) |*block| block.deinit();
-        for (matched) |*m| if (m.source.per_element) {
+        if (own_count != 0) for (matched) |*m| if (m.source.per_element) {
             own[made] = try m.block.snapshot(self.allocator);
             m.block = &own[made];
             made += 1;
         };
+        // A counted object, which a reader is lent as it is (HeldStyle).
+        const parent: *ComputedStyle = @constCast(lookup.parent.?);
         hit.* = .{
-            .parent = try lookup.parent.?.clone(self.allocator),
+            .parent = parent,
             .own = own,
             .matched = matched,
             .pseudo = lookup.pseudo,
@@ -573,25 +636,27 @@ pub const MatchedPropertiesCache = struct {
             .parent_non_inherited = read.parent_non_inherited,
             .facts = .of(lookup.matched, read),
         };
-        noteHeldStyle(holder, .hold);
-        noteHeldStyle(hit.parent, .hold);
-        return .{ .holder = holder, .last_used = self.tick(), .hit = hit };
+        parent.keep();
+        style.keep();
+        return .{ .style = style, .last_used = self.tick(), .hit = hit };
     }
 
-    /// GH #426: the custom property records a kept style holds are a cache's
-    /// references (CustomProperties.cache_holds), so the custom-property
-    /// store can tell a record no element holds any more from one that only
-    /// caches keep alive.
-    fn noteHeldStyle(style: *const ComputedStyle, comptime what: enum { hold, release }) void {
-        for ([_]?*css.custom_properties.CustomProperties{ style.custom, style.custom_own }) |record| switch (what) {
-            .hold => css.custom_properties.CustomProperties.noteCacheHold(record),
-            .release => css.custom_properties.CustomProperties.noteCacheRelease(record),
-        };
+    fn targetOf(room: u32) u32 {
+        return room / (limit / 100) * (prune_target / 100);
     }
 
-    /// Keep the `prune_target` most recently used entries (as Blink's
-    /// CleanMatchedPropertiesCache does once over its limit).
+    /// Keep the most recently used entries, three fifths of the room (as Blink's
+    /// CleanMatchedPropertiesCache does once over its limit), or make more room.
     fn prune(self: *MatchedPropertiesCache) void {
+        const again = self.asked_again;
+        self.asked_again = 0;
+        if (again * again_share >= self.room - targetOf(self.room)) {
+            if (self.room < most) {
+                self.room *= 2;
+                return;
+            }
+        } else if (again == 0 and self.room > limit) self.room /= 2;
+        const target = targetOf(self.room);
         var stamps: std.ArrayList(u32) = .empty;
         defer stamps.deinit(self.allocator);
         var own: u32 = 0;
@@ -608,9 +673,13 @@ pub const MatchedPropertiesCache = struct {
             };
         };
         self.weigh(own, served);
-        if (stamps.items.len <= prune_target) return;
+        if (stamps.items.len <= target) return;
         sorting.unstable(u32, stamps.items, {}, std.sort.asc(u32));
-        const cutoff = stamps.items[stamps.items.len - prune_target - 1];
+        const cutoff = stamps.items[stamps.items.len - target - 1];
+        if (self.gone == null) if (self.allocator.create([gone_slots]u32)) |table| {
+            table.* = @splat(0);
+            self.gone = table;
+        } else |_| {};
         var keys: std.ArrayList(u64) = .empty;
         defer keys.deinit(self.allocator);
         for (self.buckets.keys(), self.buckets.values()) |key, *bucket| {
@@ -619,6 +688,7 @@ pub const MatchedPropertiesCache = struct {
                 if (entry.last_used <= cutoff) {
                     self.release(entry);
                     self.entries -= 1;
+                    if (self.gone) |gone| gone[@as(usize, @truncate(key % gone_slots))] = tagOf(key);
                 } else {
                     bucket.items[kept] = entry;
                     kept += 1;
@@ -803,28 +873,30 @@ test "the second style of a key shares the first's groups; a new generation forg
     const cache = try MatchedPropertiesCache.create(allocator);
     defer cache.destroy();
     const root = try styleOf(allocator, null, "");
-    defer root.destroy();
+    defer root.release();
     const text = "display: flex; margin-left: 3px; background-color: #fafafa";
     const a = try styleOf(allocator, root, text);
-    defer a.destroy();
+    defer a.release();
     cache.add(.{ .key = 7, .generation = 1 }, null, a);
     try testing.expectEqual(@as(u32, 1), cache.entries);
     const b = try styleOf(allocator, root, text);
-    defer b.destroy();
+    defer b.release();
     cache.add(.{ .key = 7, .generation = 1 }, null, b);
     try testing.expectEqual(@as(usize, 0), b.groupsHeldAlone());
     try testing.expectEqual(@as(u32, 1), cache.entries);
     const g = css.computed_style.groups.location[@backingInt(css.properties.Longhand.margin_left)].group;
     try testing.expect(b.slots[g] == a.slots[g]);
     // Another generation: the entry made under the first is released before
-    // anything is looked up, so c keeps its own groups and becomes the new
-    // entry (its holder the only other reference on them).
+    // anything is looked up, so c keeps its own groups and is the new entry's
+    // style (a's are b's as well).
     const c = try styleOf(allocator, root, text);
-    defer c.destroy();
+    defer c.release();
     cache.add(.{ .key = 7, .generation = 2 }, null, c);
     try testing.expect(c.slots[g] != a.slots[g]);
-    try testing.expectEqual(@as(u32, 2), css.computed_style.Group.of(c.slots[g]).refs);
+    try testing.expectEqual(@as(u32, 1), css.computed_style.Group.of(c.slots[g]).refs);
+    try testing.expectEqual(@as(u32, 2), c.refs);
     try testing.expectEqual(@as(u32, 2), css.computed_style.Group.of(a.slots[g]).refs);
+    try testing.expectEqual(@as(u32, 1), a.refs);
     try testing.expectEqual(@as(u32, 1), cache.entries);
 }
 
@@ -833,17 +905,17 @@ test "a key keeps at most per_key entries and the cache at most limit" {
     const cache = try MatchedPropertiesCache.create(allocator);
     defer cache.destroy();
     const root = try styleOf(allocator, null, "");
-    defer root.destroy();
+    defer root.release();
     var buffer: [64]u8 = undefined;
     for (0..per_key_test_styles) |k| {
         const s = try styleOf(allocator, root, try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{k + 1}));
-        defer s.destroy();
+        defer s.release();
         cache.add(.{ .key = 1, .generation = 1 }, null, s);
     }
     try testing.expectEqual(@as(u32, MatchedPropertiesCache.per_key), cache.entries);
     for (0..MatchedPropertiesCache.limit + 1) |k| {
         const s = try styleOf(allocator, root, try std.fmt.bufPrint(&buffer, "margin-top: {d}px", .{k + 1}));
-        defer s.destroy();
+        defer s.release();
         cache.add(.{ .key = 100 + k, .generation = 1 }, null, s);
     }
     try testing.expect(cache.entries <= MatchedPropertiesCache.limit);
@@ -852,33 +924,57 @@ test "a key keeps at most per_key entries and the cache at most limit" {
 
 const per_key_test_styles = MatchedPropertiesCache.per_key + 3;
 
+test "a cache that is asked for what it let go of makes room for it; one that is not keeps to its limit" {
+    const allocator = testing.allocator;
+    const cache = try MatchedPropertiesCache.create(allocator);
+    defer cache.destroy();
+    const root = try styleOf(allocator, null, "");
+    defer root.release();
+    const style = try styleOf(allocator, root, "margin-left: 3px");
+    defer style.release();
+    // A page that goes back and forth between two states, each with 400 kinds of styles.
+    for (0..8) |round| for (0..400) |kind| {
+        const lookup: Lookup = .{ .key = mix((round & 1) << 32, kind), .generation = 1, .parent = root };
+        if (cache.find(lookup) == null) cache.add(lookup, .{}, style);
+    };
+    const misses = cache.misses;
+    for (0..2) |state| for (0..400) |kind| try testing.expect(cache.find(.{ .key = mix(state << 32, kind), .generation = 1, .parent = root }) != null);
+    try testing.expectEqual(misses, cache.misses);
+    try testing.expectEqual(@as(u32, 800), cache.entries);
+    try testing.expectEqual(@as(u32, 2 * MatchedPropertiesCache.limit), cache.room);
+    // One whose styles are new each time: the room goes again.
+    for (0..5000) |kind| cache.add(.{ .key = mix(2 << 32, kind), .generation = 1, .parent = root }, .{}, style);
+    try testing.expectEqual(@as(u32, MatchedPropertiesCache.limit), cache.room);
+    try testing.expect(cache.entries <= MatchedPropertiesCache.limit);
+}
+
 test "a full key takes no style kept only for adoption (WebKit's maxEntriesPerHash)" {
     const allocator = testing.allocator;
     const cache = try MatchedPropertiesCache.create(allocator);
     defer cache.destroy();
     const root = try styleOf(allocator, null, "");
-    defer root.destroy();
+    defer root.release();
     var buffer: [64]u8 = undefined;
     // The first per_key styles fill the key; the next ones (each with a value
     // of its own) find no entry to share with and are not kept.
     for (0..per_key_test_styles) |k| {
         const s = try styleOf(allocator, root, try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{k + 1}));
-        defer s.destroy();
+        defer s.release();
         cache.add(.{ .key = 1, .generation = 1 }, null, s);
     }
     try testing.expectEqual(@as(u32, MatchedPropertiesCache.per_key), cache.entries);
     // The entries are the first per_key styles' (1px to 4px), in order.
     const bucket = cache.buckets.getPtr(1).?;
     for (bucket.items[0..bucket.len], 1..) |entry, px| {
-        try testing.expectEqual(@as(f64, @floatFromInt(px)), entry.holder.get(.margin_left).length.value);
+        try testing.expectEqual(@as(f64, @floatFromInt(px)), entry.style.get(.margin_left).length.value);
     }
     // So the first style's values are still there to share, and sharing them
     // replaces no entry.
     const again = try styleOf(allocator, root, "margin-left: 1px");
-    defer again.destroy();
-    const first = bucket.items[0].holder;
+    defer again.release();
+    const first = bucket.items[0].style;
     cache.add(.{ .key = 1, .generation = 1 }, null, again);
-    try testing.expect(cache.buckets.getPtr(1).?.items[0].holder == first);
+    try testing.expect(cache.buckets.getPtr(1).?.items[0].style == first);
     const g = css.computed_style.groups.location[@backingInt(css.properties.Longhand.margin_left)].group;
     try testing.expect(again.slots[g] == first.slots[g]);
 }
@@ -890,9 +986,9 @@ test "sharing under allocation failure leaves the style's own groups" {
     const cache = try MatchedPropertiesCache.create(failing.allocator());
     defer cache.destroy();
     const root = try styleOf(allocator, null, "");
-    defer root.destroy();
+    defer root.release();
     const a = try styleOf(allocator, root, "margin-left: 3px");
-    defer a.destroy();
+    defer a.release();
     const alone = a.groupsHeldAlone();
     cache.add(.{ .key = 3, .generation = 1 }, null, a);
     try testing.expectEqual(alone, a.groupsHeldAlone());
@@ -916,14 +1012,14 @@ const Scene = struct {
         self.parent_block = try css.declarations.DeclarationBlock.parse(.{ .allocator = testing.allocator }, parent_text);
         errdefer self.parent_block.deinit();
         self.parent = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = null, .is_root = true }, &.{.{ .block = &self.parent_block, .source = .{ .origin = .author } }});
-        errdefer self.parent.destroy();
+        errdefer self.parent.release();
         self.block = try css.declarations.DeclarationBlock.parse(.{ .allocator = testing.allocator }, text);
         self.matched = .{.{ .block = &self.block, .source = .{ .origin = .author, .order = 3 } }};
     }
 
     fn deinit(self: *Scene) void {
         self.block.deinit();
-        self.parent.destroy();
+        self.parent.release();
         self.parent_block.deinit();
     }
 
@@ -954,7 +1050,7 @@ test "a kept style stands for the next cascade of the same declarations under an
     try scene.init("font-size: 20px; color: blue", "margin-left: 2em; display: flex; color: currentcolor");
     defer scene.deinit();
     const first = try scene.miss(cache, scene.parent);
-    defer first.destroy();
+    defer first.release();
     const held = cache.find(scene.lookup(scene.parent)) orelse return error.ExpectedHit;
     try testing.expectEqual(@as(u32, 1), cache.hits);
     try testing.expect(held.firstDifference(first) == null);
@@ -964,7 +1060,7 @@ test "a kept style stands for the next cascade of the same declarations under an
     // and hits, lane style1 b3) ...
     var cousin = try rootStyle("font-size: 20px; color: blue");
     defer cousin.block.deinit();
-    defer cousin.style.destroy();
+    defer cousin.style.release();
     try testing.expect(cache.find(scene.lookup(cousin.style)) == null);
     // ... but under the same key it corresponds: the same parent to the cache.
     var same_key = scene.lookup(cousin.style);
@@ -982,7 +1078,7 @@ test "an input the cascade read of the element's own makes the style serve no hi
         try scene.init("font-size: 20px", "margin-left: 3px");
         defer scene.deinit();
         const style = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = scene.parent }, &scene.matched);
-        defer style.destroy();
+        defer style.release();
         var deps: css.cascade.Dependencies = .{};
         @field(deps, field) = true;
         cache.add(scene.lookup(scene.parent), deps, style);
@@ -999,10 +1095,10 @@ test "a parent whose inherited values differ is another parent (Blink InheritedE
     try scene.init("font-size: 20px", "margin-left: 2em");
     defer scene.deinit();
     const first = try scene.miss(cache, scene.parent);
-    defer first.destroy();
+    defer first.release();
     var other = try rootStyle("font-size: 30px");
     defer other.block.deinit();
-    defer other.style.destroy();
+    defer other.style.release();
     try testing.expect(cache.find(scene.lookup(other.style)) == null);
     // The self-check names what a wrong hit would get wrong: 2em under 30px.
     const wrong = try differenceFromCascade(.{ .allocator = testing.allocator, .parent = other.style }, &scene.matched, first) orelse return error.SelfCheckMissedAWrongHit;
@@ -1016,10 +1112,10 @@ test "a parent with another custom property record is another parent (WebKit: th
     try scene.init("--w: 3px", "margin-left: var(--w)");
     defer scene.deinit();
     const first = try scene.miss(cache, scene.parent);
-    defer first.destroy();
+    defer first.release();
     var other = try rootStyle("--w: 4px");
     defer other.block.deinit();
-    defer other.style.destroy();
+    defer other.style.release();
     try testing.expect(cache.find(scene.lookup(other.style)) == null);
     try testing.expect(cache.find(scene.lookup(scene.parent)) != null);
 }
@@ -1031,17 +1127,17 @@ test "explicit inheritance of a non-inherited value needs the parent's non-inher
     try scene.init("margin-left: 5px", "margin-left: inherit");
     defer scene.deinit();
     const first = try scene.miss(cache, scene.parent);
-    defer first.destroy();
+    defer first.release();
     var other = try rootStyle("margin-left: 6px");
     defer other.block.deinit();
-    defer other.style.destroy();
+    defer other.style.release();
     try testing.expect(cache.find(scene.lookup(other.style)) == null);
     // Without explicit inheritance the parent's non-inherited values do not matter.
     var plain: Scene = undefined;
     try plain.init("margin-left: 5px", "margin-left: 1px");
     defer plain.deinit();
     const kept = try plain.miss(cache, plain.parent);
-    defer kept.destroy();
+    defer kept.release();
     try testing.expect(cache.find(plain.lookup(other.style)) != null);
 }
 
@@ -1057,10 +1153,10 @@ test "the parent inputs of the adjustments must match (Blink StyleAdjuster::IsCa
         try scene.init(pair[0], "display: inline; margin-left: 1px");
         defer scene.deinit();
         const first = try scene.miss(cache, scene.parent);
-        defer first.destroy();
+        defer first.release();
         var other = try rootStyle(pair[1]);
         defer other.block.deinit();
-        defer other.style.destroy();
+        defer other.style.release();
         try testing.expect(cache.find(scene.lookup(other.style)) == null);
     }
 }
@@ -1072,7 +1168,7 @@ test "the matched declarations, their sources, the pseudo-element and the contex
     try scene.init("font-size: 20px", "margin-left: 1rem");
     defer scene.deinit();
     const first = try scene.miss(cache, scene.parent);
-    defer first.destroy();
+    defer first.release();
     // Another block with the same text: a different block.
     var twin = try css.declarations.DeclarationBlock.parse(.{ .allocator = testing.allocator }, "margin-left: 1rem");
     defer twin.deinit();
@@ -1112,7 +1208,7 @@ test "a new generation forgets every entry; parents with other inherited groups 
     try scene.init("font-size: 20px", "margin-left: 1em");
     defer scene.deinit();
     const first = try scene.miss(cache, scene.parent);
-    defer first.destroy();
+    defer first.release();
     var lookup = scene.lookup(scene.parent);
     lookup.generation = 2;
     try testing.expect(cache.find(lookup) == null);
@@ -1124,13 +1220,13 @@ test "a new generation forgets every entry; parents with other inherited groups 
         var buffer: [32]u8 = undefined;
         var parent = try rootStyle(try std.fmt.bufPrint(&buffer, "font-size: {d}px", .{px}));
         defer parent.block.deinit();
-        defer parent.style.destroy();
+        defer parent.style.release();
         lookup = scene.lookup(parent.style);
         lookup.generation = 2;
         try testing.expect(cache.find(lookup) == null);
         var deps: css.cascade.Dependencies = .{};
         const style = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = parent.style, .dependencies = &deps }, &scene.matched);
-        defer style.destroy();
+        defer style.release();
         cache.add(lookup, deps, style);
     }
     try testing.expectEqual(@as(u32, 7), cache.entries);
@@ -1149,7 +1245,7 @@ test "an entry that serves hits is kept whole under allocation failure, or not a
         try scene.init("font-size: 20px", "margin-left: 1em");
         defer scene.deinit();
         const style = try scene.miss(cache, scene.parent);
-        defer style.destroy();
+        defer style.release();
         const hit = cache.find(scene.lookup(scene.parent));
         try testing.expect((hit != null) == (cache.entries == 1));
     }
@@ -1166,19 +1262,19 @@ test "the key carries the parent's custom property record and inherited groups b
     defer scene.deinit();
     // A clone holds the same objects: the same key.
     const twin = try scene.parent.clone(testing.allocator);
-    defer twin.destroy();
+    defer twin.release();
     try testing.expectEqual(keyOf(&scene.matched, null, scene.parent), keyOf(&scene.matched, null, twin));
     // Another font group, another record: other keys.
     var other = try rootStyle("font-size: 21px; --w: 3px");
     defer other.block.deinit();
-    defer other.style.destroy();
+    defer other.style.release();
     try testing.expect(keyOf(&scene.matched, null, scene.parent) != keyOf(&scene.matched, null, other.style));
     var record = try rootStyle("font-size: 20px; --w: 4px");
     defer record.block.deinit();
-    defer record.style.destroy();
+    defer record.style.release();
     // The same groups with another record: another key.
     const swapped = try scene.parent.clone(testing.allocator);
-    defer swapped.destroy();
+    defer swapped.release();
     swapped.custom.?.release();
     record.style.custom.?.retain();
     swapped.custom = record.style.custom;
@@ -1199,7 +1295,7 @@ test "a full key keeps its entries, for styles that can serve hits too: parents 
         p.* = try rootStyle(try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{k + 1}));
     }
     defer for (&parents) |*p| {
-        p.style.destroy();
+        p.style.release();
         p.block.deinit();
     };
     const key = keyOf(&matched, null, parents[0].style);
@@ -1209,7 +1305,7 @@ test "a full key keeps its entries, for styles that can serve hits too: parents 
         try testing.expect(cache.find(lookup) == null);
         var deps: css.cascade.Dependencies = .{};
         const style = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = p.style, .dependencies = &deps }, &matched);
-        defer style.destroy();
+        defer style.release();
         try testing.expect(deps.parent_non_inherited);
         cache.add(lookup, deps, style);
     }
@@ -1229,11 +1325,11 @@ test "a miss holds the record an entry made when its values are equal, and the g
     try scene.init("--ff: Georgia, serif", "--a: 3px; --b: calc(var(--a) * 2); font-family: var(--ff); margin-left: 2px");
     defer scene.deinit();
     const first = try scene.miss(cache, scene.parent);
-    defer first.destroy();
+    defer first.release();
     // An element that is not looked up (a block of its own, say) runs the
     // cascade again: its new record and font group become the entry's.
     const second = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = scene.parent }, &scene.matched);
-    defer second.destroy();
+    defer second.release();
     try testing.expect(second.custom != first.custom);
     cache.add(scene.lookup(scene.parent), null, second);
     try testing.expect(second.custom == first.custom);
@@ -1263,7 +1359,7 @@ test "a lookup that misses a full key runs each entry's full correspondence once
         p.* = try rootStyle(try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{k + 1}));
     }
     defer for (&parents) |*p| {
-        p.style.destroy();
+        p.style.release();
         p.block.deinit();
     };
     const key = keyOf(&matched, null, parents[0].style);
@@ -1276,7 +1372,7 @@ test "a lookup that misses a full key runs each entry's full correspondence once
         if (k >= MatchedPropertiesCache.per_key) continue;
         var deps: css.cascade.Dependencies = .{};
         const style = try css.cascade.cascade(.{ .allocator = testing.allocator, .parent = p.style, .dependencies = &deps }, &matched);
-        defer style.destroy();
+        defer style.release();
         cache.add(lookup, deps, style);
     }
     try testing.expectEqual(@as(u32, MatchedPropertiesCache.per_key), cache.entries);
@@ -1288,7 +1384,7 @@ test "a lookup that misses a full key runs each entry's full correspondence once
     // correspondence: comparing that value first hides no hit.
     var twin = try rootStyle("margin-left: 2px");
     defer twin.block.deinit();
-    defer twin.style.destroy();
+    defer twin.style.release();
     const counted = cache.correspondences;
     const held = cache.find(.{ .key = key, .generation = 1, .matched = &matched, .parent = twin.style }) orelse return error.ExpectedHit;
     try testing.expectEqual(@as(f64, 2), held.get(.margin_left).length.value);
@@ -1300,7 +1396,7 @@ test "adoption compares a group no entry holds equal once per entry, at the valu
     const cache = try MatchedPropertiesCache.create(allocator);
     defer cache.destroy();
     const root = try styleOf(allocator, null, "");
-    defer root.destroy();
+    defer root.release();
     // Styles of one key that differ only in padding-left, the eighth value
     // of its group: the first per_key become the key's entries, each holding
     // a group of its own there and one box group between them.
@@ -1309,7 +1405,7 @@ test "adoption compares a group no entry holds equal once per entry, at the valu
         var buffer: [64]u8 = undefined;
         s.* = try styleOf(allocator, root, try std.fmt.bufPrint(&buffer, "display: flex; padding-left: {d}px", .{k + 1}));
     }
-    defer for (styles) |s| s.destroy();
+    defer for (styles) |s| s.release();
     for (styles[0..MatchedPropertiesCache.per_key]) |s| cache.add(.{ .key = 1, .generation = 1 }, null, s);
     try testing.expectEqual(@as(u32, MatchedPropertiesCache.per_key), cache.entries);
     const box = css.computed_style.groups.location[@backingInt(Longhand.display)].group;
@@ -1325,7 +1421,7 @@ test "adoption compares a group no entry holds equal once per entry, at the valu
     // A style equal to an entry still shares that entry's group: the value
     // compared first orders the compares, it decides none.
     const again = try styleOf(allocator, root, "display: flex; padding-left: 2px");
-    defer again.destroy();
+    defer again.release();
     cache.add(.{ .key = 1, .generation = 1 }, null, again);
     try testing.expect(again.slots[surround] == styles[1].slots[surround]);
     try testing.expectEqual(@as(usize, 0), again.groupsHeldAlone());
@@ -1354,7 +1450,7 @@ test "an own block corresponds by content: an equal block another element holds 
     defer cache.destroy();
     var root = try rootStyle("font-size: 20px");
     defer root.block.deinit();
-    defer root.style.destroy();
+    defer root.style.release();
     var a = try css.declarations.DeclarationBlock.parse(.{ .allocator = testing.allocator }, "margin-left: 3px");
     defer a.deinit();
     var b = try css.declarations.DeclarationBlock.parse(.{ .allocator = testing.allocator }, "margin-left:3px");
@@ -1362,7 +1458,7 @@ test "an own block corresponds by content: an equal block another element holds 
     const ma = [1]Matched{.{ .block = &a, .source = own_source }};
     const mb = [1]Matched{.{ .block = &b, .source = own_source }};
     const first = try ownMiss(cache, &ma, root.style, null);
-    defer first.destroy();
+    defer first.release();
     try testing.expectEqual(keyOf(&ma, null, root.style), keyOf(&mb, null, root.style));
     const held = cache.find(ownLookup(&mb, root.style, null)) orelse return error.ExpectedHit;
     try testing.expect(held.firstDifference(first) == null);
@@ -1396,7 +1492,7 @@ test "under one key, own blocks that differ in importance, value, a url()'s base
     };
     var root = try rootStyle("font-size: 20px");
     defer root.block.deinit();
-    defer root.style.destroy();
+    defer root.style.release();
     for (cases) |case| {
         const cache = try MatchedPropertiesCache.create(testing.allocator);
         defer cache.destroy();
@@ -1411,7 +1507,7 @@ test "under one key, own blocks that differ in importance, value, a url()'s base
         const ma = [1]Matched{.{ .block = &blocks[0], .source = own_source }};
         const mb = [1]Matched{.{ .block = &blocks[1], .source = own_source }};
         const first = try ownMiss(cache, &ma, root.style, 7);
-        defer first.destroy();
+        defer first.release();
         // The same block content, the same key: a hit (the entry is there).
         try testing.expect(cache.find(ownLookup(&ma, root.style, 7)) != null);
         if (cache.find(ownLookup(&mb, root.style, 7)) != null) {
@@ -1446,7 +1542,7 @@ fn uniqueUntilPrune(cache: *MatchedPropertiesCache, parent: *const ComputedStyle
         var block = try css.declarations.DeclarationBlock.parse(.{ .allocator = testing.allocator }, try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{from + n}));
         defer block.deinit();
         const matched = [1]Matched{.{ .block = &block, .source = own_source }};
-        (try ownShapedMiss(cache, &matched, parent)).destroy();
+        (try ownShapedMiss(cache, &matched, parent)).release();
         if (cache.entries < last) return n + 1;
         last = cache.entries;
     }
@@ -1461,7 +1557,7 @@ fn rulesUntilPrune(cache: *MatchedPropertiesCache, parent: *const ComputedStyle,
     var last = cache.entries;
     while (k <= 2 * MatchedPropertiesCache.limit) : (k += 1) {
         const s = try styleOf(testing.allocator, parent, try std.fmt.bufPrint(&buffer, "margin-top: {d}px", .{k + 1}));
-        defer s.destroy();
+        defer s.release();
         cache.add(.{ .key = from + k, .generation = 1 }, null, s);
         if (cache.entries < last) return;
         last = cache.entries;
@@ -1479,7 +1575,7 @@ fn firstSightingKept(cache: *MatchedPropertiesCache, parent: *const ComputedStyl
     defer b.deinit();
     const ma = [1]Matched{.{ .block = &a, .source = own_source }};
     const mb = [1]Matched{.{ .block = &b, .source = own_source }};
-    (try ownShapedMiss(cache, &ma, parent)).destroy();
+    (try ownShapedMiss(cache, &ma, parent)).release();
     return cache.find(ownShaped(&mb, parent)) != null;
 }
 
@@ -1506,7 +1602,7 @@ test "a prune that finds the own-block entries served no hit: from then an own b
         var block = try parse(.{ .allocator = allocator }, try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{100000 + i}));
         defer block.deinit();
         const matched = [1]Matched{.{ .block = &block, .source = own_source }};
-        (try ownShapedMiss(cache, &matched, root)).destroy();
+        (try ownShapedMiss(cache, &matched, root)).release();
     }
     try testing.expect(cache.entries <= after_prune + MatchedPropertiesCache.per_key);
 
@@ -1519,16 +1615,16 @@ test "a prune that finds the own-block entries served no hit: from then an own b
     const m1 = [1]Matched{.{ .block = &blocks[1], .source = own_source }};
     const m2 = [1]Matched{.{ .block = &blocks[2], .source = own_source }};
     const before = cache.entries;
-    (try ownShapedMiss(cache, &m0, root)).destroy();
+    (try ownShapedMiss(cache, &m0, root)).release();
     try testing.expectEqual(before, cache.entries);
     try testing.expect(cache.find(ownShaped(&m1, root)) == null);
-    (try ownShapedMiss(cache, &m1, root)).destroy();
+    (try ownShapedMiss(cache, &m1, root)).release();
     try testing.expectEqual(before + 1, cache.entries);
     try testing.expect(cache.find(ownShaped(&m2, root)) != null);
 
     // A rule's style is kept at its first sighting, as before: a rule's
     // block is one object for every element it matches.
-    (try scene.miss(cache, root)).destroy();
+    (try scene.miss(cache, root)).release();
     try testing.expect(cache.find(scene.lookup(root)) != null);
 }
 
@@ -1542,7 +1638,7 @@ test "a prune that finds own-block entries serving hits, or too few of them to t
         defer cache.destroy();
         var root = try rootStyle("font-size: 20px");
         defer root.block.deinit();
-        defer root.style.destroy();
+        defer root.style.release();
         for (0..MatchedPropertiesCache.limit / 2) |i| {
             try testing.expect(try firstSightingKept(cache, root.style, try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{i + 1})));
         }
@@ -1556,12 +1652,12 @@ test "a prune that finds own-block entries serving hits, or too few of them to t
         defer cache.destroy();
         var root = try rootStyle("font-size: 20px");
         defer root.block.deinit();
-        defer root.style.destroy();
+        defer root.style.release();
         for (0..12) |i| {
             var block = try css.declarations.DeclarationBlock.parse(.{ .allocator = allocator }, try std.fmt.bufPrint(&buffer, "margin-left: {d}px", .{i + 1}));
             defer block.deinit();
             const matched = [1]Matched{.{ .block = &block, .source = own_source }};
-            (try ownShapedMiss(cache, &matched, root.style)).destroy();
+            (try ownShapedMiss(cache, &matched, root.style)).release();
         }
         try rulesUntilPrune(cache, root.style, 1000);
         try testing.expect(try firstSightingKept(cache, root.style, "padding-left: 9px"));
