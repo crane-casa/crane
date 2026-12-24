@@ -1891,7 +1891,8 @@ pub const legacy_alias_names = blk: {
     break :blk names;
 };
 
-const by_name = blk: {
+/// Every supported property's name, and the legacy ones, with the property each is of.
+const named = blk: {
     @setEvalBranchQuota(100_000);
     // Zig 0.17: @typeInfo is struct-of-arrays; rebuild the old field list.
     const l_fields = zig017_fields: {
@@ -1911,8 +1912,16 @@ const by_name = blk: {
     for (l_fields, 0..) |f, i| entries[i] = .{ dashedName(f.name), .{ .longhand = @fromBackingInt(@intCast(f.value)) } };
     for (s_fields, 0..) |f, i| entries[l_fields.len + i] = .{ dashedName(f.name), .{ .shorthand = @fromBackingInt(@intCast(f.value)) } };
     for (legacy_aliases, 0..) |alias, i| entries[l_fields.len + s_fields.len + i] = .{ alias[0], alias[1] };
-    break :blk std.StaticStringMap(Property).initComptime(entries);
+    break :blk entries;
 };
+
+const by_name = blk: {
+    @setEvalBranchQuota(100_000);
+    break :blk std.StaticStringMap(Property).initComptime(named);
+};
+
+/// `by_name` in any case, which each declaration is asked of (name_table.zig).
+const by_any_name: @import("name_table.zig").NameTable(Property, 40) = .of(named);
 
 test "a legacy name alias is the property it names" {
     try std.testing.expectEqual(Property{ .longhand = .appearance }, lookup("-webkit-appearance").?);
@@ -1925,9 +1934,7 @@ test "a legacy name alias is the property it names" {
 /// The supported property named `property_name`, ASCII case-insensitively;
 /// null for an unsupported one (and for a custom property).
 pub fn lookup(property_name: []const u8) ?Property {
-    var buffer: [40]u8 = undefined;
-    if (property_name.len > buffer.len) return null;
-    return by_name.get(std.ascii.lowerString(&buffer, property_name));
+    return by_any_name.get(property_name);
 }
 
 /// The name of a supported property that `text` is, in lower case: the same text, which
