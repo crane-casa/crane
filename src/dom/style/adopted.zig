@@ -133,9 +133,36 @@ fn changed(owner: *runtime.Instance, values: []const *runtime.Instance) void {
     if (inspector_probes.active()) inspector_probes.didModifyAdoptedStyleSheets(owner);
     if (!others) return;
     const document = nodeDocumentOf(owner) orelse return;
+    const root = instance_bridge.getNodeBase(owner) orelse return;
+    const some = adopted.records.items.len != 0;
+    if (some and owner != document) if (instance_bridge.getNodeBase(document)) |base| base.noteInDocument("adopting_roots_seen");
     const e = hooks.engineOf(document) orelse return;
-    if (owner != document) e.addAdoptingRoot(owner) catch {};
-    e.sheetsChanged(document);
+    if (owner == document) e.sheetsChangedIn(document, root) else e.adoptedSheetsChanged(document, root, some);
+}
+
+/// DOM insertion steps for a shadow root, in a document where one adopted a
+/// sheet (NodeBase.DocumentBits.adopting_roots_seen): one that has some brings
+/// them. Blink's ShadowRoot::InsertedInto tells its StyleEngine the same
+/// (core/dom/shadow_root.cc).
+pub fn insertionSteps(node: *NodeBase) bool {
+    return node.is_connected and rootCameOrWent(node);
+}
+
+/// The removing steps: it takes them with it.
+pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
+    const parent = old_parent orelse return false;
+    return (parent.is_connected or parent.node_type == NodeBase.DOCUMENT_NODE) and rootCameOrWent(node);
+}
+
+fn rootCameOrWent(node: *NodeBase) bool {
+    if (node.node_type != NodeBase.DOCUMENT_FRAGMENT_NODE) return false;
+    const root = node.registeredInstance() orelse return false;
+    const adopted = hooks.adoptedSheetsOf(root) orelse return false;
+    if (adopted.records.items.len == 0) return false;
+    const document = nodeDocumentOf(root) orelse return false;
+    const e = hooks.engineOf(document) orelse return false;
+    e.adoptedSheetsChanged(document, node, true);
+    return true;
 }
 
 /// The array is gone, and its name with it. Inside a collection: `owner` alone

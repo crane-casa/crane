@@ -326,6 +326,8 @@ const OwnNames = struct {
     /// their numbers: a page changes the same few classes, IDs and attributes
     /// again and again, and asks at each change.
     answers: [64]Answer = @splat(.{}),
+    /// A name brought a bit that was not there (`Features.extend`).
+    grew: bool = false,
 
     const Bits = [2]u14;
 
@@ -363,7 +365,13 @@ const OwnNames = struct {
     }
 
     fn add(self: *OwnNames, kind: Kind, name: []const u8) void {
-        for (bitsOf(kind, name)) |bit| self.words[bit >> 6] |= @as(u64, 1) << @truncate(bit);
+        for (bitsOf(kind, name)) |bit| {
+            const word = &self.words[bit >> 6];
+            const mask = @as(u64, 1) << @as(u6, @truncate(bit));
+            if (word.* & mask != 0) continue;
+            word.* |= mask;
+            self.grew = true;
+        }
     }
 
     inline fn has(self: *const OwnNames, bits: Bits) bool {
@@ -591,6 +599,10 @@ pub const Features = struct {
     /// No selector names the style attribute: said where the numbers are made,
     /// for `inlineStyleChanged`.
     style_unnamed: bool = false,
+    /// The sheets that came after these were made (`extend`), and whether the one
+    /// that is read now brought `names` or `descendant_sets` something.
+    extended: usize = 0,
+    names_grew: bool = false,
     /// How many descendant walks (`invalidateDescendants`) changes of this
     /// document have made: a count tests read.
     descendant_walks: u64 = 0,
@@ -732,6 +744,24 @@ pub const Features = struct {
         var subjects = self.subject_keys.keyIterator();
         while (subjects.next()) |key| self.allocator.free(key.*);
         self.subject_keys.deinit(self.allocator);
+    }
+
+    /// `addContents` for a sheet that came to a tree after these were made (StyleEngine.extendFeatures): what was worked out from
+    /// the names, before there were its own, goes.
+    pub fn extend(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
+        self.extended += 1;
+        self.names_grew = false;
+        self.own.grew = false;
+        try self.addContents(contents);
+        if (self.own.grew) self.own.answers = @splat(.{});
+        if (self.names_grew) {
+            if (self.numbers) |numbers| numbers.deinit(self.allocator);
+            self.numbers = null;
+            self.without_numbers = false;
+            self.style_unnamed = false;
+        }
+        // A walk under a root looked for fewer names than the sets have now.
+        self.walk_epoch +%= 1;
     }
 
     /// Every rule of `contents`, and its @scope boundaries.
@@ -1096,8 +1126,11 @@ pub const Features = struct {
         };
         const entry = try self.names.getOrPut(self.allocator, key);
         if (entry.found_existing) {
-            entry.value_ptr.* = entry.value_ptr.merge(add);
+            const merged = entry.value_ptr.merge(add);
+            if (merged != entry.value_ptr.*) self.names_grew = true;
+            entry.value_ptr.* = merged;
         } else {
+            self.names_grew = true;
             entry.key_ptr.* = self.allocator.dupe(u8, key) catch |err| {
                 self.names.removeByPtr(entry.key_ptr);
                 return err;
@@ -1108,7 +1141,10 @@ pub const Features = struct {
         // rule's subject.
         if (ctx == .plain and relation == .ancestor) {
             const set = try self.descendant_sets.getOrPut(self.allocator, entry.key_ptr.*);
-            if (!set.found_existing) set.value_ptr.* = .{};
+            if (!set.found_existing) {
+                set.value_ptr.* = .{};
+                self.names_grew = true;
+            }
             try self.addSubject(set.value_ptr);
         }
     }

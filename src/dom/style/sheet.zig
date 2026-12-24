@@ -159,6 +159,12 @@ pub const SheetRecord = struct {
     /// arriving, a CSSOM edit, its media or disabled flag): the engine
     /// compares it with what it built from.
     contents_version: u64 = 1,
+    /// The style engine that has the sheet among its document's active ones, and in
+    /// how many of the document's trees: a sheet of a component library is in each
+    /// component's (engine.zig `countUse`). Compared, never read. Not counted for a
+    /// second document (a template's shadow root keeps its sheets there).
+    active_in: ?*const anyopaque = null,
+    active_uses: u32 = 0,
     /// The CSSStyleSheet object made for this sheet.
     object: ObjectLink = .{},
     /// The number DevTools names this sheet by (its CSS.StyleSheetId,
@@ -276,6 +282,14 @@ pub const SheetRecord = struct {
     pub fn parentSheet(self: *const SheetRecord) ?*SheetRecord {
         const rule = self.owner_rule orelse return null;
         return rule.sheet();
+    }
+
+    /// The sheet that this one is of, by the @import rules around it: itself, for
+    /// one that no rule imports.
+    pub fn outermost(self: *SheetRecord) *SheetRecord {
+        var record = self;
+        while (record.parentSheet()) |parent| record = parent;
+        return record;
     }
 
     /// The constructor document, while it lives.

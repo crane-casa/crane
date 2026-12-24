@@ -868,6 +868,15 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
     state.noteInterest();
 }
 
+/// `sheetChanged` for a sheet that came to a shadow tree of `document` as it is: only the styles that it is for are made again, and
+/// what they use is looked for where they are made (`State.touch`).
+pub fn sheetJoinedTree(document: *runtime.Instance, record: *@import("sheet.zig").SheetRecord) void {
+    if (!record.mayLoad()) return;
+    const engine = hooks.engineOf(document) orelse return;
+    const state = engine.ensureResourceState(document) catch return;
+    state.noteInterest();
+}
+
 /// DOM children-changed covers insertion/removal/move and text mutations.
 /// A previously discovered resource can start applying after any of them.
 /// A generic step for a connected parent (dom.node_steps).
