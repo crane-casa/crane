@@ -203,8 +203,6 @@ const ActiveSheet = struct {
 /// A shadow tree's sheets in the cascade (CSS Scoping 3: a shadow root's
 /// style sheets apply to its tree, :host rules to its host, ::slotted rules
 /// to what its slots are assigned).
-const nodePrecedes = precedes;
-
 const Scope = struct {
     /// The shadow root, weakly: a later build reads it to reach a tree whose
     /// sheets went away (`restyleChanged`), and a root freed since reads null.
@@ -234,6 +232,9 @@ const Scope = struct {
         return Active.treeCurrent(self.sheets.items, &self.watched);
     }
 };
+
+/// `precedes`, where a type has one of its own.
+const nodePrecedes = precedes;
 
 /// Every top-level sheet that the build of a tree's sheets looked at - the
 /// disabled ones and those whose media did not match too - with the version it
