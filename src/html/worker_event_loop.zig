@@ -105,6 +105,21 @@ pub const WorkerEventLoop = struct {
     /// compacted once when it ends (`drainQueuedTasks`).
     tasks: std.ArrayListUnmanaged(Task) = .empty,
     drain_read: usize = 0,
+    /// The tasks of the worker's own scheduler (`scheduler.postTask()`,
+    /// `yield()`; Prioritized Task Scheduling, GitHub #58), in queues of their
+    /// own by priority: the raised ones in front of every other task of the
+    /// worker, a user-visible one in its place among them, those in the
+    /// background with nothing else to run - as the window's loop has it
+    /// (src/browser/event_loop.zig `scheduled`, with what the specification
+    /// and the browsers say). A worker has no input and no frame to let by.
+    scheduled: runtime.ScheduledTasks,
+    /// How many more of them may run in this turn (`turnGoesOn`), since when
+    /// they run, and for how long they may.
+    turn_left: u32 = turn_most,
+    turn_since_ns: u64 = 0,
+    turn_longest_ns: u64 = 4 * std.time.ns_per_ms,
+    /// The turn ends at its next step: what is raised goes on in the next one.
+    turn_over: bool = false,
     /// For promise allocation (the interface's promiseAllocator).
     promise_arena: std.heap.ArenaAllocator,
     in_turn: bool = false,
@@ -150,6 +165,7 @@ pub const WorkerEventLoop = struct {
             .timers = timers,
             .suspend_clock = suspend_clock,
             .promise_arena = std.heap.ArenaAllocator.init(allocator),
+            .scheduled = .init(allocator),
         };
     }
 
@@ -165,6 +181,7 @@ pub const WorkerEventLoop = struct {
         self.timers.deinit();
         self.allocator.destroy(self.suspend_clock);
         self.tasks.deinit(self.allocator);
+        self.scheduled.deinit();
         self.sink.release();
         self.freeDroppedMicrotasks();
         self.promise_arena.deinit();
@@ -191,6 +208,7 @@ pub const WorkerEventLoop = struct {
             if (task.drop) |drop| drop(task.context);
         }
         tasks.deinit(self.allocator);
+        self.scheduled.dropAll();
     }
 
     /// The EventLoop interface the worker's realm records
@@ -246,6 +264,10 @@ pub const WorkerEventLoop = struct {
 
         // 2. The tasks queued before this turn, each followed by a
         // checkpoint, oldest first; a task they queue waits for the next turn.
+        // Those that the worker's scheduler raised go in front of them.
+        self.turn_over = false;
+        self.turn_left = turn_most;
+        self.turn_since_ns = 0;
         if (self.drainQueuedTasks()) did_work = true;
         if (!self.link.runsTasks()) return did_work;
         if (self.link.isSuspended()) return did_work;
@@ -275,6 +297,20 @@ pub const WorkerEventLoop = struct {
             if (fetches.pump()) did_work = true;
         }
 
+        // 4b. What was raised and this turn did not get to goes in front of
+        // the timers: the next one has it.
+        if (self.turn_over or self.scheduled.any(.raised)) {
+            @branchHint(.unlikely);
+            return true;
+        }
+        // 4c. Nothing else is runnable: the background tasks of the worker's
+        // scheduler.
+        if (self.scheduled.any(.behind)) {
+            @branchHint(.unlikely);
+            if (self.runBehind()) did_work = true;
+            if (!self.link.runsTasks()) return did_work;
+        }
+
         // 5. Nothing queued: wait for a post, the next timer, or - with work
         // in flight that will not post - a slice. Not while the inspector
         // channel holds a task: DevTools posts to the channel before it
@@ -285,7 +321,7 @@ pub const WorkerEventLoop = struct {
         // worker_inspector_wake_test.zig). waitForDebugger checks the
         // same way. A worker with no DevTools relay has no channel
         // (`inspector` null): this reads the field and goes on.
-        if (self.tasks.items.len == 0 and !self.inspectorHasPosted()) {
+        if (self.tasks.items.len == 0 and self.scheduled.count() == 0 and !self.inspectorHasPosted()) {
             const wait_bound = self.waitBound();
             if (comptime builtin.is_test) if (self.probe.before_wait) |hold| hold.call(hold.context);
             if (wait_bound) |bound| {
@@ -298,7 +334,7 @@ pub const WorkerEventLoop = struct {
         // worker is suspended: they come due on its clock, which stands
         // still until it is resumed.
         if (self.link.runsTasks() and !self.link.isSuspended()) {
-            if (self.timers.pollEach(.{ .context = self, .run = checkpointAfterTimer })) did_work = true;
+            if (self.timers.pollEach(.{ .context = self, .run = checkpointAfterTimer, .stop = overAfterTimer })) did_work = true;
             self.checkpoint();
         }
         return did_work;
@@ -473,7 +509,9 @@ pub const WorkerEventLoop = struct {
     /// cost n²/2 copies when each was removed from the front). Whether any ran.
     fn drainQueuedTasks(self: *WorkerEventLoop) bool {
         const end = self.tasks.items.len;
-        if (end == 0) return false;
+        if (end == 0 and !self.scheduled.anyInFront()) return false;
+        // Those of the worker's own scheduler that wait now.
+        const scheduled_before = self.scheduled.next_order;
         self.drain_read = 0;
         defer {
             const read = self.drain_read;
@@ -485,13 +523,24 @@ pub const WorkerEventLoop = struct {
             self.drain_read = 0;
         }
         var did_work = false;
-        while (self.drain_read < end) {
+        while (self.drain_read < end or self.scheduled.anyInFront()) {
             // A closing worker runs nothing more: the rest are discarded at
             // the loop's end.
             if (!self.link.runsTasks()) return true;
             // Suspended meanwhile (a task boundary): the rest wait, and the
             // next turn parks.
             if (self.link.isSuspended()) return true;
+            // The worker's own scheduler: what it raised, and a user-visible
+            // task in its place.
+            if (self.scheduled.anyInFront()) {
+                @branchHint(.unlikely);
+                if (self.nextScheduled(scheduled_before)) |entry| {
+                    self.runScheduled(entry);
+                    did_work = true;
+                    continue;
+                }
+                if (self.turn_over or self.drain_read == end) break;
+            }
             // Read afresh: a task that ran may have queued one, and the
             // queue's storage moved.
             const task = self.tasks.items[self.drain_read];
@@ -506,6 +555,70 @@ pub const WorkerEventLoop = struct {
             did_work = true;
         }
         return did_work;
+    }
+
+    /// The task of the worker's own scheduler that is next, or null where
+    /// another task is: the window's loop's `nextScheduled`.
+    fn nextScheduled(self: *WorkerEventLoop, before: u64) ?*runtime.ScheduledTask {
+        if (self.scheduled.first(.raised)) |entry| return if (self.turnGoesOn()) entry else null;
+        const entry = self.scheduled.first(.visible) orelse return null;
+        const unread = self.tasks.items.len - self.drain_read;
+        return if (entry.order >= before or entry.place > self.scheduled.others - unread) null else entry;
+    }
+
+    /// As a task of the queue runs.
+    fn runScheduled(self: *WorkerEventLoop, entry: *runtime.ScheduledTask) void {
+        self.scheduled.remove(entry);
+        const frame = engine.enterNativeFrame(self.agent);
+        defer frame.leave();
+        entry.run(entry);
+        self.checkpoint();
+    }
+
+    /// The most of the scheduler's tasks that a turn runs: the network, the
+    /// engine's own tasks and DevTools are looked at between two turns (the
+    /// window's loop's `turnGoesOn`). The first of a turn runs.
+    const turn_most = 1_000;
+
+    fn turnGoesOn(self: *WorkerEventLoop) bool {
+        const now = SuspendClock.platformNow();
+        if (self.turn_left != turn_most) {
+            self.turn_over = self.turn_left == 0 or now - self.turn_since_ns >= self.turn_longest_ns;
+            if (self.turn_over) return false;
+        } else self.turn_since_ns = now;
+        self.turn_left -= 1;
+        return true;
+    }
+
+    /// A timer's task is over: what the worker's scheduler has raised goes in
+    /// front of the next one.
+    fn runRaised(self: *WorkerEventLoop) void {
+        while (self.scheduled.any(.raised) and self.link.runsTasks() and !self.link.isSuspended()) {
+            self.runScheduled(self.nextScheduled(0) orelse return);
+        }
+    }
+
+    /// Whether the timers due wait for the next turn: what is raised goes on
+    /// in it (NativeTimerManager.AfterEach.stop).
+    fn overAfterTimer(context: *anyopaque) bool {
+        const self: *WorkerEventLoop = @ptrCast(@alignCast(context));
+        return self.turn_over;
+    }
+
+    /// The background tasks of the worker's scheduler, while nothing else is
+    /// runnable. Whether any ran.
+    fn runBehind(self: *WorkerEventLoop) bool {
+        var ran = false;
+        while (self.scheduled.first(.behind)) |entry| {
+            if (!self.link.runsTasks() or self.link.isSuspended()) break;
+            if (self.tasks.items.len != 0 or self.sink.hasPosted() or self.scheduled.anyInFront()) break;
+            if (self.timers.nextDeadlineNs()) |due| if (due <= self.timers.nowNs()) break;
+            if (!self.turnGoesOn()) break;
+            self.runScheduled(entry);
+            ran = true;
+        }
+        self.turn_over = false;
+        return ran;
     }
 
     /// Move what other threads posted to the end of the task queue, in the
@@ -538,6 +651,10 @@ pub const WorkerEventLoop = struct {
     fn checkpointAfterTimer(context: *anyopaque) void {
         const self: *WorkerEventLoop = @ptrCast(@alignCast(context));
         self.checkpoint();
+        if (self.scheduled.any(.raised)) {
+            @branchHint(.unlikely);
+            self.runRaised();
+        }
     }
 
     // ========================================================================
@@ -550,7 +667,13 @@ pub const WorkerEventLoop = struct {
         .runMicrotasks = runMicrotasks,
         .runOnce = runOnce,
         .promiseAllocator = promiseAllocator,
+        .scheduledTasks = scheduledTasksOf,
     };
+
+    fn scheduledTasksOf(ptr: *anyopaque) *runtime.ScheduledTasks {
+        const self: *WorkerEventLoop = @ptrCast(@alignCast(ptr));
+        return &self.scheduled;
+    }
 
     fn queueMicrotask(ptr: *anyopaque, task: Microtask) void {
         const self: *WorkerEventLoop = @ptrCast(@alignCast(ptr));
@@ -585,7 +708,9 @@ pub const WorkerEventLoop = struct {
         self.tasks.append(self.allocator, task) catch {
             if (task.drop) |drop| drop(task.context);
             log.debug("out of memory queueing a task; dropped", .{});
+            return;
         };
+        self.scheduled.others += 1;
     }
 
     fn runMicrotasks(ptr: *anyopaque) void {
