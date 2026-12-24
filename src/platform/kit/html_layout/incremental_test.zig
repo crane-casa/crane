@@ -152,14 +152,17 @@ pub const Fixture = struct {
             // layout said that they are.
             var source = self.tree.source();
             source.containerSized = null;
+            source.passEnds = null;
             whole.setSource(source);
         }
+        self.tree.all_told = true;
         const fresh = whole.ensure(TestTree.document) orelse return error.NoLayout;
         if (self.doc().tree.lays_out_skipped) {
             // What is skipped has boxes too, once one was asked for.
             fresh.tree.lays_out_skipped = true;
             fresh.revision = null;
             fresh.clean = false;
+            self.tree.all_told = true;
             _ = whole.ensure(TestTree.document) orelse return error.NoLayout;
         }
         var message: [512]u8 = undefined;
@@ -205,8 +208,8 @@ pub const Fixture = struct {
             if (!box.isSizeContainer()) continue;
             count += 1;
             const border = box.border();
-            const width = @max(0, box.width - border[1] - border[3] - box.padding[1] - box.padding[3]);
-            const height = if (box.style.size_containment != .size) 0 else @max(0, box.height - border[0] - border[2] - box.padding[0] - box.padding[2]);
+            const width = if (!root.style.holdsWidth(box.style)) 0 else @max(0, box.width - border[1] - border[3] - box.padding[1] - box.padding[3]);
+            const height = if (!root.style.holdsHeight(box.style)) 0 else @max(0, box.height - border[0] - border[2] - box.padding[0] - box.padding[2]);
             const told: platform.Size = self.tree.told.get(node) orelse .{ .width = -1, .height = -1 };
             if (@abs(told.width - width) < 1e-6 and @abs(told.height - height) < 1e-6) continue;
             std.debug.print("after: {s}\ncontainer {d} is {d}x{d}, and was said to be {d}x{d}\n", .{ self.log.items, node, width, height, told.width, told.height });

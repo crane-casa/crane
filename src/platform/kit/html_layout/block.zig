@@ -685,7 +685,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     // CSS Contain 2 3.2: size containment lays the contents out but sizes
     // the box as if it had none - its auto height is contain-intrinsic-
     // height (CSS Sizing 4 5.1), else 0.
-    if (style.size_containment == .size and box.replaced == .no) {
+    if (style_mod.holdsHeight(style) and box.replaced == .no) {
         content_height = @max(0, style.contain_intrinsic_height);
     }
     // 3.3: a box with layout containment has no baseline for anything outside
@@ -1102,7 +1102,7 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     // CSS Contain 2 3.2, 3.3: under size or inline-size containment the
     // inline size is the empty box's - contain-intrinsic-width (CSS Sizing
     // 4 5.1), else 0.
-    if (box.style.size_containment != .none) {
+    if (style_mod.holdsWidth(box.style)) {
         const width = @max(0, box.style.contain_intrinsic_width);
         return .{ .min = width, .max = width };
     }

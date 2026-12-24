@@ -327,8 +327,9 @@ pub const UnavailableNote = struct {
     scalar: bool = false,
 };
 
-/// Lazy physical-axis eligibility and a borrowed note for this computation.
-/// Neither the provider nor the note escapes into an Expression or a value.
+/// Lazy physical-axis eligibility, or size, and a borrowed note for this
+/// computation. Neither the provider nor the note escapes into an Expression or
+/// a value.
 pub const ContainerInput = struct {
     context: *anyopaque,
     get: *const fn (*anyopaque, Context.ContainerAxis) Context.ContainerEligibility,
@@ -363,7 +364,10 @@ pub const Context = struct {
     container: ?ContainerInput = null,
 
     pub const ContainerAxis = enum { width, height, inline_axis, block_axis };
-    pub const ContainerEligibility = enum { no_eligible_container, eligible_geometry_unavailable };
+    /// The query container of an axis, for a unit: none, which leaves the small
+    /// viewport; one whose content box is so many px long there; or one of which
+    /// that is not known, where nothing lays the document out.
+    pub const ContainerEligibility = union(enum) { no_eligible_container, eligible_geometry_unavailable, size: f64 };
 
     /// Conditional 5 §7: logical units use the consumer's writing mode,
     /// then select a container independently for each physical axis.
@@ -379,16 +383,20 @@ pub const Context = struct {
     }
 
     fn containerScale(self: Context, axis: ContainerAxis, length_result: bool) ?f64 {
-        if (self.containerEligibility(axis) == .eligible_geometry_unavailable) {
-            const note = self.container.?.note;
-            if (length_result) {
-                note.retained_length = true;
-                return null;
-            }
-            // Q95: scalar consumers require a number. This placeholder is
-            // discarded by the cascade's shared unavailable-input decision
-            // before it can enter computed or custom-property storage.
-            note.scalar = true;
+        switch (self.containerEligibility(axis)) {
+            .no_eligible_container => {},
+            .size => |size| return size / 100,
+            .eligible_geometry_unavailable => {
+                const note = self.container.?.note;
+                if (length_result) {
+                    note.retained_length = true;
+                    return null;
+                }
+                // Q95: scalar consumers require a number. This placeholder is
+                // discarded by the cascade's shared unavailable-input decision
+                // before it can enter computed or custom-property storage.
+                note.scalar = true;
+            },
         }
         return switch (axis) {
             .width => self.viewport_width,

@@ -2279,9 +2279,11 @@ pub const LayoutSource = extern struct {
     /// Optional: a renderer has them in the tree's order when null.
     topLayer: ?*const fn (context: ?*anyopaque, document: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 = null,
     /// The content box of `node`'s box, one with `LayoutStyle.size_container`, is
-    /// `width` by `height` px now, which it was not when this was told last; or
-    /// `node` has no such box any more (`has_box` false). Told in the open pass,
-    /// once everything that was read is laid out. What the source answers about
+    /// `width` by `height` px now, which it was not when this was told last - 0 on
+    /// an axis that `size_containment` does not hold -, or `node` has no such box
+    /// any more (`has_box` false). Told in the open pass, once everything that was
+    /// read is laid out. A node whose style the source cannot answer without it has
+    /// none until then (`style` false). What the source answers about
     /// the nodes in it may be different from here on: it reports them
     /// (`invalidateLayout`) before it returns, and the same pass goes on with
     /// them, until nothing is reported and nothing waits to be read. So what is
@@ -2289,13 +2291,18 @@ pub const LayoutSource = extern struct {
     /// in that after it (GitHub #1046). Optional: a source that never sets
     /// `size_container` leaves it null.
     containerSized: ?*const fn (context: ?*anyopaque, document: LayoutNode, node: LayoutNode, has_box: bool, width: f64, height: f64) callconv(.c) void = null,
-    /// Whether what the open pass read before is not what the source would answer
-    /// now, so that the renderer makes the whole pass again: asked where
-    /// `passRanOutOfMemory` is, and false from then on. Crane says so once in a
-    /// document, when a style asks for the size of a container for the first
-    /// time: no box was told to be one until then. Optional.
-    passOutdated: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) bool = null,
+    /// What the open pass has left to read, asked when nothing was reported and
+    /// nothing waits: what the source reported (`invalidateLayout`) before it
+    /// returned, styles that it left out for the size of a container that has no
+    /// box after all; or the whole document again, where what it answered before is
+    /// not what it would answer now. Crane says that once in a document, when a
+    /// style asks for the size of a container for the first time: no box was told
+    /// to be one until then. Optional.
+    passEnds: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) LayoutRest = null,
 };
+
+/// What a layout pass has left to read (LayoutSource.passEnds).
+pub const LayoutRest = enum(u8) { nothing = 0, reported = 1, whole = 2 };
 
 /// A document's layout input revision, in two parts (LayoutSource.revision;
 /// geo-design 3 and 6 item 5, GitHub #547).

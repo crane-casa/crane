@@ -80,8 +80,12 @@ pub const TestTree = struct {
     /// container's new size decides, and that the pseudo-elements of a container
     /// may be others.
     reports: ?struct { context: *anyopaque, tell: *const fn (context: *anyopaque, node: LayoutNode, reason: platform.InvalidationReason) void } = null,
-    /// The next pass has to begin again (LayoutSource.passOutdated).
+    /// The next pass has to begin again (LayoutSource.passEnds).
     outdated: bool = false,
+    /// A style that has a container whose size was not said waits for none: the
+    /// pass has nothing else to read (LayoutSource.passEnds), or it is not the
+    /// layout that says.
+    all_told: bool = false,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -206,14 +210,25 @@ pub const TestTree = struct {
             .scrolled = scrolledOf,
             .topLayer = topLayerOf,
             .containerSized = containerSizedOf,
-            .passOutdated = passOutdatedOf,
+            .passEnds = passEndsOf,
         };
     }
 
-    fn passOutdatedOf(context: ?*anyopaque, _: LayoutNode) callconv(.c) bool {
+    fn passEndsOf(context: ?*anyopaque, _: LayoutNode) callconv(.c) platform.LayoutRest {
         const self = of(context);
         defer self.outdated = false;
-        return self.outdated;
+        if (self.outdated) return .whole;
+        if (self.waiting.items.len == 0) return .nothing;
+        self.all_told = true;
+        self.reportWaiting();
+        return .reported;
+    }
+
+    fn reportWaiting(self: *TestTree) void {
+        const waiting = self.allocator.dupe(u64, self.waiting.items) catch @panic("out of memory");
+        defer self.allocator.free(waiting);
+        self.waiting.clearRetainingCapacity();
+        for (waiting) |id| if (self.nodeOf(.{ .id = id })) |n| self.reportStyle(id, n);
     }
 
     /// Each style in `node` that its size decides is reported, as Crane's style
@@ -225,10 +240,7 @@ pub const TestTree = struct {
             _ = self.told.swapRemove(node.id);
         } else self.told.put(self.allocator, node.id, .{ .width = width, .height = height }) catch @panic("out of memory");
         if (self.nodeOf(node) != null) self.reportReaders(node.id, node.id);
-        const waiting = self.allocator.dupe(u64, self.waiting.items) catch @panic("out of memory");
-        defer self.allocator.free(waiting);
-        self.waiting.clearRetainingCapacity();
-        for (waiting) |id| if (self.nodeOf(.{ .id = id })) |n| self.reportStyle(id, n);
+        self.reportWaiting();
     }
 
     fn reportReaders(self: *TestTree, in: u64, of_node: u64) void {
@@ -256,11 +268,15 @@ pub const TestTree = struct {
         return null;
     }
 
-    /// The size that decides the width of `n` was not said yet: `node` waits for it.
+    /// The size that decides the width of `n` was not said yet.
+    fn isEarly(self: *TestTree, n: *const Node) bool {
+        if (n.of_container == null or self.all_told) return false;
+        return !self.told.contains(self.containerOf(n) orelse return false);
+    }
+
+    /// `node` waits for it.
     fn waits(self: *TestTree, node: LayoutNode, n: *const Node) bool {
-        if (n.of_container == null) return false;
-        const around = self.containerOf(n) orelse return false;
-        if (self.told.contains(around)) return false;
+        if (!self.isEarly(n)) return false;
         self.asked_early += 1;
         self.waiting.append(self.allocator, node.id) catch @panic("out of memory");
         return true;
@@ -355,7 +371,7 @@ pub const TestTree = struct {
         // The pseudo-elements of a size container are in it.
         if (n.kind == .element and n.style.size_container) if (self.reports) |to| to.tell(to.context, node, .inherited);
         const answered = n.answered orelse return true;
-        return self.fingerprint(n) != answered;
+        return self.isEarly(n) or self.fingerprint(n) != answered;
     }
 
     fn gives(self: *TestTree, n: *Node) void {
@@ -377,8 +393,7 @@ pub const TestTree = struct {
         _ = document_node;
         const self = of(context);
         self.in_pass = false;
-        // Those of a container that has no box.
-        self.waiting.clearRetainingCapacity();
+        self.all_told = false;
     }
 
     /// One number for all the elements with one style; none for a

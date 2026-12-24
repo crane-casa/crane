@@ -110,6 +110,18 @@ fn scrolls(overflow: LayoutStyle.Overflow) bool {
     return overflow == .hidden or overflow == .scroll or overflow == .auto;
 }
 
+/// Whether size containment holds the width of a box, whatever is in it
+/// (CSS Contain 3 3.1, 3.2): `inline_size` is of the axis that its lines run
+/// along.
+pub fn holdsWidth(style: *const LayoutStyle) bool {
+    return style.size_containment == .size or style.size_containment == .inline_size and style.writing_mode == .horizontal_tb;
+}
+
+/// The same of its height.
+pub fn holdsHeight(style: *const LayoutStyle) bool {
+    return style.size_containment == .size or style.size_containment == .inline_size and style.writing_mode != .horizontal_tb;
+}
+
 /// Whether two computed styles hold the same values, byte for byte over
 /// their fields (a float's bits: 0 and -0 differ, as do two NaNs, which only
 /// keeps two equal styles apart). An extern struct's padding is undefined,

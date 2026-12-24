@@ -488,14 +488,20 @@ pub const Layout = struct {
             // A read ran out of memory and answered "nothing" (protocol 6.9
             // passRanOutOfMemory): not the document's layout.
             if (ranOutOfMemory(src, document)) return self.failed(doc);
-            whole = if (src.passOutdated) |outdated| outdated(src.context, document) else false;
-            if (whole) continue;
-            if (doc.tree.containers == 0 and doc.containers.count() == 0) break;
-            const more = self.tellContainers(doc, src, document, made_whole) catch return self.failed(doc);
-            if (!more or !doc.tree.defers) break;
+            whole = false;
+            const told_more = (doc.tree.containers != 0 or doc.containers.count() != 0) and
+                self.tellContainers(doc, src, document, made_whole) catch return self.failed(doc);
+            if (!doc.tree.defers) break;
+            if (!told_more) switch (if (src.passEnds) |ends| ends(src.context, document) else .nothing) {
+                .nothing => break,
+                .reported => {},
+                .whole => whole = true,
+            };
             // What is left is read as it is now, at once.
-            whole = tooMany(doc, rounds);
-            if (whole) doc.tree.defers = false;
+            if (tooMany(doc, rounds)) {
+                doc.tree.defers = false;
+                whole = true;
+            }
         }
         if (self.verify_incremental and (!made_whole or rounds > 0)) self.check(doc, src, document);
         if (made_whole) {
@@ -570,13 +576,13 @@ pub const Layout = struct {
         return doc.reports.items.len != 0 or doc.reports_overflowed;
     }
 
-    /// A height that is of what is in the box is nobody's to ask, and none here.
+    /// A width or a height that is of what is in the box is nobody's to ask, and
+    /// 0 here.
     fn contentSize(box: *const box_tree.Box) platform.Size {
         const border = box.border();
-        const side = @import("style.zig");
         return .{
-            .width = @max(0, box.width - border[side.left] - border[side.right] - box.padding[side.left] - box.padding[side.right]),
-            .height = if (box.style.size_containment != .size) 0 else @max(0, box.height - border[side.top] - border[side.bottom] - box.padding[side.top] - box.padding[side.bottom]),
+            .width = if (!style.holdsWidth(box.style)) 0 else @max(0, box.width - border[style.left] - border[style.right] - box.padding[style.left] - box.padding[style.right]),
+            .height = if (!style.holdsHeight(box.style)) 0 else @max(0, box.height - border[style.top] - border[style.bottom] - box.padding[style.top] - box.padding[style.bottom]),
         };
     }
 
