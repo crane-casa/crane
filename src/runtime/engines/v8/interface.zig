@@ -4449,24 +4449,23 @@ pub fn V8Interface(comptime Interface: type) type {
                 // Each function runs WebIDL's security check for a
                 // cross-origin `this` unless HTML lists it (cross_origin.zig).
                 const Getter = PropertyGetterCallback(interface_name, prop[1]);
-                const getter: v8.TemplateFunction = .{
-                    .callback = getter_cb,
-                    .accepts_any_receiver = comptime acceptsAnyReceiver(prop_name, .getter),
-                    .receiver = if (comptime Getter.signed) template.? else null,
-                    .fast = comptime if (Getter.fast) |fast| fast.function else null,
-                    .fast_answer = comptime if (Getter.fast) |fast| fast.answer else .boolean,
-                };
-                const setter: ?v8.TemplateFunction = if (setter_cb) |callback| .{
-                    .callback = callback,
-                    .accepts_any_receiver = comptime acceptsAnyReceiver(prop_name, .setter),
-                    // (SetterCallback reads its receiver's fields.)
-                    .receiver = if (comptime of_numbers) template.? else null,
-                } else null;
-                v8.v8_ObjectTemplate_SetMemberAccessor(
+                binding_plumbing.registerAttribute(
                     if (unforgeable) instance_tmpl else proto_tmpl,
                     prop_name_str,
-                    &getter,
-                    if (setter) |*with| with else null,
+                    template,
+                    getter_cb,
+                    comptime .{
+                        .accepts_any_receiver = acceptsAnyReceiver(prop_name, .getter),
+                        .signed = Getter.signed,
+                        .fast_answer = if (Getter.fast) |fast| fast.answer else .boolean,
+                    },
+                    comptime if (Getter.fast) |fast| fast.function else null,
+                    setter_cb,
+                    comptime .{
+                        .accepts_any_receiver = acceptsAnyReceiver(prop_name, .setter),
+                        // (SetterCallback reads its receiver's fields.)
+                        .signed = of_numbers,
+                    },
                     // [LegacyUnforgeable]: { [[Configurable]]: false }.
                     if (unforgeable) v8.PropertyAttribute.DontDelete else v8.PropertyAttribute.None,
                 );
@@ -5780,13 +5779,11 @@ pub fn V8Interface(comptime Interface: type) type {
             attributes: c_int,
         ) void {
             const Callback = MethodCallback(zig_name);
-            binding_plumbing.registerMethod(isolate, proto_tmpl, &.{
-                .callback = Callback.callback,
-                .accepts_any_receiver = comptime !engineChecksReceiver(method_name, zig_name),
-                .receiver = if (comptime Callback.signed) receiver_template else null,
-                .fast = comptime if (Callback.fast) |fast| fast.function else null,
-                .fast_answer = comptime if (Callback.fast) |fast| fast.answer else .boolean,
-            }, method_name, arity, attributes);
+            binding_plumbing.registerMethod(isolate, proto_tmpl, receiver_template, Callback.callback, comptime .{
+                .accepts_any_receiver = !engineChecksReceiver(method_name, zig_name),
+                .signed = Callback.signed,
+                .fast_answer = if (Callback.fast) |fast| fast.answer else .boolean,
+            }, comptime if (Callback.fast) |fast| fast.function else null, method_name, arity, attributes);
         }
 
         /// Constructor callback for V8
