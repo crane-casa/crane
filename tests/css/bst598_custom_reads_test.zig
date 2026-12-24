@@ -219,3 +219,32 @@ test "bst598 custom reads: the names that two records have another value of, wha
     for (one.entries, 0..) |entry, i| try testing.expectEqualSlices(u32, &.{@intCast(i)}, one.placesOf(entry.name.hash));
     for ([_]u32{ 0, 1, css.custom_properties.nameHash("--a"), std.math.maxInt(u32) }) |hash| try testing.expectEqual(@as(usize, 0), one.placesOf(hash).len);
 }
+
+test "bst598 custom reads: a container's style query asks for each name in it, of a feature and of a value" {
+    for ([_]struct { []const u8, []const []const u8 }{
+        .{ "(width > 100px)", &.{} },
+        .{ "--named", &.{} },
+        .{ "style(--a)", &.{"--a"} },
+        .{ "card style(--a: var(--b, var(--c))) and (not style(--d: 1px))", &.{ "--a", "--b", "--c", "--d" } },
+        .{ "(width > 100px), style(1px < --a <= var(--b))", &.{ "--a", "--b" } },
+        .{ "style(--\\61: inherit)", &.{"--a"} },
+    }) |case| {
+        var list = (try css.container_queries.parse(testing.allocator, case[0])) orelse return error.NoQuery;
+        defer list.deinit();
+        var compiled = try css.container_queries.compile(testing.allocator, &list);
+        defer compiled.deinit();
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        for ([_][]const u8{ "--a", "--b", "--c", "--d", "--named", "--none" }) |name| {
+            const asked = for (case[1]) |one| {
+                if (std.mem.eql(u8, one, name)) break true;
+            } else false;
+            try testing.expectEqual(asked, compiled.asksFor(&.{ 1, css.custom_properties.nameHash(name) }));
+        }
+    }
+    // What a custom function reads is not in the query.
+    var list = (try css.container_queries.parse(testing.allocator, "style(--a: --twice(1px))")) orelse return error.NoQuery;
+    defer list.deinit();
+    var compiled = try css.container_queries.compile(testing.allocator, &list);
+    defer compiled.deinit();
+    try testing.expect(compiled.asksFor(&.{1}));
+}

@@ -1,5 +1,5 @@
 //! A custom property's new value, taken down the flat tree to the styles that do
-//! not read it (GitHub #428).
+//! not read it (GitHub #1043).
 //!
 //! CSS Variables 1 §2: a custom property is inherited, so a script that writes one
 //! on `:root` - the pointer's place, a scroll position, a theme's colour - gives
@@ -9,9 +9,9 @@
 //! else that a child reads, keeps its serial, and `carry` walks what is below it.
 //! A style that read none of the names that changed stands: the record it has from
 //! its parent is another one now, and that is all that changes. One that read a name,
-//! or declares it, or whose rules, transitions or effects ask for what is not known,
-//! is marked: its next read, or the next update, resolves it, and what it makes of
-//! the value is taken down from there. So an element is looked at once, by the walk
+//! or whose transitions or effects ask for what is not known, is marked: its next read,
+//! or the next update, resolves it, and what it makes of the value is taken down from
+//! there. So an element is looked at once, by the walk
 //! of the nearest one above it that was resolved.
 //!
 //! Blink gives an element its parent's variables in place of a cascade where it

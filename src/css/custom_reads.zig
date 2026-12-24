@@ -1,5 +1,5 @@
 //! Which of its parent's custom properties a cascade read, kept with the style
-//! it made (GitHub #428): when a parent has another value of one of them, the
+//! it made (GitHub #1043): when a parent has another value of one of them, the
 //! style is computed again; when it has another value of any other, the style
 //! stands, and takes the value.
 //!

@@ -1705,13 +1705,12 @@ inline fn invalidateIn(node: *NodeBase, document_base: ?*NodeBase, subject_only:
 /// there, or whose update is the one under way. False when one cannot be.
 pub fn markReader(node: *NodeBase, state: *element_style.ElementStyle, document: *NodeBase, above: *NodeBase) bool {
     layoutHears(node, document);
+    // The rules that match it are the ones that did: none matches by a custom
+    // property but in a container's style query, and where one asks for a name that
+    // changed, everything below is resolved (engine.carryCustoms).
     const rules_moved = state.known.rules_moved;
-    // No rule matches by a custom property but one in a container's style query,
-    // and the style of an element with one of those says that it reads every name.
-    const by_values_alone = if (state.cached) |*cached| cached.style.custom_reads != .all else false;
-    if (!invalidateState(node, state, true, above)) return false;
-    if (by_values_alone) state.known.rules_moved = rules_moved;
-    return true;
+    defer state.known.rules_moved = rules_moved;
+    return invalidateState(node, state, true, above);
 }
 
 /// `invalidate` of the element `state` is of. `above`: an ancestor that needs no

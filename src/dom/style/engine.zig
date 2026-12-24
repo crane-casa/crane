@@ -215,6 +215,9 @@ const Active = struct {
     /// Whether a selector here, the user agent's included, names the style
     /// attribute (`styleAttributeNamed`).
     style_attribute_named: Asked = .unknown,
+    /// Whether a sheet here has an @container that asks for a container's
+    /// custom property (`containersAskFor`).
+    container_styles: Asked = .unknown,
     /// Whether a sheet here declares an @property rule whose condition
     /// holds (propertyRegistry); null until first asked. A build is made
     /// for one set of sheets, their contents and the media values, all an
@@ -453,7 +456,7 @@ pub const StyleEngine = struct {
         /// (tests/dom/style_engine_size_test.zig).
         tree_reader: ?*TreeStyleReader = null,
         tree_reads: u32 = 0,
-        /// A highlight pseudo-element's style was read here (GitHub #428): one
+        /// A highlight pseudo-element's style was read here (GitHub #1043): one
         /// inherits from that of its element's parent, whatever the elements'
         /// own styles do, so from then on a custom property's new value resolves
         /// what is below it (`carryCustoms`).
@@ -510,7 +513,7 @@ pub const StyleEngine = struct {
         /// still holds. A test reads it (tests/html/style2_inner_text_test.zig).
         reader_fast_reads: usize = 0,
         resolutions: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
-        /// Debug builds (GitHub #428): the styles that took a custom property's
+        /// Debug builds (GitHub #1043): the styles that took a custom property's
         /// new value and were not resolved for it (custom_carry.zig).
         carried_styles: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (GitHub #847): the style recalculations that reads
@@ -2470,10 +2473,6 @@ const Resolution = struct {
     /// An @container condition was evaluated since this was last cleared
     /// (`containerHolds`): what the rule's match read is its element's own.
     container_read: bool = false,
-    /// One of them asked for a container's custom property since the resolution
-    /// began (`ContainerEvaluation.styleQuery`): which one the style does not say
-    /// (ComputedStyle.custom_reads).
-    container_style_read: bool = false,
 
     /// Whether `element` currently matches `:focus` (including a shadow host
     /// containing the focused element). O(1) when the document has no focused
@@ -4584,7 +4583,7 @@ fn takeCustoms(style: *ComputedStyle, record: ?*CustomProperties) void {
 }
 
 /// `element`'s style comes out as `style`, which differs from `old`'s in its custom
-/// properties alone, as far as a child reads it (GitHub #428): the styles below it
+/// properties alone, as far as a child reads it (GitHub #1043): the styles below it
 /// that read none of the ones with another value have them from here on, and the
 /// others are resolved again (custom_carry.zig). False when all of them have to be.
 noinline fn carryCustoms(res: *Resolution, element: *runtime.Instance, node: *NodeBase, old: *const element_style.Cached, style: *ComputedStyle, is_root: bool) bool {
@@ -4602,6 +4601,7 @@ noinline fn carryCustoms(res: *Resolution, element: *runtime.Instance, node: *No
         takeCustoms(style, old.style.custom);
         return true;
     }
+    if (containersAskFor(res.active, names.items)) return false;
     var checking: CarryCheck = if (builtin.mode == .debug) .{ .res = res.*, .root = if (is_root) style else null } else {};
     var job: custom_carry.Job = .{
         .allocator = res.allocator,
@@ -5066,7 +5066,6 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     res.matched.items.len = 0;
     res.own_blocks = false;
     res.parent_non_inherited = false;
-    res.container_style_read = false;
     // Debug builds count the easy loop's chains for a test ([ruling
     // sel667-9] R3-4; tests/html/sel667_easy_match_test.zig).
     const easy_before = reads.easy_chains;
@@ -5119,10 +5118,10 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
             .generation = change.generation,
         }) or transitions_changed;
     }
-    // Which custom properties an effect's keyframes read, a transition moves or a
-    // container's rules ask for, its cascade does not say (GitHub #428).
+    // Which custom properties an effect's keyframes read or a transition moves, its
+    // cascade does not say (GitHub #1043).
     const effects = animationComponent(res, element, pseudo) != 0;
-    if (effects or res.container_style_read or (base.custom_reads != .all and animations.css_transitions.coversCustom(base))) base.custom_reads = .all;
+    if (effects or (base.custom_reads != .all and animations.css_transitions.coversCustom(base))) base.custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
         if (try resolveAnimated(res, element, pseudo, ctx, base)) |style| {
@@ -5210,6 +5209,18 @@ fn styleAttributeNamed(active: *Active) bool {
     };
     active.style_attribute_named = .of(found);
     return found;
+}
+
+/// Whether an @container of the active sheets asks for the value of one of `names`, by
+/// their hashes (css.container_queries.Compiled.asksFor): what it guards may then match
+/// another element, at any depth below the container, whatever is between the two.
+fn containersAskFor(active: *Active, names: []const u32) bool {
+    if (active.container_styles.answer() == false) return false;
+    var any = false;
+    for (active.sheets.items) |*s| if (s.contents.asksContainersFor(names, &any)) return true;
+    for (active.scopes.items) |*scope| for (scope.sheets.items) |*s| if (s.contents.asksContainersFor(names, &any)) return true;
+    active.container_styles = .of(any);
+    return false;
 }
 
 /// The style the cascade computes for `ctx` over res.matched (CSS Cascade 5
@@ -6261,7 +6272,6 @@ const ContainerEvaluation = struct {
 
     /// A style() query of the compiled condition (container_queries.Node).
     pub fn styleQuery(self: *ContainerEvaluation, query: *const css.if_function.StyleQuery) anyerror!css.container_queries.Truth {
-        self.res.container_style_read = true;
         return query.evaluate(self) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => .false,
@@ -6537,7 +6547,6 @@ const KeptMatch = struct {
     own: css.cascade.Source = .{ .origin = .author },
     generated: element_style.Generated = .{},
     reads: selector_matching.StateReads = .{},
-    container_style_read: bool = false,
 };
 
 /// `collectMatched` of the element `kept` is of: false when they are not its
@@ -6556,7 +6565,6 @@ noinline fn takeKept(kept: *KeptMatch, res: *Resolution, element: *runtime.Insta
         res.own_blocks = true;
     }
     res.generated = kept.generated;
-    res.container_style_read = kept.container_style_read;
     reads.* = kept.reads;
     if (builtin.mode == .debug) {
         res.engine.rare.?.kept_matches += 1;
@@ -6587,7 +6595,6 @@ noinline fn keepMatch(res: *Resolution, node: *const NodeBase, reads: *const sel
     kept.matched.appendSlice(res.engine.allocator, rules) catch return;
     kept.own = own.source;
     kept.generated = res.generated;
-    kept.container_style_read = res.container_style_read;
     kept.reads = reads.*;
     // What a test counts of a match is counted where it is made.
     if (builtin.mode == .debug) {

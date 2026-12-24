@@ -216,7 +216,7 @@ pub const MatchedPropertiesCache = struct {
     /// read (css/custom_store_cache.zig), handed to every cascade of this
     /// cache's miss path with the generation its lookups carry.
     custom_store: css.custom_store_cache.StoreCache,
-    /// GitHub #428: which custom properties of their parents' the document's
+    /// GitHub #1043: which custom properties of their parents' the document's
     /// styles read (css/custom_reads.zig), for the same cascades. Not the
     /// cache's to clear: a style keeps its number when a build of the sheets
     /// leaves it as it is and lets the entries go.

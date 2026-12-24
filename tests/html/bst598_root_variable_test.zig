@@ -232,8 +232,9 @@ test "bst598 root variable: what is not a var() of an element's own follows the 
         \\  #moves { transition: --n 100s linear } #waits { transition: all 100s linear allow-discrete } #still { transition: all 100s linear }
         \\  #runs { animation: grows 10s paused } #calls { width: --twice(4px) }
         \\  #lights::selection { color: var(--read) } #tells { --pass: var(--read) }
+        \\  #card { container-name: card } #between { --named: own } @container card style(--named: 1) { #far { opacity: 0.75 } }
         \\  @container style(--read: 5px) { #under { opacity: 0.5 } @container style(--n: 3) { #under { opacity: 0.25 } } }
-        \\</style><body><p id=moves></p><p id=waits></p><p id=still></p><p id=runs></p><p id=calls></p><div id=lights><b id=lit></b></div><div id=tells><b><i id=told></i></b></div><div><b id=under></b></div><p id=svg></p>
+        \\</style><body><p id=moves></p><p id=waits></p><p id=still></p><p id=runs></p><p id=calls></p><div id=lights><b id=lit></b></div><div id=tells><b><i id=told></i></b></div><div><b id=under></b></div><div id=card><p id=between><i><b id=far></b></i></p></div>
         \\<script>
         \\  const root = document.documentElement, set = (name, value) => root.style.setProperty(name, value), of = (e, p) => getComputedStyle(e, p);
         \\  for (const e of document.querySelectorAll('*')) { of(e).color; of(e, '::selection').color; }
@@ -248,6 +249,9 @@ test "bst598 root variable: what is not a var() of an element's own follows the 
     try page.expect("set('--n', '4'); of(under).opacity", "0.5");
     try page.expect("set('--read', '6px'); of(runs).paddingLeft + ' ' + of(under).opacity", "6px 1");
     try page.expect("const was = of(calls).width; set('--by', '3'); was + ' ' + of(calls).width", "4px 12px");
+    // A rule that asks a container by its name, below an element that has the property too.
+    try page.expect("card.style.setProperty('--named', '1'); of(far).opacity + ' ' + of(far).getPropertyValue('--named')", "0.75 own");
+    try page.expect("card.style.setProperty('--named', '2'); of(far).opacity", "1");
     // The highlight of an element is inherited from its parent's highlight.
     try page.expect("set('--read', 'rgb(1, 2, 3)'); of(lit, '::selection').color", "rgb(1, 2, 3)");
     try page.expect("set('--read', 'rgb(3, 2, 1)'); of(lit, '::selection').color + of(told).getPropertyValue('--pass')", "rgb(3, 2, 1)rgb(3, 2, 1)");

@@ -896,6 +896,16 @@ pub const Contents = struct {
         return false;
     }
 
+    /// Whether an @container here asks for the value of one of `names`, by their
+    /// hashes; `any`, whether one asks for any custom property.
+    pub fn asksContainersFor(self: *const Contents, names: []const u32, any: *bool) bool {
+        for (self.conditions.items) |c| if (c.container) |compiled| {
+            if (compiled.asksFor(names)) return true;
+            if (compiled.asked.names.len != 0) any.* = true;
+        };
+        return false;
+    }
+
     /// Whether the condition chain ending at `condition` holds for a style
     /// rule matched against the element `queries` answers for: every @media
     /// list matches, and every @container condition is true for that

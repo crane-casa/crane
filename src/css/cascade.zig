@@ -245,7 +245,7 @@ pub const Context = struct {
     /// matched-properties miss path. Null: every custom property is
     /// resolved here.
     custom_store: ?custom_store_cache.StoreCache.Use = null,
-    /// GitHub #428: where the cascade notes which of its parent's custom
+    /// GitHub #1043: where the cascade notes which of its parent's custom
     /// properties it reads (custom_reads.zig); the style it makes has the
     /// set's number (ComputedStyle.custom_reads). Null: every one, as far as
     /// the style says.
