@@ -974,14 +974,16 @@ fn quirksMode(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Quirks
 /// parts. `tree`: its DOM tree version, which every mutation of what is in it
 /// moves (refcount.layoutAsks) - and while the document is laid out each
 /// one is reported as it happens (`changed`). `document`: what may change any box and is reported by no
-/// node - its style engine's generation and sheets version (a style sheet,
+/// node - its style engine's generation (a style sheet,
 /// a media query, a font), its slot version (an assignment the style
 /// invalidation could not narrow), its style tree version (a mutation the
 /// style invalidation left to the whole document: StyleEngine.
 /// styleTreeVersion, the tree version less the changes it handled), its
 /// environment revision, the viewport and the host's emulated media and
 /// screen (`pulledFrom`). A style change the invalidation narrowed moves
-/// neither: each element it reaches is reported (`changed`).
+/// neither: each element it reaches is reported (`changed`). Nor does a sheet
+/// that came to one tree or left it: the active sheets are made again now, which
+/// reports whom that reaches (StyleEngine.sheetsForLayout; GitHub #1123).
 fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision) callconv(.c) void {
     out.* = .{};
     const resolved = sourceOf(context).resolveId(id) orelse return;
@@ -993,7 +995,9 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     out.tree = refcount.layoutAsks(document) orelse 0;
     var mix: u64 = 0x6c61796f7574;
     const engine = style_hooks.engineOf(document);
+    var sheets: u64 = 0;
     if (engine) |e| {
+        sheets = e.sheetsForLayout(document);
         e.layoutAsks();
         mix = combine(mix, e.styleTreeVersionFrom(version));
     } else {
@@ -1003,7 +1007,7 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     const source = sourceOf(context);
     const environment = if (source.browser) |browser| platform.cssEnvironmentRevision(browser, tabOf(document)) else style_hooks.environmentRevision(document);
     mix = combine(mix, environment);
-    mix = combine(mix, pulledFrom(source, engine));
+    mix = combine(mix, pulledFrom(source, engine, sheets));
     // The viewport: innerWidth and innerHeight, what the media values'
     // width and height are (viewportSize) - read alone, not through the
     // whole media environment, which every read would pay for - and the
@@ -1029,13 +1033,14 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
 fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     const source = sourceOf(context);
     const resolved = source.resolveId(id) orelse return 0;
-    const inputs = pulledFrom(source, style_hooks.engineOf(resolved.node));
+    const engine = style_hooks.engineOf(resolved.node);
+    const inputs = pulledFrom(source, engine, if (engine) |e| e.sheets_version else 0);
     // Not an input of any box: `revision` asks what it moved.
     return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
 }
 
 /// What may change any box of a document that no report names: its style
-/// engine's generation, sheets version and slot version (a style sheet, a
+/// engine's generation, `sheets` and slot version (a style sheet, a
 /// media query, a font; an assignment the style invalidation could not
 /// narrow), read from the engine, and its Browser's layout inputs (Navigables.
 /// layout_inputs: a top-level traversable's viewport, a requested window
@@ -1047,11 +1052,11 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
 /// read again (kit/html_layout `Layout.invalidate`, `passed`). A style
 /// change the invalidation narrowed moves none of these: each element it
 /// reaches is reported (`changed`).
-fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine) u64 {
+fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine, sheets: u64) u64 {
     var mix: u64 = 0x70756c6c6564;
     if (engine) |e| {
         mix = combine(mix, e.layoutGeneration());
-        mix = combine(mix, e.sheets_version);
+        mix = combine(mix, sheets);
         mix = combine(mix, e.slotVersion());
     }
     const navigables = browser_state.existingNavigablesIn(source.scope);

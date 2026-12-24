@@ -1525,7 +1525,7 @@ pub const StyleEngine = struct {
     /// Idempotent.
     pub fn addOwner(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) Error!void {
         // Registered already: taken out and put back, in case it moved.
-        _ = self.forgetOwner(record);
+        if (self.forgetOwner(record) != null) self.sheetsChanged(document);
         const root = try self.insertOwner(record);
         if (root) |tree| if (isShadowRoot(tree)) resource_loading.sheetJoinedTree(document, record) else resource_loading.sheetChanged(record);
         animationsSheetChanged(record);
@@ -1737,6 +1737,17 @@ pub const StyleEngine = struct {
     /// by element: what it reads every style again for (dom.layout_source `pulledFrom`).
     pub fn layoutGeneration(self: *const StyleEngine) @TypeOf(self.generation) {
         return self.generation -% if (self.rare) |rare| rare.generations_told else 0;
+    }
+
+    /// The layout asks what moved since it was made (dom.layout_source `revision`):
+    /// where sheets changed, the active ones are made again first. A change that
+    /// is scoped to some elements reports each of them to the layout, and any other
+    /// moves the generation. 0 once they stand for the sheets there are; the sheets
+    /// version where there are none yet, or no room for them.
+    pub fn sheetsForLayout(self: *StyleEngine, document: *runtime.Instance) u64 {
+        const active = if (self.active) |*a| a else return self.sheets_version;
+        if (active.sheets_version != self.sheets_version) _ = self.ensureActive(document) catch return self.sheets_version;
+        return 0;
     }
 
     /// env() values are PULLED like media values: each style read compares
@@ -2065,14 +2076,14 @@ pub const StyleEngine = struct {
 
         // Nothing fails from here on. First what is asked of the old sheets and the
         // new, while both are there.
-        const own: TreeChange = .{ .root = null, .old = active.sheets.items, .new = if (changed.document_tree) sheets.items else active.sheets.items };
-        const own_moved = !sameSheets(own.old, own.new);
-        const scoped = if (own_moved or trees.items.len != 0) self.restyleChanged(document, active, own.new, trees.items) else stands: {
+        const own = [1]TreeChange{.{ .root = null, .old = active.sheets.items, .new = if (changed.document_tree) sheets.items else active.sheets.items }};
+        const own_moved = !sameSheets(own[0].old, own[0].new);
+        const scoped = if (own_moved or trees.items.len != 0) self.restyleChanged(document, active, own[0].new, trees.items) else stands: {
             self.stylesStand();
             break :stands true;
         };
         var rules_go = own_moved;
-        for ([_][]const TreeChange{ trees.items, (&own)[0..@intFromBool(own_moved)] }) |changes| {
+        for ([_][]const TreeChange{ trees.items, own[0..@intFromBool(own_moved)] }) |changes| {
             for (changes) |*tree| {
                 for ([_][]const ActiveSheet{ tree.old, tree.new }) |list| for (list) |*s| {
                     if (!hasStyleRulesAlone(s.contents)) rules_go = true;
@@ -2861,14 +2872,6 @@ fn applyFaceNet(rare: *StyleEngine.Rare, net: *const std.StringHashMapUnmanaged(
         const count = rare.face_counts.getPtr(entry.key_ptr.*) orelse continue;
         count.* = @intCast(@as(i64, count.*) + entry.value_ptr.*);
     }
-}
-
-/// Whether the shadow root `root`'s host is connected.
-fn hostConnected(root: *NodeBase) bool {
-    if (!isShadowRoot(root)) return false;
-    const host = interfaces.ShadowRoot.get_host(instanceOf(root) orelse return false) catch return false;
-    const node = instance_bridge.getNodeBase(host) orelse return false;
-    return node.is_connected;
 }
 
 /// The number of shadow roots on `root`'s shadow-including ancestor chain,
