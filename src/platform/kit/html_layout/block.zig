@@ -1107,7 +1107,8 @@ inline fn follow(ctx: *Context, child: Index, available: *Available, parent_top:
     if (was_at_top) available.bfc_y = available.top.with(parent_top).at();
     const floats = available.floats orelse return;
     if (floats.waiting.items.len == 0) return;
-    try floats.moveTop(ctx.tree, ctx.allocator, if (was_at_top) available.bfc_y else available.bfc_y + ctx.tree.get(child).y);
+    // (At the top `child` is where the box is, but for clearance above it.)
+    try floats.moveTop(ctx.tree, ctx.allocator, available.bfc_y + ctx.tree.get(child).y);
     if (!at_top) floats.settle();
 }
 
