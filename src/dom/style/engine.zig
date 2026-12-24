@@ -427,9 +427,10 @@ pub const StyleEngine = struct {
         /// (matchContents) while this Rare exists. A test reads it
         /// (tests/html/load119_ancestor_filter_walk_test.zig).
         ancestor_filter_rejections: usize = 0,
-        /// Debug builds (GitHub #1087): the candidate rules that a sheet's
-        /// buckets gave for an element while this Rare exists. A test reads
-        /// it (tests/html/sel667_quirks_candidates_test.zig).
+        /// Debug builds (GitHub #1087, #327): the candidate rules that a
+        /// sheet's buckets gave for an element while this Rare exists. Tests
+        /// read it (tests/html/sel667_quirks_candidates_test.zig,
+        /// sel667_media_candidates_test.zig).
         candidate_rules: usize = 0,
         /// Debug builds (lane sel667, GitHub #667, [rulings sel667-1, -2]
         /// B2c): the candidate rules bucket coverage took without matching
