@@ -418,7 +418,7 @@ pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
     const contents_right, const contents_bottom = extent(tree, index);
     const box = tree.get(index);
     if (index == tree.root and box.holdsFixed()) return rootOverflow(tree);
-    const flat_right, const flat_bottom = if (box.flat_reaches) flatReach(tree, index) else nowhere;
+    const flat_right, const flat_bottom = if (box.more.flat_reaches) flatReach(tree, index) else nowhere;
     const border = box.border();
     return .{
         if (tree.has_rtl and scrollsToTheLeft(tree, index))
@@ -482,7 +482,7 @@ fn isRightToLeft(style: *const platform.LayoutStyle) bool {
 /// alone.
 fn flatReach(tree: *const Tree, index: Index) Reach {
     var max_right, var max_bottom = nowhere;
-    const child_x, const child_y = childOrigin(tree.get(index));
+    const child_x, const child_y = childOrigin(tree, index);
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
@@ -501,13 +501,14 @@ inline fn isFlat(box: *const Box) bool {
     return !box.out_of_flow.isPositioned();
 }
 
-/// Where the positions of `box`'s children are from, from its border box's
-/// origin: its content box, or - for inline flow content - the frame its own
-/// position is from too.
-inline fn childOrigin(box: *const Box) Reach {
+/// Where the positions of box `index`'s children are from, from its border
+/// box's origin: its content box (`Tree.contentShift`), or - for inline flow
+/// content - the frame its own position is from too.
+inline fn childOrigin(tree: *const Tree, index: Index) Reach {
+    const box = tree.get(index);
     if (!box.isFrame()) return .{ -box.x, -box.y };
     const border = box.border();
-    return .{ border[left] + box.padding[left], border[top] + box.padding[top] };
+    return .{ border[left] + box.padding[left], border[top] + box.padding[top] + tree.contentShift(index) };
 }
 
 /// How far something reaches right and down from a box's origin; minus
@@ -543,7 +544,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
         // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4).
         box.extent_right, box.extent_bottom = nowhere;
         if (tree.has_rtl) tree.lefts.items[index] = no_left;
-        box.flat_reaches = false;
+        box.more.flat_reaches = false;
         box.flags.overflow_valid = true;
         box.flags.escapes = false;
         return nowhere;
@@ -560,7 +561,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     const holds_fixed = box.holdsFixed();
     const held: Held = .{ .absolute = holds_fixed or box.style.position != .static or box.parent == box_tree.none, .fixed = holds_fixed };
     var escapes = false;
-    const child_x, const child_y = childOrigin(box);
+    const child_x, const child_y = childOrigin(tree, index);
     var child = box.first_child;
     while (child != box_tree.none) {
         const contents = extent(tree, child);
@@ -610,7 +611,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     kept.extent_bottom = max_bottom;
     // An empty element is one of these, and nearly none reaches past what
     // holds it.
-    kept.flat_reaches = flat_right != nothing and flat: {
+    kept.more.flat_reaches = flat_right != nothing and flat: {
         const border = kept.border();
         break :flat flat_right + kept.padding[right] > @max(max_right, kept.width - border[right]) or
             flat_bottom + kept.padding[bottom] > @max(max_bottom, kept.height - border[bottom]);
@@ -635,7 +636,7 @@ noinline fn leftReach(tree: *const Tree, index: Index, scrolls: bool, held: Held
     const ends_left = scrolls and isRightToLeft(box.style);
     var min_left = no_left;
     var end_left = no_left;
-    const child_x, _ = childOrigin(box);
+    const child_x, _ = childOrigin(tree, index);
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
@@ -655,7 +656,7 @@ noinline fn leftReach(tree: *const Tree, index: Index, scrolls: bool, held: Held
 fn escapedLeft(tree: *const Tree, index: Index, up: Held) f64 {
     const held = up.past(tree.get(index));
     var min_left = no_left;
-    const child_x, _ = childOrigin(tree.get(index));
+    const child_x, _ = childOrigin(tree, index);
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
@@ -794,7 +795,7 @@ noinline fn holdsHeld(tree: *const Tree, index: Index) bool {
 fn escaped(tree: *Tree, index: Index, up: Held) Reach {
     const held = up.past(tree.get(index));
     var max_right, var max_bottom = nowhere;
-    const child_x, const child_y = childOrigin(tree.get(index));
+    const child_x, const child_y = childOrigin(tree, index);
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);

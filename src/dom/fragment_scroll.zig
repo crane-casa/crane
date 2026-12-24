@@ -3,20 +3,14 @@
 //!
 //! Spec: https://html.spec.whatwg.org/multipage/browsing-the-web.html#scroll-to-the-fragment-identifier
 //!
-//! Crane lays nothing out. What the page can observe is the document's target
-//! element (`:target`), which this sets, and the viewport's scroll position:
-//! scrolling to the beginning of the document is (0, 0) whatever the layout,
-//! so that scroll is performed (the Window's, dom.window_globals); scrolling
-//! an element into view needs its box, which only a renderer answers.
 //! Ancestor revealing runs through the DOM hook to open closed details; its
-//! hidden-until-found pairs (steps 3.1 and 4.2) are TODO. The focusing steps
-//! and sequential focus navigation starting point remain TODO(fragment): the
-//! focusing steps change document.activeElement and are not run yet.
+//! hidden-until-found pairs (steps 3.1 and 4.2) are TODO.
 
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const target_element = @import("target_element.zig");
+const same_object = @import("same_object.zig");
 
 /// "The indicated part of the document": an element, the top of the
 /// document, or null.
@@ -43,10 +37,77 @@ pub fn scrollToTheFragment(document: *runtime.Instance) void {
         // target element to target."
         .element => |target| {
             target_element.set(document, target);
-            // Step 4: reveal before the host scrolls the target into view.
+            // Step 3.4: "Run the ancestor revealing algorithm on target."
             @import("ancestor_revealing.zig").reveal(target);
+            const live = same_object.Link.to(target);
+            // Step 3.5: "Scroll target into view, with behavior set to "auto",
+            // block set to "start", and inline set to "nearest"."
+            const html = @import("html");
+            html.scrolling.intoView(target, .start, .nearest, false);
+            keepInView(document, live);
+            // Step 3.6: "Run the focusing steps for target, with the Document's
+            // viewport as the fallback target."
+            html.focus.focusingSteps(target, document, .other);
+            // Step 3.7: "Move the sequential focus navigation starting point to
+            // target."
+            if (live.isLive()) @import("focused_area.zig").moveStartPoint(document, target);
         },
     }
+}
+
+/// The pages that a fragment scrolled while they still load, one Browser's: a
+/// style sheet or an image that comes later moves the target, and the page goes
+/// with it once it has loaded, where nothing else scrolled it meanwhile. Blink
+/// keeps the target in view so until the load event (core/page/scrolling/
+/// element_fragment_anchor.cc, ElementFragmentAnchor::Invoke and DidScroll),
+/// WebKit scrolls to it again in FrameLoader::checkCompleted; HTML leaves the
+/// moment to the user agent ("try to scroll to the fragment" step 1).
+const Loading = struct {
+    allocator: std.mem.Allocator,
+    pages: std.ArrayList(Page) = .empty,
+
+    const Page = struct { document: same_object.Link, target: same_object.Link, x: f64, y: f64 };
+
+    pub fn init(allocator: std.mem.Allocator) Loading {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Loading) void {
+        self.pages.deinit(self.allocator);
+    }
+
+    fn take(self: *Loading, document: *runtime.Instance) ?Page {
+        var found: ?Page = null;
+        var i = self.pages.items.len;
+        while (i > 0) {
+            i -= 1;
+            const page = self.pages.items[i];
+            const own = page.document.isLive() and page.document.instance == document;
+            if (page.document.isLive() and !own) continue;
+            _ = self.pages.swapRemove(i);
+            if (own) found = page;
+        }
+        return found;
+    }
+};
+
+fn keepInView(document: *runtime.Instance, target: same_object.Link) void {
+    if (@import("document_lifecycle.zig").isCompletelyLoaded(document)) return;
+    const at = @import("html").layout_reads.viewportScrollPosition(document) orelse return;
+    const loading = runtime.BrowserScope.ofInstance(document).of(Loading) catch return;
+    _ = loading.take(document);
+    loading.pages.append(loading.allocator, .{ .document = .to(document), .target = target, .x = at.x, .y = at.y }) catch {};
+}
+
+/// `document` has loaded: its fragment's target is scrolled into view again,
+/// where it was scrolled to by nothing else (`Loading`).
+pub fn loaded(document: *runtime.Instance) void {
+    const loading = runtime.BrowserScope.ofInstance(document).existing(Loading) orelse return;
+    const page = loading.take(document) orelse return;
+    const html = @import("html");
+    const now = html.layout_reads.viewportScrollPosition(document) orelse return;
+    if (!page.target.isLive() or now.x != page.x or now.y != page.y) return;
+    html.scrolling.intoView(page.target.instance, .start, .nearest, false);
 }
 
 /// CSSOM View "scroll to the beginning of the document" for `document`:
