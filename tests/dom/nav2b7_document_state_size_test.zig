@@ -114,9 +114,15 @@ test "Document's state keeps none of what few Documents set: that is its rare da
 // layout made a box (refcount.DocumentCounts.boxed_kinds), by which it is told
 // of no other attribute: 1,584 -> 1,592 bytes, a 1,600-byte block.
 //
+// Lane bst598 keeps the array of a document's adoptedStyleSheets by its name
+// (GitHub #678, style.adopted.AdoptedSheets), 8 bytes more, and the sheets of its
+// shadow trees behind one word of its style engine (GitHub #1123,
+// tests/dom/style_engine_size_test.zig), 24 less in a safe build: 1,592 -> 1,576
+// bytes.
+//
 // The pin has one line of its own, and what moved it is told above, not in
 // the test's name: two lanes that move it meet in that line alone.
-const pinned = 1592;
+const pinned = 1576;
 
 test "Document's state has the size pinned here in a safe build" {
     const T = document_state.InternalState;

@@ -242,7 +242,7 @@ pub const Source = struct {
             return style_engine.computedStyle(element, null);
         };
         if (pass.last) |last| {
-            if (last.id == id.id) return try held_style.hold(element.ctx, last.held.style);
+            if (last.id == id.id) return held_style.hold(element.ctx, last.held.style);
             last.held.release();
             pass.last = null;
         }
@@ -250,7 +250,7 @@ pub const Source = struct {
         // held-style: the caller releases it, as it does the other two answers
         const held = (try style_engine.computedStyle(element, null)) orelse return null;
         errdefer held.release();
-        const kept = try held_style.hold(element.ctx, held.style);
+        const kept = held_style.hold(element.ctx, held.style);
         pass.last = .{ .id = id.id, .held = kept };
         return held;
     }
@@ -1007,11 +1007,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
-        const kept = held_style.hold(element.ctx, held.style) catch {
-            pass.numbered.swapRemoveAt(entry.index);
-            return 0;
-        };
-        entry.key_ptr.* = .{ .held = kept, .state = now };
+        entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
     }
     // The layout has it by its number (`styleChanged`), and so it has a style state (as in `style`).
     const state = element_style.existingOf(element);
@@ -1206,14 +1202,16 @@ fn quirksMode(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Quirks
 /// parts. `tree`: its DOM tree version, which every mutation of what is in it
 /// moves (refcount.layoutAsks) - and while the document is laid out each
 /// one is reported as it happens (`changed`). `document`: what may change any box and is reported by no
-/// node - its style engine's generation and sheets version (a style sheet,
+/// node - its style engine's generation (a style sheet,
 /// a media query, a font), its slot version (an assignment the style
 /// invalidation could not narrow), its style tree version (a mutation the
 /// style invalidation left to the whole document: StyleEngine.
 /// styleTreeVersion, the tree version less the changes it handled), its
 /// environment revision, the viewport and the host's emulated media and
 /// screen (`pulledFrom`). A style change the invalidation narrowed moves
-/// neither: each element it reaches is reported (`changed`).
+/// neither: each element it reaches is reported (`changed`). Nor does a sheet
+/// that came to one tree or left it: the active sheets are made again now, which
+/// reports whom that reaches (StyleEngine.sheetsForLayout; GitHub #1123).
 fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision) callconv(.c) void {
     out.* = .{};
     const resolved = sourceOf(context).resolveId(id) orelse return;
@@ -1225,7 +1223,9 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     out.tree = refcount.layoutAsks(document) orelse 0;
     var mix: u64 = 0x6c61796f7574;
     const engine = style_hooks.engineOf(document);
+    var sheets: u64 = 0;
     if (engine) |e| {
+        sheets = e.sheetsForLayout(document);
         e.layoutAsks();
         mix = combine(mix, e.styleTreeVersionFrom(version));
     } else {
@@ -1235,7 +1235,7 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     const source = sourceOf(context);
     const environment = if (source.browser) |browser| platform.cssEnvironmentRevision(browser, tabOf(document)) else style_hooks.environmentRevision(document);
     mix = combine(mix, environment);
-    mix = combine(mix, pulledFrom(source, engine));
+    mix = combine(mix, pulledFrom(source, engine, sheets));
     // The viewport: innerWidth and innerHeight, what the media values'
     // width and height are (viewportSize) - read alone, not through the
     // whole media environment, which every read would pay for - and the
@@ -1270,13 +1270,13 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     const resolved = source.resolveId(id) orelse return 0;
     const engine = style_hooks.engineOf(resolved.node);
     const version = refcount.treeVersion(resolved.node) orelse 0;
-    const inputs = combine(pulledFrom(source, engine), if (engine) |e| e.styleTreeVersionFrom(version) else version);
+    const inputs = combine(pulledFrom(source, engine, if (engine) |e| e.sheets_version else 0), if (engine) |e| e.styleTreeVersionFrom(version) else version);
     // Not an input of any box: `revision` asks what it moved.
     return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
 }
 
 /// What may change any box of a document that no report names: its style
-/// engine's generation, sheets version and slot version (a style sheet, a
+/// engine's generation, `sheets` and slot version (a style sheet, a
 /// media query, a font; an assignment the style invalidation could not
 /// narrow), read from the engine, and its Browser's layout inputs (Navigables.
 /// layout_inputs: a top-level traversable's viewport, a requested window
@@ -1288,11 +1288,11 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
 /// read again (kit/html_layout `Layout.invalidate`, `passed`). A style
 /// change the invalidation narrowed moves none of these: each element it
 /// reaches is reported (`changed`).
-fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine) u64 {
+fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine, sheets: u64) u64 {
     var mix: u64 = 0x70756c6c6564;
     if (engine) |e| {
         mix = combine(mix, e.layoutGeneration());
-        mix = combine(mix, e.sheets_version);
+        mix = combine(mix, sheets);
         mix = combine(mix, e.slotVersion());
     }
     const navigables = browser_state.existingNavigablesIn(source.scope);

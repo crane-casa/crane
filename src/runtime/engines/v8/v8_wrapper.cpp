@@ -4868,6 +4868,11 @@ enum ObservableArrayField : int {
     /// [[Type]], [[SetAlgorithm]] and [[DeleteAlgorithm]]: the adapter's state,
     /// an aligned pointer (observable_array.zig ObservableArrayState).
     kObservableArrayState,
+    /// The Proxy whose handler this is: the adapter's one handle is the
+    /// handler's, and here it finds the array as script has it. The two have
+    /// each other, so the collector finds both dead, or neither - whoever has
+    /// the one, a DevTools client the handler, has the array.
+    kObservableArrayProxy,
     kObservableArrayFieldCount,
 };
 static_assert(kPlatformAnchorLinkOffset == kNodeAnchorSlotOffset && sizeof(PlatformAnchor::link_) == sizeof(NodeAnchor::slot_),
@@ -24206,11 +24211,10 @@ extern "C" {
 /// deleteProperty, get, getOwnPropertyDescriptor, has, ownKeys,
 /// preventExtensions, set), its state `state`, in a field of the handler where
 /// each trap reads it. `*made_traps` is true when this call made the isolate's
-/// handler template (GitHub #659: a Debug count). The Proxy, and in `*handler`
-/// its handler, each OWNED by the caller (a new Global); null on failure.
-Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, const ZigCallback* traps, bool* made_traps, Global<Object>** handler_out) {
+/// handler template (GitHub #659: a Debug count). The array's handler, OWNED by
+/// the caller (a new Global); null on failure.
+Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, const ZigCallback* traps, bool* made_traps) {
     *made_traps = false;
-    *handler_out = nullptr;
     if (!context || !traps) return nullptr;
     Isolate* isolate = Isolate::GetCurrent();
     IsolateData* record = isolateData(isolate);
@@ -24265,7 +24269,8 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, co
     // path never set it, and `array.length` read the target's own 0 - lane
     // oarray2). The list and the state are fields of it (ObservableArrayField),
     // as Blink's backing list is: they were private properties, 1,000
-    // instructions to look one up through the API (GitHub #678).
+    // instructions to look one up through the API (GitHub #678). So is the
+    // Proxy, once there is one.
     Local<Object> handler;
     if (!record->observable_array_handler.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&handler)) return nullptr;
     handler->SetInternalField(kObservableArrayList, Array::New(isolate, static_cast<Local<Value>*>(nullptr), 0));
@@ -24274,8 +24279,16 @@ Global<Object>* v8_ObservableArray_New(Global<Context>* context, void* state, co
     // 22. Return ! ProxyCreate(innerArray, handler).
     Local<Proxy> proxy;
     if (!Proxy::New(ctx, inner_array, handler).ToLocal(&proxy)) return nullptr;
-    *handler_out = trackHandle(new Global<Object>(isolate, handler));
-    return trackHandle(new Global<Object>(isolate, proxy.As<Object>()));
+    handler->SetInternalField(kObservableArrayProxy, proxy);
+    return trackHandle(new Global<Object>(isolate, handler));
+}
+
+/// The array whose handler is `handler`, as script has it: its Proxy. OWNED (a
+/// new Global).
+Global<Value>* v8_ObservableArray_Value(Global<Object>* handler) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    return trackHandle(new Global<Value>(isolate, handler->Get(isolate)->GetInternalField(kObservableArrayProxy).As<Value>()));
 }
 
 /// The array whose handler is `handler` has no state from here on: its agent
@@ -24291,20 +24304,6 @@ void v8_ObservableArray_Forget(Global<Object>* handler) {
 /// value, which its signature says it is. Null once it is forgotten. No handle.
 void* v8_ObservableArray_State(const FunctionCallbackInfo<Value>* info) {
     return info->This()->GetAlignedPointerFromInternalField(info->GetIsolate(), kObservableArrayState, kCraneEmbedderDataTag);
-}
-
-/// The state of the array whose Proxy `proxy` is: its handler's. Null for
-/// anything else - a Proxy that a page made, whatever its handler has.
-void* v8_ObservableArray_StateOfProxy(Global<Value>* proxy) {
-    Isolate* isolate = Isolate::GetCurrent();
-    IsolateData* record = isolateData(isolate);
-    if (!record || record->observable_array_handler.IsEmpty() || !proxy || proxy->IsEmpty()) return nullptr;
-    HandleScope handle_scope(isolate);
-    Local<Value> local = proxy->Get(isolate);
-    if (!local->IsProxy()) return nullptr;
-    Local<Value> handler = local.As<Proxy>()->GetHandler();
-    if (!record->observable_array_handler.Get(isolate)->HasInstance(handler)) return nullptr;
-    return handler.As<Object>()->GetAlignedPointerFromInternalField(isolate, kObservableArrayState, kCraneEmbedderDataTag);
 }
 
 /// What argument `arg` of a trap is as a key: 2 "length", 1 an array index

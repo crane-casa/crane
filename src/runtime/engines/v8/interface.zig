@@ -1385,6 +1385,21 @@ fn frameCallback(
     return .{ .object = value, .owner = .frame };
 }
 
+/// The `any` value of the call's argument `index` when it is an object, lent
+/// from the call's frame as a callback is (`frameCallback`): WebIDL 3.2.1 step
+/// 9, "return a reference to that object". Null for any other value, whose
+/// conversion makes a value of its own.
+///
+/// For a setter, which keeps what it keeps by a hold of its own
+/// (`setterValueIsBorrowed`). It had a Global of the value, and one of the
+/// current context to convert it in, 600 instructions of
+/// `document.adoptedStyleSheets = [...]` (GitHub #678).
+fn frameObject(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, index: c_int, word: *usize) ?runtime.JSValue {
+    if (info.length() <= index or !v8.v8_FunctionCallbackInfo_ArgumentIsObject(info, index)) return null;
+    protocol_agents.countReadPath(isolate, "callback_frame_reads");
+    return .{ .handle = .{ .ptr = @ptrCast(v8.v8_layout.argumentHandle(info, index, word)) } };
+}
+
 /// The checks codegen's tables add to an argument's conversion
 /// (`convertArgChecked`): a restricted float's finiteness, a ByteString's
 /// code units, an `object`'s type. What the conversion made is freed when one
@@ -9320,6 +9335,8 @@ pub fn V8Interface(comptime Interface: type) type {
                     const converted_value = converted: {
                         if (comptime isCallbackValueShape(ValueType)) if (info.length() > 0)
                             break :converted frameCallback(ValueType, if (legacy_callback) .legacy_null else .strict, isolate_inner, info, 0, &callback_word);
+                        // An `any` value that is an object likewise (`frameObject`).
+                        if (comptime ValueType == runtime.JSValue or ValueType == ?runtime.JSValue) if (frameObject(isolate_inner, info, 0, &callback_word)) |lent| break :converted @as(conv.ConversionError!ValueType, lent);
                         if (comptime legacy_callback) break :converted conv.fromV8LegacyCallbackAttribute(ValueType, value.get());
                         // A value whose type copies out of it and converts
                         // without script for this value - a String, a Number,
@@ -9374,7 +9391,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // handle is released by binding_plumbing).
                     defer if (comptime value_is_borrowed and anyHandleIsKeptOnlyAsHandle(ValueType)) {
                         if (anyArgumentHandle(ValueType, zig_value)) |kept| {
-                            if (kept != @as(*anyopaque, @ptrCast(value.get()))) {
+                            if (kept != @as(*anyopaque, @ptrCast(&callback_word)) and kept != @as(*anyopaque, @ptrCast(value.get()))) {
                                 v8.v8_Value_Dispose(@ptrCast(@alignCast(kept)));
                             }
                         }

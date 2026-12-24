@@ -908,7 +908,7 @@ pub fn replaceStyleSelector(rule: *Rule, parsed: selector.CssomSelector) Allocat
     rule.freePrelude();
     rule.prelude = parsed.text;
     rule.data.style.selectors = parsed.selectors;
-    if (rule.sheet()) |record| record.ruleChanged(rule);
+    if (rule.sheet()) |record| record.selectorChanged(rule);
 }
 
 /// Cascade 6 sections 3.5.2 and 4.1: an @scope rule, its boundaries kept

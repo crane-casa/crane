@@ -462,6 +462,10 @@ pub const NodeBase = extern struct {
         /// Whether script scrolled an element of the document (dom.layout_source `markScrolled`): what leaves may have a place that ends with it.
         /// Its layout has the places, so not carried on adopt.
         scrolled_seen: bool = false,
+        /// Whether a shadow root of the document ever adopted a style sheet
+        /// (dom.style.adopted; carried on adopt, for the roots that keep theirs): until one
+        /// has, no shadow root that comes into the document or leaves it brings any.
+        adopting_roots_seen: bool = false,
 
         /// Whether the document ever had an element with a headingoffset or
         /// headingreset attribute (dom.heading_offsets; carried on adopt): until it
@@ -523,10 +527,10 @@ pub const NodeBase = extern struct {
         /// these bits is no icon's. Not carried on adopt either.
         use_ids: u32 = 0,
 
-        _unused: u14 = 0,
+        _unused: u13 = 0,
 
-        /// The generic steps' seven facts, as one number (dom.node_steps' `Facts`).
-        pub const StepFacts = u7;
+        /// The generic steps' eight facts, as one number (dom.node_steps' `Facts`).
+        pub const StepFacts = u8;
 
         pub inline fn stepFacts(self: DocumentBits) StepFacts {
             return @truncate(@as(u64, @bitCast(self)));
@@ -547,6 +551,7 @@ pub const NodeBase = extern struct {
             .node_iterators_seen = true,
             .shadow_trees_seen = true,
             .form_owners_seen = true,
+            .adopting_roots_seen = true,
         };
 
         /// DOM "adopt": what `old` has seen, a document its nodes move into has from now on.
@@ -565,7 +570,7 @@ pub const NodeBase = extern struct {
         }
 
         comptime {
-            const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen", "expect_links_seen", "scrolled_seen" };
+            const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen", "expect_links_seen", "scrolled_seen", "adopting_roots_seen" };
             if (step_facts.len != @bitSizeOf(StepFacts)) @compileError("NodeBase.DocumentBits: `StepFacts` has a bit for each of the generic steps' facts");
             for (step_facts, 0..) |name, bit| {
                 if (@bitOffsetOf(DocumentBits, name) != bit) @compileError("NodeBase.DocumentBits: " ++ name ++ " is one of the bits `stepFacts` takes together");
