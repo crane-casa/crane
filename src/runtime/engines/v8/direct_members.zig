@@ -1533,7 +1533,10 @@ inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, co
 ///
 /// The generic getter does what is more than that: an object of a realm that has ended, is detached or is not the function's, the first
 /// wrapper of an interface in a realm, and an object that something waits for since before script saw it.
-fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, owner: *runtime.Instance) Unanswered!void {
+///
+/// A function of its own, called once for an object: in line, its registers and the frame that the compiler guards were every later
+/// read's too, 18 of the 65 instructions that `controller.signal` had in its getter.
+noinline fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, owner: *runtime.Instance) Unanswered!void {
     const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const realm = owner.ctx;
     // (A realm that has ended, or is detached, has no open table.)
