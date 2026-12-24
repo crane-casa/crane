@@ -24,6 +24,36 @@ test "a condition of one plain declaration takes no memory of the heap" {
     }
 }
 
+/// What the evaluation of the condition `asked` says, or of the text in parentheses.
+fn evaluated(asked: []const u8) !bool {
+    const wrapped = try std.fmt.allocPrint(testing.allocator, "({s})", .{asked});
+    defer testing.allocator.free(wrapped);
+    // (`evaluateTest` takes a declaration with no parentheses too, which begins with a name, as no condition does but `not`.)
+    const start = std.mem.trimStart(u8, asked, " \n");
+    const declares = start.len != 0 and start[0] != '(' and !std.mem.startsWith(u8, start, "not");
+    const alone = if (declares) false else supports.evaluateTest(testing.allocator, asked, false, null, null) catch false;
+    return alone or supports.evaluateTest(testing.allocator, wrapped, false, null, null) catch false;
+}
+
+test "a comment before a condition is no part of it" {
+    for ([_]struct { []const u8, bool }{
+        // A block that the text's end closes is a <general-enclosed>, whose answer is false, and this is its negation.
+        .{ "/**/not (!important{", true },
+        .{ "(/**/not (!important{", true },
+        .{ "/* a */ not (display: nope)", true },
+        .{ "/**/not (display: grid)", false },
+        .{ "/**/(display: grid)", true },
+        .{ " /**/ /**/ (display: nope) or (display: grid)", true },
+        .{ "/**/display: grid", true },
+        .{ "/**/display: nope", false },
+        .{ "display/**/: grid", true },
+    }) |row| {
+        errdefer std.debug.print("`{s}`\n", .{row[0]});
+        try testing.expectEqual(row[1], supports.supportsCondition(testing.allocator, row[0], null, null));
+        try testing.expectEqual(row[1], try evaluated(row[0]));
+    }
+}
+
 test "whatever the text, a condition's answer is its evaluation's" {
     const pieces = [_][]const u8{ "(", ")", "display", ":", " ", ": grid", "color: red", "(color:red)", "not ", " and ", " or ", "!important", ";", "--x:", "1px", "width", "Color", "(top: 1px)", "\n", "{", "}", "'", "var(--y)", "-", "not", "/**/", "\\" };
     var prng = std.Random.DefaultPrng.init(testing.random_seed);
@@ -38,14 +68,7 @@ test "whatever the text, a condition's answer is its evaluation's" {
         errdefer std.debug.print("`{s}`\n", .{text.items});
         for ([_][]const u8{ text.items, text.items[1..] }) |asked| {
             const said = supports.supportsCondition(testing.allocator, asked, null, null);
-            const wrapped = try std.fmt.allocPrint(testing.allocator, "({s})", .{asked});
-            defer testing.allocator.free(wrapped);
-            // (`evaluateTest` takes a declaration with no parentheses too, which begins with a name, as no condition does but `not`.)
-            const start = std.mem.trimStart(u8, asked, " \n");
-            const declares = start.len != 0 and start[0] != '(' and !std.mem.startsWith(u8, start, "not");
-            const alone = if (declares) false else supports.evaluateTest(testing.allocator, asked, false, null, null) catch false;
-            const inside = supports.evaluateTest(testing.allocator, wrapped, false, null, null) catch false;
-            try testing.expectEqual(alone or inside, said);
+            try testing.expectEqual(try evaluated(asked), said);
             yes += @intFromBool(said);
         }
     }
