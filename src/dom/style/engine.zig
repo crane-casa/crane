@@ -661,6 +661,8 @@ pub const StyleEngine = struct {
         /// one - which the style tree version leaves out
         /// (`styleTreeVersion`).
         handled: u64 = 0,
+        /// How many of those no style reads (`handledUnread`).
+        unread: u64 = 0,
         /// A handled change invalidated a style since the last step-16
         /// update: the next one walks the marked paths
         /// (`recalculateStyles`).
@@ -742,6 +744,19 @@ pub const StyleEngine = struct {
     pub inline fn domChangesUnread(self: *StyleEngine, moves: u32) void {
         const rare = self.ensureRare() catch return;
         rare.invalidation.handled +%= moves;
+        rare.invalidation.unread +%= moves;
+    }
+
+    /// The changes behind the last `moves` moves, which were handled, are none that a style reads: nothing was invalidated
+    /// for them, and what a read found out of the styles before them is still so (`ProofStamp`).
+    pub inline fn handledUnread(self: *StyleEngine, moves: u32) void {
+        const rare = self.rare orelse return;
+        rare.invalidation.unread +%= moves;
+    }
+
+    /// `tree_version`, the document's DOM tree version, less the changes that no style reads.
+    inline fn readTreeVersionFrom(self: *const StyleEngine, tree_version: u64) u64 {
+        return tree_version -% if (self.rare) |rare| rare.invalidation.unread else 0;
     }
 
     /// Whether the next read of a style has nothing to look at before the styles: the sheets are the ones that are built, and
@@ -1515,7 +1530,7 @@ pub const StyleEngine = struct {
         const registry = environment.registry;
         // The tree, then the styles' own versions.
         const tree = state.refcounts.version.tree;
-        if (tree != stamp.dom_version or tree -% rare.invalidation.handled != stamp.key.tree_version or
+        if (tree -% rare.invalidation.unread != stamp.dom_version or tree -% rare.invalidation.handled != stamp.key.tree_version or
             rare.invalidation.state_changes != stamp.state_changes or rare.rules_epoch != stamp.rules_epoch or
             rare.slot_version != stamp.key.slot_version) return false;
         // The generation, and the serials' epoch it carries
@@ -2842,6 +2857,10 @@ test "every check of the per-element read names the proof fields that cover it" 
 
 /// The inputs a proof was made under (`TreeStyleReader.stamp`).
 pub const ProofStamp = struct {
+    /// The document's DOM tree version, less the changes that no style reads
+    /// (`StyleEngine.domChangesUnread`): a class that no rule names, a data-*
+    /// attribute, a text, a tree that is not in the document. A script that writes
+    /// one of these before each read had the read look at every ancestor again.
     dom_version: u64,
     key: Key,
     focused: ?*runtime.Instance,
@@ -3140,7 +3159,7 @@ fn provenRead(element: *runtime.Instance, comptime walk: bool) Error!?*const Com
     const stamp = if (proof.stamp) |*s| s else return null;
     const environment = if (proof.environment) |*e| e else return null;
     // The move a page makes between two reads, before the rest.
-    if (state.refcounts.version.tree != stamp.dom_version) return null;
+    if (state.refcounts.version.tree -% rare.invalidation.unread != stamp.dom_version) return null;
     if (!environment.holds(state, document.ctx)) return null;
     if (environment.framed and !try frameHolds(environment.window, element, if (engine.active) |*a| a else return null)) return null;
     if (!engine.unmoved(rare, state, document, stamp, environment)) return null;
@@ -3240,7 +3259,7 @@ fn checkProvenRead(element: *runtime.Instance, style: *const ComputedStyle) Erro
 fn readStampOf(p: *const Prepared) ?ProofStamp {
     const registry = p.registry orelse return null;
     return .{
-        .dom_version = p.dom_version,
+        .dom_version = p.engine.readTreeVersionFrom(p.dom_version),
         .key = p.key,
         .focused = p.focused_element,
         .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
@@ -3568,7 +3587,7 @@ pub const TreeStyleReader = struct {
         if (dom_version != p.dom_version or p.engine.styleTreeVersionFrom(dom_version) != p.key.tree_version or
             preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
         return .{
-            .dom_version = dom_version,
+            .dom_version = p.engine.readTreeVersionFrom(dom_version),
             .key = p.key,
             .focused = p.focused_element,
             .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,

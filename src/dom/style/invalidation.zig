@@ -1497,17 +1497,20 @@ const AttributeChange = struct {
         return @backingInt(self.name);
     }
 
-    /// Whether what `value` names, an ID or classes, has numbers among the sheets' names: not with an upper-case letter, for
-    /// those are in lower case.
-    inline fn hasNumbers(value: ValueId) bool {
-        return value.isLowercase();
+    /// The number that `value`, an ID or one class, has among the sheets' names, which are in lower case: a class or an ID with
+    /// an upper-case letter is asked for as the one in lower case, which is made once. Null without the memory for that.
+    inline fn numberOf(self: *const AttributeChange, value: ValueId) ?u32 {
+        return @backingInt(if (value.isLowercase()) value else self.lowercaseOf(value) orelse return null);
     }
 
-    /// The classes of `value`, by number: null where they have none (`hasNumbers`), and without the memory for the list.
-    /// `alone` is the room for one.
+    noinline fn lowercaseOf(self: *const AttributeChange, value: ValueId) ?ValueId {
+        const table = attribute_values.classTable(self.scope) orelse return null;
+        return table.foldedOf(value) catch null;
+    }
+
+    /// The classes of `value`, as they are written: null without the memory for the list. `alone` is the room for one.
     inline fn classesOf(self: *const AttributeChange, value: ValueId, alone: *[1]ValueId) ?[]const ValueId {
         if (value == ValueId.none or value == .empty) return &.{};
-        if (!hasNumbers(value)) return null;
         if (value.isOneToken()) {
             alone[0] = value;
             return alone;
@@ -1523,11 +1526,11 @@ const AttributeChange = struct {
         switch (which) {
             .class => for ([_]ValueId{ self.old, self.new }) |value| {
                 var alone: [1]ValueId = undefined;
-                for (self.classesOf(value, &alone) orelse return true) |class| if (numbers.find(.class, @backingInt(class)) != null) return true;
+                for (self.classesOf(value, &alone) orelse return true) |class| if (numbers.find(.class, self.numberOf(class) orelse return true) != null) return true;
             },
             .id => for ([_]ValueId{ self.old, self.new }) |value| {
                 if (value == ValueId.none or value == .empty) continue;
-                if (!hasNumbers(value) or numbers.find(.id, @backingInt(value)) != null) return true;
+                if (numbers.find(.id, self.numberOf(value) orelse return true) != null) return true;
             },
             .style, .other => {},
         }
@@ -1744,13 +1747,12 @@ fn changeOf(features: *const Features, numbers: ?*const Numbers, which: Modelled
                 var alone_after: [1]ValueId = undefined;
                 const before = of.classesOf(of.old, &alone_before) orelse break :byNumber null;
                 const after = of.classesOf(of.new, &alone_after) orelse break :byNumber null;
-                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null) change.addFound(known.find(.class, @backingInt(class)));
-                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null) change.addFound(known.find(.class, @backingInt(class)));
+                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null) change.addFound(known.find(.class, of.numberOf(class) orelse break :byNumber null));
+                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null) change.addFound(known.find(.class, of.numberOf(class) orelse break :byNumber null));
             },
             .id => for ([_]ValueId{ of.old, of.new }) |value| {
                 if (value == ValueId.none or value == .empty) continue;
-                if (!AttributeChange.hasNumbers(value)) break :byNumber null;
-                change.addFound(known.find(.id, @backingInt(value)));
+                change.addFound(known.find(.id, of.numberOf(value) orelse break :byNumber null));
             },
             .style, .other => {},
         }
@@ -3368,10 +3370,9 @@ fn attributesAreArguments(numbers: *const Numbers, node: *NodeBase, data: elemen
         if (numbers.isArgument(.attribute, of.nameNumber() orelse return null)) return true;
         if (entry.name == AttributeChange.class_name) {
             var alone: [1]ValueId = undefined;
-            for (of.classesOf(entry.value, &alone) orelse return null) |class| if (numbers.isArgument(.class, @backingInt(class))) return true;
+            for (of.classesOf(entry.value, &alone) orelse return null) |class| if (numbers.isArgument(.class, of.numberOf(class) orelse return null)) return true;
         } else if (entry.name == AttributeChange.id_name and entry.value != .empty) {
-            if (!AttributeChange.hasNumbers(entry.value)) return null;
-            if (numbers.isArgument(.id, @backingInt(entry.value))) return true;
+            if (numbers.isArgument(.id, of.numberOf(entry.value) orelse return null)) return true;
         }
     }
     // The class that an SVG animation gives is no attribute's: by its text.
@@ -3542,7 +3543,7 @@ pub const ChildList = struct {
 
     pub fn changed(self: *const ChildList, node: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase, inserted: bool) void {
         const parent = self.parent;
-        if (self.detached) |engine| return handled(engine);
+        if (self.detached) |engine| return engine.domChangesUnread(1);
         const styled = self.styled orelse return;
         if (audits) if (parent.getNodeDocument()) |document| if (!std.meta.eql(OfParent.of(styled.features, document, parent, .audit), self.of_parent)) invariant.fail(@src(), "what several children's parent says of its styles changed between two of them");
         styled.features.noteSerial(parent);
@@ -3729,21 +3730,22 @@ pub fn characterDataChanged(node: *NodeBase, was_empty: bool) void {
 /// a position, a style or a style of others to reach.
 pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, comptime moves: u2) void {
     const engine = readEngine(document) orelse return;
-    const parent = node.parent_node orelse return engine.domChangesHandled(moves);
+    const parent = node.parent_node orelse return engine.domChangesUnread(moves);
     if (engine.resourceState()) |resources| if (parent.is_connected) resources.textsChanged(parent);
     // Out of the document; or a comment's or a processing instruction's
     // data, which no style reads (an xml-stylesheet's moves the sheets by
     // its own path); or a shadow root's text, assigned nowhere and read by
     // no auto direction above the root (a Document has no text child).
     if (!parent.is_connected or (node.node_type != NodeBase.TEXT_NODE and node.node_type != NodeBase.CDATA_SECTION_NODE) or
-        parent.node_type != NodeBase.ELEMENT_NODE) return engine.domChangesHandled(moves);
+        parent.node_type != NodeBase.ELEMENT_NODE) return engine.domChangesUnread(moves);
     if (inUseShadowTreeOf(parent, document)) {
         if (invalidateUseTree(parent)) engine.domChangesHandled(moves);
         return;
     }
     // What a child of an option is to its select, as for any child that comes or goes.
     if (moves == 2 and documentWideParent(parent)) return;
-    switch (textReaders(parent)) {
+    const readers = textReaders(parent);
+    switch (readers) {
         .none => {},
         // A style changed by a text may bring a resource; no other element's does.
         .document_wide => {
@@ -3755,8 +3757,11 @@ pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, compti
             if (!invalidate(reader, false)) return;
         },
     }
-    if (was_empty == isContent(node) and !emptinessChanged(engine, document, parent, node)) return;
+    const emptied = was_empty == isContent(node);
+    if (emptied and !emptinessChanged(engine, document, parent, node)) return;
     engine.domChangesHandled(moves);
+    // Most text is read by no style.
+    if (readers == .none and !emptied) engine.handledUnread(moves);
 }
 
 /// `node`, a text in `parent`, got its first data or lost all it had: with no other child that counts, `parent` is :empty now

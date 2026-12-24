@@ -11,6 +11,9 @@
 //! - find exactly the fields the row names moved. A write whose own move is
 //!   left out fails its row, even where another write in the same turn moved
 //!   something else.
+//! `dom_version` leaves out the changes that no style reads (GitHub #1148):
+//! an attribute of a style element, which has no style of its own, is one, and
+//! what it does to the sheet moves another field.
 //! `style_serial` is not compared: it moves whenever any style of the realm
 //! is resolved, so it would hide a write that moves nothing of its own (its
 //! own row is the last test's).
@@ -300,7 +303,7 @@ test "a write to a sheet moves the stamp: rules, their declarations, selectors a
         .{ .id = "r6", .before = blue, .write = "$('s6').sheet.disabled = true", .after = red, .moves = "generation" },
         .{ .id = "r6", .before = red, .write = "$('s6').sheet.disabled = false", .after = blue, .moves = "rules_epoch" },
         .{ .id = "r7", .before = red, .write = "$('s7').textContent = '#r7 { color: rgb(2, 2, 2) }'", .after = blue, .moves = "dom_version rules_epoch" },
-        .{ .id = "r13", .before = red, .write = "$('s13').media = 'all'", .after = blue, .moves = "dom_version rules_epoch" },
+        .{ .id = "r13", .before = red, .write = "$('s13').media = 'all'", .after = blue, .moves = "rules_epoch" },
         .{ .id = "r8", .before = red, .write = "adopted.replaceSync('#r8 { color: rgb(2, 2, 2) }'); document.adoptedStyleSheets = [adopted]", .after = blue, .moves = "rules_epoch" },
         .{ .id = "r9", .before = red, .write = "adopted.replaceSync('#r9 { color: rgb(2, 2, 2) }')", .after = blue, .moves = "generation" },
         .{ .id = "r9", .before = blue, .write = "document.adoptedStyleSheets = []", .after = red, .moves = "rules_epoch" },
