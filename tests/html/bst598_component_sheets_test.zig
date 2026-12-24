@@ -14,6 +14,8 @@ const builtin = @import("builtin");
 const testing = std.testing;
 const browser_mod = @import("browser");
 const dom = @import("dom");
+const html = @import("html");
+const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 fn engineOf(page: helpers.Page) !*dom.style.StyleEngine {
@@ -53,6 +55,13 @@ const setup =
     \\for (const e of document.querySelectorAll('*')) color(e);
 ;
 
+/// `source` with names of its own. (`Page.run` prints one that fails after the
+/// reason, and the launcher shows the last lines.)
+fn step(page: helpers.Page, comptime source: []const u8) !void {
+    const context = page.browser.current_context orelse return error.NoPage;
+    try context.runScript("{\n" ++ source ++ "\n}");
+}
+
 fn oneMore() !void {
     const page = try helpers.Page.open();
     defer page.close();
@@ -88,8 +97,7 @@ fn placeOfATree() !void {
     try page.run(setup);
     inline for (.{ "adopt", "style" }) |kind| {
         try page.run("globalThis.kind = '" ++ kind ++ "';");
-        try page.run(
-            \\{
+        try step(page,
             \\  // Made, a style read, and then put in; taken out, a style read, and put in again.
             \\  const e = make(kind, 'p { color: rgb(5, 0, 0) } :host { margin: 5px }'); color(document.body); main.append(e);
             \\  is(kind + ' put in after a read', color(p(e)), rgb(5)); is(kind + ' host', getComputedStyle(e).marginTop, '5px');
@@ -106,14 +114,20 @@ fn placeOfATree() !void {
             \\  other.body.append(e); const there = frame.contentWindow.getComputedStyle(p(e)).color;
             \\  is(kind + ' in another document', there, kind === 'adopt' ? 'rgb(0, 0, 0)' : rgb(5)); is(kind + ' its list', e.shadowRoot.adoptedStyleSheets.length, 0);
             \\  color(document.body); main.append(e); is(kind + ' back', color(p(e)), kind === 'adopt' ? 'rgb(0, 0, 0)' : rgb(5));
+            \\  if (kind === 'adopt') {
+            \\    // A template's contents are in a document of their own, which lets a tree keep its sheets; and a list that is emptied outside is empty inside.
+            \\    const t = document.createElement('template'); e.shadowRoot.adoptedStyleSheets = [shared]; is('shared', color(p(e)), rgb(1)); t.content.append(e); color(document.body); main.append(e); is('through a template', color(p(e)), rgb(1));
+            \\    e.remove(); e.shadowRoot.adoptedStyleSheets = []; color(document.body); main.append(e); is('emptied outside', color(p(e)), 'rgb(0, 0, 0)');
+            \\    const inner = make('adopt', shared), around = make('adopt', 'p { color: rgb(15, 0, 0) }'); around.shadowRoot.append(inner); color(document.body); main.append(around); is('two at once', color(p(inner)) + color(p(around)), rgb(1) + rgb(15));
+            \\    around.remove(); color(document.body); inner.remove(); main.append(inner); is('the inner alone', color(p(inner)), rgb(1)); inner.remove();
+            \\  }
             \\  e.shadowRoot.adoptedStyleSheets = [sheet('p { color: rgb(8, 0, 0) }')]; is(kind + ' adopts there', color(p(e)), rgb(8));
-            \\  frame.remove(); e.remove();
-            \\}
+            \\  frame.remove(); e.remove(); box.remove();
             \\for (let i = 0; i < main.children.length; i++) is('component ' + i, color(p(main.children[i])), i % 3 === 0 ? rgb(1) : i % 3 === 1 ? rgb(2) : 'rgb(0, 0, 0)');
         );
     }
     // Many that go for good, some while the engine knows of a change of theirs, and new ones where they were.
-    try page.run(
+    try step(page,
         \\for (let round = 0; round < 6; round++) {
         \\  const some = Array.from({ length: 40 }, (_, i) => make(i & 1 ? 'adopt' : 'style', 'p { color: rgb(' + (10 + i) + ', 0, 0) }'));
         \\  main.append(...some); if (round & 1) color(p(some[3])); for (const e of some) e.remove(); some.length = 0; if (round & 2) color(document.body);
@@ -132,7 +146,7 @@ fn changesOfSheets() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(setup);
-    try page.run(
+    try step(page,
         \\// A tree's own list: more sheets, another order, one out, the same twice.
         \\const e = main.children[0], root = e.shadowRoot, a = sheet('p { color: rgb(11, 0, 0) }'), b = sheet('p { color: rgb(12, 0, 0) }');
         \\root.adoptedStyleSheets = [a, b]; is('a, b', color(p(e)), rgb(12)); root.adoptedStyleSheets = [b, a]; is('b, a', color(p(e)), rgb(11));
@@ -148,7 +162,7 @@ fn changesOfSheets() !void {
         \\is('on again', [...two, main.lastChild].map((t) => color(p(t))).join(), [rgb(14), rgb(14), rgb(14)].join()); main.lastChild.remove();
         \\for (const t of two) t.shadowRoot.adoptedStyleSheets = [shared];
     );
-    try page.run(
+    try step(page,
         \\// A style element's text, flag and media, one more before and after it, its place in the tree, and its place in another tree.
         \\const e = main.children[1], root = e.shadowRoot, own = root.querySelector('style'), style = (text) => Object.assign(document.createElement('style'), { textContent: text });
         \\own.textContent = 'p { color: rgb(21, 0, 0) }'; is('text', color(p(e)), rgb(21)); own.sheet.insertRule('p { color: rgb(22, 0, 0) }', 1); is('rule', color(p(e)), rgb(22));
@@ -156,14 +170,15 @@ fn changesOfSheets() !void {
         \\own.media = 'print'; is('print', color(p(e)), 'rgb(0, 0, 0)'); own.media = 'all'; is('all', color(p(e)), rgb(23));
         \\const more = style('p { color: rgb(24, 0, 0) }'); root.prepend(more); is('before', color(p(e)), rgb(23)); root.append(more); is('after', color(p(e)), rgb(24)); more.remove(); is('gone', color(p(e)), rgb(23));
         \\if (root.moveBefore) { root.append(more); root.moveBefore(more, own); is('moved before', color(p(e)), rgb(23)); root.moveBefore(own, more); is('moved back', color(p(e)), rgb(24)); more.remove(); }
-        \\const f = main.children[4]; f.shadowRoot.append(own); is('its old tree', color(p(e)), 'rgb(0, 0, 0)'); is('its new tree', color(p(f)), rgb(23));
-        \\document.head.append(own); is('the document', color(document.querySelector('#rest p')), rgb(23)); is('no tree', color(p(e)) + color(p(f)), 'rgb(0, 0, 0)' + rgb(2));
-        \\root.append(own); is('home', color(p(e)), rgb(23)); is('the document has none', color(document.querySelector('#rest p')), rgb(200)); own.textContent = 'p { color: rgb(2, 0, 0) }';
+        \\// Another tree has a sheet made of its text, without the edits.
+        \\const f = main.children[4]; f.shadowRoot.append(own); is('its old tree', color(p(e)), 'rgb(0, 0, 0)'); is('its new tree', color(p(f)), rgb(21));
+        \\document.head.append(own); is('the document', color(document.querySelector('#rest p')), rgb(21)); is('no tree', color(p(e)) + color(p(f)), 'rgb(0, 0, 0)' + rgb(2));
+        \\root.append(own); is('home', color(p(e)), rgb(21)); is('the document has none', color(document.querySelector('#rest p')), rgb(200)); own.textContent = 'p { color: rgb(2, 0, 0) }';
         \\// Both kinds in one tree: what is adopted comes last.
         \\root.adoptedStyleSheets = [sheet('p { color: rgb(25, 0, 0) }')]; is('adopted last', color(p(e)), rgb(25)); own.sheet.insertRule('p { color: rgb(26, 0, 0) !important }', 1); is('important', color(p(e)), rgb(26));
         \\root.adoptedStyleSheets = []; own.textContent = 'p { color: rgb(2, 0, 0) }'; is('as before', color(p(e)), rgb(2));
     );
-    try page.run(
+    try step(page,
         \\// Layers, a scope, a custom property that is registered, faces and keyframes, each in one tree.
         \\const layers = make('style', '@layer x, y; @layer y { p { color: rgb(31, 0, 0) } } @layer x { p { color: rgb(32, 0, 0) } }'); main.append(layers); is('layers', color(p(layers)), rgb(31));
         \\layers.shadowRoot.prepend(Object.assign(document.createElement('style'), { textContent: '@layer y, x;' })); is('layers turned', color(p(layers)), rgb(32));
@@ -179,8 +194,16 @@ fn changesOfSheets() !void {
         \\slotted.shadowRoot.querySelector('style').remove(); is('without', color(light) + color(slotted), 'rgb(0, 0, 0)rgb(0, 0, 0)'); slotted.remove();
         \\for (let i = 0; i < main.children.length; i++) is('component ' + i, color(p(main.children[i])), i % 3 === 0 ? rgb(1) : i % 3 === 1 ? rgb(2) : 'rgb(0, 0, 0)');
     );
+    // Sheets in another order, one of them edited since the last build: what it was is asked no more. So for the document's and for a tree's.
+    try step(page,
+        \\const e = main.children[0], one = sheet('.x1 { top: 1px } @media (min-width: 1px) { p::before { top: 1px } }'), two = sheet('.x2 { top: 2px }');
+        \\for (const owner of [document, e.shadowRoot]) {
+        \\  owner.adoptedStyleSheets = [one, two, shared]; is('three', color(p(e)), rgb(1)); one.insertRule('.x3 { top: 0 }', 0); owner.adoptedStyleSheets = [two, one, shared]; is('turned', color(p(e)), rgb(1));
+        \\  two.deleteRule(0); owner.adoptedStyleSheets = owner === document ? [] : [shared]; is('one', color(p(e)), rgb(1)); two.insertRule('.x2 { top: 2px }', 0);
+        \\}
+    );
     // A class of the page's own that no sheet knew when it was read, changed while a tree's sheets are others.
-    try page.run(
+    try step(page,
         \\document.head.firstChild.sheet.insertRule('.late { color: rgb(41, 0, 0) }', 0); const first = document.querySelector('#rest div'); is('before', color(first), 'rgb(0, 0, 0)');
         \\const e = make('adopt', '.late { color: rgb(42, 0, 0) } .late + p { color: rgb(43, 0, 0) }', '<i>text</i><p>text</p>'); main.append(e); first.className = 'late'; is('while another tree changed', color(first), rgb(41)); is('that tree', color(p(e)), 'rgb(0, 0, 0)');
         \\e.shadowRoot.firstChild.className = 'late'; is('in it', color(e.shadowRoot.firstChild) + color(p(e)), rgb(42) + rgb(43));
@@ -197,12 +220,12 @@ fn importsAndMedia() !void {
     defer page.close();
     try page.run(setup);
     // An import inside a tree comes later, and the tree's own rules stand over it.
-    try page.run(
+    try step(page,
         \\globalThis.imports = make('style', '@import url("data:text/css,p { color: rgb(51, 0, 0) } .a { margin: 3px }"); .a { margin: 4px }', '<p class="a">text</p>');
         \\main.append(imports); color(p(imports));
     );
     try page.settle();
-    try page.run(
+    try step(page,
         \\is('import', color(p(imports)), rgb(51)); is('over it', getComputedStyle(p(imports)).marginTop, '4px');
         \\const e = make('adopt', 'p { color: rgb(52, 0, 0) }'); main.append(e); is('beside it', color(p(e)), rgb(52)); e.remove(); is('still', color(p(imports)), rgb(51));
         \\imports.remove(); color(document.body); is('the first', color(p(main.firstChild)), rgb(1));
@@ -210,18 +233,18 @@ fn importsAndMedia() !void {
     // The page's size is other: every tree's sheets are asked again, and a tree that comes then has them by the new one.
     const tab = page.browser.hostTraversableId() orelse return error.NoTab;
     try browser_mod.viewport.setWindowBounds(page.browser.scope, tab, .{ .width = 1000, .height = 600 });
-    try page.run(
+    try step(page,
         \\globalThis.narrow = '@media (max-width: 400px) { p { color: rgb(53, 0, 0) } }';
         \\globalThis.sized = [make('adopt', narrow), make('style', narrow), make('style', 'p { color: rgb(54, 0, 0) }')]; sized[2].shadowRoot.querySelector('style').media = '(max-width: 400px)';
         \\main.append(...sized); is('wide', sized.map((e) => color(p(e))).join(), ['rgb(0, 0, 0)', 'rgb(0, 0, 0)', 'rgb(0, 0, 0)'].join());
     );
     try browser_mod.viewport.setWindowBounds(page.browser.scope, tab, .{ .width = 300, .height = 600 });
-    try page.run(
+    try step(page,
         \\is('narrow', sized.map((e) => color(p(e))).join(), [rgb(53), rgb(53), rgb(54)].join()); const e = make('adopt', narrow); main.append(e); is('one that comes', color(p(e)), rgb(53));
         \\is('the others', color(p(main.children[0])) + color(p(main.children[1])), rgb(1) + rgb(2)); e.remove();
     );
     try browser_mod.viewport.setWindowBounds(page.browser.scope, tab, .{ .width = 1000, .height = 600 });
-    try page.run(
+    try step(page,
         \\const e = make('style', narrow); main.append(e); is('wide again', [...sized, e].map((x) => color(p(x))).join(), Array(4).fill('rgb(0, 0, 0)').join());
         \\for (const x of [...sized, e]) x.remove();
         \\for (let i = 0; i < main.children.length; i++) is('component ' + i, color(p(main.children[i])), i % 3 === 0 ? rgb(1) : i % 3 === 1 ? rgb(2) : 'rgb(0, 0, 0)');
@@ -230,4 +253,41 @@ fn importsAndMedia() !void {
 
 test "bst598 component sheets: an import comes into one tree, and the media are asked of all" {
     try helpers.onFreshThread(importsAndMedia);
+}
+
+fn measured() !void {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(setup);
+    try page.run("globalThis.tall = (n) => sheet('p { height: ' + n + 'px; margin: 0 }'); globalThis.shape = tall(33); main.style.padding = '1px'; globalThis.high = main.offsetHeight;");
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const bp = html.platform_state.of(realm) orelse return error.NoBrowserPlatform;
+    const whole = platform.adapter.layoutFullPasses(bp);
+    const passes = platform.adapter.layoutPasses(bp);
+    const checked = platform.adapter.layoutVerifications(bp);
+    inline for (.{ .{ "adopt", "shape" }, .{ "adopt", "tall(33)" }, .{ "style", "'p { height: 33px; margin: 0 }'" } }) |kind| {
+        try step(page, std.fmt.comptimePrint(
+            \\for (let i = 0; i < 5; i++) {{
+            \\  const e = make('{s}', {s}); main.append(e); is('its height', e.offsetHeight, 33); is('the page', main.offsetHeight, high + 33);
+            \\  e.remove(); is('the page then', main.offsetHeight, high);
+            \\}}
+        , kind));
+    }
+    try testing.expect(platform.adapter.layoutPasses(bp) >= passes + 30);
+    // One that stays, whose sheets are others: the first question after it has the new boxes.
+    try step(page,
+        \\const e = make('adopt', shape); main.prepend(e); is('one that stays', e.offsetHeight, 33); e.shadowRoot.adoptedStyleSheets = [tall(44)]; is('other sheets', e.offsetHeight, 44); is('the page', main.offsetHeight, high + 44);
+        \\e.shadowRoot.adoptedStyleSheets.push(tall(55)); is('one more', main.offsetHeight, high + 55); const own = document.createElement('style'); own.textContent = 'p { height: 66px !important }'; e.shadowRoot.append(own); is('a style element', e.offsetHeight, 66);
+        \\own.remove(); is('without it', e.offsetHeight, 55); is('without it, the page', main.offsetHeight, high + 55); e.remove(); is('the page at the end', main.offsetHeight, high);
+    );
+    // None of them laid out the page: 121 components, and 60 paragraphs beside them. (A Debug build lays it out beside each pass, and compares.)
+    const again = platform.adapter.layoutFullPasses(bp) - whole;
+    if (again != 0) std.debug.print("{d} layouts of the whole page in {d} passes\n", .{ again, platform.adapter.layoutPasses(bp) - passes });
+    try testing.expectEqual(@as(u64, 0), again);
+    if (builtin.mode == .debug) try testing.expect(platform.adapter.layoutVerifications(bp) >= checked + 30);
+}
+
+test "bst598 component sheets: a component that is measured lays out its own boxes, not the page's" {
+    try helpers.onFreshThread(measured);
 }
