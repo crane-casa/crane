@@ -2628,6 +2628,11 @@ pub const StateReads = struct {
     /// rejected - would have an invalidation reach there what it does not in a
     /// release build (GitHub #1043).
     checks: if (debug_checks) bool else void = if (debug_checks) false else {},
+    /// The element whose language a :lang() asked for last outside every
+    /// extent (`Languages` is an extent's), and that: the next rule asks it
+    /// of the same element (GitHub #1088).
+    language_of: ?*const NodeBase = null,
+    language: []const u8 = "",
 
     /// For a part of a match whose reads are kept apart from `outer`'s.
     fn within(outer: *const StateReads) StateReads {
@@ -2644,6 +2649,49 @@ inline fn mark(reads: *StateReads, flag: anytype) void {
     }
     flag.* = true;
 }
+
+/// The languages of the elements that a walk of a tree is under, of the one
+/// it asked for last and of those above it, in an extent in which none
+/// changes (`HasCache.languages`; GitHub #1088). An element's language is its
+/// parent's where it gives none (HTML 3.2.6.2), so a walk that asks a page's
+/// elements in tree order looks through each for its own and at no other.
+///
+/// WebKit keeps no walk: it marks each element whose language is that of the
+/// document's root, and keeps the language of any other in its rare data
+/// (Element::updateEffectiveLangState), as elements are put in, taken out and
+/// given a language. Blink and Gecko walk up from the element each time
+/// (Element::ComputeInheritedLanguage, nsIContent::GetLang).
+pub const Languages = struct {
+    /// Each the language parent of the next, but where some were not asked.
+    elements: [most]*const NodeBase = undefined,
+    of_each: [most][]const u8 = undefined,
+    len: usize = 0,
+
+    const most = 32;
+
+    fn of(self: *Languages, element: *NodeBase) []const u8 {
+        if (self.len != 0 and self.elements[self.len - 1] == element) return self.of_each[self.len - 1];
+        const parent = languageParent(element);
+        while (self.len != 0 and self.elements[self.len - 1] != parent) self.len -= 1;
+        const own = if (dataOf(element)) |data| ownLanguage(data) else null;
+        const language = own orelse if (self.len != 0) self.of_each[self.len - 1] else inherited: {
+            const above = parent orelse break :inherited documentLanguage(element);
+            const language = languageOf(above);
+            self.keep(above, language);
+            break :inherited language;
+        };
+        self.keep(element, language);
+        return language;
+    }
+
+    fn keep(self: *Languages, element: *const NodeBase, language: []const u8) void {
+        // (A deeper walk begins again: the next element's parent is the last kept.)
+        if (self.len == most) self.len = 0;
+        self.elements[self.len] = element;
+        self.of_each[self.len] = language;
+        self.len += 1;
+    }
+};
 
 /// The :has() results of one extent in which no element's tree, attributes
 /// or states can change (GitHub #622): a document's style update and every
@@ -2711,6 +2759,8 @@ pub const HasCache = struct {
     /// were made for (`forRead`).
     dom_version: u64 = 0,
     generation: u64 = 0,
+    /// The languages that the extent's walk is under; gone with the entries.
+    languages: Languages = .{},
     /// The reads that found those moved under entries and emptied them:
     /// never expected inside an extent.
     resets: u32 = 0,
@@ -2860,6 +2910,7 @@ pub const HasCache = struct {
     fn advance(self: *HasCache) void {
         self.count = 0;
         self.recent = 0;
+        self.languages.len = 0;
         if (self.epoch == std.math.maxInt(u32)) {
             @memset(&self.inline_slots, .{});
             if (self.heap_slots.len != 0) @memset(std.mem.sliceAsBytes(self.heap_slots), 0);
@@ -2889,6 +2940,7 @@ pub const HasCache = struct {
                 self.resets += 1;
                 self.drop();
             }
+            self.languages.len = 0;
             self.dom_version = dom_version;
             self.generation = generation;
         }
@@ -5237,12 +5289,24 @@ const Matcher = struct {
     /// of the ranges by extended filtering (RFC 4647 3.3.2), ASCII
     /// case-insensitively.
     fn matchesLang(self: *const Matcher, node: *NodeBase, ranges: []const []const u8) bool {
-        _ = self;
-        const language = languageOf(node);
+        const language = self.languageFor(node);
         for (ranges) |range| {
             if (languageRangeMatches(language, range)) return true;
         }
         return false;
+    }
+
+    /// `languageOf`, which every :lang() that is matched against the element
+    /// asks for: kept while nothing changes, for a style's whole match and, in
+    /// an extent, for the elements below.
+    fn languageFor(self: *const Matcher, node: *NodeBase) []const u8 {
+        if (self.has_cache) |cache| return cache.languages.of(node);
+        const reads = self.state_reads orelse return languageOf(node);
+        if (reads.language_of != node) {
+            reads.language = languageOf(node);
+            reads.language_of = node;
+        }
+        return reads.language;
     }
 };
 
@@ -5475,24 +5539,45 @@ pub fn matchesNth(index: i64, pattern: NthPattern) bool {
 /// final fallback is the empty string (unknown).
 pub fn languageOf(start: *NodeBase) []const u8 {
     var current: ?*NodeBase = start;
-    while (current) |node| {
-        if (node.node_type == ELEMENT_NODE) {
-            if (dataOf(node)) |data| {
-                work_counts.add(.languages_read);
-                if (element_data.getAttributeByNamespaceAndLocalName(data, xml_namespace, "lang")) |attr| return attr.value;
-                if (isHtml(data) or namespaceIs(data, svg_namespace)) {
-                    if (element_data.getAttributeByNamespaceAndLocalName(data, null, "lang")) |attr| return attr.value;
-                }
-            }
-        }
-        const parent = node.parent_node orelse break;
-        if (isShadowRoot(parent)) {
-            current = hostOf(parent);
-        } else if (parent.node_type == ELEMENT_NODE) {
-            current = parent;
-        } else break;
+    while (current) |node| : (current = languageParent(node)) {
+        if (node.node_type == ELEMENT_NODE) if (dataOf(node)) |data| if (ownLanguage(data)) |language| return language;
     }
-    const instance = instanceOf(start) orelse return "";
+    return documentLanguage(start);
+}
+
+/// The element that `node` has its language from where it gives none: its
+/// parent element, or its shadow root's host.
+inline fn languageParent(node: *const NodeBase) ?*NodeBase {
+    const parent = node.parent_node orelse return null;
+    if (parent.node_type == ELEMENT_NODE) return parent;
+    return if (isShadowRoot(parent)) hostOf(parent) else null;
+}
+
+/// The language that an element's own attributes give: its lang in the XML
+/// namespace, whatever its prefix is, or else, for an HTML or an SVG element,
+/// its lang in no namespace. Null where it has neither.
+fn ownLanguage(data: ElementData) ?[]const u8 {
+    work_counts.add(.languages_read);
+    // One look at each name, by its number: the two names have one each, and
+    // another prefix's is a record of the Browser's.
+    const plain = comptime attribute_names.comptimeLocalId("lang");
+    const xml = comptime attribute_names.staticId(xml_namespace, "xml", "lang").?;
+    var own: ?usize = null;
+    for (data.data.stored(), 0..) |entry, index| {
+        if (entry.name == plain) {
+            own = index;
+        } else if (entry.name == xml or !entry.name.isStatic() and data.tables().name(entry.name).isNamed(xml_namespace, "lang")) {
+            return data.valueAt(index);
+        }
+    }
+    const index = own orelse return null;
+    return if (isHtml(data) or namespaceIs(data, svg_namespace)) data.valueAt(index) else null;
+}
+
+/// The language of an element that nothing in its tree gives one: its
+/// document's pragma-set default, or "".
+fn documentLanguage(node: *NodeBase) []const u8 {
+    const instance = instanceOf(node) orelse return "";
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return "";
     return @import("document_language.zig").get(document) orelse "";
 }
@@ -5503,6 +5588,8 @@ pub fn languageOf(start: *NodeBase) []const u8 {
 pub fn languageRangeMatches(language: []const u8, range: []const u8) bool {
     if (range.len == 0) return language.len == 0;
     if (language.len == 0) return false;
+    // Most rules are for another language, whose first letter is another.
+    if (range[0] != '*' and std.ascii.toLower(range[0]) != std.ascii.toLower(language[0])) return false;
     var range_tags = std.mem.splitScalar(u8, range, '-');
     var tags = std.mem.splitScalar(u8, language, '-');
     // 1-2: the first subtags match, or the range's is "*".
