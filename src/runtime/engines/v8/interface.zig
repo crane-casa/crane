@@ -4857,7 +4857,7 @@ pub fn V8Interface(comptime Interface: type) type {
             defer args.release();
 
             const arg_count: usize = @intCast(@max(info.length(), 0));
-            const chosen = webidl.overload_resolution.select(set, arg_count, &args) catch |err| {
+            const chosen = chooseOverload(set, info, &args) catch |err| {
                 switch (err) {
                     error.TypeError => {
                         args.release();
@@ -9760,6 +9760,35 @@ pub const OverloadArgs = struct {
         if (self.takeFound()) |method| v8.v8_Value_Dispose(method);
     }
 };
+
+/// The overload of `set` that the call `info` means (webidl.overload_resolution.select, with `args`, of the same call): at once where the
+/// argument that tells is a String, a small integer, null, undefined or not passed, with no handle of it.
+pub fn chooseOverload(comptime set: []const webidl.overload_resolution.Overload, info: *const v8.FunctionCallbackInfo, args: *OverloadArgs) !usize {
+    const resolution = webidl.overload_resolution;
+    const plans = comptime resolution.plansOf(set);
+    const arg_count: usize = @intCast(@max(info.length(), 0));
+    const plan = &plans[@min(arg_count, plans.len - 1)];
+    const told = plan.answers[if (plan.asked) |index| @backingInt(typeAtOnce(args.isolate, info, @intCast(index)) orelse return resolution.select(set, arg_count, args)) else 0];
+    // What throws is the long way's: it says which argument's conversion comes first.
+    if (told == resolution.Plan.throws) return resolution.select(set, arg_count, args);
+    if (comptime @import("builtin").mode == .debug) {
+        const slow = resolution.select(set, arg_count, args) catch resolution.Plan.throws;
+        invariant.assert(slow == told, @src());
+        @import("protocol_agents.zig").countReadPath(args.isolate, "overloads_told_at_once");
+    }
+    return told;
+}
+
+/// The type of argument `index` of the call `info`, for a value that says it in a word or two; null for an Object, and for any other.
+inline fn typeAtOnce(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, index: c_int) ?webidl.overload_resolution.Primitive {
+    const layout = v8.v8_layout;
+    switch (layout.nullishArgument(isolate, info, index)) {
+        .missing, .undefined => return .undefined,
+        .null => return .null,
+        .other => {},
+    }
+    return if (layout.isString(layout.heapObjectArgument(info, index) orelse return .number)) .string else null;
+}
 
 /// One JavaScript argument, answering the questions of the overload
 /// resolution algorithm's step 12. `value` is null for an argument that was

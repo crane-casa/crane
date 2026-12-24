@@ -6,6 +6,7 @@
 //! Each entry can be a string or a File/Blob.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 
 /// Owned file bytes from multipart parsing, not a runtime platform object.
@@ -104,9 +105,37 @@ pub const FormDataEntry = struct {
     /// Filename (only for file entries)
     filename: ?[]const u8,
 
-    pub fn deinit(self: *FormDataEntry, allocator: Allocator) void {
-        allocator.free(self.name);
+    /// The name, and right behind it the value, a string, are one block.
+    one_block: bool = false,
+
+    /// An entry with copies of `name` and `value`, in one block.
+    fn ofString(allocator: Allocator, name: []const u8, value: []const u8) Allocator.Error!FormDataEntry {
+        const bytes = try allocator.alloc(u8, name.len + value.len);
+        @memcpy(bytes[0..name.len], name);
+        @memcpy(bytes[name.len..], value);
+        return .{ .name = bytes[0..name.len], .value = .{ .string = bytes[name.len..] }, .filename = null, .one_block = true };
+    }
+
+    /// Another value for the name; what the entry had before goes. `name` stays a block of its own.
+    fn setValue(self: *FormDataEntry, allocator: Allocator, value: FormDataEntryValue) Allocator.Error!void {
+        if (self.one_block) {
+            const name = try allocator.dupe(u8, self.name);
+            self.deinit(allocator);
+            self.* = .{ .name = name, .value = value, .filename = null };
+            return;
+        }
         self.value.deinit(allocator);
+        self.value = value;
+    }
+
+    pub fn deinit(self: *FormDataEntry, allocator: Allocator) void {
+        if (self.one_block) {
+            invariant.assert(self.value.string.ptr == self.name.ptr + self.name.len, @src());
+            allocator.free(self.name.ptr[0 .. self.name.len + self.value.string.len]);
+        } else {
+            allocator.free(self.name);
+            self.value.deinit(allocator);
+        }
         if (self.filename) |f| allocator.free(f);
     }
 };
@@ -164,11 +193,8 @@ pub const FormData = struct {
     ///
     /// Spec step 1-3: Create entry and append to list
     pub fn appendString(self: *FormData, name: []const u8, value: []const u8) !void {
-        const entry = FormDataEntry{
-            .name = try self.allocator.dupe(u8, name),
-            .value = .{ .string = try self.allocator.dupe(u8, value) },
-            .filename = null,
-        };
+        var entry: FormDataEntry = try .ofString(self.allocator, name, value);
+        errdefer entry.deinit(self.allocator);
         try self.entries.append(self.allocator, entry);
     }
 
@@ -245,13 +271,12 @@ pub const FormData = struct {
             if (std.mem.eql(u8, self.entries.items[i].name, name)) {
                 if (!found_first) {
                     // Replace first occurrence
-                    var entry = &self.entries.items[i];
-                    entry.value.deinit(self.allocator);
-                    entry.value = .{ .blob_instance = blob_instance };
-                    if (entry.filename) |f| {
-                        self.allocator.free(f);
-                    }
-                    entry.filename = if (filename) |f| try self.allocator.dupe(u8, f) else null;
+                    const owned_filename = if (filename) |f| try self.allocator.dupe(u8, f) else null;
+                    errdefer if (owned_filename) |f| self.allocator.free(f);
+                    const entry = &self.entries.items[i];
+                    try entry.setValue(self.allocator, .{ .blob_instance = blob_instance });
+                    if (entry.filename) |f| self.allocator.free(f);
+                    entry.filename = owned_filename;
                     found_first = true;
                     i += 1;
                 } else {
@@ -352,13 +377,9 @@ pub const FormData = struct {
             if (std.mem.eql(u8, self.entries.items[i].name, name)) {
                 if (!found_first) {
                     // Replace first occurrence
-                    var entry = &self.entries.items[i];
-                    entry.value.deinit(self.allocator);
-                    entry.value = .{ .string = try self.allocator.dupe(u8, value) };
-                    if (entry.filename) |f| {
-                        self.allocator.free(f);
-                        entry.filename = null;
-                    }
+                    const entry: FormDataEntry = try .ofString(self.allocator, name, value);
+                    self.entries.items[i].deinit(self.allocator);
+                    self.entries.items[i] = entry;
                     found_first = true;
                     i += 1;
                 } else {
@@ -394,11 +415,12 @@ pub const FormData = struct {
             if (std.mem.eql(u8, self.entries.items[i].name, name)) {
                 if (!found_first) {
                     // Replace first occurrence
-                    var entry = &self.entries.items[i];
-                    entry.value.deinit(self.allocator);
-                    entry.value = .{ .file = cloned_file };
+                    const owned_filename = if (filename) |f| try self.allocator.dupe(u8, f) else null;
+                    errdefer if (owned_filename) |f| self.allocator.free(f);
+                    const entry = &self.entries.items[i];
+                    try entry.setValue(self.allocator, .{ .file = cloned_file });
                     if (entry.filename) |f| self.allocator.free(f);
-                    entry.filename = if (filename) |f| try self.allocator.dupe(u8, f) else null;
+                    entry.filename = owned_filename;
                     found_first = true;
                     i += 1;
                 } else {

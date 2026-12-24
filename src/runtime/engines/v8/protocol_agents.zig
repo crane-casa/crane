@@ -242,6 +242,8 @@ pub const ReadPathCounts = struct {
     /// frame's words come to (direct_members.zig tryAnswerMade): the node and
     /// the table of the receiver, the tag of the name.
     maker_lookups: DebugCount = debug_zero,
+    /// Calls of overloaded operations whose overload the type of one argument told, with no handle of it (interface.chooseOverload).
+    overloads_told_at_once: DebugCount = debug_zero,
     /// GitHub #653: those of them that wrote: the change of one attribute that
     /// nothing is told of.
     direct_writes: DebugCount = debug_zero,

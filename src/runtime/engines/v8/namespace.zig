@@ -535,7 +535,7 @@ pub fn V8Namespace(comptime Namespace: type) type {
             var args = interface.OverloadArgs{ .info = info, .isolate = isolate };
             defer args.release();
 
-            const chosen = webidl.overload_resolution.select(set, @intCast(info.length()), &args) catch |err| {
+            const chosen = interface.chooseOverload(set, info, &args) catch |err| {
                 switch (err) {
                     error.TypeError => conv.throwTypeError(isolate, "Failed to execute '" ++ comptime set[0].function["call_".len..] ++ "' on '" ++ namespace_name ++ "': no overload matches these arguments"),
                     // GetMethod threw; the exception is already pending.
