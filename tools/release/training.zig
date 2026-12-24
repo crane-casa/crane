@@ -96,7 +96,9 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, options: Options) !void {
         try std.fmt.allocPrint(arena, "--crane={s}", .{options.program}),
         try std.fmt.allocPrint(arena, "--crane-commit={s}", .{options.commit}),
         try std.fmt.allocPrint(arena, "--out={s}", .{try std.fs.path.join(arena, &.{ options.work, "todomvc-report" })}),
-        try std.fmt.allocPrint(arena, "--parallel={d}", .{options.at_once}),
+        // An app is a suite of one page.
+        "--parallel=1",
+        try std.fmt.allocPrint(arena, "--suites-at-once={d}", .{options.at_once}),
     };
     _ = try runner.start("fw_matrix run", &matrix, "todomvc");
 }
