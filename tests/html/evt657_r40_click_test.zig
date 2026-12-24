@@ -39,7 +39,7 @@ test "evt657 r40: click() takes less than a fifth of what the event of a page's 
 }
 
 const answers = [_]struct { []const u8, []const u8 }{
-    .{ "heard(document.createElement('b'), (e) => [e.type, e.constructor.name, e.bubbles, e.cancelable, e.composed, e.isTrusted, e.detail, e.view === window, e.width, e.height, e.pointerType, e.pointerId])", "click,PointerEvent,true,true,true,false,0,true,1,1,,0" },
+    .{ "heard(document.createElement('b'), (e) => [e.type, e.constructor.name, e.bubbles, e.cancelable, e.composed, e.isTrusted, e.detail, e.view === window, e.width, e.height, e.pointerType, e.pointerId])", "click,PointerEvent,true,true,true,false,0,true,1,1,,-1" },
     .{ "heard(document.createElement('b'), (e) => [e.screenX, e.screenY, e.clientX, e.clientY, e.x, e.y, e.pageX, e.pageY, e.offsetX, e.offsetY, e.layerX, e.layerY, e.movementX, e.button, e.buttons])", "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0" },
     // A document that no window shows, a frame's, and the wrong realm's window kept as its own.
     .{ "heard(new DOMParser().parseFromString('<b>', 'text/html').querySelector('b'), (e) => e.view)", "" },
