@@ -2085,6 +2085,9 @@ pub const WrapperCache = struct {
     /// The realm's prepared objects of the kinds with no instance
     /// (held_objects.zig): open and closed as `plain` is.
     held: @import("held_objects.zig").Prepared = .{},
+    /// The instances that stand for the realm's objects with no state
+    /// (stateless_objects.zig). OWNED until the cache ends.
+    stateless: @import("stateless_objects.zig").Instances = .{},
     /// The same of its interfaces whose objects are no nodes
     /// (plain_object_wrap.zig).
     plain_objects: @import("plain_object_wrap.zig").Table = .{},
@@ -3421,6 +3424,7 @@ pub const WrapperCache = struct {
         // (context_manager.removeContextByKey) drained them already, unless it
         // ended some other way.
         self.drainDeferred();
+        self.stateless.end();
 
         // Mark as tearing down to prevent re-entrant access during cleanup.
         // When a teardown calls markInstanceCleanedUp, it will be a no-op.

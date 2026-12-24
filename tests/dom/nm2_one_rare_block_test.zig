@@ -88,7 +88,7 @@ const Observers = struct {
     }
 };
 
-test "one registered observer costs a 16-byte block, and its entry stays where it is while the block grows" {
+test "one registered observer costs no block, and its entry stays where it is while one is made beside it and grows" {
     if (comptime !one_word) return error.NodeBaseRareIsNotTheSparseBlock;
     var observers: Observers = .{};
     var nodes: real_nodes.Nodes = undefined;
@@ -99,17 +99,20 @@ test "one registered observer costs a 16-byte block, and its entry stays where i
 
     try testing.expectEqual(@as(usize, 0), node.rare.blockBytes());
     const first = try node.appendRegisteredObserver(observers.registration(0));
-    // One field: the header and one slot, which points at the list's head.
-    try testing.expectEqual(@as(usize, 16), node.rare.blockBytes());
-    const block = node.rare.block();
+    // Alone it is the holder's word (lane evt657's round 33).
+    try testing.expectEqual(@as(usize, 0), node.rare.blockBytes());
 
-    // A second node-level field and an element-level one: the block grows
-    // and moves; the entry, the list's head and the name do not.
+    // A second node-level field and two element-level ones: a block is made,
+    // grows and moves; the entry and the name do not.
     try node.setStaticNodeName("EMBED");
+    const block = node.rare.block();
+    try testing.expectEqual(@as(usize, 32), node.rare.blockBytes());
     var words: [1]u64 align(16) = .{0};
     try rare_data.put(node.rareContext(), &node.rare, .class_list, @ptrCast(&words[0]));
+    try testing.expect(node.rare.block() == block);
+    try rare_data.put(node.rareContext(), &node.rare, .class_list_generation, 7);
     try testing.expect(node.rare.block() != block);
-    try testing.expectEqual(@as(usize, 32), node.rare.blockBytes());
+    try testing.expectEqual(@as(usize, 64), node.rare.blockBytes());
 
     const second = try node.appendRegisteredObserver(observers.registration(1));
     try observers.expectOrder(node, &.{ 0, 1 });
@@ -121,9 +124,10 @@ test "one registered observer costs a 16-byte block, and its entry stays where i
     try observers.expectOrder(node, &.{1});
     node.removeRegisteredObserver(second);
     try testing.expect(!node.hasRegisteredObservers());
-    // The element-level field is cleared by its owner; the teardown frees
-    // the block, the list's head and the name's record (std.testing.allocator).
+    // The element-level fields are cleared by their owner; the teardown frees
+    // the block and the name's record (std.testing.allocator).
     rare_data.clear(&node.rare, .class_list);
+    rare_data.clear(&node.rare, .class_list_generation);
 }
 
 test "an element's teardown part lets its fields go and leaves the node's: the block is the NodeBase's to free" {

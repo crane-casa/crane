@@ -124,6 +124,9 @@ pub fn keepWrapper(isolate: *v8.Isolate, instance: *runtime.Instance) bool {
     const roots = &storage.call_roots;
     if (roots.frames == 0) return false;
     if (roots.handedOff(instance) != null) return true;
+    // The one it has, or one made in one entry into V8 where its realm knows what of: an event of the browser's own, whose first
+    // listener is about to be called (GitHub #947). The long way entered that realm for it, and asked it for the wrapper twice.
+    if (@import("conversions.zig").plainWrapper(isolate, instance)) |wrapper| return roots.keepFirst(storage.allocator, instance, v8.v8_Global_Clone(wrapper) orelse return false);
     const wrapper = support.relevantWrapperIn(isolate, instance, @import("engine").main_world) catch return false;
     roots.keepHandedOff(storage.allocator, instance, wrapper);
     // Not for an object with no interface to wrap it with, whose handle is

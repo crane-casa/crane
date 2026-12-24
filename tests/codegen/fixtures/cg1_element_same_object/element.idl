@@ -35,6 +35,11 @@ Element includes ParentNode;
 interface Document : Node {
 };
 Document includes ParentNode;
+interface DocumentFragment : Node {
+};
+DocumentFragment includes ParentNode;
+interface ShadowRoot : DocumentFragment {
+};
 interface mixin ElementCSSInlineStyle {
   [SameObject, PutForwards=cssText] readonly attribute CSSStyleProperties style;
 };

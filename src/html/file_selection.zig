@@ -530,9 +530,33 @@ fn fileOfPath(realm: runtime.Context, allocator: std.mem.Allocator, sources: std
     return fileOfPicked(realm, allocator, sources, browser, &picked);
 }
 
+/// The File for the host's `path`, the same as `setFilesFromPaths` makes, for
+/// what else takes files from outside the page: a drop (drag_and_drop.zig). The
+/// page learns the name, and nothing of the path.
+pub fn fileAt(realm: runtime.Context, path: []const u8) !*runtime.Instance {
+    if (comptime platform.capabilities.file_picker == .unsupported) return error.NotSupported;
+    if (!realm.hasEngine()) return error.NoEngine;
+    const browser = platform_state.storeOf(realm) orelse return error.NoPlatform;
+    const sources = dom.browser_state.profileAllocatorOf(realm) orelse realm.allocator;
+    return fileOfPath(realm, realm.allocator, sources, browser, path);
+}
+
 // ---------------------------------------------------------------------------
 // The selection
 // ---------------------------------------------------------------------------
+
+/// The user drops the files of `store` on `input`, an input in the File Upload
+/// state (4.10.5.1.18: "adding or removing files by drag-and-drop"): they are its
+/// selection now, as those of a chooser are.
+pub fn setFilesOf(input: *runtime.Instance, store: *const dom.drag_data_store.Store) !void {
+    const list = try interfaces.FileList.init(input.ctx.allocator, input.ctx);
+    const list_generation = runtime.SlabAllocator.generationOf(list);
+    defer list.releaseIfUnwrapped(list_generation);
+    for (store.items.items) |*item| {
+        if (dom.drag_data_store.Store.fileOf(item)) |file| try dom.file_lists.append(list, file);
+    }
+    try setFilesAndDispatchEvents(input, list);
+}
 
 /// Blink's FileInputType::SetFilesFromPaths(paths) on `input` (an input in
 /// the File Upload state): nothing for no paths; with webkitdirectory, the

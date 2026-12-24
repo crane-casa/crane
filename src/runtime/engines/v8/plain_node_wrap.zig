@@ -33,7 +33,8 @@
 //! belongs to another agent finds none. An isolated world's wrapper is its
 //! world cache's record and never asks here (conversions.instanceToV8InWorld
 //! asks for the main world alone). A constructor's receiver is V8's own
-//! object and never asks here either. And a node says itself, in the words it
+//! object: it is no copy, and is linked in the same entry (`takeReceiver`). And
+//! a node says itself, in the words it
 //! has beside its slot, that its wrap has more to do or cannot be
 //! (`NodeBase.wrapsPlainly`): it keeps values for script, something waits for
 //! its wrapper, its teardown has begun.
@@ -60,6 +61,7 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const dom = @import("dom");
 const ffi = @import("ffi.zig");
+const layout = @import("v8_layout.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const PreparedTable = @import("prepared_table.zig").PreparedTable;
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
@@ -85,8 +87,15 @@ pub const Table = struct {
 
     /// Asked no more: out of its agent's list. Its handles stay until `close`.
     fn leave(self: *Table) void {
-        // The last element made may have been this realm's (direct_members.Made names the table).
-        if (self.objects.isolate) |isolate| forgetMade(isolate);
+        if (self.objects.isolate) |isolate| {
+            // The last element made may have been this realm's (direct_members.Made names the table), and the last `new Image()`.
+            if (ffi.v8_Isolate_LastCall(isolate)) |last| {
+                last.made = .{};
+                last.image = .{};
+            }
+            // Nor is any of its constructors known any more (`learnConstructor`).
+            if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.constructors.forget(@fieldParentPtr("plain", self), null);
+        }
         self.objects.isolate = null;
         var link = &self.registry.open_tables;
         while (link.*) |table| : (link = &table.next_open) if (table == self) {
@@ -180,9 +189,10 @@ inline fn wrapWith(table: *Table, isolate: *ffi.Isolate, prepared: *ffi.Object, 
 }
 
 /// The object V8 made for the construct call `info` is the wrapper of `node` from here, `instance`'s, of the realm whose open table
-/// `table` is: an element of a custom element's class (GitHub #951). Its map is the class's, so V8 takes it for an object that script
-/// has changed and keeps it through its young collections, whatever its slot says of being droppable. False, with nothing done, when
-/// something waits for its wrapper.
+/// `table` is, and there is no copy to make: a text, a comment or a fragment that script made by `new`, or an element of a custom
+/// element's class (GitHub #951). The map of that one is the class's, so V8 takes it for an object that script has changed and keeps
+/// it through its young collections, whatever its slot says of being droppable. False, with nothing done, when something waits for
+/// its wrapper.
 pub inline fn takeReceiver(table: *Table, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, node: *dom.NodeBase, instance: *runtime.Instance) bool {
     if (!node.wrapsPlainly()) return false;
     if (comptime builtin.mode == .debug) audit(isolate, @fieldParentPtr("plain", table), table.registry, instance, node);
@@ -192,6 +202,29 @@ pub inline fn takeReceiver(table: *Table, isolate: *ffi.Isolate, info: *const ff
     runtime.instance_lifecycle.markWrapped(instance);
     if (comptime node_wrappers.counts_live) table.registry.live += 1;
     return true;
+}
+
+/// plain_object_wrap.learnConstructor of a node's interface.
+pub fn learnConstructor(cache: *WrapperCache, instance: *runtime.Instance, info: *const ffi.FunctionCallbackInfo, isolate: *ffi.Isolate) void {
+    const isolate_templates = @import("isolate_templates.zig");
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    const object = layout.constructed(info) orelse return;
+    if (storage.constructors.find(instance.vtable, object) != null) return;
+    const table = &cache.plain;
+    if (!table.objects.knows(instance.vtable)) {
+        // The realm's prepared object is made with the first object the binding makes of the interface.
+        const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx orelse return));
+        const registered = isolate_templates.registeredFor(storage, instance.vtable) orelse return;
+        const made = ffi.v8_FunctionTemplate_NewWrapper(registered.template, context, registered.index) orelse return;
+        ffi.v8_Object_Dispose(made);
+        learn(cache, instance, registered.index, isolate, context);
+        if (!table.objects.knows(instance.vtable)) return;
+    }
+    const known = table.objects.find(instance.vtable).?;
+    // A subclass's object, another NewTarget's, one given another prototype.
+    if (table.objects.isolate != isolate or !layout.sameMap(known.prepared, layout.constructed(info).?)) return;
+    // What a wrap asks of an object's facts, a node's own words say.
+    storage.constructors.add(.{ .vtable = instance.vtable, .prepared = known.prepared, .cache = cache, .realm = instance.ctx, .map = layout.mapOf(layout.constructed(info).?), .facts = .{ .held = .{ .code = 0, .bytes = 0 }, .weak = false, .holds_nodes = false } });
 }
 
 /// `judge` for a wrapper by itself, where V8 finds it (v8_wrapper.cpp
