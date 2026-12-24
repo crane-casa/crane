@@ -179,3 +179,25 @@ test "the Tab key brings what it focuses into view, and a press does not move wh
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     try helpers.onFreshThread(keys);
 }
+
+fn readsNothingAgain() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // Everything has had the focus once, and is in view.
+    try page.run(
+        \\document.body.innerHTML = '<style>:focus { outline: 1px solid red; color: green }</style><input id=a value=x><input id=b type=submit><textarea id=c>x</textarea><button id=d>x</button><a id=e href="#">x</a>';
+        \\globalThis.around = () => { for (const id of 'abcdedcba') document.getElementById(id).focus(); };
+        \\around(); around();
+    );
+    const browser = html.platform_state.of(page.browser.getRealm() orelse return error.NoRealm) orelse return error.NoPlatform;
+    const before = platform.adapter.layoutStyleRechecks(browser);
+    try page.run("around(); around();");
+    const after = platform.adapter.layoutStyleRechecks(browser);
+    try testing.expect(after.skipped > before.skipped);
+    try testing.expectEqual(before.full, after.full);
+}
+
+test "focus() among fields asks what their styles are to the layout, and reads none again where nothing is another" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try helpers.onFreshThread(readsNothingAgain);
+}

@@ -99,7 +99,7 @@ fn moves() !void {
         .{ "with_('', 500); d.innerHTML = '<p class=q></p>'.repeat(5); const s = document.createElement('style'); s.textContent = '.q { width: min(50%, 400px) }'; document.head.append(s); const w = () => [...d.children].map(e => e.getBoundingClientRect().width).join(); const was = w(); d.children[2].style.width = 'min(50%, 100px)'; const now = w(); d.children[2].remove(); const last = w(); s.remove(); d.textContent = 'x'; [was, now, last].join(' ')", "250,250,250,250,250 250,250,100,250,250 250,250,250,250" },
         // A pseudo-element's, and an anonymous box's that takes the indent from its parent.
         .{ "const s = document.createElement('style'); s.textContent = '#d::before { content: \"\"; float: left; width: min(50%, 30px); height: 3px }'; document.head.append(s); with_(''); d.innerHTML = '<i id=i>x</i>'; const x = f(i.getBoundingClientRect().x - o.getBoundingClientRect().x); s.remove(); d.textContent = 'x'; x", "30" },
-        .{ "with_('text-indent:min(10%, 30px)'); d.innerHTML = '<p>a</p><i id=i>b</i><p>c</p>'; const x = f(i.getBoundingClientRect().x - o.getBoundingClientRect().x); d.textContent = 'x'; x", "30" },
+        .{ "with_('text-indent:min(10%, 30px)'); d.innerHTML = '<i id=i>a</i><p>b</p>'; const x = f(i.getBoundingClientRect().x - o.getBoundingClientRect().x); d.textContent = 'x'; x", "30" },
         // What scrolls an element into view reads one too.
         .{ "o.style.cssText = 'height:100px;overflow:auto;scroll-padding-top:min(50%, 20px)'; d.style.cssText = 'margin-top:300px;height:10px;margin-bottom:300px'; d.scrollIntoView(); const y = d.getBoundingClientRect().y - o.getBoundingClientRect().y; o.style.cssText = d.style.cssText = ''; y", "20" },
     });

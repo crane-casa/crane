@@ -372,10 +372,6 @@ pub const ElementStyle = struct {
             self.setPseudo(name, true);
         }
 
-        pub fn anyChanged(self: LayoutRead) bool {
-            return self.own or self.before or self.after or self.marker;
-        }
-
         pub fn pseudoChanged(self: LayoutRead, name: []const u8) bool {
             if (std.mem.eql(u8, name, "before")) return self.before;
             if (std.mem.eql(u8, name, "after")) return self.after;
