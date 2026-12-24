@@ -419,6 +419,17 @@ pub fn mayAnimate(text: []const u8) bool {
     return false;
 }
 
+/// Whether a declaration in `text`, a block's or a sheet's, may be one of scroll-margin-* or scroll-padding-*, or of the shorthand of either: it has
+/// the word in it, in any case. (`all` takes keywords alone, which put none; a name with an escape in it is not seen here.)
+pub fn mayPutScrollSides(text: []const u8) bool {
+    var at: usize = 0;
+    while (std.ascii.findIgnoreCasePos(text, at, "scroll-")) |found| {
+        at = found + "scroll-".len;
+        if (std.ascii.startsWithIgnoreCase(text[at..], "margin") or std.ascii.startsWithIgnoreCase(text[at..], "padding")) return true;
+    }
+    return false;
+}
+
 /// Whether a declaration of `all` begins at `start`.
 fn declaresAll(text: []const u8, start: usize) bool {
     const word = "all";
