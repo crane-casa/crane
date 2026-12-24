@@ -4325,6 +4325,29 @@ pub const TreeStyleReader = struct {
         return sizedStyle(element, null, &self.filter, self, readStyle(element, null, &self.filter, self, true));
     }
 
+    /// The style of the pseudo-element `name` (none of a select's picker, nor a highlight) of `element`, whose own the reader was asked for
+    /// last (`walkStyle`): the one that is there, where it is current, with none of a read's setup. BORROWED as `walkStyle`'s. Null where it
+    /// has to be read. Debug builds read it as well, and fail if that is another one.
+    pub fn walkPseudo(self: *TreeStyleReader, element: *runtime.Instance, name: []const u8) Error!?*const ComputedStyle {
+        const p: *const Prepared = if (self.prepared) |*prepared| prepared else return null;
+        const top = self.lineage.getLastOrNull() orelse return null;
+        const state = element_style.existingOf(element) orelse return null;
+        if (top.parent_state != state) return null;
+        const own = if (state.cached) |*cached| cached else return null;
+        const cached = &(state.pseudoCached(name) orelse return null).cached;
+        if (own.style != top.style or cached.parent_serial != own.serial) return null;
+        if (cached.@"volatile" or own.@"volatile" or !cached.validFor(p.key, false)) return null;
+        const effects = if (element.ctx == p.document.ctx) animations.effect_stack.readerOn(p.registry) else animations.effect_stack.reader(element);
+        if (cached.animations != effects.component(element, name)) return null;
+        const style = cached.style;
+        if (builtin.mode == .debug) {
+            if (p.engine.rare) |rare| rare.reader_fast_reads += 1;
+            const full = resolvedStyleWith(element, name, &self.filter, self) catch |err| return anError(err);
+            if (full != style) invariant.fail(@src(), "the reader's pointer read of a pseudo-element answered a style the full resolution did not");
+        }
+        return style;
+    }
+
     /// GitHub #669: `walkStyle` of `element` - its node `node` - for a walk
     /// that knows its flat-tree parent: `parent`, the element it read last
     /// before descending, at lineage entry `k` (`lastEntry` after that
@@ -7355,10 +7378,11 @@ pub fn generatedPseudosForLayout(element: *runtime.Instance) GeneratedPseudos {
 /// answering none, and dom.layout_source marks the pass as having run out
 /// (protocol 6.9 passRanOutOfMemory; GitHub #635, [ruling lazy635-21]). The
 /// answer is generatedPseudosForLayout's whenever every resolution succeeds.
-/// `style` is the element's, which the pass has read and holds (GitHub #847).
-pub fn generatedPseudosForLayoutChecked(element: *runtime.Instance, style: *const ComputedStyle) Error!GeneratedPseudos {
+/// `style` is the element's, which the pass has read, through `reader` where it
+/// has one (GitHub #1139), and holds (GitHub #847).
+pub fn generatedPseudosForLayoutChecked(element: *runtime.Instance, style: *const ComputedStyle, reader: ?*TreeStyleReader) Error!GeneratedPseudos {
     var failed = false;
-    const pseudos = generatedPseudosOf(element, style, false, &failed);
+    const pseudos = generatedPseudosOf(element, style, false, reader, &failed);
     if (failed) return error.OutOfMemory;
     return pseudos;
 }
@@ -7371,11 +7395,11 @@ fn generatedPseudosWith(element: *runtime.Instance, outside_markers: bool, faile
         if (failed) |flag| flag.* = true;
         return .{};
     }) orelse return .{};
-    return generatedPseudosOf(element, style, outside_markers, failed);
+    return generatedPseudosOf(element, style, outside_markers, null, failed);
 }
 
 /// `generatedPseudosWith` of an element whose computed style is `style`.
-fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, outside_markers: bool, failed: ?*bool) GeneratedPseudos {
+fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, outside_markers: bool, reader: ?*TreeStyleReader, failed: ?*bool) GeneratedPseudos {
     const state = element_style.existingOf(element) orelse return .{};
     const cached = state.cached orelse return .{};
     if (!cached.rendered) return .{};
@@ -7388,10 +7412,10 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
     // element on every full read (Blink's Element::CanGeneratePseudoElement
     // asks the same bits first). A list item's ::marker always may: the
     // user agent's list-style makes it.
-    if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, failed);
-    if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, failed);
-    if (display.list_item and (outside_markers or style.keyword(.list_style_position) == .inside)) out.marker = pseudoGenerates(element, "marker", false, failed);
-    if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, failed);
+    if (cached.generated.before) out.before = pseudoGenerates(element, "before", true, reader, failed);
+    if (cached.generated.after) out.after = pseudoGenerates(element, "after", true, reader, failed);
+    if (display.list_item and (outside_markers or style.keyword(.list_style_position) == .inside)) out.marker = pseudoGenerates(element, "marker", false, reader, failed);
+    if (inTopLayerOf(element) and style.keyword(.overlay) == .auto) out.backdrop = pseudoGenerates(element, "backdrop", false, reader, failed);
     return out;
 }
 
@@ -7399,8 +7423,9 @@ fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, o
 /// none, and its content generates something - a list for ::before and
 /// ::after (none and normal compute to nothing there), anything but none
 /// otherwise.
-fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, comptime needs_list: bool, failed: ?*bool) bool {
-    const style = (resolvedStyle(element, name) catch {
+fn pseudoGenerates(element: *runtime.Instance, comptime name: []const u8, comptime needs_list: bool, reader: ?*TreeStyleReader, failed: ?*bool) bool {
+    const there = if (reader) |r| r.walkPseudo(element, name) catch null else null;
+    const style = there orelse (resolvedStyle(element, name) catch {
         if (failed) |flag| flag.* = true;
         return false;
     }) orelse return false;

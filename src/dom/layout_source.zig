@@ -246,13 +246,48 @@ pub const Source = struct {
             last.held.release();
             pass.last = null;
         }
-        openPassScope(self);
         // held-style: the caller releases it, as it does the other two answers
-        const held = (try style_engine.computedStyle(element, null)) orelse return null;
+        const held = (try self.readStyleOf(element, null)) orelse return null;
         errdefer held.release();
         const kept = held_style.hold(element.ctx, held.style);
         pass.last = .{ .id = id.id, .held = kept };
         return held;
+    }
+
+    /// The pass keeps `computed`, the style of `element`, which `id` names, that
+    /// it read just now, for what it is asked next (`heldStyleOf`).
+    fn keep(self: *Source, id: LayoutNode, element: *Instance, computed: *const ComputedStyle) void {
+        const pass = self.openPass() orelse return;
+        const held = held_style.hold(element.ctx, computed);
+        if (pass.last) |last| last.held.release();
+        pass.last = .{ .id = id.id, .held = held };
+    }
+
+    /// The computed style of `element`, or of its pseudo-element `pseudo`, held
+    /// for the caller: the one that is there, where it is current, else read.
+    fn readStyleOf(self: *Source, element: *Instance, pseudo: ?[]const u8) style_engine.Error!?style_engine.HeldStyle {
+        const reader = self.passReader() orelse {
+            return style_engine.computedStyle(element, pseudo);
+        };
+        if (pseudo) |pseudo_name| {
+            const there = (try reader.walkPseudo(element, pseudo_name)) orelse {
+                return style_engine.computedStyle(element, pseudo_name);
+            };
+            return held_style.hold(element.ctx, there);
+        }
+        return held_style.hold(element.ctx, (try reader.walkStyle(element)) orelse return null);
+    }
+
+    /// The reader of the innermost open pass, its scope opened now if this is
+    /// its first style read: a read of an element whose parent it read, and
+    /// whose style nothing made stale, is a few compares (TreeStyleReader.
+    /// walkStyle). A pass asks about each element that it was told of, and a
+    /// change of the page's colours tells of all (GitHub #1139). Null outside
+    /// any pass, or with no memory for one.
+    fn passReader(self: *Source) ?*style_engine.TreeStyleReader {
+        openPassScope(self);
+        const pass = self.openPass() orelse return null;
+        return (pass.scope orelse return null).reader();
     }
 
     /// `elementState` of `element`, which `id` names and whose style the
@@ -281,7 +316,7 @@ pub const Source = struct {
     fn generatedPseudos(self: *Source, id: LayoutNode, element: *Instance) style_engine.Error!style_engine.GeneratedPseudos {
         const held = (try self.heldStyleOf(id, element)) orelse return .{};
         defer held.release();
-        return style_engine.generatedPseudosForLayoutChecked(element, held.style);
+        return style_engine.generatedPseudosForLayoutChecked(element, held.style, self.passReader());
     }
 
     /// The LayoutSource the platform is handed (setLayoutSource). `self`
@@ -845,8 +880,7 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
         .marker, .backdrop => return .empty,
         .before, .after => {},
     }
-    openPassScope(source);
-    const held = (style_engine.computedStyle(resolved.node, pseudoName(resolved.pseudo)) catch {
+    const held = (source.readStyleOf(resolved.node, pseudoName(resolved.pseudo)) catch {
         noteOutOfMemory(source);
         return .empty;
     }) orelse return .empty;
@@ -958,8 +992,7 @@ fn noteAttributesRead(resolved: Resolved) void {
 fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return false;
-    openPassScope(source);
-    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else style_engine.computedStyle(resolved.node, pseudoName(resolved.pseudo))) catch {
+    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else source.readStyleOf(resolved.node, pseudoName(resolved.pseudo))) catch {
         noteOutOfMemory(source);
         return false;
     }) orelse return false;
@@ -1033,8 +1066,18 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
 fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return true;
-    openPassScope(source);
     const element = resolved.node;
+    // Most elements have no pseudo-element: what is asked of their own style
+    // reads no other, and needs no hold on it.
+    if (resolved.pseudo == .none) if (element_style.existingOf(element)) |state| if (state.pseudo.items.len == 0) if (source.passReader()) |reader| {
+        const computed = (reader.walkStyle(element) catch return true) orelse return true;
+        if (!source.holdsSize(computed)) {
+            if (!mayDiffer(state, computed) and elementState(source, element, computed).bits() == state.layout.state) return false;
+            // Its values are asked for next, of the same read.
+            source.keep(id, element, computed);
+            return true;
+        }
+    };
     const held = (source.heldStyleOf(id, element) catch return true) orelse return true;
     defer held.release();
     const state = element_style.existingOf(element) orelse return true;
@@ -1047,26 +1090,31 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 return state.layout.own or source.stateOf(id, element, held.style).bits() != state.layout.state;
             }
             inline for (.{ "before", "after", "marker", "backdrop" }) |pseudo_name| if (state.pseudoCached(pseudo_name) != null) {
-                const pseudo = (style_engine.computedStyle(element, pseudo_name) catch return true) orelse return true;
+                const pseudo = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
-            // The mark of a pseudo-element that no rule makes a box says nothing: a
-            // field's stay as they were made, because its box has no children that a
-            // layout would ask for. (One that a rule made until now is `own`.)
-            const marks = state.layout;
-            const may = (state.cached orelse return true).generated;
-            if (marks.own or marks.before and may.before or marks.after and may.after or
-                marks.marker and (may.marker or held.style.display().list_item)) return true;
-            return source.stateOf(id, element, held.style).bits() != marks.state;
+            return mayDiffer(state, held.style) or source.stateOf(id, element, held.style).bits() != state.layout.state;
         },
         else => |pseudo| {
             const pseudo_name = @tagName(pseudo);
             if (state.pseudoCached(pseudo_name) == null) return true;
-            const pseudo_held = (style_engine.computedStyle(element, pseudo_name) catch return true) orelse return true;
+            const pseudo_held = (source.readStyleOf(element, pseudo_name) catch return true) orelse return true;
             defer pseudo_held.release();
             return state.layout.pseudoChanged(pseudo_name);
         },
     }
+}
+
+/// Whether the resolutions of an element's style, `computed`, and of its
+/// pseudo-elements' noted a value that a layout has not been answered.
+fn mayDiffer(state: *const element_style.ElementStyle, computed: *const ComputedStyle) bool {
+    // The mark of a pseudo-element that no rule makes a box says nothing: a
+    // field's stay as they were made, because its box has no children that a
+    // layout would ask for. (One that a rule made until now is `own`.)
+    const marks = state.layout;
+    const may = (state.cached orelse return true).generated;
+    return marks.own or marks.before and may.before or marks.after and may.after or
+        marks.marker and (may.marker or computed.display().list_item);
 }
 
 /// What an element's box takes from HTML's state rather than its style
