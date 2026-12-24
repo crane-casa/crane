@@ -451,9 +451,13 @@ test "readable: the names of a C++ symbol" {
     for (cases) |case| try testing.expectEqualStrings(case[1], try readable(a, case[0]));
 }
 
-/// A function of this program that a frame of an entry can stand in.
-noinline fn standsHere() u64 {
+/// A function of this program that a frame of an entry can stand in, under two
+/// names, as a C++ constructor is.
+noinline fn standsHere() callconv(.c) u64 {
     return @returnAddress();
+}
+comptime {
+    if (builtin.is_test) @export(&standsHere, .{ .name = "crash_lines_stands_here" });
 }
 
 test "an entry of this program: a frame's function and line, and a frame of V8's" {
@@ -498,5 +502,15 @@ test "an entry of this program: a frame's function and line, and a frame of V8's
     }
     var without: Io.Writer.Allocating = .init(a);
     try write(&without.writer, a, io, entry, &program, checks);
-    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "  0 {s} + 0x1\n    a check of V8's failed: src/heap/heap.cc:7: CHECK(kept);\n    inlined into src/api/api.cc:9\n  1 (in no module)\n", .{try readable(a, name.name)}), without.written());
+    const mach_o = @intFromBool(program.file == .macho);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(a, "  0 {s} + 0x1\n    a check of V8's failed: src/heap/heap.cc:7: CHECK(kept);\n    inlined into src/api/api.cc:9\n  1 (in no module)\n", .{name.name[mach_o..]}), without.written());
+
+    // The list has the function under its other name.
+    const names = [_][]const u8{ "crash_lines.standsHere", "crash_lines_stands_here" };
+    for (names) |other| {
+        const list = try std.fmt.allocPrint(a, "{s}{s}\t64\n\t0x1\tsrc/heap/heap.cc:7\tCHECK(kept);\t\n", .{ if (mach_o == 1) "_" else "", other });
+        var told: Io.Writer.Allocating = .init(a);
+        try write(&told.writer, a, io, entry, &program, list);
+        try testing.expect(std.mem.indexOf(u8, told.written(), "a check of V8's failed: src/heap/heap.cc:7: CHECK(kept);") != null);
+    }
 }
