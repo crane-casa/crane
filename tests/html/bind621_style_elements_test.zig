@@ -17,9 +17,23 @@ const Fixture = @import("bind621_page.zig").Fixture;
 /// How many steps a count is taken over.
 const taken = 50;
 
-/// What each element that waits may add to a step: nothing goes over them. A walk of them takes 20 instructions or more for each, which are few
+/// What each element that waits may add to a step: nothing goes over them. A walk of them takes 8 instructions or more for each, which are few
 /// beside what a style element costs in a Debug build, so they are held to this and not to a share of it.
 const most_for_each = 6;
+
+/// What the sheets behind the one that goes add to a step beside that. A document has its sheets in one block, in their owners' order
+/// (dom/style/engine.zig `SheetOwner`): those behind move up by one place, in one copy of the memory. No element is looked at for it, and what the
+/// copy takes is the compiler's, so it is counted here, with a list like that one.
+fn moveCost(behind: usize) !u64 {
+    var list: std.ArrayList([3]u64) = .empty;
+    defer list.deinit(testing.allocator);
+    try list.appendNTimes(testing.allocator, @splat(1), behind + taken);
+    return try instruction_count.of(takeFirst, .{&list}) / taken;
+}
+
+fn takeFirst(list: *std.ArrayList([3]u64)) error{Moved}!void {
+    for (0..taken) |_| if (list.orderedRemove(0)[0] != 1) return error.Moved;
+}
 
 const library = std.fmt.comptimePrint(
     \\globalThis.fired = 0;
@@ -31,10 +45,11 @@ const library = std.fmt.comptimePrint(
     \\'ok'
 , .{taken});
 
-const steps = [_]struct { what: []const u8, step: []const u8 }{
+/// `moved`: how many halves of those that wait are behind the one that the step takes out.
+const steps = [_]struct { what: []const u8, step: []const u8, moved: usize = 0 }{
     .{ .what = "one more comes", .step = "box.append(fresh[n++])" },
-    .{ .what = "the oldest goes", .step = "waiting[n++].remove()" },
-    .{ .what = "one from the middle goes", .step = "waiting[(waiting.length >> 1) + n++].remove()" },
+    .{ .what = "the oldest goes", .step = "waiting[n++].remove()", .moved = 2 },
+    .{ .what = "one from the middle goes", .step = "waiting[(waiting.length >> 1) + n++].remove()", .moved = 1 },
     .{ .what = "one comes and goes", .step = "const e = fresh[n++]; box.append(e); e.remove()" },
 };
 
@@ -59,9 +74,10 @@ test "a style element comes and goes in as many steps, however many wait for the
     for (steps) |step| {
         const few = try stepCost(&fixture, step.step, 150);
         const many = try stepCost(&fixture, step.step, 3_000);
-        if (many < few + most_for_each * (3_000 - 150)) continue;
+        const moved = if (step.moved == 0) 0 else try moveCost(3_000 / 2 * step.moved);
+        if (many < few + moved + most_for_each * (3_000 - 150)) continue;
         dearer += 1;
-        std.debug.print("{s}: {d} instructions with 150 waiting, {d} with 3,000\n", .{ step.what, few, many });
+        std.debug.print("{s}: {d} instructions with 150 waiting, {d} with 3,000, of which moving the list takes {d}\n", .{ step.what, few, many, moved });
     }
     try testing.expectEqual(0, dearer);
 }
