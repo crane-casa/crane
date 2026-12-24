@@ -12502,6 +12502,97 @@ void v8_String_Dispose(Global<String>* str) {
     }
 }
 
+/// Whether every byte of `bytes[0, n)` is ASCII (below 0x80): eight at a
+/// time, OR-ed into one word. A loop that looks at each byte pays the C
+/// sanitizer's checks on each one in a ReleaseSafe build (sanitize_c's trap
+/// mode instruments v8_wrapper.cpp): about twenty instructions a byte, +1,660
+/// a call for a 101-character selector (perf_bench query.matches-compound,
+/// 1.30x), where this is a few a word.
+///
+/// A long text, which TextEncoder is given, goes sixty-four at a time: those
+/// checks were 1,900 of the 5,500 instructions of a text of a thousand
+/// characters (GitHub #906).
+static bool asciiOnly(const uint8_t* bytes, size_t n) {
+    constexpr uint64_t kHighBits = 0x8080808080808080ull;
+    uint64_t any = 0;
+    size_t i = 0;
+    for (; i + sizeof(uint64_t[8]) <= n; i += sizeof(uint64_t[8])) {
+        uint64_t words[8];
+        memcpy(words, bytes + i, sizeof words);
+        any |= words[0] | words[1] | words[2] | words[3] | words[4] | words[5] | words[6] | words[7];
+    }
+    for (; i + sizeof(uint64_t) <= n; i += sizeof(uint64_t)) {
+        uint64_t word;
+        memcpy(&word, bytes + i, sizeof word);
+        any |= word;
+    }
+    uint8_t tail = 0;
+    for (; i < n; ++i) tail |= bytes[i];
+    return (any & kHighBits) == 0 && (tail & 0x80) == 0;
+}
+
+// simdutf, WHICH IS IN V8's ARCHIVE (third_party/simdutf of its tree: V8 counts a text's UTF-8 by it, and reads base64). It takes a text sixteen to
+// sixty-four characters at a time, as the processor that it finds can. None of V8's public headers has it: these are declared as its own does
+// (simdutf.h), and one that another V8 has no more is an error of the link.
+// (This part of the file has the names of C.)
+extern "C++" {
+namespace simdutf {
+size_t utf8_length_from_latin1(const char* input, size_t length) noexcept;
+size_t convert_latin1_to_utf8(const char* input, size_t length, char* utf8_output) noexcept;
+/// 0 for a text with a surrogate that is none of a pair.
+size_t convert_utf16_to_utf8(const char16_t* input, size_t length, char* utf8_output) noexcept;
+}  // namespace simdutf
+}  // extern "C++"
+
+/// The UTF-8 of all `count` characters of `text`, in `to` if `capacity` is enough for it: how many bytes it is, either way.
+static size_t latin1AsUtf8(const uint8_t* text, size_t count, char* to, size_t capacity) {
+    if (count <= capacity && asciiOnly(text, count)) {
+        if (count != 0) memcpy(to, text, count);
+        return count;
+    }
+    const char* characters = reinterpret_cast<const char*>(text);
+    const size_t length = simdutf::utf8_length_from_latin1(characters, count);
+    if (length <= capacity) simdutf::convert_latin1_to_utf8(characters, count, to);
+    return length;
+}
+
+/// The UTF-8 of all of `text`, in `to` if `capacity` is enough for it: how many bytes it is, either way. A surrogate that is none of a pair is its three
+/// bytes, or with `replace` U+FFFD: String::WriteUtf8 with kNone, or with kReplaceInvalidUtf8.
+///
+/// V8 writes a text that is not all ASCII unit by unit (unibrow::Utf8::Encode, src/strings/unicode.cc), 24 instructions for each: for each of the
+/// 230,000 characters of a style sheet of which one is beyond Latin-1, for it has them all in two bytes then (GitHub #1065). Blink keeps a text as
+/// V8 has it, in one byte or in two; Crane's are UTF-8.
+static size_t wholeUtf8(Isolate* isolate, Local<String> text, char* to, size_t capacity, bool replace = false) {
+    const size_t count = static_cast<size_t>(text->Length());
+    if (text->IsOneByte()) {
+        // Where V8 has the characters, until it allocates next. A String of parts is one whole from here on, as after any reading of it.
+        String::ValueView view(isolate, text);
+        if (view.is_one_byte()) return latin1AsUtf8(view.data8(), count, to, capacity);
+    }
+    // No character takes more than three bytes for each of its code units.
+    size_t length = count * 3;
+    if (length > capacity) {
+        length = text->Utf8Length(isolate);
+        if (length > capacity) return length;
+    }
+    {
+        String::ValueView view(isolate, text);
+        length = view.is_one_byte() ? 0 : simdutf::convert_utf16_to_utf8(reinterpret_cast<const char16_t*>(view.data16()), count, to);
+        if (length != 0) return length;
+    }
+    return text->WriteUtf8(isolate, to, capacity, replace ? String::WriteFlags::kReplaceInvalidUtf8 : String::WriteFlags::kNone, nullptr);
+}
+
+/// The same of as many whole characters as `to` has room for, and in `units` of how many UTF-16 code units they are.
+static size_t writeUtf8(Isolate* isolate, Local<String> text, char* to, size_t capacity, size_t* units, bool replace = false) {
+    const size_t length = wholeUtf8(isolate, text, to, capacity, replace);
+    if (length <= capacity) {
+        *units = static_cast<size_t>(text->Length());
+        return length;
+    }
+    return text->WriteUtf8(isolate, to, capacity, replace ? String::WriteFlags::kReplaceInvalidUtf8 : String::WriteFlags::kNone, units);
+}
+
 /// V8 13.1's `String::WriteUtf8(isolate, buffer, capacity)` - no options - the
 /// contract `v8_String_WriteUtf8`'s callers read (helpers.writtenUtf8,
 /// intl_binding until lane icu1, observable_array, conversions, protocol_values): as many
@@ -12514,10 +12605,10 @@ void v8_String_Dispose(Global<String>* str) {
 /// character - so neither flag reproduces 13.1: the NUL is added here.
 /// Lone surrogates stay three-byte sequences (no kReplaceInvalidUtf8), as
 /// 13.1 wrote them without REPLACE_INVALID_UTF8.
-static int writeUtf8NulIfRoom(Isolate* isolate, const String* str, char* buffer, int capacity) {
+static int writeUtf8NulIfRoom(Isolate* isolate, Local<String> str, char* buffer, int capacity) {
     const size_t cap = capacity < 0 ? str->Utf8Length(isolate) + 1 : static_cast<size_t>(capacity);
     size_t chars = 0;
-    size_t written = str->WriteUtf8(isolate, buffer, cap, String::WriteFlags::kNone, &chars);
+    size_t written = writeUtf8(isolate, str, buffer, cap, &chars);
     if (chars == static_cast<size_t>(str->Length()) && written < cap) buffer[written++] = '\0';
     return static_cast<int>(written);
 }
@@ -12533,7 +12624,7 @@ int v8_String_WriteUtf8(Global<String>* str, char* buffer, int length) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<String> local_str = str->Get(isolate);
-    return writeUtf8NulIfRoom(isolate, *local_str, buffer, length);
+    return writeUtf8NulIfRoom(isolate, local_str, buffer, length);
 }
 
 Global<String>* v8_String_Empty(Isolate* isolate) {
@@ -13796,9 +13887,6 @@ static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size
 // a code point at a time, and each of the two numbers of the answer through a handle and a property defined by name: 12,900 instructions for
 // twenty characters. Blink does the same as these two (modules/encoding/text_encoder.cc, TextEncoder::encodeInto).
 
-/// Below, with the reading of arguments.
-static bool asciiOnly(const uint8_t* bytes, size_t n);
-
 /// A new Uint8Array of `bytes`, `kMostOnHeap` of them at most, as the call's result, of the function's realm: what a short text becomes that the
 /// caller read where V8 has it. (Its handles go with the callback's.) False, and nothing set, where there is none to be had on V8's heap.
 bool v8_FunctionCallbackInfo_SetReturnFewBytes(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, size_t length) {
@@ -13829,7 +13917,7 @@ bool v8_FunctionCallbackInfo_SetReturnUtf8(const FunctionCallbackInfo<Value>* in
     }
     const size_t length = ascii ? characters : text->Utf8Length(isolate);
     if (length <= kMostOnHeap) {
-        if (!ascii) text->WriteUtf8(isolate, reinterpret_cast<char*>(room), sizeof room, String::WriteFlags::kReplaceInvalidUtf8);
+        if (!ascii) wholeUtf8(isolate, text, reinterpret_cast<char*>(room), sizeof room, true);
         Local<Object> array = newBytesOnHeap(isolate, room, length);
         if (!array.IsEmpty()) {
             info->GetReturnValue().Set(array);
@@ -13842,7 +13930,7 @@ bool v8_FunctionCallbackInfo_SetReturnUtf8(const FunctionCallbackInfo<Value>* in
         String::ValueView view(isolate, text);
         if (length != 0) memcpy(buffer->Data(), view.data8(), length);
     } else {
-        text->WriteUtf8(isolate, static_cast<char*>(buffer->Data()), length, String::WriteFlags::kReplaceInvalidUtf8);
+        wholeUtf8(isolate, text, static_cast<char*>(buffer->Data()), length, true);
     }
     info->GetReturnValue().Set(Uint8Array::New(buffer, 0, length));
     return true;
@@ -13879,7 +13967,7 @@ bool v8_FunctionCallbackInfo_SetReturnUtf8Into(const FunctionCallbackInfo<Value>
                 read = written = fit;
             }
         }
-        if (read == 0) written = text->WriteUtf8(isolate, reinterpret_cast<char*>(to), room, String::WriteFlags::kReplaceInvalidUtf8, &read);
+        if (read == 0) written = writeUtf8(isolate, text, reinterpret_cast<char*>(to), room, &read, true);
     }
     const CraneDictionaryValue values[] = {{3, 0, static_cast<double>(read), nullptr}, {3, 0, static_cast<double>(written), nullptr}};
     Local<Object> result;
@@ -17242,53 +17330,13 @@ size_t v8_ArgumentRead_Size() {
     return sizeof(ArgumentRead);
 }
 
-/// Whether every byte of `bytes[0, n)` is ASCII (below 0x80): eight at a
-/// time, OR-ed into one word. A loop that looks at each byte pays the C
-/// sanitizer's checks on each one in a ReleaseSafe build (sanitize_c's trap
-/// mode instruments v8_wrapper.cpp): about twenty instructions a byte, +1,660
-/// a call for a 101-character selector (perf_bench query.matches-compound,
-/// 1.30x), where this is a few a word.
-///
-/// A long text, which TextEncoder is given, goes sixty-four at a time: those
-/// checks were 1,900 of the 5,500 instructions of a text of a thousand
-/// characters (GitHub #906).
-static bool asciiOnly(const uint8_t* bytes, size_t n) {
-    constexpr uint64_t kHighBits = 0x8080808080808080ull;
-    uint64_t any = 0;
-    size_t i = 0;
-    for (; i + sizeof(uint64_t[8]) <= n; i += sizeof(uint64_t[8])) {
-        uint64_t words[8];
-        memcpy(words, bytes + i, sizeof words);
-        any |= words[0] | words[1] | words[2] | words[3] | words[4] | words[5] | words[6] | words[7];
-    }
-    for (; i + sizeof(uint64_t) <= n; i += sizeof(uint64_t)) {
-        uint64_t word;
-        memcpy(&word, bytes + i, sizeof word);
-        any |= word;
-    }
-    uint8_t tail = 0;
-    for (; i < n; ++i) tail |= bytes[i];
-    return (any & kHighBits) == 0 && (tail & 0x80) == 0;
-}
-
-/// How many bytes of `bytes[0, n)` are 0x80 or above: the characters a
-/// Latin-1 string widens to two UTF-8 bytes. Byte by byte - only for a
-/// String that is not all ASCII (`asciiOnly`), which few arguments are.
-static size_t highBytes(const uint8_t* bytes, size_t n) {
-    size_t count = 0;
-    for (size_t i = 0; i < n; ++i) count += bytes[i] >> 7;
-    return count;
-}
-
 /// A String argument whose characters are all one byte (V8's one-byte
 /// representation: Latin-1, ASCII included - what nearly every argument is),
 /// read into `buffer` as the WTF-8 String::WriteUtf8 gives, without its
-/// encoder: V8's one-byte characters copied out of String::ValueView, then, only when a
-/// character is not ASCII, each such character widened in place to its two
-/// UTF-8 bytes, from the end. `out->length` is the bytes it takes, `fits`
-/// whether `buffer` held them. False, with nothing read, for a two-byte
-/// String or one with more characters than `buffer` has bytes: the caller
-/// encodes those.
+/// encoder: `latin1AsUtf8` of V8's characters, where String::ValueView has
+/// them. `out->length` is the bytes it takes, `fits` whether `buffer` held
+/// them. False, with nothing read, for a two-byte String or one with more
+/// characters than `buffer` has bytes: the caller encodes those.
 ///
 /// GitHub #551, #595: WriteUtf8's setup was most of reading a short
 /// argument - the id of `document.getElementById(id)`, the name of
@@ -17299,41 +17347,22 @@ static size_t highBytes(const uint8_t* bytes, size_t n) {
 static bool readOneByteArgument(Isolate* isolate, Local<String> str, int chars, ArgumentRead* out, char* buffer,
                                 int capacity) {
     if (chars > capacity || !str->IsOneByte()) return false;
-    uint8_t* bytes = reinterpret_cast<uint8_t*>(buffer);
-    const size_t length = static_cast<size_t>(chars);
-    {
-        // A cons string - script's `a + b` - is flattened by the view, as
-        // String::WriteUtf8 flattened it (V8 15.7 src/objects/string.cc
-        // String::WriteUtf8: `string = Flatten(isolate, string)`) and as
-        // Blink's reads do (String::ValueView); a flat one is read in place.
-        // String::WriteOneByte read the tree without flattening it
-        // (WriteToFlat): nothing allocated, so the page's young generation
-        // filled more slowly and the collection that settled perf_bench's
-        // query.qsa-generated rows (selectors made by concatenation) came
-        // later - their settled footprint rose 13-30% (lane gebn1,
-        // [ruling gebn1-13]). Flattened once, the string is flat for every
-        // later read.
-        String::ValueView view(isolate, str);
-        if (!view.is_one_byte() || view.length() != static_cast<uint32_t>(chars)) return false;
-        if (length > 0) memcpy(bytes, view.data8(), length);
-    }
-    int wide = asciiOnly(bytes, length) ? 0 : static_cast<int>(highBytes(bytes, length));
-    const int needed = chars + wide;
-    out->length = needed;
-    if (needed > capacity) return true;
-    // U+0080..U+00FF is 110000xx 10xxxxxx. From the end, so no byte is
-    // overwritten before it is read: `to` never falls below `from`.
-    for (int from = chars, to = needed; wide > 0;) {
-        const uint8_t c = bytes[--from];
-        if (c < 0x80) {
-            bytes[--to] = c;
-            continue;
-        }
-        bytes[--to] = static_cast<uint8_t>(0x80 | (c & 0x3F));
-        bytes[--to] = static_cast<uint8_t>(0xC0 | (c >> 6));
-        --wide;
-    }
-    out->fits = true;
+    // A cons string - script's `a + b` - is flattened by the view, as
+    // String::WriteUtf8 flattened it (V8 15.7 src/objects/string.cc
+    // String::WriteUtf8: `string = Flatten(isolate, string)`) and as
+    // Blink's reads do (String::ValueView); a flat one is read in place.
+    // String::WriteOneByte read the tree without flattening it
+    // (WriteToFlat): nothing allocated, so the page's young generation
+    // filled more slowly and the collection that settled perf_bench's
+    // query.qsa-generated rows (selectors made by concatenation) came
+    // later - their settled footprint rose 13-30% (lane gebn1,
+    // [ruling gebn1-13]). Flattened once, the string is flat for every
+    // later read.
+    String::ValueView view(isolate, str);
+    if (!view.is_one_byte() || view.length() != static_cast<uint32_t>(chars)) return false;
+    const size_t length = latin1AsUtf8(view.data8(), static_cast<size_t>(chars), buffer, static_cast<size_t>(capacity));
+    out->length = static_cast<int>(length);
+    out->fits = length <= static_cast<size_t>(capacity);
     return true;
 }
 
@@ -17346,14 +17375,10 @@ static void readString(Isolate* isolate, Local<String> str, ArgumentRead* out, c
     out->boolean = chars != 0;
     if (readOneByteArgument(isolate, str, chars, out, buffer, capacity)) return;
     if (IsolateData* record = isolateData(isolate)) record->argument_utf8_writes++;
-    size_t written_chars = 0;
-    const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &written_chars) : 0;
-    if (written_chars == static_cast<size_t>(chars)) {
-        out->fits = true;
-        out->length = static_cast<int>(written);
-    } else {
-        out->length = static_cast<int>(str->Utf8Length(isolate));
-    }
+    const size_t room = capacity > 0 ? static_cast<size_t>(capacity) : 0;
+    const size_t length = wholeUtf8(isolate, str, buffer, room);
+    out->length = static_cast<int>(length);
+    out->fits = length <= room;
 }
 
 /// Argument `index` of the call, read with no handle: its kind; ToBoolean of it
@@ -17435,10 +17460,8 @@ int v8_FunctionCallbackInfo_ReadArgumentString(const FunctionCallbackInfo<Value>
     Isolate* isolate = info->GetIsolate();
     Local<String> str = value.As<String>();
     if (length < 0) return -1;
-    size_t chars = 0;
-    const size_t written = str->WriteUtf8(isolate, buffer, static_cast<size_t>(length), String::WriteFlags::kNone, &chars);
-    if (chars != static_cast<size_t>(str->Length())) return -1;
-    return static_cast<int>(written);
+    const size_t written = wholeUtf8(isolate, str, buffer, static_cast<size_t>(length));
+    return written <= static_cast<size_t>(length) ? static_cast<int>(written) : -1;
 }
 
 void v8_FunctionCallbackInfo_SetReturnValue(const FunctionCallbackInfo<Value>* info, Global<Value>* value) {
@@ -18659,9 +18682,7 @@ int v8_String_Utf8Length_Raw(const void* str) {
 }
 
 int v8_String_WriteUtf8_Raw(const void* str, char* buffer, int length) {
-    Isolate* isolate = Isolate::GetCurrent();
-    const String* string_ptr = reinterpret_cast<const String*>(str);
-    return writeUtf8NulIfRoom(isolate, string_ptr, buffer, length);
+    return writeUtf8NulIfRoom(Isolate::GetCurrent(), *reinterpret_cast<const Local<String>*>(&str), buffer, length);
 }
 
 // A property key's WTF-8 in one pass when it fits (lane qperf1, GitHub
@@ -18671,16 +18692,10 @@ int v8_String_WriteUtf8_Raw(const void* str, char* buffer, int length) {
 // bytes written in *length when the whole key fit, else 0 with the bytes it
 // needs in *length.
 int v8_String_ReadWtf8_Raw(const void* str, char* buffer, int capacity, int* length) {
-    Isolate* isolate = Isolate::GetCurrent();
-    const String* string_ptr = reinterpret_cast<const String*>(str);
-    size_t chars = 0;
-    const size_t written = capacity > 0 ? string_ptr->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &chars) : 0;
-    if (chars == static_cast<size_t>(string_ptr->Length())) {
-        *length = static_cast<int>(written);
-        return 1;
-    }
-    *length = static_cast<int>(string_ptr->Utf8Length(isolate));
-    return 0;
+    const size_t room = capacity > 0 ? static_cast<size_t>(capacity) : 0;
+    const size_t whole = wholeUtf8(Isolate::GetCurrent(), *reinterpret_cast<const Local<String>*>(&str), buffer, room);
+    *length = static_cast<int>(whole);
+    return whole <= room;
 }
 
 // Number value extraction for raw pointers (from callbacks/anyopaque)
@@ -18733,7 +18748,8 @@ int v8_Value_StringWriteUtf8_Raw(const void* value, char* buffer, int buffer_len
     
     Local<String> str = val.As<String>();
     if (buffer_len <= 0) return 0;
-    return static_cast<int>(str->WriteUtf8(isolate, buffer, static_cast<size_t>(buffer_len)));
+    size_t units = 0;
+    return static_cast<int>(writeUtf8(isolate, str, buffer, static_cast<size_t>(buffer_len), &units));
 }
 
 // ============================================================================
@@ -22325,25 +22341,8 @@ int v8_JSON_Stringify_ToBuffer(
         return -1;  // Stringify failed (e.g., circular reference, BigInt)
     }
     
-    Local<String> json_str = maybe_json.ToLocalChecked();
-    
-    // Get the UTF-8 length
-    int utf8_length = json_str->Utf8Length(isolate);
-    
-    // If buffer_len is 0, just return the required size
-    if (buffer_len == 0) {
-        return utf8_length;
-    }
-    
-    // Check if buffer is large enough
-    if (buffer_len < utf8_length) {
-        // Return required size so caller can allocate larger buffer
-        return utf8_length;
-    }
-    
-    // Write UTF-8 to buffer
-    if (buffer_len <= 0) return 0;
-    return static_cast<int>(json_str->WriteUtf8(isolate, buffer, static_cast<size_t>(buffer_len)));
+    // Its length, and the text itself where `buffer_len` is enough for it.
+    return static_cast<int>(wholeUtf8(isolate, maybe_json.ToLocalChecked(), buffer, buffer_len > 0 ? static_cast<size_t>(buffer_len) : 0));
 }
 
 /// Parse JSON string from buffer and return V8 value
@@ -30355,7 +30354,7 @@ int v8_RegExpBuiltinExecCaptures(Isolate* isolate, PatternMatcher* matcher, cons
             length = static_cast<int32_t>(string->Utf8Length(isolate));
             std::memcpy(at, &length, sizeof(length));
             at += sizeof(length);
-            if (length > 0) string->WriteUtf8(isolate, at, static_cast<size_t>(length));
+            if (length > 0) wholeUtf8(isolate, string, at, static_cast<size_t>(length));
             at += length;
         } else {
             std::memcpy(at, &length, sizeof(length));
