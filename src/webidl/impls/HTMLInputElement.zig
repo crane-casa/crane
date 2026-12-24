@@ -208,14 +208,16 @@ pub const InternalState = struct {
     pub const plain_teardown: dom.plain_teardown.Level = .{ .ended_by = &endState };
 
     allocator: std.mem.Allocator,
-    validation: forms.Validation = .{},
-    /// HTML 4.10.18.1: reset/commit state, independent of script value writes.
-    user_validity: bool = false,
-    labels: form_associated.LabelsCache = .{},
-    /// It is an Image Button, or was one, and `ImageButtons` has what it keeps of its image.
-    has_image: bool = false,
     /// Owned. Non-null means the dirty value flag is set; always sanitized.
     value: ?[]u8 = null,
+    /// What few inputs are written or asked for, made with the first of it (`restOf`). OWNED.
+    rest: ?*Rest = null,
+    /// The selection or text entry cursor (§ 4.10.20).
+    selection: form_associated.TextSelection = .{},
+    /// HTML 4.10.18.1: reset/commit state, independent of script value writes.
+    user_validity: bool = false,
+    /// It is an Image Button, or was one, and `ImageButtons` has what it keeps of its image.
+    has_image: bool = false,
     /// Step 2 of the type change steps took the element's value from its
     /// value attribute (the control entered a value-mode state with the
     /// attribute present) and nothing has reset it since. The dirty value
@@ -224,44 +226,69 @@ pub const InternalState = struct {
     /// the element, as a dirty one is (typeChangeSteps has the evidence).
     /// WebKit keeps both facts in one field, m_valueIfDirty.
     value_taken_by_type_change: bool = false,
-    /// The last user edit's owned raw text. Null after every script value
-    /// write/reset/type change; also records last-user-edit provenance.
-    editor_text: ?[]u8 = null,
-    bad_input: bool = false,
     /// Monotonic for this control; the style-created hook sets it once.
     has_style_state: bool = false,
-    selected_files: ?*runtime.Instance = null,
-    selected_files_generation: u64 = 0,
-    selected_files_realm: ?runtime.Context = null,
-    files_traced: bool = false,
-    files_made_here: bool = false,
     /// The element's checkedness, and its dirty checkedness flag. Set from
     /// the checked content attribute while not dirty.
     checkedness: bool = false,
     dirty_checkedness: bool = false,
     /// The indeterminate IDL attribute's state.
     indeterminate: bool = false,
-    /// The selection or text entry cursor (§ 4.10.20).
-    selection: form_associated.TextSelection = .{},
-    /// Selection API: this control's has-scheduled-selectionchange-event flag.
-    selectionchange_scheduled: bool = false,
-    /// Select event tasks still queued (form_associated.queueSelectEvent).
-    pending_select_tasks: u32 = 0,
     /// What the legacy-pre-activation behaviour saved for the
-    /// legacy-canceled-activation behaviour.
+    /// legacy-canceled-activation behaviour (`Rest.saved_checked_radio` too).
     saved_checkedness: bool = false,
     saved_indeterminate: bool = false,
-    saved_checked_radio: ?SavedRadio = null,
-    /// An image button's selected coordinate (HTML 4.10.5.1.19).
-    selected_coordinate: [2]i32 = .{ 0, 0 },
+
+    /// What few inputs have. A page writes most of those it makes a type, a value or a check, and its inputs are made as copies of one
+    /// another, so each has the bytes above and only these have a block.
+    const Rest = struct {
+        validation: forms.Validation = .{},
+        labels: form_associated.LabelsCache = .{},
+        /// The last user edit's owned raw text. Null after every script value
+        /// write/reset/type change; also records last-user-edit provenance.
+        editor_text: ?[]u8 = null,
+        bad_input: bool = false,
+        selected_files: ?*runtime.Instance = null,
+        selected_files_generation: u64 = 0,
+        selected_files_realm: ?runtime.Context = null,
+        files_traced: bool = false,
+        files_made_here: bool = false,
+        /// Selection API: this control's has-scheduled-selectionchange-event flag.
+        selectionchange_scheduled: bool = false,
+        /// Select event tasks still queued (form_associated.queueSelectEvent).
+        pending_select_tasks: u32 = 0,
+        saved_checked_radio: ?SavedRadio = null,
+        /// An image button's selected coordinate (HTML 4.10.5.1.19).
+        selected_coordinate: [2]i32 = .{ 0, 0 },
+
+        const none: Rest = .{};
+    };
+
+    /// The rest of the state, to write: made now where the input has none.
+    fn restOf(self: *InternalState) error{OutOfMemory}!*Rest {
+        if (self.rest) |rest| return rest;
+        const rest = try self.allocator.create(Rest);
+        rest.* = .{};
+        self.rest = rest;
+        return rest;
+    }
+
+    /// The rest of the state, to read.
+    inline fn restNow(self: *const InternalState) *const Rest {
+        return self.rest orelse &Rest.none;
+    }
 
     pub fn deinit(self: *InternalState) void {
-        self.validation.deinit(self.allocator);
-        // A labels NodeList a native read made, for an input its Browser's
-        // final sweep reached with no deinit (GH #414); after the element's
-        // own `labels.deinit`, nothing.
-        self.labels.orphaned();
         self.clearEditor();
+        if (self.rest) |rest| {
+            self.rest = null;
+            rest.validation.deinit(self.allocator);
+            // A labels NodeList a native read made, for an input its Browser's
+            // final sweep reached with no deinit (GH #414); after the element's
+            // own `labels.deinit`, nothing.
+            rest.labels.orphaned();
+            self.allocator.destroy(rest);
+        }
         if (self.value) |v| self.allocator.free(v);
         self.value = null;
     }
@@ -280,9 +307,10 @@ pub const InternalState = struct {
     }
 
     fn clearEditor(self: *InternalState) void {
-        if (self.editor_text) |raw| self.allocator.free(raw);
-        self.editor_text = null;
-        self.bad_input = false;
+        const rest = self.rest orelse return;
+        if (rest.editor_text) |raw| self.allocator.free(raw);
+        rest.editor_text = null;
+        rest.bad_input = false;
     }
 };
 
@@ -350,13 +378,13 @@ noinline fn makeState(instance: *runtime.Instance) ?*InternalState {
 }
 
 fn validationState(instance: *runtime.Instance) !*forms.Validation {
-    return &(getInternal(instance) orelse return error.InvalidStateError).validation;
+    return &(try (getInternal(instance) orelse return error.InvalidStateError).restOf()).validation;
 }
 
 fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
     const internal = stateOf(instance);
     const allocator = instance.ctx.allocator;
-    var flags = forms.ValidityFlags{ .customError = !internal.validation.custom_error.isEmpty() };
+    var flags = forms.ValidityFlags{ .customError = !internal.restNow().validation.custom_error.isEmpty() };
     const input_type = typeOf(instance);
     const value = valueIn(instance, input_type) catch return flags;
     defer allocator.free(value);
@@ -387,7 +415,7 @@ fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
         flags.patternMismatch = patternMismatch(instance, input_type, value);
         // HTML 4.10.19.3–4: a dirty value last changed by a user edit,
         // measured in UTF-16 code units. Empty never suffers tooShort.
-        if (internal.editor_text != null) {
+        if (internal.restNow().editor_text != null) {
             const length = form_associated.utf16Length(value);
             const maximum = interfaces.HTMLInputElement.get_maxLength(instance) catch -1;
             const minimum = interfaces.HTMLInputElement.get_minLength(instance) catch -1;
@@ -416,7 +444,7 @@ fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
                 !isIntegral((number - stepBase(instance, input_type)) / step);
         }
     };
-    flags.badInput = input_type == .number and internal.bad_input;
+    flags.badInput = input_type == .number and internal.restNow().bad_input;
     return flags;
 }
 
@@ -482,26 +510,28 @@ fn radioValueMissing(instance: *runtime.Instance) bool {
 }
 
 fn editorText(instance: *runtime.Instance) !runtime.DOMString {
-    if (stateOf(instance).editor_text) |raw| return runtime.DOMString.initDupe(instance.ctx.allocator, raw);
+    if (stateOf(instance).restNow().editor_text) |raw| return runtime.DOMString.initDupe(instance.ctx.allocator, raw);
     return get_value(instance);
 }
 
 fn liveFiles(internal: *const InternalState) ?*runtime.Instance {
-    const files = internal.selected_files orelse return null;
+    const rest = internal.restNow();
+    const files = rest.selected_files orelse return null;
     // Check the saved realm, not a possibly retired Instance's ctx. Keeping
     // cross-realm Instances beyond their realm's teardown is a protocol gap;
     // the traced edge is the normal lifetime, this is only the teardown net.
-    if (internal.files_traced and !(internal.selected_files_realm orelse return null).hasEngine()) return null;
-    return forms.liveChild(files, internal.selected_files_generation);
+    if (rest.files_traced and !(rest.selected_files_realm orelse return null).hasEngine()) return null;
+    return forms.liveChild(files, rest.selected_files_generation);
 }
 
 fn dropFiles(instance: *runtime.Instance, internal: *InternalState) void {
-    const native_child = if (internal.files_made_here and !internal.files_traced) liveFiles(internal) else null;
-    if (internal.files_traced) @import("engine").forgetTracedChild(instance, .{ .name = "files" });
-    internal.selected_files = null;
-    internal.selected_files_realm = null;
-    internal.files_traced = false;
-    internal.files_made_here = false;
+    const rest = internal.rest orelse return;
+    const native_child = if (rest.files_made_here and !rest.files_traced) liveFiles(internal) else null;
+    if (rest.files_traced) @import("engine").forgetTracedChild(instance, .{ .name = "files" });
+    rest.selected_files = null;
+    rest.selected_files_realm = null;
+    rest.files_traced = false;
+    rest.files_made_here = false;
     if (native_child) |child| runtime.Instance.deinit(child);
 }
 
@@ -520,6 +550,7 @@ fn emptySelectedFiles(instance: *runtime.Instance) void {
 fn userEdit(instance: *runtime.Instance, edit: dom.form_controls.UserEdit) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const input_type = typeOf(instance);
+    const rest = try internal.restOf();
     const raw = try internal.allocator.dupe(u8, edit.text);
     errdefer internal.allocator.free(raw);
     // HTML Number state: the UI's text and the sanitized value are separate.
@@ -536,8 +567,8 @@ fn userEdit(instance: *runtime.Instance, edit: dom.form_controls.UserEdit) !void
     dom.style.dynamicStateChanged(instance);
     dom.style.engine.resource_loading.font_loading.controlValueChanged(instance, internal.has_style_state);
     if (dom.inspector_probes.active()) dom.inspector_probes.controlValueChanged(instance);
-    internal.editor_text = raw;
-    internal.bad_input = input_type == .number and raw.len != 0 and empty;
+    rest.editor_text = raw;
+    rest.bad_input = input_type == .number and raw.len != 0 and empty;
     // HTML 4.10.19.3–4: only this non-IDL path records a user edit.
     const previous_selection = internal.selection;
     internal.selection = .{ .start = edit.selection_start, .end = edit.selection_end, .direction = .none };
@@ -603,8 +634,12 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
     // HTMLInputElement::copyNonAttributePropertiesFromElement copies
     // m_valueIfDirty, which holds that value.
     target.value_taken_by_type_change = source.value_taken_by_type_change;
-    if (source.editor_text) |raw| target.editor_text = try target.allocator.dupe(u8, raw);
-    target.bad_input = source.bad_input;
+    const edited = source.restNow();
+    if (edited.editor_text != null or edited.bad_input) {
+        const rest = try target.restOf();
+        if (edited.editor_text) |raw| rest.editor_text = try target.allocator.dupe(u8, raw);
+        rest.bad_input = edited.bad_input;
+    }
     target.checkedness = source.checkedness;
     target.dirty_checkedness = source.dirty_checkedness;
     target.indeterminate = source.indeterminate;
@@ -615,8 +650,10 @@ fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool)
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const internal = madeState(instance) orelse return;
     dropFiles(instance, internal);
-    internal.labels.deinit(instance);
-    if (internal.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
+    if (internal.rest) |rest| {
+        rest.labels.deinit(instance);
+        if (rest.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
+    }
     if (imageOf(instance)) |image| {
         image.deinit();
         ImageButtons.remove(instance);
@@ -629,7 +666,8 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// (dom.plain_teardown.Level.ended_by). False, and nothing done, otherwise.
 fn endState(instance: *runtime.Instance) bool {
     const internal = madeState(instance) orelse return true;
-    if (internal.selected_files != null or internal.files_traced or internal.labels.list != null or internal.labels.traced or internal.validation.validity_traced or internal.has_image) return false;
+    if (internal.has_image) return false;
+    if (internal.rest) |rest| if (rest.selected_files != null or rest.files_traced or rest.labels.list != null or rest.labels.traced or rest.validation.validity_traced) return false;
     deinitOwn(instance);
     return true;
 }
@@ -972,10 +1010,11 @@ fn legacyPreActivation(instance: *runtime.Instance) void {
             internal.indeterminate = false;
         },
         .radio => {
-            internal.saved_checked_radio = if (checkedInGroup(instance)) |checked|
+            const saved: ?SavedRadio = if (checkedInGroup(instance)) |checked|
                 .{ .element = checked, .generation = runtime.SlabAllocator.generationOf(checked) }
             else
                 null;
+            if (saved != null or internal.rest != null) (internal.restOf() catch return).saved_checked_radio = saved;
             internal.saved_checkedness = internal.checkedness;
             internal.dirty_checkedness = true;
             setCheckedness(instance, true);
@@ -996,8 +1035,8 @@ fn legacyCanceledActivation(instance: *runtime.Instance) void {
         .radio => {
             // The remembered button, if it is still in this element's group,
             // is checked again; otherwise this element is unchecked.
-            const saved = internal.saved_checked_radio;
-            internal.saved_checked_radio = null;
+            const saved = internal.restNow().saved_checked_radio;
+            if (internal.rest) |rest| rest.saved_checked_radio = null;
             if (saved) |radio| if (radio.isLive() and inSameGroup(instance, radio.element)) {
                 setCheckedness(radio.element, true);
                 return;
@@ -1050,7 +1089,7 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
             // activated the control while explicitly selecting a coordinate,
             // then set the element's selected coordinate to that coordinate.")
             if (input_type == .image) if (getInternal(instance)) |internal| {
-                internal.selected_coordinate = coordinateOf(event);
+                (internal.restOf() catch return).selected_coordinate = coordinateOf(event);
             };
             if (form_associated.formOwner(instance)) |owner| dom.form_submission.submit(owner, instance, userInvolvement(event)) catch |err| {
                 log.warn("form not submitted: {}", .{err});
@@ -1091,7 +1130,7 @@ fn coordinateOf(event: *runtime.Instance) [2]i32 {
 }
 
 fn selectedCoordinate(instance: *runtime.Instance) [2]i32 {
-    return stateOf(instance).selected_coordinate;
+    return stateOf(instance).restNow().selected_coordinate;
 }
 
 /// An event's "user navigation involvement": "activation" when it is
@@ -1195,7 +1234,7 @@ fn currentValue(instance: *runtime.Instance) ![]u8 {
 /// selection is of "the contents of the text control" - Blink's and WebKit's
 /// inner editor: the-input-element/email-set-value.html, all three browsers).
 fn relevantValueLength(instance: *runtime.Instance) u32 {
-    if (stateOf(instance).editor_text) |raw| return form_associated.utf16Length(raw);
+    if (stateOf(instance).restNow().editor_text) |raw| return form_associated.utf16Length(raw);
     const text = currentValue(instance) catch return 0;
     defer instance.ctx.allocator.free(text);
     return form_associated.utf16Length(text);
@@ -2137,6 +2176,10 @@ pub fn get_files(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     if (liveFiles(internal)) |files| return files;
     const files = try interfaces.FileList.init(instance.ctx.allocator, instance.ctx);
     dropFiles(instance, internal);
+    const rest = internal.restOf() catch |err| {
+        runtime.gc.releaseOwned(files);
+        return err;
+    };
     // The edge before the input names it (lane traceerr1): a list named with
     // no edge would be handed out again and freed by a collection.
     if (instance.ctx.hasEngine()) {
@@ -2144,12 +2187,12 @@ pub fn get_files(instance: *runtime.Instance) anyerror!?*runtime.Instance {
             runtime.gc.releaseOwned(files);
             return err;
         };
-        internal.files_traced = true;
+        rest.files_traced = true;
     }
-    internal.selected_files = files;
-    internal.selected_files_generation = runtime.SlabAllocator.generationOf(files);
-    internal.selected_files_realm = files.ctx;
-    internal.files_made_here = true;
+    rest.selected_files = files;
+    rest.selected_files_generation = runtime.SlabAllocator.generationOf(files);
+    rest.selected_files_realm = files.ctx;
+    rest.files_made_here = true;
     return files;
 }
 
@@ -2355,13 +2398,13 @@ pub fn get_validity(instance: *runtime.Instance) anyerror!*runtime.Instance {
 
 /// Getter for validationMessage
 pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return forms.validationMessage(instance.ctx.allocator, try get_willValidate(instance), constraintFlags(instance), stateOf(instance).validation.custom_error);
+    return forms.validationMessage(instance.ctx.allocator, try get_willValidate(instance), constraintFlags(instance), stateOf(instance).restNow().validation.custom_error);
 }
 
 /// The list of `labels` that has an instance, while it lives: a page's has none (codegen held_results.zig, "Kept objects").
 pub inline fn kept_labels(state: *const State) ?*runtime.Instance {
     const internal = Own.ofState(state) orelse return null;
-    return internal.labels.live();
+    return internal.restNow().labels.live();
 }
 
 /// Whether `labels` is null now, as it is in the Hidden state (codegen held_results.zig, `Kept.may_be_null`).
@@ -2373,7 +2416,7 @@ pub inline fn kept_none_labels(element: *const dom.NodeBase) bool {
 /// Getter for labels: null in the Hidden state, else the element's labels.
 pub fn get_labels(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     if (typeOf(instance) == .hidden) return null;
-    return try (getInternal(instance) orelse return error.InvalidStateError).labels.get(instance);
+    return try (try (getInternal(instance) orelse return error.InvalidStateError).restOf()).labels.get(instance);
 }
 
 /// Getter for capture
@@ -2409,15 +2452,16 @@ pub fn set_files(instance: *runtime.Instance, value: ?*runtime.Instance) anyerro
     if (files.stateAs(interfaces.FileList.State) == null) return error.TypeError;
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (liveFiles(internal) == files) return;
+    const rest = try internal.restOf();
     dropFiles(instance, internal);
     // The edge before the input names it (lane traceerr1).
     if (instance.ctx.hasEngine()) {
         try @import("engine").traceChildChecked(instance, files, .{ .name = "files" });
-        internal.files_traced = true;
+        rest.files_traced = true;
     }
-    internal.selected_files = files;
-    internal.selected_files_generation = runtime.SlabAllocator.generationOf(files);
-    internal.selected_files_realm = files.ctx;
+    rest.selected_files = files;
+    rest.selected_files_generation = runtime.SlabAllocator.generationOf(files);
+    rest.selected_files_realm = files.ctx;
     dom.style.dynamicStateChanged(instance);
 }
 
@@ -2512,12 +2556,12 @@ pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
 
 fn pendingSelectTasks(instance: *runtime.Instance) ?*u32 {
     const internal = getInternal(instance) orelse return null;
-    return &internal.pending_select_tasks;
+    return &(internal.restOf() catch return null).pending_select_tasks;
 }
 
 fn selectionchangeScheduled(instance: *runtime.Instance) ?*bool {
     const internal = getInternal(instance) orelse return null;
-    return &internal.selectionchange_scheduled;
+    return &(internal.restOf() catch return null).selectionchange_scheduled;
 }
 
 /// "Set the selection range": changes queue selectionchange and select.
@@ -2566,7 +2610,7 @@ fn selectionOf(element: *const dom.NodeBase) error{AskGeneric}!form_associated.T
     const input_type = typeIn(element);
     if (!input_type.selectionApplies()) return error.AskGeneric;
     const internal = stateOf(element.instance());
-    const text = internal.editor_text orelse try keptText(element, input_type, if (input_type.valueMode() == .value) internal.value else null);
+    const text = internal.restNow().editor_text orelse try keptText(element, input_type, if (input_type.valueMode() == .value) internal.value else null);
     return internal.selection.clamped(form_associated.utf16Length(text));
 }
 
