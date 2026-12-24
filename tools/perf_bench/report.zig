@@ -157,6 +157,11 @@ pub const Cell = struct {
     /// browser comparison reads cycles beside instructions, and their
     /// quotient, instructions per cycle).
     cycles_per_op: ?f64 = null,
+    /// The instructions and the cycles of one of a run's samples, whatever the
+    /// row's kind (a chain's one page): the median over runs. What the Linux
+    /// page adds up (linux_report.zig `figure`).
+    instr_per_sample: ?f64 = null,
+    cycles_per_sample: ?f64 = null,
     /// The median over runs of the processes the engine's set held at the
     /// workload's last mark.
     processes: ?u32 = null,
@@ -488,6 +493,8 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
     var run_time: std.ArrayList(f64) = .empty;
     var run_instr: std.ArrayList(f64) = .empty;
     var run_cycles: std.ArrayList(f64) = .empty;
+    var sample_instr: std.ArrayList(f64) = .empty;
+    var sample_cycles: std.ArrayList(f64) = .empty;
     var run_steady: std.ArrayList(u64) = .empty;
     var run_peak: std.ArrayList(u64) = .empty;
     var procs: std.ArrayList(u64) = .empty;
@@ -526,6 +533,11 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
                 @floatFromInt(v);
             try run_cycles.append(arena, per);
         }
+        if (r.wall_ms.len > 0) {
+            const samples: f64 = @floatFromInt(r.wall_ms.len);
+            if (r.instructions) |v| try sample_instr.append(arena, @as(f64, @floatFromInt(v)) / samples);
+            if (r.cycles) |v| try sample_cycles.append(arena, @as(f64, @floatFromInt(v)) / samples);
+        }
         // The clock: cycles over CPU time, where the host counts cycles.
         if (r.cycles) |cyc| if (r.cpu_ms) |cpu| if (cpu > 0) try clocks.append(arena, @as(f64, @floatFromInt(cyc)) / (cpu * 1e6));
         if (r.warmup) |wu| {
@@ -563,6 +575,8 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
     c.run_peak = run_peak.items;
     c.instr_per_op = try stats.median(arena, run_instr.items);
     c.cycles_per_op = try stats.median(arena, run_cycles.items);
+    c.instr_per_sample = try stats.median(arena, sample_instr.items);
+    c.cycles_per_sample = try stats.median(arena, sample_cycles.items);
     if (try stats.medianU64(arena, procs.items)) |p| c.processes = @intCast(p);
     c.time_ms = try stats.median(arena, times.items);
     c.spread = try stats.relativeMad(arena, times.items);
@@ -2442,17 +2456,28 @@ fn writeReleaseFast(w: W, arena: Allocator, m: *const Model) !void {
     try w.writeAll("</tbody></table></div></section>\n");
 }
 
-pub fn writeEngines(w: W, arena: Allocator, m: *const Model) !void {
-    try w.writeAll("<section id=\"engines\"><h2>The engines</h2>\n<p>Every engine is pinned: its version and binary hash are in every journal row, and it is launched with exactly these flags (the page&rsquo;s URL and a fresh profile directory added).</p>\n");
+fn writeEngines(w: W, arena: Allocator, m: *const Model) !void {
+    try w.writeAll("<section id=\"engines\"><h2>The engines</h2>\n");
+    try writeEngineTable(w, arena, m, "");
+    try w.writeAll("</section>\n");
+}
+
+/// The engines of the latest round, each with its version, build and launch
+/// flags, under the sentence that says what they are pinned to. `suffix`
+/// follows a round's number where a browser's rows are an earlier one's: the
+/// Linux series' "L", nothing for the macOS one's.
+pub fn writeEngineTable(w: W, arena: Allocator, m: *const Model, suffix: []const u8) !void {
+    try w.writeAll("<p>Every engine is pinned: its version and binary hash are in every journal row, and it is launched with exactly these flags (the page&rsquo;s URL and a fresh profile directory added).</p>\n");
     try w.writeAll("<div class=\"table-wrap\"><table class=\"listing\"><thead><tr><th scope=\"col\">Engine</th><th scope=\"col\">Version</th><th scope=\"col\">Build</th><th scope=\"col\">Launch flags</th></tr></thead><tbody>\n");
+    // The round each engine's rows come from: a browser's rows from an
+    // earlier round stand for this one (`Model.standing`), listed with it.
+    var stood: std.EnumArray(EngineName, ?u32) = .initFill(null);
+    for (std.enums.values(EngineName)) |e| stood.set(e, m.standing(m.latest_round, e));
     var seen: std.ArrayList([]const u8) = .empty;
     for (m.cells) |c| {
         // A gc_bench row's engine is gc_bench, its flags gc_bench's: the
-        // engines here are the ones the pages ran in. A browser's rows from
-        // an earlier round stand for this one (`Model.standing`): listed,
-        // with that round.
-        if (c.kind == .gc_bench) continue;
-        if (c.round != m.latest_round and m.standing(m.latest_round, c.engine) != c.round) continue;
+        // engines here are the ones the pages ran in.
+        if (c.kind == .gc_bench or stood.get(c.engine) != c.round) continue;
         const key = try std.fmt.allocPrint(arena, "{s}/{s}", .{ @tagName(c.engine), c.version });
         if (containsStr(seen.items, key)) continue;
         try seen.append(arena, key);
@@ -2460,7 +2485,7 @@ pub fn writeEngines(w: W, arena: Allocator, m: *const Model) !void {
         try w.print("<tr><th scope=\"row\">{s}</th><td><code>", .{e.name.label()});
         try html.text(w, e.version);
         try w.writeAll("</code>");
-        if (c.round != m.latest_round) try w.print(" (round {d}&rsquo;s rows)", .{c.round});
+        if (c.round != m.latest_round) try w.print(" (round {d}{s}&rsquo;s rows)", .{ c.round, suffix });
         try w.writeAll("</td><td>");
         try html.text(w, e.build);
         if (e.v8) |v8| {
@@ -2483,7 +2508,7 @@ pub fn writeEngines(w: W, arena: Allocator, m: *const Model) !void {
         }
         try w.writeAll("</code></td></tr>\n");
     }
-    try w.writeAll("</tbody></table></div></section>\n");
+    try w.writeAll("</tbody></table></div>");
 }
 
 /// A time in the unit that reads best: ns, us, ms or s.
