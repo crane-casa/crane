@@ -113,7 +113,7 @@ pub const EventKind = enum(u32) {
     /// call on it fails. `detail` a CrashReason.
     crashed = 18,
     /// The document's network has been almost quiet - no more than two of
-    /// its fetches in flight - for 500 ms (CDP lifecycleEvent
+    /// its fetches in flight, its icon's aside - for 500 ms (CDP lifecycleEvent
     /// networkAlmostIdle; GitHub #529). Once for the document's life.
     network_almost_idle = 19,
     /// The document's network has been quiet - none of its fetches in
