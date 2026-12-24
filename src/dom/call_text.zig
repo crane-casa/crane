@@ -47,18 +47,23 @@ pub const Words = extern struct {
     /// `of`, and the bytes copied to `to`. The bytes behind the last one are not touched, on either side.
     pub inline fn copy(noalias to: [*]u8, noalias from: [*]const u8, length: usize) Words {
         const words: Words = .of(from, length);
-        if (length >= 8) {
-            to[0..8].* = @bitCast(words.first);
-            to[length - 8 ..][0..8].* = @bitCast(words.last);
-        } else if (length >= 4) {
-            to[0..4].* = @bitCast(@as(u32, @truncate(words.first)));
-            to[length - 4 ..][0..4].* = @bitCast(@as(u32, @truncate(words.last)));
-        } else if (length != 0) {
-            to[0] = @truncate(words.first);
-            to[length / 2] = @truncate(words.first >> 8);
-            to[length - 1] = @truncate(words.first >> 16);
-        }
+        words.write(to, length);
         return words;
+    }
+
+    /// The bytes they are the words of, `length` of them, written to `to`.
+    pub inline fn write(self: Words, to: [*]u8, length: usize) void {
+        if (length >= 8) {
+            to[0..8].* = @bitCast(self.first);
+            to[length - 8 ..][0..8].* = @bitCast(self.last);
+        } else if (length >= 4) {
+            to[0..4].* = @bitCast(@as(u32, @truncate(self.first)));
+            to[length - 4 ..][0..4].* = @bitCast(@as(u32, @truncate(self.last)));
+        } else if (length != 0) {
+            to[0] = @truncate(self.first);
+            to[length / 2] = @truncate(self.first >> 8);
+            to[length - 1] = @truncate(self.first >> 16);
+        }
     }
 
     pub inline fn same(self: Words, other: Words) bool {
@@ -212,6 +217,19 @@ pub const CallText = extern struct {
 /// leaves it out - `node.getRootNode()` - and the generic callback any other.
 pub const Omitted = enum { omitted };
 
+/// An optional `unsigned long` of a direct member that makes an object, `default` where the call gives none or undefined. A number, and no
+/// `?u32`: that one was put together in memory from two words and read back as one, which the processor waits for.
+pub fn NumberOr(comptime default: u32) type {
+    return enum(u32) {
+        given_none = default,
+        _,
+
+        pub inline fn value(self: @This()) u32 {
+            return @backingInt(self);
+        }
+    };
+}
+
 /// The one argument of a direct member that reads bytes: an ArrayBuffer, or a view of one, whose memory is this agent's alone and which
 /// script cannot resize; any other is the generic callback's. BORROWED until V8 allocates next: the member makes nothing before it is done
 /// with them, and a text it answers with may stand in them.
@@ -225,8 +243,16 @@ pub const CallBytes = struct { bytes: []const u8 };
 ///     pub fn write(self, room: []u8) ?[]const u8        the characters it wrote, or null for the generic callback's to answer
 pub const CallCharacters = struct { characters: []const u8 };
 
-/// The result of a direct member that answers with a new Uint8Array of a copy of these bytes.
-pub const NewBytes = struct { bytes: []const u8 };
+/// The USVString argument of a direct member that reads nothing of it: its result says what the engine, which has the String, makes of it. Any
+/// other value is the generic callback's.
+pub const CallString = struct {};
+/// The second argument of one, a Uint8Array whose memory is this agent's alone and which script cannot resize.
+pub const CallArray = struct {};
+/// What the engine makes of a `CallString`: a new Uint8Array of its UTF-8, the call's result;
+pub const Utf8 = struct {};
+/// or its UTF-8 in the `CallArray`, as many whole code points as there is room for, and a new object that says how many UTF-16 code units
+/// were `read` and how many bytes `written`.
+pub const Utf8Into = struct {};
 
 /// The object a direct member is asked of, for one that needs the object as well as its State: a getter that may have to do the
 /// work of the generic one, which is given the object.

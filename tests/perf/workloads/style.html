@@ -52,4 +52,16 @@ perf.add('style.focus-loop', {
   run(n) { const inputs = this.inputs; for (let i = 0; i < n; i++) inputs[i % inputs.length].focus(); this.sink = document.activeElement === null ? 0 : 1; },
   teardown() { if (document.activeElement) document.activeElement.blur(); },
 });
+// What a script that builds selectors calls for every ID and class it is given, and what one that asks what it may use calls for each
+// component (GitHub #971).
+perf.add('style.css-escape', {
+  ops: 30000,
+  setup() { this.names = ['item-1', 'a.b', '1st', 'md:flex', 'w-1/2', 'title', '-0', 'caf\u00e9']; },
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += CSS.escape(this.names[i & 7]).length; this.sink = k; },
+});
+perf.add('style.css-supports', {
+  ops: 30000,
+  setup() { this.asked = [['display', 'grid'], ['color', 'oklch(50% 0.1 20)'], ['position', 'sticky'], ['--x', '1'], ['gap', '1px'], ['width', 'fit-content'], ['display', 'nothing'], ['inset', '0']]; },
+  run(n) { let k = 0; for (let i = 0; i < n; i++) { const one = this.asked[i & 7]; if (CSS.supports(one[0], one[1])) k++; } this.sink = k; },
+});
 </script>

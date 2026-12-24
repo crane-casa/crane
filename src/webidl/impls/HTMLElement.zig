@@ -26,6 +26,7 @@ const dom = @import("dom");
 // An element's attributes and local name, read in place (dom.element_data,
 // which Element installs); written through dom.element_attributes.
 const element_data = dom.element_data;
+const measured = @import("html").layout_reads.measured;
 
 pub const State = HTMLElement.State;
 
@@ -396,9 +397,7 @@ pub fn get_scrollParent(instance: *runtime.Instance) anyerror!?*runtime.Instance
 pub fn get_offsetParent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return null;
-    const parent = dom.layout_source.nodeOf(instance, box.offset_parent) orelse return null;
-    return dom.retarget.retargetAgainst(parent, instance);
+    return offsetParentOf(instance);
 }
 
 /// Getter for offsetTop (CSSOM View 7): the border edge's y relative to the
@@ -408,8 +407,7 @@ pub fn get_offsetParent(instance: *runtime.Instance) anyerror!?*runtime.Instance
 pub fn get_offsetTop(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
-    return rounded(box.offset.y);
+    return offsetFrom(instance, .y);
 }
 
 /// Getter for offsetLeft (CSSOM View 7): as offsetTop, for the left edge.
@@ -417,8 +415,7 @@ pub fn get_offsetTop(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetLeft(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
-    return rounded(box.offset.x);
+    return offsetFrom(instance, .x);
 }
 
 /// Getter for offsetWidth (CSSOM View 7): the border boxes' bounding box.
@@ -426,9 +423,7 @@ pub fn get_offsetLeft(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its size alone: no position or offsetParent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return rounded(size.offset.width);
+    return offsetSize(instance, .width);
 }
 
 /// Getter for offsetHeight (CSSOM View 7): as offsetWidth.
@@ -436,9 +431,49 @@ pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_offsetHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its size alone: no position or offsetParent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return rounded(size.offset.height);
+    return offsetSize(instance, .height);
+}
+
+fn offsetParentOf(instance: *runtime.Instance) ?*runtime.Instance {
+    const box = @import("html").layout_reads.layoutBox(instance) orelse return null;
+    const parent = dom.layout_source.nodeOf(instance, box.offset_parent) orelse return null;
+    return dom.retarget.retargetAgainst(parent, instance);
+}
+
+/// Where the border edge is from the offsetParent, the renderer's; 0 with no box.
+fn offsetFrom(instance: *runtime.Instance, comptime axis: enum { x, y }) i32 {
+    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
+    return rounded(@field(box.offset, @tagName(axis)));
+}
+
+/// A size of the border box, the renderer's; 0 with no box. It alone: no
+/// position or offsetParent (GitHub #585).
+fn offsetSize(instance: *runtime.Instance, comptime size: enum { width, height }) i32 {
+    const box = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return rounded(@field(box.offset, @tagName(size)));
+}
+
+// The same as direct members (codegen/direct_members.zig).
+
+pub fn direct_offsetParent(element: *const dom.NodeBase) error{AskGeneric}!?*const dom.NodeBase {
+    const parent = offsetParentOf(try measured(element)) orelse return null;
+    return dom.node_base.ofState(parent.state);
+}
+
+pub fn direct_offsetTop(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return offsetFrom(try measured(element), .y);
+}
+
+pub fn direct_offsetLeft(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return offsetFrom(try measured(element), .x);
+}
+
+pub fn direct_offsetWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return offsetSize(try measured(element), .width);
+}
+
+pub fn direct_offsetHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return offsetSize(try measured(element), .height);
 }
 
 /// A CSS px value as a long: rounded to the nearest, as Blink's
@@ -593,6 +628,14 @@ pub fn call_togglePopover(instance: *runtime.Instance, options: webidl.Opt(typed
     return @import("html").popover.toggleMethod(instance, force, source);
 }
 
+/// `click()`, a direct member (codegen direct_members.zig): its steps run script, in the bracket that `script` opens.
+pub fn direct_click(node: *dom.NodeBase, script: anytype) error{AskGeneric}!void {
+    const algorithm = script.enter();
+    defer script.leave(algorithm);
+    // It has no error of its own: what a listener throws is reported.
+    call_click(node.instance()) catch {};
+}
+
 /// Operation: click
 /// Spec: https://html.spec.whatwg.org/multipage/interaction.html#dom-click
 pub fn call_click(instance: *runtime.Instance) anyerror!void {
@@ -626,16 +669,8 @@ fn fireSyntheticPointerEvent(target: *runtime.Instance, comptime event_type: []c
         const document = (interfaces.Node.get_ownerDocument(target) catch null) orelse break :blk null;
         break :blk interfaces.Document.get_defaultView(document) catch null;
     };
-    // Steps 3-4: bubbles, cancelable, composed; step 7: view.
-    const init_dict: dictionaries.PointerEventInit = .{ .base = .{ .base = .{ .base = .{
-        .base = .{ .bubbles = true, .cancelable = true, .composed = true },
-        .view = view,
-    } } } };
-    const event = interfaces.PointerEvent.call_constructor(
-        target.ctx,
-        runtime.DOMString.initInterned(event_type),
-        webidl.Opt(dictionaries.PointerEventInit).passed(init_dict),
-    ) catch return;
+    // Steps 1 to 8.
+    const event = dom.event_construction.newSyntheticPointerEvent(target.ctx, event_type, view) catch return;
     // A listener can keep the event; otherwise it is done after dispatch.
     const generation = runtime.SlabAllocator.generationOf(event);
     defer event.releaseIfUnwrapped(generation);

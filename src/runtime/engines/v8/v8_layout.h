@@ -14,6 +14,7 @@
 // One entry a line; `value` is a decimal or 0x integer.
 
 // v8-function-callback.h, FunctionCallbackInfo<T>: indexes into values_, eight bytes each.
+CRANE_V8_FRAME(new_target_index, -1, kNewTargetIndex)
 CRANE_V8_FRAME(argc_index, 0, kArgcIndex)
 CRANE_V8_FRAME(frame_type_index, 2, kFrameTypeIndex)
 CRANE_V8_FRAME(isolate_index, 5, kIsolateIndex)
@@ -66,6 +67,14 @@ CRANE_V8_LAYOUT(string_representation_mask, 0x0f, internal::Internals::kStringRe
 CRANE_V8_LAYOUT(string_sequential_one_byte, 0x08, internal::Internals::kStringEncodingMask)
 CRANE_V8_LAYOUT(string_length_offset, 8, internal::Internals::kStringResourceOffset - internal::kApiInt32Size)
 CRANE_V8_LAYOUT(string_characters_offset, 12, internal::Internals::kStringResourceOffset)
+
+// A String that is two others, one behind the other, until somebody reads it flat: what `'row ' + i` makes from 13
+// characters on (V8's ConsString, src/objects/string.h). Its representation is 1 beside the encoding's bit, which no public
+// header names, and the two stand where a sequential String has its characters. Every build with Debug modules compares the
+// text read from the two with the API's own (string_caches.zig, compareArgument).
+CRANE_V8_LAYOUT(string_pair_one_byte, 0x09, internal::Internals::kStringEncodingMask | 1)
+CRANE_V8_LAYOUT(string_pair_first_offset, 12, internal::Internals::kStringResourceOffset)
+CRANE_V8_LAYOUT(string_pair_second_offset, 16, internal::Internals::kStringResourceOffset + internal::kApiTaggedSize)
 
 // v8-fast-api-calls.h, FastApiCallbackOptions: what V8's optimized code hands a fast call beside its arguments.
 CRANE_V8_LAYOUT(fast_options_isolate_offset, 0, offsetof(FastApiCallbackOptions, isolate))

@@ -21,7 +21,15 @@ pub fn resolve(length: LayoutLength, basis: ?f64) ?f64 {
     if (length.kind != .length) return null;
     if (!length.has_percent) return length.px;
     const b = basis orelse return null;
-    return length.px + length.percent * b / 100;
+    return bounded(length.px + length.percent * b / 100);
+}
+
+/// A length that the layout makes - a percentage's, one from a ratio, a line's
+/// height - no longer than the longest there is (platform.max_layout_length): a
+/// percentage of a percentage grows without an end, and infinity less infinity
+/// is no number.
+pub inline fn bounded(length: f64) f64 {
+    return @min(@max(length, -platform.max_layout_length), platform.max_layout_length);
 }
 
 /// `resolve`, with `fallback` where it has no value.
@@ -79,7 +87,7 @@ pub fn clamp(value: f64, min_value: LayoutLength, max_value: LayoutLength, basis
 pub fn lineHeight(style: *const LayoutStyle, font: text_metrics.Font) f64 {
     return switch (style.line_height.kind) {
         .normal => font.normalLineHeight(),
-        .number => style.line_height.value * style.font_size,
+        .number => bounded(style.line_height.value * style.font_size),
         .length => style.line_height.value,
     };
 }
@@ -107,6 +115,15 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
         if (!std.mem.eql(u8, x[r.start..r.end], y[r.start..r.end])) return false;
     }
     return true;
+}
+
+/// The first value that tells two styles apart, for the message of a check that
+/// found them so.
+pub fn firstDifference(a: *const LayoutStyle, b: *const LayoutStyle) []const u8 {
+    inline for (@typeInfo(LayoutStyle).@"struct".field_names) |name| {
+        if (!std.meta.eql(@field(a, name), @field(b, name))) return name;
+    }
+    return "nothing";
 }
 
 /// A hash of the values `sameStyle` compares: equal styles hash alike.
@@ -169,6 +186,11 @@ test "a percentage resolves against its basis; against none it is auto" {
     try testing.expectEqual(@as(?f64, null), resolve(.{}, 200));
     try testing.expect(isAuto(LayoutLength.percentage(50), null));
     try testing.expect(!isAuto(LayoutLength.fixed(0), null));
+}
+
+test "a percentage is no longer than the longest length" {
+    try testing.expectEqual(@as(?f64, platform.max_layout_length), resolve(LayoutLength.percentage(platform.max_layout_length), platform.max_layout_length));
+    try testing.expectEqual(@as(?f64, -platform.max_layout_length), resolve(LayoutLength.percentage(-1000), platform.max_layout_length));
 }
 
 test "min wins over max, each after box-sizing" {

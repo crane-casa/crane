@@ -130,8 +130,7 @@ test "GH321: telling the engine the same storage twice adds nothing, and an obje
 
     // A list only native code has, filled before any wrapper is made.
     const document = try fixture.platformObject(page.realm, "document");
-    const bare = try interfaces.HTMLCollection.init(runtime.allocatorOf(document), page.realm);
-    try dom.live_collections.elementsWithQualifiedName(bare, document, "b");
+    const bare = try dom.live_collections.newCollection(document, .{ .qualified_name = "b" });
     try testing.expectEqual(@as(u32, nodes), try interfaces.HTMLCollection.get_length(bare));
     engine.instanceStorageChanged(bare);
     try testing.expectEqual(held, try figure());

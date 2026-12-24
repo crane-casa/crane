@@ -41,8 +41,16 @@ pub const ImplError = error{
 
 /// Internal state wraps Fetch InternalResponse
 pub const InternalState = struct {
+    /// In the object's own State (runtime.OwnState): `response` may name `own` there.
+    pub const embedded_in_state = true;
+    /// Its wrapper's place for its Headers' (codegen same_object_children.zig, `in_fields`).
+    pub const traced_fields: u8 = 1;
+
     allocator: std.mem.Allocator,
+    /// This's response: `own`, until it takes another - fetch()'s, a clone's - which it owns from then on (`adopt`).
     response: *InternalResponse,
+    /// The response that a Response object is made with.
+    own: InternalResponse,
     /// The guard of this object's Headers: "response" for a Response script
     /// constructs, "immutable" for one fetch() creates.
     headers_guard: fetch.internal.HeaderGuard = .response,
@@ -65,7 +73,36 @@ pub const InternalState = struct {
         if (runtime.SlabAllocator.generationOf(signal) != self.signal_generation) return null;
         return signal;
     }
+
+    /// `response` is this's response from here, and its to free.
+    fn adopt(self: *InternalState, response: *InternalResponse) void {
+        self.endResponse();
+        self.response = response;
+    }
+
+    fn endResponse(self: *InternalState) void {
+        if (self.response == &self.own) self.own.release() else self.response.deinit();
+    }
+
+    /// runtime.VTable.ends_plainly: the response is the one it was made with, and holds nothing; it has no body and no stream of one, and
+    /// follows no signal.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "body", "cached_headers", "cached_headers_generation" });
+            runtime.endKnowsFields(InternalState, &.{ "allocator", "response", "own", "headers_guard", "body_pin", "signal", "signal_generation", "signal_pin" });
+            runtime.endKnowsFields(InternalResponse, &.{ "allocator", "response_type", "network_error_cause", "net_error", "http_version", "aborted", "url_list", "status", "status_message", "header_list", "body", "cache_state", "cors_exposed_header_name_list", "range_requested", "request_includes_credentials", "timing_allow_passed", "body_info", "service_worker_timing_info", "redirect_taint", "internal" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return state.own.body == null and self.signal == null and self.response == &self.own and self.own.holdsNothing();
+    }
 };
+
+const Own = runtime.OwnState(State, InternalState);
+
+/// The internal state of `instance`, a Response object that is here.
+inline fn internalOf(instance: *runtime.Instance) *InternalState {
+    return Own.get(instance).?;
+}
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
@@ -110,61 +147,16 @@ fn bodyConsume(instance: *runtime.Instance, method: @import("dom").fetch_objects
     return consumeThroughStream(instance, fb_method);
 }
 
-/// Initialize instance
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-
-    const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
-
-    const response = try InternalResponse.init(allocator);
-    errdefer response.deinit();
-
-    internal.* = .{
-        .allocator = allocator,
-        .response = response,
-    };
-
-    const state = instance.getState(StateType);
-    state.own._internal = internal;
-
-    return instance;
-}
-
-/// Create a Response from an existing InternalResponse
-/// This is used by fetch() to wrap the result in a WebIDL Response
-pub fn fromInternalResponse(
-    allocator: std.mem.Allocator,
-    response: *InternalResponse,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, State, &Response.vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-
-    const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
-
-    internal.* = .{
-        .allocator = allocator,
-        .response = response,
-    };
-
-    const state = instance.getState(State);
-    state.own._internal = internal;
-
-    return instance;
+/// Response's own construction steps: a new response, its headers' guard "response". The generated chain made the object.
+pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = args;
+    const internal = Own.createFor(StateType, instance);
+    internal.* = .{ .allocator = allocator, .response = &internal.own, .own = .new(allocator) };
 }
 
 /// dom.fetch_objects: a Response object's response. Borrowed.
 fn responseOf(response_object: *runtime.Instance) ?*anyopaque {
-    const state = response_object.stateAs(State) orelse return null;
-    const internal = state.own._internal orelse return null;
+    const internal = Own.get(response_object) orelse return null;
     return @ptrCast(internal.response);
 }
 
@@ -172,10 +164,8 @@ fn responseOf(response_object: *runtime.Instance) ?*anyopaque {
 /// Response object just made: its response becomes `response`, which it now
 /// owns, and its headers' guard `guard`.
 fn adoptResponse(response_object: *runtime.Instance, response: *anyopaque, guard: @import("dom").fetch_objects.Guard) void {
-    const state = response_object.stateAs(State) orelse return;
-    const internal = state.own._internal orelse return;
-    internal.response.deinit();
-    internal.response = @ptrCast(@alignCast(response));
+    const internal = Own.get(response_object) orelse return;
+    internal.adopt(@ptrCast(@alignCast(response)));
     internal.headers_guard = switch (guard) {
         .immutable => .immutable,
         .request => .request,
@@ -191,10 +181,8 @@ fn adoptResponse(response_object: *runtime.Instance, response: *anyopaque, guard
 /// 1. Calling this deinit function (via vtable.deinit)
 /// 2. Freeing the Instance handle back to the SlabAllocator
 /// Calling Instance.deinit from here would cause infinite recursion.
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        const allocator = internal.allocator;
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    if (Own.get(instance)) |internal| {
         // No Headers object can be alive here: a live one pins this response,
         // because its list is `response.header_list` below (Headers.zig,
         // InternalState.Owner). At context teardown the order is arbitrary,
@@ -213,8 +201,8 @@ pub fn deinit(instance: *runtime.Instance) void {
         // terminateGroup, sweep), whatever became of their readers.
         if (internal.response.body) |body| body.ownerCollected();
         if (internal.response.internal) |inner| if (inner.body) |body| body.ownerCollected();
-        internal.response.deinit();
-        allocator.destroy(internal);
+        internal.endResponse();
+        Own.remove(instance);
     }
     // NOTE: Do NOT call runtime.Instance.deinit(instance) here!
     // The GC integration layer handles slab freeing after this returns.
@@ -231,8 +219,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// its ConsumeBody rejects with the abort reason once the signal is aborted,
 /// before the bodyUsed check - which is what `consumeThroughStream` does.
 fn followSignal(response_object: *runtime.Instance, signal: *runtime.Instance) void {
-    const state = response_object.stateAs(State) orelse return;
-    const internal = state.own._internal orelse return;
+    const internal = Own.get(response_object) orelse return;
     if (internal.signal != null) return;
     // The edge first (lane traceerr1): a signal the response could not keep
     // is not followed - as a signal whose algorithm could not be added.
@@ -253,7 +240,7 @@ fn signalAborted(context: *anyopaque) void {
     const instance: *runtime.Instance = @ptrCast(@alignCast(context));
     const state = instance.stateAs(State) orelse return;
     if (state.own.body) |stream| errorWithAbortReason(instance, stream);
-    const internal = state.own._internal orelse return;
+    const internal = Own.get(instance) orelse return;
     const body = internal.response.body orelse return;
     if (body.reading == null) return;
     const realm = js.Realm.of(instance) catch return;
@@ -264,7 +251,7 @@ fn signalAborted(context: *anyopaque) void {
 
 /// The followed signal's abort reason, owned, once it is aborted.
 fn abortReason(instance: *runtime.Instance, realm: js.Realm) ?js.Value {
-    const internal = instance.getState(State).own._internal orelse return null;
+    const internal = Own.get(instance) orelse return null;
     const signal = internal.liveSignal() orelse return null;
     if (!(interfaces.AbortSignal.get_aborted(signal) catch false)) return null;
     // The getter's result is a hold of ours; the Value takes its own.
@@ -294,7 +281,7 @@ fn errorWithAbortReason(instance: *runtime.Instance, stream: *runtime.Instance) 
 pub fn call_constructor(instance: *runtime.Instance, body: webidl.Opt(?typedefs.BodyInit), init_data: webidl.Opt(dictionaries.ResponseInit)) !void {
     // 1-2. This's response is a new response, its headers a new Headers
     //      with guard "response" (init, InternalState.headers_guard).
-    const internal = instance.getState(State).own._internal.?;
+    const internal = internalOf(instance);
 
     // 3-4. Let bodyWithType be null; if body is non-null, set it to the
     //      result of extracting body.
@@ -315,7 +302,7 @@ pub fn call_constructor(instance: *runtime.Instance, body: webidl.Opt(?typedefs.
 /// body with type, whose body this takes.
 fn initializeResponse(instance: *runtime.Instance, init_dict: dictionaries.ResponseInit, body: ?*fetch_body.Extracted) !void {
     const state = instance.getState(State);
-    const internal = state.own._internal.?;
+    const internal = internalOf(instance);
 
     // 1. If init["status"] is not in the range 200 to 599, inclusive, then
     //    throw a RangeError.
@@ -387,9 +374,8 @@ pub fn call_static_error(instance: *runtime.Instance) anyerror!*runtime.Instance
     const ctx = engine.currentRealm() orelse instance.ctx;
     const allocator = ctx.allocator;
 
-    const error_instance = try init(allocator, State, &Response.vtable, ctx);
-    const error_state = error_instance.getState(State);
-    const internal = error_state.own._internal.?;
+    const error_instance = try Response.init(allocator, ctx);
+    const internal = internalOf(error_instance);
 
     internal.response.response_type = .@"error";
     internal.response.status = 0;
@@ -428,10 +414,9 @@ pub fn call_static_redirect(instance: *runtime.Instance, url: runtime.USVString,
     }
 
     // Steps 4-5: create the response with an immutable guard, then set status.
-    const redirect_instance = try init(allocator, State, &Response.vtable, ctx);
+    const redirect_instance = try Response.init(allocator, ctx);
     errdefer runtime.Instance.deinit(redirect_instance);
-    const redirect_state = redirect_instance.getState(State);
-    const internal = redirect_state.own._internal.?;
+    const internal = internalOf(redirect_instance);
 
     internal.response.status = status_val;
     internal.headers_guard = .immutable;
@@ -488,7 +473,7 @@ pub fn call_static_json(instance: *runtime.Instance, data: runtime.JSValue, init
 
     // 3. Let responseObject be the result of creating a Response object,
     //    given a new response, "response", and the current realm.
-    const response_object = try init(allocator, State, &Response.vtable, realm);
+    const response_object = try Response.init(allocator, realm);
     // Until it is returned, this step is its only owner: a failed step 4
     // frees it whole (see call_constructor).
     errdefer runtime.gc.releaseOwned(response_object);
@@ -507,7 +492,7 @@ pub fn call_static_json(instance: *runtime.Instance, data: runtime.JSValue, init
 // script, and dom.direct_getter copies it for a native caller.
 
 fn responseIn(state: *const State) *const InternalResponse {
-    return state.own._internal.?.response;
+    return Own.ofState(state).?.response;
 }
 
 pub fn direct_type(response: *const State) enums.ResponseType {
@@ -555,8 +540,7 @@ pub fn direct_statusText(response: *const State) []const u8 {
 }
 
 pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
+    const internal = internalOf(instance);
 
     // Only reached when the generated getter's `cached_headers` is empty - it
     // is the one cache ([SameObject]). A second cache here used to hold the
@@ -576,8 +560,7 @@ pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// clone() - Clones the Response
 /// Spec: https://fetch.spec.whatwg.org/#dom-response-clone
 pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
+    const internal = internalOf(instance);
 
     // Step 1: If this is unusable, throw TypeError
     if (isUnusable(instance)) return error.TypeError;
@@ -587,18 +570,16 @@ pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // copy of what arrives.
     try fetch_body.takeBackStream(bodyOwner(instance).?);
     const cloned_response = try internal.response.clone();
-    errdefer cloned_response.deinit();
 
     // Step 3: Create new Response instance with cloned response
-    const cloned_instance = try init(internal.allocator, State, &Response.vtable, instance.ctx);
-    errdefer deinit(cloned_instance);
-
-    const cloned_state = cloned_instance.getState(State);
-    const cloned_internal = cloned_state.own._internal.?;
-
-    // Replace default response with cloned one
-    cloned_internal.response.deinit();
-    cloned_internal.response = cloned_response;
+    const cloned_instance = Response.init(internal.allocator, instance.ctx) catch |err| {
+        cloned_response.deinit();
+        return err;
+    };
+    // It owns the cloned response from here, and until it is returned this step is its only owner.
+    errdefer runtime.gc.releaseOwned(cloned_instance);
+    const cloned_internal = internalOf(cloned_instance);
+    cloned_internal.adopt(cloned_response);
     cloned_internal.headers_guard = internal.headers_guard;
 
     // A body that is script's own stream: "clone a body" steps 1-3 - tee the
@@ -622,7 +603,7 @@ const body_kind = fetch_body.Owner.Kind{
 /// This Response as the Body mixin's steps see it.
 fn bodyOwner(instance: *runtime.Instance) ?fetch_body.Owner {
     const state = instance.stateAs(State) orelse return null;
-    const internal = state.own._internal orelse return null;
+    const internal = Own.get(instance) orelse return null;
     return .{
         .instance = instance,
         .stream = &state.own.body,
@@ -634,7 +615,7 @@ fn bodyOwner(instance: *runtime.Instance) ?fetch_body.Owner {
 
 /// blob()'s and formData()'s steps on this Response's body's `bytes`.
 fn packageSteps(instance: *runtime.Instance, method: fetch_body.Method, bytes: []const u8) anyerror!*runtime.Instance {
-    const internal = instance.getState(State).own._internal.?;
+    const internal = internalOf(instance);
     const allocator = internal.allocator;
     switch (method) {
         .blob => return fetch_body.blobOfBytes(instance.ctx, &internal.response.header_list, bytes),
@@ -688,8 +669,7 @@ pub const ResponseData = struct {
 
 /// Get response data for cache storage
 pub fn getResponseData(instance: *runtime.Instance) ResponseData {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return .{
+    const internal = Own.get(instance) orelse return .{
         .status = 200,
         .status_text = "OK",
         .body = null,

@@ -5,8 +5,9 @@
 //! - to whoever still names it, it is freed: its slot reads dead, its words and its State read as a freed block's, in a
 //!   heap that zeroes and in one that poisons; no walk and no count knows it;
 //! - a free of it is a double free and is named one; a write into it is found when it is issued;
-//! - it is not issued while it is young: the newest are never, however often one is asked for; past that a draw says
-//!   which run of them goes, and its nodes go one after another;
+//! - it is not issued while it is young: the newest are never, however often one is asked for; past that they go one after
+//!   another, backwards from where a draw says;
+//! - the objects of a run get their generations in one step, each its own;
 //! - never more stay than were made, none when all would be too young, and what is not taken goes at the next safe point;
 //! - once it is let go of, what its maker made before that leaves nothing in it;
 //! - however their objects died, what waits is issued side by side in memory: put back into the order of its addresses, one
@@ -265,43 +266,65 @@ test "node650: a write into storage that waits is found when it is issued, and t
     }
 }
 
-test "node650: the newest are never issued, and past their least age a draw says which run of them goes" {
+test "node650: the newest are never issued, and past their least age they go one after another, from where a draw says" {
+    var starts: std.AutoHashMapUnmanaged(usize, void) = .empty;
+    defer starts.deinit(testing.allocator);
+    const many = 24;
+    for (0..many) |_| {
+        var case: Case = undefined;
+        try case.start(heap.Config.production);
+        defer case.end();
+        const young = case.dead.leastAge();
+        try testing.expect(young >= 512 and young * (@sizeOf(State) + SlabAllocator.slot_bytes) >= 128 * 1024 - 256);
+
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        _ = case.free(&made);
+        var place: std.AutoHashMapUnmanaged(usize, usize) = .empty;
+        defer place.deinit(testing.allocator);
+        for (made, 0..) |inst, i| try place.put(testing.allocator, @intFromPtr(inst), i);
+
+        var more: [plenty + 100]*runtime.Instance = undefined;
+        const again = (plenty - young) / DeadStorage.run_length * DeadStorage.run_length;
+        try testing.expectEqual(@as(usize, again), try case.make(&more));
+        try starts.put(testing.allocator, place.get(@intFromPtr(more[0])).?, {});
+        // The one that died before it follows each, and the last that may go the first of all: each once, and none of the newest.
+        for (more[0 .. again - 1], more[1..again]) |inst, after| {
+            const at = place.get(@intFromPtr(inst)).?;
+            try testing.expectEqual(if (at == 0) again - 1 else at - 1, place.get(@intFromPtr(after)).?);
+        }
+        // Nor do the heap's own fresh blocks come from what waits.
+        for (more[again..]) |inst| try testing.expect(!place.contains(@intFromPtr(inst)));
+    }
+    // Of two hundred places to begin at, not the same few.
+    try testing.expect(starts.count() > many / 2);
+}
+
+test "node650: the objects of a run have their generations from one add, each its own" {
     var case: Case = undefined;
     try case.start(heap.Config.production);
     defer case.end();
-    const young = case.dead.leastAge();
-    try testing.expect(young >= 512 and young * (@sizeOf(State) + SlabAllocator.slot_bytes) >= 128 * 1024 - 256);
-
+    const slab = &case.scope.slab;
+    const run = DeadStorage.run_length;
     var made: [plenty]*runtime.Instance = undefined;
     _ = try case.make(&made);
     _ = case.free(&made);
-    var place: std.AutoHashMapUnmanaged(usize, usize) = .empty;
-    defer place.deinit(testing.allocator);
-    for (made, 0..) |inst, i| try place.put(testing.allocator, @intFromPtr(inst), i);
-
-    var more: [plenty + 100]*runtime.Instance = undefined;
-    const run = DeadStorage.run_length;
-    const runs = (plenty - young) / run;
-    const again = runs * run;
-    try testing.expectEqual(@as(usize, again), try case.make(&more));
-    var seen: std.AutoHashMapUnmanaged(usize, void) = .empty;
+    var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
     defer seen.deinit(testing.allocator);
-    var falls: usize = 0;
-    for (more[0..again], 0..) |inst, i| {
-        // Each once, and none of the newest.
-        try testing.expect(!(try seen.getOrPut(testing.allocator, @intFromPtr(inst))).found_existing);
-        const at = place.get(@intFromPtr(inst)).?;
-        try testing.expect(at < plenty - young);
-        if (i == 0) continue;
-        const before = place.get(@intFromPtr(more[i - 1])).?;
-        // Those that died one after another, one after another.
-        if (i % run != 0) try testing.expectEqual(before - 1, at) else if (before > at) falls += 1;
+    for (0..3) |_| {
+        const first = slab.generationNow();
+        for (0..run) |_| {
+            const generation = SlabAllocator.generationOf(case.dead.take(State).?);
+            // Taken with the run: one that begins a callback meanwhile sees them all as made before it.
+            try testing.expect(generation >= first and generation < first + run);
+            try testing.expectEqual(first + run, slab.generationNow());
+            try testing.expect(!(try seen.getOrPut(testing.allocator, generation)).found_existing);
+        }
+        // One that the heap makes between two runs.
+        const other = try slab.allocWithState(&vtable, State);
+        try testing.expectEqual(first + run, SlabAllocator.generationOf(other));
+        SlabAllocator.freeWithState(other, @sizeOf(State), @alignOf(State));
     }
-    // In order of their deaths, or in the reverse of it, every step from a run to the next would go one way.
-    const steps = runs - 1;
-    try testing.expect(falls > steps / 4 and falls < steps * 3 / 4);
-    // Nor do the heap's own fresh blocks come from what waits.
-    for (more[again..]) |inst| try testing.expect(!place.contains(@intFromPtr(inst)));
 }
 
 /// Of a thousand neighbours among `made`, how many are side by side in memory: on one page or on two that meet.
@@ -354,8 +377,8 @@ test "node650: storage is put in order one safe point in eight at most" {
     try testing.expectEqual(null, case.engine.takeViolation());
 }
 
-test "node650: what is left of each run when the storage goes, the one under way and the one drawn after it among them, goes once" {
-    // Up to a run and a half taken, with and without older runs a draw is not among yet.
+test "node650: what is left of each run when the storage goes, the one under way and the one after it among them, goes once" {
+    // Up to two runs and a half taken, with and without older runs behind them.
     for ([_]usize{ 0, 1, 15, 16, 17, 40 }) |taken| for ([_]usize{ 1000, 1100, plenty }) |many| {
         var case: Case = undefined;
         try case.start(heap.Config.debug_default);

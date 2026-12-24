@@ -231,4 +231,30 @@ pub const DOMStringMap = struct {
             return error.NotImplemented;
         }
     }
+
+    /// This interface's members for an object with no native half that a node
+    /// keeps (codegen held_results.zig, "Kept objects"; engines/v8
+    /// held_objects.zig): functions of the node.
+    pub const kept = struct {
+        /// The number of the kind of object this is a view of.
+        pub const kept_view = 4;
+        pub const Meta = DOMStringMap.Meta;
+        pub const State = DOMStringMap.State;
+        pub const implemented = DOMStringMap.implemented;
+        pub const call_getter = DOMStringMapImpl.kept_call_getter;
+        pub const call_setter = runtime.CEReactions.reacting(DOMStringMapImpl.kept_call_setter);
+        pub const call_deleter = runtime.CEReactions.reacting(DOMStringMapImpl.kept_call_deleter);
+        pub const getSupportedPropertyNames = DOMStringMapImpl.kept_getSupportedPropertyNames;
+        pub const direct_getter = if (@hasDecl(DOMStringMapImpl, "kept_direct_getter")) DOMStringMapImpl.kept_direct_getter else {};
+        pub const direct_setter = if (@hasDecl(DOMStringMapImpl, "kept_direct_setter")) DOMStringMapImpl.kept_direct_setter else {};
+
+        /// HTML [CEReactions]: as the interface's `ce_reactions`.
+        pub const ce_reactions = .{
+            "call_setter",
+            "call_deleter",
+        };
+    };
+
+    /// The views of kept objects above, each a kind of its own.
+    pub const kept_views = .{kept};
 };

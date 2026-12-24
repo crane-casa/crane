@@ -104,8 +104,10 @@ fn hoverBoundaryOrder() !void {
     );
     input.pointerMove(&pointer, b, .{});
     try page.run(
-        \\const expected = ['pointerout', 'pointerleave', 'mouseout', 'mouseleave',
-        \\  'pointerover', 'pointerenter', 'mouseover', 'mouseenter']
+        \\// All of the pointer's, then the mouse's (Blink's PointerEventManager::SendMouseAndPointerBoundaryEvents, Gecko's
+        \\// EventStateManager::GenerateMouseEnterExit).
+        \\const expected = ['pointerout', 'pointerleave', 'pointerover', 'pointerenter',
+        \\  'mouseout', 'mouseleave', 'mouseover', 'mouseenter']
         \\  .map(type => type + ':false:true').join(',');
         \\if (cp1BoundaryLog.join(',') !== expected)
         \\  throw new Error('hover boundary ordering: ' + cp1BoundaryLog.join(','));

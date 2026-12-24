@@ -346,8 +346,8 @@ test "a hold its owner releases after the agent's end reads empty and is release
     }
 }
 
-// A node that keeps values for script (a listener, a registered observer) must
-// keep its wrapper through young-generation collections: the walk that traces
+// A node that keeps values for script (a listener, a registered observer) and is
+// below another must keep its wrapper through young-generation collections: the walk that traces
 // those values enters held subtrees only, and a node whose unmodified wrapper
 // a scavenge dropped is not held. The first trace-time build (e1c26d48d) marked
 // such a node's wrapper with a private property - and, for a node with no
@@ -422,7 +422,7 @@ test "a listener's node keeps its wrapper through young collections, and its lis
     try testing.expectEqualStrings("200", fired);
 }
 
-test "a node marked before it had a wrapper gets one young collections keep" {
+test "a node marked before it had a wrapper gets one young collections keep, once it is below another" {
     var queue: DeferredTeardown = .init(std.heap.c_allocator);
     defer queue.deinit();
     const page = try Page.open(&queue);
@@ -430,7 +430,9 @@ test "a node marked before it had a wrapper gets one young collections keep" {
     (try page.evaluate(subtree_observer)).release();
     // 200 elements the parser made (no wrapper), removed under the subtree
     // observer: each lists a transient registered observer, unwrapped. The
-    // record keeps them; then script sees each once and lets go.
+    // record keeps them; then script sees each once, puts the first hundred
+    // back, and lets go. The others are each a tree's root, where the walk
+    // begins: theirs goes as any node's (dom.wrapper_tracing.stay).
     (try page.evaluate(
         \\t.p.innerHTML = "<u></u>".repeat(200);
         \\t.p.textContent = "";
@@ -439,11 +441,11 @@ test "a node marked before it had a wrapper gets one young collections keep" {
     )).release();
     try page.minorGC(2);
     const before = ffi.v8_test_NodeWrappers_Dropped(page.isolate());
-    (try page.evaluate("(() => { let n = 0; for (const record of t.records) for (const node of record.removedNodes) if (node.nodeName === 'U') n++; return n; })()")).release();
+    (try page.evaluate("(() => { let n = 0; for (const record of t.records) for (const node of record.removedNodes) if (node.nodeName === 'U' && ++n <= 100) t.p.append(node); return n; })()")).release();
     try page.minorGC(4);
     const dropped = ffi.v8_test_NodeWrappers_Dropped(page.isolate()) - before;
-    std.debug.print("wrappers of 200 nodes marked while unwrapped that young collections dropped: {d}\n", .{dropped});
-    try testing.expect(dropped <= 8);
+    std.debug.print("wrappers of 200 nodes marked while unwrapped, half of them put back, that young collections dropped: {d}\n", .{dropped});
+    try testing.expect(dropped >= 75 and dropped <= 108);
 }
 
 test "a held value survives scavenges: a traced hold is a root in a young-generation collection" {

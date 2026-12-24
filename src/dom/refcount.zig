@@ -966,6 +966,9 @@ pub const Hooks = struct {
     node_document_counts: ?*const fn (node: *runtime.Instance) ?*DocumentCounts = null,
     /// The Node impl's: `list`, `node`'s childNodes list, is being freed.
     child_nodes_freed: ?*const fn (node: *runtime.Instance, list: *runtime.Instance) void = null,
+    /// This module's own: engine.keepWrapperInYoungCollections for `node`. Where nothing is installed there is no engine, and
+    /// none is linked: a tree is linked in src/dom's own tests too (`wrapperStays`).
+    wrapper_stays: ?*const fn (node: *runtime.Instance) void = null,
 };
 
 // process-wide: the Document and Node impls' accessors for the counts - the same functions for every Browser, installed only at process start (process_start.zig)
@@ -982,9 +985,11 @@ var hooks: Hook(Hooks) = .init(.{});
 /// rf_url_accessors, script_delivery_drop and parser_ownership).
 pub fn install(owned: Hooks) void {
     const current = hooks.get();
+    var ours = owned;
+    ours.wrapper_stays = keepInYoungCollections;
     // Through install even when nothing changes: the slot refuses a write
     // outside the process start either way.
-    hooks.install(merged(current, owned) orelse current);
+    hooks.install(merged(current, ours) orelse current);
     runtime.lifetime.install(.{
         .acquire = wrapperAcquire,
         .release = wrapperRelease,
@@ -1182,13 +1187,22 @@ pub fn wrapperSlotOf(target: *anyopaque) *engine.NodeWrapperSlot {
 }
 
 /// runtime.lifetime's keeps_values hook: whether the node keeps values for
-/// script that the walk traces from it - its event listener list was made,
-/// or an observer is registered on it (dom.wrapper_tracing.
-/// noteNodeHoldsValues; `traces_held.values`, never cleared). The engine asks
-/// where it wraps the node.
+/// script that the walk comes to by the node's wrapper alone - its event
+/// listener list was made, or an observer is registered on it, and it is or
+/// was below another node (dom.wrapper_tracing.stay; `traces_held.stays`,
+/// never cleared). The engine asks where it wraps the node.
 pub fn wrapperKeepsValues(target: *anyopaque) bool {
     const node: *NodeBase = @ptrCast(@alignCast(target));
-    return node.traces_held.values;
+    return node.traces_held.stays;
+}
+
+fn keepInYoungCollections(node: *runtime.Instance) void {
+    engine.keepWrapperInYoungCollections(node, true);
+}
+
+/// Each wrapper that `node` has stays through young-generation collections from here (dom.wrapper_tracing.stay).
+pub fn wrapperStays(node: *runtime.Instance) void {
+    (hooks.read().wrapper_stays orelse return)(node);
 }
 
 /// runtime.lifetime's targetOfSlot hook: the node whose wrapper slot `slot`
@@ -1246,6 +1260,16 @@ pub inline fn holderRef(node: *NodeBase) void {
     firstHolderRef(node);
 }
 
+/// `holderRef` as many times as one owner holds `node`: a new range starts and ends in one node.
+pub inline fn holderRefs(node: *NodeBase, comptime times: u32) void {
+    if (node.rc -% NodeBase.rc_one < std.math.maxInt(u32) - (times + 1) * NodeBase.rc_one and !node.rc_flags.destroying) {
+        refcount_audit.checkRead(node, .reference, @returnAddress());
+        node.rc +%= times * NodeBase.rc_one;
+        return;
+    }
+    for (0..times) |_| holderRef(node);
+}
+
 noinline fn firstHolderRef(node: *NodeBase) void {
     unledgeredRef(node, "a holder");
 }
@@ -1260,20 +1284,39 @@ pub inline fn holderDeref(node: *NodeBase) void {
     lastHolderDeref(node);
 }
 
-/// Whether `node` is held by more than one reference: a holder that lets it go (`holderDeref`) frees nothing and looks at
-/// nothing. Not said of a Document that has work of its own, whose every end is looked at (`unledgeredDeref`): one that
-/// is loaded has none.
+/// Whether `node` is held by more than one reference: a holder that lets it go (`holderDeref`) frees nothing and has nothing
+/// to look at. Of a Document the references that are its own pending work do not count (`unledgeredDeref`): what is left when
+/// there are no others is looked at (refcount_teardown.documentDereffed).
 pub inline fn isHeldBesides(node: *const NodeBase) bool {
     return isHeldBesidesBy(node, 1);
 }
 
 /// `isHeldBesides` for a holder with `ends` references that lets all of them go.
 pub inline fn isHeldBesidesBy(node: *const NodeBase, ends: u32) bool {
-    return node.rc / NodeBase.rc_one > ends and (node.node_type != NodeBase.DOCUMENT_NODE or !refcount_teardown.mayHaveOwnWork(@constCast(node)));
+    const held = node.rc / NodeBase.rc_one;
+    return held > ends and (node.node_type != NodeBase.DOCUMENT_NODE or held - ends > refcount_teardown.ownWorkOf(@constCast(node)));
+}
+
+/// The `ends` references that `isHeldBesidesBy` answered for end: `node` has others, so nothing is freed and nothing looked at.
+pub inline fn holderDerefBesides(node: *NodeBase, ends: u32) void {
+    if (builtin.mode == .debug) invariant.assert(isHeldBesidesBy(node, ends), @src());
+    node.rc -%= ends * NodeBase.rc_one;
 }
 
 noinline fn lastHolderDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a holder");
+}
+
+/// `holderDeref` by the plain end of a dead object that held `node`, `instance`'s, since `generation`
+/// (runtime.VTable.ends_plainly). The last reference is `queue`'s from here where it takes it: it ends it once every object
+/// of the run has ended (gc.DeferredTeardown.takeLastHold), as a dead wrapper's.
+pub inline fn holderLeaves(node: *NodeBase, instance: *runtime.Instance, generation: u64, queue: ?*runtime.gc.DeferredTeardown) void {
+    if (isHeldBesides(node)) {
+        node.rc -%= NodeBase.rc_one;
+        return;
+    }
+    if (node.node_type != NodeBase.DOCUMENT_NODE) if (queue) |last| if (last.takeLastHold(.{ .target = node, .instance = instance, .generation = generation })) return;
+    lastHolderDeref(node);
 }
 
 /// Whether the counts free `document` - a Document whose holder has just
@@ -2014,6 +2057,7 @@ pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
         hosted_root.rc_flags = .{ .hosted = true, .creator = false };
         hosted_root.rc = 0;
         hosted_root.subtree_holds = 0;
+        if (hosted_root.traces_held.values) wrapper_tracing.stay(hosted_root);
         const counts = countsOfDocumentNode(host.documentBase() orelse return) orelse return;
         if (counts.version.layout_watch) @import("layout_source.zig").changedNode(host, .tree);
         return;
@@ -2027,6 +2071,7 @@ pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
     const was_foreign = hosted_root.rc_flags.foreign;
     hosted_root.rc_flags.foreign = false;
     hosted_root.rc_flags.hosted = true;
+    if (hosted_root.traces_held.values) wrapper_tracing.stay(hosted_root);
     // The host's word first: from the flag on, the hosted tree's holds climb
     // through the host, and a collection may let one go (`wrapperLeaves`).
     const held = hosted_root.subtree_holds != 0;

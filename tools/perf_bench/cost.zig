@@ -117,11 +117,26 @@ pub const Measure = enum {
     steady,
     peak,
     collected,
+    /// `steady` and `peak` with the pages beside the footprint that the system
+    /// calls reusable (journal.zig `Held`, GitHub #901): the most the process
+    /// can hold, where the footprint is the least. Printed beside the figures
+    /// the bar reads, and never read by it.
+    steady_held,
+    peak_held,
+
+    /// The same figure with the reusable pages, for the two the bar reads.
+    pub fn held(m: Measure) Measure {
+        return switch (m) {
+            .steady => .steady_held,
+            .peak => .peak_held,
+            else => unreachable,
+        };
+    }
 
     pub fn isMemory(m: Measure) bool {
         return switch (m) {
             .time, .cpu, .instructions, .cycles => false,
-            .steady, .peak, .collected => true,
+            .steady, .peak, .collected, .steady_held, .peak_held => true,
         };
     }
 };
@@ -381,10 +396,24 @@ pub fn fisherTwoSided(a: u32, b: u32, c: u32, d: u32) f64 {
     return @min(sum, 1);
 }
 
+/// The least a footprint loses between a row's marks for a collection to have
+/// freed it: a tenth of what stood at the first mark, and 4 MiB. A launch's
+/// footprint also moves by a few hundred kilobytes, or one megabyte, with no
+/// collection at all: in one low launch of nine `style.geometry-read-has-append-
+/// 3000` read 38.7 MiB and then 37.9, and that dip hid the 43 to 51 MiB that a
+/// collection freed inside the marks of every high one (GitHub #783).
+pub const fall_min_share = 0.1;
+pub const fall_min_bytes = 4 << 20;
+
+fn footprintFell(m: journal.Memory) bool {
+    const lost = m.footprint_start -| m.footprint_end;
+    return lost >= fall_min_bytes and f64Of(lost) >= fall_min_share * f64Of(m.footprint_start);
+}
+
 /// What one launch's record shows of a collection inside its marks: its
 /// instructions, whether its footprint fell between the workload's first
-/// and last marks (`footprint_end` below `footprint_start`; null with no
-/// memory figure), and its `page_faults` counter (null without it).
+/// and last marks (`footprintFell`; null with no memory figure), and its
+/// `page_faults` counter (null without it).
 pub const LaunchMarks = struct {
     instructions: f64,
     fell: ?bool = null,
@@ -409,6 +438,9 @@ pub const SideRuns = struct {
     /// collection on the main thread inside the marks (`mainThreadPlacement`,
     /// lane train2).
     marks: std.ArrayList(LaunchMarks) = .empty,
+    /// A page's own row: what each whole launch retired (journal.zig
+    /// `launch_instructions`).
+    launch_instructions: std.ArrayList(f64) = .empty,
 
     pub fn of(s: *const SideRuns, m: Measure) []const f64 {
         return s.values[@backingInt(m)].items;
@@ -454,7 +486,26 @@ pub fn figureOf(gpa: Allocator, r: journal.Record, m: Measure) Allocator.Error!?
             const mem = r.memory orelse return null;
             return if (mem.footprint_collected) |v| f64Of(v) else null;
         },
+        // Only of the rows whose steady figure is the footprint at a mark: not
+        // the level a page chain reaches, nor an instances row's growth.
+        .steady_held => {
+            const held = heldOf(r) orelse return null;
+            return f64Of(held.settled orelse held.end);
+        },
+        .peak_held => {
+            const held = heldOf(r) orelse return null;
+            return f64Of(held.peak);
+        },
     }
+}
+
+fn heldOf(r: journal.Record) ?journal.Held {
+    if (r.kind == .startup or r.kind == .chain or r.kind == .instances) return null;
+    const mem = r.memory orelse return null;
+    const held = mem.held orelse return null;
+    // Its settled reading beside the footprint's, or neither.
+    if ((held.settled == null) != (mem.footprint_settled == null)) return null;
+    return held;
 }
 
 /// Whether `r`'s collected figure was read after the critical
@@ -578,6 +629,9 @@ pub fn passOfEngines(arena: Allocator, records: []const journal.Record, tip_engi
         if (try figureOf(arena, r, .collected) != null) {
             if (readAfterNotice(r)) side.collected_notice += 1 else side.collected_plain += 1;
         }
+        for (r.counters) |c| if (std.mem.eql(u8, c.name, journal.launch_instructions)) {
+            try side.launch_instructions.append(arena, c.value);
+        };
         if (r.instructions) |all| for (r.counters) |c| {
             if (!std.mem.eql(u8, c.name, "main_thread_instructions")) continue;
             if (c.value >= 0 and c.value <= f64Of(all)) try side.instr_off_main.append(arena, .{ f64Of(all), f64Of(all) - c.value });
@@ -585,7 +639,7 @@ pub fn passOfEngines(arena: Allocator, records: []const journal.Record, tip_engi
         };
         if (r.instructions) |all| {
             var lm: LaunchMarks = .{ .instructions = f64Of(all) };
-            if (r.memory) |mem| lm.fell = mem.footprint_end < mem.footprint_start;
+            if (r.memory) |mem| lm.fell = footprintFell(mem);
             for (r.counters) |c| if (std.mem.eql(u8, c.name, "page_faults")) {
                 lm.faults = c.value;
                 break;
@@ -1251,7 +1305,7 @@ fn writeUnit(w: W, m: Measure, v: f64) !void {
     switch (m) {
         .time, .cpu => try w.print("{d:.3} ms", .{v}),
         .instructions, .cycles => try w.print("{d:.1} M", .{v / 1e6}),
-        .steady, .peak, .collected => try w.print("{d:.1} MB", .{v / mb}),
+        .steady, .peak, .collected, .steady_held, .peak_held => try w.print("{d:.1} MB", .{v / mb}),
     }
 }
 
@@ -1263,7 +1317,7 @@ fn writeLaunches(w: W, gpa: Allocator, m: Measure, label: []const u8, values: []
     for (sorted) |v| switch (m) {
         .time, .cpu => try w.print(" {d:.3}", .{v}),
         .instructions, .cycles => try w.print(" {d:.1}", .{v / 1e6}),
-        .steady, .peak, .collected => try w.print(" {d:.1}", .{v / mb}),
+        .steady, .peak, .collected, .steady_held, .peak_held => try w.print(" {d:.1}", .{v / mb}),
     };
     try w.writeByte('\n');
 }
@@ -1274,7 +1328,7 @@ fn writeLevelNumber(w: W, m: Measure, v: u64) !void {
     switch (m) {
         .time, .cpu => try w.print("{d:.3}", .{f64Of(v) / levelUnits(m)}),
         .instructions, .cycles => try w.print("{d:.1}", .{f64Of(v) / 1e6}),
-        .steady, .peak, .collected => try w.print("{d:.1}", .{f64Of(v) / mb}),
+        .steady, .peak, .collected, .steady_held, .peak_held => try w.print("{d:.1}", .{f64Of(v) / mb}),
     }
 }
 
@@ -1282,7 +1336,7 @@ fn levelUnit(m: Measure) []const u8 {
     return switch (m) {
         .time, .cpu => "ms",
         .instructions, .cycles => "M",
-        .steady, .peak, .collected => "MB",
+        .steady, .peak, .collected, .steady_held, .peak_held => "MB",
     };
 }
 
@@ -1333,6 +1387,42 @@ fn writeLevelsRow(w: W, m: Measure, label: []const u8, l: Joint.Levels) !void {
     try w.writeByte('\n');
 }
 
+/// The line under a memory figure of the footprint that says what it reads with
+/// the reusable pages beside it (GitHub #901), and for a figure the bar reads,
+/// which of the two readings are over it. It clears nothing: what may clear a
+/// row is the list in docs/performance.md, "A lane's cost pair".
+fn writeHeld(w: W, gpa: Allocator, row: *const Row, m: Measure, bar: ?f64) !void {
+    const held = (try reading(gpa, row, m.held())) orelse return;
+    try w.print("      with the pages the system calls reusable: {d:.3} (tip {d:.1} MB | base {d:.1} MB)", .{ held.ratio, held.tip_median / mb, held.base_median / mb });
+    const limit = bar orelse return w.writeByte('\n');
+    if (held.ratio > limit)
+        try w.writeAll(" - over in both readings\n")
+    else
+        try w.writeAll(" - OVER IN THE FOOTPRINT ALONE: the base's pages are not all counted (said here, and clears nothing)\n");
+}
+
+/// The rows that only the second reading puts over the bar: memory a change
+/// added on pages the footprint does not count. Null when the pass read none.
+fn writeHeldOnly(w: W, gpa: Allocator, pass: *const Pass, bar: f64) !void {
+    var any = false;
+    var read = false;
+    for (pass.rows) |*row| {
+        inline for (.{ Measure.steady, Measure.peak }) |m| {
+            if (try reading(gpa, row, m.held())) |held| {
+                if (!read) try w.writeAll("MEMORY ABOVE THE BAR ONLY WITH THE PAGES THE SYSTEM CALLS REUSABLE (the memory pass; a warning, never part of the verdict)\n");
+                read = true;
+                const footprint = try reading(gpa, row, m);
+                if (held.ratio > bar and (footprint == null or footprint.?.ratio <= bar)) {
+                    any = true;
+                    try w.print("  {s}  {s}: {d:.3} (tip {d:.1} MB | base {d:.1} MB), and the footprint alone", .{ row.workload, @tagName(m), held.ratio, held.tip_median / mb, held.base_median / mb });
+                    if (footprint) |x| try w.print(" {d:.3} (tip {d:.1} MB | base {d:.1} MB)\n", .{ x.ratio, x.tip_median / mb, x.base_median / mb }) else try w.writeAll(" not read\n");
+                }
+            }
+        }
+    }
+    if (read and !any) try w.writeAll("  none\n");
+}
+
 /// One memory finding in full: the figure's ratio, every launch, the
 /// levels, and the row's collected figure from the memory pass where it
 /// has one, with every launch of that too; for a steady or peak figure
@@ -1354,6 +1444,7 @@ fn writeMemoryFinding(w: W, gpa: Allocator, row: *const Row, m: Measure, r: Read
         try writeLevels(w, m, l);
     } else try w.writeAll("      one level: the launches of both sides form no two groups\n");
     if (m == .collected) return;
+    try writeHeld(w, gpa, row, m, bar);
     if (other_pass_row) |other| {
         if (try reading(gpa, other, m)) |o| {
             try w.print("      the same figure on the memory pass (the ring off): {d:.3} (tip {d:.1} MB | base {d:.1} MB)\n", .{ o.ratio, o.tip_median / mb, o.base_median / mb });
@@ -1541,10 +1632,14 @@ pub fn mainThreadPlacement(row: *const Row, l: Joint.Levels) ?MainThreadPlacemen
 /// ruling to read): where the levels' gap was spent - off the main thread (a
 /// concurrent major collection), or on it, where the records show a
 /// collection's footprint or page faults on exactly one level (lane train2).
-fn writeSeparateLevels(w: W, gpa: Allocator, row: *const Row, m: Measure, r: Reading) !void {
+fn writeSeparateLevels(w: W, gpa: Allocator, pass: *const Pass, row: *const Row, m: Measure, r: Reading) !void {
     if (m != .instructions) return;
     const l = r.levels orelse return;
     if (l.shared() and tipMedianShared(l)) return;
+    // Under whichever label it gets: a collection that some launches have
+    // inside this row's marks and the others between two rows leaves the whole
+    // launch's count where it was, and a change that costs more does not.
+    defer writeWholeLaunch(w, gpa, pass, row) catch {};
     const counts = "tip {d} low / {d} high, base {d} low / {d} high, the chance of these shares from one coin {d:.3}";
     const args = .{ l.tip_low, l.tip_high, l.base_low, l.base_high, l.share_chance };
     const placement = try gcPlacement(gpa, row, l);
@@ -1570,6 +1665,21 @@ fn writeSeparateLevels(w: W, gpa: Allocator, row: *const Row, m: Measure, r: Rea
         try w.print("      OVER - SEPARATE LEVELS: {d:.1} M ({d:.0}%) of the levels' gap is off the main thread (the gap {d:.1} M), no GC placement signature; ", .{ g.off_main_gap / 1e6, g.off_main_share * 100, g.gap / 1e6 });
         try w.print(counts, args);
         try w.writeAll("\n");
+    }
+}
+
+/// What the whole launches of `row`'s page retired, on each side (GitHub
+/// #783); nothing for a journal without the count.
+fn writeWholeLaunch(w: W, gpa: Allocator, pass: *const Pass, row: *const Row) !void {
+    for (pass.rows) |*page| {
+        if (!std.mem.eql(u8, page.page, row.page)) continue;
+        const tip = page.tip.launch_instructions.items;
+        const base = page.base.launch_instructions.items;
+        if (tip.len == 0 or base.len == 0) continue;
+        const t = (try stats.median(gpa, tip)) orelse return;
+        const b = (try stats.median(gpa, base)) orelse return;
+        try w.print("      the page's whole launch: {d:.4} (tip {d:.2} G, {d:.2} to {d:.2} | base {d:.2} G, {d:.2} to {d:.2})\n", .{ t / b, t / 1e9, std.mem.min(f64, tip) / 1e9, std.mem.max(f64, tip) / 1e9, b / 1e9, std.mem.min(f64, base) / 1e9, std.mem.max(f64, base) / 1e9 });
+        return;
     }
 }
 
@@ -1742,7 +1852,7 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
                     if (m == .time) summary.time_over += 1 else summary.instructions_over += 1;
                     try writeSpeedFinding(w, gpa, row, m, r);
                     try writeTipMedianOff(w, r);
-                    try writeSeparateLevels(w, gpa, row, m, r);
+                    try writeSeparateLevels(w, gpa, default, row, m, r);
                 }
             };
         }
@@ -1837,6 +1947,7 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
             }
         }
         if (!any) try w.writeAll("  none\n");
+        try writeHeldOnly(w, gpa, pass, bar);
     } else try w.writeAll("  not judged: no memory pass\n");
 
     // The default pass's memory, for information: the ring is on, so the
@@ -2569,6 +2680,47 @@ test "the peak is the kernel's high-water mark where the records carry it: a sam
     var out2: Io.Writer.Allocating = .init(a);
     _ = try write(&out2.writer, a, &sampled, &sampled, .{});
     try testing.expect(std.mem.indexOf(u8, out2.written(), "high-water") == null);
+}
+
+test "the footprint and the most the process can hold: which of the two is over is printed, and the verdict stays the footprint's (GitHub #901)" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const Side = struct { footprint: u64, reusable: u64 };
+    const Case = struct { workload: []const u8, tip: Side, base: Side };
+    var records: std.ArrayList(journal.Record) = .empty;
+    for ([_]Case{
+        // GitHub #901's row: the same memory, of which the base's footprint leaves more out.
+        .{ .workload = "style.custom-shared-3000", .tip = .{ .footprint = 181, .reusable = 12 }, .base = .{ .footprint = 158, .reusable = 36 } },
+        // Really more.
+        .{ .workload = "dom.more", .tip = .{ .footprint = 220, .reusable = 10 }, .base = .{ .footprint = 200, .reusable = 10 } },
+        // More, on pages that are not counted.
+        .{ .workload = "dom.hidden", .tip = .{ .footprint = 200, .reusable = 60 }, .base = .{ .footprint = 200, .reusable = 10 } },
+    }) |case| for (0..3) |i| {
+        inline for (.{ .{ journal.EngineName.crane, "tip1", case.tip }, .{ journal.EngineName.crane_base, "base1", case.base } }) |side| {
+            const footprint = side[2].footprint * mib / 10;
+            const held = (side[2].footprint + side[2].reusable) * mib / 10;
+            var rec = try testRecord(a, side[0], side[1], case.workload, @intCast(i), 10, 1, footprint, footprint, null);
+            rec.memory.?.held = .{ .end = held, .peak = held, .settled = held };
+            try records.append(a, rec);
+        }
+    };
+    const pass = try passOf(a, records.items);
+    var out: Io.Writer.Allocating = .init(a);
+    const summary = try write(&out.writer, a, &pass, &pass, .{});
+    const text = out.written();
+    try testing.expect(std.mem.indexOf(u8, text, "with the pages the system calls reusable: 0.995 (tip 19.3 MB | base 19.4 MB) - OVER IN THE FOOTPRINT ALONE") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "with the pages the system calls reusable: 1.095 (tip 23.0 MB | base 21.0 MB) - over in both readings") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "  dom.hidden  steady: 1.238 (tip 26.0 MB | base 21.0 MB), and the footprint alone 1.000 (tip 20.0 MB | base 20.0 MB)") != null);
+    // Two rows' steady and peak figures over, neither row cleared, and the third no part of it.
+    try testing.expectEqual(@as(usize, 4), summary.memory_over);
+    try testing.expectEqual(@as(usize, 4), summary.memory_not_cleared);
+    // A pass that read no such figure says nothing of it.
+    for (records.items) |*rec| rec.memory.?.held = null;
+    const plain = try passOf(a, records.items);
+    var out2: Io.Writer.Allocating = .init(a);
+    _ = try write(&out2.writer, a, &plain, &plain, .{});
+    try testing.expect(std.mem.indexOf(u8, out2.written(), "reusable") == null);
 }
 
 test "the memory pass's header says the collected figure was read when any row has it, in the headline or not" {
@@ -3719,6 +3871,69 @@ test "train2: the GC placement signature reads a main-thread collection - lane s
     bare.tip.marks = .empty;
     bare.base.marks = .empty;
     try testing.expect(mainThreadPlacement(&bare, la) == null);
+}
+
+test "a collection inside the marks shows as a real fall of the footprint: a dip of a megabyte in another launch does not hide it, and one of a few hundred kilobytes shows nothing (GitHub #783)" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // The row's fourteen records of a pair on Linux (tip 4f08e8691 against
+    // 6386e2708). Five of the tip's launches are high, 811 to 878 M, and a
+    // collection frees 43 to 51 MiB between their marks; of its two low ones
+    // one goes from 38.7 to 37.9 MiB. The base's seven are low and rise.
+    var records: std.ArrayList(journal.Record) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, @embedFile("testdata/has-append-3000-4f08e8691-main-thread.jsonl"), '\n');
+    while (lines.next()) |line| try records.append(a, try journal.parseLine(a, line));
+    const row_records = records.items.len;
+    try testing.expectEqual(@as(usize, 14), row_records);
+    const pass = try passOf(a, records.items);
+    const row = pass.row("style.geometry-read-has-append-3000").?;
+    const levels = (try reading(a, row, .instructions)).?.levels.?;
+    const mt = mainThreadPlacement(row, levels).?;
+    try testing.expect(mt.high and mt.footprint_fell);
+    try testing.expectEqual(@as(u32, 5), mt.on);
+    try testing.expectEqual(@as(u32, 9), mt.off);
+    var out: Io.Writer.Allocating = .init(a);
+    _ = try write(&out.writer, a, &pass, null, .{ .judge_time = false });
+    try testing.expect(std.mem.indexOf(u8, out.written(), "ON THE MAIN THREAD: the footprint fell inside the marks in every launch on the high level (5) and in none of the 9 on the other") != null);
+    // Journals from before the whole launch's count say nothing of it.
+    try testing.expect(std.mem.indexOf(u8, out.written(), "whole launch") == null);
+
+    // With it, the line that settles the question: the page retired the same
+    // on both sides, wherever the collection landed (122.3 to 124.4 G).
+    const whole = [2][7]f64{ .{ 122.3, 123.1, 124.0, 123.4, 124.4, 123.2, 123.0 }, .{ 122.5, 123.0, 123.3, 123.9, 124.1, 122.9, 123.6 } };
+    try records.ensureUnusedCapacity(a, row_records);
+    for (records.items[0..row_records]) |r| {
+        var page = r;
+        page.workload = "page.style";
+        page.kind = .idle;
+        page.instructions = null;
+        page.counters = try a.dupe(journal.Counter, &.{.{ .name = "launch_instructions", .value = whole[if (r.engine.name == .crane) 0 else 1][r.run] * 1e9 }});
+        records.appendAssumeCapacity(page);
+    }
+    const counted = try passOf(a, records.items);
+    var out2: Io.Writer.Allocating = .init(a);
+    _ = try write(&out2.writer, a, &counted, null, .{ .judge_time = false });
+    try testing.expect(std.mem.indexOf(u8, out2.written(), "      the page's whole launch: 0.9992 (tip 123.20 G, 122.30 to 124.40 | base 123.30 G, 122.50 to 124.10)\n") != null);
+
+    // The high launches lose 300 KiB between the marks and the others nothing:
+    // no collection did that, and nothing is said of one.
+    for (records.items[0..row_records]) |*r| {
+        const m = &r.memory.?;
+        m.footprint_end = m.footprint_start;
+        if (r.instructions.? > 800_000_000) m.footprint_end -= 300 << 10;
+        for (r.counters) |c| if (std.mem.eql(u8, c.name, "page_faults")) {
+            r.counters = &.{};
+            break;
+        };
+    }
+    const dips = try passOf(a, records.items);
+    const dip_row = dips.row("style.geometry-read-has-append-3000").?;
+    try testing.expect(mainThreadPlacement(dip_row, (try reading(a, dip_row, .instructions)).?.levels.?) == null);
+    // Four megabytes, and a tenth of what stood there: both, or it is none.
+    try testing.expect(!footprintFell(.{ .footprint_start = 100 * mib, .footprint_end = 95 * mib, .footprint_peak = 100 * mib, .resident_end = 1, .processes = 1 }));
+    try testing.expect(!footprintFell(.{ .footprint_start = 20 * mib, .footprint_end = 17 * mib, .footprint_peak = 20 * mib, .resident_end = 1, .processes = 1 }));
+    try testing.expect(footprintFell(.{ .footprint_start = 40 * mib, .footprint_end = 36 * mib, .footprint_peak = 40 * mib, .resident_end = 1, .processes = 1 }));
 }
 
 test "separate levels: no main-thread counter (a Mac record, an older journal) says nothing of placement, and a shared-level row is never labelled" {
