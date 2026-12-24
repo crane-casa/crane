@@ -1044,6 +1044,15 @@ pub fn createSequenceOfValues(realm: Context, values: []const JSValue) Error!Own
     return owned(webidl_conversions.createSequenceOfValues(entered.isolate, entered.context(), relevant.slice()) catch |err| return protocolError(err));
 }
 
+/// Nothing is handed on yet (engine.setContinuationState).
+pub fn setContinuationState(_: Context, _: []const JSValue) Error!void {}
+pub fn continuationStateValue(_: Context, _: u32) ?Owned {
+    return null;
+}
+pub fn hasContinuationState(_: *Agent) bool {
+    return false;
+}
+
 pub fn createSequenceOfPlatformObjects(realm: Context, instances: []const *Instance) Error!Owned {
     var stack: [16]JSValue = undefined;
     const heap_buf: ?[]JSValue = if (instances.len <= stack.len) null else blk: {
