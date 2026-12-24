@@ -5496,6 +5496,61 @@ def _check_loss_exit_status():
                 raise AssertionError('history rebuild erased tracked losses')
 
 
+def _check_one_total():
+    """One total (GitHub #499): what the tool prints, the page's headline and card, an
+    area's row and a generation's row all give the subtests that the runs reported, as the
+    results site does. How many are known to exist is a line of its own: it holds what a file
+    once reported before it crashed, and a guess from the source of one that reported none."""
+    import tempfile
+    import io
+    import contextlib
+    from unittest.mock import patch
+    wl = ['dom/all.html', 'dom/crashed.html', 'dom/none.html', 'crane/own.html']
+    new = {'_mtime': QUERY_REACHES_PAGE + 1, '_wpt_revision': 'a' * 40}
+    records = {
+        'dom/all.html': dict(new, status='OK', passed=7, failed=2, timed_out=1, notrun=3),
+        'dom/crashed.html': dict(new, status='CRASH', passed=5, failed=0, _sub_hw=40),
+        'dom/none.html': dict(new, status='TIMEOUT', passed=0, failed=0),
+        'crane/own.html': dict(new, status='OK', passed=100, failed=11)}
+    shape = {p: {'v': 0, 'calls': 21, 'loopy': False} for p in wl}
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, 'progress.html')
+        with patch.multiple(__name__, HISTORY=os.path.join(d, 'history.json'),
+                            STATE=os.path.join(d, 'state.json'),
+                            load_worklist=lambda: wl, load_exemptions=lambda *a: {},
+                            load_crashtests=lambda *a: set(),
+                            load_loss_dispositions=lambda *a: {},
+                            load_results=lambda: (records, []), load_shape=lambda wl: (shape, 0),
+                            load_reference=lambda *a: None,
+                            load_roadmap=lambda: None, git_head=lambda: 'test'):
+            capture = io.StringIO()
+            with patch.object(sys, 'argv', ['wpt_progress.py', '--out', out]), contextlib.redirect_stdout(capture):
+                main()
+            with open(out) as f:
+                page = re.sub(r'<[^>]+>', '', f.read())
+            with open(os.path.join(d, 'history.json')) as f:
+                history = json.load(f)
+    # Reported: 13 of the first file, 5 of the second. Known to exist: 13, 40 and 21.
+    console = capture.getvalue()
+    assert 'subtests: 12 passing of 18 reported  (66.67%)' in console, console
+    assert 'known to exist: 74' in console, console
+    page = ' '.join(page.split())
+    assert '12 of 18 66.67%' in page, 'the headline'
+    assert 'Subtests passing 12 / 18' in page or 'Subtests passing12 / 18' in page, 'the card'
+    assert '12 / 18' in page and '12 / 74' not in page, 'an area is given as the headline is'
+    assert '66.67% of 18' in page, "the generation's row"
+    assert history['generations'][-1]['sub_targeted'] == 74, 'the count of the known stays in the record'
+    # A generation from before the sums were recorded has the count of those known to exist, as on the site.
+    base = {'at': '2026-09-20T12:00:00', 'head': 'h', 'total': 3, 'run': 3, 'unrun': 0, 'blocking': 2, 'crash': 1,
+            'timeout': 1, 'error': 0, 'clean': 0, 'partial': 1, 'moves': None, 'regenerations': 0,
+            'sub_targeted': 74, 'sub_passing': 12}
+    sums = {'passed': 12, 'failed': 2, 'timed_out': 1, 'notrun': 3}
+    rows = render_history({'generations': [dict(base, n=1), dict(base, n=2, moves={}, subs=sums)]})
+    assert '16.22% of 74' in rows and '66.67% of 18' in rows, 'the rows'
+    data = json.loads(re.search(r'class="histdata">(.*?)</script>', rows, re.S).group(1))
+    assert [g['sub_pct'] for g in data] == ['16.22', '66.67'], data
+
+
 # ============================================================================
 # Reference runs (lane chromeref1): another engine's results beside Crane's
 # ============================================================================
@@ -6133,6 +6188,7 @@ if __name__ == '__main__':
         _check_retry_counts()
         _check_loss_baseline_migration()
         _check_loss_exit_status()
+        _check_one_total()
         _check_reference_never_crane()
         _check_reference_load()
         _check_reference_compare()
