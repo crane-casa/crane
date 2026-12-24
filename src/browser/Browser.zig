@@ -882,10 +882,10 @@ pub const Browser = struct {
     /// a beacon, a fetch with keepalive, a fetchLater(), which a page's end
     /// sends - or `send_limit_ms` have gone by; the workers end, which may be
     /// writing; what the stores have pending is written, with the Profile's
-    /// where this Browser is its last holder; a command that waits for the
-    /// Browser's thread is told that it is gone. As at `deinit` no page hears
-    /// of its end. Everything else stands as it is, and the Browser runs
-    /// nothing any more.
+    /// where this Browser is its last holder; whoever waits on another thread
+    /// for what it asked of the Browser is told that it is gone. As at `deinit`
+    /// no page hears of its end. Everything else stands as it is, and the
+    /// Browser runs nothing any more.
     ///
     /// The browsers end so: Chrome's renderer processes are terminated with
     /// no destructor run (RenderProcessHostImpl::FastShutdownIfPossible), as
@@ -903,9 +903,12 @@ pub const Browser = struct {
         // As at `deinit`: this Browser's own writes, then its stores'.
         @import("dom").storage_checkpoint.finish(self.scope);
         @import("profile_stores.zig").flush(self.scope);
-        // What other threads posted is dropped, whose posters may wait for it,
-        // and they post nothing more.
+        // What other threads asked is dropped, for which they may wait, and
+        // they ask nothing more: their tasks for the loop, and the messages of
+        // the pages' sessions, which wait beside it (BrowserHost.
+        // postSessionMessage; DevTools' thread ends its sessions by one).
         if (self.event_loop) |event_loop| event_loop.leave();
+        if (self.scope.existing(runtime.BrowserPause)) |messages| messages.close();
         if (self.config.profile) |profile| profile.leave();
         self.config.profile = null;
     }
