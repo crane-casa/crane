@@ -5749,6 +5749,18 @@ struct IsolateData {
             uint32_t unused = 0;
         } named;
     } last_call;
+    /// The native context whose realm was asked for last, by its compressed address, and the entry it names (realmEntryOf): apart
+    /// from the last call's, whose context may be a closure's. Emptied with that.
+    struct LastContext {
+        uint32_t context = 0;
+        void* entry = nullptr;
+    } last_context;
+    /// The native context an Array's iteration was asked about in last, and its initial Array.prototype (iteratesByDefault): their
+    /// compressed addresses, emptied with the last call's.
+    struct LastArrays {
+        uint32_t context = 0;
+        uint32_t prototype = 0;
+    } last_arrays;
     /// The members' fast calls (fastCallOf). V8 keeps the ADDRESS of the
     /// CFunction a template is made with, not its words (15.7.112.43
     /// src/api/api.cc FunctionTemplate::SetCallHandler), and its compiler's
@@ -6358,16 +6370,71 @@ extern "C" {
 /// forEachInIterable (IterationMode::FastArray); Blink's IsArray shortcut
 /// skips the check (its TODO, crbug 715122), which a patched iterator would
 /// observe. An Array of another realm walks the protocol. No handle is kept.
-bool v8_Sequence_IteratesByDefault(Global<Value>* value) {
-    Isolate* isolate = Isolate::GetCurrent();
+static bool iteratesByDefault(Isolate* isolate, Local<Value> value) {
     IsolateData* record = isolateData(isolate);
-    if (!record || !record->array_iteration_default || !value || value->IsEmpty()) return false;
+    if (!record || !record->array_iteration_default || !value->IsArray()) return false;
+    Local<Context> context = isolate->GetCurrentContext();
+    if (context.IsEmpty()) return false;
+    const auto addressOf = [](Local<Data> of) { return static_cast<uint32_t>(internal::ValueHelper::ValueAsAddress(*of)); };
+    // An Array the current realm makes has its initial Array.prototype. Where that is, one says for all until a collection may
+    // move it: to make one and ask it was 350 instructions of each sequence.
+    if (record->last_arrays.context != addressOf(context)) {
+        const uint32_t prototype = addressOf(Array::New(isolate)->GetPrototype());
+        record->last_arrays = {addressOf(context), prototype};
+    }
+    return addressOf(value.As<Object>()->GetPrototype()) == record->last_arrays.prototype;
+}
+bool v8_Sequence_IteratesByDefault(Global<Value>* value) {
+    if (!value || value->IsEmpty()) return false;
+    Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
-    Local<Value> local = value->Get(isolate);
-    if (!local->IsArray()) return false;
-    if (isolate->GetCurrentContext().IsEmpty()) return false;
-    // An Array the current realm makes has its initial Array.prototype.
-    return local.As<Object>()->GetPrototype() == Array::New(isolate)->GetPrototype();
+    return iteratesByDefault(isolate, value->Get(isolate));
+}
+
+/// Where V8 keeps the items of `array` one behind the other, each a value of its own (PACKED_ELEMENTS and HOLEY_ELEMENTS: no accessor is
+/// among them, but there may be a hole, which is no value of script's): compressed, `*length` of them. Null for an Array that keeps them
+/// another way, small integers and doubles among those. 15.7.112.43: src/objects/map.h (Map's bytes after its instance type; Bits2),
+/// src/objects/elements-kind.h, src/objects/js-array.h (JSArray: map, properties, elements, length), src/objects/fixed-array.h.
+static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7, "re-read src/objects/map.h, js-array.h and elements-kind.h before upgrading");
+static const uint32_t* packedItemsOf(Local<Array> array, uint32_t* length) {
+    using internal::Internals;
+    const internal::Address object = internal::ValueHelper::ValueAsAddress(*array);
+    const internal::Address map = Internals::ReadTaggedPointerField(object, Internals::kHeapObjectMapOffset);
+    const uint8_t kind = Internals::ReadRawField<uint8_t>(map, Internals::kMapInstanceTypeOffset + 3) >> 2;
+    if (kind != 2 && kind != 3) return nullptr;
+    const internal::Address elements = Internals::ReadTaggedPointerField(object, 2 * internal::kApiTaggedSize);
+    *length = array->Length();
+    return reinterpret_cast<const uint32_t*>(elements - internal::kHeapObjectTag + Internals::kFixedArrayHeaderSize);
+}
+
+/// The items of argument `index` of the call `info`, an Array that iterates by default (iteratesByDefault) and keeps them so, `room` of
+/// them at most: the address of each, uncompressed, valid until the next thing that can collect. How many there are, or -1 for any
+/// other value, with nothing run and nothing read that a page can tell.
+int v8_FunctionCallbackInfo_ArgumentItems(const FunctionCallbackInfo<Value>* info, int index, uintptr_t* items, int room) {
+    if (index >= info->Length()) return -1;
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Value> value = (*info)[index];
+    if (!iteratesByDefault(isolate, value)) return -1;
+    uint32_t length = 0;
+    const uint32_t* packed = packedItemsOf(value.As<Array>(), &length);
+    if (!packed || length > static_cast<uint32_t>(room)) return -1;
+    const uintptr_t cage = internal::ValueHelper::ValueAsAddress(*value) & ~uintptr_t{0xffffffff};
+    // (A small integer is itself, whatever the upper half of its word has.)
+    for (uint32_t i = 0; i < length; i++) items[i] = (packed[i] & internal::kHeapObjectTag) ? cage + packed[i] : packed[i];
+#if CRANE_FOR_TESTS
+    Local<Context> context = isolate->GetCurrentContext();
+    for (uint32_t i = 0; i < length; i++) {
+        Local<Value> read;
+        if (!(packed[i] & internal::kHeapObjectTag) || !value.As<Array>()->HasRealIndexedProperty(context, i).FromMaybe(false)) continue;
+        // (Nothing that collects comes between the two.)
+        if (!value.As<Array>()->Get(context, i).ToLocal(&read) || internal::ValueHelper::ValueAsAddress(*read) != items[i]) {
+            fprintf(stderr, "v8_wrapper: an Array has not the items that were read of it\n");
+            abort();
+        }
+    }
+#endif
+    return static_cast<int>(length);
 }
 
 /// The length of `array`, an Array (v8_Sequence_IteratesByDefault): its own
@@ -6508,6 +6575,8 @@ static void noteCollectionBegins(Isolate* isolate, bool full) {
     }
     // So may a context, and a WindowProxy.
     record->last_call = {};
+    record->last_context = {};
+    record->last_arrays = {};
     if (full) record->last_full_epoch = record->collection_serial;
     noteNodeWrappersCollected(record);
 }
@@ -6520,7 +6589,11 @@ IsolateData::LastCall* v8_Isolate_LastCall(Isolate* isolate) {
 
 /// A context of `isolate` got its realm, or got, lost or passed on a WindowProxy: what it said is no answer any more.
 static void forgetLastCall(Isolate* isolate) {
-    if (IsolateData* record = isolateData(isolate)) record->last_call = {};
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    record->last_call = {};
+    record->last_context = {};
+    record->last_arrays = {};
 }
 
 /// Hand the isolate its agent's argument keys (string_caches.zig), or take them back with null. False for an isolate
@@ -9711,11 +9784,11 @@ extern "C" void* v8_TracedHold_New(Global<Value>* source) {
     if (!source || source->IsEmpty()) return nullptr;
     Isolate* isolate = Isolate::GetCurrent();
     if (!isolate) return nullptr;
-    HoldSlab* slab = holdSlabOf(isolate);
     HandleScope scope(isolate);
+    // Before the slab: the agent's first is made here, which can collect, and `source` may be a wrapper's own, weak handle.
     Local<Value> value = source->Get(isolate);
     if (value.IsEmpty()) return nullptr;
-    return slab->make(isolate, value);
+    return holdSlabOf(isolate)->make(isolate, value);
 }
 
 static void* scriptFunctionRealmEntry(Isolate* isolate, Local<Value> value);
@@ -11913,10 +11986,20 @@ void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
 }
 
 /// The realm `context` names in its own slot (v8_Context_SetRealmEntry's `entry`), or null for a context no realm was
-/// registered for.
+/// registered for. The context asked about last answers with one compare (IsolateData::LastContext): V8's own look is 85
+/// instructions, and a page has few realms.
 static void* realmEntryOf(Isolate* isolate, Local<Context> context) {
+    IsolateData* record = isolateData(isolate);
+    const uint32_t at = static_cast<uint32_t>(internal::ValueHelper::ValueAsAddress(*context));
+    const bool known = record && record->last_context.context == at;
+#ifdef NDEBUG
+    if (known) return record->last_context.entry;
+#endif
     if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
-    return context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+    void* entry = context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+    assert(!known || record->last_context.entry == entry);
+    if (record) record->last_context = {at, entry};
+    return entry;
 }
 
 /// The entry `context_handle`, and the context script runs in now, name as their realm; null for none, and for no context.
@@ -14783,7 +14866,7 @@ bool v8_Object_SetTracedField(Isolate* isolate, Global<Object>* owner, int field
     return true;
 }
 
-Global<Value>* v8_test_Object_GetTracedField(Isolate* isolate, Global<Object>* owner, int field) {
+Global<Value>* v8_Object_TracedField(Isolate* isolate, Global<Object>* owner, int field) {
     HandleScope scope(isolate);
     Local<Object> object = owner->Get(isolate);
     if (object->InternalFieldCount() <= field) return nullptr;
@@ -14821,6 +14904,13 @@ void v8_FunctionCallbackInfo_KeepInFields(const FunctionCallbackInfo<Value>* inf
     Local<Object> kept = object->Get(info->GetIsolate());
     owner->SetInternalField(owner_field, kept);
     if (object_field >= 0) kept->SetInternalField(object_field, owner);
+}
+
+/// The receiver of the call `info` keeps the value that the call's argument `index` is in its field `field`, which its interface's
+/// template gives every wrapper: a controller, the reason it was aborted with before anybody asked for its signal
+/// (AbortController.zig `direct_abort`).
+void v8_FunctionCallbackInfo_KeepArgument(const FunctionCallbackInfo<Value>* info, int field, int index) {
+    info->This()->SetInternalField(field, (*info)[index]);
 }
 
 /// `same_object_owner`: `a`'s platform object, when `b` is the value of a [SameObject] attribute of its own; else null. The pair is then noted
@@ -16084,19 +16174,20 @@ Global<Value>* v8_Exception_ErrorInContext(Global<Context>* context, Global<Stri
     return trackHandle(new Global<Value>(isolate, exception));
 }
 
-/// A `stack` own property on `object` from the stack as it is now (v8::Exception::CaptureStackTrace), in
-/// `context`'s realm: a DOMException's, as Blink's V8ThrowDOMException::AttachStackProperty gives one. Reads
-/// no global property and runs no script, so it works in a realm whose WindowProxy went on to a new Window
-/// (lane v8up b3e). False when V8 refused.
-bool v8_Exception_CaptureStackTrace(Global<Context>* context, Global<Object>* object) {
-    if (!context || !object) return false;
-    Isolate* isolate = Isolate::GetCurrent();
+/// The `stack` of a DOMException: an own property of `wrapper` from the stack as it is now (v8::Exception::CaptureStackTrace), in
+/// `context`'s realm, as Blink's V8ThrowDOMException::AttachStackProperty gives one. Reads no global property and runs no script,
+/// so it works in a realm whose WindowProxy went on to a new Window (lane v8up b3e). An exception V8 refuses one has none.
+///
+/// The property moves the wrapper off its constructor's initial map, and no record is told: each holds the wrapper of such an
+/// object by a weak handle from the start (interface_bindings.zig `WrapperFacts.gets_a_stack`).
+void v8_PlatformWrapper_CaptureStack(Isolate* isolate, Global<Context>* context, Global<Object>* wrapper) {
     HandleScope handle_scope(isolate);
-    Local<Context> ctx = context->Get(isolate);
-    const bool captured = Exception::CaptureStackTrace(ctx, object->Get(isolate)).FromMaybe(false);
-    // The `stack` own property changes the object (a DOMException's wrapper).
-    notePlatformWrapperChanged(isolate, object->Get(isolate));
-    return captured;
+    (void)Exception::CaptureStackTrace(context->Get(isolate), wrapper->Get(isolate));
+}
+
+/// The same for the object that the construct call `info` makes: in the constructor's realm, whose context the call runs in.
+void v8_FunctionCallbackInfo_CaptureStack(const FunctionCallbackInfo<Value>* info) {
+    (void)Exception::CaptureStackTrace(info->GetIsolate()->GetCurrentContext(), info->This());
 }
 
 /// Get the holder object from FunctionCallbackInfo.

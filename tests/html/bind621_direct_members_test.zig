@@ -131,12 +131,12 @@ const generic_calls = [_][]const u8{
     "try { el.getAttribute(); } catch (e) { k++; }",
     "try { el.hasAttribute(Symbol()); } catch (e) { k++; }",
     // A name to lowercase, a text that is no selector. (An attribute that is there to remove, and one to set, are direct
-    // where nothing is told of them: ins653_direct_writers_test.zig.)
+    // where nothing is told of them: ins653_direct_writers_test.zig. So is what a page reads of the exception, its `name`.)
     "el.removeAttribute('NONE'); k++;",
     "try { el.removeAttribute(); } catch (e) { k++; }",
-    "try { el.matches('::'); } catch (e) { if (e.name === 'SyntaxError') k++; }",
+    "try { el.matches('::'); } catch (e) { if (e instanceof DOMException) k++; }",
     "try { el.closest(''); } catch (e) { if (e instanceof DOMException) k++; }",
-    "try { el.querySelector('['); } catch (e) { if (e.name === 'SyntaxError') k++; }",
+    "try { el.querySelector('['); } catch (e) { if (e instanceof DOMException) k++; }",
     "try { el.querySelector(); } catch (e) { k++; }",
     "try { Element.prototype.querySelector.call(text, '*'); } catch (e) { k++; }",
     "try { Element.prototype.matches.call(text, '*'); } catch (e) { k++; }",

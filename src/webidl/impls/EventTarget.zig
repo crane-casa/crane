@@ -717,8 +717,11 @@ fn initInternal(instance: *runtime.Instance, allocator: std.mem.Allocator) !*Int
 
 /// What every chained target's construction does first, a node's included:
 /// its Browser's table exists and knows its scope, and the allocator the
-/// target is made with is that Browser's.
+/// target is made with is that Browser's. Once a realm, whose targets are one
+/// Browser's: it was 80 instructions of every `new EventTarget()` and of every
+/// signal, to find the same.
 fn noteScope(instance: *runtime.Instance, allocator: std.mem.Allocator) !void {
+    if (instance.ctx.event_targets_noted and builtin.mode != .debug) return;
     // The table's end releases what no deinit and no sweep reached - a scope
     // with no Browser (runtime.initializeRuntime's) runs no sweeps - so it
     // must exist, and know its scope, once a state is made here.
@@ -734,6 +737,7 @@ fn noteScope(instance: *runtime.Instance, allocator: std.mem.Allocator) !void {
     // (tests/html/perf2b6_worker_target_allocator_test.zig).
     if (std.debug.runtime_safety and !runtime.isScopeAllocator(instance, allocator))
         std.debug.panic("an EventTarget ({s}) made with an allocator that is not its Browser's (runtime.allocatorOf would free through another)", .{instance.vtable.name});
+    instance.ctx.event_targets_noted = true;
 }
 
 /// One Browser's lazily made EventTarget states (`LazyEntry`) - a side table

@@ -484,7 +484,7 @@ fn releaseWorldCount(entry: *Cell) void {
 /// 100 MB of memory it is told of - 650,000 dropped Events ended at 198 MB
 /// against 88 with a weak handle (v8_wrapper.cpp, "The wrappers V8 will not
 /// drop"). A weak v8::Global is processed in every collection whatever the
-/// object's map. The cache knows of three ways a wrapper is not unmodified:
+/// object's map. The cache knows of four ways a wrapper is not unmodified:
 /// - FROM BIRTH, answered here from the interface's template
 ///   (interface_bindings.wrapperIsBornChanged, computed from each interface's
 ///   metadata, never a list of names): its instance template has own
@@ -493,16 +493,18 @@ fn releaseWorldCount(entry: *Cell) void {
 ///   [LegacyUnforgeable] isTrusted, and every interface that inherits from
 ///   one with such a member (Location's, whose wrapper is a Proxy and so no
 ///   API object at all, are among them);
+/// - AS SOON AS IT IS MADE, answered here too: a DOMException's gets its
+///   `stack` (`WrapperFacts.gets_a_stack`);
 /// - WHEN THE BINDING CHANGES IT: `WrapperCache.changed`, called by the
 ///   adapter's own writes on a wrapper (a traced child's or [SameObject]
-///   value's private property, a prototype, a captured stack);
+///   value's private property, a prototype);
 /// - when script changes it (an expando, a WeakMap key): not known here. Such
 ///   a wrapper waits for a full collection, as in Blink and as a node's has
 ///   since the wrapper redesign.
 /// tests/v8/wrap1_platform_anchor_test.zig asks V8 itself, template by
 /// template, and pins this answer against it.
 fn heldByWeakHandle(facts: WrapperFacts) bool {
-    return facts.born_changed;
+    return facts.born_changed or facts.gets_a_stack;
 }
 
 const WrapperFacts = @import("interface_bindings.zig").WrapperFacts;

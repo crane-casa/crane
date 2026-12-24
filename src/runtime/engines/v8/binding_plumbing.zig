@@ -84,8 +84,8 @@ pub const Constructor = struct {
     plain: bool,
     /// The Worker and MutationObserver constructors log their steps at debug.
     traces_construction: bool,
-    /// DOMException: its instance gets a `stack` (`captureDOMExceptionStack`).
-    dom_exception: bool,
+    /// Its objects are exceptions, and get a `stack` (`interface.instancesHaveAStack`).
+    gets_a_stack: bool,
     /// The interface's own steps: convert the arguments in the call's
     /// `frame` and call its constructor in `ctx`, the realm the object is
     /// made in (`V8Interface.callConstructorWithArgs`).
@@ -390,9 +390,7 @@ pub const Construction = struct {
             if (interface.adoptExistingWrapperIn(self.info, self.handle(), instance, self.constructor_context, self.realm)) return;
             self.bind(instance) catch |err| return self.failed(instance, current_context, err);
         }
-        // For DOMException: add stack property per WebIDL spec
-        // If the implementation has a stack property on normal errors, DOMException must too
-        if (self.constructor.dom_exception) interface.captureDOMExceptionStack(self.handle(), self.isolate, self.constructor_context);
+        if (self.constructor.gets_a_stack) v8.v8_FunctionCallbackInfo_CaptureStack(self.info);
     }
 
     /// A receiver that cannot be bound - no API object, which V8 never makes

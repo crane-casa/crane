@@ -31,6 +31,9 @@
 //!                                                                  dispatchEvent, which runs script, in the bracket of
 //!                                                                  the generic callback, `script` (`dispatches`)
 //!     fn (node: *NodeBase, script: anytype) error{AskGeneric}!void click(), which has no argument and runs script too
+//!     fn (object: dom.ToWrite(State), given: anytype, script: anytype) error{AskGeneric}!void
+//!                                                                  abort(), whose one argument is any value, or none, and
+//!                                                                  which runs script too
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first; and for a
 //! mixin of several of those, `object: *const runtime.Instance`.
@@ -141,7 +144,11 @@
 //!
 //!     fn (realm: runtime.Context, callback: runtime.BorrowedCallbackFunction) error{AskGeneric}!*runtime.Instance
 //!
-//! and is given a callable, lent for the call (GitHub #947).
+//! and is given a callable, lent for the call (GitHub #947). One whose arguments are two optional strings declares
+//!
+//!     fn (realm: runtime.Context, first: ?*const dom.CallText, second: ?*const dom.CallText) error{AskGeneric}!*runtime.Instance
+//!
+//! where null is one that the call does not give (GitHub #928).
 //!
 //! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`),
 //! a `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
@@ -193,6 +200,18 @@ fn of(comptime definer: []const u8, comptime members: []const []const u8) [membe
 pub const of_namespaces = [_]Entry{
     .{ .definer = "CSS", .member = "escape" },
     .{ .definer = "CSS", .member = "supports" },
+};
+
+/// The static operations that the binding answers of the realm the call runs in and its argument, a list of objects (engines/v8
+/// direct_members.zig `answerOfList`; GitHub #927). The interface's impl declares `direct_static_<operation>`:
+///
+///     fn (realm: runtime.Context, objects: []const *runtime.Instance) error{AskGeneric}!*runtime.Instance
+///
+/// of an operation with one argument, a `sequence` of an interface, that makes the object it answers. `error.AskGeneric` is the generic
+/// callback's to answer, with nothing made, and so is every argument but an Array that iterates by default and holds a few objects of that
+/// interface.
+pub const statics = [_]Entry{
+    .{ .definer = "AbortSignal", .member = "any" },
 };
 
 pub const entries = [_]Entry{
@@ -317,6 +336,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Storage", .member = "length" },
     .{ .definer = "Storage", .member = "key" },
     .{ .definer = "Storage", .member = "getItem" },
+    .{ .definer = "AbortController", .member = "abort" },
     .{ .definer = "AbortSignal", .member = "aborted" },
     .{ .definer = "AbortSignal", .member = "throwIfAborted" },
     .{ .definer = "EventTarget", .member = "addEventListener" },
@@ -403,6 +423,7 @@ pub const entries = [_]Entry{
     of("CloseEvent", &.{"reason"}) ++
     of("CompositionEvent", &.{"data"}) ++
     of("CustomEvent", &.{"detail"}) ++
+    of("DOMException", &.{ "name", "message", "code" }) ++
     of("ErrorEvent", &.{ "message", "filename", "lineno", "colno" }) ++
     of("FocusEvent", &.{"relatedTarget"}) ++
     of("HashChangeEvent", &.{ "oldURL", "newURL" }) ++
@@ -416,7 +437,7 @@ pub const entries = [_]Entry{
     of("TransitionEvent", &.{ "propertyName", "pseudoElement" });
 
 /// The interfaces whose constructor the binding answers with their impl's `direct_constructor`.
-pub const constructors = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver" };
+pub const constructors = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver", "DOMException" };
 
 /// The callback functions that a direct constructor may be given for its one argument.
 const constructor_callbacks = [_][]const u8{ "MutationCallback", "ResizeObserverCallback" };
@@ -434,6 +455,7 @@ pub fn constructorRefusal(own: []const types.Constructor) ?[]const u8 {
     if (arguments.len == 0) return "its constructor takes no argument";
     for (constructor_callbacks) |name| if (takesPlain(arguments[0], name) and !arguments[0].optional and !arguments[0].variadic)
         return if (arguments.len == 1) null else "it takes another argument after its callback";
+    if (arguments.len == 2 and takesText(arguments[0]) and arguments[0].optional and takesText(arguments[1]) and arguments[1].optional) return null;
     for (arguments, 0..) |argument, i| {
         if (i == 0) {
             if (argument.optional or argument.variadic or argument.idlType.nullable or argument.extAttrs.len != 0 or !std.mem.eql(u8, argument.idlType.type, "DOMString")) return "its first argument is not a required `DOMString`";
@@ -811,6 +833,16 @@ fn refusalOf(entry: Entry, own_attributes: []const types.Attribute, every_operat
     return if (entry.makes) makerRefusal(op, overloads) else operationRefusal(op, overloads);
 }
 
+/// Why `definer`'s static operation `op`, which `statics` lists, cannot be answered so, or null when it can.
+pub fn staticRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
+    if (!op.static) return "it is not static";
+    if (overloads != 1) return "it is overloaded";
+    if (op.arguments.len != 1 or op.arguments[0].optional or op.arguments[0].variadic or op.arguments[0].extAttrs.len != 0) return "it has not one required argument";
+    const item = listOf(op.arguments[0].idlType) orelse return "its argument is no list";
+    if (!std.mem.eql(u8, item, op.idlType.type) or op.idlType.nullable) return "what it makes is no object of the interface that the listed ones are of";
+    return null;
+}
+
 fn isIndexedGetter(op: types.Operation) bool {
     return op.special == .getter and op.arguments.len == 1 and takesPlain(op.arguments[0], "unsigned long");
 }
@@ -1176,7 +1208,25 @@ test "an operation is direct that takes a node and an options object it is liste
     try testing.expect(operationRefusal(op, 1) != null);
 }
 
-test "a constructor is direct when its one required argument is a string" {
+test "a static operation is direct that makes an object of a list of its like" {
+    var item: types.IDLType = .{ .type = "Box" };
+    var signals = [_]types.Argument{.{ .name = "boxes", .idlType = .{ .type = "sequence", .sequence = &item } }};
+    var op: types.Operation = .{ .name = "any", .idlType = .{ .type = "Box" }, .arguments = &signals, .static = true };
+    try testing.expectEqual(@as(?[]const u8, null), staticRefusal(op, 1));
+    try testing.expect(staticRefusal(op, 2) != null);
+    op.static = false;
+    try testing.expect(staticRefusal(op, 1) != null);
+    op.static = true;
+    op.idlType.type = "Lid";
+    try testing.expect(staticRefusal(op, 1) != null);
+    op.idlType.type = "Box";
+    signals[0].optional = true;
+    try testing.expect(staticRefusal(op, 1) != null);
+    signals[0] = .{ .name = "box", .idlType = .{ .type = "Box" } };
+    try testing.expect(staticRefusal(op, 1) != null);
+}
+
+test "a constructor is direct when its one required argument is a string, or its two are optional ones" {
     var name = [_]types.Argument{ .{ .name = "type", .idlType = .{ .type = "DOMString" } }, .{ .name = "init", .idlType = .{ .type = "BoxInit" }, .optional = true } };
     var maybe = [_]types.Argument{.{ .name = "type", .idlType = .{ .type = "DOMString" }, .optional = true }};
     var two = [_]types.Argument{ .{ .name = "a", .idlType = .{ .type = "DOMString" } }, .{ .name = "b", .idlType = .{ .type = "DOMString" } } };
@@ -1187,6 +1237,12 @@ test "a constructor is direct when its one required argument is a string" {
     try testing.expect(constructorRefusal(&.{ good, good }) != null);
     try testing.expect(constructorRefusal(&.{.{}}) != null);
     try testing.expect(constructorRefusal(&.{.{ .arguments = &maybe }}) != null);
+    try testing.expect(constructorRefusal(&.{.{ .arguments = &two }}) != null);
+    two[1].optional = true;
+    try testing.expectEqual(@as(?[]const u8, null), constructorRefusal(&.{.{ .arguments = &two }}));
+    two[0].optional = true;
+    try testing.expectEqual(@as(?[]const u8, null), constructorRefusal(&.{.{ .arguments = &two }}));
+    two[1].idlType.nullable = true;
     try testing.expect(constructorRefusal(&.{.{ .arguments = &two }}) != null);
     try testing.expect(constructorRefusal(&.{.{ .arguments = &name, .extAttrs = &html }}) != null);
     try testing.expect(hasConstructor(&constructors, "Event") and hasConstructor(&constructors, "CustomEvent") and !hasConstructor(&constructors, "Node"));

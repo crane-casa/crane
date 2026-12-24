@@ -61,7 +61,7 @@ fn initializeStateHook(instance: *runtime.Instance) anyerror!void {
 pub fn installHooks() void {
     // The constructing steps every subclass runs (dom.event_construction);
     // each subclass's init chains through this one.
-    event_construction.installEvent(.{ .inner_event_creation_steps = &innerEventCreationStepsHook, .initialize_state = &initializeStateHook, .dispatch_flag = &dispatchFlag, .force_canceled_flag = &forceCanceledFlag });
+    event_construction.installEvent(.{ .inner_event_creation_steps = &innerEventCreationStepsHook, .initialize_state = &initializeStateHook, .new_event = &newEventHook, .dispatch_flag = &dispatchFlag, .force_canceled_flag = &forceCanceledFlag });
     // The state dispatch works on, and what it does to an event that no IDL
     // member does (dom.event_dispatch).
     event_dispatch.install(.{ .state = &stateOf, .of_state = &dispatchStateOf, .swap_type = &swapTypeHook });
@@ -103,6 +103,17 @@ fn swapTypeHook(event: *runtime.Instance, event_type: runtime.DOMString) ?runtim
 /// dom.event_construction's inner event creation steps.
 fn innerEventCreationStepsHook(event: *runtime.Instance, event_type: runtime.DOMString, init_dict: event_construction.EventInit) anyerror!void {
     return innerEventCreationSteps(event, event_type, .{ .bubbles = init_dict.bubbles, .cancelable = init_dict.cancelable, .composed = init_dict.composed });
+}
+
+/// dom.event_construction.newEvent: `direct_constructor`'s, of a type that lives as long as the program.
+fn newEventHook(realm: runtime.Context, event_type: []const u8, init_dict: event_construction.EventInit) error{OutOfMemory}!*runtime.Instance {
+    const instance = Event.init(realm.allocator, realm) catch return error.OutOfMemory;
+    const state = event_construction.start(State, State, realm, instance);
+    state.own.type = runtime.DOMString.initInterned(event_type);
+    state.own.bubbles = init_dict.bubbles;
+    state.own.cancelable = init_dict.cancelable;
+    state.own.composed = init_dict.composed;
+    return instance;
 }
 
 /// Deinitialize instance

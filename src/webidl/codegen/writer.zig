@@ -5701,6 +5701,16 @@ pub fn writeDirectMembers(
         try writeDirectMember(writer, impl_name, op.mixin, "", name, "_run", &any);
         try writeDirectMember(writer, impl_name, op.mixin, "", name, "_place", &any);
     }
+    for (own_operations) |op| {
+        if (!op.static or op.mixin != null or !direct_members.has(&direct_members.statics, definer, op.name orelse continue)) continue;
+        var overloads: usize = 0;
+        for (overload_ops) |other| overloads += @intFromBool(other.static and other.mixin == null and std.mem.eql(u8, other.name orelse continue, op.name.?));
+        if (direct_members.staticRefusal(op, overloads)) |why| {
+            std.debug.print("codegen: direct_members.zig: {s}.{s} cannot be a direct static: {s}\n", .{ definer, op.name.?, why });
+            return error.DirectMember;
+        }
+        try writeDirectMember(writer, impl_name, null, "static_", op.name.?, "", &any);
+    }
     if (any) try writer.writeAll("\n");
 }
 
