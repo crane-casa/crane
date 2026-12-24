@@ -1101,15 +1101,11 @@ fn rootRectangle(internal: *const InternalState, target: *runtime.Instance, own_
 /// intersection root's rectangle."
 fn grown(area: Area, internal: *const InternalState, own_origin: bool, scrollport: bool) Area {
     if (!own_origin) return area;
-    const more = area.grownBy(internal.rootMargin());
-    if (!scrollport) return more;
-    const scrolled = area.grownBy(internal.scrollMargin());
-    return .{
-        .left = more.left + scrolled.left - area.left,
-        .top = more.top + scrolled.top - area.top,
-        .right = more.right + scrolled.right - area.right,
-        .bottom = more.bottom + scrolled.bottom - area.bottom,
-    };
+    const width = area.right - area.left;
+    const height = area.bottom - area.top;
+    const by = margin.resolve(internal.rootMargin(), width, height);
+    const more: [4]f64 = if (scrollport) margin.resolve(internal.scrollMargin(), width, height) else @splat(0);
+    return area.movedOut(by[3] + more[3], by[0] + more[0], by[1] + more[1], by[2] + more[2]);
 }
 
 /// Whether `overflow: clip` clips what is in `root`, a box that is no scroll

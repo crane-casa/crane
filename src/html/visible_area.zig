@@ -37,11 +37,16 @@ pub const Area = struct {
     }
 
     /// It with each side moved out by `margins`, whose percentages are of its
-    /// size. Two sides that meet are at one place, whatever the last digits of
-    /// their percentages come to (intersection-observer/root-margin-rounding.html):
-    /// a line is left of it, and not less than nothing.
+    /// size.
     pub fn grownBy(self: Area, margins: Margins) Area {
         const top, const right, const bottom, const left = dom.intersection_margin.resolve(margins, self.right - self.left, self.bottom - self.top);
+        return self.movedOut(left, top, right, bottom);
+    }
+
+    /// Two sides that meet then are at one place, whatever the last digits of
+    /// the sums are (intersection-observer/root-margin-rounding.html): a line is
+    /// left of it, and not less than nothing.
+    pub fn movedOut(self: Area, left: f64, top: f64, right: f64, bottom: f64) Area {
         var out: Area = .{ .left = self.left - left, .top = self.top - top, .right = self.right + right, .bottom = self.bottom + bottom };
         if (@abs(out.right - out.left) < last_digits) out.right = out.left;
         if (@abs(out.bottom - out.top) < last_digits) out.bottom = out.top;
