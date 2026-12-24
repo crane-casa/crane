@@ -169,3 +169,22 @@ test "Tab selects what is in the first field of a frame, and in a shadow tree" {
         }
     }.run);
 }
+
+test "a field hears select before selectionchange, for a script's selection as for the Tab key's" {
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            var hand = try opened("<input id=one value=first><input id=two value=second><textarea id=area>third</textarea>");
+            defer hand.page.close();
+            try hand.page.run("globalThis.order = []; for (const type of ['select', 'selectionchange']) document.addEventListener(type, e => { if (e.target !== document) order.push(`${type} ${e.target.id}`); }, true); one.focus()");
+            inline for (.{ "two.setSelectionRange(1, 3)", "area.select()", "two.selectionEnd = 2" }, .{ "two", "area", "two" }) |script, field| {
+                try hand.page.settle();
+                try hand.page.run("order.length = 0; " ++ script);
+                try hand.page.settle();
+                try hand.expect("select " ++ field ++ "; selectionchange " ++ field, "order.join('; ')");
+            }
+            try hand.page.run("order.length = 0");
+            try hand.tab();
+            try hand.expect("two; select two; selectionchange two", "document.activeElement.id + '; ' + order.join('; ')");
+        }
+    }.run);
+}
