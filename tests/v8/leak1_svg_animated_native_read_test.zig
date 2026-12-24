@@ -266,8 +266,9 @@ fn isImplemented(comptime Interface: type, comptime getter: []const u8) bool {
 /// Native reads of the [SameObject] attributes of some elements.
 const Sweep = struct {
     elements: []const *runtime.Instance,
-    /// One attribute of each element, the `only`th that it has: some of the objects wrap the element that they are of, and what
-    /// another keeps of it is not seen then. Null for all of them.
+    /// One attribute of each element, the `only`th that it has: some reads give the element its wrapper (attributeStyleMap, a
+    /// control's validity, a media element's textTracks), and what another keeps of an element with none is not seen then. Null
+    /// for all of them.
     only: ?usize = null,
     count: usize = 0,
     /// The attributes that the element in hand had so far, and the last one read.
