@@ -125,12 +125,13 @@ fn placeIn(field: *Instance, point: ?pointer_point.Point) ?field_caret.To {
 }
 
 /// `next` is selected in `field`, where that is something else than before, and the page is not told
-/// (`Hold.ended`); `caret` is where the end of it that moves stands, where the layout was asked for it.
+/// (`Hold.ended`). `caret` is where the end of it that moves stands, but for a word or a line, whose end the
+/// layout was not asked for.
 fn select(field: *Instance, next: Selection, caret: ?field_caret.To) void {
     const before = dom.form_controls.editorSelection(field) orelse return;
     if (std.meta.eql(before, next)) return;
     dom.form_controls.setEditorSelection(field, next);
-    if (caret) |to| to.taken(field) else field_caret.moved(field);
+    if (caret) |to| to.pressed(field);
 }
 
 /// The word or the line of `field`'s text that `to` is in, or the place itself.
