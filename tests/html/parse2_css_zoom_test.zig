@@ -24,3 +24,23 @@ fn zooms() !void {
 test "currentCSSZoom is what the zoom of an element and of those around it come to (GitHub #223)" {
     try helpers.onFreshThread(zooms);
 }
+
+fn observed() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\document.body.innerHTML = `<div id=plain></div><div style="zoom: 2"><div id=first></div><div id=second style="zoom: 1.5"></div></div><div id=third style="zoom: 3; writing-mode: vertical-rl"></div>`;
+        \\document.head.innerHTML = '<style>[id] { width: 10px; height: 20px; padding: 3px }</style>';
+        \\globalThis.said = '';
+        \\const sizes = new ResizeObserver((entries, observer) => { observer.disconnect(); said = entries.map((entry) => [entry.contentBoxSize[0], entry.devicePixelContentBoxSize[0]].map((size) => size.inlineSize + 'x' + size.blockSize).join(' ')).join(', '); });
+        \\for (const each of [plain, first, second, third]) sizes.observe(each);
+    );
+    try page.settle();
+    const said = try page.evaluate("said");
+    defer std.testing.allocator.free(said);
+    try std.testing.expectEqualStrings("10x20 10x20, 10x20 20x40, 10x20 30x60, 20x10 60x30", said);
+}
+
+test "a resize observer counts the zoom in the pixels of the device, and leaves it out of the other sizes" {
+    try helpers.onFreshThread(observed);
+}
