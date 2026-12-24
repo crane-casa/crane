@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Style: rules that a script inserts into a sheet, changes there and deletes</title>
+<script src="../harness.js"></script>
+<body>
+<div id="host"></div>
+<script>
+// CSSStyleSheet.insertRule() and deleteRule() as the style libraries of components call them: a rule for each kind of component, at the end of a
+// sheet that has the rules of all the others (GitHub #1011). The sheet has 1,000. No style is read but in style.rule-insert-read, so the others are
+// the rule's own parse, its place in the sheet and what the engine is told; that one is the sheet's index made again and one element's style too.
+const lane = {};
+function sheet() {
+  if (lane.sheet) return lane;
+  lane.host = document.getElementById('host');
+  lane.sheet = document.head.appendChild(document.createElement('style')).sheet;
+  for (let i = 0; i < 1000; i++) lane.sheet.insertRule('.r' + i + ' { color: rgb(' + (i & 255) + ', 0, 0); padding: ' + (i & 7) + 'px }', i);
+  return lane;
+}
+const rules = [
+  '.css-1x2y3z{display:flex;align-items:center;padding:4px 8px;}',
+  '.css-9k3f0a:hover{color:hotpink;}',
+  '.Card-root .Card-title{font-weight:600;margin:0;line-height:1.5;}',
+  '.css-q0w1e2:focus-visible{outline:2px solid blue;outline-offset:2px;}',
+  '.sc-a.sc-b > svg{width:1em;height:1em;}',
+  '.css-m4n5b6{position:absolute;top:0;right:0;bottom:0;left:0;z-index:3;opacity:0;}',
+  '.Button-root:disabled,.Button-root:active{cursor:default;box-shadow:none;}',
+  '.css-7h8j9k{background-color:white;border-radius:4px;color:black;transition:none;}',
+];
+const nested = [
+  '.css-1x2y3z { color: red; &:hover { color: blue } }',
+  '.Card-root { padding: 4px; .Card-title { margin: 0; line-height: 1.5 } }',
+  '.tabs { display: flex; > button { border: 0; &:active { color: red } } }',
+  '.css-q0w1e2 { top: 0; & > svg { width: 1em; height: 1em } &:focus { outline: none } }',
+];
+function gone(texts) {
+  return {
+    setup() { sheet(); },
+    run(n) { const s = lane.sheet; let k = 0; for (let i = 0; i < n; i++) { k += s.insertRule(texts[i % texts.length], 1000); s.deleteRule(1000); } this.sink = k; },
+  };
+}
+perf.add('style.rule-insert', { ops: 5000, ...gone(rules) });
+perf.add('style.rule-insert-nested', { ops: 2000, ...gone(nested) });
+perf.add('style.rule-change', {
+  ops: 5000,
+  setup() { this.rule = sheet().sheet.cssRules[500]; },
+  run(n) { const style = this.rule.style; for (let i = 0; i < n; i++) style.color = (i & 1) ? 'red' : 'blue'; this.sink = style.length; },
+});
+perf.add('style.rule-insert-read', {
+  ops: 200,
+  setup() { sheet(); lane.host.className = 'css-1x2y3z'; },
+  run(n) { const s = lane.sheet, e = lane.host; let k = 0; for (let i = 0; i < n; i++) { s.insertRule(rules[i & 7], 1000); k += getComputedStyle(e).display.length; s.deleteRule(1000); } this.sink = k; },
+  teardown() { lane.host.className = ''; },
+});
+</script>
