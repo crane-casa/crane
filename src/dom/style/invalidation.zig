@@ -572,6 +572,10 @@ pub const Features = struct {
     /// The subject features the sets hold, interned.
     // tombstones: built once from the active sheets and freed with them; its one removal undoes a failed insert.
     subject_keys: std.StringHashMapUnmanaged(void) = .empty,
+    /// Beside them, a rule's subject is the host of the sheet's tree, or a node that
+    /// is assigned to one of its slots: no names of the tree's own (`ofScope`).
+    host_subject: bool = false,
+    slotted_subject: bool = false,
     /// The subject feature of the rule being added (`addContents`).
     subject: Subject = .whole,
     /// Some selector reads a state a form control's presence elsewhere can
@@ -768,7 +772,11 @@ pub const Features = struct {
     pub fn addContents(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
         for (contents.rules.items) |*rule| {
             self.subject = try self.subjectOf(&rule.complex.compound);
-            if (self.collect_rule_subjects) try self.addSubject(&self.rule_subjects);
+            if (self.collect_rule_subjects) switch (ofScope(&rule.complex.compound)) {
+                .element => try self.addSubject(&self.rule_subjects),
+                .host => self.host_subject = true,
+                .slotted => self.slotted_subject = true,
+            };
             try self.addComplex(rule.complex, .self, .plain);
         }
         self.subject = .whole;
@@ -776,6 +784,18 @@ pub const Features = struct {
             if (scope.start) |list| try self.addList(list, .self, .scope);
             if (scope.end) |list| try self.addList(list, .self, .scope);
         }
+    }
+
+    /// What a subject compound names: an element of the sheet's tree, or the tree's
+    /// host or a node assigned to a slot in it (CSS Scoping 3 3.1.1, 3.2.2), which a
+    /// document's tree has neither of.
+    fn ofScope(compound: *const selector.CompoundSelector) enum { element, host, slotted } {
+        for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .PseudoClass => |pseudo| if (pseudo.kind == .Host) return .host,
+            .PseudoElement => |pseudo| if (std.mem.eql(u8, pseudo.name, "slotted")) return .slotted,
+            else => {},
+        };
+        return .element;
     }
 
     /// Where a selector is: a rule's own (`plain`), a :has() argument's
@@ -2862,12 +2882,73 @@ fn nextInLightTree(node: *NodeBase, root: *NodeBase) ?*NodeBase {
 pub fn invalidateShadowScope(root: *NodeBase) bool {
     const host = shadowHostOf(root) orelse return false;
     if (!host.is_connected) return true;
-    if (!invalidate(host, false)) return false;
+    return invalidate(host, false) and invalidateSlotted(host, 0) and invalidateTree(root);
+}
+
+/// `invalidateRuleSubjects` for the shadow tree whose root is `root`, which stays:
+/// `sheets` have the rules that came to it, went from it or were written to. The
+/// elements of the tree that carry a subject's names, its host for a `:host` rule,
+/// and what is assigned to its slots for a ::slotted() one. The whole of it
+/// (`invalidateShadowScope`) for rules that name less, or where it has fewer
+/// elements than there are rules, which is less to do.
+pub fn invalidateScopeSubjects(allocator: Allocator, root: *NodeBase, sheets: []const *const sheet_mod.Contents) bool {
+    const host = shadowHostOf(root) orelse return false;
+    if (!host.is_connected) return true;
+    var rules: usize = 0;
+    for (sheets) |contents| rules += contents.rules.items.len;
+    var at: ?*NodeBase = root.firstChild();
+    while (at) |node| : (at = nextInLightTree(node, root)) {
+        if (rules == 0) break;
+        if (node.node_type == NodeBase.ELEMENT_NODE) rules -= 1;
+    } else return invalidateShadowScope(root);
+    var features: Features = .{ .allocator = allocator, .collect_rule_subjects = true };
+    defer features.deinit();
+    for (sheets) |contents| {
+        if (contents.scopes.items.len != 0) return invalidateShadowScope(root);
+        features.addContents(contents) catch return invalidateShadowScope(root);
+    }
+    if (features.opaque_selector or features.uses_part or features.rule_subjects.whole) return invalidateShadowScope(root);
+    if (features.host_subject and !invalidate(host, false)) return false;
+    if (features.slotted_subject and !invalidateSlotted(host, 0)) return false;
+    if (features.rule_subjects.keys.count() == 0) return true;
+    const sets = [_]*const Subjects{&features.rule_subjects};
+    const probe: Probe = .of(&sets);
+    at = root.firstChild();
+    while (at) |node| : (at = nextInLightTree(node, root)) {
+        if (node.node_type != NodeBase.ELEMENT_NODE or !probe.carriedBy(node)) continue;
+        if (!invalidate(node, !node.is_shadow_host)) return false;
+    }
+    return true;
+}
+
+/// What ::slotted() of the tree of `host` names: the host's children, and where one
+/// of them is a slot, what is assigned to that, "after flattening" (CSS Scoping 3
+/// 3.2.2) - as far out as style matching goes (engine.zig `collectMatchedWith`).
+fn invalidateSlotted(host: *NodeBase, hops: usize) bool {
     var child = host.firstChild();
     while (child) |c| : (child = c.next_sibling) {
-        if (c.node_type == NodeBase.ELEMENT_NODE and !invalidate(c, !c.is_shadow_host)) return false;
+        if (c.node_type != NodeBase.ELEMENT_NODE) continue;
+        if (!invalidate(c, !c.is_shadow_host)) return false;
+        if (slot_helpers.isSlot(c) and !invalidateAssigned(c, hops + 1)) return false;
     }
-    return invalidateTree(root);
+    return true;
+}
+
+/// The nodes assigned to `slot`, a child of another host than theirs.
+fn invalidateAssigned(slot: *NodeBase, hops: usize) bool {
+    if (hops == 64) return true;
+    var root = slot;
+    while (root.parent_node) |parent| root = parent;
+    const host = shadowHostOf(root) orelse return true;
+    var child = host.firstChild();
+    while (child) |c| : (child = c.next_sibling) {
+        if (c.node_type != NodeBase.ELEMENT_NODE) continue;
+        const assigned = (slot_helpers.slottable(c) orelse continue).state.assignedSlot() orelse continue;
+        if (assigned != slot) continue;
+        if (!invalidate(c, !c.is_shadow_host)) return false;
+        if (slot_helpers.isSlot(c) and !invalidateAssigned(c, hops + 1)) return false;
+    }
+    return true;
 }
 
 /// Every element under `root`, a shadow root, and under each shadow root a host

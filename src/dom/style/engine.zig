@@ -2262,7 +2262,13 @@ pub const StyleEngine = struct {
         defer scope_changes.deinit(self.allocator);
         var faces: FaceDelta = .{};
         defer faces.deinit(self.allocator);
-        for (trees) |*tree| if (!self.sheetDiff(tree.old, tree.new, &scope_changes, &faces, edited)) return false;
+        // Where each tree's part of them ends.
+        var ends: std.ArrayList(usize) = .empty;
+        defer ends.deinit(self.allocator);
+        for (trees) |*tree| {
+            if (!self.sheetDiff(tree.old, tree.new, &scope_changes, &faces, edited)) return false;
+            ends.append(self.allocator, scope_changes.items.len) catch return false;
+        }
         // A face the document gains or loses: every style (Blink's
         // StyleEngine::FontsNeedUpdate marks every element for recalc when
         // its fonts change, core/css/style_engine.cc).
@@ -2274,7 +2280,15 @@ pub const StyleEngine = struct {
         if (!faceSetStays(rare, &net)) return false;
         const document_node = instance_bridge.getNodeBase(document) orelse return false;
         if (changed.items.len != 0 and !invalidation.invalidateRuleSubjects(self.allocator, document_node, changed.items)) return false;
-        for (trees) |*tree| if (tree.root) |root| if (!invalidation.invalidateShadowScope(root)) return false;
+        for (trees, ends.items, 0..) |*tree, end, i| if (tree.root) |root| {
+            // One that came with its sheets, or lost them all, has every style made
+            // anew; one that stays, the styles that the changed rules name.
+            const rules = scope_changes.items[if (i == 0) 0 else ends.items[i - 1]..end];
+            const narrow = tree.old.len != 0 and tree.new.len != 0 and keptInPlace(tree.old, tree.new) and for (rules) |contents| {
+                if (contents.known_facts.?.named) break false;
+            } else true;
+            if (!(if (narrow) invalidation.invalidateScopeSubjects(self.allocator, root, rules) else invalidation.invalidateShadowScope(root))) return false;
+        };
         applyFaceNet(rare, &net);
         rare.rules_epoch +%= 1;
         rare.invalidation.pending = true;
@@ -2409,6 +2423,20 @@ pub const StyleEngine = struct {
     fn sheetIndex(sheets: []const ActiveSheet, record: *SheetRecord) ?usize {
         for (sheets, 0..) |*s, i| if (s.record == record) return i;
         return null;
+    }
+
+    /// Whether the sheets that a shadow tree kept have the order and the layers
+    /// that they had, so that only the rules that came or went moved a style.
+    fn keptInPlace(old: []const ActiveSheet, new: []const ActiveSheet) bool {
+        if (hasDuplicateSheet(old) or hasDuplicateSheet(new)) return false;
+        var next: usize = 0;
+        for (new) |*after| {
+            const index = sheetIndex(old, after.record) orelse continue;
+            if (index < next) return false;
+            next = index + 1;
+            if (after.import_layer != old[index].import_layer or !std.mem.eql(u16, after.layer_order, old[index].layer_order)) return false;
+        }
+        return true;
     }
 
     fn hasDuplicateSheet(sheets: []const ActiveSheet) bool {
