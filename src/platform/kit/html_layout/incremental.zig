@@ -891,12 +891,14 @@ const Pass = struct {
     }
 
     /// Whether a report still to be read may make another box of one that
-    /// `index` is in.
+    /// `index` is in, or its node is in one that has none yet.
     fn isUndecided(self: *Pass, index: Index) Error!bool {
         try self.noteChanges();
         const tree = self.tree;
         var at = tree.get(index).parent;
         while (at != none) : (at = tree.get(at).parent) if (self.unread(at)) return true;
+        var up = self.reader.parent(tree.get(index).node);
+        while (up.id != 0 and up.id != self.document.id) : (up = self.reader.parent(up)) if (tree.of(up) == null) return true;
         return false;
     }
 
@@ -1380,11 +1382,11 @@ const Pass = struct {
         var it = tree.children(index);
         while (it.next()) |child| {
             if (tree.get(child).node.id != 0) {
-                if (self.unread(child) and try self.lists(index, child)) try changed.append(self.scratch, tree.get(child).node);
+                if (self.unread(child) and self.lists(index, child)) try changed.append(self.scratch, tree.get(child).node);
                 continue;
             }
             var inner = tree.children(child);
-            while (inner.next()) |grandchild| if (self.unread(grandchild) and try self.lists(index, grandchild)) try changed.append(self.scratch, tree.get(grandchild).node);
+            while (inner.next()) |grandchild| if (self.unread(grandchild) and self.lists(index, grandchild)) try changed.append(self.scratch, tree.get(grandchild).node);
         }
         for (changed.items) |node| if (try self.changedKind(node)) try self.remade.put(self.scratch, node);
     }
@@ -1392,13 +1394,13 @@ const Pass = struct {
     /// Whether the node of `child`, a box of `index`'s level, is in that level
     /// still. One that the batch put elsewhere is read there, by its own
     /// report, and its box here goes with the level's old ones.
-    fn lists(self: *Pass, index: Index, child: Index) Error!bool {
+    fn lists(self: *Pass, index: Index, child: Index) bool {
         if (!self.lists_moved) return true;
-        // Past display: contents elements, whose children are in it: those that
-        // were at the last layout and are now, for one that has a box of its own
-        // by now has its children's in that.
+        // Past display: contents elements, whose children are in it. (As they
+        // were at the last layout: one that has a box of its own by now is not
+        // known here, and what is read of the box is let go with it.)
         var up = self.reader.parent(self.tree.get(child).node);
-        while (self.tree.contents.contains(up.id) and try self.displayOf(up) == .contents) up = self.reader.parent(up);
+        while (self.tree.contents.contains(up.id)) up = self.reader.parent(up);
         return self.tree.of(up) == index;
     }
 
