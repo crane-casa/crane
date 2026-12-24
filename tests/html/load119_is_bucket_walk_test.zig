@@ -19,13 +19,14 @@ fn argumentKeyedStyles() !void {
         \\  :where(#a.k, #a:focus) { color: rgb(5, 5, 5) }
         \\  :is([data-k="1"], [data-k="2"]) { color: rgb(3, 3, 3) }
         \\  p, span, div, i, b { transition: opacity 0.2s }
+        \\  .walk * { order: 1 }
         \\</style>`;
         \\document.body.innerHTML = '<p class="x on" id="p1">a</p><p class="y on" id="p2">b</p>' +
         \\  '<span class="btn" id="b1">c</span><span class="big" id="b2">d</span>' +
         \\  '<div class="card on" id="c1">e</div><div class="on" id="c2">f</div>' +
         \\  '<i id="a" class="k">g</i><b data-k="2" id="k2">h</b><b data-k="3" id="k3">i</b>';
         \\document.body.clientHeight;
-        \\document.documentElement.style.setProperty('--walk', '1');
+        \\document.documentElement.className = 'walk';
         \\document.body.clientHeight;
         \\const $ = (id) => document.getElementById(id);
         \\const color = (id) => getComputedStyle($(id)).color;
