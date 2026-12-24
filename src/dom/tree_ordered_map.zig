@@ -1116,6 +1116,20 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
     return .{ .found = answer.first };
 }
 
+/// The first element in tree order below `top` whose ID is `id`, which is not
+/// empty, where no maps answer for `top`. One loop over the tree's links, with
+/// no frame a level: a fragment is as deep as a page's script makes it (GitHub
+/// #795).
+pub fn firstWithIdBelow(top: *NodeBase, id: []const u8) ?*NodeBase {
+    const reader = element_data.NodeReader.of(runtime.BrowserScope.ofInstance(top.instance())) orelse return null;
+    var at = nextInTree(top, top);
+    while (at) |node| : (at = nextInTree(node, top)) {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        if (std.mem.eql(u8, reader.viewOf(node).idValue(), id)) return node;
+    }
+    return null;
+}
+
 /// `elementById` for a direct member (codegen/direct_members.zig; lane bind621, GitHub #621): the answer the maps have
 /// now, read and nothing written. error.AskGeneric when giving it takes more: no maps for this root, maps to rebuild,
 /// an ID whose first element is not known yet, a kept link that is gone.

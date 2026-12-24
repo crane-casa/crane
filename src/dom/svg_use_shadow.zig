@@ -467,7 +467,7 @@ fn externalSource(use: *Instance) ?same_object.Link {
 }
 
 /// The use element whose user-agent shadow root `root` is, if it is one.
-fn useHostOfRoot(root: *NodeBase) ?*Instance {
+pub fn useHostOfRoot(root: *NodeBase) ?*Instance {
     if (root.node_type != NodeBase.DOCUMENT_FRAGMENT_NODE) return null;
     const instance = instance_bridge.getInstanceTyped(Instance, root) orelse return null;
     if (instance.vtable != &interfaces.ShadowRoot.vtable) return null;

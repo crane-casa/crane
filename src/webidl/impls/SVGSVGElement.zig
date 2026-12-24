@@ -206,11 +206,10 @@ pub fn call_getIntersectionList(instance: *runtime.Instance, rect: *runtime.Inst
     return error.NotImplemented;
 }
 
-/// Operation: getElementById
+/// SVG 2 5.13.2 getElementById(elementId): an element of this one's content (dom.svg_fragments).
 pub fn call_getElementById(instance: *runtime.Instance, elementId: runtime.DOMString) anyerror!?*runtime.Instance {
-    _ = instance;
-    _ = elementId;
-    return null;
+    const node = dom.instance_bridge.getNodeBase(instance) orelse return null;
+    return (dom.svg_fragments.elementById(node, elementId.asSlice()) orelse return null).registeredInstance();
 }
 
 /// Operation: unsuspendRedraw

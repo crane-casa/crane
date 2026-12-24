@@ -249,6 +249,7 @@ pub const svg_reflection = @import("svg_reflection.zig");
 pub const svg_values = @import("svg_values.zig");
 /// SVG 2 4.5.2: a length in user units, resolved without layout.
 pub const svg_lengths = @import("svg_lengths.zig");
+pub const svg_fragments = @import("svg_fragments.zig");
 /// SVG 2 4.5.4: the native list behind the SVG list interfaces.
 pub const svg_lists = @import("svg_lists.zig");
 /// SVG Animations 2 2.17: the values <animate> and <animateTransform> give

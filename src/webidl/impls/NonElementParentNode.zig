@@ -16,8 +16,6 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const dom = @import("dom");
-// An element's ID, read in place (dom.element_data, which Element installs).
-const element_data = dom.element_data;
 // A Document's and a ShadowRoot's ID map (dom.tree_ordered_map, which they
 // install).
 const tree_ordered_map = dom.tree_ordered_map;
@@ -79,7 +77,8 @@ pub fn call_getElementById(instance: *runtime.Instance, elementId: runtime.DOMSt
     }
 
     // Traverse tree in tree order (preorder depth-first)
-    return findElementById(instance, id_slice);
+    const top = dom.instance_bridge.getNodeBase(instance) orelse return null;
+    return (tree_ordered_map.firstWithIdBelow(top, id_slice) orelse return null).registeredInstance();
 }
 
 /// `getElementById` as a direct member (codegen/direct_members.zig; lane bind621, GitHub #621): what the tree scope's
@@ -88,22 +87,4 @@ pub inline fn direct_getElementById(root: *const dom.NodeBase, elementId: *dom.C
     // "The empty string is no ID" (DOM 4.9: an element's ID is set only by a value that is not the empty string).
     if (elementId.len == 0) return null;
     return tree_ordered_map.knownElementById(root, elementId);
-}
-
-// =============================================================================
-// Helper Functions
-// =============================================================================
-
-/// The first element in tree order under `root` whose ID is `id`, which is not
-/// empty. One loop over the tree's links, with no frame a level: a fragment is
-/// as deep as a page's script makes it (GitHub #795).
-fn findElementById(root: *runtime.Instance, id: []const u8) ?*runtime.Instance {
-    const top = dom.instance_bridge.getNodeBase(root) orelse return null;
-    const reader = element_data.NodeReader.of(runtime.BrowserScope.ofInstance(root)) orelse return null;
-    var at = dom.refcount.nextInTree(top, top);
-    while (at) |node| : (at = dom.refcount.nextInTree(top, node)) {
-        if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
-        if (std.mem.eql(u8, reader.viewOf(node).idValue(), id)) return node.registeredInstance();
-    }
-    return null;
 }
