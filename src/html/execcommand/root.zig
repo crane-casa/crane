@@ -676,13 +676,14 @@ pub fn typeByKey(target: *Instance, text: []const u8) void {
 /// beforeinput with inputType historyUndo / historyRedo and no target ranges
 /// (Input Events 2) at the editing host or the field that the step is of - the
 /// one with the focus, where that is gone - then the command (undo.zig), which
-/// fires its own input.
-pub fn historyByKey(target: *Instance, redo: bool) void {
-    const document = nodeDocument(target) orelse return;
-    if (!(if (redo) undo.canRedo(document) else undo.canUndo(document))) return;
-    const at = undo.nextTarget(document, redo) orelse (common.editingHostOf(target) catch null) orelse return;
-    if (!fireInputEvent(at, "beforeinput", if (redo) "historyRedo" else "historyUndo", null)) return;
+/// fires its own input. Whether there was a step.
+pub fn historyByKey(target: *Instance, redo: bool) bool {
+    const document = nodeDocument(target) orelse return false;
+    if (!(if (redo) undo.canRedo(document) else undo.canUndo(document))) return false;
+    const at = undo.nextTarget(document, redo) orelse (common.editingHostOf(target) catch null) orelse return false;
+    if (!fireInputEvent(at, "beforeinput", if (redo) "historyRedo" else "historyUndo", null)) return true;
     _ = if (redo) undo.redo(document, true, fireHistoryInput) else undo.undo(document, true, fireHistoryInput);
+    return true;
 }
 
 /// The user's Enter (insertParagraph) or Shift+Enter (insertLineBreak) in

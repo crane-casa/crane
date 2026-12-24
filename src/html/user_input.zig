@@ -2546,6 +2546,7 @@ fn runEditorCommand(keyboard: *Keyboard, target: *Instance, command: EditorComma
         .copy => clipboard.byKey(target, .copy),
         .cut => clipboard.byKey(target, .cut),
         .paste => clipboard.byKey(target, .paste),
+        .undo, .redo => return execcommand.historyByKey(target, command.does == .redo),
         else => {
             const kind = textControlKind(target);
             if (kind != .none) return runInField(keyboard, target, kind, command);
@@ -2562,8 +2563,7 @@ fn runEditorCommand(keyboard: *Keyboard, target: *Instance, command: EditorComma
                 .move_to_text_edge => moveSelectionByKey(target, command.forward, command.extend, "documentboundary"),
                 .delete_character => execcommand.deleteByKey(target, if (command.forward) .forward_delete else .delete),
                 .delete_word => execcommand.deleteWordByKey(target, command.forward),
-                .undo, .redo => execcommand.historyByKey(target, command.does == .redo),
-                .select_all, .copy, .cut, .paste => invariant.fail(@src(), "these returned above"),
+                .select_all, .undo, .redo, .copy, .cut, .paste => invariant.fail(@src(), "these returned above"),
             }
         },
     }
@@ -2581,9 +2581,7 @@ fn runInField(keyboard: *Keyboard, target: *Instance, kind: TextControl, command
         .select_all => selectWholeField(target),
         .delete_character => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .forward else .backward),
         .delete_word => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .word_forward else .word_backward),
-        // A field has no history of its own to go back in (GitHub #995).
-        .undo, .redo => return false,
-        .copy, .cut, .paste => invariant.fail(@src(), "the clipboard's returned above"),
+        .undo, .redo, .copy, .cut, .paste => invariant.fail(@src(), "the history's and the clipboard's returned above"),
     }
     return true;
 }
@@ -2796,7 +2794,10 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     // "Redo") - run the undo and redo commands, announced by a cancelable
     // beforeinput (historyUndo / historyRedo) at the editing host or the field
     // that the step is of (execcommand/root.zig historyByKey).
-    if (historyShortcut(target, key, modifiers)) |redo| return @import("execcommand/root.zig").historyByKey(target, redo);
+    if (historyShortcut(target, key, modifiers)) |redo| {
+        _ = @import("execcommand/root.zig").historyByKey(target, redo);
+        return;
+    }
     const kind = textControlKind(target);
     // The clipboard shortcuts, in a text control or anywhere else: the
     // Clipboard API's copy, cut and paste actions as the user's own
