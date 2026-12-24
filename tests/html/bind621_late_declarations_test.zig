@@ -78,7 +78,7 @@ test "whatever script asks of a rule, it is answered as if its declarations had 
         \\  const bad = same('cssText', (s) => each(s.cssRules, (r) => r.cssText)) +
         \\    same('its style', styles((r) => [...r.style].map((n) => n + '=' + r.style.getPropertyValue(n) + r.style.getPropertyPriority(n)).join())) +
         \\    same('one property', styles((r) => r.style.color + r.style.getPropertyValue('--x') + r.style.margin)) +
-        \\    same('its style map', styles((r) => [...r.styleMap].map(([n, v]) => n + ':' + v).join())) +
+        \\    same('its style map', styles((r) => [...r.styleMap ?? []].map(([n, v]) => n + ':' + v).join())) +
         \\    same('a property that is set', styles((r) => { r.style.color = 'green'; r.style.removeProperty('width'); return r.cssText; })) +
         \\    same('its text that is set', styles((r) => { r.style.cssText = 'left: 9px'; return r.cssText; })) +
         \\    same('a selector that is set', (s) => each(s.cssRules, (r) => { if (r.selectorText) r.selectorText = 'i.j'; return r.cssText; })) +
