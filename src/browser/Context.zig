@@ -14,6 +14,7 @@
 //! - HTML Standard: Creating a new realm https://html.spec.whatwg.org/multipage/webappapis.html#creating-a-new-javascript-realm
 
 const std = @import("std");
+const invariant = @import("invariant");
 const sorting = @import("sorting");
 const log = std.log.scoped(.browser_context);
 const engine = @import("engine");
@@ -861,8 +862,10 @@ fn resumeWindowTimers(realm: runtime.Context) void {
 /// found the realm running no task, and the signal never aborted; and it
 /// outlived its document's destruction, holding the signal
 /// ([ruling keepaudit1-7]). Kept on the window's own list
-/// (`runtime.RealmObjectKind.timeout_steps`), apart from `TimerMap`, so a
-/// window timer's record and its hot paths are unchanged.
+/// (`runtime.ContextData.timeout_steps`), apart from `TimerMap`, so a
+/// window timer's record and its hot paths are unchanged. It is all that an
+/// AbortSignal.timeout() makes beside its signal: its link in that list and
+/// the native timer are a part of it (GitHub #947).
 ///
 /// OWNERSHIP of the record, by `state`, as WindowTimerData's: .armed - its
 /// native timer's callback holds it; .queued - its task holds it; .held - the
@@ -878,18 +881,26 @@ const StepTimer = struct {
     /// .armed: its native timer's id; .held: the wait still to go, in ms;
     /// .queued: 0.
     native: TimerId = 0,
+    /// The native timer, while .armed.
+    timer: runtime.TimerMemory = undefined,
+    /// Its place in its window's list.
+    link: std.DoublyLinkedList.Node = .{},
     state: TimerState = .armed,
     /// One of its steps has had `data`: whoever holds the record now frees
     /// it and calls nothing.
     ended: bool = false,
 
-    fn list(realm: runtime.Context) *const std.ArrayListUnmanaged(*anyopaque) {
-        return engine.mainRealmOf(realm).objects(.timeout_steps);
+    fn list(realm: runtime.Context) *std.DoublyLinkedList {
+        return &engine.mainRealmOf(realm).timeout_steps;
+    }
+
+    fn of(link: *std.DoublyLinkedList.Node) *StepTimer {
+        return @alignCast(@fieldParentPtr("link", link));
     }
 
     /// Off its window's list.
     fn forget(self: *StepTimer) void {
-        engine.mainRealmOf(self.realm).forgetObject(.timeout_steps, self);
+        list(self.realm).remove(&self.link);
     }
 
     fn destroy(self: *StepTimer) void {
@@ -915,16 +926,12 @@ fn startTimeoutSteps(realm: runtime.Context, ms: u64, steps: *const dom_mod.wind
     const timer = main.timer orelse return .elsewhere;
     const record = main.allocator.create(StepTimer) catch return .elsewhere;
     record.* = .{ .allocator = main.allocator, .realm = realm, .steps = steps, .data = data };
-    main.addObject(.timeout_steps, record) catch {
-        record.destroy();
-        return .elsewhere;
-    };
-    record.native = timer.setTimeoutOwned(ms, &stepTimerFired, record, &stepTimerDropped);
+    record.native = timer.setTimeoutIn(&record.timer, ms, &stepTimerFired, record, &stepTimerDropped);
     if (record.native == 0) {
-        record.forget();
         record.destroy();
         return .elsewhere;
     }
+    main.timeout_steps.append(&record.link);
     return .{ .started = @intFromPtr(record) };
 }
 
@@ -932,18 +939,14 @@ fn startTimeoutSteps(realm: runtime.Context, ms: u64, steps: *const dom_mod.wind
 /// window's map. True when none of its steps will run and the caller keeps
 /// `data` - its native timer cancelled, or it was held; false when `data` was
 /// handed to `dropped` (here, now: its task is queued, or its timer's callback
-/// is on its way) or one of its steps had it already.
-fn cancelTimeoutSteps(realm: runtime.Context, key: usize) bool {
-    const main = engine.mainRealmOf(realm);
+/// is on its way). None of its steps has had `data`, so it is on the list.
+fn cancelTimeoutSteps(key: usize) bool {
     const record: *StepTimer = @ptrFromInt(key);
-    // Not on the list: its task ran or is running, or its map was cleared -
-    // its steps had `data`, and the record may be gone. (Asked of the list's
-    // index: a page's signals are cancelled one after another as they are
-    // collected, however many of them wait.)
-    if (!main.takeObject(.timeout_steps, record)) return false;
+    invariant.assert(!record.ended, @src());
+    record.forget();
     switch (record.state) {
         .held => {},
-        .armed => if (main.timer) |timer| {
+        .armed => if (engine.mainRealmOf(record.realm).timer) |timer| {
             if (!timer.clearTimeout(record.native)) {
                 // Its callback holds it: it finds it ended.
                 record.ended = true;
@@ -1026,8 +1029,10 @@ fn dropStepTimer(context: ?*anyopaque) void {
 /// `suspendWindowTimers` for the map's "run steps after a timeout" entries:
 /// each armed one is held with the wait still to go.
 fn holdStepTimers(realm: runtime.Context, timer: TimerInterface) void {
-    for (StepTimer.list(realm).items) |item| {
-        const record: *StepTimer = @ptrCast(@alignCast(item));
+    var next = StepTimer.list(realm).first;
+    while (next) |link| {
+        next = link.next;
+        const record: *StepTimer = .of(link);
         if (record.state != .armed or record.ended) continue;
         const remaining = timer.remainingMs(record.native) orelse 0;
         // Not confirmed cancelled: its callback is on its way, and the task
@@ -1042,10 +1047,12 @@ fn holdStepTimers(realm: runtime.Context, timer: TimerInterface) void {
 /// each held one is armed again for the wait it still had. Not armed, it
 /// stays held, cleared with its window.
 fn resumeStepTimers(realm: runtime.Context, timer: TimerInterface) void {
-    for (StepTimer.list(realm).items) |item| {
-        const record: *StepTimer = @ptrCast(@alignCast(item));
+    var next = StepTimer.list(realm).first;
+    while (next) |link| {
+        next = link.next;
+        const record: *StepTimer = .of(link);
         if (record.state != .held) continue;
-        const id = timer.setTimeoutOwned(record.native, &stepTimerFired, record, &stepTimerDropped);
+        const id = timer.setTimeoutIn(&record.timer, record.native, &stepTimerFired, record, &stepTimerDropped);
         if (id == 0) continue;
         record.state = .armed;
         record.native = id;
@@ -1060,10 +1067,8 @@ fn resumeStepTimers(realm: runtime.Context, timer: TimerInterface) void {
 /// main realm's list: an isolated world's entries are its main realm's.
 fn clearStepTimers(realm: runtime.Context) void {
     const main = engine.mainRealmOf(realm);
-    const list = main.objects(.timeout_steps);
-    while (list.items.len > 0) {
-        const record: *StepTimer = @ptrCast(@alignCast(list.items[list.items.len - 1]));
-        main.forgetObject(.timeout_steps, record);
+    while (main.timeout_steps.pop()) |link| {
+        const record: *StepTimer = .of(link);
         const keep_record = switch (record.state) {
             .held => false,
             .armed => if (main.timer) |timer| !timer.clearTimeout(record.native) else true,

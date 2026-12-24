@@ -133,21 +133,36 @@ pub const InternalState = struct {
         trace(record, tracer);
     }
 
-    /// runtime.VTable.ends_plainly: no node lists it, it holds no record and
-    /// no list of its agent's can name it, so `deinit` would find the hold of
-    /// its callback and nothing else (`letGo`).
+    /// runtime.VTable.ends_plainly: it holds no record, no list of its
+    /// agent's can name it, and no node lists it or one does by the
+    /// registration in its own block (`Observing.isOneRegistration`). So
+    /// `deinit` would find the hold of its callback, that block, and nothing
+    /// else (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
             runtime.endKnowsFields(InternalState, &.{ "callback", "observing", "creation", "delivering" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.observing == null and self.delivering == null and !self.creation.was_queued;
+        if (self.delivering != null or self.creation.was_queued) return false;
+        return if (self.observing) |observing| observing.isOneRegistration() else true;
     }
 
-    pub fn letGo(state: anytype) void {
-        state._embedded.callback.release();
-        state._embedded.callback = no_callback;
+    pub fn letGo(state: anytype, _: ?*runtime.gc.DeferredTeardown, instance: *runtime.Instance) void {
+        const self: *InternalState = &state._embedded;
+        if (self.observing) |observing| {
+            leaveFirst(observing);
+            endObserving(instance, self);
+        }
+        self.callback.release();
+        self.callback = no_callback;
+    }
+
+    /// The block was written when the page called observe(), and the heap
+    /// writes over all of it as it goes back.
+    pub fn askAhead(state: anytype) void {
+        const observing: [*]const u8 = @ptrCast(state._embedded.observing orelse return);
+        inline for (0..(@sizeOf(Observing) + 63) / 64) |line| @prefetch(observing + line * 64, .{ .rw = .write });
     }
 };
 
@@ -279,6 +294,14 @@ const Observing = struct {
         if (registered != &self.first.registered) return node.removeRegisteredObserver(registered);
         node.unlinkRegisteredObserver(registered);
         self.first_on = null;
+    }
+
+    /// Whether it is its first registration, and has no memory beside its own:
+    /// an observer that was told to observe a node and never heard of it.
+    fn isOneRegistration(self: *const Observing) bool {
+        comptime runtime.endKnowsFields(Observing, &.{ "first_on", "first", "node_list", "transient_nodes", "record_queue", "attribute_filters", "wrapper_kept_in_young_collections", "own_script_function" });
+        return self.first_on != null and self.node_list.len == 1 and self.node_list.block_capacity == 0 and self.transient_nodes.capacity == 0 and
+            self.record_queue.records.len == 0 and self.record_queue.records.block_capacity == 0 and self.attribute_filters.capacity == 0;
     }
 
     /// Whether no node lists the observer.
@@ -663,13 +686,18 @@ fn unregisterFromNodes(instance: *runtime.Instance, observing: *Observing) void 
     // Still in a node's list: the bridge has forgotten that node and it has not
     // let go of its registrations yet, or it is gone without having done so (a
     // Browser's final sweep frees nodes and observers in no order).
-    if (observing.first_on) |weak| {
-        if (runtime.SlabAllocator.generationOf(weak.instance) == weak.generation) observing.unregister(weak.ptr, &observing.first.registered);
-        observing.first_on = null;
-    }
+    leaveFirst(observing);
     // And the transient copies, which borrow this observer's attribute
     // filters: Blink's disconnect clears them with the registrations.
     removeTransientsWhere(instance, observing, null);
+}
+
+/// Take the registration in the block out of its node's list, if it is in one
+/// and the node is there.
+fn leaveFirst(observing: *Observing) void {
+    const weak = observing.first_on orelse return;
+    if (runtime.SlabAllocator.generationOf(weak.instance) == weak.generation) observing.unregister(weak.ptr, &observing.first.registered);
+    observing.first_on = null;
 }
 
 /// Take this observer's transient registered observers - those whose source

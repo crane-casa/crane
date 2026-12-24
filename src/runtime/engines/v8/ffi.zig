@@ -2810,15 +2810,19 @@ pub extern fn v8_Object_GetCatching(
     threw: *bool,
 ) ?*Value;
 
-/// GitHub #659 (webidl_conversions.zig `iterateIfIterable`): whether `value`
-/// is an Array whose iteration is the default one - its prototype the
+/// GitHub #659, #948 (protocol_conversions.zig `createSequence`): whether
+/// `value` is an Array whose iteration is the default one - its prototype the
 /// current realm's initial Array.prototype, V8's ArrayIteratorLookupChain
 /// protector intact - so a by-index read is what its iterator does.
 pub extern fn v8_Sequence_IteratesByDefault(value: *Value) bool;
 /// The length of an Array (0 for anything else).
 pub extern fn v8_Sequence_ArrayLength(array: *Value) u32;
-/// [[Get]](array, index) under a TryCatch: v8_Object_GetCatching's contract.
-pub extern fn v8_Sequence_ArrayItemCatching(context: *Context, array: *Value, index: u32, threw: *bool) ?*Value;
+/// What a step of an Array's iterator came to (v8_wrapper.cpp ArrayStep).
+pub const ArrayStep = enum(u8) { item, over, threw };
+/// The step of `array`'s iterator at `index`: the length, and past it `over` and null; else [[Get]](array, index) under a
+/// TryCatch - the item, or `threw` and what was thrown, null when there is nothing to report. A non-null result is a new
+/// Global<Value>* the caller owns.
+pub extern fn v8_Sequence_ArrayStepCatching(context: *Context, array: *Value, index: u32, step: *ArrayStep) ?*Value;
 /// Debug builds: every index below the length is an own data property.
 pub extern fn v8_Sequence_DebugOwnDataElements(context: *Context, array: *Value) bool;
 
@@ -4055,6 +4059,10 @@ pub extern fn v8_Debug_HasPendingException(isolate: *Isolate) bool;
 /// space_size), 0 for no such space. Counters only. For tests of the heap's
 /// configuration (the young generation's ceiling).
 pub extern fn v8_Debug_HeapSpaceCommittedBytes(isolate: *Isolate, name: [*:0]const u8) usize;
+
+/// How many finalizers of `isolate`'s agent wait for a later slice of its safe
+/// point than the one under way.
+pub extern fn v8_Isolate_FinalizersWaiting(isolate: *Isolate) usize;
 
 /// Finalizers a collection's first pass has queued on `isolate`'s agent and
 /// its safe point has not run yet, not counting cancelled ones (tests).

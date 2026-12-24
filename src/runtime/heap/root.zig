@@ -4276,6 +4276,24 @@ pub const Engine = struct {
         }
     }
 
+    /// `restNode` for a satellite: the `bytes` of its slot, all of it.
+    pub inline fn restSatellite(self: *Engine, comptime bytes: usize, block: *align(16) [bytes]u8) void {
+        switch (self.config.fill) {
+            inline else => |fill| block.* = @splat(fill.byte()),
+        }
+        if (comptime alloc_log_compiled) self.noteFree(.satellite, @intFromPtr(block));
+    }
+
+    /// `wakeNode` for one: it reads as `restSatellite` left it, and is zero.
+    pub inline fn wakeSatellite(comptime bytes: usize, block: *align(16) [bytes]u8, reads_zero: bool) void {
+        if (builtin.mode == .debug) invariant.assert(reads_zero == of(browser_heap.heapOf(block)).freesToZero(), @src());
+        if (!reads_zero or !zeroSized(bytes, block)) {
+            @branchHint(.unlikely);
+            of(browser_heap.heapOf(block)).verifyFreed(block, false);
+        }
+        if (comptime alloc_log_compiled) of(browser_heap.heapOf(block)).noteAlloc(.satellite, bytes, @intFromPtr(block));
+    }
+
     /// Storage that waits was freed already.
     pub fn namedFreedTwice(self: *Engine, slot: *[instance_slot_bytes]u8) void {
         self.violation(.double_free, @intFromPtr(slot));

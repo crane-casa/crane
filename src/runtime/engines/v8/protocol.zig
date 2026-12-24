@@ -1999,6 +1999,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "argument_text_copies", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_text_copies) },
         .{ .name = "null_results", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().null_results) },
         .{ .name = "same_object_links", .value = @intCast(protocol_agents.readPathCountsOfCurrent().same_object_links) },
+        // GitHub #659, #948: the Arrays read by index for a sequence, and the iterables walked for one.
+        .{ .name = "sequence_array_fast_reads", .value = @intCast(protocol_agents.readPathCountsOfCurrent().sequence_array_fast_reads) },
+        .{ .name = "sequence_protocol_walks", .value = @intCast(protocol_agents.readPathCountsOfCurrent().sequence_protocol_walks) },
         // Lane evt657 round 5: the callbacks called by one call into V8
         // (protocol_callbacks.invokeDirect) and the native microtasks queued.
         .{ .name = "callback_one_call_invokes", .value = @intCast(protocol_agents.readPathCountsOfCurrent().callback_one_call_invokes) },
