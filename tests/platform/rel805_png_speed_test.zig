@@ -42,7 +42,7 @@ test "the header walk of a PNG reads nothing of its image data (GitHub #1175)" {
     try head.appendSlice(testing.allocator, "IDAT");
     const bytes = pages[page - head.items.len ..];
     @memcpy(bytes[0..head.items.len], head.items);
-    const data: *align(std.heap.page_size_min) anyopaque = @alignCast(pages.ptr + page);
+    const data: *align(std.heap.page_size_min) anyopaque = @ptrCast(@alignCast(&pages[page]));
     try testing.expectEqual(0, std.c.mprotect(data, page, .{}));
     defer _ = std.c.mprotect(data, page, .{ .READ = true, .WRITE = true });
     const metadata = try platform.decodeImageMetadata(platform.Str.from("image/png"), platform.Bytes.from(bytes), limits);
@@ -135,7 +135,8 @@ test "every filter, on rows of every colour type and any width, whole and cut" {
             try testing.expectEqual(width, image.width);
             try testing.expectEqual(height, image.height);
             // Every row there is all of the image, whatever is missing after it.
-            try testing.expectEqual(if (bytes == file.items.len or rows == height) .complete else .truncated, image.status);
+            const expected_status: platform.ImageDecodeStatus = if (bytes == file.items.len or rows == height) .complete else .truncated;
+            try testing.expectEqual(expected_status, image.status);
             const pixels = image.pixels.slice();
             for (0..height) |y| for (0..width) |x| {
                 const s = samples[(y * width + x) * channels ..];
