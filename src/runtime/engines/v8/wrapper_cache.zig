@@ -430,9 +430,13 @@ pub const Chunk = extern struct {
         return @ptrFromInt(@intFromPtr(cell) & ~@as(usize, bytes - 1));
     }
 
-    /// Which of `cells` the record `cell` is.
+    /// Which of `cells` the record `cell` is: by how far into its chunk it is, a number of ten bits, which a multiplication divides. (One
+    /// address less another was divided, and asked whether it divides evenly, in 18 instructions of each new wrapper's.)
     pub inline fn placeOf(chunk: *const Chunk, cell: *const Cell) u32 {
-        return @intCast(@divExact(@intFromPtr(cell) - @intFromPtr(&chunk.cells), @sizeOf(Cell)));
+        const from: u32 = @as(std.math.IntFittingRange(0, bytes - 1), @truncate(@intFromPtr(cell)));
+        const place = (from - head_bytes) / @sizeOf(Cell);
+        if (comptime builtin.mode == .debug) invariant.assert(&chunk.cells[place] == cell, @src());
+        return place;
     }
 };
 
