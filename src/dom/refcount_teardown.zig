@@ -309,10 +309,10 @@ pub fn resurrect(root: *NodeBase) void {
 /// NO MORE THAN THE PAGE HAS USE FOR, where script goes on (`step.in_script`; GitHub #758). What a collection finds dead was made
 /// since the one before it: tens of megabytes. Freed at once a page stood still for it, and the trees past `Slice.most_below` were
 /// weighed and queued besides, two walks more. So a step frees two megabytes, or a quarter more than the page made since the last one
-/// (`stepOf`), and the rest waits with its references: until a document begins on the last of the storage that the step left it
-/// (runtime.DeadStorage.Busy.wakes), or the page has made as much of other nodes (ExternalMemory.becomeDue). What waits is gone
-/// before the page has made as much again, which is when the next collection comes. The event loop's next turn, and a collection
-/// that somebody asked for, take everything.
+/// (`stepOf`), and the rest waits with its references: until the page has made half a megabyte of nodes in trees
+/// (ExternalMemory.becomeDue), or a document begins on the last of the storage that the step left it, of nodes it makes one by one
+/// (runtime.DeadStorage.Busy.wakes). What waits is gone before the page has made as much again, which is when the next collection
+/// comes. The event loop's next turn, and a collection that somebody asked for, take everything.
 ///
 /// Counted on a quiet host (x86-64, 2 MB of cache a core; 23 December 2026), a tree of 841 nodes copied and dropped by turns: 295,500
 /// cycles with nothing in steps and the longest stop 8.1 ms; 258,900 and 2.9 ms in steps of half a megabyte; 249,000 and 3.0 ms in

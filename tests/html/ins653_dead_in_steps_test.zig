@@ -42,7 +42,7 @@ fn settle(page: h.Page) !void {
     try turn(page);
 }
 
-/// `tree` has 251 nodes, and a copy of it, 35 KB, is the smallest part of a step. A few megabytes of them bring no full
+/// `tree` has 251 nodes, and a copy of it, 35 KB, is the smallest part of a step. Fewer than eight megabytes of them bring no full
 /// collection of V8's own: none begins to mark in the middle of a loop here, which would keep the copies made meanwhile. No node
 /// has an attribute: how many lists of those the tree has in the end depends on how many copies of it stood at once
 /// (dom.element_data AttributeList.max_holders), and they are in the figure.
@@ -50,11 +50,30 @@ const page_start =
     \\globalThis.place = document.body.appendChild(document.createElement('section'));
     \\globalThis.tree = document.createElement('ul'); tree.innerHTML = '<li><a>text</a><b>bold</b></li>'.repeat(50);
     \\globalThis.copies = (n, of = tree) => { for (let i = 0; i < n; i++) of.cloneNode(true).nodeType; };
-    \\// A young collection or two, in the middle of the script, and the return to it that follows.
+    \\// Some young collections, in the middle of the script, and the return to it that follows.
     \\globalThis.young = () => { for (let i = 0; i < 300000; i++) globalThis.garbage = [i]; place.title = 'x'; };
 ;
 
 const nodes_of_a_copy = 251;
+
+/// How many of the page's nodes have a wrapper that no collection has found dead (engine.diagnosticCounters `node_wrappers`, a Debug
+/// build's count).
+fn wrappedNodes(page: h.Page) !usize {
+    const Read = struct {
+        value: usize = 0,
+        fn steps(data: ?*anyopaque) void {
+            const read: *@This() = @ptrCast(@alignCast(data.?));
+            const counters = engine.diagnosticCounters(testing.allocator) catch return;
+            defer testing.allocator.free(counters);
+            for (counters) |one| if (std.mem.eql(u8, one.name, "node_wrappers")) {
+                read.value = @intCast(one.value);
+            };
+        }
+    };
+    var read: Read = .{};
+    try engine.runInRealm(page.browser.getRealm() orelse return error.NoRealm, Read.steps, &read);
+    return read.value;
+}
 
 const Books = struct {
     nodes: usize,
@@ -75,20 +94,29 @@ fn waitsForTheNext() !void {
     try settle(page);
     const memory = &(try scopeOf(page)).dom_memory;
     const start = try Books.of(page);
-    // Of 300 copies a step frees sixty or so.
-    try page.run("copies(300); young();");
+    const wrapped = try wrappedNodes(page);
+    const queued = queueOf(page).queued_total;
+    // Of 150 copies a step frees sixty or so, and queues none. More of them would have V8 mark its whole heap: it does after eight megabytes that
+    // no collection of it freed, and the first step after such a collection takes all that waits.
+    try page.run("copies(150); young();");
     const first = try Books.of(page);
-    errdefer std.debug.print("{d} freed at the first step, {d} nodes wait, {d} bytes foretold of {d}, {d} alive\n", .{ first.freed - start.freed, first.nodes - start.nodes, memory.predicted, memory.held() - start.held, memory.live });
+    // A young collection drops no wrapper while V8 marks: some of the copies are old by then, and wait for its next full one.
+    const unfound = try wrappedNodes(page) - wrapped;
+    const found = first.nodes - start.nodes - unfound * nodes_of_a_copy;
+    const foretold = (first.held - start.held) / (first.nodes - start.nodes) * found;
+    errdefer std.debug.print("{d} freed at the first step, {d} nodes waited, {d} of them found, {d} bytes foretold, and {d} at the end\n", .{ first.freed - start.freed, first.nodes - start.nodes, found, foretold, memory.predicted });
     try testing.expect(first.freed - start.freed >= ExternalMemory.step_bytes / 512);
-    try testing.expect(first.freed - start.freed < 150 * nodes_of_a_copy);
-    try testing.expect(first.nodes - start.nodes >= 150 * nodes_of_a_copy);
+    try testing.expect(first.freed - start.freed < 75 * nodes_of_a_copy);
+    try testing.expect(found >= 75 * nodes_of_a_copy);
+    try testing.expectEqual(queued, queueOf(page).queued_total);
     // What waits is about what was foretold, and none of what lives.
-    try testing.expect(memory.predicted >= (first.held - start.held) / 10 * 9 and memory.live <= start.held + 1024 * 1024);
-    // More goes as more is made.
-    try page.run("copies(100);");
+    try testing.expect(memory.predicted >= foretold / 10 * 9 and memory.predicted <= foretold / 10 * 11);
+    try testing.expectEqual(first.held, memory.live + memory.predicted);
+    // Another step when the page has made half a megabyte (ExternalMemory.step_due), which is seventeen copies: one, not all that waits.
+    try page.run("copies(24);");
     const next = try Books.of(page);
-    errdefer std.debug.print("then {d} freed of {d} made\n", .{ next.freed - first.freed, 100 * nodes_of_a_copy });
-    try testing.expect(next.freed - first.freed >= 50 * nodes_of_a_copy and next.freed - first.freed < 200 * nodes_of_a_copy);
+    errdefer std.debug.print("then {d} freed of {d} made\n", .{ next.freed - first.freed, 24 * nodes_of_a_copy });
+    try testing.expect(next.freed - first.freed >= 50 * nodes_of_a_copy and next.freed - first.freed < found);
     // They were written where the dead were, but for the first few and the newest of the dead, which wait.
     const asked = (try scopeOf(page)).slab.stats().total_allocated;
     try page.run("copies(20);");

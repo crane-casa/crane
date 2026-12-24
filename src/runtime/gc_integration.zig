@@ -2059,8 +2059,12 @@ pub const ExternalMemory = struct {
     /// The least a step frees (dom.refcount_teardown.releaseDead, which has
     /// the counts it was chosen by).
     pub const step_bytes: usize = 2 * 1024 * 1024;
-    /// How much a page makes of nodes that no storage waits for until it is
-    /// asked for the next step.
+    /// How much a page makes until it is asked for the next step, of the nodes
+    /// that the engine is told of as they are made: those of trees. (Of nodes
+    /// made one by one, which wait to be told (`made`), the storage that the
+    /// last step left says it: runtime.DeadStorage.Busy.wakes.) A quarter of
+    /// what a step frees, so that what waits is gone before it is out of the
+    /// cache, and long before the next collection.
     pub const step_due: usize = step_bytes / 4;
 
     /// The references of every wrapper a collection found dead are released
@@ -2116,7 +2120,7 @@ pub const ExternalMemory = struct {
         self.due = true;
         const queue = self.queue orelse return;
         queue.oweReport();
-        // The page makes other nodes than those whose storage waits for them (runtime.DeadStorage.Busy.wakes).
+        // For nodes made one by one the storage does (runtime.DeadStorage.Busy.wakes).
         if (self.madeSinceStep() >= step_due) queue.oweReleases();
     }
 
