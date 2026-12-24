@@ -2273,6 +2273,10 @@ pub extern fn v8_YoungObjects_Arm(isolate: *Isolate) bool;
 /// Every object of the agent's has its anchor and its handle, and the next one
 /// is young again.
 pub extern fn v8_YoungObjects_SettleAll(isolate: *Isolate) void;
+/// The tagged address of a copy of `prepared`'s object, which the next young
+/// collection asks about, good until the next thing that can collect; 0 when
+/// none would ask. It may collect.
+pub extern fn v8_YoungObjects_Copy(isolate: *Isolate, prepared: *const Object) usize;
 /// The young collection under way found the wrappers of `cells`, `n` records with
 /// no anchor, dead: they have left their objects (wrapper_cache.zig `diedInRow`),
 /// and wait on the agent's queue from here. `share` bytes leave the figure. No

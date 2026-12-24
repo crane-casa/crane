@@ -1727,7 +1727,7 @@ noinline fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *cons
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const object = first.make(owner) catch return error.AskGeneric;
     // (One that has a wrapper though this owner did not hand it out.)
-    const wrapper = (if (wrapper_cache.mainRecordOf(object) == null) copyOfPrepared(isolate, object) else null) orelse {
+    const wrapper = (if (wrapper_cache.mainRecordOf(object) == null) plain_object_wrap.wrapSettled(isolate, object) else null) orelse {
         // One that is made anew for each read that finds none is this call's to free; the owner has the other already.
         if (comptime first.how == .per_miss) runtime.gc.releaseFreshResult(object);
         return error.AskGeneric;

@@ -9786,6 +9786,20 @@ extern "C" void v8_Isolate_EndYoungObjects(Isolate* isolate) {
     if (IsolateData* record = isolateData(isolate)) endYoungObjects(record);
 }
 
+/// A copy of `prepared`'s object (v8_PlatformWrapper_MakePlain), with nothing beside
+/// it: its address, good until the next thing that can collect, by which the caller
+/// has it in a record. 0, and the copy is nobody's, when no young collection would
+/// ask about it.
+extern "C" uintptr_t v8_YoungObjects_Copy(Isolate* isolate, const Global<Object>* prepared) {
+    IsolateData* record = isolateData(isolate);
+    HandleScope scope(isolate);
+    const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
+    Local<Object> copy = pattern->Clone(isolate);
+    // (The copy may have collected: asked after it.)
+    if (!record->young_armed && !armYoungObjects(isolate, record)) [[unlikely]] return 0;
+    return addressOf(copy);
+}
+
 /// Whether nothing but its record stands beside the wrapper of `cell`: the record's
 /// word leads into the record (kWrapperCellNamed).
 static bool isYoungCell(const CraneWrapperCell* cell) {

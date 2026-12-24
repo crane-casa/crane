@@ -254,6 +254,18 @@ pub inline fn takeReceiver(cache: *WrapperCache, realm: runtime.Context, info: *
     return true;
 }
 
+/// A copy of `prepared`, `realm`'s prepared object of its interface, is the wrapper of the object `record` was taken for, and young. False
+/// as `takeReceiver` says.
+pub inline fn takeCopy(cache: *WrapperCache, realm: runtime.Context, prepared: *const ffi.Object, record: *Cell, bits: u32, held: u32) bool {
+    const names = cache.names orelse return false;
+    if (!names.ready(realm, Chunk.of(record))) return false;
+    // (It may collect too, and has the next collection ask about the copy.)
+    const object = ffi.v8_YoungObjects_Copy(names.isolate, prepared);
+    if (object == 0) return false;
+    take(names, cache, record, object, 0, bits, held);
+    return true;
+}
+
 /// Nothing here collects. `bits` says whether the record is `Cell.Bits.lone`; `held` bytes are what the object behind it holds.
 inline fn take(names: *Names, cache: *WrapperCache, record: *Cell, object: layout.Tagged, made: u32, bits: u32, held: u32) void {
     const chunk = Chunk.of(record);

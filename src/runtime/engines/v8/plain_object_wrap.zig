@@ -236,21 +236,35 @@ pub fn close(cache: *WrapperCache) void {
 /// The wrapper of `instance`, which is no node, BORROWED (`Cell.handle`): the one it has, or a new one. Null for the long
 /// way. For the main world; `isolate` is current, and `instance` lives.
 pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
+    return wrapAs(.young, isolate, instance);
+}
+
+/// `wrap` for a caller that needs a new one's record settled at once (young_objects.settle): it notes an owner there.
+pub inline fn wrapSettled(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
+    return wrapAs(.settled, isolate, instance);
+}
+
+/// What stands beside a new wrapper.
+const Beside = enum { young, settled };
+
+inline fn wrapAs(comptime beside: Beside, isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Object {
     const cache: *WrapperCache = @ptrCast(@alignCast(instance.ctx.getV8WrapperCacheStorage() orelse return null));
     if (cache.plain_objects.isolate != isolate) return null;
     const known = cache.plain_objects.find(instance.vtable) orelse return null;
     if (wrapper_cache.mainRecordOf(instance)) |record| return record.handle();
-    return wrapNew(cache, isolate, known, instance);
+    return wrapNew(beside, cache, isolate, known, instance);
 }
 
-fn wrapNew(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, instance: *runtime.Instance) ?*ffi.Object {
+fn wrapNew(comptime beside: Beside, cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, instance: *runtime.Instance) ?*ffi.Object {
     if (cache.wrapWaits(instance)) return null;
     const facts = &known.facts;
     if (comptime builtin.mode == .debug) audit(isolate, cache, instance, facts);
     const it = facts.of(instance);
     // Its cache's weak processing passes the record by until it has the wrapper: the copy may collect.
     const record = cache.takeCell(instance, it.held.code) catch return null;
-    holdCopy(cache, isolate, known, record, it.bits, it.held.bytes);
+    if (comptime beside == .settled) {
+        holdCopy(cache, isolate, known, record, it.bits, it.held.bytes);
+    } else if (!young_objects.takeCopy(cache, instance.ctx, known.prepared, record, it.bits, it.held.bytes)) holdCopy(cache, isolate, known, record, it.bits, it.held.bytes);
     cache.tracedByWrapper(instance);
     return record.handle();
 }
