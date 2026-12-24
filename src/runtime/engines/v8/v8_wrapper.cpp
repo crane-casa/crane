@@ -6279,7 +6279,7 @@ static void installUseCounter(Isolate* isolate) {
 
 extern "C" {
 
-/// GitHub #659, WebIDL 3.2.21 "create a sequence from an iterable": whether
+/// GitHub #659, #948, WebIDL 3.2.21 "create a sequence from an iterable": whether
 /// `value` is an Array whose iteration is the default one, so that reading
 /// it by index - its length read before each step, one [[Get]] per index -
 /// is exactly what GetMethod(V, @@iterator), the iterator and its `next` do:
@@ -6312,32 +6312,37 @@ uint32_t v8_Sequence_ArrayLength(Global<Value>* array) {
     return local->IsArray() ? local.As<Array>()->Length() : 0;
 }
 
-/// [[Get]](array, index) under a TryCatch, as %ArrayIteratorPrototype%.next
-/// reads it (a hole reads through the prototype chain; an accessor runs):
-/// the value with `*threw` false, or the thrown value with `*threw` true -
-/// v8_Object_GetCatching's contract. Every non-null result is a new Global
-/// the caller owns.
-Global<Value>* v8_Sequence_ArrayItemCatching(Global<Context>* context, Global<Value>* array, uint32_t index, bool* threw) {
+/// What a step of an Array's iterator came to. ffi.zig's ArrayStep mirrors it.
+enum class ArrayStep : uint8_t { item, over, threw };
+
+/// The step at `index` of the iterator of `array`, an Array that iterates by
+/// default, as %ArrayIteratorPrototype%.next takes it: the length, and the end
+/// there, or [[Get]](array, index) - a hole reads through the prototype chain,
+/// an accessor runs - under a TryCatch. The item, or what was thrown, as a new
+/// Global the caller owns; null at the end, and where there is nothing to
+/// report. `context` is the one that is current, or is entered for the read.
+Global<Value>* v8_Sequence_ArrayStepCatching(Global<Context>* context, Global<Value>* array, uint32_t index, ArrayStep* step) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
-    *threw = true;
+    *step = ArrayStep::threw;
     if (!context || !array || array->IsEmpty()) return nullptr;
     Local<Value> local = array->Get(isolate);
-    if (!local->IsObject()) return nullptr;
-    Local<Context> ctx = context->Get(isolate);
-    Context::Scope context_scope(ctx);
+    if (!local->IsArray()) return nullptr;
+    if (index >= local.As<Array>()->Length()) {
+        *step = ArrayStep::over;
+        return nullptr;
+    }
     TryCatch try_catch(isolate);
-    MaybeLocal<Value> maybe_value = local.As<Object>()->Get(ctx, index);
-    if (try_catch.HasCaught()) {
-        if (!try_catch.CanContinue()) return nullptr;
+    Local<Value> item;
+    if (!local.As<Object>()->Get(context->Get(isolate), index).ToLocal(&item)) {
+        if (!try_catch.HasCaught() || !try_catch.CanContinue()) return nullptr;
         return trackHandle(new Global<Value>(isolate, try_catch.Exception()));
     }
-    if (maybe_value.IsEmpty()) return nullptr;
-    *threw = false;
-    return trackHandle(new Global<Value>(isolate, maybe_value.ToLocalChecked()));
+    *step = ArrayStep::item;
+    return trackHandle(new Global<Value>(isolate, item));
 }
 
-/// Debug builds' cross-check of the by-index read (webidl_conversions.zig):
+/// Debug builds' cross-check of the by-index read (protocol_conversions.zig):
 /// whether every index below the length is an own data property of `array`
 /// - no hole, no accessor - so that walking the protocol once more reads
 /// nothing a page can see (no getter runs twice).
