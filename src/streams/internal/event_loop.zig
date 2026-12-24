@@ -48,6 +48,12 @@
 //! - Tasks: https://html.spec.whatwg.org/#task-queue
 
 const std = @import("std");
+const scheduled_tasks = @import("scheduled_tasks.zig");
+
+/// The tasks of a page's own scheduler that wait in a loop.
+pub const ScheduledTasks = scheduled_tasks.ScheduledTasks;
+pub const ScheduledTask = scheduled_tasks.Entry;
+pub const ScheduledPriority = scheduled_tasks.Priority;
 
 /// Microtask - High-priority work (promise reactions, etc.)
 ///
@@ -182,6 +188,8 @@ pub const TaskSource = enum(u8) {
     client_message_queue,
     /// Service Workers: the handle fetch task source.
     handle_fetch,
+    /// Prioritized Task Scheduling: the posted task task source. Its tasks are in queues of their own (scheduled_tasks.zig).
+    posted_task,
 
     /// HTML's user interaction task source, for the events sent in response
     /// to user input that comes from OUTSIDE the page - the platform's input,
@@ -382,6 +390,11 @@ pub const EventLoop = struct {
         /// raises its next frame (src/browser/event_loop.zig). Null for a
         /// loop that renders nothing (a worker's, a test's).
         noteDiscreteInput: ?*const fn (ptr: *anyopaque) void = null,
+
+        /// Where the tasks of a page's own scheduler wait (Prioritized Task
+        /// Scheduling 5.1): one that is queued there is the loop's to run, or
+        /// to drop. Null for a loop that knows no priority (a test's).
+        scheduledTasks: ?*const fn (ptr: *anyopaque) *ScheduledTasks = null,
     };
 
     /// Queue a microtask for execution
@@ -472,6 +485,13 @@ pub const EventLoop = struct {
     pub fn noteDiscreteInput(self: EventLoop) void {
         const note = self.vtable.noteDiscreteInput orelse return;
         note(self.ptr);
+    }
+
+    /// Where the tasks of a page's own scheduler wait
+    /// (VTable.scheduledTasks), on the loop's thread.
+    pub fn scheduledTasks(self: EventLoop) ?*ScheduledTasks {
+        const of = self.vtable.scheduledTasks orelse return null;
+        return of(self.ptr);
     }
 
     /// Run the event loop until all work is complete

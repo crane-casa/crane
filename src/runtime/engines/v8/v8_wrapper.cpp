@@ -12614,9 +12614,8 @@ static void* realmEntryOf(Isolate* isolate, Local<Context> context) {
     IsolateData* record = isolateData(isolate);
     const uint32_t at = static_cast<uint32_t>(internal::ValueHelper::ValueAsAddress(*context));
     const bool known = record && record->last_context.context == at;
-#ifdef NDEBUG
-    if (known) return record->last_context.entry;
-#endif
+    // (A test asks V8 as well.)
+    if (known && !CRANE_FOR_TESTS) return record->last_context.entry;
     if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(kRealmEntryIndex)) return nullptr;
     void* entry = context->GetAlignedPointerFromEmbedderData(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
     assert(!known || record->last_context.entry == entry);
