@@ -398,21 +398,29 @@ test "stroke-dasharray is a repeatable list, neither additive nor cumulative; d 
     try combined(.interpolate, "d", "path(\"M 0 0 H 100\")", "path(\"M 0 0 H 400\")", 0.5, "path(\"M 0 0 H 250\")");
 }
 
-test "the d presentation attribute is the d property's path()" {
+test "the d presentation attribute is the d property's path(), up to its first error" {
     const p = css.svg_presentation;
-    var out: std.ArrayList(css.properties.Assignment) = .empty;
-    defer {
-        for (out.items) |assignment| assignment.value.release();
-        out.deinit(testing.allocator);
-    }
     const options: css.properties.ParseOptions = .{ .allocator = testing.allocator };
-    try testing.expect(try p.parse(options, p.svg_namespace, "path", "d", "M 0 0 L 10 \"20\"", &out) == false);
-    try testing.expect(try p.parse(options, p.svg_namespace, "path", "d", "m0,0 l10,20z", &out));
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(testing.allocator);
-    try css.properties.serializeValue((try lookup("d")).longhand, out.items[0].value.value, &text, testing.allocator);
-    try testing.expectEqualStrings("path(\"m 0 0 l 10 20 Z\")", text.items);
-    try testing.expect(!try p.parse(options, p.svg_namespace, "rect", "d", "M 0 0", &out));
+    // SVG 2 9.5.4: a path is drawn "up to (but not including) the path command containing the first error", and the property has as much
+    // (Chrome 160: path("M 0 0") of the third, none of the last).
+    for ([_][2][]const u8{
+        .{ "m0,0 l10,20z", "path(\"m 0 0 l 10 20 Z\")" },
+        .{ "M 0 0 L 10 20 30", "path(\"M 0 0 L 10 20\")" },
+        .{ "M 0 0 L 10 \"20\"", "path(\"M 0 0\")" },
+        .{ "L 10 20", "" },
+    }) |case| {
+        var out: std.ArrayList(css.properties.Assignment) = .empty;
+        defer {
+            for (out.items) |assignment| assignment.value.release();
+            out.deinit(testing.allocator);
+        }
+        try testing.expectEqual(case[1].len != 0, try p.parse(options, p.svg_namespace, "path", "d", case[0], &out));
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(testing.allocator);
+        if (out.items.len != 0) try css.properties.serializeValue((try lookup("d")).longhand, out.items[0].value.value, &text, testing.allocator);
+        try testing.expectEqualStrings(case[1], text.items);
+        try testing.expect(!try p.parse(options, p.svg_namespace, "rect", "d", case[0], &out));
+    }
 }
 
 test "a scrollbar-color pair is clipped only as the final value" {
