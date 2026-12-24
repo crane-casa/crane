@@ -14,8 +14,8 @@ test "a selector's parts take what a name takes, not what the largest of them wo
     try testing.expect(@sizeOf(selector.SimpleSelector) <= 48);
     try testing.expect(@sizeOf(selector.CompoundSelector) <= 24);
     try testing.expect(@sizeOf(selector.parser.CombinatorPair) <= 32);
-    // Its subject, what stands left of it, what its ancestors are asked first, and what is known of its combinators.
-    try testing.expect(@sizeOf(selector.ComplexSelector) <= 72);
+    // Its subject, what stands left of it, and what is known of its combinators.
+    try testing.expect(@sizeOf(selector.ComplexSelector) <= 48);
 }
 
 test "a pseudo-element with no argument is one for all selectors" {
