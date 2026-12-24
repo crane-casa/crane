@@ -53,6 +53,7 @@ const html_core = @import("html_core");
 const range_boundaries = @import("dom").range_boundaries;
 const names = @import("dom").names;
 const attr_nodes = @import("dom").attr_nodes;
+const attribute_names = @import("dom").attribute_names;
 const traversal = @import("dom").traversal;
 const live_collections = @import("dom").live_collections;
 const OriginRecord = @import("dom").origin_record.OriginRecord;
@@ -3633,19 +3634,38 @@ pub fn call_createAttribute(instance: *runtime.Instance, localName: runtime.DOMS
 /// leaves as it is, which is step 2's answer in a document of either kind. Any other is the generic callback's.
 pub fn direct_createAttribute(document: *const NodeBase, localName: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
     if (!localName.isPlainAttributeName()) return error.AskGeneric;
-    return newAttribute(document, null, null, localName.bytes()) catch error.AskGeneric;
+    const scope = runtime.BrowserScope.ofInstance(document.instance());
+    const name = attribute_names.ofCall(scope, localName, .whole) orelse
+        (nameOfCall(document, scope, localName, .whole, null, null, localName.bytes()) catch return error.AskGeneric);
+    return attributeNamed(document, name);
 }
 
 /// `createAttributeNS`, of null or one of the namespaces that a name is written in, and a valid name.
 pub fn direct_createAttributeNS(document: *const NodeBase, namespace: @import("dom").element_name.Namespace, qualifiedName: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    const extracted = names.validateAndExtract(namespace.uri(), qualifiedName.bytes(), .attribute) catch return error.AskGeneric;
-    return newAttribute(document, extracted.namespace, extracted.prefix, extracted.local_name) catch error.AskGeneric;
+    const scope = runtime.BrowserScope.ofInstance(document.instance());
+    const name = attribute_names.ofCall(scope, qualifiedName, .in(namespace)) orelse found: {
+        const extracted = names.validateAndExtract(namespace.uri(), qualifiedName.bytes(), .attribute) catch return error.AskGeneric;
+        break :found nameOfCall(document, scope, qualifiedName, .in(namespace), extracted.namespace, extracted.prefix, extracted.local_name) catch return error.AskGeneric;
+    };
+    return attributeNamed(document, name);
+}
+
+/// The name that `text`, of a call on `document`, is, a counted reference: found by its characters, and the next call with it knows.
+noinline fn nameOfCall(document: *const NodeBase, scope: *runtime.BrowserScope, text: *@import("dom").CallText, read_as: attribute_names.ReadAs, namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const u8) !attribute_names.NameId {
+    const id = try attribute_names.intern(scope, namespace, prefix, local_name);
+    attribute_names.keepAtCall(document.instance().ctx, scope, text, read_as, id);
+    return id;
+}
+
+/// DOM: "a new attribute" of this name, whose reference it takes, and whose node document is `document`.
+inline fn attributeNamed(document: *const NodeBase, name: attribute_names.NameId) error{AskGeneric}!*NodeBase {
+    return attr_nodes.make(@constCast(document), document.instance().ctx, name) catch error.AskGeneric;
 }
 
 /// DOM: "a new attribute" with this namespace, this namespace prefix and this local name, whose node document is `document`.
 fn newAttribute(document: *const NodeBase, namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const u8) !*NodeBase {
     const instance = document.instance();
-    const name = try @import("dom").attribute_names.intern(runtime.BrowserScope.ofInstance(instance), namespace, prefix, local_name);
+    const name = try attribute_names.intern(runtime.BrowserScope.ofInstance(instance), namespace, prefix, local_name);
     return attr_nodes.make(@constCast(document), instance.ctx, name);
 }
 

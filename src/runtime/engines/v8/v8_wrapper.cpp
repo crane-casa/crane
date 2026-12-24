@@ -4402,6 +4402,32 @@ struct FieldPlace {
     explicit operator bool() const { return place != 0; }
 };
 
+/// A property of `object`, seen to have the value that the binding gave it
+/// (noteKept), until the next collection, which may move what is noted here.
+struct KeptMember {
+    uint32_t object = 0;
+    uint32_t map = 0;
+    /// The dictionary that the object has its properties in, and which word of it is
+    /// the value; 0 where the map says that it is the one at `place`.
+    uint32_t store = 0;
+    uint32_t word = 0;
+    FieldPlace place;
+    uint32_t value = 0;
+};
+
+/// Whether going over the objects of one map gives the pairs that each has ("GOING
+/// OVER A PLATFORM OBJECT"), until the next collection.
+struct IterationReads {
+    uint32_t map = 0;
+    uint32_t collection = 0;
+    /// How often an object of the map was given that is not known to be read so.
+    uint32_t asked = 0;
+    bool known = false;
+    /// The @@iterator of the objects' prototype, and the `next` of their iterators'.
+    KeptMember start;
+    KeptMember next;
+};
+
 /// What the objects of one V8 map give of a dictionary type's members ("WHAT AN
 /// OPTIONS OBJECT GIVES"), known until the next collection, which may free a
 /// map and give its place to another.
@@ -4545,6 +4571,8 @@ struct IteratorInterface {
 struct IteratorTemplate {
     /// Its instances are the iterator objects.
     Eternal<FunctionTemplate> function;
+    /// Their `next`: a realm's is one function, made once.
+    Eternal<FunctionTemplate> next;
     /// The place in a context of the realm's prepared iterator.
     uint16_t slot = 0;
 };
@@ -6210,9 +6238,12 @@ struct IsolateData {
         uint32_t map = 0;
         uint32_t collection = 0;
     } plain_prototype;
-    /// The objects and arrays read as pairs of texts in one go (readPairs;
-    /// v8_Debug_PlainPairsRead, for tests; COUNT_FOR_TESTS).
+    /// The objects and arrays read as pairs of texts in one go (readPairs,
+    /// iteratesAsMade; v8_Debug_PlainPairsRead, for tests; COUNT_FOR_TESTS).
     uint64_t plain_pairs_read = 0;
+    /// The maps of the platform objects that were gone over last (iteratesAsMade).
+    static constexpr size_t kIterationReads = 2;
+    IterationReads iteration_reads[kIterationReads];
     /// The template of each function the binding has installed on a realm's
     /// objects in this isolate, made once and used by every realm
     /// (memberFunction; node650, GitHub #650). The isolate's thread only.
@@ -15632,7 +15663,10 @@ static bool seeNumberReads(Isolate* isolate, Local<Context> context, IsolateData
 /// getters, and again at each time that is twice as many: what is not the interface's
 /// own costs the page that made it so no more than a fraction of what it asks for.
 /// (At once: the matrix that a call with such an argument is called on would have an
-/// instance for good from the first call that the generic callback answers.)
+/// instance for good from the first call that the generic callback answers. And what
+/// was found the interface's own is not counted, for the same reason: a young
+/// collection moves the dictionary of a prototype that nobody has read through, twice
+/// until it is old, and that says nothing of the getters.)
 V8_NOINLINE static bool learnNumberReads(Isolate* isolate, IsolateData* record, Local<Object> object, uint16_t kind) {
     const uint32_t map = static_cast<uint32_t>(mapOf(taggedAddress(object)));
     NumberReads& reads = numberReadsAt(record, map);
@@ -15651,6 +15685,7 @@ V8_NOINLINE static bool learnNumberReads(Isolate* isolate, IsolateData* record, 
     // A full collection came between: what was noted may be elsewhere.
     if (reads.map != map || reads.epoch != record->last_full_epoch) return false;
     reads.known = true;
+    reads.asked = 0;
     return true;
 }
 
@@ -18250,6 +18285,7 @@ static const IteratorTemplate* iteratorTemplate(Isolate* isolate, IsolateData* r
     prototype->Set(next_name, next);
     IteratorTemplate made;
     made.function.Set(isolate, function);
+    made.next.Set(isolate, next);
     made.slot = newPreparedSlot(record);
     return record->iterator_templates.put(interface, made);
 }
@@ -18453,8 +18489,8 @@ void v8_Isolate_ContinuationValue(Isolate* isolate, Global<Context>* context, si
 }
 
 /// The result of a step of `this`, an iterator object, as the call's: `key`, or
-/// `value`, or a new Array of both, and the iterator is at `place` from here on.
-/// The two are one value when they are one item. False, and nothing set, when V8
+/// `value`, or a new Array of both, and the iterator is at `place` from here on -
+/// below zero, its caller writes that. The two are one value when they are one item. False, and nothing set, when V8
 /// makes no String of a text.
 bool v8_FunctionCallbackInfo_SetReturnStep(const FunctionCallbackInfo<Value>* info, const ListItem* key, const ListItem* value, double place) {
     Isolate* isolate = info->GetIsolate();
@@ -18468,7 +18504,7 @@ bool v8_FunctionCallbackInfo_SetReturnStep(const FunctionCallbackInfo<Value>* in
     Local<Value> stepped = key && value ? Array::New(isolate, pair, 2).As<Value>() : key ? pair[0] : pair[1];
     Local<Object> result = iteratorResult(isolate, record, stepped, false);
     if (result.IsEmpty()) return false;
-    info->This()->SetInternalField(kIteratorPlace, Number::New(isolate, place));
+    if (place >= 0) info->This()->SetInternalField(kIteratorPlace, Number::New(isolate, place));
     info->GetReturnValue().Set(result);
     return true;
 }
@@ -20413,6 +20449,154 @@ static MaybeLocal<Function> memberFunction(Isolate* isolate, Local<Context> cont
     Local<FunctionTemplate> function;
     if (!memberTemplate(isolate, member, &function, name)) return {};
     return function->GetFunction(context);
+}
+
+// ---- GOING OVER A PLATFORM OBJECT ----
+//
+// `new Headers(headers)` takes a sequence of pairs (Web IDL 3.2.25 step 11.2): the
+// object's @@iterator is asked for and called, the `next` of the iterator that it
+// gives for each pair, which makes an Array of the pair's two Strings, and that is
+// gone over by an iterator of its own (3.2.21). 20,000 instructions for one header,
+// and every HTTP library that adds a header of its own to a request's does it.
+//
+// The object has its pairs. Nobody can tell that they were read there as long as each
+// function on that way is the one that the binding made, and not called at all. So the
+// first object of a map is looked through once after a collection (learnIteration), and
+// from then on each is asked whether that is still so (iteratesAsMade):
+// - its map says that it has no property of its own, and which object its prototype is;
+// - the prototype's @@iterator is the interface's `entries`, and the `next` on the
+//   prototype of the interface's iterator objects is theirs: the word that the property
+//   is, in the object, in its property array or in its dictionary, is the function that
+//   the realm has of the member's template (memberFunction: one a realm);
+// - Arrays go over their items as they do where nobody changed that
+//   (IsolateData::array_iteration_default).
+//
+// Blink, Gecko and WebKit go over the object by the engine's calls, each step of them
+// (Blink's ScriptIterator in NativeValueTraits<IDLSequence<T>>, Gecko's ForOfIterator,
+// WebKit's forEachInIterable); WebKit and V8 skip them for Arrays, Maps and Sets in
+// their own library by the same question.
+
+/// Where `object` has the property `key`, if its value is `want`, in `member`. It
+/// neither runs nor allocates anything, and what it writes is good until something
+/// collects.
+static bool noteKept(Local<Object> object, Local<Name> key, Local<Value> want, KeptMember* member) {
+    const internal::Address at = taggedAddress(object);
+    const internal::Address map = mapOf(at);
+    const uint32_t name = static_cast<uint32_t>(taggedAddress(key));
+    const uint32_t value = static_cast<uint32_t>(taggedAddress(want));
+    *member = {static_cast<uint32_t>(at), static_cast<uint32_t>(map), 0, 0, {}, value};
+    if (!MapFacts::of(map).inDictionary()) {
+        member->place = placeOf(map, name);
+        return member->place && static_cast<uint32_t>(fieldOf(at, member->place)) == value;
+    }
+    const internal::Address store = storeOf(at);
+    member->store = static_cast<uint32_t>(store);
+    member->word = valueWordOf(store, name);
+    return member->word != 0 && wordOf(store, member->word) == value;
+}
+
+/// Whether the property that `member` says is what it was. `in` is any address of the
+/// heap: the object's is as far into it as `member` says.
+V8_INLINE static bool keptStill(internal::Address in, const KeptMember& member) {
+    const internal::Address object = (in & ~internal::Address{0xffffffff}) + member.object;
+    if (static_cast<uint32_t>(mapOf(object)) != member.map) return false;
+    if (member.store == 0) return static_cast<uint32_t>(fieldOf(object, member.place)) == member.value;
+    const internal::Address store = storeOf(object);
+    return static_cast<uint32_t>(store) == member.store && wordOf(store, member.word) == member.value;
+}
+
+/// The place of the map whose field is `map`.
+V8_INLINE static IterationReads& iterationReadsAt(IsolateData* record, uint32_t map) {
+    static_assert(IsolateData::kIterationReads == 2);
+    return record->iteration_reads[(map * 0x9E3779B1u) >> 31];
+}
+
+/// iteratesAsMade for an object whose map is not known, or one of whose functions is not
+/// what it was. As learnNumberReads: at once, and again at each time that is twice as
+/// many since the last collection.
+V8_NOINLINE static bool learnIteration(Isolate* isolate, IsolateData* record, Local<Object> object, const MemberFunction* entries, const IteratorInterface* iterators) {
+    const uint32_t map = static_cast<uint32_t>(mapOf(taggedAddress(object)));
+    IterationReads& reads = iterationReadsAt(record, map);
+    if (reads.map != map || reads.collection != record->collection_serial) {
+        reads.map = map;
+        reads.collection = record->collection_serial;
+        reads.asked = 0;
+    }
+    reads.known = false;
+    reads.asked++;
+    if ((reads.asked & (reads.asked - 1)) != 0) return false;
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    TryCatch try_catch(isolate);
+    if (!readsMapFacts(isolate, isolate->GetCurrentContext(), record)) return false;
+    const MapFacts own = MapFacts::of(mapOf(taggedAddress(object)));
+    if (own.inDictionary() || own.ownNames() != 0) return false;
+    Local<Value> above = object->GetPrototype();
+    if (!above->IsObject() || above->IsProxy()) return false;
+    Local<Object> prototype = above.As<Object>();
+    // The functions are those of the prototype's realm.
+    Local<Context> realm;
+    if (!prototype->GetCreationContext(isolate).ToLocal(&realm)) return false;
+    Context::Scope in_realm(realm);
+    Local<String> name;
+    Local<Function> start;
+    Local<Function> next;
+    if (!memberFunction(isolate, realm, entries, &name).ToLocal(&start)) return false;
+    Local<Object> iterator = preparedIterator(isolate, record, realm, iterators);
+    if (iterator.IsEmpty() || !record->iterator_templates.find(iterators)->next.Get(isolate)->GetFunction(realm).ToLocal(&next)) return false;
+    Local<String> next_name = String::NewFromUtf8Literal(isolate, "next", NewStringType::kInternalized);
+    if (!noteKept(prototype, Symbol::GetIterator(isolate), start, &reads.start) || !noteKept(iterator->GetPrototype().As<Object>(), next_name, next, &reads.next)) return false;
+    // A collection came between: what `reads` is of is noted anew at the next time.
+    if (reads.map != static_cast<uint32_t>(mapOf(taggedAddress(object))) || reads.collection != record->collection_serial) return false;
+    reads.known = true;
+    return true;
+}
+
+/// Whether a page that goes over `object` is given the pairs that the object has:
+/// `entries` is its interface's member of that name, and `iterators` are the objects
+/// that it gives.
+static bool iteratesAsMade(Isolate* isolate, Local<Object> object, const MemberFunction* entries, const IteratorInterface* iterators) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->array_iteration_default) return false;
+    const internal::Address at = taggedAddress(object);
+    const internal::Address map = mapOf(at);
+    const IterationReads& reads = iterationReadsAt(record, static_cast<uint32_t>(map));
+    const bool known = reads.map == static_cast<uint32_t>(map) && reads.known && reads.collection == record->collection_serial && keptStill(at, reads.start) && keptStill(at, reads.next);
+    if (!known && !learnIteration(isolate, record, object, entries, iterators)) return false;
+#if CRANE_FOR_TESTS
+    {
+        // What V8 finds by the names.
+        NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+        Local<Context> context = isolate->GetCurrentContext();
+        Local<Context> realm;
+        Local<String> name;
+        Local<Function> start;
+        Local<Value> found;
+        Local<Value> next;
+        if (!object->GetPrototype().As<Object>()->GetCreationContext(isolate).ToLocal(&realm)) return false;
+        Local<Object> iterator = preparedIterator(isolate, record, realm, iterators);
+        if (iterator.IsEmpty() || !memberFunction(isolate, realm, entries, &name).ToLocal(&start) || !object->Get(context, Symbol::GetIterator(isolate)).ToLocal(&found) ||
+            !iterator->Get(context, String::NewFromUtf8Literal(isolate, "next", NewStringType::kInternalized)).ToLocal(&next)) return false;
+        if (found != start || !next->IsFunction() || next.As<Function>()->ScriptId() != UnboundScript::kNoScriptId) {
+            fprintf(stderr, "v8_wrapper: an object is read as if its iterator were its interface's own, and it is not\n");
+            abort();
+        }
+        record->plain_pairs_read++;
+    }
+#endif
+    return true;
+}
+
+/// Whether going over argument `index` of the call `info`, or over `value`, gives the
+/// pairs that the object has whose wrapper it is ("GOING OVER A PLATFORM OBJECT"):
+/// `entries` and `iterators` are its interface's. Nothing of a page's runs.
+bool v8_FunctionCallbackInfo_ArgumentIteratesAsMade(const FunctionCallbackInfo<Value>* info, int index, const MemberFunction* entries, const IteratorInterface* iterators) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope scope(isolate);
+    return iteratesAsMade(isolate, (*info)[index].As<Object>(), entries, iterators);
+}
+bool v8_Value_IteratesAsMade(Isolate* isolate, const Global<Value>* value, const MemberFunction* entries, const IteratorInterface* iterators) {
+    HandleScope scope(isolate);
+    return iteratesAsMade(isolate, value->Get(isolate).As<Object>(), entries, iterators);
 }
 
 /// `context`'s function for `member`, a Global the caller owns; null on
