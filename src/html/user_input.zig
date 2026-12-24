@@ -2034,16 +2034,14 @@ fn leftSlop(point: *const Pointer) bool {
 }
 
 /// The page has heard of the move of `point`, or need not: what it scrolls. Where the user
-/// agent takes the gesture now, the pointer's events end first (Pointer Events 4, 3.1.3.3).
+/// agent takes the gesture now, the pointer's events end first (Pointer Events 4, 7.1).
 fn panBy(point: *Pointer, modifiers: Modifiers) void {
     const at = point.point orelse return;
-    const start = liveTarget(point.touch_start) orelse return;
-    if (point.pan.takes(at)) endTouchPointer(point, start, modifiers, true);
-    if (point.pan.state != .scrolls) return;
-    // A listener of pointercancel may have ended the document. One that took the
-    // element out of it ends no scroll.
-    const touched = liveTarget(point.touch_start) orelse return;
-    point.pan.scroll(nodeDocument(touched) orelse return, touched, at);
+    if (liveTarget(point.touch_start)) |start| if (nodeDocument(start)) |document| {
+        if (point.pan.takes(document, start, at)) endTouchPointer(point, start, modifiers, true);
+    };
+    // What it went down on may be gone by now.
+    if (point.pan.state == .scrolls) point.pan.scroll(at);
 }
 
 fn touchMoved(point: *Pointer, modifiers: Modifiers) void {

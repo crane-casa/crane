@@ -15,12 +15,12 @@
 //!   scrolled until the finger lifts, at its end too.
 //! - A finger that goes nearly straight scrolls straight.
 //!
-//! Two departures, in docs/deviations.md ([ruling pending]):
+//! Two departures, in docs/deviations.md ([ruling str652-73]):
 //!
-//! - Nothing goes on by itself when the finger has lifted. Chrome's page flies on by the speed of the
-//!   last events, which for a client is how fast it sent them: five moves of 20 pixels scroll by 85,
-//!   and by 153 to 162 where 16 ms or less are between them.
-//! - `touch-action: pan-x` is across the screen in a box that a transform has turned, as in Chrome.
+//! - Nothing goes on by itself when the finger has lifted. In Chrome and Firefox 162 the page flies on
+//!   by the speed of the last events, which for a client is how fast it sent them: five moves of 20
+//!   pixels scroll by 85 in Chrome, and by 153 to 162 where 16 ms or less are between them.
+//! - `touch-action: pan-x` is across the screen in a box that a transform has turned, as in both.
 //!   7.2 asks for the coordinate space of the element.
 
 const std = @import("std");
@@ -53,6 +53,8 @@ pub const Pan = struct {
     rail: Rail = .{},
     /// What scrolls: a scroll container, or a document for its page.
     box: ?Weak = null,
+    /// How far it scrolls first, once the pointer's events have ended.
+    first: ?Point = null,
 
     pub const State = enum {
         /// Not decided yet.
@@ -99,34 +101,36 @@ pub const Pan = struct {
         self.was_canceled = true;
     }
 
-    /// The page has heard of a move to `at`, and did not cancel it. True where the user agent takes the
-    /// gesture now: the caller ends the pointer's events, and then asks for the scroll (`scroll`).
-    pub fn takes(self: *Pan, at: Point) bool {
+    /// The page has heard of a move to `at` of the contact that went down on `target` in `document`, and
+    /// did not cancel it. True where the user agent takes the gesture now: what scrolls is found, the
+    /// caller ends the pointer's events, and then asks for the scroll.
+    pub fn takes(self: *Pan, document: *Instance, target: *Instance, at: Point) bool {
         if (self.state != .open or !self.is_out) return false;
-        const way = at.minus(self.from orelse return false);
+        var way = at.minus(self.from orelse return false);
         // It was canceled.
         if (way.x == 0 and way.y == 0) return false;
         const across = @abs(way.x) > @abs(way.y);
         self.state = if (if (across) self.ways.x else self.ways.y) .scrolls else .kept;
+        if (self.state == .kept) return false;
         self.rail = .of(way);
-        return self.state == .scrolls;
+        if (!self.was_canceled) {
+            const length = std.math.hypot(way.x, way.y);
+            way = .{ .x = way.x * (length - slop) / length, .y = way.y * (length - slop) / length };
+        }
+        self.from = at;
+        self.first = self.ways.only(self.rail.only(way));
+        // What is under a finger that goes up comes up with it.
+        self.box = .of(user_scroll.panned(document, target, -self.first.?.x, -self.first.?.y));
+        return true;
     }
 
-    /// The finger, which went down on `target` in `document`, is at `at`: what it has gone since the
-    /// last scroll scrolls.
-    pub fn scroll(self: *Pan, document: *Instance, target: *Instance, at: Point) void {
-        var way = at.minus(self.from orelse return);
+    /// The finger is at `at`: what it has gone since the last scroll scrolls.
+    pub fn scroll(self: *Pan, at: Point) void {
+        const way = self.first orelse self.ways.only(self.rail.straighten(at.minus(self.from orelse return)));
+        self.first = null;
         self.from = at;
-        if (self.box == null) {
-            const length = std.math.hypot(way.x, way.y);
-            if (!self.was_canceled) way = .{ .x = way.x * (length - slop) / length, .y = way.y * (length - slop) / length };
-            way = self.rail.only(way);
-        } else way = self.rail.straighten(way);
-        if (!self.ways.x) way.x = 0;
-        if (!self.ways.y) way.y = 0;
-        const held = if (self.box) |box| box.get() orelse return else null;
-        // What is under a finger that goes up comes up with it.
-        self.box = .of(user_scroll.pan(document, target, held, -way.x, -way.y));
+        const box = self.box orelse return;
+        user_scroll.pan(box.get() orelse return, -way.x, -way.y);
     }
 };
 
@@ -157,6 +161,11 @@ const Ways = struct {
             if (box.flags.scroll_container) break;
         }
         return ways;
+    }
+
+    /// `by`, as far as they let it go.
+    fn only(self: Ways, by: Point) Point {
+        return .{ .x = if (self.x) by.x else 0, .y = if (self.y) by.y else 0 };
     }
 
     fn lessen(self: *Ways, value: *const css.style_values.Value) void {

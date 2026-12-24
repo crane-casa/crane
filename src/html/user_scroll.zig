@@ -42,18 +42,21 @@ const Way = union(enum) {
 /// over `target`, an element of `document`, scrolls: its `wheel` event was not
 /// cancelled. No target: the page alone.
 pub fn wheel(document: *Instance, target: ?*Instance, x: f64, y: f64, mode: u32) void {
-    _ = scroll(document, target, .{ .turn = .{ .x = x, .y = y, .mode = mode } });
+    _ = scrollFrom(document, target, .{ .turn = .{ .x = x, .y = y, .mode = mode } }, .move);
 }
 
-/// Scroll by (`x`, `y`) pixels what a finger scrolls that went down on `target`, an element of
-/// `document` (touch_pan.zig): `box`, which this gave for its first move - a scroll container, or a
-/// document for its page - at its end too, as Chrome latches it. The first move's is found as a
-/// turn's is, and where nothing goes that way it is the outermost page.
-pub fn pan(document: *Instance, target: *Instance, box: ?*Instance, x: f64, y: f64) *Instance {
+/// What a finger scrolls that went down on `target`, an element of `document`, and that asks for
+/// (`x`, `y`) pixels first (touch_pan.zig): a scroll container, or a document for its page. It is found
+/// as a turn's is, and where nothing goes that way it is the outermost page. Nothing moves yet.
+pub fn panned(document: *Instance, target: *Instance, x: f64, y: f64) *Instance {
+    return scrollFrom(document, target, .{ .turn = .{ .x = x, .y = y, .mode = 0 } }, .ask);
+}
+
+/// Scroll `box`, which `panned` gave, by (`x`, `y`) pixels: it alone, at its end too, as Chrome
+/// latches it.
+pub fn pan(box: *Instance, x: f64, y: f64) void {
     const way: Way = .{ .turn = .{ .x = x, .y = y, .mode = 0 } };
-    const held = box orelse return scroll(document, target, way);
-    _ = if (held.stateAs(interfaces.Document.State) != null) scrollPage(held, way) else scrollElement(held, way);
-    return held;
+    _ = if (box.stateAs(interfaces.Document.State) != null) scrollPage(box, way, .move) else scrollElement(box, way, .move);
 }
 
 /// Scroll what the key `key` scrolls in `document`, from `from` on - the element
@@ -66,7 +69,7 @@ pub fn byKey(document: *Instance, from: ?*Instance, key: []const u8, ctrl: bool,
     const Named = enum { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, @" " };
     const named = std.meta.stringToEnum(Named, key) orelse return;
     if (alt or meta or (shift and named != .@" ") or (ctrl and named != .Home and named != .End)) return;
-    _ = scroll(document, from, switch (named) {
+    const way: Way = switch (named) {
         .ArrowUp => .{ .lines = .{ .y = -1 } },
         .ArrowDown => .{ .lines = .{ .y = 1 } },
         .ArrowLeft => .{ .lines = .{ .x = -1 } },
@@ -76,7 +79,8 @@ pub fn byKey(document: *Instance, from: ?*Instance, key: []const u8, ctrl: bool,
         .@" " => .{ .pages = if (shift) -1 else 1 },
         .Home => .start,
         .End => .end,
-    });
+    };
+    _ = scrollFrom(document, from, way, .move);
 }
 
 /// How much of a scrolling box `size` pixels long one page of it goes on by:
@@ -86,20 +90,23 @@ fn pageStep(size: f64) f64 {
     return @floor(@max(size * 0.875, size - 40, 1));
 }
 
+/// Whether a scroll moves what it finds, or only asks what that would be.
+const Does = enum { move, ask };
+
 /// What took the scroll: a scroll container, or a document for its page; the
 /// outermost page where nothing could.
-fn scroll(document: *Instance, from: ?*Instance, way: Way) *Instance {
+fn scrollFrom(document: *Instance, from: ?*Instance, way: Way, does: Does) *Instance {
     var current = document;
     var start = from;
     for (0..frame_depth) |_| {
-        if (start) |element| if (isDone(scrollElement(element, way))) return element;
+        if (start) |element| if (isDone(scrollElement(element, way, does))) return element;
         var at = start;
         while (at) |element| {
             const clip = layout_reads.clipAround(element, null) orelse break;
-            if (clip.scroll_container) if (isDone(scrollElement(clip.element, way))) return clip.element;
+            if (clip.scroll_container) if (isDone(scrollElement(clip.element, way, does))) return clip.element;
             at = clip.element;
         }
-        if (isDone(scrollPage(current, way))) return current;
+        if (isDone(scrollPage(current, way, does))) return current;
         const container = focus.containerOf(current) orelse return current;
         const base = dom.instance_bridge.getNodeBase(container) orelse return current;
         current = (if (base.documentIsLive()) base.documentInstance() else null) orelse return current;
@@ -122,7 +129,7 @@ fn isDone(outcome: Outcome) bool {
     return outcome != .goes_on;
 }
 
-fn scrollElement(element: *Instance, way: Way) Outcome {
+fn scrollElement(element: *Instance, way: Way, does: Does) Outcome {
     const held = (dom.style.computedStyle(element, null) catch return .goes_on) orelse return .goes_on;
     defer held.release();
     // Most elements are none, and the layout is not asked.
@@ -132,11 +139,21 @@ fn scrollElement(element: *Instance, way: Way) Outcome {
     const lets: Lets = .of(held.style, held.style.keyword(.overflow_x), held.style.keyword(.overflow_y));
     const x, const y = lets.distance(way, box.client.width, box.client.height);
     const before = layout_reads.scrollPosition(element);
-    if (scrolling.scrollElement(element, if (lets.x) before.x + x else null, if (lets.y) before.y + y else null)) return .scrolled;
+    const to_x = if (lets.x) before.x + x else before.x;
+    const to_y = if (lets.y) before.y + y else before.y;
+    switch (does) {
+        .move => if (scrolling.scrollElement(element, to_x, to_y)) return .scrolled,
+        // The renderer alone knows how far a box goes: there and back, and no event tells of it.
+        .ask => {
+            layout_reads.setScrollPosition(element, .{ .x = to_x, .y = to_y });
+            defer layout_reads.setScrollPosition(element, before);
+            if (!std.meta.eql(layout_reads.scrollPosition(element), before)) return .scrolled;
+        },
+    }
     return lets.atItsEnd(x, y);
 }
 
-fn scrollPage(document: *Instance, way: Way) Outcome {
+fn scrollPage(document: *Instance, way: Way, does: Does) Outcome {
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .kept;
     const before = layout_reads.viewportScrollPosition(document) orelse return .kept;
     const lets = userScrolls(document) orelse return .kept;
@@ -145,8 +162,16 @@ fn scrollPage(document: *Instance, way: Way) Outcome {
     const to_y = before.y + if (lets.y) y else 0;
     if (to_x != before.x or to_y != before.y) {
         // Clamped to what there is to scroll.
-        dom.window_globals.performScroll(window, to_x, to_y);
-        const after = layout_reads.viewportScrollPosition(document) orelse return .kept;
+        const after = switch (does) {
+            .move => after: {
+                dom.window_globals.performScroll(window, to_x, to_y);
+                break :after layout_reads.viewportScrollPosition(document);
+            },
+            .ask => after: {
+                defer _ = layout_reads.scrollViewportTo(document, before.x, before.y);
+                break :after layout_reads.scrollViewportTo(document, to_x, to_y);
+            },
+        } orelse return .kept;
         if (after.x != before.x or after.y != before.y) return .scrolled;
     }
     return lets.atItsEnd(x, y);
