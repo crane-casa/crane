@@ -16,11 +16,12 @@
 //! (A) the child outlives its owner: one object (an element's
 //!     attributeStyleMap; its part and its classList until they had no
 //!     instance to wrap, GitHub #945);
-//! (B) the whole tree stays: a live collection (a node's childNodes) holds
-//!     its root by a counted reference (dom.node_holds.MemberHold), released
-//!     only by the collection's own destructor - which, for an unwrapped
-//!     collection, nothing runs - so the root, its tree and its node
-//!     document stay with it.
+//! (B) the whole tree stays: a live collection (a fieldset's elements; a
+//!     node's childNodes until it had no instance) holds its root by a
+//!     counted reference (dom.node_holds.MemberHold), released only by the
+//!     collection's own destructor - which, for an unwrapped collection,
+//!     nothing runs - so the root, its tree and its node document stay with
+//!     it.
 //!
 //! The cache's inserts are made to fail as traceerr1's tests make them:
 //! every allocation of the realm cache's allocator, its free records set
@@ -181,15 +182,17 @@ const FailingInserts = struct {
     }
 };
 
-/// The element both classes are read from: an input in a document of its
-/// own (the document and its tree are what class B keeps).
-const make_owner = "globalThis.fx = new Document().implementation.createHTMLDocument('t').createElement('input'); 'made'";
+/// The element an attribute is read from, in a document of its own (the
+/// document and its tree are what class B keeps).
+fn makeOwner(comptime tag: []const u8) []const u8 {
+    return "globalThis.fx = new Document().implementation.createHTMLDocument('t').createElement('" ++ tag ++ "'); 'made'";
+}
 
 /// `attribute` of a fresh owner read once with memory, then dropped and
 /// collected: every template and interface object the measured read needs
 /// is made before the count is taken.
-fn warmUp(page: Page, comptime attribute: []const u8) !void {
-    try page.expect(make_owner, "made");
+fn warmUp(page: Page, comptime tag: []const u8, comptime attribute: []const u8) !void {
+    try page.expect(makeOwner(tag), "made");
     try page.expect("void fx." ++ attribute ++ "; globalThis.fx = null; 'dropped'", "dropped");
     try page.collect();
 }
@@ -204,9 +207,9 @@ test "class A: an element's attributeStyleMap whose first wrap failed is freed w
     {
         const page = try Page.open(&leaked_heap_blocks);
         defer page.close();
-        try warmUp(page, "attributeStyleMap");
+        try warmUp(page, "input", "attributeStyleMap");
         const before = page.live();
-        try page.expect(make_owner, "made");
+        try page.expect(makeOwner("input"), "made");
         const owner = try page.instance("fx");
         try page.expectUnderFailure(failedRead("attributeStyleMap"), "threw");
         // The owner keeps no child that no wrapper reaches: a child its
@@ -224,24 +227,19 @@ test "class A: an element's attributeStyleMap whose first wrap failed is freed w
     try testing.expectEqual(@as(usize, 0), leaked_heap_blocks);
 }
 
-test "class B: a node's childNodes whose first wrap failed does not keep its root, and the tree goes with its wrappers" {
+test "class B: a fieldset's elements whose first wrap failed do not keep their root, and the tree goes with its wrappers" {
     var leaked_heap_blocks: usize = 0;
     {
         const page = try Page.open(&leaked_heap_blocks);
         defer page.close();
-        try warmUp(page, "childNodes");
+        try warmUp(page, "fieldset", "elements");
         const before = page.live();
-        try page.expect(make_owner, "made");
-        const owner = try page.instance("fx");
-        try page.expectUnderFailure(failedRead("childNodes"), "threw");
-        if (dom.same_object_cache.nodeGet(owner, .child_nodes)) |kept| {
-            if (!protocol.hasWrapper(kept)) std.debug.print("childNodes: the input keeps a NodeList no wrapper reaches after its first read's wrap failed\n", .{});
-            try testing.expect(protocol.hasWrapper(kept));
-        }
+        try page.expect(makeOwner("fieldset"), "made");
+        try page.expectUnderFailure(failedRead("elements"), "threw");
         try page.expect("globalThis.fx = null; 'dropped'", "dropped");
         try page.collect();
         const after = page.live();
-        if (after != before) std.debug.print("childNodes: platform objects {d} -> {d} after a failed first read, its element dropped and collected\n", .{ before, after });
+        if (after != before) std.debug.print("elements: platform objects {d} -> {d} after a failed first read, its fieldset dropped and collected\n", .{ before, after });
         try testing.expectEqual(before, after);
     }
     try testing.expectEqual(@as(usize, 0), leaked_heap_blocks);

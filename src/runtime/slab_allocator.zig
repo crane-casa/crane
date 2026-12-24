@@ -221,7 +221,9 @@ pub const SlabAllocator = struct {
         const head = headOf(alignment);
         // An engine object that names the instance would name whatever has its
         // slot next: its wrapper is gone, or let go of, before its storage is
-        // (runtime.gc.releaseStorage's callers).
+        // (runtime.gc.releaseStorage's callers). The engine says so of one that
+        // was its wrapper's alone when it is asked (`VTable.lone`).
+        if (inst.engineWord().* != null) _ = @import("engine").hasWrapper(inst);
         invariant.assert(inst.engineWord().* == null, @src());
         const state: [*]u8 = @as([*]u8, @ptrCast(inst.state)) - head;
         slot.storeStamp((slot.loadStamp() & ~generation_mask) | dead_generation);
@@ -280,6 +282,18 @@ pub const SlabAllocator = struct {
         const slot: *Slot = @ptrCast(inst);
         slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
         engine_of_it.restPair(@ptrCast(slot), block[0 .. head + vtable.state_size]);
+        return block;
+    }
+
+    /// `restObject` of an object whose State's type is known when Crane is compiled. `state`: its State, which the caller has at hand.
+    pub inline fn restObjectOf(comptime StateType: type, inst: *Instance, engine_of_it: *heap.Engine, state: *StateType) [*]align(16) u8 {
+        const head = comptime headFor(StateType);
+        const bytes = head + @sizeOf(StateType);
+        if (builtin.mode == .debug) invariant.assert(!isNode(inst.vtable) and @intFromPtr(inst.state) == @intFromPtr(state) and inst.vtable.state_size == @sizeOf(StateType) and head == headOf(inst.vtable.state_align), @src());
+        const block: *align(16) [bytes]u8 = @ptrCast(@alignCast(@as([*]u8, @ptrCast(state)) - head));
+        const slot: *Slot = @ptrCast(inst);
+        slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
+        engine_of_it.restPairOf(bytes, @ptrCast(slot), block);
         return block;
     }
 
@@ -464,7 +478,7 @@ pub const SlabAllocator = struct {
     /// Whether the slot holding `inst` is free already. A free asks before it
     /// reads the Instance: its words are zeroed with the slot, its vtable is
     /// null, and the heap is who names a double free (`freeSlot`).
-    inline fn isDead(inst: *const Instance) bool {
+    pub inline fn isDead(inst: *const Instance) bool {
         return generationOf(inst) == dead_generation;
     }
 

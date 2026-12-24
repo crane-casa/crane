@@ -26,8 +26,17 @@ fn htmlCollectionsCountTheirRoots() !void {
     try page.run("classes = null; again = null;");
     try page.collect();
     try expectCount(1, root, "the root, after its collections were collected");
-    try page.run("root.children; root.children;");
-    try expectCount(2, root, "the owner of its children, read twice ([SameObject])");
+    // The children that script reads have no instance (engines/v8/held_objects.zig): they hold the owner's wrapper, and no reference.
+    try page.run("globalThis.children = root.children; root.children;");
+    try expectCount(1, root, "the owner of the children that script has");
+    // Native code's have one, a live collection as any other.
+    const held = try page.browser.evaluateScript("root");
+    defer held.release();
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const instance = engine.convertToPlatformObject(realm, held.borrow()) orelse return error.NotAPlatformObject;
+    const interfaces = @import("interfaces");
+    try testing.expectEqual(try interfaces.Element.get_children(instance), try interfaces.Element.get_children(instance));
+    try expectCount(2, root, "the owner of the children that native code read twice ([SameObject])");
 }
 
 test "a live HTMLCollection takes one counted reference on its root, and releases it" {

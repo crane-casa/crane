@@ -2,7 +2,8 @@
 //! test's own: V8's used global handle bytes for the agent's isolate - every
 //! Global of the agent, whoever made it, and nothing of any other Browser of
 //! the process (docs/testing/test-variant-findings-2026-11-02.tsv M2) - read
-//! after two critical memory-pressure collections, over one handle's bytes.
+//! once all that nobody holds was collected (`collectAll`), over one handle's
+//! bytes.
 //! Shared by the tests that pin what a script, a stream or an iterator keeps
 //! (async_iterable_release_test.zig, streams_settled_promise_handles_test.zig).
 
@@ -106,6 +107,25 @@ pub const Page = struct {
     }
 };
 
+/// All that nobody holds goes, and is finalized. A critical memory notice
+/// first: it ends the compiles under way, lets go of what the adapter keeps
+/// between calls and drains every queue. Its collection looks at the machine's
+/// stack, as one that runs under a task's native code has to: each word there
+/// that reads like the address of an object of the C++ heap is taken for a
+/// reference to it. A word that a call left behind is none, and one run counted
+/// an object that nobody held for it (GitHub #1056). So a collection that looks
+/// at no word of the stack comes after it - V8's own tests of handles collect
+/// with EmbedderStackState::kNoHeapPointers - and then the one that a host may
+/// ask for, at whose end everything the second one found has ended.
+fn collectAll(agent: *protocol.Agent) void {
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
+    protocol.notifyMemoryPressure(agent, .critical);
+    ffi.v8_Isolate_Enter(isolate);
+    ffi.v8_test_Isolate_CollectWithoutDrain(isolate);
+    ffi.v8_Isolate_Exit(isolate);
+    protocol.requestGarbageCollection(agent);
+}
+
 /// The global handles `source` - a script whose completion value is 'ok' -
 /// run `rounds` times in `realm`, leaves behind once collected; each round
 /// is followed by four microtask checkpoints.
@@ -123,14 +143,14 @@ pub fn handleBytesLeftBy(agent: *protocol.Agent, realm: runtime.Context, source:
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
     try expectEval(realm, source, "ok");
     for (0..8) |_| try protocol.performMicrotaskCheckpoint(agent);
-    protocol.notifyMemoryPressure(agent, .critical);
+    collectAll(agent);
     const before: i64 = @intCast(ffi.v8_Isolate_GetGlobalHandleBytes(isolate));
     for (0..rounds) |_| {
         try expectEval(realm, source, "ok");
         for (0..4) |_| try protocol.performMicrotaskCheckpoint(agent);
     }
-    protocol.notifyMemoryPressure(agent, .critical);
-    protocol.notifyMemoryPressure(agent, .critical);
+    collectAll(agent);
+    collectAll(agent);
     const after: i64 = @intCast(ffi.v8_Isolate_GetGlobalHandleBytes(isolate));
     return after - before;
 }

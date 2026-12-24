@@ -48,6 +48,7 @@ const layout = @import("v8_layout.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const wrapper_cache = @import("wrapper_cache.zig");
 const WrapperCache = wrapper_cache.WrapperCache;
+const Outside = @import("interface_bindings.zig").Outside;
 
 /// What a wrap needs to know of an interface beside the realm's prepared object of it (wrapper_cache.plainFactsOf).
 pub const Facts = struct {
@@ -55,9 +56,11 @@ pub const Facts = struct {
     held: Held,
     /// How its State decides, where one block of it does: `fixed` bytes that every object of the interface holds, and what this says
     /// of the block, which is `at` bytes into the State: a list's array. Null: `wrapper_cache.heldNow` goes over all of them.
-    outside: ?*const fn (block: *const anyopaque) usize = null,
+    outside: ?*const fn (block: *const anyopaque) Outside = null,
     at: u32 = 0,
     fixed: u32 = 0,
+    /// What the record of a new one says (`WrapperCache.newPlainBits`), but for what its State adds (`Outside.lone`).
+    bits: u32,
     /// Its wrapper is held by a weak handle: V8 would keep it through a young collection.
     weak: bool,
     /// Its anchor traces the nodes it holds (VTable.trace_held_nodes).
@@ -73,13 +76,19 @@ pub const Facts = struct {
         }
     };
 
-    /// `held` of `instance`, an object of the interface.
-    inline fn heldOf(self: *const Facts, instance: *const runtime.Instance) Held {
-        if (self.held.code != 0) return self.held;
-        const outside = self.outside orelse return .of(wrapper_cache.heldNow(instance));
-        const held = wrapper_cache.heldCode(self.fixed + outside(@as([*]const u8, @ptrCast(instance.state)) + self.at));
-        if (comptime builtin.mode == .debug) invariant.assert(held == wrapper_cache.heldNow(instance), @src());
-        return .of(held);
+    /// `held` and `bits` of `instance`, an object of the interface.
+    inline fn of(self: *const Facts, instance: *const runtime.Instance) struct { held: Held, bits: u32 } {
+        if (self.held.code != 0) return .{ .held = self.held, .bits = self.bits };
+        const outside = self.outside orelse return .{ .held = .of(wrapper_cache.heldNow(instance)), .bits = self.bits };
+        const told = outside(@as([*]const u8, @ptrCast(instance.state)) + self.at);
+        const code = wrapper_cache.heldCode(self.fixed + told.bytes);
+        if (comptime builtin.mode == .debug) invariant.assert(code == wrapper_cache.heldNow(instance), @src());
+        return .{ .held = .of(code), .bits = self.bits | @as(u32, @intFromBool(told.lone)) << comptime @bitOffsetOf(wrapper_cache.Cell.Bits, "lone") };
+    }
+
+    /// `Cell.Bits.lone` of a record made for `instance` step by step.
+    pub fn isLone(self: *const Facts, instance: *const runtime.Instance) bool {
+        return @as(wrapper_cache.Cell.Bits, @bitCast(self.of(instance).bits)).lone;
     }
 };
 
@@ -174,22 +183,18 @@ pub inline fn takeReceiver(isolate: *ffi.Isolate, info: *const ffi.FunctionCallb
         audit(isolate, cache, instance, facts);
         invariant.assert(!cache.constructedWaits(instance), @src());
     }
-    const held = facts.heldOf(instance);
-    const record = try cache.takeCell(instance, held.code);
+    const it = facts.of(instance);
+    const record = try cache.takeCell(instance, it.held.code);
     // Made by this call, for script: fresh inside a callback (finalizer_safe_point.zig).
     const made = dom_algorithm.freshStamp(isolate);
     if (facts.weak) {
-        ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, comptime newBits(true), facts.holds_nodes, held.bytes);
+        ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, it.bits, facts.holds_nodes, it.held.bytes);
         cache.tookPlain(record, true);
     } else {
-        ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, comptime newBits(false), facts.holds_nodes, held.bytes);
+        ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, it.bits, facts.holds_nodes, it.held.bytes);
         cache.tookPlain(record, false);
     }
     cache.tracedByWrapper(instance);
-}
-
-fn newBits(comptime weak: bool) u32 {
-    return @bitCast(WrapperCache.newPlainBits(weak));
 }
 
 /// The generic callback answered the construct call `info` is with `instance`: when nothing was special about it, the next
@@ -239,14 +244,14 @@ fn wrapNew(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entr
     if (cache.wrapWaits(instance)) return null;
     const facts = &known.facts;
     if (comptime builtin.mode == .debug) audit(isolate, cache, instance, facts);
-    const held = facts.heldOf(instance);
+    const it = facts.of(instance);
     // Its cache's weak processing passes the record by until it has the wrapper: the copy may collect.
-    const record = cache.takeCell(instance, held.code) catch return null;
+    const record = cache.takeCell(instance, it.held.code) catch return null;
     if (facts.weak) {
-        ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), comptime newBits(true), facts.holds_nodes, held.bytes);
+        ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), it.bits, facts.holds_nodes, it.held.bytes);
         cache.tookPlain(record, true);
     } else {
-        ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), comptime newBits(false), facts.holds_nodes, held.bytes);
+        ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), it.bits, facts.holds_nodes, it.held.bytes);
         cache.tookPlain(record, false);
     }
     cache.tracedByWrapper(instance);

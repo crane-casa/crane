@@ -663,10 +663,15 @@ static_assert(sizeof(WeakCallbackData) == 5 * sizeof(void*), "a weak arm's callb
 /// Values of a few words, first in, first out, in one block whose size is a
 /// power of two. (A std::deque's push and pop were 184 and 100 instructions of
 /// a queued finalizer, checked as this file is built.) A block a burst left is
-/// not kept: an emptied one of more than a page goes back.
+/// not kept: an emptied one of more than a page goes back, and the next one is
+/// made as long as the last burst needed it, for a page that drops a hundred
+/// thousand objects between two collections does so again. It has no values
+/// where none was put: they were written twice over, once for each doubling,
+/// 28 of the 2,550 instructions of an event.
 template <typename T>
 class Ring {
  public:
+    static_assert(std::is_trivially_copyable_v<T>);
     Ring() = default;
     Ring(const Ring&) = delete;
     Ring& operator=(const Ring&) = delete;
@@ -685,63 +690,75 @@ class Ring {
     T& back() { return (*this)[size_ - 1]; }
 
     void push_back(const T& value) {
-        if (size_ == room()) grow();
+        if (size_ == room_) grow(size_ + 1);
         items_[(head_ + size_) & mask_] = value;
         size_ += 1;
+        most_ = std::max(most_, size_);
     }
     /// `n` at once, from where `values` lie one after another: a T each, byte for byte.
     void push_run(const void* values, size_t n) {
-        static_assert(std::is_trivially_copyable_v<T>);
         if (n == 0) return;
-        while (room() - size_ < n) grow();
+        if (room_ - size_ < n) grow(size_ + n);
         const size_t at = (head_ + size_) & mask_;
-        const size_t first = std::min(n, room() - at);
-        std::memcpy(items_.data() + at, values, first * sizeof(T));
-        if (first != n) std::memcpy(items_.data(), static_cast<const char*>(values) + first * sizeof(T), (n - first) * sizeof(T));
+        const size_t first = std::min(n, room_ - at);
+        std::memcpy(items_.get() + at, values, first * sizeof(T));
+        if (first != n) std::memcpy(items_.get(), static_cast<const char*>(values) + first * sizeof(T), (n - first) * sizeof(T));
         size_ += n;
+        most_ = std::max(most_, size_);
     }
     void pop_front() { drop_front(1); }
     /// The first `n` go: there are as many.
     void drop_front(size_t n) {
         head_ = (head_ + n) & mask_;
         size_ -= n;
-        if (size_ == 0 && room() * sizeof(T) > 4096) clear();
+        if (size_ == 0 && room_ * sizeof(T) > 4096) clear();
     }
     /// The values from the front on that lie one after another in the block, at most `most` of them.
     const T* front_run(size_t most, size_t* n) const {
-        *n = std::min(most, std::min(size_, room() - head_));
-        return items_.data() + head_;
+        *n = std::min(most, std::min(size_, room_ - head_));
+        return items_.get() + head_;
     }
     void clear() {
-        std::vector<T>().swap(items_);
-        head_ = size_ = mask_ = 0;
+        items_.reset();
+        last_ = most_;
+        room_ = head_ = size_ = mask_ = most_ = 0;
     }
     void swap(Ring& other) {
         items_.swap(other.items_);
         std::swap(head_, other.head_);
         std::swap(size_, other.size_);
+        std::swap(room_, other.room_);
         std::swap(mask_, other.mask_);
+        std::swap(most_, other.most_);
+        std::swap(last_, other.last_);
     }
 
  private:
-    size_t room() const { return items_.size(); }
-    __attribute__((noinline)) void grow() {
-        const size_t next = items_.empty() ? 16 : items_.size() * 2;
-        std::vector<T> items(next);
+    /// Room for `least` of them.
+    __attribute__((noinline)) void grow(size_t least) {
+        size_t next = room_ ? room_ * 2 : 16;
+        const size_t wanted = std::max(least, room_ ? 0 : last_);
+        while (next < wanted) next *= 2;
+        std::unique_ptr<T[]> items(new T[next]);
         // The two parts of the ring, each at once. A collection queues a hundred thousand words, and all of them move at each
         // doubling: one by one that was 72 of the 3,580 instructions of an event.
-        const size_t first = std::min(size_, room() - head_);
-        std::copy_n(items_.begin() + head_, first, items.begin());
-        std::copy_n(items_.begin(), size_ - first, items.begin() + first);
-        items_.swap(items);
+        const size_t first = std::min(size_, room_ - head_);
+        std::copy_n(items_.get() + head_, first, items.get());
+        std::copy_n(items_.get(), size_ - first, items.get() + first);
+        items_ = std::move(items);
+        room_ = next;
         head_ = 0;
         mask_ = next - 1;
     }
-    std::vector<T> items_;
+    std::unique_ptr<T[]> items_;
     size_t head_ = 0;
     size_t size_ = 0;
-    /// The block's length less one; 0 with no block.
+    /// The block's length, 0 with no block; and less one, 0 with none too.
+    size_t room_ = 0;
     size_t mask_ = 0;
+    /// The most there were at once since the last block went back, and before it.
+    size_t most_ = 0;
+    size_t last_ = 0;
 };
 
 struct CraneWrapperCell;
@@ -4710,6 +4727,11 @@ struct SpareAnchors {
     /// How many wait, of every kind: the builds that test count them
     /// (COUNT_FOR_TESTS).
     size_t count = 0;
+    /// The kind of the last platform anchor that was added, by the word that
+    /// says so (its vptr), and the list of that kind: a page drops one kind by
+    /// the thousand, and each was asked by a virtual call.
+    const void* last_kind = nullptr;
+    PlatformAnchor** last_list = nullptr;
 
     void add(NodeAnchor* anchor) {
         anchor->slot_ = nullptr;
@@ -4719,9 +4741,14 @@ struct SpareAnchors {
     }
 
     void add(PlatformAnchor* anchor) {
-        PlatformAnchor*& head = anchor->holdsNodes() ? holders : platforms;
-        anchor->setNextSpare(head);
-        head = anchor;
+        const void* kind;
+        std::memcpy(&kind, static_cast<const void*>(anchor), sizeof kind);
+        if (kind != last_kind) [[unlikely]] {
+            last_kind = kind;
+            last_list = anchor->holdsNodes() ? &holders : &platforms;
+        }
+        anchor->setNextSpare(*last_list);
+        *last_list = anchor;
         COUNT_FOR_TESTS(count, 1);
     }
 
@@ -6006,6 +6033,11 @@ struct IsolateData {
     /// long as the interfaces this isolate wraps, not as those it registers.
     /// The isolate's thread only.
     std::vector<uint16_t> prepared_slots;
+    /// The getter of `length`, by the template of the interface whose attribute
+    /// it is: what the interface's heirs give their prototype template too
+    /// (v8_FunctionTemplate_TakeLength). One for each interface that has one
+    /// with a signature, a dozen.
+    std::vector<std::pair<const Global<FunctionTemplate>*, Eternal<FunctionTemplate>>> length_getters;
     /// The slots given out, to those interfaces and to their iterator objects
     /// (iteratorTemplate): `newPreparedSlot`.
     uint16_t prepared_slots_given = 0;
@@ -6031,8 +6063,17 @@ struct IsolateData {
     /// are gone.
     size_t (*platform_wrappers_died)(void* data, const uintptr_t* words, size_t n) = nullptr;
     /// Those of the young collection under way (waitsForTheOthers), until its
-    /// end: BORROWED, and none between two collections.
-    std::vector<CraneWrapperCell*> dropped_cells;
+    /// end: BORROWED, and none between two collections. They lie in one block
+    /// from its start to before `dropped_next`, with room up to `dropped_end`;
+    /// both are null while no collection has dropped one, or nobody hears its
+    /// end. A vector's push_back was 66 of the 2,000 instructions of a walker.
+    std::unique_ptr<CraneWrapperCell*[]> dropped_cells;
+    CraneWrapperCell** dropped_next = nullptr;
+    CraneWrapperCell** dropped_end = nullptr;
+    /// How many the block has room for, and how many the last collection
+    /// dropped that let go of its block.
+    size_t dropped_room = 0;
+    size_t dropped_last = 0;
     /// A collection is at its end, a full one or not: the caches look for the
     /// records of the weak-handle kind it emptied, a young one among those it
     /// can have emptied, and hand them to v8_Isolate_QueueResetWrappers.
@@ -6609,7 +6650,7 @@ static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
             record->node_wrappers_dropped += static_cast<size_t>(open->next - open->first);
             record->dropped_slots_judge(record->node_wrappers);
         }
-        if (!record->dropped_cells.empty()) droppedCellsDied(record);
+        if (record->dropped_next) droppedCellsDied(record);
     }
     // After them: they join the queue behind those.
     if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
@@ -8358,14 +8399,33 @@ V8_INLINE static void setKeptField(Local<Object> made, uint32_t cell, uint32_t k
 #endif
 }
 
+/// There is room for another record in `dropped_cells`: for the first one of a
+/// collection as much as the last one needed. False when nobody hears the end
+/// of the collection under way.
+V8_NOINLINE static bool makeRoomForDropped(IsolateData* record) {
+    if (!record->open_slots || !record->platform_wrappers_died) return false;
+    const size_t have = record->dropped_next ? record->dropped_room : 0;
+    if (have == record->dropped_room) {
+        const size_t room = have != 0 ? have * 2 : std::max<size_t>(256, record->dropped_last);
+        std::unique_ptr<CraneWrapperCell*[]> cells(new CraneWrapperCell*[room]);
+        std::copy_n(record->dropped_cells.get(), have, cells.get());
+        record->dropped_cells = std::move(cells);
+        record->dropped_room = room;
+    }
+    record->dropped_next = record->dropped_cells.get() + have;
+    record->dropped_end = record->dropped_cells.get() + record->dropped_room;
+    return true;
+}
+
 /// `cell`, whose wrapper the young collection under way dropped, waits for the
 /// others, and the caches are told of all of them at the collection's end
 /// (droppedCellsDied), where they go on the agent's queue: each was a call
 /// through a pointer, and its lines came from memory while V8 waited. False
 /// when nobody hears that end: the caller tells its cache of this one alone.
 V8_INLINE static bool waitsForTheOthers(IsolateData* record, CraneWrapperCell* cell) {
-    if (!record->open_slots || !record->platform_wrappers_died) [[unlikely]] return false;
-    record->dropped_cells.push_back(cell);
+    if (record->dropped_next == record->dropped_end && !makeRoomForDropped(record)) [[unlikely]] return false;
+    *record->dropped_next = cell;
+    record->dropped_next += 1;
     return true;
 }
 
@@ -8394,14 +8454,8 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         // of either (Blink's ToAnyScriptWrappable, the same read; the dying
         // wrapper's CppHeap pointer still reads it), and the anchor says which.
         CraneWrappable* found = Object::Unwrap<CraneWrappable>(isolate_, traced, crane_tags::kDroppableAnchorRange);
-        if (!found) {
-            resetKeptObject(traced);
-            return;
-        }
-        if (namesCell(found)) {
-            resetPlatformRoot(static_cast<PlatformAnchor*>(found), traced);
-            return;
-        }
+        if (!found) [[unlikely]] return resetKeptObject(traced);
+        if (namesCell(found)) return resetPlatformRoot(static_cast<PlatformAnchor*>(found), traced);
         NodeAnchor* anchor = static_cast<NodeAnchor*>(found);
         void* slot = anchor ? anchor->slot_ : nullptr;
         TracedReference<Object>* reference = static_cast<TracedReference<Object>*>(slot);
@@ -8516,18 +8570,28 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
     /// the cache
     /// keeps (pending activity, a window's Location) is held by a strong
     /// handle beside the reference, so V8 never offers it here.
-    void resetPlatformRoot(PlatformAnchor* anchor, const TracedReference<Object>& traced) {
+    ///
+    /// In line: two functions saved the same registers one after the other,
+    /// once for each object that a page dropped.
+    V8_INLINE void resetPlatformRoot(PlatformAnchor* anchor, const TracedReference<Object>& traced) {
         CraneWrapperCell* cell = anchor->cell();
-        if (!cell || !(cell->wrapper == traced)) {
-            fprintf(stderr, "v8_wrapper: ResetRoot for a platform object's wrapper whose cache record does not hold it\n");
-            abort();
-        }
+        // (V8's handle is the record's: its node, which `==` would read to ask whose object it is.)
+        if (!cell || !sameHandle(cell->wrapper, traced)) [[unlikely]] heldByNoRecord();
         cell->wrapper.Reset();
         IsolateData* record = isolateData(isolate_);
-        if (!record) return anchor->sever();
+        if (!record) [[unlikely]] return anchor->sever();
         // Which severs it.
         record->spare_anchors.add(anchor);
-        if (waitsForTheOthers(record, cell)) [[likely]] return;
+        if (!waitsForTheOthers(record, cell)) [[unlikely]] droppedAlone(record, cell);
+    }
+
+    [[noreturn]] V8_NOINLINE static void heldByNoRecord() {
+        fprintf(stderr, "v8_wrapper: ResetRoot for a platform object's wrapper whose cache record does not hold it\n");
+        abort();
+    }
+
+    /// `cell`'s wrapper was dropped in a collection whose end nobody hears.
+    V8_NOINLINE static void droppedAlone(IsolateData* record, CraneWrapperCell* cell) {
         record->node_wrappers_dropped += 1;
         platformWrapperDied(record, cell);
         oweDrain(record);
@@ -8899,14 +8963,19 @@ static inline void platformWrapperDied(IsolateData* record, CraneWrapperCell* ce
 /// its object, and what the objects held the figure, once for all of them. In
 /// the collection's epilogue callback, as `platformWrapperDied`.
 static void droppedCellsDied(IsolateData* record) {
-    std::vector<CraneWrapperCell*>& cells = record->dropped_cells;
-    record->node_wrappers_dropped += cells.size();
+    CraneWrapperCell* const* const cells = record->dropped_cells.get();
+    const size_t count = static_cast<size_t>(record->dropped_next - cells);
+    record->node_wrappers_dropped += count;
     static_assert(sizeof(CraneWrapperCell*) == sizeof(uintptr_t), "a record's word is its address");
-    const size_t held = record->platform_wrappers_died(record->platform_wrappers, reinterpret_cast<const uintptr_t*>(cells.data()), cells.size());
-    record->unjudged_finalizers.push_cells(cells.data(), cells.size(), record->collection_serial);
-    // A page's burst leaves no room behind; its next one makes it again.
-    if (cells.capacity() > 4096) std::vector<CraneWrapperCell*>().swap(cells);
-    else cells.clear();
+    const size_t held = record->platform_wrappers_died(record->platform_wrappers, reinterpret_cast<const uintptr_t*>(cells), count);
+    record->unjudged_finalizers.push_cells(cells, count, record->collection_serial);
+    record->dropped_next = record->dropped_end = nullptr;
+    // A page's burst leaves no block behind; its next one makes it again, as long as this one needed it.
+    if (record->dropped_room > 4096) {
+        record->dropped_cells.reset();
+        record->dropped_room = 0;
+        record->dropped_last = count;
+    }
     if (held != 0) noteWrapperDead(record, held);
     noteQueued(record);
 }
@@ -16820,6 +16889,49 @@ static Local<Object> preparedObject(Isolate* isolate, IsolateData* record, Local
     return made;
 }
 
+/// The realm's prepared object of `tpl`, the template of an interface's objects with no native half (held_objects.zig): an heir of `own`, the
+/// interface's, so that V8 takes such an object for one of the interface where a member's v8::Signature asks
+/// (FunctionTemplateInfo::IsTemplateFor goes along the parents). False when it could not be made.
+///
+/// An heir's function makes its objects below a prototype object of its own, where script is to find the interface's itself; a template whose
+/// prototype provider is `own` gives them that one, but cannot have a parent too (V8's FunctionTemplate::Inherit). So the function is given
+/// the interface's prototype object as its `prototype` before it makes the first of them. Not the object: V8 drops a wrapper in a young
+/// collection only while it still has the map its function starts its objects with (JSObject::IsUnmodifiedApiObject), and
+/// Object::SetPrototype would give the prepared object, and with it every copy, another one.
+extern "C" bool v8_FunctionTemplate_PrepareHeir(Global<FunctionTemplate>* tpl, Global<FunctionTemplate>* own, Global<Context>* context, uint16_t interface_index) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate);
+    if (!record) return false;
+    Local<String> name = String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized);
+    // An interface object's `prototype` is neither writable nor configurable (WebIDL 3.7.1): what the template gave it.
+    Local<Function> interface_object;
+    Local<Value> prototype;
+    if (!own->Get(isolate)->GetFunction(ctx).ToLocal(&interface_object)) return false;
+    if (!interface_object->Get(ctx, name).ToLocal(&prototype) || !prototype->IsObject()) return false;
+    Local<Function> maker;
+    if (!tpl->Get(isolate)->GetFunction(ctx).ToLocal(&maker) || !maker->Set(ctx, name, prototype).FromMaybe(false)) return false;
+    return !preparedObject(isolate, record, ctx, tpl, interface_index).IsEmpty();
+}
+
+/// `tpl`, an heir of `own` whose objects are lists (v8_FunctionTemplate_PrepareHeir), gets the `length` of `own`'s prototype template on its
+/// own: the one accessor, with the one getter. No object of a page ever has the prototype object that is made from it. But V8 makes an Array of
+/// a list in one call (list_arrays.zig) only for a list whose constructor's template has a prototype template with a `length`, and while the
+/// `length` that the list inherits is that one (15.7.112.43 src/api/api-natives.cc, set_supports_fast_iterable_to_list;
+/// src/runtime/runtime-object.cc Runtime_CheckFastIterableToListPrototype).
+extern "C" void v8_FunctionTemplate_TakeLength(Global<FunctionTemplate>* tpl, Global<FunctionTemplate>* own) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    for (const auto& [of, getter] : record->length_getters) {
+        if (of != own) continue;
+        tpl->Get(isolate)->PrototypeTemplate()->SetAccessorProperty(String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized), getter.Get(isolate));
+        return;
+    }
+}
+
 Global<Object>* v8_FunctionTemplate_NewWrapper(Global<FunctionTemplate>* tpl, Global<Context>* context, uint16_t interface_index) {
     // The wrapper's Global is this entry point's now: gc_bench's "wrappers
     // made per cycle" reads this count.
@@ -18292,6 +18404,9 @@ void v8_ObjectTemplate_SetMemberAccessor(
     // A built-in function that is no constructor (WebIDL 3.7.6 "create an
     // attribute getter"): no `prototype`, and no object and map for one.
     getter_tpl->RemovePrototype();
+    if (getter->receiver && std::strcmp(prop_name, "length") == 0) {
+        if (IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate)) record->length_getters.emplace_back(getter->receiver, Eternal<FunctionTemplate>(isolate, getter_tpl));
+    }
 
     // Create FunctionTemplate for setter (if provided)
     Local<FunctionTemplate> setter_tpl;

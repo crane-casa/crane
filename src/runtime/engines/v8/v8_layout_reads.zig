@@ -669,7 +669,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// CppHeap pointer (Object::Wrap was never called): no other object of ours with an interceptor is without one but
         /// those a template made and nothing linked. The size: the field is there - an API object has nothing after its
         /// header but its fields, a template gives it no property of its own.
-        inline fn heldOf(isolate: *Isolate, object: Tagged) ?Held {
+        pub inline fn heldOf(isolate: *Isolate, object: Tagged) ?Held {
             const held: ?Held = held: {
                 if (instanceType(object) != placed("js_special_api_object_type")) break :held null;
                 if (load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) != 0) break :held null;
@@ -680,8 +680,7 @@ pub fn Reads(comptime moved: ?Moved) type {
                 if (!isHeapObject(field)) break :held null;
                 const slot = nodeSlotOf(isolate, field) orelse break :held null;
                 if (!kept) break :held .{ .slot = slot, .kind = 0 };
-                const second = load(u32, object, placed("internal_fields_offset") + placed("internal_field_size") - heap_object_tag);
-                break :held .{ .slot = slot, .kind = @as(@Int(.unsigned, ffi.kept_kind_bits), @truncate(second >> smi_shift)) };
+                break :held .{ .slot = slot, .kind = keptKind(object) };
             };
             if (comptime compared) {
                 var kind: u32 = 0;
@@ -689,6 +688,35 @@ pub fn Reads(comptime moved: ?Moved) type {
                 agree(kind == if (held) |is| is.kind else 0, @src());
             }
             return held;
+        }
+
+        /// `receiverHeld` of a `this` that V8 checked for the v8::Signature of a member (`signedHeldOf`).
+        pub inline fn signedReceiverHeld(isolate: *Isolate, info: *const FunctionCallbackInfo) ?Held {
+            return signedHeldOf(isolate, frameOf(info)[receiver_index]);
+        }
+
+        /// `heldOf` of an object that V8 checked for the v8::Signature of a member of an interface that has held objects: it was made
+        /// from the interface's template or from an heir's. Two questions are left: whether an anchor wraps it, and - an object
+        /// that a constructor which throws was called for has neither - whether it has the fields. The first one has a
+        /// platform object's own wrapper from before the object was handed out.
+        pub inline fn signedHeldOf(isolate: *Isolate, object: Tagged) ?Held {
+            const held: ?Held = held: {
+                if (load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) != 0) break :held null;
+                const words = load(u8, taggedField(object, placed("object_map_offset")), placed("map_object_words_offset") - heap_object_tag);
+                const kept = words == comptime wordsWithFields(2);
+                if (!kept and words != comptime wordsWithFields(1)) break :held null;
+                const slot = nodeSlotOfEntry(ownEntry(isolate, taggedField(object, placed("internal_fields_offset")))) orelse break :held null;
+                if (!kept) break :held .{ .slot = slot, .kind = 0 };
+                break :held .{ .slot = slot, .kind = keptKind(object) };
+            };
+            if (comptime compared) agree(std.meta.eql(held, heldOf(isolate, object)), @src());
+            return held;
+        }
+
+        /// The number of the kind of a kept object, in its second field.
+        inline fn keptKind(object: Tagged) u8 {
+            const second = load(u32, object, placed("internal_fields_offset") + placed("internal_field_size") - heap_object_tag);
+            return @as(@Int(.unsigned, ffi.kept_kind_bits), @truncate(second >> smi_shift));
         }
 
         /// The size, as its map says it, of an API object with `fields` internal fields.
