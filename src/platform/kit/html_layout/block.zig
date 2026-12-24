@@ -921,11 +921,13 @@ const Midway = struct {
             content_height = endFlow(flow.*, level.bottom_separated, level.may_collapse_through, result);
             box.baseline = if (flow.baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
             // A list item that has blocks and none of them a line: its marker
-            // stands at the top of its content box, and the box holds it, as in
-            // Chrome (Blink's UnpositionedListMarker::AddToBoxWithoutLineBoxes) -
-            // the padding below too, which is why that counts here. In Firefox and
-            // Safari the box has no height for it, and what is next in the list is
-            // on the same line as the marker.
+            // stands at the top of its content box, and the box holds it, by the
+            // padding below too. CSS Lists 3 3.5 leaves it open ("The size or
+            // contents of the marker box may affect the height of the principal
+            // block box ... this interaction is also not defined"). It is Chrome's
+            // way (Blink's UnpositionedListMarker::AddToBoxWithoutLineBoxes); in
+            // Firefox and Safari the box has no height for it, and the text of the
+            // next item is on the line of this one's marker. (GitHub #1156.)
             if (flow.baseline == null and hasMarker(style) and style.list_style_position == .outside)
                 content_height = @max(content_height, style_mod.lineHeight(style, text_metrics.Font.of(style)) - box.padding[bottom] - border[bottom]);
         }
