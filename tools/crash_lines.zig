@@ -364,3 +364,32 @@ test "ownCheck: the check that a process stands at, by its own symbols" {
     // Four bytes on, no check stands.
     try testing.expect(try ownCheck(a, io, @intFromPtr(&standsHere) + 6, list) == null);
 }
+
+test "a program whose symbols lie in a file beside it, as a release's do" {
+    // Mach-O programs of a release keep theirs (tools/release/main.zig `stripBinary`).
+    if (builtin.object_format != .elf) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    const whole = try Io.Dir.cwd().readFileAlloc(io, try std.process.executablePathAlloc(io, a), a, .limited(1 << 30));
+    try tmp.dir.writeFile(io, .{ .sub_path = "program.debug", .data = whole });
+    // The same program without its symbol table: that section holds nothing any more.
+    const header = std.mem.bytesAsValue(std.elf.Elf64_Ehdr, whole[0..@sizeOf(std.elf.Elf64_Ehdr)]).*;
+    const sections: []align(1) std.elf.Elf64_Shdr = @ptrCast(whole[header.e_shoff..][0 .. header.e_shnum * @sizeOf(std.elf.Elf64_Shdr)]);
+    for (sections) |*section| if (section.sh_type == std.elf.SHT_SYMTAB) {
+        section.sh_type = std.elf.SHT_NOBITS;
+    };
+    try tmp.dir.writeFile(io, .{ .sub_path = "program", .data = whole });
+
+    var program: Program = try .load(a, io, try tmp.dir.realPathFileAlloc(io, "program", a), builtin.cpu.arch);
+    var symbols: Program = try .load(a, io, try std.process.executablePathAlloc(io, a), builtin.cpu.arch);
+    const wanted = for (@as([]align(1) const std.elf.Elf64_Sym, @ptrCast(symbols.file.elf.symtab.?.bytes))) |symbol| {
+        if (std.mem.endsWith(u8, std.mem.sliceTo(symbols.file.elf.strtab.?[symbol.st_name..], 0), "crash_lines_stands_here")) break symbol.st_value;
+    } else return error.NoSymbol;
+    const found = program.function(wanted + 1) orelse return error.NothingFound;
+    try testing.expectEqual(wanted, found.start);
+}
