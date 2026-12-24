@@ -6551,8 +6551,8 @@ const ContainerEvaluation = struct {
         /// custom properties in container query conditions are evaluated based on
         /// the computed values of the query container" (6.1).
         pub fn resolve(self: *Sized, value: css.math_values.Numeric) ?f64 {
-            var units = self.evaluation.units();
-            const out = self.evaluation.mathContextWith(&units).resolve(value);
+            var around = self.evaluation.unitsAround();
+            const out = self.evaluation.mathContextWith(&around).resolve(value);
             return if (out.unit == .px) out.value else null;
         }
         pub fn length(self: *Sized, text: []const u8) Error!?f64 {
@@ -6568,15 +6568,15 @@ const ContainerEvaluation = struct {
         }
         fn numeric(self: *Sized, text: []const u8) Error!?css.substitution.Numeric {
             const plain = (try self.substitute(text)) orelse return null;
-            var units = self.evaluation.units();
-            return css.cascade.numericOperand(self.arena, plain, self.evaluation.mathContextWith(&units));
+            var around = self.evaluation.unitsAround();
+            return css.cascade.numericOperand(self.arena, plain, self.evaluation.mathContextWith(&around));
         }
     };
 
     /// The containers that the container's own units are of: those around it.
     const Units = struct { context: ContainerContext, note: css.math_values.UnavailableNote = .{} };
 
-    fn units(self: *const ContainerEvaluation) Units {
+    fn unitsAround(self: *const ContainerEvaluation) Units {
         return .{ .context = .{ .res = self.res, .node = instance_bridge.getNodeBase(self.container.element).?, .inclusive = false } };
     }
 
@@ -9096,7 +9096,8 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     // guaranteed current immediately after this call, avoiding an O(depth^2)
     // loop of redundant resolvedStyle calls.
     ResourceSelection.noteRead(selection);
-    const style = (try resolvedStyleWith(element, null, if (reader) |r| &r.filter else null, reader)) orelse return false;
+    const filter = if (reader) |r| &r.filter else null;
+    const style = (try sizedStyle(element, null, filter, reader, resolvedStyleWith(element, null, filter, reader))) orelse return false;
     if (style.display().box == .none) return false;
     if (!accepts_contents and style.display().box == .contents) return false;
     // Inherited computed interactivity is checked on the target only. An
