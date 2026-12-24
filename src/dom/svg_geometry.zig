@@ -22,6 +22,7 @@ const element_data = @import("element_data.zig");
 const image_sources = @import("image_sources.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const layout_source = @import("layout_source.zig");
+const path_length = @import("path_length.zig");
 const style_engine = @import("style/engine.zig");
 const svg_fragments = @import("svg_fragments.zig");
 const svg_lengths = @import("svg_lengths.zig");
@@ -357,6 +358,8 @@ pub const Drawing = struct {
     /// element, whose `x` and `y` are a translation, at those (Chrome, Safari; Firefox: 0, 0).
     pub fn pageBoxOf(self: *Drawing, element: *NodeBase, parts: Parts) Error!?Rect {
         const matrix = (try self.shownMatrix(element)) orelse return null;
+        // TODO(SVG text): where its glyphs are, nobody asks the layout yet. A range in it has no rectangle either.
+        if (self.kindOf(element) == .text) return null;
         if (try self.bounds(element, matrix, parts)) |box| return box.rect();
         const at = matrix.apply(if (self.kindOf(element) == .use) try self.placeIn(element) else .{ .x = 0, .y = 0 });
         return .{ .x = at.x, .y = at.y };
@@ -1139,6 +1142,11 @@ pub const Drawing = struct {
         var child = clip.firstChild();
         while (child) |one| : (child = one.next_sibling) {
             const drawn = (try self.clipChild(one)) orelse continue;
+            if (one != drawn) if (try self.styleOf(one)) |use_style| {
+                defer use_style.release();
+                const at_use = ((try self.own(one, .use)).invert() orelse continue).apply(inner);
+                if (!try self.isInClip(one, use_style.style, at_use, depth + 1)) continue;
+            };
             const own_point = ((try self.childMatrix(one, drawn)).invert() orelse continue).apply(inner);
             const held = (try self.styleOf(drawn)) orelse continue;
             defer held.release();
@@ -1178,6 +1186,11 @@ pub const Drawing = struct {
         if (std.mem.eql(u8, units, "objectBoundingBox")) {
             const box = ((try self.bounds(node, .identity, .{})) orelse return null).rect();
             matrix = matrix.translate(box.x, box.y).scale(box.width, box.height);
+        } else if (self.kindOf(node) == .use) {
+            // The coordinates of a use element that a clip path is in are those of what it shows, moved by its x and y (Chrome, and
+            // Firefox for a box; where a pointer is it finds nothing of such an element).
+            const at = try self.placeIn(node);
+            matrix = matrix.translate(at.x, at.y);
         }
         const held = (try self.styleOf(clip)) orelse return matrix;
         defer held.release();
@@ -1228,6 +1241,11 @@ pub const Drawing = struct {
             defer held.release();
             var own_clip: Bounds = .{};
             if (try self.clipBounds(drawn, held.style, own_matrix, &own_clip, depth + 1)) box = box.within(own_clip.box orelse continue) orelse continue;
+            if (one != drawn) if (try self.styleOf(one)) |use_style| {
+                defer use_style.release();
+                var use_clip: Bounds = .{};
+                if (try self.clipBounds(one, use_style.style, inner.multiply(try self.own(one, .use)), &use_clip, depth + 1)) box = box.within(use_clip.box orelse continue) orelse continue;
+            };
             all.add(box);
         }
         const clip_style = (try self.styleOf(clip)) orelse return true;
@@ -1246,7 +1264,9 @@ pub const Drawing = struct {
     fn basicShape(self: *Drawing, node: *NodeBase, shape: *const css.shape_values.Shape, path: *Path) Error!?canvas_path.FillRule {
         const box: Rect = if (shape.box == .view_box) of: {
             const size = try self.viewportAround(node);
-            break :of .{ .width = size[0], .height = size[1] };
+            // `clipMatrix` says the same of a use element.
+            const at: Point = if (self.kindOf(node) == .use) try self.placeIn(node) else .{ .x = 0, .y = 0 };
+            break :of .{ .x = at.x, .y = at.y, .width = size[0], .height = size[1] };
         } else ((try self.bounds(node, .identity, .{ .stroke = shape.box == .stroke_box or shape.box == .border_box })) orelse return .nonzero).rect();
         const build: canvas_path.Builder = .{ .allocator = self.allocator, .path = path, .transform = Matrix.identity.translate(box.x, box.y) };
         const whole: [2]f64 = .{ box.width, box.height };
@@ -1361,24 +1381,46 @@ pub const Drawing = struct {
         var stroke = (try self.lineOf(node, style)) orelse return false;
         var around: Around = .{ .drawing = self, .node = node };
         var dashes: [16]f64 = undefined;
-        stroke.dash = try self.dashesOf(style, .{ .diagonal = &around }, &dashes);
+        const count = try self.dashesOf(style, .{ .diagonal = &around }, &dashes);
+        stroke.dash = dashes[0..count];
         stroke.dash_offset = try self.strokeLength(style.get(.stroke_dashoffset), .{ .diagonal = &around });
-        if (style.keyword(.vector_effect) != .non_scaling_stroke)
-            return canvas_path.strokeContains(self.allocator, path.commands.items, own_point, stroke, canvas_path.flatteningUnder(matrix));
+        if (count > 0) dashesByAuthor(node, &stroke, dashes[0..count], path_length.total(path.commands.items));
+        if (style.keyword(.vector_effect) != .non_scaling_stroke) {
+            const flattening = canvas_path.flatteningUnder(matrix);
+            // On the edge of a curve's stroke, which the lines that stand for the curve may be inside of.
+            stroke.width += 2 * flattening.tolerance;
+            return canvas_path.strokeContains(self.allocator, path.commands.items, own_point, stroke, flattening);
+        }
         path.transformBy(matrix);
-        return canvas_path.strokeContains(self.allocator, path.commands.items, at, stroke, .{});
+        const flattening: canvas_path.Flattening = .{};
+        stroke.width += 2 * flattening.tolerance;
+        return canvas_path.strokeContains(self.allocator, path.commands.items, at, stroke, flattening);
     }
 
     /// `stroke-dasharray`, "if the list has an odd number of values, then it is repeated"; none for one that is longer than `room` has
     /// place for, whose gaps then count as painted.
-    fn dashesOf(self: *const Drawing, style: *const ComputedStyle, whole: Whole, room: *[16]f64) Error![]const f64 {
+    fn dashesOf(self: *const Drawing, style: *const ComputedStyle, whole: Whole, room: *[16]f64) Error!usize {
         const value = style.get(.stroke_dasharray);
-        if (value != .text_values) return &.{};
+        if (value != .text_values) return 0;
         const items = value.text_values.items;
         const count = if (items.len % 2 == 0) items.len else 2 * items.len;
-        if (count > room.len) return &.{};
+        if (count > room.len) return 0;
         for (room[0..count], 0..) |*dash, i| dash.* = try self.strokeLength(items[i % items.len], whole);
-        return room[0..count];
+        return count;
+    }
+
+    /// `pathLength` (9.6.1): "the author's computation of the total length of the path", which its dashes are measured by. `dashes` and
+    /// `stroke.dash_offset` for a path that is `length` long in its own units. "A value of zero is valid and must be treated as a scaling
+    /// factor of infinity": there are no dashes then, whatever the first one is (Chrome 160, Firefox 162).
+    fn dashesByAuthor(node: *NodeBase, stroke: *canvas_path.LineStyle, dashes: []f64, length: f64) void {
+        const given = svg_values.parseNumber(svg_reflection.text(node.instance(), "pathLength", .animated) orelse return) orelse return;
+        if (given < 0) return;
+        if (given == 0) {
+            stroke.dash = &.{};
+            return;
+        }
+        for (dashes) |*dash| dash.* *= length / given;
+        stroke.dash_offset *= length / given;
     }
 
     /// `pointer-events: bounding-box` on a container: it is the target wherever its box is and nothing in it was (Chrome; Firefox and Safari

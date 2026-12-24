@@ -627,7 +627,7 @@ fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
                 // The source stays where it is: for a mouse no move of
                 // this input state has placed, the viewport's origin.
                 .stay => if (action.pointer_type == .mouse and !state.mouse_placed) {
-                    if (placeAtViewportOrigin(ctx, pointer)) |failure| return failure;
+                    if (placeAtViewportOrigin(ctx, pointer, .moved)) |failure| return failure;
                 },
                 .failure => |failure| return failure,
             }
@@ -647,7 +647,10 @@ fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
             // placed source either: its press moves it to the origin first,
             // with the boundary events a browser's hit test there fires.
             const unplaced = if (action.pointer_type == .mouse) !state.mouse_placed else pointer.currentTarget() == null;
-            if (unplaced) if (placeAtViewportOrigin(ctx, pointer)) |failure| return failure;
+            // No move event comes before such a press: nobody moved it (Chrome
+            // 160 and Firefox 162; a page that has the pointer lock would take
+            // it for one with no button).
+            if (unplaced) if (placeAtViewportOrigin(ctx, pointer, .found)) |failure| return failure;
             if (action.pointer_type != .mouse) applyProperties(pointer, action.properties);
             user_input.pointerDown(pointer, action.button, state.globalModifiers());
             return null;
@@ -668,11 +671,14 @@ fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
 
 /// Move `pointer` to the viewport's (0, 0), where a source starts: the root
 /// element without layout (the user's ruling, 2026-10-27).
-fn placeAtViewportOrigin(ctx: DispatchContext, pointer: *user_input.Pointer) ?Failure {
+fn placeAtViewportOrigin(ctx: DispatchContext, pointer: *user_input.Pointer, how: enum { moved, found }) ?Failure {
     const root = viewportRoot(ctx) orelse return noSuchWindow();
     pointer.place(.{ .origin = Weak.of(root), .x = 0, .y = 0, .from_viewport = true });
     if (pointer.pointer_type == .mouse) ctx.state.mouse_placed = true;
-    user_input.pointerMove(pointer, root, ctx.state.globalModifiers());
+    switch (how) {
+        .moved => user_input.pointerMove(pointer, root, ctx.state.globalModifiers()),
+        .found => user_input.pointerFound(pointer, root, ctx.state.globalModifiers()),
+    }
     if (pointer.currentTarget() == null) return unsupportedMove();
     return null;
 }
