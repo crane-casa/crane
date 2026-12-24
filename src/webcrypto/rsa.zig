@@ -223,11 +223,14 @@ pub fn validateGeneration(bits: u32, exponent: []const u8) !void {
     }
 }
 
-/// Whether the library generates a key of `bits` with `exponent`, which `validateGeneration` passed: from 1,024 to 4,096 bits, whole bytes, and
-/// an exponent that is an int of C (psa_generate_key_custom).
+/// The bits of the keys that the library is built to generate (MBEDTLS_RSA_GEN_KEY_MIN_BITS, PSA_VENDOR_RSA_MAX_KEY_BITS): a test asks it.
+const generated_bits = .{ .least = 1024, .most = 4096 };
+
+/// Whether the library generates a key of `bits` with `exponent`, which `validateGeneration` passed: whole bytes, and an exponent that is an int
+/// of C (psa_generate_key_custom).
 pub fn generates(bits: u32, exponent: []const u8) bool {
     if (!mbed.available) return false;
-    if (bits % 8 != 0 or bits < c.PSA_VENDOR_RSA_GENERATE_MIN_KEY_BITS or bits > c.PSA_VENDOR_RSA_MAX_KEY_BITS) return false;
+    if (bits % 8 != 0 or bits < generated_bits.least or bits > generated_bits.most) return false;
     return (bitLength(exponent) catch return false) <= 31;
 }
 
@@ -423,6 +426,19 @@ test "RSA generation validates the exact WebCrypto integer bounds" {
     for ([_][]const u8{ "", &.{0}, &.{1}, &.{2}, &.{4} }) |exponent| {
         try std.testing.expectError(error.OperationError, validateGeneration(2048, exponent));
     }
+}
+
+test "what RSA generation says it can do is what the library does" {
+    if (!mbed.available) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    const usual = [_]u8{ 1, 0, 1 };
+    for ([_]struct { u32, []const u8 }{ .{ 1016, &usual }, .{ 1028, &usual }, .{ 4104, &usual }, .{ 8192, &usual }, .{ 1024, &.{ 1, 0, 0, 0, 1 } } }) |asked| {
+        try std.testing.expect(!generates(asked[0], asked[1]));
+        try std.testing.expectError(error.OperationError, generateSecret(a, asked[0], asked[1]));
+    }
+    try std.testing.expect(generates(1024, &usual) and generates(4096, &usual));
+    const made = try generateSecret(a, 1024, &usual);
+    erase(a, made);
 }
 
 test "RSA generation supports a custom public exponent and every key format" {
