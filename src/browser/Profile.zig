@@ -219,6 +219,10 @@ pub const Profile = struct {
         invariant.assert(before > 0, @src());
     }
 
+    /// `release` of a holder whose process ends right behind it.
+    /// TODO(#1106): it does nothing yet.
+    pub fn leave(_: *Profile) void {}
+
     /// A holder lets go. The last ends the Profile: what it owns ends with
     /// its scope - no Browser reaches it any more.
     pub fn release(self: *Profile) void {

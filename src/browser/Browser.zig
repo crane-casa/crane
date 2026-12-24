@@ -862,6 +862,10 @@ pub const Browser = struct {
         return browser;
     }
 
+    /// The Browser's end where its process ends right behind it.
+    /// TODO(#1106): it does nothing yet.
+    pub fn leave(_: *Browser) void {}
+
     /// Deinitialize the browser and release all resources
     ///
     /// This destroys the V8 isolate and all associated contexts.
