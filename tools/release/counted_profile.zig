@@ -844,11 +844,12 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
 
     var unread: ?Unread = null;
     if (option(args, "taken")) |path| {
-        var names: taken_symbols.Names = .empty;
+        var taken: taken_symbols.Taken = .{};
         for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--library=")) |library|
-            taken_symbols.addTaken(arena, read(arena, io, library), &names) catch |err| fail("{s}: {t}", .{ library, err });
+            taken.add(arena, read(arena, io, library)) catch |err| fail("{s}: {t}", .{ library, err });
         var text: Io.Writer.Allocating = .init(arena);
-        for (names.keys()) |name| try text.writer.print("-u\n{s}\n", .{name});
+        var at: usize = 0;
+        while (taken.next(&at)) |name| try text.writer.print("-u\n{s}\n", .{name});
         write(io, path, text.written());
         try command.append(arena, try std.fmt.allocPrint(arena, "@{s}", .{path}));
         unread = .{};
