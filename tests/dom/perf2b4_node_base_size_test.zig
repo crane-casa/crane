@@ -50,9 +50,6 @@ fn expectSize(comptime T: type, expected: usize) !void {
 }
 
 test "the std parts NodeBase's pins count are the sizes they were pinned with" {
-    // The observer list's head and link (child_nodes went in R6 part 2).
-    try std.testing.expectEqual(@as(usize, 16), @sizeOf(std.DoublyLinkedList));
-    try std.testing.expectEqual(@as(usize, 16), @sizeOf(std.DoublyLinkedList.Node));
     try std.testing.expectEqual(@as(usize, 16), @sizeOf(std.mem.Allocator));
     try std.testing.expectEqual(@as(usize, 48), @sizeOf(RegisteredObserver));
 }
@@ -70,10 +67,10 @@ test "a registration record is 64 bytes, the node name's record 24, and neither 
     // NodeRareData was 104 bytes for any one of its fields: the list head
     // (16), the node name (16) and whether it was allocated, and a Text
     // node's slottable state (64). Since lane nm2 each is a field of the
-    // node's sparse rare block (tests/dom/nm2_one_rare_block_test.zig): a
-    // registered observer costs the 16-byte block and this 16-byte head.
+    // node's sparse rare block (tests/dom/nm2_one_rare_block_test.zig), and
+    // the list has no head and, alone, needs no block (lane evt657's round 33).
     try std.testing.expect(!@hasDecl(dom.node_base, "NodeRareData"));
     try expectSize(dom.node_rare_data.NodeName, 24);
-    // The link (16) and the registered observer (48).
+    // The next and the previous one (16) and the registered observer (48).
     try expectSize(ObserverRegistration, 64);
 }

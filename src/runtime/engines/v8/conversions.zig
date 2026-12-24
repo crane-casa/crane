@@ -1030,18 +1030,22 @@ pub fn fromV8ByteString(allocator: std.mem.Allocator, isolate: *v8.Isolate, cont
     return x;
 }
 
-/// ECMAScript GetMethod(V, %Symbol.iterator%) for an Object V: the method
-/// (OWNED), or null when it is undefined or null. Not callable is a
-/// TypeError; a getter's throw is left pending.
-fn iteratorMethodOf(isolate: *v8.Isolate, context: *v8.Context, object: *v8.Value) ConversionError!?*v8.Value {
+const Iteration = protocol_conversions.Iteration;
+
+/// ECMAScript GetMethod(V, %Symbol.iterator%) for an Object V, as what the
+/// items are got by (`Iteration`, the caller's to release), or null when it is
+/// undefined or null. Not callable is a TypeError; a getter's throw is left
+/// pending.
+fn iterationOf(isolate: *v8.Isolate, context: *v8.Context, object: *v8.Value) ConversionError!?Iteration {
     const at: ConversionSite = .{ .isolate = isolate, .ctx = context };
-    return protocol_support.getSymbolMethod(at, object, .iterator) catch |err| conversionErrorOf(err);
+    return Iteration.of(at, object) catch |err| conversionErrorOf(err);
 }
 
-/// WebIDL 3.2.21.1 "create a sequence from an iterable" - `object` and its
-/// @@iterator `method` (BORROWED) - each item converted by `convertItem`, in
-/// turn: the item's conversion runs before the next IteratorStepValue, so
-/// what it observes interleaves with the iterator as the spec says.
+/// WebIDL 3.2.21.1 "create a sequence from an iterable" - `object` and what
+/// its items are got by, `iteration` (BORROWED) - each item converted by
+/// `convertItem`, in turn: the item's conversion runs before the next
+/// IteratorStepValue, so what it observes interleaves with the iterator as the
+/// spec says.
 ///
 /// Each item's handle is released by the rule the binding applies to an
 /// element (`releaseElementHandle`). On failure the items converted so far
@@ -1054,10 +1058,11 @@ fn sequenceFromIterable(
     isolate: *v8.Isolate,
     context: *v8.Context,
     object: *v8.Value,
-    method: *v8.Value,
+    iteration: Iteration,
     comptime convertItem: fn (std.mem.Allocator, *v8.Isolate, *v8.Context, *v8.Value) ConversionError!T,
 ) ConversionError![]T {
-    var items: std.ArrayListUnmanaged(T) = .empty;
+    // The result is this one block, as a rule.
+    var items: std.ArrayListUnmanaged(T) = try .initCapacity(allocator, iteration.expected(object));
     errdefer {
         for (items.items) |item| interface_mod.freeSequenceElement(T, allocator, item);
         items.deinit(allocator);
@@ -1093,14 +1098,14 @@ fn sequenceFromIterable(
     };
 
     const at: ConversionSite = .{ .isolate = isolate, .ctx = context };
-    protocol_conversions.createSequence(at, object, method, allocator, Collect{
+    protocol_conversions.createSequence(at, object, iteration, allocator, Collect{
         .items = &items,
         .failure = &failure,
         .allocator = allocator,
         .isolate = isolate,
         .context = context,
     }, Collect.item) catch |err| return failure orelse conversionErrorOf(err);
-    return items.toOwnedSlice(allocator);
+    return if (items.items.len == items.capacity) items.items else items.toOwnedSlice(allocator);
 }
 
 /// `fromV8ValueAs` as a conversion `sequenceFromIterable` can call per item,
@@ -1131,29 +1136,21 @@ fn ItemConversion(comptime T: type, comptime Interface: ?type) type {
 }
 
 /// WebIDL 3.2.21 step 4 for a sequence type `S` (a slice): "create a
-/// sequence from V and method", `method` V's @@iterator (BORROWED), which
-/// step 2 got once. An Array is iterated like every other iterable
-/// (3.2.21.1): through that method, which script may have replaced - the
-/// array's own @@iterator or Array.prototype's - and with the array iterator
-/// reading the length at each step, so an element's conversion that shrinks
-/// or grows the array changes what follows. Gecko (ForOfIterator, Codegen.py)
-/// and WebKit (forEachInIterable; its fast path only while
-/// isIteratorProtocolFastAndNonObservable, JSDOMConvertSequences.h) do the
-/// same. Blink reads an Array index by index, re-reading its length but never
-/// its @@iterator (NativeValueTraits<IDLSequence<T>>::NativeValue,
-/// native_value_traits_impl.h, crbug.com/715122). Crane read an Array that
-/// way too - and up to its length at the start - until the binding came to
-/// convert every sequence argument itself (GitHub #505): the impls had
-/// iterated (engine.iterate), and webidl/ecmascript-binding/
-/// sequence-conversion.html's replaced iterators and FileAPI's "Changes to
-/// the blobParts array" would have been lost.
+/// sequence from V and method", the method V's @@iterator, which step 2 got
+/// once (`iteration`, BORROWED). An Array is iterated like every other
+/// iterable (3.2.21.1): by what script may have put in the place of its
+/// iterator, and with the length read at each step, so an element's conversion
+/// that shrinks or grows the array changes what follows (GitHub #505;
+/// webidl/ecmascript-binding/sequence-conversion.html, FileAPI's "Changes to
+/// the blobParts array"). One whose iterator nobody replaced is read by index,
+/// which does the same (protocol_conversions.createSequence, GitHub #948).
 ///
 /// `Interface` is the interface each element converts to, for a sequence of
 /// an interface type (`fromV8ValueAs`), or what each is asked (`ElementOf`);
 /// null for any other element type.
-fn sequenceFromMethod(comptime S: type, comptime Interface: ?type, allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value, method: *v8.Value) ConversionError!S {
+fn sequenceFrom(comptime S: type, comptime Interface: ?type, allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value, iteration: Iteration) ConversionError!S {
     const Elem = @typeInfo(S).pointer.child;
-    return sequenceFromIterable(Elem, allocator, isolate, context, value, method, ItemConversion(Elem, Interface).convert);
+    return sequenceFromIterable(Elem, allocator, isolate, context, value, iteration, ItemConversion(Elem, Interface).convert);
 }
 
 /// Whether `T` is a sequence, nullable or an optional argument included.
@@ -1173,7 +1170,7 @@ pub fn isSequenceShape(comptime T: type) bool {
 pub fn sequenceByMethod(comptime T: type, comptime Interface: ?type, allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value, method: *v8.Value) ConversionError!T {
     if (comptime isOptValue(T)) return T.passed(try sequenceByMethod(@FieldType(T, "value"), Interface, allocator, isolate, context, value, method));
     if (comptime @typeInfo(T) == .optional) return try sequenceByMethod(@typeInfo(T).optional.child, Interface, allocator, isolate, context, value, method);
-    return sequenceFromMethod(T, Interface, allocator, isolate, context, value, method);
+    return sequenceFrom(T, Interface, allocator, isolate, context, value, .{ .method = method });
 }
 
 /// WebIDL 3.2.21, converting V to sequence<ByteString> - HeadersInit's
@@ -1184,10 +1181,10 @@ fn byteStringSequenceFrom(allocator: std.mem.Allocator, isolate: *v8.Isolate, co
     if (!v8.v8_Value_IsObject(value)) return ConversionError.TypeError;
     // 2. Let method be ? GetMethod(V, %Symbol.iterator%).
     // 3. If method is undefined, throw a TypeError.
-    const method = (try iteratorMethodOf(isolate, context, value)) orelse return ConversionError.TypeError;
-    defer v8.v8_Value_Dispose(method);
+    const iteration = (try iterationOf(isolate, context, value)) orelse return ConversionError.TypeError;
+    defer iteration.release();
     // 4. Return the result of creating a sequence from V and method.
-    return sequenceFromIterable(runtime.ByteString, allocator, isolate, context, value, method, fromV8ByteString);
+    return sequenceFromIterable(runtime.ByteString, allocator, isolate, context, value, iteration, fromV8ByteString);
 }
 
 /// The record arm's entry type, as codegen emits HeadersInit.
@@ -1386,9 +1383,9 @@ fn convertHeadersInit(
     //    1. Let method be ? GetMethod(V, %Symbol.iterator%).
     //    2. If method is not undefined, return the result of creating a
     //       sequence of that type from V and method.
-    if (try iteratorMethodOf(isolate, context, value)) |method| {
-        defer v8.v8_Value_Dispose(method);
-        return .{ .sequence_byte_string_sequence = try sequenceFromIterable([]const runtime.ByteString, allocator, isolate, context, value, method, byteStringSequenceFrom) };
+    if (try iterationOf(isolate, context, value)) |iteration| {
+        defer iteration.release();
+        return .{ .sequence_byte_string_sequence = try sequenceFromIterable([]const runtime.ByteString, allocator, isolate, context, value, iteration, byteStringSequenceFrom) };
     }
     // 11.5. If types includes a record type, then return the result of
     //       converting V to that record type.
@@ -2326,7 +2323,7 @@ fn platformObjectUnionMember(comptime T: type, instance: *runtime.Instance) ?T {
 }
 
 /// Steps 11.2 and 11.3: `value` as the first sequence or frozen array member
-/// (kind `tag`) of `T`, created from `method`, V's @@iterator (BORROWED).
+/// (kind `tag`) of `T`, its items got by `iteration` (BORROWED).
 fn sequenceUnionMember(
     comptime T: type,
     comptime tag: ArmTag,
@@ -2334,7 +2331,7 @@ fn sequenceUnionMember(
     isolate: *v8.Isolate,
     context: *v8.Context,
     value: *v8.Value,
-    method: *v8.Value,
+    iteration: Iteration,
 ) ConversionError!T {
     inline for (comptime unionArmsOf(T)) |arm| {
         const Field = @FieldType(T, arm.field);
@@ -2346,10 +2343,10 @@ fn sequenceUnionMember(
                 else => unreachable,
             };
             const Element: ?type = comptime if (element_interface) |name| interfaceNamed(name) else if (isRestrictedArm(T, arm.field)) ElementOf(.{ .restricted = true }) else null;
-            return @unionInit(T, arm.field, try sequenceFromMethod(Field, Element, allocator, isolate, context, value, method));
+            return @unionInit(T, arm.field, try sequenceFrom(Field, Element, allocator, isolate, context, value, iteration));
         }
         if (comptime arm.kind == .@"union" and unionIncludes(Field, tag)) {
-            return @unionInit(T, arm.field, try sequenceUnionMember(Field, tag, allocator, isolate, context, value, method));
+            return @unionInit(T, arm.field, try sequenceUnionMember(Field, tag, allocator, isolate, context, value, iteration));
         }
     }
     invariant.fail(@src(), "the union has an arm for the value's type");
@@ -2500,9 +2497,9 @@ fn unionFromValue(
             // 11.2.1. Let method be ? GetMethod(V, %Symbol.iterator%).
             // 11.2.2. If method is not undefined, return the result of
             //         creating a sequence of that type from V and method.
-            if (try iteratorMethodOf(isolate, context, value)) |method| {
-                defer v8.v8_Value_Dispose(method);
-                return sequenceUnionMember(T, .sequence, allocator, isolate, context, value, method);
+            if (try iterationOf(isolate, context, value)) |iteration| {
+                defer iteration.release();
+                return sequenceUnionMember(T, .sequence, allocator, isolate, context, value, iteration);
             }
         }
         // 11.3. If types includes a frozen array type, then
@@ -2510,9 +2507,9 @@ fn unionFromValue(
             // 11.3.1. Let method be ? GetMethod(V, %Symbol.iterator%).
             // 11.3.2. If method is not undefined, return the result of
             //         creating a frozen array of that type from V and method.
-            if (try iteratorMethodOf(isolate, context, value)) |method| {
-                defer v8.v8_Value_Dispose(method);
-                return sequenceUnionMember(T, .frozen_array, allocator, isolate, context, value, method);
+            if (try iterationOf(isolate, context, value)) |iteration| {
+                defer iteration.release();
+                return sequenceUnionMember(T, .frozen_array, allocator, isolate, context, value, iteration);
             }
         }
         // 11.4. If types includes a dictionary type, then return the result
@@ -3362,10 +3359,10 @@ fn convertValueAs(
         if (!v8.v8_Value_IsObject(value)) return ConversionError.TypeError;
         // 2. Let method be ? GetMethod(V, %Symbol.iterator%).
         // 3. If method is undefined, throw a TypeError.
-        const method = (try iteratorMethodOf(isolate, context, value)) orelse return ConversionError.TypeError;
-        defer v8.v8_Value_Dispose(method);
+        const iteration = (try iterationOf(isolate, context, value)) orelse return ConversionError.TypeError;
+        defer iteration.release();
         // 4. Return the result of creating a sequence from V and method.
-        return try sequenceFromMethod(T, Interface, allocator, isolate, context, value, method);
+        return try sequenceFrom(T, Interface, allocator, isolate, context, value, iteration);
     }
 
     // Handle DOMString specially (it's a union type but should be treated as a string)

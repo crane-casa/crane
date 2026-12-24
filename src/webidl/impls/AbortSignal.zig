@@ -118,7 +118,8 @@ pub const InternalState = struct {
     }
 
     /// runtime.VTable.ends_plainly: no algorithm, no list of another signal's,
-    /// no time that is counted: what is left is its reason (`letGo`).
+    /// and no time that is counted but by an entry of its window's map, which
+    /// holds nothing of it: what is left is that and its reason (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
@@ -126,12 +127,18 @@ pub const InternalState = struct {
         }
         const self: *const InternalState = &state._embedded;
         return self.abort_algorithms.isUntouched() and self.source_signals.block_capacity == 0 and self.dependent_signals.block_capacity == 0 and
-            self.kept == null and self.timeout == .none;
+            self.kept == null and (self.timeout == .none or (self.timeout == .window and !self.kept_by_timer));
     }
 
     pub fn letGo(state: anytype) void {
-        state._embedded.reason.release();
-        state._embedded.reason = .undefined;
+        const self: *InternalState = &state._embedded;
+        if (self.timeout == .window) {
+            // One that is not taken out had `dropped` told already.
+            _ = window_documents.cancelTimeoutSteps(@intCast(self.timeout_at));
+            self.timeout = .none;
+        }
+        self.reason.release();
+        self.reason = .undefined;
     }
 };
 
@@ -520,7 +527,7 @@ fn cancelTimeout(signal: *runtime.Instance, internal: *InternalState) void {
     const at = internal.timeout_at;
     switch (internal.timeout) {
         .none => return,
-        .window => if (!window_documents.cancelTimeoutSteps(signal.ctx, @intCast(at))) return,
+        .window => if (!window_documents.cancelTimeoutSteps(@intCast(at))) return,
         .timer => if (signal.ctx.timer) |timer| {
             _ = timer.clearTimeout(at);
         },

@@ -212,12 +212,26 @@ const static_ids = struct {
 };
 
 /// A listener's type (DOM 2.7 "type (a string)"), 8 bytes: an id for a
-/// type in `static_types` (the low bit set), else the address of an owned
-/// copy (`Custom`, 4-byte aligned, so the low bit is clear). Which
-/// representation a string gets depends only on the string, so two types
-/// are the same string exactly when they are the same id or equal copies.
+/// type in `static_types` (the low bit set); the type itself where it is no
+/// longer than `most_in_place` ('ping', 'update': `is_in_place`); else the
+/// address of an owned copy (`Custom`, 4-byte aligned, so both bits are
+/// clear). Which representation a string gets depends only on the string, so
+/// two types are the same string exactly when they are the same word or equal
+/// copies.
 pub const EventType = struct {
     bits: usize,
+
+    /// Beside the length and, from the second byte on, the type's own bytes.
+    /// Such a type had a block of its own, made for each listener and freed
+    /// with it: 200 of the 3,500 instructions of an element's first listener
+    /// for one, with the element (GitHub #947).
+    const is_in_place: usize = 2;
+    pub const most_in_place = @sizeOf(usize) - 1;
+
+    /// The type of `len` bytes, `most_in_place` at most, that are `word`.
+    inline fn inPlace(word: u64, len: usize) usize {
+        return @as(usize, @intCast(word)) << 8 | len << 2 | is_in_place;
+    }
 
     /// An owned copy of a type the table does not list: its length and its
     /// first word (`firstWord`), then its bytes. The word tells a listener's
@@ -253,7 +267,7 @@ pub const EventType = struct {
 
     /// `init` for a type looked up already.
     pub fn initKeyed(allocator: std.mem.Allocator, key: Key) error{OutOfMemory}!EventType {
-        if (key.static_bits != 0) return .{ .bits = key.static_bits };
+        if (key.kept_bits != 0) return .{ .bits = key.kept_bits };
         const bytes = key.bytes;
         const len = std.math.cast(u32, bytes.len) orelse return error.OutOfMemory;
         const block = try allocator.alignedAlloc(u8, .of(Custom), @sizeOf(Custom) + bytes.len);
@@ -263,7 +277,7 @@ pub const EventType = struct {
         return .{ .bits = @intFromPtr(copy) };
     }
 
-    /// Free an owned copy; a listed type has none.
+    /// Free an owned copy; most types have none.
     pub fn deinit(self: EventType, allocator: std.mem.Allocator) void {
         const copy = self.ownedCopy() orelse return;
         const base: [*]align(@alignOf(Custom)) u8 = @ptrCast(@constCast(copy));
@@ -271,20 +285,22 @@ pub const EventType = struct {
     }
 
     fn ownedCopy(self: EventType) ?*const Custom {
-        if (self.bits & 1 == 1) return null;
+        if (self.bits & (1 | is_in_place) != 0) return null;
         return @ptrFromInt(self.bits);
     }
 
-    /// The type's string, BORROWED: static, or the copy's (valid while the
-    /// listener keeps it).
-    pub fn slice(self: EventType) []const u8 {
+    /// The type's string, BORROWED: static, the copy's (valid while the
+    /// listener keeps it), or in `self`.
+    pub fn slice(self: *const EventType) []const u8 {
         if (self.ownedCopy()) |owned| return owned.bytes();
-        return static_types[self.bits >> 1];
+        if (self.bits & 1 == 1) return static_types[self.bits >> 1];
+        comptime std.debug.assert(builtin.cpu.arch.endian() == .little);
+        return std.mem.asBytes(&self.bits)[1..][0 .. self.bits >> 2 & 7];
     }
 
     /// Whether this is the type `key` was looked up for.
     pub fn matches(self: EventType, key: Key) bool {
-        if (key.static_bits != 0) return self.bits == key.static_bits;
+        if (key.kept_bits != 0) return self.bits == key.kept_bits;
         const owned = self.ownedCopy() orelse return false;
         // The length and the first word, then - past 8 bytes - the rest.
         if (owned.len != key.bytes.len or owned.word != key.word) return false;
@@ -310,10 +326,10 @@ pub const EventType = struct {
     const none: EventType = .{ .bits = std.math.maxInt(usize) };
 };
 
-/// The hash of a listed type, by its bits, or of a copy's bytes: all of them, for types that begin alike are what a page makes
-/// many of ('user-1', 'user-2').
-fn typeHash(static_bits: usize, copied: ?[]const u8) u32 {
-    return spread(if (copied) |bytes| std.hash.Wyhash.hash(0, bytes) else static_bits);
+/// The hash of a type that has no copy, by its bits, or of a copy's bytes: all of them, for types that begin alike are what a page
+/// makes many of ('user-1', 'user-2').
+fn typeHash(kept_bits: usize, copied: ?[]const u8) u32 {
+    return spread(if (copied) |bytes| std.hash.Wyhash.hash(0, bytes) else kept_bits);
 }
 
 /// 32 bits that each bit of `value` had a part in, the first ones the most.
@@ -327,6 +343,9 @@ inline fn spread(value: u64) u32 {
 pub const Key = struct {
     /// The listed type's bits, or 0 for a type the table does not list.
     static_bits: usize,
+    /// What a listener keeps of the type (`EventType.bits`) where that is no
+    /// address: `static_bits`, or a short type itself. 0 for any other.
+    kept_bits: usize,
     bytes: []const u8,
     /// For a type the table does not list, its first word (`firstWord`),
     /// which an owned copy keeps too; 0 otherwise.
@@ -339,13 +358,20 @@ pub const Key = struct {
         const last = lastWord(bytes);
         const slot = static_ids.slotOf(bytes.len, first, last);
         const tag: Tag = @intCast(slot >> (static_ids.slot_bits - @bitSizeOf(Tag)));
-        const id = static_ids.get(bytes, first, last, slot) orelse return .{ .static_bits = 0, .bytes = bytes, .word = first, .tag = tag };
-        return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes, .tag = tag };
+        const id = static_ids.get(bytes, first, last, slot) orelse return .{
+            .static_bits = 0,
+            .kept_bits = if (bytes.len <= EventType.most_in_place) EventType.inPlace(first, bytes.len) else 0,
+            .bytes = bytes,
+            .word = first,
+            .tag = tag,
+        };
+        const bits = (@as(usize, id) << 1) | 1;
+        return .{ .static_bits = bits, .kept_bits = bits, .bytes = bytes, .tag = tag };
     }
 
     /// The hash of the type, kept (`EventType.hash`) or asked about.
     fn hash(self: Key) u32 {
-        return typeHash(self.static_bits, if (self.static_bits != 0) null else self.bytes);
+        return typeHash(self.kept_bits, if (self.kept_bits != 0) null else self.bytes);
     }
 
     /// Whether this is one of `types`, each a listed type: a compare of ids.
@@ -1372,7 +1398,40 @@ fn ids(list: List, buffer: []Id) []Id {
     return buffer[0..list.len()];
 }
 
-test "a listed type is an id and costs nothing; any other is an owned copy" {
+test "a short type that is not listed is kept in its listener, whatever its bytes, and is told from every other" {
+    // No allocation: the failing allocator is never asked.
+    var random_state = std.Random.DefaultPrng.init(testing.random_seed);
+    const random = random_state.random();
+    var texts: [400][EventType.most_in_place]u8 = undefined;
+    var kept: [texts.len]EventType = undefined;
+    var lengths: [texts.len]usize = undefined;
+    for (&texts, &kept, &lengths, 0..) |*text, *one, *len, i| {
+        // Of few letters, so that many are alike but for one, with bytes of nought and past ASCII among them.
+        len.* = i % (EventType.most_in_place + 1);
+        for (text[0..len.*]) |*byte| byte.* = ([_]u8{ 'a', 'b', 0, 0xC3, 0xFF })[random.uintLessThan(usize, 5)];
+        const name = text[0..len.*];
+        one.* = try EventType.init(testing.failing_allocator, name);
+        try testing.expectEqual(EventType.is_in_place, one.bits & 3);
+        try testing.expectEqualStrings(name, one.slice());
+        try testing.expect(one.matches(.of(name)));
+        one.deinit(testing.failing_allocator);
+    }
+    for (&texts, &kept, lengths) |*text, *one, len| for (&texts, &kept, lengths) |*other_text, *other, other_len| {
+        const same = std.mem.eql(u8, text[0..len], other_text[0..other_len]);
+        try testing.expectEqual(same, one.matches(.of(other_text[0..other_len])));
+        try testing.expectEqual(same, one.eql(other.*));
+        if (same) try testing.expectEqual(one.hash(), Key.of(other_text[0..other_len]).hash());
+    };
+    // One byte more has a copy, and a listed one is its id whatever its length.
+    const letters: [EventType.most_in_place + 1]u8 = @splat('a');
+    const longer = try EventType.init(testing.allocator, &letters);
+    defer longer.deinit(testing.allocator);
+    try testing.expectEqual(@as(usize, 0), longer.bits & 3);
+    try testing.expectEqual(@as(usize, 1), (try EventType.init(testing.failing_allocator, "load")).bits & 1);
+    try testing.expect(longer.matches(.of(&letters)) and !longer.matches(.of(letters[1..])));
+}
+
+test "a listed type is an id and costs nothing; one that is neither listed nor short is an owned copy" {
     const click = try EventType.init(testing.allocator, "click");
     try testing.expect(click.bits & 1 == 1);
     try testing.expectEqualStrings("click", click.slice());

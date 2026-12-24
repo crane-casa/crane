@@ -260,6 +260,9 @@ pub const Registry = struct {
     /// How many the last young collection dropped: what the next one's block
     /// is made for.
     last_dropped: usize = 0,
+    /// How many wrappers the young collections since the last safe point (`collectionOver`) found dead whose nodes something else
+    /// held: the reference went where it was found. Each may be an element that was sent an event, which ends later than this.
+    dropped_in_place: usize = 0,
     /// Inside a full collection's atomic pause, from its marking (the
     /// anchors' registry's Trace, `traceKeeps`) to the end of its weak
     /// processing (`markedCallback`): how long `released` was when marking
@@ -368,6 +371,7 @@ pub const Registry = struct {
         const slots = dropped.taken();
         self.last_dropped = slots.len;
         self.reserveReleased(slots.len);
+        const before = self.released.items.len;
         for (slots, 0..) |slot, i| {
             // The nodes, and then their Instances, whose addresses the nodes say: each was last touched when it was made, tens
             // of thousands of nodes ago.
@@ -375,6 +379,7 @@ pub const Registry = struct {
             if (slots.len - i > 8) plain_node_wrap.expectInstance(slots[i + 8]);
             plain_node_wrap.judge(self, slot);
         }
+        self.dropped_in_place += slots.len -| (self.released.items.len - before);
         freeRaw(*NodeWrapperSlot, self.allocator, block);
     }
 
@@ -407,10 +412,18 @@ pub const Registry = struct {
         while (self.released.items.len != 0) self.letGoOf(0, queue, .safe_point);
         self.judged_old = 0;
         self.shrinkReleased();
-        @import("external_memory.zig").collectionOver(self.isolate);
+        @import("external_memory.zig").collectionOver(self.isolate, self);
         // Every recorded reference is released: what a collection's end of
         // marking predicted dead has been queued by now, or lived.
         @import("external_memory.zig").releasesDone(self.isolate);
+    }
+
+    /// How many nodes the dead objects whose finalizers wait may still be the last to have, at most: an event that was sent to a
+    /// dead node ends after the wrapper's reference where the slice of finalizers had no time for it
+    /// (gc.DeferredTeardown.takeLastHold).
+    pub fn stillToEnd(self: *const Registry) usize {
+        if (self.released.items.len == 0 and self.dropped_in_place == 0) return 0;
+        return @min(self.released.items.len + self.dropped_in_place, ffi.v8_Isolate_FinalizersWaiting(self.isolate));
     }
 
     /// The releases from `from` on go: those that only count together, by
@@ -425,6 +438,7 @@ pub const Registry = struct {
             .of = found,
             .goes_on = found <= self.left_by_step,
             .leaves_some = from != 0,
+            .still_to_end = if (queue != null) self.stillToEnd() else 0,
         });
         self.released.shrinkRetainingCapacity(found - let_go);
         self.left_by_step = self.released.items.len;
@@ -484,7 +498,7 @@ pub const Registry = struct {
         // What is left of them waits for the next return here, or for the callback around this one if there is none; what of the
         // collection's still stands is told to the engine after the last.
         if (self.judged.fresh < self.released.items.len) return .{ .done = true, .waiting = innermost, .more = true };
-        @import("external_memory.zig").collectionOver(self.isolate);
+        @import("external_memory.zig").collectionOver(self.isolate, self);
         return .{ .done = true, .waiting = self.judged.waiting };
     }
 
