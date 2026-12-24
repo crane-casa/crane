@@ -72,7 +72,7 @@ INCLUDE = [
     # --- HTML DOM and parsing. ---------------------------------------------
     ('html/dom/',             'Document/Element interfaces, attribute reflection'),
     ('html/syntax/',          'HTML parsing'),
-    ('html/the-xhtml-syntax/', 'XHTML parsing and named character references; XML-format sources await runner support'),
+    ('html/the-xhtml-syntax/', 'XHTML parsing and named character references'),
     ('html/interaction/focus/', 'logical focus, autofocus and sequential DOM navigation; geometry exceptions below'),
     ('html/semantics/interactive-elements/', 'dialog, details and summary DOM behavior, excluding geometry'),
 
@@ -101,7 +101,7 @@ INCLUDE = [
     ('html/semantics/popovers/popover-minimum-role.html',
      'a popover\'s minimum role (HTML-AAM): computed role only; the rest of html/semantics/popovers/ stays out'),
     ('mathml/relations/html5-tree/', 'MathML DOM integration, focus, hyperlinks and attributes; no MathML layout'),
-    ('svg/struct/scripted/autofocus-attribute.svg', 'SVG autofocus candidate from row 111; XML-format runner pending row 113'),
+    ('svg/struct/scripted/autofocus-attribute.svg', 'autofocus on an SVG element (row 111)'),
 
     # --- Style system, not box construction (the user, 2026-10-20). ---------
     ('css/css-syntax/',       'CSS tokenization and declaration/rule parsing'),
@@ -581,8 +581,8 @@ INCLUDE = [
     ('html/webappapis/structured-clone/',         'postMessage payloads'),
     # HTML Infrastructure (surveyed and approved 2026-11-26 4:14 AM ET, lane sab1):
     # 69 testharness files in MANIFEST (1 reftest excluded by testharness-only rule;
-    # 1 .xhtml file excluded by blanket XML-format rule; 5 query-encoding geometry+decoder
-    # files and 3 WebCodecs/MSE transfer files excluded below -> 60 files in 0.1).
+    # 5 query-encoding geometry+decoder files and 3 WebCodecs/MSE transfer files excluded
+    # below; the 1 .xhtml file is in since 2026-12-24).
     ('html/infrastructure/',
      'HTML infrastructure: common DOM collections, structured clone / SharedArrayBuffer, URL resolution and base URLs (geometry/decoder/WebCodecs/MSE exclusions below)'),
     ('html/webappapis/scripting/',                'onX handlers, error reporting'),
@@ -1301,17 +1301,6 @@ EXCLUDE = [
     ('service-workers/service-worker/update-after-oneday.https.html',
      'needs a Gecko-only test preference'),
 
-    # XML-serialised documents: .xhtml, .svg, .xml.
-    #
-    # The engine has XML parsing, but the frozen 7c9db2e3a6 runner does not
-    # execute XML-format test documents. Row 113 adds that runner path.
-    # These are pending candidates, not measured Crane failures. Re-include
-    # after its runner change is gated and the worklist proposal is approved.
-    ('.xhtml',  'XML-format runner pending row 113'),
-    ('.xht',    'XML-format runner pending row 113'),
-    ('.svg',    'XML-format runner pending row 113'),
-    ('.xml',    'XML-format runner pending row 113'),
-
     # Tests no engine can pass as written: they time out in Chrome, Firefox and
     # Safari (wpt.fyi 2026-09-30) because of the test, not a missing feature.
     # Each has an upstream issue; re-include when it is fixed and the WPT
@@ -1874,13 +1863,6 @@ EXCLUDE = [
 ]
 
 
-# XML-format sources the user approved by name ahead of the general
-# XML-format re-inclusion (the user, 2026-10-25: Codex row 122's attr() work).
-XML_FORMAT_EXCEPTIONS = {
-    'css/css-values/attr-null-namespace.xhtml',
-}
-
-
 def walk(node, prefix=()):
     """Yield (path, url_count) for every testharness entry in the manifest."""
     for key, value in node.items():
@@ -1909,11 +1891,6 @@ def excluded(path):
             # exclusion (geometry, unsupported formats, hardware, etc.).
             if pattern in ('/tentative/', '.tentative.') and any(
                     path == prefix for prefix, _ in INCLUDE):
-                continue
-            # A named XML-format file the user approved bypasses only the
-            # XML-format rules below ('.xht' is a substring of '.xhtml'; row
-            # 113's runner path is on main).
-            if pattern in ('.xhtml', '.xht') and path in XML_FORMAT_EXCEPTIONS:
                 continue
             return True
     return False
