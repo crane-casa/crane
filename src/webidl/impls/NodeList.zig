@@ -444,6 +444,7 @@ fn prepareCache(named: *ElementsByName) ?*runtime.Instance {
     const base = dom.node_base.ofState(document.state);
     // Nothing changed since the last full check.
     if (named.cache.fresh(base)) return document;
+    dom.work_counts.add(.lists_filled);
     const of = live_collections.nodeDocument(document);
     const version = if (of) |one| live_collections.treeVersion(one) else null;
     if (!named.cache.begin(.to(document), of, version)) named.items.drop();
