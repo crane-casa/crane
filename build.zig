@@ -370,8 +370,8 @@ const TestLaunch = struct {
     /// (`instrumentForThreadSanitizer`) - and run with TSAN_OPTIONS that make
     /// a race a crash blamed on its test (tools/test_launcher, child.zig).
     sanitize_thread: bool,
-    /// What such a run asks for the names in a report (tools/symbolizer.zig);
-    /// null where the system has its own that is quick (macOS: `atos`).
+    /// What such a run asks for the names in a report; null: the system's own
+    /// (platform_build.symbolizerFor).
     symbolizer: ?*std.Build.Step.Compile,
     /// -Dmany-browsers: the many-Browsers variant - every test runs beside a
     /// second, busy Browser on another thread of its process
@@ -3560,14 +3560,15 @@ pub fn build(b: *std.Build) void {
             }),
         });
         launcher_fixture_options.addOptionPath("tsan_path", tsan_fixture.getEmittedBin());
-        // What names the functions of a ThreadSanitizer report on Linux
-        // (tools/symbolizer.zig, GitHub #1081), under the name the runtime
-        // goes by. A tool for this machine: a -Dsanitize-thread build and the
-        // launcher's own tests compile it, no other.
-        const symbolizer: ?*std.Build.Step.Compile = if (b.graph.host.result.os.tag == .linux) b.addExecutable(.{
+        // What names the functions of a ThreadSanitizer report where this
+        // machine's system has nothing that does it in seconds (GitHub
+        // #1081), under the name the sanitizer's runtime goes by. A tool for
+        // this machine: a -Dsanitize-thread build and the launcher's own
+        // tests compile it, no other.
+        const symbolizer: ?*std.Build.Step.Compile = if (platform_build.symbolizerFor(b.graph.host.result)) |source| b.addExecutable(.{
             .name = "llvm-symbolizer",
             .root_module = b.createModule(.{
-                .root_source_file = b.path("tools/symbolizer.zig"),
+                .root_source_file = b.path(source),
                 .target = b.graph.host,
                 .optimize = .ReleaseSafe,
                 .link_libc = true,
