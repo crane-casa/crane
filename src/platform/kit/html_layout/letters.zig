@@ -43,23 +43,37 @@ pub const Letters = struct {
         return .{ .from = from, .left = before, .right = self.x };
     }
 
+    /// The width of the letter at `from`, with what its face has between it and the next one of the text (inline.zig `Collector.joins`).
     fn widthOf(self: *const Letters, from: usize, len: usize) f64 {
         const letter = self.text[from..][0..len];
+        var after = from + len;
         if (isSpace(letter[0])) {
             if (self.collapses and self.after_space) return 0;
-            return if (letter[0] == '\t' and !self.collapses) 8 * self.font.width(" ") else self.font.width(" ");
+            if (letter[0] == '\t' and !self.collapses) return 8 * self.font.width(" ");
+            if (self.collapses) while (after < self.text.len and isSpace(self.text[after])) : (after += 1) {};
+            return self.font.width(" ") + self.font.between(' ', self.letterAt(after));
         }
+        const own = self.letterAt(from);
         var changed: [1]u8 = undefined;
-        if (len == 1 and self.transform != .none) {
-            changed[0] = switch (self.transform) {
-                .uppercase => std.ascii.toUpper(letter[0]),
-                .lowercase => std.ascii.toLower(letter[0]),
-                .capitalize => if (from == 0 or isSpace(self.text[from - 1])) std.ascii.toUpper(letter[0]) else letter[0],
-                .none => letter[0],
-            };
-            return self.font.width(&changed);
-        }
-        return self.font.width(letter);
+        const width = if (len == 1 and own < 0x80) one: {
+            changed[0] = @intCast(own);
+            break :one self.font.width(&changed);
+        } else self.font.width(letter);
+        return width + self.font.between(own, self.letterAt(after));
+    }
+
+    /// The letter that the layout has at `at` in the text; 0 where there is none, or a break.
+    fn letterAt(self: *const Letters, at: usize) u21 {
+        if (at >= self.text.len) return 0;
+        const byte = self.text[at];
+        if (isSpace(byte)) return if (self.collapses or byte == ' ') ' ' else 0;
+        if (byte >= 0x80) return text_metrics.ends(self.text[at..][0..text_metrics.letterLength(self.text[at..])])[0];
+        return switch (self.transform) {
+            .uppercase => std.ascii.toUpper(byte),
+            .lowercase => std.ascii.toLower(byte),
+            .capitalize => if (at == 0 or isSpace(self.text[at - 1])) std.ascii.toUpper(byte) else byte,
+            .none => byte,
+        };
     }
 
     /// Where the edge before the letter at `offset` is; behind the last one for what is

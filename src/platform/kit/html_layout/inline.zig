@@ -104,13 +104,35 @@ const Collector = struct {
     /// line with, and the nearest box around both (`meets`).
     last: ?usize = null,
     around: Index = box_tree.none,
+    /// The last letter, or space, that text which comes next may be a pair with, and its piece (`joins`).
+    letter: ?struct { cp: u21, piece: usize, face: *const text_metrics.Face, size: f64 } = null,
 
     fn emit(self: *Collector, piece: Piece) Allocator.Error!void {
         try self.pieces.append(self.allocator, piece);
         switch (piece.kind) {
-            .forced_break, .block => self.last = null,
-            else => {},
+            .word, .space => {},
+            .open, .close => if (piece.width != 0) {
+                self.letter = null;
+            },
+            .atomic, .out_of_flow => self.letter = null,
+            .forced_break, .block => {
+                self.last = null;
+                self.letter = null;
+            },
         }
+    }
+
+    /// Text of `font` that begins with `cp` comes next: what its face has between the letter before and that one is in the width of the piece
+    /// before. A text is shaped as one through the elements that it is in, as far as its font goes (Blink's InlineNode::ShapeText).
+    fn joins(self: *Collector, font: Font, cp: u21) void {
+        const before = self.letter orelse return;
+        if (before.face != font.face or before.size != font.size) return;
+        self.pieces.items[before.piece].width += font.between(before.cp, cp);
+    }
+
+    /// The last piece is text of `font` that ends with `cp`.
+    fn endsWith(self: *Collector, font: Font, cp: u21) void {
+        self.letter = .{ .cp = cp, .piece = self.pieces.items.len - 1, .face = font.face, .size = font.size };
     }
 
     /// The last piece is a word, a space or an atomic inline of box `parent`.
@@ -267,7 +289,9 @@ const Collector = struct {
                 word_start = null;
                 if (collapse) {
                     if (!self.after_space) {
+                        self.joins(font, ' ');
                         try self.emit(.{ .kind = .space, .box = index, .width = font.width(" "), .collapsible = true, .break_after = wrap, .from = @intCast(i), .len = @intCast(n) });
+                        self.endsWith(font, ' ');
                         self.stands(box.parent);
                     }
                     self.after_space = true;
@@ -276,7 +300,9 @@ const Collector = struct {
                     // Under break-spaces one takes up room as a letter does,
                     // with a break after it (CSS Text 3 3, `break-spaces`).
                     const letter = style.white_space_collapse == .break_spaces;
+                    if (cp != '\t') self.joins(font, ' ');
                     try self.emit(.{ .kind = if (letter) .word else .space, .box = index, .width = width, .break_after = wrap, .hangs = wrap and !letter, .from = @intCast(i), .len = @intCast(n) });
+                    if (cp != '\t') self.endsWith(font, ' ') else self.letter = null;
                     self.stands(box.parent);
                     self.after_space = false;
                 }
@@ -307,7 +333,10 @@ const Collector = struct {
     fn word(self: *Collector, index: Index, font: Font, data: []const u8, from: usize, to: usize, break_after: bool) Allocator.Error!void {
         if (from == to) return;
         self.meets(false);
+        const first, const last = text_metrics.ends(data[from..to]);
+        self.joins(font, first);
         try self.emit(.{ .kind = .word, .box = index, .width = font.width(data[from..to]), .break_after = break_after, .from = @intCast(from), .len = @intCast(to - from) });
+        self.endsWith(font, last);
         self.stands(self.ctx.tree.get(index).parent);
         self.after_space = false;
     }
@@ -377,9 +406,13 @@ const Collector = struct {
         if (piece.kind != .word or style.overflow_wrap == .normal or style.text_wrap_mode != .wrap) return out.append(self.allocator, piece);
         const font = Font.of(style);
         var rest = try letters.of(self.ctx, self.allocator, &piece);
+        // The last one has what stands between it and what comes after the word.
+        var width = piece.width;
         while (rest.len > 0) {
             const len = text_metrics.letterLength(rest);
-            try out.append(self.allocator, .{ .kind = .word, .box = piece.box, .width = font.width(rest[0..len]), .splits = true, .from = piece.from + piece.len - @as(u32, @intCast(rest.len)), .len = @intCast(len) });
+            const own = if (len == rest.len) width else font.width(rest[0..len]) + font.between(text_metrics.ends(rest[0..len])[0], text_metrics.ends(rest[len..])[0]);
+            width -= own;
+            try out.append(self.allocator, .{ .kind = .word, .box = piece.box, .width = own, .splits = true, .from = piece.from + piece.len - @as(u32, @intCast(rest.len)), .len = @intCast(len) });
             rest = rest[len..];
         }
         const last = &out.items[out.items.len - 1];

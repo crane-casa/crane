@@ -217,7 +217,7 @@ pub fn widthOfLabels(box: *const Box, own: platform.NaturalSize, labels: []const
             if (kind == platform.LayoutLabel.group) continue;
             // One in a group stands to the right of the group's label.
             const indent: f64 = if (kind == platform.LayoutLabel.option_in_group) font.width("    ") else 0;
-            widest = @max(widest, @ceil(indent + font.width(label)));
+            widest = @max(widest, @ceil(indent + font.widthInWords(label)));
             continue;
         }
         // The rows' own padding; a group's label is bold.

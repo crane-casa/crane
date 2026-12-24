@@ -1,7 +1,8 @@
 //! T1 text metrics (tmp/plans/geo-design.md section 4): a run's advance is
 //! the sum of per-character advances from a table per font face, scaled by
-//! the font size, plus letter-spacing and word-spacing. No font data is read
-//! at run time and no shaping is done (no kerning, ligatures or combining):
+//! the font size, plus what the face has between two letters
+//! (font_kerning.zig), letter-spacing and word-spacing. No font data is read
+//! at run time and no other shaping is done (no ligatures or combining):
 //! T2 (geo5) reads the first available font's own advances instead.
 //!
 //! The faces are the ones Chrome for Testing on Linux lands on for its
@@ -31,6 +32,7 @@
 const std = @import("std");
 const platform = @import("platform");
 const font_advances = @import("font_advances.zig");
+const font_kerning = @import("font_kerning.zig");
 
 pub const units_per_em: f64 = 2048;
 
@@ -49,6 +51,8 @@ pub const Face = struct {
     /// Those of the characters past U+00FF, and of the face that has them where this one has not.
     past: *const font_advances.Advances = &.{},
     instead: *const font_advances.Advances = &.{},
+    /// What stands between two letters beside their advances.
+    kerning: *const font_kerning.Kerning = &.{},
     /// Every glyph is 1 em wide (Ahem).
     square: bool = false,
 };
@@ -109,22 +113,68 @@ pub const Font = struct {
         return @as(f64, @floatFromInt(unitsOf(self.face, cp))) * self.size / units_per_em;
     }
 
-    /// The width of `text` (UTF-8): its code points' advances, with
-    /// letter-spacing after each and word-spacing after each space (CSS Text
-    /// 3 8.1, 8.2). Bytes that are not UTF-8 count one replacement each.
+    /// What stands between `first` and `second` beside their advances, where they are next to one another.
+    pub fn between(self: Font, first: u21, second: u21) f64 {
+        return @as(f64, @floatFromInt(self.face.kerning.between(first, second))) * self.size / units_per_em;
+    }
+
+    /// The width of `text` (UTF-8): its code points' advances and what the face
+    /// has between two of them, with letter-spacing after each and word-spacing
+    /// after each space (CSS Text 3 8.1, 8.2). What has no width of its own is
+    /// no letter: it has no spacing, and does not come between two others.
+    /// Bytes that are not UTF-8 count one replacement each.
     pub fn width(self: Font, text: []const u8) f64 {
-        var total: f64 = 0;
+        return self.widthOf(text, true);
+    }
+
+    /// The width of `text` where a space is no letter of a pair: Blink measures
+    /// the options of a drop-down select word by word (CachingWordShaper), and
+    /// no other text of a layout.
+    pub fn widthInWords(self: Font, text: []const u8) f64 {
+        return self.widthOf(text, false);
+    }
+
+    fn widthOf(self: Font, text: []const u8, comptime spaces_pair: bool) f64 {
+        var units: i64 = 0;
+        var letters: usize = 0;
+        var spaces: usize = 0;
+        var before: u21 = 0;
         var i: usize = 0;
         while (i < text.len) {
-            const len = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
-            const cp: u21 = if (i + len <= text.len) (std.unicode.utf8Decode(text[i .. i + len]) catch 0xFFFD) else 0xFFFD;
-            i += if (i + len <= text.len) len else 1;
-            total += self.advance(cp) + self.letter_spacing;
-            if (cp == ' ' or cp == 0xA0) total += self.word_spacing;
+            const cp = decoded(text, &i);
+            const own = unitsOf(self.face, cp);
+            if (own == 0) continue;
+            units += own;
+            if (spaces_pair or cp != ' ') units += self.face.kerning.between(before, cp);
+            letters += 1;
+            if (cp == ' ' or cp == 0xA0) spaces += 1;
+            before = if (!spaces_pair and cp == ' ') 0 else cp;
         }
-        return total;
+        return @as(f64, @floatFromInt(units)) * self.size / units_per_em + @as(f64, @floatFromInt(letters)) * self.letter_spacing + @as(f64, @floatFromInt(spaces)) * self.word_spacing;
     }
 };
+
+/// The character of `text` at `at.*`, which goes on to the next one: U+FFFD for a byte that is no UTF-8.
+fn decoded(text: []const u8, at: *usize) u21 {
+    const first = text[at.*];
+    var len: usize = 1;
+    defer at.* += len;
+    if (first < 0x80) return first;
+    const said = std.unicode.utf8ByteSequenceLength(first) catch return 0xFFFD;
+    if (at.* + said > text.len) return 0xFFFD;
+    len = said;
+    return std.unicode.utf8Decode(text[at.*..][0..len]) catch 0xFFFD;
+}
+
+/// The first and the last letter of `text`, for what stands between it and its neighbours; 0 for none.
+pub fn ends(text: []const u8) [2]u21 {
+    if (text.len == 0) return .{ 0, 0 };
+    var at: usize = 0;
+    const first = decoded(text, &at);
+    var last = text.len - 1;
+    while (last != 0 and text[last] & 0xC0 == 0x80) last -= 1;
+    return .{ first, decoded(text, &last) };
+}
 
 /// The first letter of `text`, which has one, in bytes: a code point with the
 /// marks that stand on it, between which there is no place for a caret or a line
@@ -133,10 +183,10 @@ pub const Font = struct {
 pub fn letterLength(text: []const u8) usize {
     var at: usize = 0;
     while (at < text.len) {
-        const len = std.unicode.utf8ByteSequenceLength(text[at]) catch 1;
-        const cp: u21 = if (at + len <= text.len) (std.unicode.utf8Decode(text[at .. at + len]) catch 0xFFFD) else 0xFFFD;
+        var next = at;
+        const cp = decoded(text, &next);
         if (at > 0 and !isZeroWidth(cp)) break;
-        at += if (at + len <= text.len) len else 1;
+        at = next;
     }
     return at;
 }
@@ -262,6 +312,7 @@ pub const liberation_serif: Face = .{
     },
     .past = &font_advances.liberation_serif,
     .instead = &font_advances.dejavu_sans,
+    .kerning = &font_kerning.liberation_serif,
 };
 
 pub const liberation_serif_bold: Face = .{
@@ -288,6 +339,7 @@ pub const liberation_serif_bold: Face = .{
     },
     .past = &font_advances.liberation_serif_bold,
     .instead = &font_advances.dejavu_sans_bold,
+    .kerning = &font_kerning.liberation_serif_bold,
 };
 
 pub const liberation_sans: Face = .{
@@ -314,6 +366,7 @@ pub const liberation_sans: Face = .{
     },
     .past = &font_advances.liberation_sans,
     .instead = &font_advances.dejavu_sans,
+    .kerning = &font_kerning.liberation_sans,
 };
 
 pub const liberation_sans_bold: Face = .{
@@ -340,6 +393,7 @@ pub const liberation_sans_bold: Face = .{
     },
     .past = &font_advances.liberation_sans_bold,
     .instead = &font_advances.dejavu_sans_bold,
+    .kerning = &font_kerning.liberation_sans_bold,
 };
 
 pub const liberation_mono: Face = .{
@@ -392,6 +446,7 @@ pub const dejavu_serif: Face = .{
     },
     .past = &font_advances.dejavu_serif,
     .instead = &font_advances.dejavu_sans,
+    .kerning = &font_kerning.dejavu_serif,
 };
 
 pub const dejavu_serif_bold: Face = .{
@@ -418,6 +473,7 @@ pub const dejavu_serif_bold: Face = .{
     },
     .past = &font_advances.dejavu_serif_bold,
     .instead = &font_advances.dejavu_sans_bold,
+    .kerning = &font_kerning.dejavu_serif_bold,
 };
 
 pub const dejavu_sans: Face = .{
@@ -444,6 +500,7 @@ pub const dejavu_sans: Face = .{
     },
     .past = &font_advances.dejavu_sans,
     .instead = &font_advances.dejavu_sans,
+    .kerning = &font_kerning.dejavu_sans,
 };
 
 pub const dejavu_sans_bold: Face = .{
@@ -470,6 +527,7 @@ pub const dejavu_sans_bold: Face = .{
     },
     .past = &font_advances.dejavu_sans_bold,
     .instead = &font_advances.dejavu_sans_bold,
+    .kerning = &font_kerning.dejavu_sans_bold,
 };
 
 pub const dejavu_sans_mono: Face = .{
@@ -598,6 +656,13 @@ test "two letters beside one another stand as their face has them" {
             return failed;
         };
     };
+}
+
+test "the options of a drop-down select are measured word by word" {
+    const font: Font = .{ .face = &liberation_sans, .size = 2048 };
+    // Chrome 160 on Linux: a select with the option is as wide as this and its own 22 px.
+    try testing.expectEqual(@as(f64, 5 * (1366 + 1366) + 9 * 569), font.widthInWords("A V A V A V A V A V"));
+    try testing.expectEqual(@as(f64, 5 * (1366 + 1366) - 9 * 152), font.widthInWords("AVAVAVAVAV"));
 }
 
 test "the family list picks the first face a table knows, else the generic family" {
