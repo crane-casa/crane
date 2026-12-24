@@ -5022,11 +5022,51 @@ bool v8_ResultStrings_KeepProperty(CraneResultStrings* kept, int slot, const Pro
     return keepResultString(kept, slot, info->GetIsolate(), info->GetReturnValue().Get());
 }
 
+/// simdutf, which V8's archive has whole (third_party/simdutf of V8's tree) and
+/// its public headers do not declare: a name that is wrong or gone is an error
+/// of the link.
+extern "C++" {
+namespace simdutf {
+struct result {
+    int error;  // 0 for none.
+    size_t count;
+};
+bool validate_ascii(const char* input, size_t length) noexcept;
+size_t utf16_length_from_utf8(const char* input, size_t length) noexcept;
+result convert_utf8_to_utf16_with_errors(const char* input, size_t length, char16_t* output) noexcept;
+}  // namespace simdutf
+}  // extern "C++"
+
+/// A String of `length` bytes of UTF-8, which is what String::NewFromUtf8 makes
+/// of them. V8's decoder asks a table about each byte of a text outside ASCII,
+/// and goes over it twice: 54 instructions a byte of a Russian page (GitHub
+/// #1082). V8 keeps one byte a character where all are below U+0100, as before
+/// (NewFromTwoByte looks). A text that is ill-formed is left to V8, which puts
+/// a U+FFFD for each piece of it, as the Encoding Standard's decoder does.
+static MaybeLocal<String> stringOfUtf8(Isolate* isolate, const char* bytes, int length) {
+    const size_t size = length > 0 ? static_cast<size_t>(length) : 0;
+    if (simdutf::validate_ascii(bytes, size)) {
+        return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(bytes), NewStringType::kNormal, static_cast<int>(size));
+    }
+    char16_t few[256];
+    std::unique_ptr<char16_t[]> many;
+    const size_t units = simdutf::utf16_length_from_utf8(bytes, size);
+    if (units > std::size(few)) many.reset(new (std::nothrow) char16_t[units]);
+    char16_t* to = units > std::size(few) ? many.get() : few;
+    if (to) {
+        const simdutf::result done = simdutf::convert_utf8_to_utf16_with_errors(bytes, size, to);
+        if (done.error == 0) {
+            return String::NewFromTwoByte(isolate, reinterpret_cast<const uint16_t*>(to), NewStringType::kNormal, static_cast<int>(done.count));
+        }
+    }
+    return String::NewFromUtf8(isolate, bytes, NewStringType::kNormal, length);
+}
+
 /// The String of a text's bytes: one for each of its code units with `ascii`,
 /// else UTF-8.
 static MaybeLocal<String> stringOfText(Isolate* isolate, const char* bytes, int length, bool ascii) {
     if (ascii) return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(bytes), NewStringType::kNormal, length);
-    return String::NewFromUtf8(isolate, bytes, NewStringType::kNormal, length);
+    return stringOfUtf8(isolate, bytes, length);
 }
 
 bool v8_ResultStrings_KeepText(CraneResultStrings* kept, int slot, Isolate* isolate, const char* bytes, int length, bool ascii) {
@@ -12657,12 +12697,7 @@ int64_t v8_Debug_LiveStringGlobals() {
 
 Global<String>* v8_String_NewFromUtf8(Isolate* isolate, const uint8_t* data, int length) {
     HandleScope handle_scope(isolate);
-    MaybeLocal<String> maybe_str = String::NewFromUtf8(
-        isolate,
-        reinterpret_cast<const char*>(data),
-        NewStringType::kNormal,
-        length
-    );
+    MaybeLocal<String> maybe_str = stringOfUtf8(isolate, reinterpret_cast<const char*>(data), length);
     if (maybe_str.IsEmpty()) {
         return nullptr;
     }
@@ -13835,7 +13870,7 @@ static inline MaybeLocal<Value> valueOfItem(Isolate* isolate, const ListItem& it
     if (item.kind == 0) return static_cast<const Global<Value>*>(item.data)->Get(isolate);
     MaybeLocal<String> made = item.kind == 1
         ? String::NewFromOneByte(isolate, static_cast<const uint8_t*>(item.data), NewStringType::kNormal, item.length)
-        : String::NewFromUtf8(isolate, static_cast<const char*>(item.data), NewStringType::kNormal, item.length);
+        : stringOfUtf8(isolate, static_cast<const char*>(item.data), static_cast<int>(item.length));
     Local<String> string;
     if (!made.ToLocal(&string)) return {};
     return string.As<Value>();
@@ -16004,7 +16039,7 @@ Global<Module>* v8_Module_CreateJsonModule(
 
     Local<String> text;
     Local<Value> parsed;
-    if (!String::NewFromUtf8(isolate, source, NewStringType::kNormal, source_len).ToLocal(&text) ||
+    if (!stringOfUtf8(isolate, source, source_len).ToLocal(&text) ||
         !JSON::Parse(ctx, text).ToLocal(&parsed)) {
         if (try_catch.HasCaught()) {
             *out_error = extractException(isolate, &try_catch);
@@ -17533,13 +17568,13 @@ Global<Value>* v8_FunctionCallbackInfo_GetArgument(const FunctionCallbackInfo<Va
 // `info` of a live callback (call_frame.zig; tmp/plans/perf3-design.md 5.2).
 
 /// A string result: `length` bytes of ASCII (`one_byte`: NewFromOneByte, a copy
-/// with no decode) or well-formed UTF-8 (NewFromUtf8). WTF-8 with surrogate code
+/// with no decode) or well-formed UTF-8 (stringOfUtf8). WTF-8 with surrogate code
 /// points takes the two-byte path the binding had (conversions.newStringFromWtf8).
 /// Undefined when V8 refuses the length (String::kMaxLength), as before.
 static Local<Value> newResultString(Isolate* isolate, const uint8_t* bytes, int length, bool one_byte) {
     MaybeLocal<String> made = one_byte
         ? String::NewFromOneByte(isolate, bytes, NewStringType::kNormal, length)
-        : String::NewFromUtf8(isolate, reinterpret_cast<const char*>(bytes), NewStringType::kNormal, length);
+        : stringOfUtf8(isolate, reinterpret_cast<const char*>(bytes), length);
     Local<String> string;
     if (!made.ToLocal(&string)) return Undefined(isolate);
     return string;
@@ -30843,7 +30878,7 @@ int v8_ParseTextAsScript(Isolate* isolate, PatternMatcher* matcher, const char* 
     Context::Scope context_scope(context);
     TryCatch try_catch(isolate);
     Local<String> text = String::Empty(isolate);
-    if (source_len > 0 && !String::NewFromUtf8(isolate, source, NewStringType::kNormal, source_len).ToLocal(&text)) return -2;
+    if (source_len > 0 && !stringOfUtf8(isolate, source, source_len).ToLocal(&text)) return -2;
     ScriptCompiler::Source script_source(text);
     Local<UnboundScript> script;
     if (ScriptCompiler::CompileUnboundScript(isolate, &script_source, ScriptCompiler::kNoCompileOptions).ToLocal(&script)) return 1;
@@ -31019,7 +31054,7 @@ int v8_ScriptStream_Finish(Isolate* isolate, PatternMatcher* matcher, CraneScrip
     Context::Scope context_scope(context);
     TryCatch try_catch(isolate);
     Local<String> text = String::Empty(isolate);
-    if (source_len > 0 && !String::NewFromUtf8(isolate, source, NewStringType::kNormal, source_len).ToLocal(&text)) return -2;
+    if (source_len > 0 && !stringOfUtf8(isolate, source, source_len).ToLocal(&text)) return -2;
     ScriptOrigin origin(String::Empty(isolate));
     Local<Script> script;
     if (ScriptCompiler::Compile(context, stream->source.get(), text, origin).ToLocal(&script)) return 1;

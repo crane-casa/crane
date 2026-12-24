@@ -1879,7 +1879,7 @@ pub fn setDirectResult(info: *const v8.FunctionCallbackInfo, comptime T: type, v
 /// Set the String of the code units the WTF-8 `bytes` encode as the call's
 /// return value (WebIDL 3.2.10: "the String value that represents the same
 /// sequence of code units"). ASCII is made with NewFromOneByte (a copy, no
-/// decode), well-formed UTF-8 with NewFromUtf8, both in V8's callback scope;
+/// decode), well-formed UTF-8 by v8_wrapper.cpp's stringOfUtf8, both in V8's callback scope;
 /// bytes with a surrogate code point keep `conv.newStringFromWtf8`'s two-byte
 /// path and its Global, the one the result had before (rare: a lone
 /// surrogate in a DOM string).
