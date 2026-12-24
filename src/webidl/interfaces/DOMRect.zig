@@ -83,6 +83,9 @@ pub const DOMRect = struct {
     /// the engine's own object can keep it (codegen direct_members.zig `of_numbers`).
     pub const numbers = .{ .{ "x", 0 }, .{ "y", 0 }, .{ "width", 0 }, .{ "height", 0 } };
 
+    /// Its operations as functions of the numbers (codegen direct_members.zig `number_operations`).
+    pub const numbers_static_fromRect = DOMRectImpl.numbers_static_fromRect;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,

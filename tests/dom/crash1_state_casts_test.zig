@@ -203,18 +203,28 @@ test "dom.event_dispatch: a div is no Event - no event state, its state unread" 
     }.check);
 }
 
-// webidl.utils.InternalStateAccessor.get, the accessor 23 impls read their
-// state through, is brand-checked itself (lane crash1 batch 3): Attr, one of
-// them, through its dom.attr_nodes hooks.
-test "dom.attr_nodes (InternalStateAccessor.get): a div is no Attr - naming or detaching it reads no Attr state" {
+// webidl.utils.InternalStateAccessor.get, the accessor that a score of impls
+// read their state through, is brand-checked itself (lane crash1 batch 3):
+// FileList, one of them, through its dom.file_lists hooks.
+test "dom.file_lists (InternalStateAccessor.get): a div is no FileList - emptying it or asking its length reads no FileList state" {
     var page: Page = undefined;
     try page.open();
     defer page.close();
     const div = try page.div();
-    try withPoisonFor(interfaces.Attr.State, div, {}, struct {
+    try withPoisonFor(interfaces.FileList.State, div, {}, struct {
         fn check(_: void, el: *runtime.Instance) anyerror!void {
-            try testing.expectError(error.InvalidStateError, dom.attr_nodes.detach(el, "value"));
-            try testing.expectError(error.InvalidStateError, dom.attr_nodes.name(el, null, null, "id"));
+            try dom.file_lists.clear(el);
+            try testing.expectEqual(0, try interfaces.FileList.get_length(el));
         }
     }.check);
+}
+
+test "dom.attr_nodes: a div is no Attr - detaching it or asking its name reads no Attr state" {
+    var page: Page = undefined;
+    try page.open();
+    defer page.close();
+    // (An Attr has its state by value, and its State has no word that says whether it is there: nothing of the div's to poison.)
+    const div = try page.div();
+    try testing.expectError(error.InvalidStateError, dom.attr_nodes.detach(div, "value"));
+    try testing.expectEqual(null, dom.attr_nodes.nameOf(div));
 }

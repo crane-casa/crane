@@ -15,15 +15,16 @@ const Fixture = bind621_page.Fixture;
 const count = 500;
 
 const makers = [_][]const u8{
-    // A class's: one of the interface's own is numbers in the JavaScript object, with no end (node650_number_objects_test.zig).
+    // A class's: one of the interface's own is numbers in the JavaScript object, with no end (node650_number_objects_test.zig,
+    // node650_matrices_test.zig). A matrix of three dimensions is none of those.
     "new (class extends DOMRect {})(0, 0, i, 1)",
     "new (class extends DOMRectReadOnly {})(i)",
     "new (class extends DOMPoint {})(i, i)",
     "new (class extends DOMPointReadOnly {})()",
-    "new DOMMatrix()",
-    "new DOMMatrix([i, 0, 0, 1, 0, 0])",
-    "DOMMatrix.fromMatrix({ a: i })",
-    "new DOMMatrixReadOnly()",
+    "new (class extends DOMMatrix {})()",
+    "new DOMMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, i + 2, 0, 0, 0, 0, 1])",
+    "DOMMatrix.fromMatrix({ m33: i + 2 })",
+    "new (class extends DOMMatrixReadOnly {})()",
     "new FormData()",
     "new FormData().append('a', i)",
 };

@@ -138,6 +138,11 @@ pub fn call_constructor(ctx: runtime.Context, @"type": runtime.DOMString, eventI
     });
 }
 
+/// `new MouseEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(MouseEvent, realm, event_type);
+}
+
 /// DOM event constructor steps 1–2 and inner event creation step 4: fill
 /// the inherited dictionary members once for MouseEvent and its descendants.
 /// WebKit's DragEvent constructor likewise delegates its MouseEventInit to

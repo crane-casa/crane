@@ -318,6 +318,8 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "createTextNode", .makes = true },
     .{ .definer = "Document", .member = "createComment", .makes = true },
     .{ .definer = "Document", .member = "createDocumentFragment", .makes = true },
+    .{ .definer = "Document", .member = "createAttribute", .makes = true },
+    .{ .definer = "Document", .member = "createAttributeNS", .makes = true },
     .{ .definer = "Document", .member = "createRange", .makes = true },
     .{ .definer = "Document", .member = "createNodeIterator", .makes = true },
     .{ .definer = "Document", .member = "createTreeWalker", .makes = true },
@@ -374,7 +376,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Event", .member = "preventDefault" },
 } ++
     // Where an element is, and how large. A read that has to bring style up to date first is the generic callback's.
-    [_]Entry{ .{ .definer = "Element", .member = "getClientRects", .makes = true }, .{ .definer = "Element", .member = "getBoundingClientRect", .makes = true } } ++
+    [_]Entry{ .{ .definer = "Element", .member = "getClientRects", .makes = true }, .{ .definer = "Element", .member = "getBoundingClientRect", .makes = true }, .{ .definer = "DOMQuad", .member = "getBounds", .makes = true } } ++
     of("Element", &.{ "scrollWidth", "scrollHeight", "clientTop", "clientLeft", "clientWidth", "clientHeight" }) ++
     of("HTMLElement", &.{ "offsetParent", "offsetTop", "offsetLeft", "offsetWidth", "offsetHeight" }) ++
     of("DOMRectList", &.{"length"}) ++
@@ -441,6 +443,7 @@ pub const entries = [_]Entry{
     of("CloseEvent", &.{"reason"}) ++
     of("CompositionEvent", &.{"data"}) ++
     of("CustomEvent", &.{"detail"}) ++
+    of("DataTransfer", &.{"types"}) ++
     of("DOMException", &.{ "name", "message", "code" }) ++
     of("ErrorEvent", &.{ "message", "filename", "lineno", "colno" }) ++
     of("FocusEvent", &.{"relatedTarget"}) ++
@@ -452,19 +455,32 @@ pub const entries = [_]Entry{
     of("StorageEvent", &.{ "key", "oldValue", "newValue", "url", "storageArea" }) ++
     of("SubmitEvent", &.{"submitter"}) ++
     of("ToggleEvent", &.{ "oldState", "newState" }) ++
-    of("TransitionEvent", &.{ "propertyName", "pseudoElement" }) ++ of("DOMRectReadOnly", &.{ "top", "right", "bottom", "left" });
+    of("TransitionEvent", &.{ "propertyName", "pseudoElement" }) ++
+    // What is made of a rectangle's numbers and of a matrix's, and the elements that have two names.
+    of("DOMRectReadOnly", &.{ "top", "right", "bottom", "left" }) ++
+    of("DOMMatrixReadOnly", &.{ "a", "b", "c", "d", "e", "f", "isIdentity" }) ++
+    of("DOMMatrix", &.{ "a", "b", "c", "d", "e", "f" });
 
 /// The interfaces whose constructor the binding answers with their impl's `direct_constructor`.
 pub const constructors = [_][]const u8{
-    "Event",            "CustomEvent",
-    // Those whose attributes are 0, false, null and "" of themselves, which their State is made with.
-    "FocusEvent",       "WheelEvent",
-    "KeyboardEvent",    "InputEvent",
-    "ProgressEvent",    "CompositionEvent",
+    "Event",
+    "CustomEvent",
+    // Those whose attributes are 0, false, null and "" of themselves, which their State is made with, or nearly all of them.
+    "UIEvent",
+    "MouseEvent",
+    "PointerEvent",
+    "FocusEvent",
+    "WheelEvent",
+    "KeyboardEvent",
+    "InputEvent",
+    "ProgressEvent",
+    "CompositionEvent",
     // Nodes, of their data.
-    "Comment",          "Text",
+    "Comment",
+    "Text",
     // Of the function they call.
-    "MutationObserver", "ResizeObserver",
+    "MutationObserver",
+    "ResizeObserver",
     // Of a message and a name.
     "DOMException",
 };
@@ -474,12 +490,12 @@ const constructor_callbacks = [_][]const u8{ "MutationCallback", "ResizeObserver
 
 /// The interfaces whose constructor the binding answers with their generated `call_constructor` when what it is given is plain.
 pub const plain_constructors = [_][]const u8{
-    "AbortController", "DataTransfer",              "DocumentFragment",     "DOMMatrix",     "DOMMatrixReadOnly", "DOMParser",  "DOMPoint",    "DOMPointReadOnly", "DOMRect",       "DOMRectReadOnly",
-    "EventTarget",     "FileReader",                "FormData",             "Headers",       "Path2D",            "Range",      "TextDecoder", "TextEncoder",      "XMLSerializer", "XPathEvaluator",
-    "StaticRange",     "ByteLengthQueuingStrategy", "CountQueuingStrategy", "CSSStyleSheet",
+    "AbortController", "DataTransfer",              "DocumentFragment",     "DOMMatrix",     "DOMMatrixReadOnly", "DOMParser", "DOMPoint",    "DOMPointReadOnly", "DOMRect",       "DOMRectReadOnly",
+    "EventTarget",     "FileReader",                "FormData",             "Headers",       "Path2D",            "Range",     "TextDecoder", "TextEncoder",      "XMLSerializer", "XPathEvaluator",
+    "StaticRange",     "ByteLengthQueuingStrategy", "CountQueuingStrategy", "CSSStyleSheet", "URLSearchParams",
     // Events with options: the ones with a type alone have a `direct_constructor`.
-    "UIEvent",           "FocusEvent", "MouseEvent",  "WheelEvent",       "PointerEvent",  "KeyboardEvent",
-    "InputEvent",      "CompositionEvent",          "ProgressEvent",
+      "UIEvent",   "FocusEvent",  "MouseEvent",       "WheelEvent",    "PointerEvent",
+    "KeyboardEvent",   "InputEvent",                "CompositionEvent",     "ProgressEvent",
 };
 
 /// The interfaces whose objects have no state (engines/v8 stateless_objects.zig, GitHub #1013): the constructor steps are to
@@ -488,14 +504,71 @@ pub const plain_constructors = [_][]const u8{
 /// the State, and no member may hand out the object itself or tie anything to it.
 pub const stateless = [_][]const u8{ "DOMParser", "FileReaderSync", "TextEncoder", "XMLSerializer", "XPathEvaluator" };
 
-/// The interfaces whose objects' state is a few numbers, the ones their constructor takes (engines/v8 number_objects.zig, GitHub #1041):
-/// the engine's own object has them, and nothing is beside it until something asks for the object as such. Each attribute is one of
-/// the numbers, or has a direct member that makes it of them; a setter is one of a number's. An interface that inherits one of these is
-/// one too, of the same numbers.
-pub const of_numbers = [_][]const u8{ "DOMPoint", "DOMPointReadOnly", "DOMRect", "DOMRectReadOnly" };
+/// An interface whose objects' state is a few numbers (engines/v8 number_objects.zig, GitHub #1041): the engine's own object has them, and
+/// nothing is beside it until something asks for the object as such. Each attribute is one of the numbers, or has a direct member that makes
+/// it of them; a setter writes one of the numbers, and an object that any other setter wrote has an instance. An interface that inherits
+/// one of these is one too, of the same numbers.
+pub const OfNumbers = struct {
+    interface: []const u8,
+    /// Its numbers, where they are others than the ones its constructor takes. The impl says then which ones a constructor's object is
+    /// (`numbers_constructor`).
+    numbers: []const Number = &.{},
+    /// What else its State has: the same in every object that is numbers alone.
+    beside: []const Number = &.{},
+
+    /// An attribute, and what it is in an object that was given nothing.
+    pub const Number = struct {
+        name: []const u8,
+        value: union(enum) { number: u1, flag: bool },
+        /// Another attribute that is the same number.
+        alias: ?[]const u8 = null,
+    };
+
+    /// `interface`'s in `list`.
+    pub fn of(list: []const OfNumbers, interface: []const u8) ?OfNumbers {
+        for (list) |one| if (std.mem.eql(u8, one.interface, interface)) return one;
+        return null;
+    }
+};
+
+/// A 2D matrix is six numbers, its `is2D` and ten elements that every one of them has (Geometry Interfaces 1 6.3 "create a 2d matrix").
+const matrix_numbers = [_]OfNumbers.Number{
+    .{ .name = "m11", .value = .{ .number = 1 }, .alias = "a" }, .{ .name = "m12", .value = .{ .number = 0 }, .alias = "b" },
+    .{ .name = "m21", .value = .{ .number = 0 }, .alias = "c" }, .{ .name = "m22", .value = .{ .number = 1 }, .alias = "d" },
+    .{ .name = "m41", .value = .{ .number = 0 }, .alias = "e" }, .{ .name = "m42", .value = .{ .number = 0 }, .alias = "f" },
+};
+const matrix_beside = [_]OfNumbers.Number{
+    .{ .name = "m13", .value = .{ .number = 0 } }, .{ .name = "m14", .value = .{ .number = 0 } },   .{ .name = "m23", .value = .{ .number = 0 } },
+    .{ .name = "m24", .value = .{ .number = 0 } }, .{ .name = "m31", .value = .{ .number = 0 } },   .{ .name = "m32", .value = .{ .number = 0 } },
+    .{ .name = "m33", .value = .{ .number = 1 } }, .{ .name = "m34", .value = .{ .number = 0 } },   .{ .name = "m43", .value = .{ .number = 0 } },
+    .{ .name = "m44", .value = .{ .number = 1 } }, .{ .name = "is2D", .value = .{ .flag = true } },
+};
+
+pub const of_numbers = [_]OfNumbers{
+    .{ .interface = "DOMMatrix", .numbers = &matrix_numbers, .beside = &matrix_beside },
+    .{ .interface = "DOMMatrixReadOnly", .numbers = &matrix_numbers, .beside = &matrix_beside },
+    .{ .interface = "DOMPoint" },
+    .{ .interface = "DOMPointReadOnly" },
+    .{ .interface = "DOMRect" },
+    .{ .interface = "DOMRectReadOnly" },
+};
 
 /// The most numbers an object of one has.
-pub const most_numbers = 4;
+pub const most_numbers = 6;
+
+/// The operations of an interface whose objects are numbers that its impl has as functions of the numbers too (`numbers_<operation>`,
+/// each name without its delegate's `call_`, so `static_fromRect` for a static one): of an object that is numbers alone the binding answers
+/// them so, and one that makes an object makes it of the numbers that the function returns (engines/v8 number_operations.zig).
+pub const NumberOperations = struct { interface: []const u8, operations: []const []const u8 };
+
+pub const number_operations = [_]NumberOperations{
+    .{ .interface = "DOMMatrix", .operations = &.{ "static_fromMatrix", "multiplySelf", "preMultiplySelf", "translateSelf", "scaleSelf", "scale3dSelf", "rotateSelf", "rotateFromVectorSelf", "rotateAxisAngleSelf", "skewXSelf", "skewYSelf", "invertSelf" } },
+    .{ .interface = "DOMMatrixReadOnly", .operations = &.{ "static_fromMatrix", "translate", "scale", "scaleNonUniform", "scale3d", "rotate", "rotateFromVector", "rotateAxisAngle", "skewX", "skewY", "multiply", "flipX", "flipY", "inverse", "transformPoint" } },
+    .{ .interface = "DOMPoint", .operations = &.{"static_fromPoint"} },
+    .{ .interface = "DOMPointReadOnly", .operations = &.{ "static_fromPoint", "matrixTransform" } },
+    .{ .interface = "DOMRect", .operations = &.{"static_fromRect"} },
+    .{ .interface = "DOMRectReadOnly", .operations = &.{"static_fromRect"} },
+};
 
 pub fn hasConstructor(list: []const []const u8, interface: []const u8) bool {
     for (list) |name| if (std.mem.eql(u8, name, interface)) return true;
@@ -536,11 +609,16 @@ pub fn statelessRefusal(own: []const types.Constructor, attributes: []const type
     return null;
 }
 
-/// Why the objects of the interface whose constructors are `own` are no numbers alone, or null for what the IDL shows of one whose are:
-/// the binding asks for each attribute's direct member (number_objects.zig).
-pub fn numbersRefusal(own: []const types.Constructor) ?[]const u8 {
+/// Why the objects of `entry`'s interface, whose constructors are `own`, are no numbers alone, or null for what the IDL shows of one whose
+/// are: the binding asks for each attribute's direct member (number_objects.zig).
+pub fn numbersRefusal(own: []const types.Constructor, entry: OfNumbers) ?[]const u8 {
     if (plainConstructorRefusal(own)) |why| return why;
     const arguments = own[0].arguments;
+    if (entry.numbers.len != 0) {
+        if (entry.numbers.len > most_numbers) return "it has too many numbers";
+        for (entry.numbers) |number| if (number.value != .number) return "one of its numbers is none";
+        return if (arguments.len == 1 and arguments[0].optional) null else "its constructor takes no one thing that the numbers may be made of";
+    }
     if (arguments.len == 0 or arguments.len > most_numbers) return "its constructor takes no number, or too many";
     for (arguments) |argument| {
         if (!argument.optional or argument.variadic or argument.idlType.nullable or argument.extAttrs.len != 0 or !std.mem.eql(u8, argument.idlType.type, "unrestricted double"))
@@ -818,11 +896,11 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event", "DOMRect", "DOMRectList" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Attr", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event", "DOMRect", "DOMRectList" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
-/// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - for a namespace and a name,
-/// its two required arguments, or after a node, its object or its one required argument, with an optional `boolean` last; or - a walker -
+/// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node, an attribute - for a
+/// namespace and a name, its two required arguments, or after a node, its object or its one required argument, with an optional `boolean` last; or - a walker -
 /// for a node, its one required argument, with an optional `unsigned long` next; or - an XPathResult - for a text and a node, its two
 /// required ones.
 pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
@@ -873,13 +951,14 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         for (op.arguments[1..]) |argument| if (!argument.optional) return "it takes more than one required argument";
         return null;
     }
-    if (!node) return "its first argument is no required `DOMString`";
+    if (!node and !std.mem.eql(u8, op.idlType.type, "Attr")) return "its first argument is no required `DOMString`";
     if (first.idlType.nullable and std.mem.eql(u8, first.idlType.type, "DOMString") and op.arguments.len > 1 and takesPlain(op.arguments[1], "DOMString")) {
-        // `createElementNS(DOMString? namespace, DOMString qualifiedName, ...)`.
+        // `createElementNS(DOMString? namespace, DOMString qualifiedName, ...)`, `createAttributeNS()`.
         for (op.arguments[0..2]) |argument| if (argument.optional or argument.variadic or argument.extAttrs.len != 0) return "its namespace and its name are not both required";
         for (op.arguments[2..]) |argument| if (!argument.optional) return "it takes more than two required arguments";
         return null;
     }
+    if (!node) return "its arguments are not a namespace and a name";
     const flag = switch (op.arguments.len) {
         1 => first,
         2 => if (takesNode(first) and !first.idlType.nullable and !first.optional) op.arguments[1] else return "its first argument is no required `DOMString` or `Node`",
@@ -1178,6 +1257,11 @@ test "an operation that makes a node can be a direct member when it takes an opt
     const element: types.IDLType = .{ .type = "Element" };
     try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &named }, 1));
     try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = named[0..2] }, 1));
+    // An attribute is made of a name, or of the two; and of no `boolean`.
+    const attribute: types.IDLType = .{ .type = "Attr" };
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = attribute, .extAttrs = &made, .arguments = named[0..2] }, 1));
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = attribute, .extAttrs = &made, .arguments = named[1..2] }, 1));
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = attribute, .extAttrs = &made, .arguments = &flag }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = named[0..1] }, 1) != null);
     named[2].optional = false;
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &named }, 1) != null);
@@ -1383,11 +1467,17 @@ test "a constructor is answered from plain arguments when it is the interface's 
     try testing.expect(statelessRefusal(&.{.{}}, &.{}, true) != null);
     // Numbers alone, and what each is when it is not given.
     var numbers = [_]types.Argument{ .{ .name = "x", .idlType = .{ .type = "unrestricted double" }, .optional = true, .default = .{ .integer = 0 } }, .{ .name = "w", .idlType = .{ .type = "unrestricted double" }, .optional = true, .default = .{ .integer = 1 } } };
-    try testing.expectEqual(@as(?[]const u8, null), numbersRefusal(&.{.{ .arguments = &numbers }}));
-    try testing.expect(numbersRefusal(&.{.{}}) != null);
-    try testing.expect(numbersRefusal(&.{.{ .arguments = &given }}) != null);
+    const alone: OfNumbers = .{ .interface = "Point" };
+    try testing.expectEqual(@as(?[]const u8, null), numbersRefusal(&.{.{ .arguments = &numbers }}, alone));
+    try testing.expect(numbersRefusal(&.{.{}}, alone) != null);
+    try testing.expect(numbersRefusal(&.{.{ .arguments = &given }}, alone) != null);
     numbers[1].default = .{ .float = 0.5 };
-    try testing.expect(numbersRefusal(&.{.{ .arguments = &numbers }}) != null);
+    try testing.expect(numbersRefusal(&.{.{ .arguments = &numbers }}, alone) != null);
+    // Or others than it is given, which are made of the one thing that it takes.
+    const others: OfNumbers = .{ .interface = "Matrix", .numbers = &matrix_numbers };
+    try testing.expectEqual(@as(?[]const u8, null), numbersRefusal(&.{.{ .arguments = &given }}, others));
+    try testing.expect(numbersRefusal(&.{.{ .arguments = &numbers }}, others) != null);
+    try testing.expect(numbersRefusal(&.{.{ .arguments = &given }}, .{ .interface = "Matrix", .numbers = &matrix_beside }) != null);
     // One in both lists is asked for its `direct_constructor` first, which has to take less then: Event's takes all there is.
     try testing.expect(!hasConstructor(&plain_constructors, "Event") and !hasConstructor(&plain_constructors, "CustomEvent"));
 }

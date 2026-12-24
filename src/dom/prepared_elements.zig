@@ -38,7 +38,8 @@
 //!
 //! A FRAGMENT (GitHub #963) has no name, and is made so too, from the document's last one that `createDocumentFragment` made by its
 //! steps (`makeFragment`, `learnFragment`). A page makes one for each list it puts in. So is a TEXT or a COMMENT (GitHub #1075), with
-//! no data, which its maker gives it (`makeLeaf`, `learnLeaf`): most of what a page makes is texts.
+//! no data, which its maker gives it (`makeLeaf`, `learnLeaf`): most of what a page makes is texts. And so is an ATTRIBUTE (GitHub #1061),
+//! whose name each has for itself: a number, which is written into the copy (`makeAttribute`, `learnAttribute`; dom.attr_nodes.make).
 //!
 //! WHEN it ends: with the document; when the document's custom element registry changes, which moves where a new element's
 //! registry is (`forget`); and with every other document's of its Browser when the event loop is idle or the system is
@@ -62,6 +63,7 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const character_data = @import("character_data.zig");
+const attribute_names = @import("attribute_names.zig");
 const custom_elements = @import("custom_elements.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const instance_bridge = @import("instance_bridge.zig");
@@ -98,6 +100,8 @@ pub const PreparedElements = struct {
     fragment: ?*const Prepared = null,
     text: ?*const Prepared = null,
     comment: ?*const Prepared = null,
+    /// What its attributes are made from (`makeAttribute`); null before the first.
+    attribute: ?*const Prepared = null,
     stamp: u64 = 0,
     /// The storage of dead nodes, one for each interface the document prepared elements of, or made copies of
     /// (`storageForCopies`). OWNED.
@@ -138,7 +142,7 @@ pub const PreparedElements = struct {
             for (list) |prepared| if (prepared) |one| one.destroy(self.allocator, one);
             self.allocator.free(list);
         }
-        for ([_]?*const Prepared{ self.fragment, self.text, self.comment }) |kept| if (kept) |prepared| prepared.destroy(self.allocator, prepared);
+        for ([_]?*const Prepared{ self.fragment, self.text, self.comment, self.attribute }) |kept| if (kept) |prepared| prepared.destroy(self.allocator, prepared);
         for (self.constructed.items) |one| one.destroy(self);
         self.constructed.deinit(self.allocator);
         self.forgetNames();
@@ -388,7 +392,7 @@ inline fn another(comptime State: type, prepared: *const Prepared, elements: *co
     const node = node_base.ofState(instance.state);
     node.setOwnerInstance(instance);
     if (comptime builtin.mode == .debug) {
-        if (node.node_type != NodeBase.ELEMENT_NODE) auditNameless(node, document) else if (node.rare.loneDefinition() == null) audit(node, document);
+        if (node.node_type == NodeBase.ATTRIBUTE_NODE) auditAttribute(node, document) else if (node.node_type != NodeBase.ELEMENT_NODE) auditNameless(node, document) else if (node.rare.loneDefinition() == null) audit(node, document);
     }
     return node;
 }
@@ -711,6 +715,43 @@ fn learnNamedOf(comptime Interface: type, document: *runtime.Instance, element: 
     elements.own_names.putAssumeCapacityNoClobber(name.local_name, .{ .prepared = prepared, .name = name });
 }
 
+/// Where an Attr's State keeps its name.
+inline fn attributeName(node: *const NodeBase) *attribute_names.NameId {
+    const plain: *const plain_teardown.Plain = comptime @ptrCast(@alignCast(interfaces.Attr.vtable.plain_teardown.?));
+    return (comptime plain.content.attribute).nameOf(node);
+}
+
+/// Another attribute, as `createAttribute` makes it in `document`, a live Document's node: the root of a detached tree, held by its creator's
+/// reference, in every figure, its value empty and no element's. The caller's reference on `name` is its own from here. Null, with nothing
+/// done, before the document's first (`learnAttribute`), and without memory.
+///
+/// Counted as a fragment is (`makeFragment`).
+pub inline fn makeAttribute(document: *const NodeBase, name: attribute_names.NameId) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    const prepared = elements.attribute orelse return null;
+    const node = another(interfaces.Attr.State, prepared, elements, document) orelse return null;
+    attributeName(node).* = name;
+    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    refcount.detachedNodeMade(elements.counts);
+    return node;
+}
+
+/// `createAttribute` just made `attribute` in `document`, by its steps, and nothing has touched it: the next one is made like it, with a name
+/// of its own. Without memory, the one after.
+pub fn learnAttribute(document: *const NodeBase, attribute: *const NodeBase) void {
+    const State = interfaces.Attr.State;
+    const instance = attribute.instance();
+    invariant.assert(instance.vtable == &interfaces.Attr.vtable, @src());
+    if (!allNull(instance.state, comptime nullsOf(State, 0).?) or !plain_teardown.isNewAttribute(attribute)) return;
+    const field = fieldOf(document);
+    const elements = field.* orelse PreparedElements.create(document.instance(), field) orelse return;
+    if (elements.attribute != null) return;
+    const prepared = Like(interfaces.Attr).keep(elements, instance) orelse return;
+    // The State kept is no attribute: it counts in no name.
+    attributeName(node_base.ofState(@constCast(prepared.state))).* = attribute_names.uncounted;
+    elements.attribute = prepared;
+}
+
 // ============================================================================
 // Custom elements
 // ============================================================================
@@ -984,6 +1025,12 @@ fn auditNameless(node: *const NodeBase, document: *const NodeBase) void {
     } else {
         invariant.assert(plain_teardown.isNewFragment(node) and @import("template_contents.zig").host(node.instance()) == null, @src());
     }
+    invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and node.instance().ctx == document.instance().ctx, @src());
+}
+
+/// The same of `node`, an attribute that has no name yet, which `createAttribute` makes.
+fn auditAttribute(node: *const NodeBase, document: *const NodeBase) void {
+    invariant.assert(plain_teardown.isNewAttribute(node) and attributeName(node).* == attribute_names.uncounted, @src());
     invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and node.instance().ctx == document.instance().ctx, @src());
 }
 

@@ -87,6 +87,10 @@ pub const Store = struct {
     /// The DataTransfer whose store this is: what keeps the Files alive.
     owner: *runtime.Instance,
     items: std.ArrayList(Item) = .empty,
+    /// How often the item list has changed: what a DataTransfer's types array
+    /// is an array of (HTML 6.11.3: it is made "when the contents of the
+    /// DataTransfer object's drag data store item list change").
+    changes: u64 = 0,
     next_id: u32 = 0,
     mode: Mode,
     /// The DataTransfer's `files`, rebuilt in place on every change.
@@ -185,7 +189,7 @@ pub const Store = struct {
         const id = self.next_id;
         try self.items.append(self.allocator, .{ .id = id, .kind = .text, .type_string = lowered, .data = .{ .text = text } });
         self.next_id += 1;
-        self.changed();
+        self.itemsChanged();
         return id;
     }
 
@@ -204,7 +208,7 @@ pub const Store = struct {
         errdefer engine.forgetTracedChild(self.owner, itemSlot(&buffer, id));
         try self.items.append(self.allocator, .{ .id = id, .kind = .file, .type_string = lowered, .data = .{ .file = KeptInstance.of(file) } });
         self.next_id += 1;
-        self.changed();
+        self.itemsChanged();
         return id;
     }
 
@@ -214,7 +218,7 @@ pub const Store = struct {
         var item = self.items.orderedRemove(index);
         if (item.data == .file) forgetFile(self.owner, item.id);
         item.deinit(self.allocator);
-        self.changed();
+        self.itemsChanged();
     }
 
     /// The File of a file item, while it is the one kept.
@@ -235,7 +239,7 @@ pub const Store = struct {
     /// The DataTransfer's `files`, to rebuild on every change.
     pub fn setFiles(self: *Store, files: *runtime.Instance) void {
         self.files = KeptInstance.of(files);
-        self.changed();
+        self.listFiles();
     }
 
     /// Change the drag data store mode: the clipboard event steps (Clipboard
@@ -246,7 +250,7 @@ pub const Store = struct {
     /// follows (the files getter's step 3).
     pub fn setMode(self: *Store, mode: Mode) void {
         self.mode = mode;
-        self.changed();
+        self.listFiles();
     }
 
     /// The index of the text item whose type string is `type_string`
@@ -271,12 +275,19 @@ pub const Store = struct {
         return false;
     }
 
-    /// The drag data store item list changed: rebuild the DataTransfer's
-    /// `files` in place - every file item's File, in order (6.11.3, the
-    /// files getter's steps 1-5; Blink's DataTransfer::OnItemListChanged).
-    /// The list is live and one object: script that holds it, or an input
-    /// it was assigned to, sees the new contents.
-    fn changed(self: *Store) void {
+    /// The drag data store item list changed: the types array is another from
+    /// here, and `files` lists what is there.
+    fn itemsChanged(self: *Store) void {
+        self.changes += 1;
+        self.listFiles();
+    }
+
+    /// Rebuild the DataTransfer's `files` in place - every file item's File, in
+    /// order (6.11.3, the files getter's steps 1-5; Blink's
+    /// DataTransfer::OnItemListChanged). The list is live and one object:
+    /// script that holds it, or an input it was assigned to, sees the new
+    /// contents.
+    fn listFiles(self: *Store) void {
         const kept = self.files orelse return;
         const files = kept.get() orelse return;
         file_lists.clear(files) catch return;

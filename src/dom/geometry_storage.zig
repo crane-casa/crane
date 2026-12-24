@@ -66,6 +66,20 @@ pub fn setMatrix(matrix: *runtime.Instance, value: Matrix) error{NotSupportedErr
     (set_matrix.get() orelse return error.NotSupportedError)(matrix, value);
 }
 
+/// What the constructor of an interface whose objects are a few numbers (engines/v8 number_objects.zig) is given, when it is plain: nothing,
+/// a String's text, or the numbers of an Array that nobody can tell was not iterated. BORROWED for the call.
+pub const Given = union(enum) { nothing, text: []const u8, numbers: []const f64 };
+
+/// `matrixFromInit` of a 2D matrix that is made of `given` at once: its numbers. Null for any other, which `matrixFromInit` makes or
+/// refuses.
+pub fn numbersFromInit(ctx: runtime.Context, given: Given) ?[6]f64 {
+    return switch (given) {
+        .nothing => geometry.Matrix.identity.numbers(),
+        .numbers => |values| if (values.len == 6) values[0..6].* else null,
+        .text => |text| if (ctx.isWindow()) geometry.numbersOfTransform(text) else null,
+    };
+}
+
 /// Geometry 6.3, the DOMMatrixReadOnly(init) and DOMMatrix(init)
 /// constructors, for `init` a (DOMString or sequence<unrestricted double>):
 /// the abstract matrix they make.

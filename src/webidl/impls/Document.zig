@@ -994,11 +994,12 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         //
         // Where the counts cannot free it - no deferred teardown queue (an
         // engine-less realm), or a closed one - it goes with this document as
-        // before: now when nothing else can reach it - no engine realm, no
-        // wrapper (the cache is never asked during a coordinated teardown),
-        // or, there, no wrapper any more ([wrap_tracking]: its last one
-        // finalized, so the realm's sweep has no entry left to free it; lane
-        // pageretention1). Else its wrapper frees it.
+        // before: now when nothing else can reach it - there never was an
+        // engine, it has no wrapper (the cache is never asked during a
+        // coordinated teardown), or, there, no wrapper any more
+        // ([wrap_tracking]: its last one finalized, so the realm's sweep has
+        // no entry left to free it; lane pageretention1). Else its wrapper
+        // frees it.
         if (madeTemplateOwner(internal)) |owner| {
             // This document's counted reference on it ends first
             // (refcount step 5i), unless its teardown began.
@@ -1011,7 +1012,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
             }
             if (counts_free) {
                 // The counts free it: queued, or held.
-            } else if (!instance.ctx.hasEngine() or
+            } else if (!instance.ctx.everHadEngine() or
                 (!runtime.cleanup_coordinator.isContextTearingDown() and !engine.hasWrapper(owner)))
             {
                 runtime.Instance.deinit(owner);
@@ -3622,15 +3623,30 @@ pub fn call_createAttribute(instance: *runtime.Instance, localName: runtime.DOMS
     else
         null;
     defer if (lowered) |l| internal.allocator.free(l);
-    const local_name = lowered orelse localName.asSlice();
 
     // Step 3: "Return a new attribute whose local name is localName and node
     // document is this."
-    const attr = try interfaces.Attr.init(internal.allocator, instance.ctx);
-    errdefer interfaces.Attr.deinit(attr);
-    try node_document.set(attr, instance);
-    try attr_nodes.name(attr, null, null, local_name);
-    return attr;
+    return (try newAttribute(nodeOf(instance) orelse return error.InvalidStateError, null, null, lowered orelse localName.asSlice())).instance();
+}
+
+/// `createAttribute`, a direct member that makes (codegen direct_members.zig): of a name that is valid and that ASCII lowercase
+/// leaves as it is, which is step 2's answer in a document of either kind. Any other is the generic callback's.
+pub fn direct_createAttribute(document: *const NodeBase, localName: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
+    if (!localName.isPlainAttributeName()) return error.AskGeneric;
+    return newAttribute(document, null, null, localName.bytes()) catch error.AskGeneric;
+}
+
+/// `createAttributeNS`, of null or one of the namespaces that a name is written in, and a valid name.
+pub fn direct_createAttributeNS(document: *const NodeBase, namespace: @import("dom").element_name.Namespace, qualifiedName: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
+    const extracted = names.validateAndExtract(namespace.uri(), qualifiedName.bytes(), .attribute) catch return error.AskGeneric;
+    return newAttribute(document, extracted.namespace, extracted.prefix, extracted.local_name) catch error.AskGeneric;
+}
+
+/// DOM: "a new attribute" with this namespace, this namespace prefix and this local name, whose node document is `document`.
+fn newAttribute(document: *const NodeBase, namespace: ?[]const u8, prefix: ?[]const u8, local_name: []const u8) !*NodeBase {
+    const instance = document.instance();
+    const name = try @import("dom").attribute_names.intern(runtime.BrowserScope.ofInstance(instance), namespace, prefix, local_name);
+    return attr_nodes.make(@constCast(document), instance.ctx, name);
 }
 
 /// Operation: clear
@@ -4130,7 +4146,7 @@ inline fn madeNode(made: anyerror!*runtime.Instance) error{AskGeneric}!*NodeBase
 /// 1. Let namespace, prefix, and localName be the result of passing namespace and qualifiedName
 /// 2. Return a new Attr with namespace, prefix, localName, and empty value
 pub fn call_createAttributeNS(instance: *runtime.Instance, namespace: ?runtime.DOMString, qualifiedName: runtime.DOMString) anyerror!*runtime.Instance {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    _ = getInternal(instance) orelse return error.InvalidStateError;
 
     // Step 1: "Let (namespace, prefix, localName) be the result of
     // validating and extracting namespace and qualifiedName given
@@ -4143,11 +4159,7 @@ pub fn call_createAttributeNS(instance: *runtime.Instance, namespace: ?runtime.D
 
     // Step 2: "Return a new attribute whose namespace is namespace, namespace
     // prefix is prefix, local name is localName, and node document is this."
-    const attr = try interfaces.Attr.init(internal.allocator, instance.ctx);
-    errdefer interfaces.Attr.deinit(attr);
-    try node_document.set(attr, instance);
-    try attr_nodes.name(attr, extracted.namespace, extracted.prefix, extracted.local_name);
-    return attr;
+    return (try newAttribute(nodeOf(instance) orelse return error.InvalidStateError, extracted.namespace, extracted.prefix, extracted.local_name)).instance();
 }
 
 /// Operation: hasFocus

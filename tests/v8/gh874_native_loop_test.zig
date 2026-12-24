@@ -27,6 +27,9 @@ fn waitingSteps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineErr
     return runtime.JSValue.fromNumber(@floatFromInt(ffi.v8_Debug_QueuedFinalizers(@ptrCast(@alignCast(data.?)))));
 }
 
+/// Slices that only their work ends: a look goes over all that waits, however long the host lets this thread wait meanwhile.
+const by_work_alone: ffi.FinalizerSlicing = .{ .in_script_ns = std.time.ns_per_hour, .task_ns = std.time.ns_per_hour, .gap_ns = 0, .skip_exits = 0 };
+
 const Test = struct {
     page: fixture.Page,
     scavenge: engine.BuiltinFunction = undefined,
@@ -157,6 +160,7 @@ test "gh874: in the checkpoint after a callback, what one host microtask dropped
     var one: Test = undefined;
     try one.begin();
     defer one.end();
+    ffi.v8_test_SetFinalizerSlicing(@ptrCast(one.page.agent), &by_work_alone);
     try one.run(chain);
     try fixture.expect(one.page.realm, "seen.length", "8");
     // Fifty, and what little else of a microtask is one: no sum of theirs.
@@ -168,6 +172,7 @@ test "gh874: in a script's own checkpoint they go between two of them too" {
     var one: Test = undefined;
     try one.begin();
     defer one.end();
+    ffi.v8_test_SetFinalizerSlicing(@ptrCast(one.page.agent), &by_work_alone);
     try fixture.ok(one.page.realm, "{" ++ chain ++ "} 'ok'");
     try fixture.expect(one.page.realm, "seen.length", "8");
     errdefer fixture.expect(one.page.realm, "seen.join(' ')", "") catch {};
