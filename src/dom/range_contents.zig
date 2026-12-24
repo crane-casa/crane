@@ -23,6 +23,8 @@ const child_index = @import("child_index.zig");
 const mutation = @import("mutation.zig");
 const node_base = @import("node_base.zig");
 const node_copy = @import("node_copy.zig");
+const node_creation = @import("node_creation.zig");
+const node_steps = @import("node_steps.zig");
 const refcount = @import("refcount.zig");
 const NodeBase = node_base.NodeBase;
 const Data = character_data.Data;
@@ -175,6 +177,156 @@ pub fn clonePlain(part: Part, document: *runtime.Instance) error{AskGeneric}!*No
     return fragment;
 }
 
+/// `clonePlain` for a range with nodes that a clone has steps for: a control, an image, a custom element. Such a node is cloned as the
+/// standard says it (node_creation.clone), with all that is below it unless the range ends there, and its copy is linked with the steps
+/// of its insertion (mutation.DetachedCopies appendWithSteps); the others are copied as there. `error.AskGeneric`, with nothing made,
+/// where a doctype is in the range, for which the standard throws, where the range begins very far down, and where `clonePlain` cannot
+/// copy a text's part.
+///
+/// Each copy is linked when it is made, in tree order, the start's ancestors first: a custom element's copy is upgraded in its turn. The
+/// standard has the copy of a child come into the fragment with all that is below it, and here that comes to it there. The steps of an
+/// insertion where no document holds the tree read what is above and below the node, and find the same in the end.
+pub fn cloneWithSteps(part: Part, document: *runtime.Instance) anyerror!*NodeBase {
+    const owner = node_base.ofLiveNode(document) orelse return error.AskGeneric;
+    const common = commonAncestor(part.start, part.end) orelse return error.AskGeneric;
+    if (part.isCollapsed() or common.child_facts.leaf) return error.AskGeneric;
+    const first = part.first();
+    const stop = part.stop();
+
+    var depth: usize = 0;
+    var began = part.start;
+    while (began != common) : (began = began.parent_node.?) {
+        if (depth == most_above or began.registeredInstance() == null) return error.AskGeneric;
+        depth += 1;
+    }
+    var asked = first;
+    while (asked) |node| : (asked = following(node)) {
+        if (node == stop) break;
+        if (node.registeredInstance() == null or node.node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.AskGeneric;
+    }
+    for ([_]*NodeBase{ part.start, part.end }) |node| if (node.child_facts.leaf) {
+        if (node.node_type != NodeBase.TEXT_NODE and node.node_type != NodeBase.COMMENT_NODE) return error.AskGeneric;
+        _ = part.dataOf(node) orelse return error.AskGeneric;
+    };
+    const last = node_copy.Last.of(document, part.start, null) orelse return error.AskGeneric;
+    const links = last.links orelse return error.AskGeneric;
+
+    const fragment = node_copy.newIn(interfaces.DocumentFragment, owner, .{}) orelse return error.AskGeneric;
+    errdefer runtime.Instance.deinit(fragment.instance());
+    var copies: SteppedCopies = .{ .part = &part, .document = document, .owner = owner, .last = last, .links = links, .source = common, .copy = fragment };
+    // Before the fragment of a failed clone goes: its copies are counted, and their links told.
+    defer {
+        copies.last.destination.settle();
+        copies.links.end(fragment);
+    }
+    // No list of the ancestors: the way up to each is short.
+    while (depth != 0) {
+        depth -= 1;
+        var node = part.start;
+        for (0..depth) |_| node = node.parent_node.?;
+        copies.down(node, try copies.add(node, copies.kindOf(node), false));
+    }
+    var at = first;
+    while (at) |node| {
+        if (node == stop) break;
+        while (copies.source != node.parent_node) try copies.up(common);
+        const kind = copies.kindOf(node);
+        const whole = kind == .stepped and !isAtOrBelow(part.end, node);
+        const copy = try copies.add(node, kind, whole);
+        if (!whole) copies.down(node, copy);
+        at = if (whole) after(node) else following(node);
+    }
+    while (copies.source != common) try copies.up(common);
+    copies.links.childrenCopied(fragment, .{});
+    if (builtin.mode == .debug and refcount.treeChecksOn()) refcount.checkAround(fragment);
+    return fragment;
+}
+
+/// How far below the common ancestor `cloneWithSteps` has a range begin.
+const most_above = 64;
+
+fn isAtOrBelow(node: *NodeBase, ancestor: *const NodeBase) bool {
+    var at: ?*NodeBase = node;
+    while (at) |each| : (at = each.parent_node) if (each == ancestor) return true;
+    return false;
+}
+
+/// The copies of `cloneWithSteps`, on their way through the range.
+const SteppedCopies = struct {
+    part: *const Part,
+    document: *runtime.Instance,
+    owner: *NodeBase,
+    /// The Browser's kept clone, for the copies up to the next that is cloned with its steps: those may clone something themselves.
+    last: *node_copy.Last,
+    links: mutation.DetachedCopies,
+    /// The node whose children are being copied, and its copy: the common ancestor's is the fragment.
+    source: *NodeBase,
+    copy: *NodeBase,
+    /// What the copy has steps for when a child comes to it.
+    traits: node_steps.CopyTraits = .{},
+
+    /// How a node is copied: with its part of the data, from its source by its kind, or with the steps that a clone has for it.
+    const Kind = union(enum) { cut, plain: *const node_copy.InterfaceKind, stepped };
+
+    fn kindOf(self: *const SteppedCopies, node: *const NodeBase) Kind {
+        if (node.child_facts.leaf and (node == self.part.start or node == self.part.end)) return .cut;
+        return .{ .plain = self.last.destination.plainKindOf(node) orelse return .stepped };
+    }
+
+    /// The copy of `node`, whose kind is `kind`, under the copy of its parent, the last child there. A `stepped` one with all that is
+    /// below it where `whole`; its children are the caller's to copy otherwise, as any other's.
+    fn add(self: *SteppedCopies, node: *NodeBase, kind: Kind, whole: bool) anyerror!*NodeBase {
+        const destination = &self.last.destination;
+        const copy = switch (kind) {
+            .cut => cutCopy(self.part, node, self.owner, destination.ctx) orelse return error.OutOfMemory,
+            .plain => |of_node| destination.make(of_node, node) orelse return destination.failure,
+            .stepped => stepped: {
+                destination.settle();
+                const made = try node_creation.clone(node.instance(), self.document, whole, null);
+                errdefer runtime.Instance.deinit(made);
+                self.last = node_copy.Last.of(self.document, self.part.start, null) orelse return error.OutOfMemory;
+                self.links = self.last.links orelse return error.InvalidStateError;
+                break :stepped node_base.ofLiveNode(made) orelse return error.InvalidStateError;
+            },
+        };
+        if (kind != .stepped) {
+            if (mutation.DetachedCopies.appendsPlain(.{}, self.traits)) {
+                self.links.append(copy, self.copy);
+                return copy;
+            }
+            destination.settle();
+        }
+        errdefer runtime.Instance.deinit(copy.instance());
+        try self.links.appendWithSteps(copy, self.copy);
+        return copy;
+    }
+
+    /// To the children of `node`, whose copy `copy` is.
+    fn down(self: *SteppedCopies, node: *NodeBase, copy: *NodeBase) void {
+        self.source = node;
+        self.copy = copy;
+        self.traits = .{};
+        if (!node.child_facts.leaf) self.traits = mutation.DetachedCopies.traitsOf(copy);
+    }
+
+    /// To the parent of `source`, all of whose children in the range are copied.
+    fn up(self: *SteppedCopies, common: *NodeBase) error{InvalidStateError}!void {
+        // (Only a range that ended before it began would lead out of the common ancestor.)
+        if (self.source == common) return error.InvalidStateError;
+        if (self.copy.firstChild() != null) self.links.childrenCopied(self.copy, self.traits);
+        self.down(self.source.parent_node orelse return error.InvalidStateError, self.copy.parent_node orelse return error.InvalidStateError);
+    }
+};
+
+/// The copy of `node`, a text or a comment that the range of `part` begins or ends in, with its part of the data, under nothing yet.
+fn cutCopy(part: *const Part, node: *NodeBase, owner: *NodeBase, ctx: runtime.Context) ?*NodeBase {
+    const data = part.dataOf(node) orelse return null;
+    return if (node.node_type == NodeBase.TEXT_NODE)
+        node_copy.newUnplaced(interfaces.Text, owner, ctx, .{ .data = data })
+    else
+        node_copy.newUnplaced(interfaces.Comment, owner, ctx, .{ .data = data });
+}
+
 /// A clone of `node`, a text or a comment, whose data is `count` code units of its own from `offset` on (DOM 5.5, "extract" steps 4, 16 and
 /// 19). Null for any other node, where a pair of surrogates is cut, and with no memory: the caller takes the steps, which clone the
 /// node with all its data first.
@@ -202,15 +354,8 @@ const Copies = struct {
 
     /// The copy of `node`, under nothing yet: with its part of the data where the range begins or ends in it.
     fn make(self: *const Copies, node: *NodeBase) error{AskGeneric}!*NodeBase {
-        if (node.child_facts.leaf and (node == self.part.start or node == self.part.end)) {
-            const data = self.part.dataOf(node) orelse return error.AskGeneric;
-            const ctx = self.destination.ctx;
-            const cut = if (node.node_type == NodeBase.TEXT_NODE)
-                node_copy.newUnplaced(interfaces.Text, self.owner, ctx, .{ .data = data })
-            else
-                node_copy.newUnplaced(interfaces.Comment, self.owner, ctx, .{ .data = data });
-            return cut orelse error.AskGeneric;
-        }
+        if (node.child_facts.leaf and (node == self.part.start or node == self.part.end))
+            return cutCopy(self.part, node, self.owner, self.destination.ctx) orelse error.AskGeneric;
         const kind = self.destination.interfaces.find(node.instance().vtable.interface_key) orelse return error.AskGeneric;
         return self.destination.make(kind, node) orelse error.AskGeneric;
     }

@@ -1465,17 +1465,28 @@ pub fn direct_cloneContents(range: *const runtime.Instance) error{AskGeneric}!*N
 /// The contents of the range whose state is `internal`, copied in one pass, in a fragment of the start node's document, which is one of
 /// `realm` where one is given (dom.range_contents clonePlain).
 fn clonePlainly(internal: *const InternalState, realm: ?runtime.Context) error{AskGeneric}!*NodeBase {
+    const held = try contentsToClone(internal);
+    if (realm) |of_range| if (held.document.ctx != of_range) return error.AskGeneric;
+    return dom.range_contents.clonePlain(held.part, held.document);
+}
+
+const Contents = struct { part: dom.range_contents.Part, document: *runtime.Instance };
+
+/// What is in the range whose state is `internal`, and the start node's document; `error.AskGeneric` where only the standard's steps say
+/// what a clone of it is.
+fn contentsToClone(internal: *const InternalState) error{AskGeneric}!Contents {
     if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
     const part = partOf(internal) orelse return error.AskGeneric;
-    const document = (part.start.getNodeDocument() orelse return error.AskGeneric).registeredInstance() orelse return error.AskGeneric;
-    if (realm) |of_range| if (document.ctx != of_range) return error.AskGeneric;
-    return dom.range_contents.clonePlain(part, document);
+    return .{ .part = part, .document = (part.start.getNodeDocument() orelse return error.AskGeneric).registeredInstance() orelse return error.AskGeneric };
 }
 
 /// DOM 5.5: "The cloneContents() method steps are to return the result of
 /// cloning the contents of this."
 pub fn call_cloneContents(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    if (clonePlainly(Own.get(instance) orelse return error.InvalidStateError, null)) |fragment| return fragment.instance() else |_| {}
+    if (contentsToClone(Own.get(instance) orelse return error.InvalidStateError)) |held| {
+        if (dom.range_contents.clonePlain(held.part, held.document)) |fragment| return fragment.instance() else |_| {}
+        if (dom.range_contents.cloneWithSteps(held.part, held.document)) |fragment| return fragment.instance() else |err| if (err != error.AskGeneric) return err;
+    } else |_| {}
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const bounds = Bounds.of(internal) orelse return error.InvalidStateError;
     return (try processContents(.clone, instance.ctx.allocator, bounds, null)).node;
