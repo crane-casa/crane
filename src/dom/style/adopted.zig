@@ -35,35 +35,30 @@ pub const AdoptedSheets = struct {
         self.records = .empty;
     }
 
-    /// Whether the records are `values`' (CSSStyleSheet objects), in order:
-    /// the backing list changed nothing a style reads.
-    fn holds(self: *const AdoptedSheets, values: []const *runtime.Instance) bool {
-        var kept: usize = 0;
-        for (values) |value| {
-            const record = hooks.sheetRecordOf(value) orelse continue;
-            if (kept >= self.records.items.len or self.records.items[kept] != record) return false;
-            kept += 1;
-        }
-        return kept == self.records.items.len;
-    }
-
-    /// The backing list is now `values` (CSSStyleSheet objects). The list's
-    /// buffer is kept (GitHub #659: a set allocated a new one every time):
-    /// the new records are held first, after the old ones, so a sheet in
-    /// both never drops to no reference; then the old ones are let go and
-    /// the new moved down.
-    fn replace(self: *AdoptedSheets, values: []const *runtime.Instance) void {
+    /// The backing list's sheets are those of `values` (CSSStyleSheet objects)
+    /// from here on. False when they are the ones it had, in order: nothing a
+    /// style reads changed. `left` is told of the lists, the old one and the
+    /// new, while both are held. The list's buffer is kept (GitHub #659: a set
+    /// allocated a new one every time): the new records are held first, after
+    /// the old ones, so a sheet in both never drops to no reference; then the
+    /// old ones are let go and the new moved down.
+    fn replace(self: *AdoptedSheets, owner: *runtime.Instance, values: []const *runtime.Instance, left: *const fn (owner: *runtime.Instance, old: []const *SheetRecord, new: []const *SheetRecord) void) bool {
         const old_len = self.records.items.len;
-        self.records.ensureUnusedCapacity(self.allocator, values.len) catch return;
-        for (values) |value| {
-            const record = hooks.sheetRecordOf(value) orelse continue;
-            record.ref();
-            self.records.appendAssumeCapacity(record);
+        self.records.ensureUnusedCapacity(self.allocator, values.len) catch return false;
+        // Each sheet's record is found once (GitHub #678).
+        for (values) |value| if (hooks.sheetRecordOf(value)) |record| self.records.appendAssumeCapacity(record);
+        const old = self.records.items[0..old_len];
+        const new = self.records.items[old_len..];
+        if (std.mem.eql(*SheetRecord, old, new)) {
+            self.records.items.len = old_len;
+            return false;
         }
-        for (self.records.items[0..old_len]) |r| r.unref();
-        const new_len = self.records.items.len - old_len;
-        std.mem.copyForwards(*SheetRecord, self.records.items[0..new_len], self.records.items[old_len..]);
-        self.records.shrinkRetainingCapacity(new_len);
+        for (new) |record| record.ref();
+        left(owner, old, new);
+        for (old) |record| record.unref();
+        std.mem.copyForwards(*SheetRecord, self.records.items[0..new.len], new);
+        self.records.items.len = new.len;
+        return true;
     }
 };
 
@@ -121,17 +116,13 @@ fn changed(owner: *runtime.Instance, values: []const *runtime.Instance) void {
     // is disconnected (adoptedSheetsChanged disconnects only a sheet that
     // left). Blink's CompareActiveStyleSheets answers kNoActiveSheetsChanged
     // for it at the next update; this skips the update's rebuild as well.
-    if (adopted.holds(values)) {
-        if (inspector_probes.active()) inspector_probes.didModifyAdoptedStyleSheets(owner);
-        return;
-    }
-    @import("font_loading.zig").adoptedSheetsChanged(owner, adopted.records.items, values);
-    adopted.replace(values);
+    const others = adopted.replace(owner, values, &@import("font_loading.zig").adoptedSheetsChanged);
     // CDP's DOM agents (dom.inspector_probes; one load while none is
     // enabled): Blink's TreeScope::StyleSheetWasAdded / Removed ->
     // probe::DidModifyAdoptedStyleSheets - which fire for a set of the list
-    // it held as well (above).
+    // it held as well.
     if (inspector_probes.active()) inspector_probes.didModifyAdoptedStyleSheets(owner);
+    if (!others) return;
     const document = nodeDocumentOf(owner) orelse return;
     const e = hooks.engineOf(document) orelse return;
     if (owner != document) e.addAdoptingRoot(owner) catch {};
