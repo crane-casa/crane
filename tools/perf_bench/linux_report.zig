@@ -2039,6 +2039,25 @@ test "the way of measuring changed between two days of the chart: the page says 
     try testing.expect(!has((try render(a, .{ .linux = &before }, .{})).index_html, "way of measuring"));
 }
 
+test "the release got a counted profile between two days of the chart: the page says that this day's step is the build's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs = try seriesOf(a, &december);
+    const after = try seriesOf(a, &.{.{ 27, "2026-12-24T10:00:00Z", 1500 }});
+    for (after.items) |*r| if (r.engine.name == .crane) {
+        r.engine.optimize = "root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc, counted profile";
+    };
+    try recs.appendSlice(a, after.items);
+    const m = try report.build(a, recs.items);
+    const progress = try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "progress");
+    inline for (.{ "t", "m", "i", "c" }) |key| try expectSays(try textOf(a, try panelOf(progress, key)), "Since December 24 Crane is built with a count of how often each part of its code runs, so that day’s step is the build’s, not one change’s.");
+    try expectSays(try textOf(a, progress), "From round 27L on, Crane is built with a counted profile");
+    // A series that has one throughout, or not at all, has no such step.
+    const before = try report.build(a, (try seriesOf(a, &december)).items);
+    try testing.expect(!has((try render(a, .{ .linux = &before }, .{})).index_html, "each part of its code"));
+}
+
 test "the sections in their order, and how it is measured: the runs in words, the machine by its processor and never by its name or a path on it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
