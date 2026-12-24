@@ -60,7 +60,7 @@ test "a link's parts are those of its href in its document, whatever was asked b
     try fixture.expectOk(
         \\const parts = ['href', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'];
         \\const all = links(24, () => '');
-        \\let seed = 3; const draw = (n) => (seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) % n;
+        \\let seed = 3; const draw = (n) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >>> 12) % n;
         \\const shapes = [(i) => '/p/' + i, (i) => '?q=' + i, (i) => '#h' + i, (i) => 'https://u:p' + i + '@h' + i % 9 + '.test:81/x', (i) => '../up/' + i, (i) => '//other.test/' + i, (i) => 'data:,' + i, (i) => 'mailto:a' + i, (i) => 'x'.repeat(i) + '?long', (i) => 'http://[' + i, (i) => ' /tab\t/' + i + '\u20ac'];
         \\const bases = [null, 'https://one.test/a/b/c', 'http://two.test:8080/d?e#f', 'https://one.test/a/b/d'];
         \\const base = document.createElement('base');
