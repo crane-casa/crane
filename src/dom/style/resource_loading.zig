@@ -380,6 +380,7 @@ pub const State = struct {
     /// empty set needs one ready turn, but no mutation-driven style walks.
     font_set: ?*runtime.Instance = null,
     font_set_generation: u64 = 0,
+    /// The set has a face that nobody asked for, as far as is known: only then may a text or a style need one.
     font_interested: bool = false,
     pending: bool = false,
     /// The styles the last rendering step's selection read (tests: GitHub
