@@ -83,7 +83,8 @@ fn values() !void {
         // One more is the same number.
         .{ "value=1e20", &.{.{ up, .{}, "1e20" }} },
         .{ "value=1e3", &.{.{ up, .{}, to("1001") }} },
-        .{ "value=4", &.{ .{ up, .{ .shift = true }, to("5") }, .{ up, .{ .ctrl = true }, to("6") } } },
+        // With a modifier too, on each platform.
+        .{ "value=4", &.{ .{ up, .{ .shift = true }, to("5") }, .{ up, .{ .ctrl = true }, to("6") }, .{ down, .{ .alt = true }, to("5") }, .{ down, .{ .meta = true }, to("4") } } },
         .{ "value=4 readonly", &.{ .{ up, .{}, "4" }, .{ down, .{}, "4" } } },
     }) |row| try expectSteps(page, row[0], row[1]);
 }
