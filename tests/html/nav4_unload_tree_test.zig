@@ -19,6 +19,7 @@
 //! be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const browser_mod = @import("browser");
@@ -95,8 +96,8 @@ const Fixture = struct {
 
     /// Turn the event loop until `source`, evaluated in the host, is true.
     fn waitFor(self: *Fixture, source: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(source)) {
             if (try self.hostIs(source)) return;
             try self.turn();
         }
@@ -105,8 +106,8 @@ const Fixture = struct {
 
     /// Turn the event loop until the server got `n` requests for `path`.
     fn waitForRequests(self: *Fixture, path: []const u8, n: u32) !void {
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (self.server.count(path) >= n) return;
             try self.turn();
         }

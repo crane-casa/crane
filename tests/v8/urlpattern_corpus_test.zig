@@ -75,18 +75,7 @@ fn expectedPattern(entry: Value, comptime name: []const u8) ![]const u8 {
             if (comptime std.mem.eql(u8, name, "search")) return A.dupe(u8, record.query() orelse "");
             if (comptime std.mem.eql(u8, name, "hash")) return A.dupe(u8, record.fragment() orelse "");
             if (comptime std.mem.eql(u8, name, "pathname")) {
-                switch (record.path) {
-                    .opaque_path => |p| return A.dupe(u8, p),
-                    .segments => |segments| {
-                        var list: std.ArrayList(u8) = .empty;
-                        errdefer list.deinit(A);
-                        for (segments.toSlice()) |s| {
-                            try list.append(A, '/');
-                            try list.appendSlice(A, s);
-                        }
-                        return list.toOwnedSlice(A);
-                    },
-                }
+                return A.dupe(u8, record.path());
             }
         }
     }

@@ -12,7 +12,7 @@ const Hook = @import("hook.zig").Hook;
 pub const Hooks = struct {
     owner_document: ?*const fn (*runtime.Instance) anyerror!*runtime.Instance = null,
     existing_owner_document: ?*const fn (*runtime.Instance) ?*runtime.Instance = null,
-    establish: ?*const fn (*runtime.Instance) anyerror!void = null,
+    made: ?*const fn (*runtime.Instance) ?*runtime.Instance = null,
     set_host: ?*const fn (*runtime.Instance, *runtime.Instance) anyerror!void = null,
     host: ?*const fn (*runtime.Instance) ?*runtime.Instance = null,
     clear_host: ?*const fn (*runtime.Instance) void = null,
@@ -40,14 +40,6 @@ pub fn ownerDocument(document: *runtime.Instance) !*runtime.Instance {
 pub fn existingOwnerDocument(document: *runtime.Instance) ?*runtime.Instance {
     const algorithm = hooks.read().existing_owner_document orelse return null;
     return algorithm(document);
-}
-
-/// Creation runs after the node's document has been assigned, before it is
-/// exposed to script. Calling this again leaves its existing fragment alone.
-pub fn establish(node: *runtime.Instance) !void {
-    if (node.stateAs(interfaces.HTMLTemplateElement.State) == null) return;
-    const algorithm = hooks.read().establish orelse return error.InvalidStateError;
-    try algorithm(node);
 }
 
 pub fn setHost(fragment: *runtime.Instance, element: *runtime.Instance) !void {
@@ -99,11 +91,14 @@ pub fn goesWithHost(fragment: *runtime.Instance) void {
     if (instance_bridge.getNodeBase(fragment)) |content| refcount.hostedGoes(content);
 }
 
-/// A template's contents, or null for anything else (or a template whose
-/// contents are not established): the refcount checks read it.
+/// A template's contents, or null for anything else - and for a template
+/// whose contents nobody asked for yet: they are made when they are, and are
+/// empty until then (HTMLTemplateElement's establishContents). Makes none, so
+/// a collection's walk and a teardown may ask.
 pub fn contentOf(node: *runtime.Instance) ?*runtime.Instance {
     if (node.stateAs(interfaces.HTMLTemplateElement.State) == null) return null;
-    return interfaces.HTMLTemplateElement.get_content(node) catch null;
+    const algorithm = hooks.read().made orelse return null;
+    return algorithm(node);
 }
 
 /// Whether `fragment` is the template contents of a template that is alive:
@@ -127,11 +122,19 @@ pub fn host(fragment: *runtime.Instance) ?*runtime.Instance {
     return algorithm(fragment);
 }
 
-/// The parser and fragment serializer target a template's contents, while
+/// The parser targets a template's contents, while
 /// ordinary DOM appendChild still targets the template element itself.
 pub fn insertionTarget(node: *runtime.Instance) !*runtime.Instance {
     if (node.stateAs(interfaces.HTMLTemplateElement.State) != null)
         return interfaces.HTMLTemplateElement.get_content(node);
+    return node;
+}
+
+/// Where the children are that the fragment serializer reads for `node`:
+/// `insertionTarget`, or null for a template that has no contents yet, and so
+/// no child in them.
+pub fn readTarget(node: *runtime.Instance) ?*runtime.Instance {
+    if (node.stateAs(interfaces.HTMLTemplateElement.State) != null) return contentOf(node);
     return node;
 }
 

@@ -133,6 +133,12 @@ fn clonesResultsAndDeserializesArguments() !void {
     defer parsed.deinit();
     try testing.expectEqual(@as(usize, 2), parsed.value.array.items.len);
 
+    // A class list is a list (13.2: "DOMTokenList"), a frame's too, though it has no instance (GitHub #945); what only looks
+    // like one is an object, and so are an element's other views.
+    const lists = try harness.eval("const e = document.createElement('i'), f = document.getElementById('child').contentDocument.createElement('i'); e.className = 'a b'; f.className = 'c'; e.dataset.x = 1; return [e.classList, f.classList, e.dataset, new Proxy(e.classList, {}), Object.create(DOMTokenList.prototype), Object.keys(e.attributes)];");
+    defer testing.allocator.free(lists);
+    try testing.expectEqualStrings("[[\"a\",\"b\"],[\"c\"],{\"x\":\"1\"},{\"0\":\"a\",\"1\":\"b\"},{},[\"0\",\"1\"]]", lists);
+
     // The top-level window is a window reference; a frame's a frame one.
     const window = try harness.eval("return window;");
     defer testing.allocator.free(window);

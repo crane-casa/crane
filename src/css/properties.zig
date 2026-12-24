@@ -3299,6 +3299,11 @@ const IdentText = struct {
 fn identKeywordText(t: Token) ?IdentText {
     if (t.token_type != .ident) return null;
     var out: IdentText = .{};
+    if (t.value.len <= out.buffer.len and tokenizer_mod.isDecoded(t.value)) {
+        out.len = t.value.len;
+        _ = std.ascii.lowerString(out.buffer[0..out.len], t.value);
+        return out;
+    }
     var scratch: [48 * 3 + 3]u8 = undefined;
     var fba = std.heap.FixedBufferAllocator.init(&scratch);
     const decoded = tokenizer_mod.decode(fba.allocator(), t.value) catch return null;

@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const html = @import("html");
@@ -172,12 +173,12 @@ const TestOwner = struct {
 };
 
 /// The owner's loop, as a test spins it: run what `sink` receives until
-/// `done` holds or `ms` pass. Whether it held.
-fn spinUntil(sink: *TaskSink, done: *const std.atomic.Value(bool), ms: u64) bool {
+/// `done` holds. Whether it did.
+fn spinUntil(sink: *TaskSink, done: *const std.atomic.Value(bool)) bool {
     var taken: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty;
     defer taken.deinit(allocator);
-    var waited: u64 = 0;
-    while (!done.load(.acquire) and waited < ms) : (waited += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (!done.load(.acquire) and waiting.on("the worker to be done")) {
         sink.takeAll(&taken, allocator) catch {};
         for (taken.items) |task| task.run(task.data);
         taken.clearRetainingCapacity();
@@ -187,10 +188,10 @@ fn spinUntil(sink: *TaskSink, done: *const std.atomic.Value(bool), ms: u64) bool
     return done.load(.acquire);
 }
 
-/// Wait (without running anything) until `flag` holds or `ms` pass.
-fn waitFor(flag: *const std.atomic.Value(bool), ms: u64) bool {
-    var waited: u64 = 0;
-    while (!flag.load(.acquire) and waited < ms) : (waited += 1) @import("clock").sleep(1 * std.time.ns_per_ms);
+/// Wait (without running anything) until `flag` holds.
+fn waitFor(flag: *const std.atomic.Value(bool)) bool {
+    const waiting: give_up.Deadline = .default();
+    while (!flag.load(.acquire) and waiting.on("the worker's flag")) @import("clock").sleep(1 * std.time.ns_per_ms);
     return flag.load(.acquire);
 }
 
@@ -208,13 +209,13 @@ test "the owner's terminate ends a script spinning on the worker's thread, and t
     // The owner's loop does not wait for nothing: a running worker may post.
     try testing.expectEqual(@as(u32, 1), owner_sink.sourceCount());
 
-    try testing.expect(waitFor(&host.started, 10_000));
+    try testing.expect(waitFor(&host.started));
     // Spinning: the owner's thread is free (this test runs on it).
     @import("clock").sleep(20 * std.time.ns_per_ms);
     try testing.expect(!host.script_returned.load(.acquire));
     try testing.expect(link.terminate());
 
-    try testing.expect(spinUntil(owner_sink, &owner.ended, 10_000));
+    try testing.expect(spinUntil(owner_sink, &owner.ended));
     try testing.expect(host.script_returned.load(.acquire));
     try testing.expect(host.realm_ended.load(.acquire));
     try testing.expect(host.freed.load(.acquire));
@@ -235,11 +236,11 @@ test "terminate wakes a worker blocked in Atomics.wait" {
     var host: TestHost = .{ .script = "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);" };
     var owner: TestOwner = .{};
     try WorkerThread.spawn(allocator, link, host.host(), owner.owner(), null);
-    try testing.expect(waitFor(&host.started, 10_000));
+    try testing.expect(waitFor(&host.started));
     @import("clock").sleep(20 * std.time.ns_per_ms);
     try testing.expect(!host.script_returned.load(.acquire));
     _ = link.terminate();
-    try testing.expect(spinUntil(owner_sink, &owner.ended, 10_000));
+    try testing.expect(spinUntil(owner_sink, &owner.ended));
     try testing.expect(host.script_returned.load(.acquire));
 }
 
@@ -312,14 +313,14 @@ test "a task the owner posts runs on the worker's thread, with its microtasks af
     var probe: Probe = .{ .host = &host, .owner_sink = owner_sink };
     try testing.expect(probe.post(link));
     try WorkerThread.spawn(allocator, link, host.host(), owner.owner(), null);
-    try testing.expect(spinUntil(owner_sink, &probe.answered, 10_000));
+    try testing.expect(spinUntil(owner_sink, &probe.answered));
     try testing.expectEqualStrings("task,micro", probe.answer[0..probe.answer_len]);
     try testing.expectEqual(host.thread_id, probe.thread_id);
 
     // close() from the worker's side: the loop sees the flag and ends.
     _ = link.requestClose();
     link.wake();
-    try testing.expect(spinUntil(owner_sink, &owner.ended, 10_000));
+    try testing.expect(spinUntil(owner_sink, &owner.ended));
 }
 
 test "a worker closed before its loop turns drops its unfired owned timer, and posts after its end are dropped" {
@@ -334,7 +335,7 @@ test "a worker closed before its loop turns drops its unfired owned timer, and p
     var host: TestHost = .{ .close_at_start = true, .owned_timer = &payload };
     var owner: TestOwner = .{};
     try WorkerThread.spawn(allocator, link, host.host(), owner.owner(), null);
-    try testing.expect(spinUntil(owner_sink, &owner.ended, 10_000));
+    try testing.expect(spinUntil(owner_sink, &owner.ended));
     try testing.expect(payload.dropped.load(.acquire));
     try testing.expect(!payload.fired.load(.acquire));
     // The worker's sink is closed: a late post is dropped at once.
@@ -359,7 +360,7 @@ test "the Browser's end terminates every worker and joins every thread" {
         link.* = try WorkerLink.create(allocator, owner_sink);
         try registry.register(link.*);
         try WorkerThread.spawn(allocator, link.*, host.host(), owner.owner(), registry);
-        try testing.expect(waitFor(&host.started, 10_000));
+        try testing.expect(waitFor(&host.started));
     }
 
     registry.terminateAll();
@@ -404,10 +405,10 @@ test "a microtask a terminated worker's agent never ran is freed with the worker
         };
         var owner: TestOwner = .{};
         try WorkerThread.spawn(loop_allocator, link, host.host(), owner.owner(), null);
-        try testing.expect(waitFor(&host.started, 10_000));
+        try testing.expect(waitFor(&host.started));
         @import("clock").sleep(50 * std.time.ns_per_ms);
         _ = link.terminate();
-        try testing.expect(spinUntil(owner_sink, &owner.ended, 10_000));
+        try testing.expect(spinUntil(owner_sink, &owner.ended));
         try testing.expect(!host.microtask_ran.load(.acquire));
         // Told once that it never will (GitHub #702).
         try testing.expectEqual(@as(u32, 1), host.microtask_drops.load(.acquire));

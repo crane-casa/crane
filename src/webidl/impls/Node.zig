@@ -876,7 +876,7 @@ pub fn get_childNodes(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // Create a live NodeList for this node's children: made through its
     // interface, made live over them by NodeList's step (dom.node_lists).
     const list = try interfaces.NodeList.init(runtime.allocatorOf(instance), instance.ctx);
-    errdefer interfaces.NodeList.deinit(list);
+    errdefer runtime.gc.releaseOwned(list);
     try dom_module.node_lists.childNodes(list, instance);
 
     return list;
@@ -1184,9 +1184,43 @@ pub fn call_contains(instance: *runtime.Instance, other: ?*runtime.Instance) any
 /// Operation: compareDocumentPosition
 /// https://dom.spec.whatwg.org/#dom-node-comparedocumentposition
 pub fn call_compareDocumentPosition(instance: *runtime.Instance, other: *runtime.Instance) anyerror!u16 {
-    // Step 1: Identical nodes compare equal, including unattached attributes.
-    if (instance == other) return 0;
+    const node = &(getInternal(instance) orelse return DocumentPosition.DISCONNECTED).base;
+    const other_node = &(getInternal(other) orelse return DocumentPosition.DISCONNECTED).base;
+    return direct_compareDocumentPosition(node, other_node) catch comparePositionOfAttribute(instance, other);
+}
 
+/// `compareDocumentPosition(other)`, a direct member (codegen direct_members.zig): what a library asks for each pair of nodes that it puts
+/// in the order of the page. No node, which throws, is the generic callback's; and so is an attribute, whose element its impl knows.
+pub fn direct_compareDocumentPosition(node: *const NodeBase, given: ?*const NodeBase) error{AskGeneric}!u16 {
+    const other = given orelse return error.AskGeneric;
+    // Step 1: "If this is other, then return zero."
+    if (node == other) return 0;
+    // Steps 2-5 are an attribute's.
+    if (node.node_type == NodeType.ATTRIBUTE_NODE or other.node_type == NodeType.ATTRIBUTE_NODE) return error.AskGeneric;
+    return positionOf(node, other) orelse disconnected(node.instance(), other.instance());
+}
+
+/// Steps 7 to 10, of two nodes: "If node1 is an ancestor of node2 ..., return the result of adding DOCUMENT_POSITION_CONTAINS to
+/// DOCUMENT_POSITION_PRECEDING", and so on. Null for step 6's, which are in two trees.
+fn positionOf(node: *const NodeBase, other: *const NodeBase) ?u16 {
+    const points = dom_module.boundary_points;
+    return switch (points.sideInTree(points.Links, node, other) orelse return null) {
+        .above => DocumentPosition.CONTAINS | DocumentPosition.PRECEDING,
+        .below => DocumentPosition.CONTAINED_BY | DocumentPosition.FOLLOWING,
+        .before => DocumentPosition.PRECEDING,
+        .after => DocumentPosition.FOLLOWING,
+    };
+}
+
+/// Step 6: two nodes of two trees, or an attribute with no element. "Whether to return DOCUMENT_POSITION_PRECEDING or
+/// DOCUMENT_POSITION_FOLLOWING is typically implemented via pointer comparison": the two nodes' own addresses.
+fn disconnected(instance: *const runtime.Instance, other: *const runtime.Instance) u16 {
+    const order = if (@intFromPtr(instance) < @intFromPtr(other)) DocumentPosition.FOLLOWING else DocumentPosition.PRECEDING;
+    return DocumentPosition.DISCONNECTED | DocumentPosition.IMPLEMENTATION_SPECIFIC | order;
+}
+
+/// The steps where one of the two nodes, or both, are attributes: they are where their element is.
+fn comparePositionOfAttribute(instance: *runtime.Instance, other: *runtime.Instance) anyerror!u16 {
     // Steps 2-5: Attributes participate at their owner element's position.
     var node1: ?*runtime.Instance = other;
     var node2: ?*runtime.Instance = instance;
@@ -1209,50 +1243,16 @@ pub fn call_compareDocumentPosition(instance: *runtime.Instance, other: *runtime
             }
         }
     }
-
-    // Reuse the same iterative tree-order algorithm as Range. Parent and
-    // index are borrowed reads through the Node interface, with no storage.
-    const Tree = struct {
-        pub const Node = *runtime.Instance;
-        pub fn parent(node: @This().Node) ?@This().Node {
-            return interfaces.Node.get_parentNode(node) catch null;
-        }
-        pub fn index(node: @This().Node) u32 {
-            var result: u32 = 0;
-            var sibling = interfaces.Node.get_previousSibling(node) catch null;
-            while (sibling) |s| : (sibling = interfaces.Node.get_previousSibling(s) catch null) result += 1;
-            return result;
-        }
-        fn root(node: @This().Node) @This().Node {
-            var current = node;
-            while (parent(current)) |p| current = p;
-            return current;
-        }
-    };
-
-    // Step 6: Disconnected trees (and ownerless attributes) have a consistent
-    // implementation-specific order, based on the original nodes' addresses.
-    if (node1 == null or node2 == null or Tree.root(node1.?) != Tree.root(node2.?)) {
-        const order = if (@intFromPtr(instance) < @intFromPtr(other)) DocumentPosition.FOLLOWING else DocumentPosition.PRECEDING;
-        return DocumentPosition.DISCONNECTED | DocumentPosition.IMPLEMENTATION_SPECIFIC | order;
-    }
-    const a = node1.?;
-    const b = node2.?;
-    const points = dom_module.boundary_points;
+    const a = node1 orelse return disconnected(instance, other);
+    const b = node2 orelse return disconnected(instance, other);
 
     // Steps 7-8: Attributes follow their owner and precede its children, but
     // an attribute does not contain its owner's descendants.
-    if ((!attr1 and points.isAncestor(Tree, a, b)) or (a == b and attr2))
-        return DocumentPosition.CONTAINS | DocumentPosition.PRECEDING;
-    if ((!attr2 and points.isAncestor(Tree, b, a)) or (a == b and attr1))
-        return DocumentPosition.CONTAINED_BY | DocumentPosition.FOLLOWING;
-
-    // Steps 9-10: Distinct branches compare by tree order, never FOLLOWING
-    // in both directions. The latter made the Range WPT oracle's recursive
-    // swap overflow before it reached Range.compareBoundaryPoints itself.
-    // WebKit Node::compareDocumentPosition likewise normalizes Attr owners
-    // then uses treeOrder: Source/WebCore/dom/Node.cpp.
-    return if (points.isFollowing(Tree, b, a)) DocumentPosition.PRECEDING else DocumentPosition.FOLLOWING;
+    if (a == b) return if (attr2) DocumentPosition.CONTAINS | DocumentPosition.PRECEDING else DocumentPosition.CONTAINED_BY | DocumentPosition.FOLLOWING;
+    const position = positionOf(&(getInternal(b) orelse return disconnected(instance, other)).base, &(getInternal(a) orelse return disconnected(instance, other)).base) orelse return disconnected(instance, other);
+    const contains = if (attr1) DocumentPosition.CONTAINS else 0;
+    const contained_by = if (attr2) DocumentPosition.CONTAINED_BY else 0;
+    return position & ~@as(u16, contains | contained_by);
 }
 
 /// Operation: isSameNode
@@ -2484,10 +2484,6 @@ pub fn setLocalName(instance: *runtime.Instance, name: runtime.DOMString) !void 
 /// error set a function pointer needs.
 fn setNodeDocumentHook(node: *runtime.Instance, document: ?*runtime.Instance) dom_module.node_document.Error!void {
     try setOwnerDocument(node, document);
-    if (document != null) dom_module.template_contents.establish(node) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => error.InvalidStateError,
-    };
 }
 
 pub fn setOwnerDocument(instance: *runtime.Instance, doc: ?*runtime.Instance) !void {

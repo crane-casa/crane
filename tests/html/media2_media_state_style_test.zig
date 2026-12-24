@@ -17,6 +17,7 @@
 //! test releases them (a fetch still waiting on its first byte).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("module1_http_server.zig");
 
@@ -136,9 +137,9 @@ const Run = struct {
     /// (tests/AGENTS.md). The bound is a net for a page that never gets
     /// there.
     fn runUntil(self: Run, condition: []const u8) !void {
-        var turns: usize = 0;
-        while (!try self.isTrue(condition)) : (turns += 1) {
-            if (turns == 1200) {
+        const waiting: give_up.Deadline = .default();
+        while (!try self.isTrue(condition)) {
+            if (!waiting.on(condition)) {
                 std.debug.print("media2: never reached `{s}`\n", .{condition});
                 return error.TestUnexpectedResult;
             }
@@ -241,9 +242,9 @@ fn documentAbort() !void {
     );
     try run.runUntil("stage === 'fetching'");
     // The request is at the server, its answer held: the fetch is ongoing.
-    var turns: usize = 0;
-    while (run.server.count("/held.wav") == 0) : (turns += 1) {
-        if (turns == 1200) return error.TestUnexpectedResult;
+    const waiting: give_up.Deadline = .default();
+    while (run.server.count("/held.wav") == 0) {
+        if (!waiting.on("a request for /held.wav")) return error.TestUnexpectedResult;
         _ = try run.browser.runEventLoopBlocking(10);
     }
     try run.run(

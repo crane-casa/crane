@@ -49,7 +49,29 @@ test "a reference is resolved into one block too, and holds nothing of its base 
         try testing.expectEqual(@as(usize, 1), counting.allocations - counting.deallocations);
         // Its base is gone: what it says is its own.
         try testing.expectEqualStrings("https", record.scheme());
-        try testing.expect(record.path.segments.toSlice().len != 0);
-        for (record.path.segments.toSlice()) |segment| try testing.expect(std.mem.indexOfScalar(u8, segment, '/') == null);
+        var segments = record.segments();
+        var count: usize = 0;
+        while (segments.next()) |segment| : (count += 1) try testing.expect(std.mem.indexOfScalar(u8, segment, '/') == null);
+        try testing.expect(count != 0);
+    }
+}
+
+test "a list's segments are read off its text, and the text without the last one is the shortened list's" {
+    // What a record answers its path's segments with.
+    const Segments = @typeInfo(@TypeOf(url.internal.url_record.URLRecord.segments)).@"fn".return_type.?;
+    for ([_]struct { []const u8, []const []const u8 }{
+        .{ "", &.{} },
+        .{ "/", &.{""} },
+        .{ "/a", &.{"a"} },
+        .{ "/a/", &.{ "a", "" } },
+        .{ "//", &.{ "", "" } },
+        .{ "//a//b", &.{ "", "a", "", "b" } },
+    }) |row| {
+        var list: Segments = .{ .rest = row[0] };
+        for (row[1]) |segment| try testing.expectEqualStrings(segment, list.next().?);
+        try testing.expect(list.next() == null and list.next() == null);
+        var last: Segments = .{ .rest = Segments.withoutLast(row[0]) };
+        for (row[1][0..row[1].len -| 1]) |segment| try testing.expectEqualStrings(segment, last.next().?);
+        try testing.expect(last.next() == null);
     }
 }

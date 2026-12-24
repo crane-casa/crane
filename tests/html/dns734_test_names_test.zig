@@ -12,6 +12,7 @@
 //! The lookups are counted, not timed: a fast resolver hides the bug.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const engine = @import("engine");
 const browser_mod = @import("browser");
 const platform = @import("platform");
@@ -34,8 +35,8 @@ fn pageLooksItsNameUp() !void {
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML("<!doctype html><body></body>", .{ .base_url = url });
     // Until the page's icon fetch has asked for the name and ended.
-    var turns: usize = 0;
-    while (turns < 3000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the end of the icon's fetch")) {
         const asked = platform.adapter.testNameLookups().asked != before.asked;
         if (asked and !browser.event_loop.?.hasPendingWork()) break;
         _ = try browser.runEventLoopBlocking(10);

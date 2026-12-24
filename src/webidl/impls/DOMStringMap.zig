@@ -63,7 +63,12 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// attribute that makes this name, compared letter by letter: no pair is written out. Null for a name the map has not.
 pub fn direct_getter(state: *const State, name: *dom.CallText) error{AskGeneric}!?[]const u8 {
     const internal = state.own._internal orelse return error.AskGeneric;
-    const attributes = dom.element_data.of(internal.element) orelse return null;
+    return kept_direct_getter(dom.node_base.ofState(internal.element.state), name);
+}
+
+/// The same of the map that `element` keeps with no instance.
+pub inline fn kept_direct_getter(element: *const dom.NodeBase, name: *dom.CallText) error{AskGeneric}!?[]const u8 {
+    const attributes = dom.element_data.ofElement(element);
     var index: usize = 0;
     while (attributes.nameAt(index)) |attribute| : (index += 1) {
         if (!makesName(attribute.local_name, name.bytes())) continue;
@@ -100,11 +105,16 @@ fn makesName(attribute: []const u8, name: []const u8) bool {
 /// (Element.direct_setAttribute), a [CEReactions] step or an observer that would hear of it being the generic setter's.
 pub fn direct_setter(state: *const State, name: *dom.CallText, value: *dom.CallText) error{AskGeneric}!void {
     const internal = state.own._internal orelse return error.AskGeneric;
+    return kept_direct_setter(dom.node_base.ofState(internal.element.state), name, value);
+}
+
+/// The same of the map that `element` keeps with no instance.
+pub fn kept_direct_setter(element: *const dom.NodeBase, name: *dom.CallText, value: *dom.CallText) error{AskGeneric}!void {
     var attribute: dom.CallText.Kept(longest_attribute) = undefined;
     const length = writeAttributeName(name.bytes(), &attribute.room) orelse return error.AskGeneric;
     attribute.text = .about(attribute.room[0..length]);
     // Step 4 is the writer's to ask: whether the name is an attribute's.
-    return dom.element_attributes.setNamedDirectly(dom.node_base.ofState(internal.element.state), &attribute.text, value);
+    return dom.element_attributes.setNamedDirectly(@constCast(element), &attribute.text, value);
 }
 
 /// The longest attribute name made in a call: a name the binding hands a direct member is 32 bytes at most, each of them two
@@ -135,7 +145,12 @@ fn writeAttributeName(name: []const u8, room: *[longest_attribute]u8) ?usize {
 /// Per HTML spec §2.4.2.4: data-* attributes converted to camelCase.
 pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
     const internal = getInternal(instance) orelse return &[_]runtime.DOMString{};
-    const elem_internal = dom.element_data.of(internal.element) orelse return &[_]runtime.DOMString{};
+    return kept_getSupportedPropertyNames(internal.element, allocator);
+}
+
+/// The names of the map of `element`.
+pub fn kept_getSupportedPropertyNames(element: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
+    const elem_internal = dom.element_data.of(element) orelse return &[_]runtime.DOMString{};
 
     var names: std.ArrayListUnmanaged(runtime.DOMString) = .empty;
     errdefer {
@@ -213,15 +228,19 @@ fn toHyphenated(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
 /// Note: Per WebIDL spec, this is only called when the property exists (interceptor checks first).
 pub fn call_getter(instance: *runtime.Instance, name: runtime.DOMString) !runtime.DOMString {
     const internal = getInternal(instance) orelse return error.InvalidState;
+    return kept_call_getter(internal.element, name);
+}
 
+/// The same of the map of `element`: of the one it keeps with no instance (codegen held_results.zig, "Kept objects"), and of any other.
+pub fn kept_call_getter(element: *runtime.Instance, name: runtime.DOMString) anyerror!runtime.DOMString {
     // Convert camelCase name to hyphenated attribute name
-    const allocator = runtime.allocatorOf(instance);
+    const allocator = runtime.allocatorOf(element);
     const attr_name = try toHyphenated(allocator, name.asSlice());
     defer allocator.free(attr_name);
 
     // Get the attribute value from the element
     const attr_dom_str = runtime.DOMString.initInterned(attr_name);
-    const value = try interfaces.Element.call_getAttribute(internal.element, attr_dom_str);
+    const value = try interfaces.Element.call_getAttribute(element, attr_dom_str);
 
     // Return empty string if attribute doesn't exist (shouldn't happen if interceptor checks first)
     return value orelse runtime.DOMString.initEmpty();
@@ -231,7 +250,11 @@ pub fn call_getter(instance: *runtime.Instance, name: runtime.DOMString) !runtim
 /// Per HTML spec §2.4.2.4: Sets the data-* attribute with the given camelCase name.
 pub fn call_setter(instance: *runtime.Instance, name: runtime.DOMString, value: runtime.DOMString) !void {
     const internal = getInternal(instance) orelse return error.InvalidState;
+    return kept_call_setter(internal.element, name, value);
+}
 
+/// The same of the map of `element`, as `kept_call_getter`.
+pub fn kept_call_setter(element: *runtime.Instance, name: runtime.DOMString, value: runtime.DOMString) anyerror!void {
     // HTML DOMStringMap setter step 1: reject a hyphen followed by an ASCII
     // lower alpha before converting or validating the attribute name.
     // Blink DatasetDOMStringMap::SetItem checks IsValidPropertyName first.
@@ -241,7 +264,7 @@ pub fn call_setter(instance: *runtime.Instance, name: runtime.DOMString, value: 
     }
 
     // Steps 2–3: ASCII uppercase becomes hyphen + lowercase; prefix data-.
-    const allocator = runtime.allocatorOf(instance);
+    const allocator = runtime.allocatorOf(element);
     const attr_name = try toHyphenated(allocator, property);
     defer allocator.free(attr_name);
 
@@ -254,20 +277,24 @@ pub fn call_setter(instance: *runtime.Instance, name: runtime.DOMString, value: 
     // the newer spec already shipped by Firefox (golden rule 2).
     // https://github.com/whatwg/html/commit/177b8a506931a51ecaeae71d4518431ee01ce783
     // https://wpt.fyi/results/html/dom/elements/global-attributes/custom-attrs.html
-    try dom.element_attributes.set(internal.element, attr_name, value.asSlice(), .{});
+    try dom.element_attributes.set(element, attr_name, value.asSlice(), .{});
 }
 
 /// Named property deleter - WebIDL deleter void (DOMString name)
 /// Per HTML spec §2.4.2.4: Removes the data-* attribute with the given camelCase name.
 pub fn call_deleter(instance: *runtime.Instance, name: runtime.DOMString) !void {
     const internal = getInternal(instance) orelse return error.InvalidState;
+    return kept_call_deleter(internal.element, name);
+}
 
+/// The same of the map of `element`, as `kept_call_getter`.
+pub fn kept_call_deleter(element: *runtime.Instance, name: runtime.DOMString) anyerror!void {
     // Convert camelCase name to hyphenated attribute name
-    const allocator = runtime.allocatorOf(instance);
+    const allocator = runtime.allocatorOf(element);
     const attr_name = try toHyphenated(allocator, name.asSlice());
     defer allocator.free(attr_name);
 
     // Remove the attribute from the element
     const attr_dom_str = runtime.DOMString.initInterned(attr_name);
-    try interfaces.Element.call_removeAttribute(internal.element, attr_dom_str);
+    try interfaces.Element.call_removeAttribute(element, attr_dom_str);
 }

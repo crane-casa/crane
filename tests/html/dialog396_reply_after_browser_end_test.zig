@@ -10,6 +10,7 @@
 //! test takes its Reply, as the embedder's dialog would keep it.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const html = @import("html");
 const platform = @import("platform");
@@ -51,8 +52,8 @@ const Host = struct {
     answered: bool = false,
 
     fn run(self: *Host) void {
-        var waited: usize = 0;
-        while (platform.adapter.heldDialogCount(self.bp) == 0 and waited < 5_000) : (waited += 5) {
+        const waiting: give_up.Deadline = .default();
+        while (platform.adapter.heldDialogCount(self.bp) == 0 and waiting.on("a dialog to be held")) {
             std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
         }
         self.taken = platform.adapter.takeHeldDialogReply(self.bp);
@@ -133,8 +134,8 @@ fn heldAtBrowserEnd() !void {
     const pending = html.simple_dialogs.pendingOf(browser.scope) orelse return error.NoPendingPrompt;
     const Answerer = struct {
         fn run(b: *platform.BrowserPlatform, answer: html.navigation.user_prompts.DialogAnswer) void {
-            var waited: usize = 0;
-            while (platform.adapter.heldDialogCount(b) == 0 and waited < 5_000) : (waited += 5) {
+            const waiting: give_up.Deadline = .default();
+            while (platform.adapter.heldDialogCount(b) == 0 and waiting.on("a dialog to be held")) {
                 std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
             }
             _ = answer.call(true, "");

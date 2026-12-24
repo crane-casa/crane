@@ -141,9 +141,13 @@ pub const InternalResponse = struct {
     /// Initialize a new response.
     pub fn init(allocator: Allocator) !*Self {
         const response = try allocator.create(Self);
-        errdefer allocator.destroy(response);
+        response.* = .new(allocator);
+        return response;
+    }
 
-        response.* = .{
+    /// A new response, for storage that its owner has for it: `release` ends it, and never `deinit`.
+    pub fn new(allocator: Allocator) Self {
+        return .{
             .allocator = allocator,
             .url_list = .empty,
             .status_message = "",
@@ -151,12 +155,22 @@ pub const InternalResponse = struct {
             .cors_exposed_header_name_list = .empty,
             .body_info = ResponseBodyInfo.init(),
         };
-
-        return response;
     }
 
     /// Deinitialize the response.
     pub fn deinit(self: *Self) void {
+        self.release();
+        self.allocator.destroy(self);
+    }
+
+    /// Whether it has nothing that `release` would give back.
+    pub fn holdsNothing(self: *const Self) bool {
+        return self.url_list.capacity == 0 and self.status_message.len == 0 and self.header_list.entries.capacity == 0 and
+            self.cors_exposed_header_name_list.capacity == 0 and self.body == null and self.internal == null;
+    }
+
+    /// Give back what it holds, and not its own storage.
+    pub fn release(self: *Self) void {
         // Free URL list
         for (self.url_list.items) |u| {
             self.allocator.free(u);
@@ -181,8 +195,6 @@ pub const InternalResponse = struct {
         }
 
         if (self.internal) |internal| internal.deinit();
-
-        self.allocator.destroy(self);
     }
 
     /// Set the status message to an owned copy of `message`.

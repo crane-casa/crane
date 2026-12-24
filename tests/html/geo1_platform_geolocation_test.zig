@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const html = @import("html");
 const platform = @import("platform");
@@ -21,7 +22,8 @@ fn evaluateString(browser: *Browser, script: []const u8) ![]u8 {
 
 /// Spin the event loop until `condition_js` evaluates to `"true"` (up to 5 s).
 fn spinUntil(browser: *Browser, condition_js: []const u8) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("done")) {
         _ = try browser.runEventLoopBlocking(10);
         const done = try evaluateString(browser, condition_js);
         defer testing.allocator.free(done);
@@ -342,7 +344,8 @@ test "Browser teardown with pending platform requests and active watches leaks n
     try testing.expectEqualStrings("active", setup);
 
     // Let StartTasks run so requests are live in both Registry and testing GeolocationSource.
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("two watches and three requests at the source")) {
         _ = try browser.runEventLoopBlocking(10);
         if (platform.adapter.activeGeolocationWatchCount(bp) >= 2 and
             platform.adapter.pendingGeolocationRequestCount(bp) >= 3) break;

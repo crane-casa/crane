@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const platform = @import("platform");
 const fetch = @import("fetch");
 const kit = @import("kit_curl_share");
@@ -51,8 +52,8 @@ test "a Browser's connection completes a handshake that takes only X25519MLKEM76
     defer store.deinit();
 
     const code = try request(server.port, &store);
-    var waited: usize = 0;
-    while (server.count.load(.acquire) < 1 and waited < 2000) : (waited += 1) platform.sleepThread(5 * std.time.ns_per_ms);
+    const waiting: give_up.Deadline = .default();
+    while (server.count.load(.acquire) < 1 and waiting.on("server.count")) platform.sleepThread(5 * std.time.ns_per_ms);
     try testing.expectEqual(@as(u32, 1), server.count.load(.acquire));
     const report = server.reports[0];
 

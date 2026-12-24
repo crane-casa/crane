@@ -339,4 +339,47 @@ pub const NamedNodeMap = struct {
             return error.NotImplemented;
         }
     }
+
+    /// This interface's members for an object with no native half that a node
+    /// keeps (codegen held_results.zig, "Kept objects"; engines/v8
+    /// held_objects.zig): functions of the node.
+    pub const kept = struct {
+        /// The number of the kind of object this is a view of.
+        pub const kept_view = 3;
+        pub const Meta = NamedNodeMap.Meta;
+        pub const State = NamedNodeMap.State;
+        pub const implemented = NamedNodeMap.implemented;
+        pub const get_length = NamedNodeMapImpl.kept_get_length;
+        pub const call_item = NamedNodeMapImpl.kept_call_item;
+        pub const call_getNamedItem = NamedNodeMapImpl.kept_call_getNamedItem;
+        pub const call_getNamedItemNS = NamedNodeMapImpl.kept_call_getNamedItemNS;
+        pub const call_setNamedItem = runtime.CEReactions.reacting(NamedNodeMapImpl.kept_call_setNamedItem);
+        pub const call_setNamedItemNS = runtime.CEReactions.reacting(NamedNodeMapImpl.kept_call_setNamedItemNS);
+        pub const call_removeNamedItem = runtime.CEReactions.reacting(NamedNodeMapImpl.kept_call_removeNamedItem);
+        pub const call_removeNamedItemNS = runtime.CEReactions.reacting(NamedNodeMapImpl.kept_call_removeNamedItemNS);
+        pub const getSupportedPropertyNames = NamedNodeMapImpl.kept_getSupportedPropertyNames;
+        pub const direct_length = if (@hasDecl(NamedNodeMapImpl, "kept_direct_length")) NamedNodeMapImpl.kept_direct_length else {};
+        pub const direct_item = if (@hasDecl(NamedNodeMapImpl, "kept_direct_item")) NamedNodeMapImpl.kept_direct_item else {};
+        pub const direct_getNamedItem = if (@hasDecl(NamedNodeMapImpl, "kept_direct_getNamedItem")) NamedNodeMapImpl.kept_direct_getNamedItem else {};
+
+        /// WebIDL interface types: the interface each interface-typed argument
+        /// and attribute value converts to - a TypeError unless the value implements
+        /// it (function, argument index - an attribute setter's value is 0 -,
+        /// interface; a nullable, sequence or record value by its elements').
+        pub const interface_arguments = .{
+            .{ "call_setNamedItem", 0, "Attr" },
+            .{ "call_setNamedItemNS", 0, "Attr" },
+        };
+
+        /// HTML [CEReactions]: as the interface's `ce_reactions`.
+        pub const ce_reactions = .{
+            "call_setNamedItem",
+            "call_setNamedItemNS",
+            "call_removeNamedItem",
+            "call_removeNamedItemNS",
+        };
+    };
+
+    /// The views of kept objects above, each a kind of its own.
+    pub const kept_views = .{kept};
 };

@@ -402,6 +402,12 @@ pub fn invokeCallbackFunctionToResult(comptime _: []const u8, _: Context, _: *co
 pub fn constructCallbackFunctionAs(comptime R: type, comptime _: engine.ReturnOptions, _: Context, _: *const engine.CallbackFunction, _: anytype, _: std.mem.Allocator) Error!engine.Returned(R) {
     return error.NotSupported;
 }
+pub fn constructsPlainly(_: Context, _: JSValue) bool {
+    return false;
+}
+pub fn constructElement(comptime _: engine.ReturnOptions, _: Context, _: *const engine.CallbackFunction, _: *engine.ElementMaker, _: engine.ElementKeeper, _: std.mem.Allocator) Error!engine.ConstructedElement {
+    return error.NotSupported;
+}
 pub fn callUserObjectOperationAs(comptime R: type, comptime _: engine.ReturnOptions, _: Context, _: *const engine.CallbackInterface, _: []const u8, _: engine.CallbackThis, _: anytype, _: engine.ExceptionBehavior, _: std.mem.Allocator) Error!engine.Returned(R) {
     return error.NotSupported;
 }
@@ -586,6 +592,9 @@ pub fn convertToUnrestrictedDouble(_: Context, _: JSValue) Error!f64 {
     return error.NotSupported;
 }
 pub fn convertToPlatformObject(_: Context, _: JSValue) ?*Instance {
+    return null;
+}
+pub fn keptInterface(_: Context, _: JSValue) ?[]const u8 {
     return null;
 }
 pub fn convertToSequenceOfPlatformObjects(_: Context, _: JSValue, _: Allocator) Error![]*Instance {
@@ -843,6 +852,10 @@ pub fn beginNativeFrame(_: *Agent) usize {
 }
 pub fn endNativeFrame(_: *Agent, _: usize) void {}
 pub fn keepInNativeFrame(_: *Instance) bool {
+    return false;
+}
+/// Nothing is taken: the caller's still.
+pub fn keepForCall(_: Context, _: Owned) Error!bool {
     return false;
 }
 /// No engine, no collector: nothing to keep.

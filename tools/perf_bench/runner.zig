@@ -572,7 +572,7 @@ const Live = struct {
             defer self.mutex.unlock(self.io);
             const c = self.collector orelse continue;
             const r = self.memoryReading();
-            c.notePeak(r.footprint());
+            c.noteSample(&r);
         }
     }
 };

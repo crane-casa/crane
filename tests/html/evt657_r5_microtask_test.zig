@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -211,7 +212,8 @@ fn realmOf(bc: *html.BrowsingContext) ?runtime.Context {
 
 /// Turn the loop until the popup shows `path`: its realm.
 fn popupAt(browser: *Browser, comptime path: []const u8) !runtime.Context {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(path)) {
         if (popupOf(browser)) |bc| if (realmOf(bc)) |realm| {
             const there = try evaluateIn(realm, "document.readyState === 'complete' && location.pathname === '" ++ path ++ "'");
             defer testing.allocator.free(there);

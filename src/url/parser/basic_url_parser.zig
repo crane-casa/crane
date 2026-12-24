@@ -15,6 +15,7 @@ const builtin = @import("builtin");
 const invariant = @import("invariant");
 const infra = @import("infra");
 const URLRecord = @import("url_record").URLRecord;
+const Memory = @import("url_record").Memory;
 const Host = @import("host").Host;
 const Path = @import("path").Path;
 const ParserState = @import("parser_state").ParserState;
@@ -253,15 +254,15 @@ pub fn parseWithEncoding(
     encoding: *const encoding_mod.Encoding,
 ) ParseError!URLRecord {
     var record: URLRecord = undefined;
-    try parseInto(&record, allocator, input, base, encoding);
+    try parseInto(&record, .{ .allocator = allocator }, input, base, encoding);
     return record;
 }
 
-/// `parseWithEncoding`, the record written to `out`, which the caller deinits: a record is large, and each function that handed one on copied
-/// it. An error for failure, and nothing is there to deinit.
-pub fn parseInto(out: *URLRecord, allocator: std.mem.Allocator, input: []const u8, base: ?*const URLRecord, encoding: *const encoding_mod.Encoding) ParseError!void {
-    if (!try plain_url_parser.parseInto(out, allocator, input, base, isUtf8(encoding))) {
-        out.* = try parseByStates(allocator, input, base, null, null, encoding);
+/// `parseWithEncoding`, the record written to `out`, which the caller deinits, and its text to `memory`: a record is large, and each function
+/// that handed one on copied it. An error for failure, and nothing is there to deinit.
+pub fn parseInto(out: *URLRecord, memory: Memory, input: []const u8, base: ?*const URLRecord, encoding: *const encoding_mod.Encoding) ParseError!void {
+    if (!try plain_url_parser.parseInto(out, memory, input, base, isUtf8(encoding))) {
+        out.* = try parseByStates(memory.allocator, input, base, null, null, encoding);
     } else if (comptime builtin.mode == .debug) {
         errdefer out.deinit();
         try compareWithStates(input, base, encoding, out);
@@ -273,25 +274,25 @@ inline fn isUtf8(encoding: *const encoding_mod.Encoding) bool {
     return encoding == &encoding_mod.encoding.UTF_8 or encoding_mod.getOutputEncoding(encoding) == &encoding_mod.encoding.UTF_8;
 }
 
-/// The API URL parser (6.1): `url`, against the base URL that `base` is, if it is given. Its record is `out`, which the caller deinits; an
-/// error for failure, and nothing is there to deinit.
-pub fn parseAgainst(out: *URLRecord, allocator: std.mem.Allocator, url: []const u8, base: ?[]const u8) ParseError!void {
+/// The API URL parser (6.1): `url`, against the base URL that `base` is, if it is given. Its record is `out`, its text in `memory`, which the
+/// caller deinits; an error for failure, and nothing is there to deinit.
+pub fn parseAgainst(out: *URLRecord, memory: Memory, url: []const u8, base: ?[]const u8) ParseError!void {
     const utf8 = &encoding_mod.encoding.UTF_8;
     // 1. "Let parsedBase be null."
-    const text = base orelse return parseInto(out, allocator, url, null, utf8);
-    // As in plain_url_parser.zig `parseInto`: the list of the base URL's segments, without ReleaseSafe's fill of it.
+    const text = base orelse return parseInto(out, memory, url, null, utf8);
+    // As in plain_url_parser.zig `parseInto`: a list of segments, without ReleaseSafe's fill of it.
     @setRuntimeSafety(false);
     var given: Base = undefined;
-    return parseAgainstIn(&given, out, allocator, url, text, utf8);
+    return parseAgainstIn(&given, out, memory, url, text, utf8);
 }
 
-fn parseAgainstIn(given: *Base, out: *URLRecord, allocator: std.mem.Allocator, url: []const u8, base: []const u8, encoding: *const encoding_mod.Encoding) ParseError!void {
+fn parseAgainstIn(given: *Base, out: *URLRecord, memory: Memory, url: []const u8, base: []const u8, encoding: *const encoding_mod.Encoding) ParseError!void {
     // 2. "If base is non-null, then: Set parsedBase to the result of running the basic URL parser on base. If parsedBase is failure, then
     // return failure."
-    try given.init(allocator, base);
+    try given.init(memory.allocator, base);
     defer given.deinit();
     // 3. "Return the result of running the basic URL parser on url with parsedBase."
-    return parseInto(out, allocator, url, given.record(), encoding);
+    return parseInto(out, memory, url, given.record(), encoding);
 }
 
 /// A base URL parsed for one call: read off its text where it stands, if it is written as the serializer writes it, as nearly every one is.
@@ -421,15 +422,14 @@ pub fn setPart(record: *URLRecord, comptime part: SetPart, given: []const u8) Pa
         if (!made.same(&other)) invariant.fail(@src(), "a part of a URL read off its text in one pass is another than the states'");
     }
     made.blob_url_entry = record.blob_url_entry;
-    record.allocator.free(record.memory);
-    record.* = made;
+    record.replace(made);
 }
 
 /// `record` with `part` as the states make it of `given`, to `out`, of `allocator`'s memory.
 fn setByStates(out: *URLRecord, allocator: std.mem.Allocator, record: *const URLRecord, comptime part: SetPart, given: []const u8) ParseError!void {
     var pieces = record.pieces();
     switch (part) {
-        .path => pieces.path = .{ .segments = .{} },
+        .path => pieces.path = .{ .segments = &.{} },
         .query => pieces.query = "",
         .fragment => pieces.fragment = "",
     }
@@ -553,14 +553,10 @@ fn initContextFromURL(ctx: *ParserContext, url: *const URLRecord) !void {
     ctx.port = url.port;
 
     // Copy path
-    if (url.path == .opaque_path) {
+    if (url.has_opaque_path) {
         ctx.opaque_path = .empty;
-        try appendToOpaquePath(ctx, url.path.opaque_path);
-    } else {
-        for (url.path.segments.toSlice()) |segment| {
-            try ctx.path_segments.append(try ctx.allocator.dupe(u8, segment));
-        }
-    }
+        try appendToOpaquePath(ctx, url.path());
+    } else try appendSegmentsOf(ctx, url);
 
     // Copy query (unless we're overriding it)
     if (ctx.state_override != .query) {
@@ -585,9 +581,13 @@ fn applyContextToURL(ctx: *ParserContext, url: *URLRecord) !void {
     // ready. Allocation failure must leave the caller's URL valid and intact.
     var replacement = try buildURLRecord(url.allocator, ctx);
     replacement.blob_url_entry = url.blob_url_entry;
+    url.replace(replacement);
+}
 
-    url.allocator.free(url.memory);
-    url.* = replacement;
+/// The segments of `url`'s path, a list, join those of the context.
+fn appendSegmentsOf(ctx: *ParserContext, url: *const URLRecord) !void {
+    var segments = url.segments();
+    while (segments.next()) |segment| try ctx.path_segments.append(try ctx.allocator.dupe(u8, segment));
 }
 
 /// Build URLRecord from parser context: its pieces are the arena's, the record's one allocation `allocator`'s.
@@ -598,7 +598,7 @@ fn buildURLRecord(allocator: std.mem.Allocator, ctx: *ParserContext) !URLRecord 
         .password = ctx.password.items(),
         .host = ctx.host,
         .port = ctx.port,
-        .path = if (ctx.opaque_path) |op| .{ .opaque_path = op.items } else .{ .segments = .{ .items = ctx.path_segments.items() } },
+        .path = if (ctx.opaque_path) |op| .{ .opaque_path = op.items } else .{ .segments = ctx.path_segments.items() },
         .query = if (ctx.has_query) ctx.query.items() else null,
         .fragment = if (ctx.has_fragment) ctx.fragment.items() else null,
     });
@@ -784,7 +784,7 @@ fn noSchemeState(ctx: *ParserContext, c: ?u8) ParseError!void {
         // Copy base components
         try ctx.scheme.appendSlice(base.scheme());
         ctx.opaque_path = .empty;
-        try appendToOpaquePath(ctx, base.path.opaque_path);
+        try appendToOpaquePath(ctx, base.path());
         if (base.query()) |q| {
             try ctx.query.appendSlice(q);
             ctx.has_query = true;
@@ -841,9 +841,7 @@ fn relativeState(ctx: *ParserContext, c: ?u8) ParseError!void {
         if (base.host) |h| ctx.host = try h.clone(ctx.allocator);
         ctx.port = base.port;
         // Clone path
-        for (base.path.segments.toSlice()) |segment| {
-            try ctx.path_segments.append(try ctx.allocator.dupe(u8, segment));
-        }
+        try appendSegmentsOf(ctx, base);
         if (base.query()) |q| {
             try ctx.query.appendSlice(q);
             ctx.has_query = true;
@@ -867,9 +865,7 @@ fn relativeState(ctx: *ParserContext, c: ?u8) ParseError!void {
     try ctx.password.appendSlice(base.password());
     if (base.host) |h| ctx.host = try h.clone(ctx.allocator);
     ctx.port = base.port;
-    for (base.path.segments.toSlice()) |segment| {
-        try ctx.path_segments.append(try ctx.allocator.dupe(u8, segment));
-    }
+    try appendSegmentsOf(ctx, base);
     if (base.query()) |q| {
         try ctx.query.appendSlice(q);
         ctx.has_query = true;
@@ -1189,9 +1185,7 @@ fn fileState(ctx: *ParserContext, c: ?u8) ParseError!void {
         const base_scheme = base.scheme();
         if (std.mem.eql(u8, base_scheme, "file")) {
             if (base.host) |h| ctx.host = try h.clone(ctx.allocator);
-            for (base.path.segments.toSlice()) |segment| {
-                try ctx.path_segments.append(try ctx.allocator.dupe(u8, segment));
-            }
+            try appendSegmentsOf(ctx, base);
             if (base.query()) |q| {
                 try ctx.query.appendSlice(q);
                 ctx.has_query = true;
@@ -1253,12 +1247,12 @@ fn fileSlashState(ctx: *ParserContext, c: ?u8) ParseError!void {
             if (base.host) |h| ctx.host = try h.clone(ctx.allocator);
 
             const remaining_str = ctx.input[ctx.pointer..];
-            if (!windows_drive.startsWithWindowsDriveLetter(remaining_str) and
-                base.path.segments.toSlice().len > 0)
-            {
-                const first_segment = base.path.segments.toSlice()[0];
-                if (windows_drive.isNormalizedWindowsDriveLetter(first_segment)) {
-                    try ctx.path_segments.append(try ctx.allocator.dupe(u8, first_segment));
+            if (!windows_drive.startsWithWindowsDriveLetter(remaining_str)) {
+                var segments = base.segments();
+                if (segments.next()) |first_segment| {
+                    if (windows_drive.isNormalizedWindowsDriveLetter(first_segment)) {
+                        try ctx.path_segments.append(try ctx.allocator.dupe(u8, first_segment));
+                    }
                 }
             }
         }

@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -49,8 +50,8 @@ fn truthy(browser: *browser_mod.Browser, source: []const u8) !bool {
 }
 
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         try loop_settle.settle(browser);
     }
@@ -83,6 +84,7 @@ test "evt657 r4: a document that takes a destroyed one's address is asked about 
     var reused = false;
     var i: usize = 0;
     var source: [256]u8 = undefined;
+    // counted wait: a round is a document, until one takes the address of another.
     while (i < 60 and !reused) : (i += 1) {
         const document = try instanceOf(browser, "frame.contentDocument");
         const generation = runtime.SlabAllocator.generationOf(document);

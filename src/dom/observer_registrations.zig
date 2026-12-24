@@ -38,19 +38,19 @@ pub const Implementation = struct {
     /// `generation`) has been appended to `node`'s list: "remove" step 15.
     /// The observer remembers the node, to take it off again.
     transient_added: *const fn (observer: *runtime.Instance, generation: u64, node: *runtime.Instance) void,
-    /// "Notify mutation observers" step 6.3 for `observer`: remove all its
-    /// transient registered observers from the nodes that list them.
-    remove_transients: *const fn (observer: *runtime.Instance) void,
     /// `observer`'s record queue, in its state; null for one that observes
     /// nothing and holds no record.
     record_queue: *const fn (observer: *runtime.Instance) ?*RecordQueue,
     /// `observer`'s creation index (DOM 4.3), which "notify mutation
     /// observers" step 2 sorts by.
     creation_index: *const fn (observer: *runtime.Instance) u64,
-    /// "Notify mutation observers" step 6.4: invoke `observer`'s callback
-    /// with « `records`, `observer` », and "report" what it throws. The
-    /// records are taken: wrapped, they are the wrapper cache's.
-    invoke_callback: *const fn (observer: *runtime.Instance, records: []const *runtime.Instance) anyerror!void,
+    /// "Notify mutation observers" steps 6.1 to 6.4 for `observer`, whom the
+    /// caller keeps until they are done: empty its record queue, remove all
+    /// its transient registered observers from the nodes that list them, and,
+    /// for records there were, invoke its callback with « records, `observer` »
+    /// and "report" what it throws. The records go on every path, failure
+    /// included: wrapped, they are the wrapper cache's; not, they are freed.
+    notify: *const fn (observer: *runtime.Instance) anyerror!void,
 };
 
 /// A MutationObserver's record queue (DOM 4.3.1: "a record queue, which is a
@@ -130,13 +130,6 @@ pub fn transientAdded(observer: *runtime.Instance, generation: u64, node: *runti
     impl.transient_added(observer, generation, node);
 }
 
-/// "Notify mutation observers" step 6.3: remove all transient registered
-/// observers whose observer is `observer`.
-pub fn removeTransients(observer: *runtime.Instance) void {
-    const impl = implementation.get() orelse return;
-    impl.remove_transients(observer);
-}
-
 /// `observer`'s record queue; null when it has none now (it observes nothing
 /// and holds no record), and before MutationObserver has installed its steps,
 /// when no observer can exist. Good until script runs: a disconnect() frees
@@ -153,9 +146,9 @@ pub fn creationIndexOf(observer: *runtime.Instance) u64 {
     return impl.creation_index(observer);
 }
 
-/// "Notify mutation observers" step 6.4 for `observer`: see
-/// `Implementation.invoke_callback`.
-pub fn invokeCallback(observer: *runtime.Instance, records: []const *runtime.Instance) !void {
+/// "Notify mutation observers" steps 6.1 to 6.4 for `observer`: see
+/// `Implementation.notify`.
+pub inline fn notify(observer: *runtime.Instance) !void {
     const impl = implementation.get() orelse return error.NotSupported;
-    return impl.invoke_callback(observer, records);
+    return impl.notify(observer);
 }

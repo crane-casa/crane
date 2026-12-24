@@ -59,6 +59,9 @@ pub const Mark = struct {
     /// end: the warm-up the page ran before its begin mark (harness.js:
     /// `runs` untimed runs, `ms` from the first's start to the last's end).
     warmup: ?MarkWarmup = null,
+    /// end: the page ran each run as a task of its own and emptied its loop
+    /// before both marks (`journal.Record.own_tasks`).
+    own_tasks: ?bool = null,
     /// mcp (an `mcp` page's run, harness.js `perf.mcp`): the MCP tool the
     /// runner calls `ops` times, and its arguments, a JSON object's text.
     tool: []const u8 = "",
@@ -109,6 +112,8 @@ const Pending = struct {
     begin: proc.Reading,
     footprint_start: u64,
     peak: u64,
+    /// The same of `Reading.held`; null when the begin mark's did not say.
+    held_peak: ?u64,
     /// The set's high-water interval was started again at this begin mark:
     /// the end reading's `peakInterval` is this workload's.
     hw: bool = false,
@@ -168,6 +173,8 @@ pub const Collector = struct {
     pending: ?*Pending = null,
     /// The most the sampler saw over the whole launch.
     peak_run: u64 = 0,
+    /// The same of the most the set can hold (`Reading.held`).
+    held_run: u64 = 0,
     chain_wall: std.ArrayList(f64) = .empty,
     chain_series: std.ArrayList(u64) = .empty,
     /// A chain's readings at its first step mark and at its latest (#692).
@@ -214,6 +221,24 @@ pub const Collector = struct {
         };
     }
 
+    /// What the sampler read between two marks.
+    pub fn noteSample(self: *Collector, reading: *const proc.Reading) void {
+        self.notePeak(reading.footprint());
+        const held = reading.held() orelse return;
+        self.held_run = @max(self.held_run, held);
+        if (self.pending) |p| if (p.held_peak) |*peak| {
+            peak.* = @max(peak.*, held);
+        };
+    }
+
+    /// The most the set can hold (journal.zig `Held`), at a workload's end or
+    /// a page's done mark and over the span `peak` was gathered in; null when
+    /// the host does not say.
+    fn heldOf(reading: *const proc.Reading, peak: ?u64, footprint_peak: u64) ?journal.Held {
+        const end = reading.held() orelse return null;
+        return .{ .end = end, .peak = @max(peak orelse return null, @max(end, footprint_peak)) };
+    }
+
     /// A footprint the sampler read.
     pub fn notePeak(self: *Collector, footprint: u64) void {
         if (footprint > self.peak_run) self.peak_run = footprint;
@@ -235,7 +260,7 @@ pub const Collector = struct {
     /// One mark, `at_ms` after launch, with the reading taken when it came.
     pub fn onMark(self: *Collector, mark: Mark, at_ms: f64, reading: *const proc.Reading) !void {
         const footprint = reading.footprint();
-        self.notePeak(footprint);
+        self.noteSample(reading);
         const t = mark.type;
         if (std.mem.eql(u8, t, "loaded")) {
             self.loads += 1;
@@ -247,7 +272,7 @@ pub const Collector = struct {
             self.last_collected = null;
             if (!self.listed(mark.workload)) return self.note("begin of an unlisted workload: {s}", .{mark.workload});
             const p = try self.arena.create(Pending);
-            p.* = .{ .workload = try self.arena.dupe(u8, mark.workload), .begin = reading.*, .footprint_start = footprint, .peak = footprint, .hw = self.hw_armed };
+            p.* = .{ .workload = try self.arena.dupe(u8, mark.workload), .begin = reading.*, .footprint_start = footprint, .peak = footprint, .held_peak = reading.held(), .hw = self.hw_armed };
             self.hw_armed = false;
             self.pending = p;
         } else if (std.mem.eql(u8, t, "end")) {
@@ -265,14 +290,17 @@ pub const Collector = struct {
                 .runs = wu.runs,
                 .ms = wu.ms,
             };
+            r.own_tasks = mark.own_tasks;
             const sampled = @max(p.peak, @max(footprint, p.footprint_start));
+            const marked = if (p.hw) highWater(reading.peakInterval(), sampled) else null;
             r.memory = .{
                 .footprint_start = p.footprint_start,
                 .footprint_end = footprint,
                 .footprint_peak = sampled,
                 .resident_end = reading.resident(),
                 .processes = @intCast(reading.count),
-                .footprint_peak_hw = if (p.hw) highWater(reading.peakInterval(), sampled) else null,
+                .footprint_peak_hw = marked,
+                .held = heldOf(reading, p.held_peak, marked orelse sampled),
             };
             if (r.wall_ms.len == 0 or r.ops == 0) {
                 r.status = .@"error";
@@ -291,7 +319,7 @@ pub const Collector = struct {
         } else if (std.mem.eql(u8, t, "before")) {
             if (self.page.kind != .retained or !self.listed(mark.workload)) return self.note("before of a workload that is not this retained page's: {s}", .{mark.workload});
             const p = try self.arena.create(Pending);
-            p.* = .{ .workload = try self.arena.dupe(u8, mark.workload), .begin = reading.*, .footprint_start = footprint, .peak = footprint };
+            p.* = .{ .workload = try self.arena.dupe(u8, mark.workload), .begin = reading.*, .footprint_start = footprint, .peak = footprint, .held_peak = reading.held() };
             self.pending = p;
             self.before = .{ .gc = try self.arena.dupe(u8, mark.gc), .js_heap = mark.js_heap };
         } else if (std.mem.eql(u8, t, "after")) {
@@ -360,7 +388,10 @@ pub const Collector = struct {
                 i -= 1;
                 const r = &self.records.items[i];
                 if (!std.mem.eql(u8, r.workload, mark.workload)) continue;
-                if (r.memory) |*m| m.footprint_settled = footprint;
+                if (r.memory) |*m| {
+                    m.footprint_settled = footprint;
+                    if (m.held) |*h| h.settled = reading.held();
+                }
                 break;
             }
         } else if (std.mem.eql(u8, t, "collected")) {
@@ -375,6 +406,7 @@ pub const Collector = struct {
                 if (!std.mem.eql(u8, r.workload, mark.workload)) continue;
                 if (r.memory) |*m| {
                     m.footprint_collected = footprint;
+                    if (m.held) |*h| h.collected = reading.held();
                     self.last_collected = footprint;
                 }
                 break;
@@ -442,7 +474,8 @@ pub const Collector = struct {
         const loaded = self.loaded_reading orelse return;
         var r = self.record(workload, .idle);
         const end = settled.footprint();
-        self.notePeak(end);
+        self.noteSample(settled);
+        const marked = highWater(settled.peakLifetime(), @max(self.peak_run, @max(end, loaded.footprint())));
         r.memory = .{
             .footprint_start = loaded.footprint(),
             .footprint_end = end,
@@ -450,7 +483,8 @@ pub const Collector = struct {
             .resident_end = settled.resident(),
             .processes = @intCast(settled.count),
             // The launch's: each process's mark since it started.
-            .footprint_peak_hw = highWater(settled.peakLifetime(), @max(self.peak_run, @max(end, loaded.footprint()))),
+            .footprint_peak_hw = marked,
+            .held = heldOf(settled, self.held_run, marked orelse self.peak_run),
         };
         try self.records.append(self.arena, r);
         try self.startup(workload);
@@ -464,19 +498,28 @@ pub const Collector = struct {
         const stem = std.fs.path.stem(self.base.page);
         var r = self.record(try std.fmt.allocPrint(self.arena, "page.{s}", .{stem}), .idle);
         const end = done.footprint();
+        const marked = highWater(done.peakLifetime(), @max(self.peak_run, @max(end, loaded.footprint())));
         r.memory = .{
             .footprint_start = loaded.footprint(),
             .footprint_end = end,
             .footprint_peak = @max(self.peak_run, @max(end, loaded.footprint())),
             .resident_end = done.resident(),
             .processes = @intCast(done.count),
-            .footprint_peak_hw = highWater(done.peakLifetime(), @max(self.peak_run, @max(end, loaded.footprint()))),
+            .footprint_peak_hw = marked,
             .footprint_settled = end,
             // In a collected pass the done mark follows the last workload's
             // collection with nothing run since: the page's row is collected
             // too, read at this mark like its settled figure.
             .footprint_collected = if (self.last_collected != null) end else null,
         };
+        if (heldOf(done, self.held_run, marked orelse self.peak_run)) |held| {
+            r.memory.?.held = .{ .end = held.end, .peak = held.peak, .settled = held.end, .collected = if (self.last_collected != null) held.end else null };
+        }
+        // What the whole launch retired, marks or none: where a collection
+        // lands inside one row's marks in some launches and between two rows
+        // in the others, this stands still (cost.zig, GitHub #783).
+        if (done.launchInstructions() > 0)
+            r.counters = try self.arena.dupe(journal.Counter, &.{.{ .name = journal.launch_instructions, .value = @floatFromInt(done.launchInstructions()) }});
         try self.records.append(self.arena, r);
     }
 
@@ -806,7 +849,7 @@ test "timed: the warm-up the page ran is recorded with the run's floor; a page t
     try c.onMark(.{ .type = "loaded", .load_ms = 20 }, 300, &fakeReading(9, 1_000_000, 100));
     // Honoured: 41 runs in 203.5 ms.
     try c.onMark(.{ .type = "begin", .workload = "fetch.a" }, 310, &fakeReading(9, 2_000_000, 150));
-    try c.onMark(.{ .type = "end", .workload = "fetch.a", .ops = 3, .wall_ms = &.{3.2}, .warmup = .{ .runs = 41, .ms = 203.5 } }, 330, &fakeReading(9, 12_000_000, 200));
+    try c.onMark(.{ .type = "end", .workload = "fetch.a", .ops = 3, .wall_ms = &.{3.2}, .warmup = .{ .runs = 41, .ms = 203.5 }, .own_tasks = true }, 330, &fakeReading(9, 12_000_000, 200));
     // Three runs, but not for 200 ms.
     try c.onMark(.{ .type = "begin", .workload = "fetch.b" }, 340, &fakeReading(9, 12_000_000, 200));
     try c.onMark(.{ .type = "end", .workload = "fetch.b", .ops = 3, .wall_ms = &.{4.1}, .warmup = .{ .runs = 3, .ms = 12.4 } }, 350, &fakeReading(9, 22_000_000, 200));
@@ -817,6 +860,9 @@ test "timed: the warm-up the page ran is recorded with the run's floor; a page t
     try testing.expectEqual(@as(usize, 3), rs.len);
     try testing.expectEqual(journal.Status.ok, rs[0].status);
     try testing.expectEqual(journal.Warmup{ .min_runs = 3, .min_ms = 200, .runs = 41, .ms = 203.5 }, rs[0].warmup.?);
+    // Whether its runs were tasks of their own is recorded as the page says it, and not at all where it does not.
+    try testing.expectEqual(@as(?bool, true), rs[0].own_tasks);
+    try testing.expectEqual(@as(?bool, null), rs[1].own_tasks);
     try journal.validate(rs[0]);
     try testing.expectEqual(journal.Status.@"error", rs[1].status);
     try testing.expectEqualStrings("fetch.b: the page warmed up for 3 runs in 12.4 ms, under the floor the run asked for (at least 3 runs and 200 ms)", rs[1].message.?);
@@ -842,6 +888,66 @@ fn hwReading(pid: i32, footprint: u64, interval: u64, lifetime: u64) proc.Readin
     r.usages[0].peak_interval = interval;
     r.usages[0].peak_lifetime = lifetime;
     return r;
+}
+
+fn heldReading(pid: i32, footprint: u64, reusable: ?u64) proc.Reading {
+    var r = fakeReading(pid, 1, footprint);
+    r.usages[0].reusable = reusable;
+    return r;
+}
+
+test "the most the processes can hold is read at every mark the footprint is read at, and its peak from every sample (GitHub #901)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c: Collector = .{ .arena = a, .base = test_base, .page = .{ .page = "p.html", .kind = .timed, .workloads = &.{ "dom.a", "dom.b" } } };
+    try c.onMark(.{ .type = "loaded", .load_ms = 20 }, 300, &heldReading(9, 100, 10));
+    try c.onMark(.{ .type = "begin", .workload = "dom.a" }, 310, &heldReading(9, 150, 0));
+    // The footprint falls and the reusable pages grow: of the two samples the
+    // first has the higher footprint, the second the most in all.
+    c.noteSample(&heldReading(9, 400, 0));
+    c.noteSample(&heldReading(9, 200, 260));
+    // A sample while a process ends says nothing, and loses nothing.
+    c.noteSample(&heldReading(9, 300, null));
+    try c.onMark(.{ .type = "end", .workload = "dom.a", .ops = 1, .wall_ms = &.{1.0} }, 330, &heldReading(9, 200, 200));
+    try c.onMark(.{ .type = "settled", .workload = "dom.a" }, 340, &heldReading(9, 180, 90));
+    try c.onMark(.{ .type = "collected", .workload = "dom.a", .gc = "TestUtils.gc" }, 345, &heldReading(9, 170, 20));
+    // A host that does not say at one of its marks: no figure, never a half one.
+    try c.onMark(.{ .type = "begin", .workload = "dom.b" }, 350, &heldReading(9, 150, null));
+    try c.onMark(.{ .type = "end", .workload = "dom.b", .ops = 1, .wall_ms = &.{1.0} }, 360, &heldReading(9, 160, 5));
+    try c.onMark(.{ .type = "done" }, 370, &heldReading(9, 160, 30));
+    const records = try c.finish(.done);
+    const m = records[0].memory.?;
+    try testing.expectEqual(@as(u64, 400), m.footprint_peak);
+    try testing.expectEqual(@as(?journal.Held, .{ .end = 400, .peak = 460, .settled = 270, .collected = 190 }), m.held);
+    try testing.expectEqualStrings("dom.b", records[1].workload);
+    try testing.expectEqual(@as(?journal.Held, null), records[1].memory.?.held);
+    // The page's own row: at the done mark, with the most of the whole launch.
+    try testing.expectEqualStrings("page.attributes", records[2].workload);
+    try testing.expectEqual(@as(u64, 190), records[2].memory.?.held.?.end);
+    try testing.expectEqual(@as(u64, 460), records[2].memory.?.held.?.peak);
+}
+
+test "a timed page's own row carries what its whole launch retired, where the host counts it (GitHub #783)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c: Collector = .{ .arena = a, .base = test_base, .page = .{ .page = "p.html", .kind = .timed, .workloads = &.{"dom.a"} } };
+    try c.onMark(.{ .type = "loaded", .load_ms = 20 }, 300, &fakeReading(9, 100, 100));
+    try c.onMark(.{ .type = "begin", .workload = "dom.a" }, 310, &fakeReading(9, 200, 100));
+    try c.onMark(.{ .type = "end", .workload = "dom.a", .ops = 1, .wall_ms = &.{1.0} }, 330, &fakeReading(9, 300, 100));
+    // This one process counts its own; Linux's launch counters are added.
+    var done = fakeReading(9, 400, 100);
+    done.counted.instructions = 5;
+    try c.onMark(.{ .type = "done" }, 340, &done);
+    const records = try c.finish(.done);
+    try testing.expectEqual(@as(?u64, 300), records[0].instructions);
+    try testing.expectEqual(@as(usize, 0), records[0].counters.len);
+    try testing.expectEqual(@as(usize, 1), records[1].counters.len);
+    try testing.expectEqualStrings("launch_instructions", records[1].counters[0].name);
+    try testing.expectEqual(@as(f64, 1205), records[1].counters[0].value);
+    // It is no row of its own: the page's row is a memory row, as before.
+    try testing.expectEqual(@as(?u64, null), records[1].instructions);
 }
 
 test "the kernel's high-water mark: a workload's when its interval started at its begin mark, the launch's on the page's row ([ruling tools3-2])" {

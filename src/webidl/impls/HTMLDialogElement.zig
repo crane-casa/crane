@@ -27,6 +27,8 @@ pub const InternalState = struct {
     /// The dialog's insertion and removing steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
     pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    /// (dom.plain_teardown.)
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
     allocator: std.mem.Allocator,
     owner: KeptInstance,

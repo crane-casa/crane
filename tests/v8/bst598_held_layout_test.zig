@@ -2,9 +2,11 @@
 //!
 //! A held object keeps the wrapper of the platform object it is of in its first internal field - its only one, or the first of
 //! two when that object keeps it (`element.style`) - and has no anchor, so what tells it from every other object is where the
-//! binding looks: its map's type, a CppHeap pointer that was never set, its size, and a node's own wrapper in the field. In a build with Debug modules each read is compared with the C++ API's
-//! (v8_Debug_HeldSlot); here the answers are checked as script sees them, in every build, over each kind of receiver a
-//! style member can be called on - the objects of the binding that an interceptor gives the same type included.
+//! binding looks: its map's type, a CppHeap pointer that was never set, its size, and a node's own wrapper in the field. The
+//! second field of a kept one has the number of its kind, an interface with one of the element's attributes (GitHub #945). In a
+//! build with Debug modules each read is compared with the C++ API's (v8_Debug_HeldSlot); here the answers are checked as
+//! script sees them, in every build, over each kind of receiver a style member can be called on - the objects of the binding
+//! that an interceptor gives the same type included.
 
 const std = @import("std");
 const testing = std.testing;
@@ -37,11 +39,10 @@ fn heldOf(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     _ = layout.returnNodeWrapper(info, held.slot);
 }
 
-/// Whether `this` is a held object its node keeps.
-fn isKept(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
-    const isolate = layout.isolateOf(info);
-    const held = layout.receiverHeld(isolate, info) orelse return layout.returnBool(isolate, info, false);
-    layout.returnBool(isolate, info, held.kept);
+/// The number of the kind of held object that `this` is, 0 for one that its node does not keep; -1 for any other receiver.
+fn kindOf(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const held = layout.receiverHeld(layout.isolateOf(info), info) orelse return layout.returnInteger(info, @as(i32, -1));
+    layout.returnInteger(info, @as(i32, held.kind));
 }
 
 /// What each moved constant's comparison said.
@@ -49,7 +50,7 @@ fn isKept(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
 var noticed: [moved_constants.len]bool = @splat(false);
 
 /// The constants of the read that can be a word out of place and still name memory of the heap.
-const moved_constants = [_][]const u8{ "map_object_words_offset", "internal_fields_offset" };
+const moved_constants = [_][]const u8{ "map_object_words_offset", "internal_fields_offset", "internal_field_size" };
 
 /// The held read on a layout with each of `moved_constants` a word out of place.
 fn movedHeldReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
@@ -62,7 +63,7 @@ const Install = struct {
 
     fn run(data: ?*anyopaque) void {
         const self: *Install = @ptrCast(@alignCast(data.?));
-        inline for (.{ .{ "heldOf", heldOf }, .{ "isKept", isKept } } ++ if (layout.compared) .{.{ "movedHeldReads", movedHeldReads }} else .{}) |native| {
+        inline for (.{ .{ "heldOf", heldOf }, .{ "kindOf", kindOf } } ++ if (layout.compared) .{.{ "movedHeldReads", movedHeldReads }} else .{}) |native| {
             install(native[0], native[1]) catch |err| {
                 self.failed = err;
             };
@@ -125,12 +126,15 @@ const Page = struct {
 const objects =
     \\const doc = new Document().implementation.createHTMLDocument("");
     \\const div = doc.createElement("div"), form = doc.createElement("form"), svg = doc.createElementNS("http://www.w3.org/2000/svg", "g");
-    \\const held = { div: getComputedStyle(div), form: getComputedStyle(form), svg: getComputedStyle(svg), divStyle: div.style, svgStyle: svg.style };
-    \\const of = { div, form, svg, divStyle: div, svgStyle: svg };
+    \\const computed = { div: getComputedStyle(div), form: getComputedStyle(form), svg: getComputedStyle(svg) };
+    \\const kept = { style: form.style, classes: form.classList, relations: form.relList, parts: form.part, attributes: form.attributes, data: form.dataset };
+    \\const held = { ...computed, ...kept, svgStyle: svg.style };
+    \\const of = { div, form, svg, svgStyle: svg };
+    \\for (const k in kept) of[k] = form;
     \\const others = {
     \\  plain: {}, array: [1, 2, 3], fn: () => 1, date: new Date(0), map: new Map(), url: new URL("https://bst598.test/"), event: new Event("x"),
     \\  // Interceptors, as a held object has: V8 gives each the same type.
-    \\  collection: div.children, tokens: div.classList, form, select: doc.createElement("select"), doc,
+    \\  collection: div.children, tokens: doc.createElement("output").htmlFor, form, select: doc.createElement("select"), doc,
     \\  before: getComputedStyle(div, "::before"), none: getComputedStyle(div, "::nope"),
     \\  proxied: new Proxy(held.div, {}), heir: Object.create(held.div), proto: CSSStyleProperties.prototype, base: CSSStyleDeclaration.prototype,
     \\  named: Object.getPrototypeOf(Window.prototype), global: globalThis, location: globalThis.location,
@@ -145,11 +149,13 @@ test "a held object is of the node whose wrapper its field holds; every other re
     const page = try Page.open();
     defer page.close();
     try page.expectOk(objects ++
-        \\for (const k in held) if (heldOf.call(held[k]) !== of[k] || isKept.call(held[k]) !== k.endsWith("Style")) wrong.push(k);
-        \\for (const k in others) if (heldOf.call(others[k]) !== undefined || isKept.call(others[k])) wrong.push(k);
+        \\for (const k in held) if (heldOf.call(held[k]) !== of[k] || (kindOf.call(held[k]) === 0) !== k in computed) wrong.push(k + " of kind " + kindOf.call(held[k]));
+        \\// Each attribute's are of a kind of their own, whichever element they are of.
+        \\if (new Set(Object.values(kept).map((o) => kindOf.call(o))).size !== 6 || kindOf.call(held.svgStyle) !== kindOf.call(kept.style)) wrong.push("the kinds");
+        \\for (const k in others) if (heldOf.call(others[k]) !== undefined || kindOf.call(others[k]) !== -1) wrong.push(k);
         \\for (const r of [undefined, null, 1, "s", true, Symbol("y"), 10n]) if (heldOf.call(r) !== undefined) wrong.push(String(r));
         \\// Its own properties move its map on, and leave its size.
-        \\held.div.mine = 1; Object.setPrototypeOf(held.form, null); Object.freeze(held.svg.mine = {}); held.divStyle.mine = 1;
+        \\held.div.mine = 1; Object.setPrototypeOf(held.form, null); Object.freeze(held.svg.mine = {}); held.svgStyle.mine = 1; held.classes.mine = 1;
         \\for (const k in held) if (heldOf.call(held[k]) !== of[k]) wrong.push(k + " changed");
         \\wrong.length === 0 ? "ok" : wrong.join()
     );

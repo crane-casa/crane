@@ -126,3 +126,21 @@ test "a held port refuses connections, is in use, and is given to none of 200 li
     }
     try std.testing.expectError(error.ConnectionRefused, address.connect(std.testing.io, .{ .mode = .stream }));
 }
+
+test "a client that asks a held port is never given that port as its own, and so never answers itself (GitHub #969)" {
+    // The kernel picks a client's port among thousands, so the client here is
+    // told to take it from a range of one: the port it asks for.
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const refusing = try RefusingPort.hold();
+    defer refusing.release();
+    const held: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(refusing.port()) };
+    const fd = std.c.socket(std.c.AF.INET, std.c.SOCK.STREAM | std.c.SOCK.CLOEXEC, 0);
+    try std.testing.expect(fd >= 0);
+    // IP_LOCAL_PORT_RANGE (Linux 6.3): the last port, then the first.
+    const range: u32 = @as(u32, refusing.port()) << 16 | refusing.port();
+    try std.posix.setsockopt(fd, std.posix.SOL.IP, 51, std.mem.asBytes(&range));
+    if (loopback_listener.connectFrom(.{ .handle = fd, .address = held }, held)) |stream| {
+        loopback_listener.resetClose(stream);
+        return error.AnsweredByItself;
+    } else |err| try std.testing.expectEqual(error.AddressUnavailable, err);
+}

@@ -215,6 +215,13 @@ test "the types that are plain, and the ones that are not" {
         "HTMLTableColElement",     "HTMLTableCellElement", "HTMLTableSectionElement", "HTMLTimeElement",      "HTMLUListElement",
         "HTMLTableCaptionElement", "HTMLButtonElement",    "HTMLSelectElement",       "HTMLSlotElement",      "DocumentFragment",
         "ShadowRoot",              "SVGElement",           "MathMLElement",
+        // What these have of their own is made with the first thing that is written to them (GitHub #963): a value, a load, a sheet,
+        // contents, the names of a form.
+                  "HTMLInputElement",     "HTMLTextAreaElement",
+        "HTMLOptionElement",       "HTMLOptGroupElement",  "HTMLFormElement",         "HTMLFieldSetElement",  "HTMLOutputElement",
+        "HTMLMeterElement",        "HTMLProgressElement",  "HTMLImageElement",        "HTMLSourceElement",    "HTMLCanvasElement",
+        "HTMLTemplateElement",     "HTMLStyleElement",     "HTMLMetaElement",         "HTMLBaseElement",      "HTMLDetailsElement",
+        "HTMLDialogElement",       "HTMLAreaElement",
     };
     inline for (plain) |name| {
         if (@field(interfaces, name).vtable.plain_teardown == null) {
@@ -225,11 +232,9 @@ test "the types that are plain, and the ones that are not" {
     // Each owns something of its own, or nobody has said that it does not. The last is no node at all, though its level is
     // one of a node's.
     const chained = .{
-        "Document",              "Attr",                "DocumentType",     "HTMLInputElement",  "CDATASection",
-        "ProcessingInstruction", "HTMLTemplateElement", "HTMLFormElement",  "HTMLOptionElement", "HTMLImageElement",
-        "HTMLScriptElement",     "HTMLStyleElement",    "HTMLLinkElement",  "HTMLIFrameElement", "HTMLCanvasElement",
-        "HTMLTextAreaElement",   "HTMLVideoElement",    "HTMLAudioElement", "HTMLDialogElement", "HTMLDetailsElement",
-        "HTMLObjectElement",     "EventTarget",
+        "Document",          "Attr",             "DocumentType",      "CDATASection",     "ProcessingInstruction",
+        "HTMLScriptElement", "HTMLLinkElement",  "HTMLIFrameElement", "HTMLVideoElement", "HTMLAudioElement",
+        "HTMLObjectElement", "HTMLEmbedElement", "HTMLTrackElement",  "EventTarget",
     };
     inline for (chained) |name| {
         if (@field(interfaces, name).vtable.plain_teardown != null) {
@@ -246,9 +251,9 @@ test "one word that is not blank sends its node through its chain, and no other"
     const before = page.books();
     const root = try page.element(null, "div");
 
-    // TYPE: an input's own level owns its value.
-    const input = try page.element(root, "input");
-    try expectWords(only(.type), baseOf(input));
+    // TYPE: a link's own level owns what it loads.
+    const link = try page.element(root, "link");
+    try expectWords(only(.type), baseOf(link));
     // SLOT: an engine object is bound to it. Once that is gone nothing of it is left.
     const wrapped = try page.element(root, "p");
     runtime.instance_lifecycle.markWrapped(wrapped);

@@ -28,10 +28,10 @@ const loopOf = bind621_page.loopOf;
 
 const names = core.tag_name_intern.html_tag_names;
 
-/// Names whose elements are their State alone, and names whose elements are more from the start: a value, contents, a load.
+/// Names whose elements are their State alone, and names whose elements are more from the start: an arena, a load's state.
 /// (tests/html/node650_prepared_elements_test.zig says of every name which it is.)
-const plain_names = [_][]const u8{ "div", "span", "p", "a", "b", "i", "em", "strong", "ul", "ol", "li", "h1", "section", "article", "header", "label", "code", "br", "table", "tbody", "tr", "td", "button", "select" };
-const other_names = [_][]const u8{ "input", "textarea", "form", "img", "script", "template", "canvas", "blink", "svg" };
+const plain_names = [_][]const u8{ "div", "span", "p", "a", "b", "i", "em", "strong", "ul", "ol", "li", "h1", "section", "article", "header", "label", "code", "br", "table", "tbody", "tr", "td", "button", "select", "input", "textarea", "form", "img", "template", "canvas", "option", "style", "details" };
+const other_names = [_][]const u8{ "script", "link", "video", "blink", "svg" };
 
 const Calls = struct {
     direct: i64,

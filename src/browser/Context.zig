@@ -935,33 +935,30 @@ fn startTimeoutSteps(realm: runtime.Context, ms: u64, steps: *const dom_mod.wind
 /// is on its way) or one of its steps had it already.
 fn cancelTimeoutSteps(realm: runtime.Context, key: usize) bool {
     const main = engine.mainRealmOf(realm);
-    const list = main.objects(.timeout_steps);
-    for (list.items) |item| {
-        if (@intFromPtr(item) != key) continue;
-        const record: *StepTimer = @ptrCast(@alignCast(item));
-        record.forget();
-        switch (record.state) {
-            .held => {},
-            .armed => if (main.timer) |timer| {
-                if (!timer.clearTimeout(record.native)) {
-                    // Its callback holds it: it finds it ended.
-                    record.ended = true;
-                    record.steps.dropped(record.data);
-                    return false;
-                }
-            },
-            .queued => {
+    const record: *StepTimer = @ptrFromInt(key);
+    // Not on the list: its task ran or is running, or its map was cleared -
+    // its steps had `data`, and the record may be gone. (Asked of the list's
+    // index: a page's signals are cancelled one after another as they are
+    // collected, however many of them wait.)
+    if (!main.takeObject(.timeout_steps, record)) return false;
+    switch (record.state) {
+        .held => {},
+        .armed => if (main.timer) |timer| {
+            if (!timer.clearTimeout(record.native)) {
+                // Its callback holds it: it finds it ended.
                 record.ended = true;
                 record.steps.dropped(record.data);
                 return false;
-            },
-        }
-        record.destroy();
-        return true;
+            }
+        },
+        .queued => {
+            record.ended = true;
+            record.steps.dropped(record.data);
+            return false;
+        },
     }
-    // Not on the list: its task ran or is running, or its map was cleared -
-    // its steps had `data`.
-    return false;
+    record.destroy();
+    return true;
 }
 
 /// Step 4.3 of "run steps after a timeout": the timeout completed - its

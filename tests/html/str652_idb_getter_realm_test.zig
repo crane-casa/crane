@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 
 const page_url = "https://str652.test/page.html";
@@ -71,7 +72,8 @@ test "a value of IndexedDB's is made in the realm of the getter that reads it fi
     try page.loadHTML("<!doctype html><body>", .{ .base_url = page_url });
     const started = try page.evaluateScriptToString(script, allocator);
     defer allocator.free(started);
-    const answer = for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    const answer = while (waiting.on("answer")) {
         const answer = try page.evaluateScriptToString("answer", allocator);
         if (!std.mem.eql(u8, answer, "pending")) break answer;
         allocator.free(answer);

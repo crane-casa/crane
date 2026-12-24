@@ -49,7 +49,7 @@ fn constant(comptime name: []const u8) comptime_int {
         const at = std.mem.indexOf(u8, source, key) orelse @compileError("v8_layout.h has no constant " ++ name);
         const rest = source[at + key.len ..];
         const end = std.mem.indexOfScalar(u8, rest, ',') orelse @compileError("v8_layout.h: no value for " ++ name);
-        return std.fmt.parseInt(u64, rest[0..end], 0) catch @compileError("v8_layout.h: " ++ name ++ "'s value is not an integer");
+        return std.fmt.parseInt(i128, rest[0..end], 0) catch @compileError("v8_layout.h: " ++ name ++ "'s value is not an integer");
     }
 }
 
@@ -100,6 +100,9 @@ comptime {
 pub const iterator_target_field: u32 = constant("iterator_target_field");
 pub const iterator_place_field: u32 = constant("iterator_place_field");
 
+/// How many pieces a text may be put together of, for `flatPieces`: `translate(${x}px, ${y}px)` has four or five.
+pub const most_pieces = 8;
+
 /// The reads; the adapter's are v8_layout.zig's, with nothing moved.
 pub fn Reads(comptime moved: ?Moved) type {
     return struct {
@@ -109,6 +112,9 @@ pub fn Reads(comptime moved: ?Moved) type {
                 const value = constant(name);
                 const out_of_place = if (moved) |one| std.mem.eql(u8, one.constant, name) else false;
                 if (!out_of_place) return value;
+                // The parts of a pair as each other: past the second is another object.
+                if (std.mem.eql(u8, name, "string_pair_first_offset")) return constant("string_pair_second_offset");
+                if (std.mem.eql(u8, name, "string_pair_second_offset")) return constant("string_pair_first_offset");
                 return value + (if (std.mem.endsWith(u8, name, "_index")) 1 else @sizeOf(Tagged));
             }
         }
@@ -260,6 +266,16 @@ pub fn Reads(comptime moved: ?Moved) type {
             return if (construct) frameOf(info)[receiver_index] else null;
         }
 
+        /// Whether NewTarget of the construct call `info` (`constructed`) is the object that `handle` holds: `FunctionCallbackInfo::
+        /// NewTarget`, which is in the slot before the first of the frame's others. False for an empty handle.
+        pub inline fn newTargetIs(info: *const FunctionCallbackInfo, handle: *const anyopaque) bool {
+            const location = load(usize, @intFromPtr(handle), 0);
+            const target = load(Tagged, @intFromPtr(info), @bitCast(@as(isize, placed("new_target_index") * @sizeOf(Tagged))));
+            const same = location != 0 and target == load(Tagged, location, 0);
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugNewTargetIs(info, handle) == same, @src());
+            return same;
+        }
+
         /// The map of the heap object `object`, compressed (`Internals::kHeapObjectMapOffset`): the same number for two objects
         /// whose map is one, until a full collection moves it.
         pub inline fn mapOf(object: Tagged) u32 {
@@ -381,6 +397,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             return a_slot != 0 and b_slot != 0 and load(Tagged, a_slot, 0) == load(Tagged, b_slot, 0);
         }
 
+        /// Whether the handle `value`, which is not empty, holds undefined (`Value::IsUndefined`), by its root.
+        pub inline fn isUndefined(isolate: *Isolate, value: *const ffi.Value) bool {
+            const answer = load(Tagged, load(usize, @intFromPtr(value), 0), 0) == root(isolate, "undefined");
+            if (comptime compared) agree(ffi.v8_Value_IsUndefined(@constCast(value)) == answer, @src());
+            return answer;
+        }
+
         /// Whether the heap object `value` is a String (`Internals::GetInstanceType` below `kFirstNonstringType`).
         pub inline fn isString(value: Tagged) bool {
             return instanceType(value) < constant("first_nonstring_type");
@@ -416,6 +439,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             return characters;
         }
 
+        /// `oneByteText` of what the handle `value` holds: a Global's word, or a frame's (`argumentHandle`), is its slot's
+        /// address. Null for an empty handle too. The text is V8's, until anything that can collect.
+        pub inline fn textOfHandle(value: *const ffi.Value) ?[]const u8 {
+            const slot = load(usize, @intFromPtr(value), 0);
+            return if (slot != 0) oneByteText(slot) else null;
+        }
+
         /// The String in the slot at `slot` is `text`, one byte a character: past ASCII the API writes two, which nothing here compares.
         fn debugIsText(slot: usize, text: []const u8) bool {
             var word = slot;
@@ -433,6 +463,41 @@ pub fn Reads(comptime moved: ?Moved) type {
             comptime std.debug.assert(std.math.isPowerOfTwo(constant("first_nonstring_type")));
             const told_by: u16 = comptime ~@as(u16, constant("first_nonstring_type") - 1) | placed("string_representation_mask");
             return instanceType(value) & told_by == placed("string_sequential_one_byte");
+        }
+
+        /// The pieces of the heap object `value` when it is a String that is others, one behind the other (v8_layout.h,
+        /// `string_pair_*`), as `a + b + c` leaves it: a pair whose second half is flat, and whose first half is flat or
+        /// such a pair again. In order, at the end of `room`; each flat and one-byte by its own map, so that `flatLength` and
+        /// `flatCharacters` read it, before anything that can collect. The second of two is empty in one that V8 has put
+        /// together since. Null for any other value: one with more pieces than there is room for, or with a second half that
+        /// is no flat text, is V8's to read.
+        pub inline fn flatPieces(value: Tagged, room: *[most_pieces]Tagged) ?[]const Tagged {
+            if (!isPair(value)) return null;
+            var at = room.len;
+            var before = value;
+            while (true) {
+                const behind = taggedField(before, placed("string_pair_second_offset"));
+                if (at == 1 or !isFlatOneByte(behind)) return null;
+                at -= 1;
+                room[at] = behind;
+                before = taggedField(before, placed("string_pair_first_offset"));
+                if (isFlatOneByte(before)) break;
+                if (!isPair(before)) return null;
+            }
+            room[at - 1] = before;
+            const pieces = room[at - 1 ..];
+            // The whole has its length too. (Its text is compared where it is read: string_caches.zig, compareArgument.)
+            if (comptime compared) {
+                var length: usize = 0;
+                for (pieces) |piece| length += flatLength(piece);
+                agree(length == flatLength(value), @src());
+            }
+            return pieces;
+        }
+
+        inline fn isPair(value: Tagged) bool {
+            const told_by: u16 = comptime ~@as(u16, constant("first_nonstring_type") - 1) | placed("string_representation_mask");
+            return instanceType(value) & told_by == placed("string_pair_one_byte");
         }
 
         pub inline fn flatLength(value: Tagged) u32 {
@@ -549,8 +614,9 @@ pub fn Reads(comptime moved: ?Moved) type {
             return wrappedOf(isolate, frameOf(info)[receiver_index]);
         }
 
-        /// What a held object (held_objects.zig) is: the wrapper slot of the node it is of, and whether that node keeps it.
-        pub const Held = struct { slot: *NodeSlot, kept: bool };
+        /// What a held object (held_objects.zig) is: the wrapper slot of the node it is of, and the number of its kind, 0 for one
+        /// that the node does not keep.
+        pub const Held = struct { slot: *NodeSlot, kind: u8 };
 
         /// What `this` is, when it is a held object; null for any other receiver.
         pub inline fn receiverHeld(isolate: *Isolate, info: *const FunctionCallbackInfo) ?Held {
@@ -559,7 +625,8 @@ pub fn Reads(comptime moved: ?Moved) type {
 
         /// What the heap object `object` is, when it is a held object: an API object whose template has an interceptor and
         /// one internal field - or two, of a kept one - which no anchor wraps, and whose first field holds a node's own
-        /// wrapper (`Object::GetInternalField`). Null for any other object.
+        /// wrapper (`Object::GetInternalField`). Null for any other object. A kept one's second field is a Smi, whose low bits
+        /// are the number of its kind (v8_wrapper.cpp setKeptField).
         ///
         /// Each test makes the next read lawful. The type: only an API object keeps a CppHeap pointer where one is read. No
         /// CppHeap pointer (Object::Wrap was never called): no other object of ours with an interceptor is without one but
@@ -574,12 +641,15 @@ pub fn Reads(comptime moved: ?Moved) type {
                 if (!kept and words != comptime wordsWithFields(1)) break :held null;
                 const field = taggedField(object, placed("internal_fields_offset"));
                 if (!isHeapObject(field)) break :held null;
-                break :held .{ .slot = nodeSlotOf(isolate, field) orelse break :held null, .kept = kept };
+                const slot = nodeSlotOf(isolate, field) orelse break :held null;
+                if (!kept) break :held .{ .slot = slot, .kind = 0 };
+                const second = load(u32, object, placed("internal_fields_offset") + placed("internal_field_size") - heap_object_tag);
+                break :held .{ .slot = slot, .kind = @as(@Int(.unsigned, ffi.kept_kind_bits), @truncate(second >> smi_shift)) };
             };
             if (comptime compared) {
-                var kept = false;
-                agree(ffi.v8_Debug_HeldSlot(isolate, object, &kept) == @as(?*anyopaque, if (held) |is| is.slot else null), @src());
-                agree(kept == (held != null and held.?.kept), @src());
+                var kind: u32 = 0;
+                agree(ffi.v8_Debug_HeldSlot(isolate, object, &kind) == @as(?*anyopaque, if (held) |is| is.slot else null), @src());
+                agree(kind == if (held) |is| is.kind else 0, @src());
             }
             return held;
         }
@@ -728,6 +798,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             const slot = nodeSlotOfEntry(ownEntry(isolate, holder));
             if (comptime compared) agree(ffi.v8_Debug_NodeSlot(isolate, holder) == @as(?*anyopaque, slot), @src());
             return slot;
+        }
+
+        /// The wrapper slot of the node that the holder is a kept object of (held_objects.zig), for an interceptor of such
+        /// objects' own template.
+        pub inline fn holderKeptSlot(isolate: *Isolate, info: *const PropertyCallbackInfo) ?*NodeSlot {
+            const held = heldOf(isolate, holderOf(info)) orelse return null;
+            return if (held.kind != 0) held.slot else null;
         }
 
         /// The String a named interceptor is asked about: `property` is its `Local<Name>`, whose one word is the address of the

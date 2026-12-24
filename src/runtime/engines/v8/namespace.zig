@@ -836,7 +836,17 @@ pub fn V8Namespace(comptime Namespace: type) type {
                 }
             };
 
-            return Wrapper.callback;
+            // An operation that needs no more than its arguments is answered of them (codegen direct_members.zig
+            // `of_namespaces`; GitHub #971), and the callback above is for what that leaves: another count of
+            // arguments - another overload - or a value whose conversion can run script.
+            const direct_name = "direct_" ++ method.zig_name["call_".len..];
+            // hasdecl: a generated namespace (namespaces/CSS.zig) - codegen writes the pub declaration for each operation of `of_namespaces`, and for no other
+            if (comptime !@hasDecl(Namespace, direct_name)) return Wrapper.callback;
+            return struct {
+                fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    return @import("direct_members.zig").answerWithNoObject(@field(Namespace, direct_name), info, Wrapper.callback);
+                }
+            }.callback;
         }
 
         /// Parameter `param_index` of `zig_name`'s conversion steps from the

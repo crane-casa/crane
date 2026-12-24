@@ -6,6 +6,7 @@
 //! Browser with no profile directory starts with an empty cache, as before.
 //! Writes still queued when the first Browser ends are flushed then.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("hc1_http_server.zig");
 
@@ -24,7 +25,8 @@ fn evaluate(browser: *Browser, source: []const u8) ![]u8 {
 fn runInPage(browser: *Browser, comptime body: []const u8) ![]u8 {
     const launch = "globalThis.answer = 'pending'; (async () => {" ++ body ++ "})().then(r => { answer = String(r); }, e => { answer = 'threw:' + e; }); 'ok'";
     browser.allocator.free(try evaluate(browser, launch));
-    for (0..1000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("globalThis.answer")) {
         const answer = try evaluate(browser, "globalThis.answer");
         if (!std.mem.eql(u8, answer, "pending")) return answer;
         browser.allocator.free(answer);

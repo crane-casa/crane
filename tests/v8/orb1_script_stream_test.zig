@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const test_process = @import("test_process.zig");
 const protocol = @import("engine");
 const v8 = @import("v8");
@@ -38,8 +39,8 @@ fn newAgent() !*protocol.Agent {
 /// The stream's state once it is no longer `.parsing`, or `.parsing` after
 /// five seconds.
 fn settled(stream: *protocol.ScriptStream) protocol.ScriptStreamState {
-    var waited: usize = 0;
-    while (waited < 5000) : (waited += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the end of the parse")) {
         const state = protocol.scriptStreamState(stream);
         if (state != .parsing) return state;
         std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};
@@ -50,8 +51,8 @@ fn settled(stream: *protocol.ScriptStream) protocol.ScriptStreamState {
 /// The agent's turn until no stream of the process holds a slot, for at most
 /// five seconds; whether none does.
 fn reaped(agent: *protocol.Agent) bool {
-    var waited: usize = 0;
-    while (waited < 5000) : (waited += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("no stream to hold a slot")) {
         _ = protocol.runEngineTasks(agent);
         if (script_stream.slotsInUse() == 0) return true;
         std.Io.sleep(testing.io, .fromMilliseconds(1), .awake) catch {};

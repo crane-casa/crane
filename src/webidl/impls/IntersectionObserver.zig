@@ -443,7 +443,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance) anye
     // An observer that could not be kept observes nothing (lane traceerr1):
     // its registrations would outlive its wrapper's collection.
     keepWhileObserving(instance, internal) catch |err| {
-        _ = internal.observations.orderedRemove(internal.observations.len - 1);
+        endObservation(internal, internal.observations.len - 1);
         holdWhileObserving(instance, internal);
         return err;
     };
@@ -473,11 +473,16 @@ pub fn call_unobserve(instance: *runtime.Instance, target: *runtime.Instance) an
     //    present.
     for (internal.observations.items(), 0..) |obs, i| {
         if (obs.target.instance == target) {
-            _ = internal.observations.orderedRemove(i);
+            endObservation(internal, i);
             break;
         }
     }
     holdWhileObserving(instance, internal);
+}
+
+/// The registration at `i` ends, and its target hears that it does.
+fn endObservation(internal: *InternalState, i: usize) void {
+    @import("dom").intersection_targets.noteUnobserved(internal.observations.orderedRemove(i).target);
 }
 
 /// Operation: disconnect
@@ -489,6 +494,7 @@ pub fn call_disconnect(instance: *runtime.Instance) anyerror!void {
 
     // For each target in this's [[ObservationTargets]]: 1. remove the
     // registration from target; 2. remove target from [[ObservationTargets]].
+    for (internal.observations.items()) |obs| @import("dom").intersection_targets.noteUnobserved(obs.target);
     internal.observations.len = 0;
 
     // Clear queued entries
@@ -497,6 +503,24 @@ pub fn call_disconnect(instance: *runtime.Instance) anyerror!void {
     }
     internal.queued_entries.clearAndFree(runtime.allocatorOf(instance));
     holdWhileObserving(instance, internal);
+}
+
+// The same as direct members (codegen/direct_members.zig), of an element. One that fails has left what it found, and the
+// generic call says why; entries that wait for the page are the generic disconnect()'s to free.
+
+pub fn direct_observe(observer: @import("dom").ToWrite(State), target: *@import("dom").NodeBase) error{AskGeneric}!void {
+    if (target.node_type != @import("dom").NodeBase.ELEMENT_NODE) return error.AskGeneric;
+    call_observe(observer.instance, target.instance()) catch return error.AskGeneric;
+}
+
+pub fn direct_unobserve(observer: @import("dom").ToWrite(State), target: *@import("dom").NodeBase) error{AskGeneric}!void {
+    if (target.node_type != @import("dom").NodeBase.ELEMENT_NODE) return error.AskGeneric;
+    call_unobserve(observer.instance, target.instance()) catch return error.AskGeneric;
+}
+
+pub fn direct_disconnect(observer: @import("dom").ToWrite(State)) error{AskGeneric}!void {
+    if (getInternal(observer.instance).queued_entries.items.len != 0) return error.AskGeneric;
+    call_disconnect(observer.instance) catch return error.AskGeneric;
 }
 
 /// Operation: takeRecords
@@ -735,6 +759,9 @@ fn updateIntersectionObservationsStep(document: *runtime.Instance, frame: @impor
         if (internal.queued_entries.items.len > 0) queued = true;
         listWhileActive(held.observer, internal);
     }
+    // What a change has to be news to (html.layout_reads.boxesMoved). No
+    // script ran in between: the callbacks are the task's.
+    for (observers) |held| if (held.live()) |internal| @import("html").layout_reads.askedOf(internal.observations.items());
     // "Queue an IntersectionObserverEntry" step 3, once for the step's
     // entries: queue an intersection observer task for document.
     if (queued) queueIntersectionObserverTask(document);

@@ -85,6 +85,13 @@ pub fn keepForCall(isolate: *v8.Isolate, handle: *v8.Value) error{OutOfMemory}!v
     try storage.call_roots.keep(storage.allocator, handle);
 }
 
+/// Whether a frame is on the agent's stack, to keep what `keepForCall` is
+/// given.
+pub fn hasFrame(isolate: *v8.Isolate) bool {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
+    return storage.call_roots.frames != 0;
+}
+
 /// THE HAND-OFF ROOTS (isolate_templates.CallRoots; lane wedge1, GitHub
 /// #604, [ruling wedge1-2]): `handle`, the Global a native-to-script call
 /// made of `instance`'s wrapper for its `this` or an argument, stays alive
@@ -177,9 +184,10 @@ pub inline fn enterCallback(realm: runtime.Context) Callback {
 
 /// Where the callback begins in its Browser's allocation order
 /// (DeferredTeardown.Callbacks.entry_generation): the realm's slab's next
-/// generation now - every object made from here on carries one at or above
-/// it - and that slab; nothing known, so nothing fresh, for a realm with no
-/// scope.
+/// generation now - an object that carries one at or above it was made from
+/// here on (SlabAllocator.generationNow says which were and carry a lower
+/// one) - and that slab; nothing known, so nothing fresh, for a realm with
+/// no scope.
 fn entryOf(realm: runtime.Context) DeferredTeardown.Entry {
     const scope = realm.browserScope() orelse return .{};
     return .{ .slab = &scope.slab, .generation = scope.slab.generationNow() };

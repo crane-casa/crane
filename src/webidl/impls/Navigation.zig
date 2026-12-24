@@ -1230,10 +1230,7 @@ fn applyActivationRecord(internal: *InternalState, s: navigation_entries.Scope, 
 /// entry it was loaded with - its document state's first - and its type
 /// "replace".
 fn hostActivation(internal: *InternalState, s: navigation_entries.Scope, current: *const joint_history.Entry) ?*runtime.Instance {
-    var first: *const joint_history.Entry = current;
-    for (s.history.entries.items) |*entry| {
-        if (entry.navigable == s.navigable.id and entry.document_state == current.document_state and entry.step < first.step) first = entry;
-    }
+    const first = s.history.firstEntryOf(current.document_state) orelse current;
     var snapshot = s.history.snapshot(first) catch return null;
     defer snapshot.deinit(s.history.allocator);
     const entry = activatedEntry(internal, s, &snapshot) orelse return null;
