@@ -865,8 +865,9 @@ pub const Contents = struct {
         folded_names: std.ArrayList([]const u8) = .empty,
         /// Debug builds: the rules filed under a key their subject
         /// compound's :is() or :where() arguments share (`sharedArgumentKey`),
-        /// which style resolution checks match no element without that key
-        /// (engine.checkArgumentKeyed).
+        /// or under the types of its arguments (`argumentTypes`), one entry
+        /// after the other: style resolution checks that they match no element
+        /// without the key, or without any of them (engine.checkArgumentKeyed).
         argument_keyed: if (builtin.mode == .debug) std.ArrayList(ArgumentKeyed) else void = if (builtin.mode == .debug) .empty else {},
 
         pub const ArgumentKeyed = struct { index: u32, key: BucketKey, generated: bool };
@@ -1694,8 +1695,11 @@ const Filing = struct {
             const key: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), value: []const u8 } =
                 if (id) |k| .{ .map = &g.id, .value = try contents.nameKey(k) } else if (class) |k| .{ .map = &g.class, .value = try contents.nameKey(k) } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
             const found = key orelse {
-                const shared = sharedArgumentKey(&complex.compound) orelse return g.universal.append(a, index);
-                return fileByArgumentKey(contents, index, shared, true);
+                if (sharedArgumentKey(&complex.compound)) |shared| return fileByArgumentKey(contents, index, shared, true);
+                const types = argumentTypes(&complex.compound);
+                if (types.len == 0) return g.universal.append(a, index);
+                for (types.items[0..types.len]) |each| try fileByArgumentKey(contents, index, each, true);
+                return;
             };
             const slot = try found.map.getOrPut(a, found.value);
             if (!slot.found_existing) slot.value_ptr.* = .empty;
@@ -1739,6 +1743,11 @@ const Filing = struct {
             if (sharedArgumentKey(&complex.compound)) |shared| return fileByArgumentKey(contents, index, shared, false);
             if (has_link) return b.link.append(a, index);
             if (has_heading) return b.heading.append(a, index);
+            const types = argumentTypes(&complex.compound);
+            if (types.len != 0) {
+                for (types.items[0..types.len]) |each| try fileByArgumentKey(contents, index, each, false);
+                return;
+            }
             if (rule.scope == null) rule.cover = Cover.needsOf(&complex.compound, null, "");
             return b.universal.append(a, index);
         };
@@ -1752,8 +1761,9 @@ const Filing = struct {
     }
 
     /// File rule `index` under `key`, a key its subject compound's :is() or
-    /// :where() arguments share: with the element rules, or with the
-    /// ::before, ::after and ::marker rules (`generated`).
+    /// :where() arguments share, or the type of one of them
+    /// (`argumentTypes`): with the element rules, or with the ::before,
+    /// ::after and ::marker rules (`generated`).
     fn fileByArgumentKey(contents: *Contents, index: u32, key: BucketKey, generated: bool) Allocator.Error!void {
         const a = contents.allocator;
         const b = &contents.buckets;
@@ -1869,6 +1879,53 @@ fn sharedArgumentKey(compound: *const selector.CompoundSelector) ?BucketKey {
         else => {},
     };
     return keys.best();
+}
+
+/// The types that the arguments of one of `compound`'s top-level :is() or
+/// :where() name, each argument one, where they share no key
+/// (`sharedArgumentKey`): `:is(ul, ol)`, `:where(h1, h2.x)`. An element has one
+/// type, so a rule that is filed under each of them is met once by an element
+/// of one, and never by another, where it was asked of every element
+/// (GitHub #1086). None where an argument names no type, or there are too many.
+///
+/// Stylo files a rule under a key of each argument, of any kind; an element
+/// with two of them would meet the rule twice, which its cascade does not mind.
+fn argumentTypes(compound: *const selector.CompoundSelector) KeySet {
+    for (compound.simple_selectors) |*simple| switch (simple.*) {
+        .PseudoClass => |pseudo| switch (pseudo.kind) {
+            .Is, .Where => |list| {
+                var types: KeySet = .{};
+                if (typesOf(list, 0, &types)) return types;
+            },
+            else => {},
+        },
+        else => {},
+    };
+    return .{};
+}
+
+/// Adds to `out` a type of each argument of `list`. False where one has none, or `out` has no room for it.
+fn typesOf(list: *const selector.SelectorList, depth: u8, out: *KeySet) bool {
+    if (list.selectors.len == 0 or depth == max_argument_depth) return false;
+    for (list.selectors) |*complex| {
+        const compound = &complex.compound;
+        const found = for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .Type => |t| {
+                const key: BucketKey = .{ .kind = .tag, .value = t.lower_name };
+                out.add(key);
+                break out.has(key);
+            },
+            else => {},
+        } else for (compound.simple_selectors) |*simple| switch (simple.*) {
+            .PseudoClass => |pseudo| switch (pseudo.kind) {
+                .Is, .Where => |inner| if (typesOf(inner, depth + 1, out)) break true,
+                else => {},
+            },
+            else => {},
+        } else false;
+        if (!found) return false;
+    }
+    return true;
 }
 
 /// Adds to `out` the keys every argument of `list` names.

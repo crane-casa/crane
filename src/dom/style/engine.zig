@@ -7390,14 +7390,21 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
 
 /// Debug builds ([rulings load119-38, load119-39] (iv-c)): a rule filed
 /// under a key its subject compound's :is() or :where() arguments share
-/// (sheet.sharedArgumentKey) matches no element without that key - the
-/// elements whose candidates leave it out. A scoped rule's match needs its
-/// scoping roots, and is not checked here.
+/// (sheet.sharedArgumentKey), or under the type of each of them
+/// (sheet.argumentTypes), matches no element without that key, or without any
+/// of those - the elements whose candidates leave it out. A scoped rule's
+/// match needs its scoping roots, and is not checked here.
 fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, quirks: bool) void {
     const generated = if (pseudo) |name| sheet_mod.isGenerated(name) else false;
     if (pseudo != null and !generated) return;
-    for (contents.buckets.argument_keyed.items) |entry| {
-        if (entry.generated != generated or keys.carries(entry.key, contents.findsByName(keys, quirks))) continue;
+    const by_name = contents.findsByName(keys, quirks);
+    const filed = contents.buckets.argument_keyed.items;
+    var next: usize = 0;
+    while (next < filed.len) {
+        const entry = filed[next];
+        var carried = false;
+        while (next < filed.len and filed[next].index == entry.index) : (next += 1) carried = carried or keys.carries(filed[next].key, by_name);
+        if (entry.generated != generated or carried) continue;
         const rule = &contents.rules.items[entry.index];
         if (rule.scope != null) continue;
         var check = matcher.*;
