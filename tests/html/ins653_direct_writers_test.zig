@@ -181,7 +181,7 @@ const generic_writes = [_]Generic{
     // The attribute's own steps.
     .{ .what = "style", .write = "el.setAttribute('style', i & 1 ? 'color: red' : 'color: blue'); if (el.style.color === (i & 1 ? 'red' : 'blue')) k++;" },
     .{ .what = "an event handler", .write = "globalThis.clicked = 0; el.setAttribute('onclick', 'clicked = ' + (i + 1)); el.click(); if (clicked === i + 1) k++;" },
-    .{ .what = "name", .write = "el.setAttribute('name', 'n' + i); if (el.attributes.name.value === 'n' + i) k++;" },
+    .{ .what = "the name of a form, which its document finds by it", .setup = "globalThis.found = doc.createElement('form'); doc.body.append(found);", .write = "found.setAttribute('name', 'n' + i); if (doc['n' + i] === found && doc['n' + (i - 1)] === undefined) k++;" },
     .{ .what = "an attribute that names elements", .write = "el.ariaLabelledByElements = [span]; el.setAttribute('aria-labelledby', 'none'); if (el.ariaLabelledByElements.length === 0) k++;" },
     .{ .what = "background, a style resource", .write = "el.setAttribute('background', ''); if (el.attributes.background.value === '') k++;" },
     .{ .what = "nonce, whose step every element has", .write = "el.setAttribute('nonce', 'n' + i); if (el.nonce === 'n' + i) k++;" },

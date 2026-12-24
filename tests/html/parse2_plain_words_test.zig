@@ -215,12 +215,19 @@ test "a node a live range's boundary point is in is refused by its counts" {
 fn customElement() !void {
     const page = try h.Page.open();
     defer page.close();
+    // One of a name that nobody has defined has nothing more than its name (GitHub #1104).
     const first = try furnish(page, "'<x-y><b>x</b></x-y><p><b>y</b></p>'");
-    try expectWords(only(.flags), first, "an undefined custom element");
-    try dropped(page, 6, 1);
+    try expectWords(.empty, first, "an undefined custom element");
+    try dropped(page, 6, 0);
+    // One whose class threw, and one that has its definition.
+    try page.run("customElements.define('x-made', class extends HTMLElement {}); customElements.define('x-failed', class extends HTMLElement { constructor() { throw 1; } }); addEventListener('error', (e) => e.preventDefault());");
+    const failed = try furnish(page, "'<x-failed></x-failed><x-made></x-made>'");
+    try expectWords(Words.initMany(&.{ .flags, .rare }), failed, "an element whose class threw");
+    try expectWords(Words.initMany(&.{ .flags, .rare }), failed.next_sibling.?, "a custom element");
+    try dropped(page, 2, 2);
 }
 
-test "an element in a custom element state goes through its chain" {
+test "an element in a custom element state goes through its chain, but one that is undefined" {
     try h.onFreshThread(customElement);
 }
 

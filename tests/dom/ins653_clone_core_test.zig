@@ -242,13 +242,16 @@ test "a clone creates the elements a definition can name in tree order, and only
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
-    // <div><x-a><p><x-b></x-b></p></x-a><x-c></x-c></div>
+    // <div><x-a><p><x-b></x-b><x-nobodys></x-nobodys></p></x-a><x-c></x-c></div>
     const root = try page.element("div");
     defer drop(root);
     const a = try page.add(root, "x-a");
     const p = try page.add(a, "p");
     _ = try page.add(p, "x-b");
     _ = try page.add(root, "x-c");
+    // One that no registry has a definition of is copied from its source (GitHub #1104).
+    _ = try page.add(p, "x-nobodys");
+    for ([_][]const u8{ "x-a", "x-b", "x-c" }) |name| try dom.element_name.noteDefined(runtime.BrowserScope.ofInstance(root), name);
 
     const counting = Creates.install();
     defer counting.restore();

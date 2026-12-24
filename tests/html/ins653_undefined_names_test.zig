@@ -66,8 +66,10 @@ test "one of a name that nobody defined is made, copied and ended as any element
 
 const facts =
     \\globalThis.kind = (e) => Object.prototype.toString.call(e).slice(8, -1);
+    \\// (XML has no markup for a local name with a colon.)
+    \\globalThis.marked = (e) => { try { return e.outerHTML; } catch (error) { return error.name; } };
     \\globalThis.facts = (e, d) => [kind(e), e.constructor.name, e.namespaceURI, e.prefix, e.localName, e.tagName, e.nodeName, e.nodeType, e.ownerDocument === d, e.isConnected, e.parentNode, e.childNodes.length, e.attributes.length,
-    \\  e.shadowRoot, e.customElementRegistry === d.customElementRegistry, e.matches(':defined'), e.getRootNode() === e, e.outerHTML, Object.keys(e).length, e.tabIndex, e.hidden, e.id].join('|');
+    \\  e.shadowRoot, e.customElementRegistry === d.customElementRegistry, e.matches(':defined'), e.getRootNode() === e, marked(e), Object.keys(e).length, e.tabIndex, e.hidden, e.id].join('|');
     \\globalThis.nameOf = (f) => { try { f(); return 'nothing'; } catch (e) { return e.name; } };
     \\globalThis.odds = ['app-item', 'foo', 'x-', 'x-é', 'y--z', 'x-1.2_3', 'font-face', 'annotation-xml', 'missing-glyph', 'h7', 'svg', 'math', 'path', 'clippath', 'x:y', 'image', 'blink', 'nobr2', 'a1', 'x-' + 'long'.repeat(20)];
     \\'ok'
@@ -88,7 +90,7 @@ test "each is what the steps make of its name, in every kind of document" {
         \\    made[1].setAttribute('id', 'x'); made[1].append('text'); made[1].expando = 1;
         \\    for (const e of [made[0], made[2], d.createElement(name), made[0].cloneNode(), made[2].cloneNode(true), d.importNode(made[0])]) if (say(e) !== want) bad.push(name + ': ' + say(e) + ' and not ' + want);
         \\    const copy = made[1].cloneNode(true);
-        \\    if (copy.outerHTML !== made[1].outerHTML || copy.firstChild === made[1].firstChild || copy.expando) bad.push('a copy of ' + name + ': ' + copy.outerHTML);
+        \\    if (marked(copy) !== marked(made[1]) || copy.firstChild === made[1].firstChild || copy.expando) bad.push('a copy of ' + name + ': ' + marked(copy));
         \\  }
         \\  return bad.length ? bad.slice(0, 5).join('\n') : 'ok'; };
         \\'ok'
@@ -110,7 +112,7 @@ test "each is what the steps make of its name, in every kind of document" {
 /// What `is(what, got, want)` found wrong, and names nobody used yet.
 const helpers =
     \\globalThis.wrong = []; globalThis.is = (what, got, want) => { if (got !== want) wrong.push(what + ': [' + got + '], not [' + want + ']'); };
-    \\globalThis.count = 0; globalThis.name = () => 'y-' + count++;
+    \\globalThis.count = 0; globalThis.fresh = () => 'y-' + count++;
     \\globalThis.say = (e) => [e.constructor.name, e.localName, e.matches(':defined'), e.made ?? 'nothing'].join();
     \\globalThis.times = (f) => [f(), f(), f()].map(say).join(' '); globalThis.thrice = (s) => [s, s, s].join(' ');
     \\globalThis.bare = (n) => `HTMLElement,${n},false,nothing`; globalThis.of = (mark, n) => `${mark},${n},true,${mark}`;
@@ -124,7 +126,7 @@ test "define() ends what a document keeps for the name, and an element from befo
     try fixture.expectOk(helpers);
     try fixture.expectOk(
         \\(() => {
-        \\  const n = name(), early = [0, 1, 2].map(() => doc.createElement(n)), tree = doc.createElement('div');
+        \\  const n = fresh(), early = [0, 1, 2].map(() => doc.createElement(n)), tree = doc.createElement('div');
         \\  tree.append(early[0]); early[0].append(early[1]);
         \\  const shown = tree.cloneNode(true), loose = tree.cloneNode(true), both = (t) => [t.firstChild, t.firstChild.firstChild].map(say).join(' ');
         \\  is('before', times(() => doc.createElement(n)), thrice(bare(n)));
@@ -153,7 +155,7 @@ test "define() ends what a document keeps for the name, and an element from befo
     // A definition between two clones of one template, whose second asks nothing again that the first asked.
     try fixture.expectOk(
         \\(() => {
-        \\  const n = name(), m = name(), t = doc.createElement('template'); t.innerHTML = `<p><${n}></${n}><${m}></${m}></p>`;
+        \\  const n = fresh(), m = fresh(), t = doc.createElement('template'); t.innerHTML = `<p><${n}></${n}><${m}></${m}></p>`;
         \\  const copy = () => doc.importNode(t.content, true).firstChild, both = (p) => [...p.children].map(say).join(' ');
         \\  is('imported', [copy(), copy()].map(both).join(' '), [bare(n), bare(m), bare(n), bare(m)].join(' '));
         \\  customElements.define(m, class D extends HTMLElement { made = 'D'; });
@@ -170,15 +172,15 @@ test "define() ends what a document keeps for the name, and an element from befo
     // define() from a class that a createElement runs, and from the getter that define() asks: the call that is under way makes what it is to.
     try fixture.expectOk(
         \\(() => {
-        \\  const n = name(), m = name(); is('before', times(() => doc.createElement(m)), thrice(bare(m)));
+        \\  const n = fresh(), m = fresh(); is('before', times(() => doc.createElement(m)), thrice(bare(m)));
         \\  let first = true;
         \\  customElements.define(n, class F extends HTMLElement { constructor() { super(); this.made = 'F'; if (first) { first = false; customElements.define(m, class G extends HTMLElement { made = 'G'; }); } } });
         \\  is('the outer', times(() => doc.createElement(n)), thrice(of('F', n))); is('the inner', times(() => doc.createElement(m)), thrice(of('G', m)));
-        \\  const k = name(); is('before', times(() => doc.createElement(k)), thrice(bare(k)));
+        \\  const k = fresh(); is('before', times(() => doc.createElement(k)), thrice(bare(k)));
         \\  class H extends HTMLElement { made = 'H'; static get observedAttributes() { is('while it is defined', times(() => doc.createElement(k)), thrice(bare(k))); return []; } attributeChangedCallback() {} }
         \\  customElements.define(k, H); is('defined', times(() => doc.createElement(k)), thrice(of('H', k)));
         \\  // One that is refused defines nothing.
-        \\  const j = name(); is('before', times(() => doc.createElement(j)), thrice(bare(j)));
+        \\  const j = fresh(); is('before', times(() => doc.createElement(j)), thrice(bare(j)));
         \\  try { customElements.define(j, H); is('a class twice', 'taken', 'refused'); } catch { } is('not defined', times(() => doc.createElement(j)), thrice(bare(j)));
         \\  return answer();
         \\})()
@@ -191,7 +193,7 @@ test "the elements of a scoped registry, of another document's, and with an is v
     try fixture.expectOk(helpers);
     try fixture.expectOk(
         \\(() => {
-        \\  const n = name(), S = new CustomElementRegistry(), inS = () => doc.createElement(n, { customElementRegistry: S }), whose = (f) => [f(), f(), f()].map((e) => e.customElementRegistry === S ? 'S' : e.customElementRegistry === customElements ? 'page' : String(e.customElementRegistry)).join();
+        \\  const n = fresh(), S = new CustomElementRegistry(), inS = () => doc.createElement(n, { customElementRegistry: S }), whose = (f) => [f(), f(), f()].map((e) => e.customElementRegistry === S ? 'S' : e.customElementRegistry === customElements ? 'page' : String(e.customElementRegistry)).join();
         \\  is('in the page', times(() => doc.createElement(n)), thrice(bare(n))); is('of a scoped registry', times(inS), thrice(bare(n)));
         \\  is('whose they are', [whose(() => doc.createElement(n)), whose(inS), whose(() => doc.createElement(n))].join(' '), 'page,page,page S,S,S page,page,page');
         \\  const root = doc.createElement('div').attachShadow({ mode: 'open', customElementRegistry: S }); root.innerHTML = `<${n}></${n}>`;
@@ -207,7 +209,7 @@ test "the elements of a scoped registry, of another document's, and with an is v
     // A document's registry is another one from here on.
     try fixture.expectOk(
         \\(() => {
-        \\  const n = name(), d = doc.implementation.createHTMLDocument(''), S = new CustomElementRegistry(), made = () => [0, 1, 2].map(() => d.createElement(n).customElementRegistry);
+        \\  const n = fresh(), d = doc.implementation.createHTMLDocument(''), S = new CustomElementRegistry(), made = () => [0, 1, 2].map(() => d.createElement(n).customElementRegistry);
         \\  customElements.define(n, class V extends HTMLElement { made = 'V'; });
         \\  is('a document with none', times(() => d.createElement(n)), thrice(bare(n))); is('its elements have none', made().every((r) => r === null), true);
         \\  is('a copy for the page', say(doc.importNode(d.createElement(n))), of('V', n));
@@ -217,7 +219,7 @@ test "the elements of a scoped registry, of another document's, and with an is v
     );
     try fixture.expectOk(
         \\(() => {
-        \\  const n = name(), other = name(), withIs = () => doc.createElement(n, { is: other });
+        \\  const n = fresh(), other = fresh(), withIs = () => doc.createElement(n, { is: other });
         \\  is('without', times(() => doc.createElement(n)), thrice(bare(n)));
         \\  is('with an is value', [withIs(), withIs()].map((e) => e.outerHTML).join(), `<${n} is="${other}"></${n}>,<${n} is="${other}"></${n}>`);
         \\  is('its copy', [withIs().cloneNode(), withIs().cloneNode(true), doc.importNode(withIs())].map((e) => e.outerHTML).join(), Array(3).fill(`<${n} is="${other}"></${n}>`).join());
