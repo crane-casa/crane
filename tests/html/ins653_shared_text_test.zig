@@ -208,7 +208,11 @@ fn goInALoop() !void {
     const page = try h.Page.open();
     defer page.close();
     const queue = h.engine.deferredTeardownOf(page.browser.getAgent().?).?;
-    for ([_][]const u8{ "document.createTextNode('text')", "document.createTextNode('a text of some length')", "document.createTextNode('a text of a length ' + i)", "document.createComment('')", "document.createDocumentFragment()" }) |make| {
+    for ([_][]const u8{
+        "document.createTextNode('text')",                                "document.createTextNode('a text of some length')", "document.createTextNode('a text of a length ' + i)", "document.createComment('')", "document.createDocumentFragment()",
+        // Each keeps objects that none of these was asked for: a rect its lengths, a form its relList, a link that and two more.
+        "document.createElementNS('http://www.w3.org/2000/svg', 'rect')", "document.createElement('form')",                   "document.createElement('link')",
+    }) |make| {
         const script = try std.fmt.allocPrint(testing.allocator, "(() => {{ let k = 0; for (let i = 0; i < 2000; i++) k += {s}.nodeType; }})();", .{make});
         defer testing.allocator.free(script);
         const before = queue.books;
@@ -221,7 +225,7 @@ fn goInALoop() !void {
     }
 }
 
-test "the texts and the fragments a page dropped are freed in a loop" {
+test "what a page made of one kind and dropped is freed in a loop: texts, fragments, and elements that keep several objects" {
     try h.onFreshThread(goInALoop);
 }
 
@@ -250,15 +254,14 @@ fn aWorkersString() !void {
     // The first round makes what stays.
     for (0..2) |round| {
         try page.run(make);
-        const deadline = give_up.Deadline.default();
-        while (true) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the worker's 120 messages")) {
             _ = try page.browser.runEventLoopBlocking(20);
             const said = try page.browser.current_context.?.evaluateScriptToString("failed ?? String(received)", testing.allocator);
             defer testing.allocator.free(said);
             if (std.mem.eql(u8, said, "120")) break;
             if (!std.ascii.isDigit(said[0])) return error.TheWorkerFailed;
-            try deadline.check("the worker's 120 messages");
-        }
+        } else return error.TestConditionNeverCame;
         try expectNone(page, check);
         try page.run("texts.length = 0;");
         try settle(page);
