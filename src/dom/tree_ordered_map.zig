@@ -1116,6 +1116,14 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
     return .{ .found = answer.first };
 }
 
+/// The first element in tree order whose ID is `id` in the tree of `root`,
+/// whatever that is the root of.
+pub fn firstInTree(root: *NodeBase, id: []const u8) ?*NodeBase {
+    if (id.len == 0) return null;
+    const known = idElements(root, id, false) orelse return firstWithIdBelow(root, id);
+    return instance_bridge.getNodeBase(known.first orelse return null);
+}
+
 /// The first element in tree order below `top` whose ID is `id`, which is not
 /// empty, where no maps answer for `top`. One loop over the tree's links, with
 /// no frame a level: a fragment is as deep as a page's script makes it (GitHub

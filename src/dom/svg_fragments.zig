@@ -41,7 +41,7 @@ fn nearest(element: *NodeBase, comptime wanted: enum { svg, svg_or_symbol }) ?*N
 }
 
 /// The parent, when it is an element. Above the root of a use element's shadow tree is the use element, where its instances are drawn.
-fn elementAbove(node: *const NodeBase) ?*NodeBase {
+pub fn elementAbove(node: *const NodeBase) ?*NodeBase {
     const parent = node.parent_node orelse return null;
     if (parent.node_type == NodeBase.ELEMENT_NODE) return parent;
     return instance_bridge.getNodeBase(svg_use_shadow.useHostOfRoot(parent) orelse return null);

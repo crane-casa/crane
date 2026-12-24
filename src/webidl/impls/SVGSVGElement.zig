@@ -173,11 +173,11 @@ pub fn call_createSVGPoint(instance: *runtime.Instance) anyerror!*runtime.Instan
     return interfaces.SVGPoint.init(instance.ctx.allocator, instance.ctx);
 }
 
-/// Operation: suspendRedraw
+/// struct.html 5.13.2: "The suspendRedraw, unsuspendRedraw, unsuspendRedrawAll and forceRedraw methods are all deprecated and defined to
+/// have no effect. When the suspendRedraw method is called, it must return 1."
 pub fn call_suspendRedraw(instance: *runtime.Instance, maxWaitMilliseconds: u32) anyerror!u32 {
-    _ = instance;
-    _ = maxWaitMilliseconds;
-    return error.NotImplemented;
+    _ = .{ instance, maxWaitMilliseconds };
+    return 1;
 }
 
 /// setCurrentTime(seconds) (SVG Animations 2 5.8): seek the timeline, or
@@ -212,11 +212,8 @@ pub fn call_getElementById(instance: *runtime.Instance, elementId: runtime.DOMSt
     return (dom.svg_fragments.elementById(node, elementId.asSlice()) orelse return null).registeredInstance();
 }
 
-/// Operation: unsuspendRedraw
 pub fn call_unsuspendRedraw(instance: *runtime.Instance, suspendHandleID: u32) anyerror!void {
-    _ = instance;
-    _ = suspendHandleID;
-    return error.NotImplemented;
+    _ = .{ instance, suspendHandleID };
 }
 
 /// Operation: getEnclosureList
@@ -248,16 +245,12 @@ pub fn call_createSVGTransformFromMatrix(instance: *runtime.Instance, matrix: we
     return interfaces.SVGTransform.initWith(instance.ctx.allocator, instance.ctx, .{ .transform = value });
 }
 
-/// Operation: forceRedraw
 pub fn call_forceRedraw(instance: *runtime.Instance) anyerror!void {
     _ = instance;
-    return error.NotImplemented;
 }
 
-/// Operation: unsuspendRedrawAll
 pub fn call_unsuspendRedrawAll(instance: *runtime.Instance) anyerror!void {
     _ = instance;
-    return error.NotImplemented;
 }
 
 /// struct.html 5.13.2 createSVGMatrix(): a new, detached SVGMatrix, the
@@ -315,8 +308,10 @@ pub fn call_createSVGNumber(instance: *runtime.Instance) anyerror!*runtime.Insta
     return interfaces.SVGNumber.init(instance.ctx.allocator, instance.ctx);
 }
 
-/// Operation: deselectAll
+/// struct.html 5.13.2 deselectAll(): "all ranges from the document's selection are removed", as with removeAllRanges(); nothing for a
+/// document that has no selection.
 pub fn call_deselectAll(instance: *runtime.Instance) anyerror!void {
-    _ = instance;
-    return error.NotImplemented;
+    const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return;
+    const selection = (try interfaces.Document.call_getSelection(document)) orelse return;
+    try interfaces.Selection.call_removeAllRanges(selection);
 }

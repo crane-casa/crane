@@ -886,9 +886,15 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
         // bounding box for target" - CSSOM View's steps 2-4
         // (dom.client_rects.boundingRect) over the renderer's client rects for
         // it (html.layout_reads, the read Element.getBoundingClientRect
-        // takes) - or step 4's zero rect for a skipped target.
+        // takes) - or step 4's zero rect for a skipped target. What is in a
+        // drawing has its stroke in the box as well, which getBoundingClientRect
+        // leaves out: a line of a chart is all stroke, and would be seen at
+        // the place of a box of no height. So in all three browsers (Blink
+        // InitializeTargetRect, WebKit localBoundsForIntersection; Gecko's
+        // getBoundingClientRect has the stroke itself; WPT
+        // intersection-observer/svg-stroke-change.html; docs/deviations.md).
         const rects_allocator = realm.allocator;
-        const rects: []const @import("platform").Rect = if (skipped or !@import("html").layout_reads.isShown(target)) &.{} else try @import("html").layout_reads.clientRects(target, rects_allocator);
+        const rects: []const @import("platform").Rect = if (skipped or !@import("html").layout_reads.isShown(target)) &.{} else try @import("html").layout_reads.seenRects(target, rects_allocator);
         defer rects_allocator.free(rects);
         // A target with NO BOX - display:none on it or an ancestor,
         // display:contents, disconnected - intersects nothing: its one entry
