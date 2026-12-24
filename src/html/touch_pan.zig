@@ -1,11 +1,11 @@
 //! A finger that moves scrolls what is under it, unless the page keeps the gesture (GitHub #1028).
 //!
-//! Pointer Events 4, 9 "Declaring direct manipulation behavior": the user agent takes a touch for
-//! a pan where `touch-action` lets it, and then "must" end the pointer's events (3.1.3.3, "suppress
-//! a pointer event stream"); Touch Events, 7.2: a canceled touchstart or first touchmove keeps the
-//! gesture the page's. When it is taken, by how much and in which direction is no text's, and is
-//! Chrome 160's here, asked over CDP for 76 swipes (wpt-results/lanes/str652/720-evidence/
-//! touchpan.txt to touchpan4.txt):
+//! Pointer Events 4, 7 "Declaring direct manipulation behavior": the user agent takes a touch for a
+//! pan where `touch-action` lets it, and "right before" it does it ends the pointer's events
+//! (3.1.3.3, "suppress a pointer event stream"); Touch Events, "Cancelability of touch events": a
+//! canceled touchstart or first touchmove keeps the gesture the page's. When it is taken, by how
+//! much and in which direction is no text's, and is Chrome 160's here, asked over CDP for 109 swipes
+//! (wpt-results/lanes/str652/720-evidence/touchpan.txt to touchpan5.txt):
 //!
 //! - Until the finger is more than 15 pixels from where it went down it may be a tap still, and the
 //!   page hears no touchmove (ui/events/gesture_detection's touch slop).
@@ -15,13 +15,19 @@
 //!   scrolled until the finger lifts, at its end too.
 //! - A finger that goes nearly straight scrolls straight.
 //!
-//! Stated deviation: nothing goes on by itself when the finger has lifted. In Chrome a page flies on
-//! by the speed that the last events had, which for a client is how fast it sent them.
+//! Two departures, in docs/deviations.md ([ruling pending]):
+//!
+//! - Nothing goes on by itself when the finger has lifted. Chrome's page flies on by the speed of the
+//!   last events, which for a client is how fast it sent them: five moves of 20 pixels scroll by 85,
+//!   and by 153 to 162 where 16 ms or less are between them.
+//! - `touch-action: pan-x` is across the screen in a box that a transform has turned, as in Chrome.
+//!   7.2 asks for the coordinate space of the element.
 
 const std = @import("std");
 const runtime = @import("runtime");
 const css = @import("css");
 const dom = @import("dom");
+const platform = @import("platform");
 const layout_reads = @import("layout_reads.zig");
 const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
@@ -31,7 +37,7 @@ const Instance = runtime.Instance;
 const Point = pointer_point.Point;
 
 /// How far from where it went down a finger may go and still be a tap, in CSS pixels: Chrome's touch
-/// slop region (max_touch_move_in_pixels_for_click).
+/// slop region.
 pub const slop = 15;
 
 /// What becomes of the way of one contact.
@@ -59,6 +65,15 @@ pub const Pan = struct {
         scrolls,
     };
 
+    /// Of a contact that goes down on `target` at `at`: before the page hears of it. What a listener
+    /// of its pointerdown makes of `touch-action` is for the next one (7.2, "ignored for the
+    /// duration of the action").
+    pub fn begin(target: *Instance, at: ?Point) Pan {
+        // Nothing scrolls without a renderer.
+        if (platform.capabilities.layout == .unsupported) return .{ .state = .the_pages };
+        return .{ .from = at, .ways = .of(target) };
+    }
+
     /// The page has the gesture, if nobody has it yet.
     pub fn leaveToThePage(self: *Pan) void {
         if (self.state == .open) self.state = .the_pages;
@@ -84,15 +99,13 @@ pub const Pan = struct {
         self.was_canceled = true;
     }
 
-    /// The page has heard of a move to `at` of the contact that went down on `target`, and did not
-    /// cancel it. True where the user agent takes the gesture now: the caller ends the pointer's
-    /// events, and then asks for the scroll (`scroll`).
-    pub fn takes(self: *Pan, target: *Instance, at: Point) bool {
+    /// The page has heard of a move to `at`, and did not cancel it. True where the user agent takes the
+    /// gesture now: the caller ends the pointer's events, and then asks for the scroll (`scroll`).
+    pub fn takes(self: *Pan, at: Point) bool {
         if (self.state != .open or !self.is_out) return false;
         const way = at.minus(self.from orelse return false);
         // It was canceled.
         if (way.x == 0 and way.y == 0) return false;
-        self.ways = .of(target);
         const across = @abs(way.x) > @abs(way.y);
         self.state = if (if (across) self.ways.x else self.ways.y) .scrolls else .kept;
         self.rail = .of(way);
@@ -117,30 +130,31 @@ pub const Pan = struct {
     }
 };
 
-/// The directions in which the user agent may pan (Pointer Events 4, 9.1).
+/// The directions in which the user agent may pan (Pointer Events 4, 7.3).
 const Ways = struct {
     x: bool = true,
     y: bool = true,
 
-    /// Those that `touch-action` leaves for a contact on `target`: "each element between the hit
-    /// tested element and its nearest ancestor with the default touch behavior", which for a pan is
-    /// the scroll container.
+    /// Those that `touch-action` leaves for a contact on `target`: that of "each element between the
+    /// hit tested element and its nearest inclusive ancestor that is a scroll container" (7.2), in the
+    /// flat tree, as every property's.
     fn of(target: *Instance) Ways {
         var ways: Ways = .{};
         var at: ?*Instance = target;
         while (at) |element| : (at = dom.style.engine.flatTreeParentElement(element)) {
+            // A part of a drawing has none, nor what its contents are shown without.
+            const box = layout_reads.layoutBox(element) orelse continue;
             const held = (dom.style.computedStyle(element, null) catch null) orelse continue;
             defer held.release();
-            const box = layout_reads.layoutBox(element);
-            // "Applies to: all elements except non-replaced inline elements, table rows, row groups,
-            // table columns, and column groups."
+            // 7.1, "Applies to: all elements except: non-replaced inline elements, table rows, row
+            // groups, table columns, and column groups".
             const display = held.style.display();
-            const applies = !(if (box) |b| b.flags.inline_box else false) and (display.box != .internal or switch (display.internal) {
+            const applies = !box.flags.inline_box and (display.box != .internal or switch (display.internal) {
                 .table_row, .table_row_group, .table_header_group, .table_footer_group, .table_column, .table_column_group => false,
                 else => true,
             });
             if (applies) ways.lessen(held.style.at(.touch_action));
-            if (if (box) |b| b.flags.scroll_container else false) break;
+            if (box.flags.scroll_container) break;
         }
         return ways;
     }

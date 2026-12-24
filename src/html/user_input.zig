@@ -1991,7 +1991,7 @@ fn touchPressed(point: *Pointer, modifiers: Modifiers) void {
     point.touch_start = Weak.of(target);
     point.press_position = point.position;
     point.not_a_tap = !point.is_primary;
-    point.pan = .{ .from = point.point };
+    point.pan = .begin(target, point.point);
     entry.buttons_active = true;
     if (nodeDocument(target)) |document| {
         entry.active_document = pointer_capture.refOf(document);
@@ -2038,7 +2038,7 @@ fn leftSlop(point: *const Pointer) bool {
 fn panBy(point: *Pointer, modifiers: Modifiers) void {
     const at = point.point orelse return;
     const start = liveTarget(point.touch_start) orelse return;
-    if (point.pan.takes(start, at)) endTouchPointer(point, start, modifiers, true);
+    if (point.pan.takes(at)) endTouchPointer(point, start, modifiers, true);
     if (point.pan.state != .scrolls) return;
     // A listener of pointercancel may have ended the document. One that took the
     // element out of it ends no scroll.
