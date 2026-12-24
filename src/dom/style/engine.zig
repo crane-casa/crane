@@ -7910,8 +7910,10 @@ pub fn maySetScrollSides(target: *runtime.Instance) bool {
     return if (state.inline_block) |*block| setsScrollSides(block) else false;
 }
 
+/// Whether `block` has a scroll-margin or a scroll-padding. A CSS-wide keyword is
+/// none (`all: unset`): it takes the initial value, the parent's or another rule's.
 pub fn setsScrollSides(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| if (entry.* == .typed) switch (entry.typed.longhand) {
+    for (block.entries.items) |*entry| if (entry.* == .typed and entry.typed.value != .css_wide) switch (entry.typed.longhand) {
         .scroll_margin_top, .scroll_margin_right, .scroll_margin_bottom, .scroll_margin_left, .scroll_margin_block_start, .scroll_margin_block_end, .scroll_margin_inline_start, .scroll_margin_inline_end, .scroll_padding_top, .scroll_padding_right, .scroll_padding_bottom, .scroll_padding_left, .scroll_padding_block_start, .scroll_padding_block_end, .scroll_padding_inline_start, .scroll_padding_inline_end => return true,
         else => {},
     };
