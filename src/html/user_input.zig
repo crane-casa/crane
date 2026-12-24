@@ -4183,4 +4183,5 @@ test {
     // Their own tests run with these.
     _ = @import("touch_pan.zig");
     _ = @import("forms/date_parts.zig");
+    _ = @import("forms/validity.zig");
 }
