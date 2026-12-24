@@ -174,3 +174,60 @@ test "a state that gives a box another size brings the update that tells an obse
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(boxesMove);
 }
+
+/// Pages in which nobody reads a style or a box but the one who waits, with what it hears when the mouse goes over a row
+/// whose menu a hover shows, and when it leaves.
+const lone = [_]struct { who: []const u8, script: []const u8, over: []const u8, away: []const u8 }{
+    .{
+        .who = "a ResizeObserver",
+        .script = "new ResizeObserver(entries => heard.push(entries.map(e => e.contentRect.height).join())).observe(menu);",
+        .over = "30",
+        .away = "0",
+    },
+    .{
+        .who = "an IntersectionObserver",
+        .script = "document.head.insertAdjacentHTML('beforeend', '<style>.menu { display: none } .row:hover > .menu { display: block }</style>'); new IntersectionObserver(entries => heard.push(entries.map(e => e.isIntersecting).join())).observe(menu);",
+        .over = "true",
+        .away = "false",
+    },
+    .{
+        .who = "a transition",
+        .script = "document.head.insertAdjacentHTML('beforeend', '<style>.menu { transition: height 1ms }</style>'); menu.addEventListener('transitionrun', e => heard.push(e.propertyName));",
+        .over = "height",
+        .away = "height",
+    },
+};
+
+fn nobodyElseReads() !void {
+    for (lone) |case| {
+        errdefer std.debug.print("{s} alone\n", .{case.who});
+        const page = try Page.open();
+        defer page.close();
+        try page.run(markup);
+        try page.run(case.script);
+        var hand: Hand = .{ .page = page };
+        try hand.over("text");
+        try page.settle();
+        for (0..3) |_| {
+            // Past the row and back in one task, with nothing for anybody.
+            try page.run("heard.length = 0;");
+            const before = try updates(page);
+            try hand.over("label");
+            try hand.over("text");
+            try hand.expectNone("a mouse that was over the row and is not", case.who, before);
+            for ([_][2][]const u8{ .{ "label", case.over }, .{ "text", case.away } }) |step| {
+                errdefer std.debug.print("over {s}\n", .{step[0]});
+                try hand.over(step[0]);
+                try page.settle();
+                const got = try page.evaluate("heard.splice(0).join(' and ')");
+                defer testing.allocator.free(got);
+                try testing.expectEqualStrings(step[1], got);
+            }
+        }
+    }
+}
+
+test "an observer and a transition hear of what a hover shows in the frame after it, though nobody else reads a style or a box" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(nobodyElseReads);
+}

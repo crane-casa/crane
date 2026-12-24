@@ -18,6 +18,8 @@ const Rect = platform.Rect;
 const Fixture = struct {
     tree: TestTree,
     layout: root.Layout,
+    /// What `Late` has to say when it is asked: a node whose style changed, or 0 for nothing.
+    late: ?u64 = null,
 
     fn init() !Fixture {
         return .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator) };
@@ -344,6 +346,56 @@ test "offset metrics are relative to the offsetParent's padding edge; a static b
     // The root's client size is the viewport's (CSSOM View 6, no quirks).
     const html_box = f.layout.layoutBox(TestTree.document, .{ .id = html }).?;
     try testing.expectEqual(@as(f64, 600), html_box.client.height);
+}
+
+/// A source that says what moved when its revision is asked for, and until then only that it
+/// has to be asked (`pulledInputs`): Crane, of an animation and of what the pointer designates.
+const Late = struct {
+    fn source(f: *Fixture) platform.LayoutSource {
+        var late = f.tree.source();
+        late.revision = revision;
+        late.pulledInputs = pulledInputs;
+        return late;
+    }
+
+    fn of(context: ?*anyopaque) *Fixture {
+        const tree: *TestTree = @ptrCast(@alignCast(context.?));
+        return @fieldParentPtr("tree", tree);
+    }
+
+    fn revision(context: ?*anyopaque, document: platform.LayoutNode, out: *platform.LayoutRevision) callconv(.c) void {
+        const f = of(context);
+        out.* = .{ .tree = f.tree.revision_value, .document = f.tree.document_revision };
+        const node = f.late orelse return;
+        f.late = null;
+        if (node != 0) f.layout.invalidate(document, .{ .id = node }, .style, .none);
+    }
+
+    fn pulledInputs(context: ?*anyopaque, _: platform.LayoutNode) callconv(.c) u64 {
+        return @intFromBool(of(context).late != null);
+    }
+};
+
+test "the layout is not said to be current where the question brings the report that it is not" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const div = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    f.layout.setSource(Late.source(&f));
+    try testing.expectEqual(@as(f64, 10), (try f.rect(div)).height);
+    const first = f.layout.currentNumber(TestTree.document);
+    try testing.expect(first != 0);
+    // Asked, and nothing had changed.
+    f.late = 0;
+    try testing.expectEqual(first, f.layout.currentNumber(TestTree.document));
+    f.tree.at(div).style.height = LayoutLength.fixed(20);
+    f.late = div;
+    const passes = f.layout.passes;
+    for (0..2) |_| try testing.expectEqual(@as(u32, 0), f.layout.currentNumber(TestTree.document));
+    try testing.expectEqual(passes, f.layout.passes);
+    try testing.expectEqual(@as(f64, 20), (try f.rect(div)).height);
+    const second = f.layout.currentNumber(TestTree.document);
+    try testing.expect(second != 0 and second != first);
 }
 
 test "a read lays out again only when the source's revision moved; discardLayout forgets the document" {
