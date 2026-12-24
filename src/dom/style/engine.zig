@@ -9815,12 +9815,12 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
     defer stack.deinit(general);
     var walked: usize = 0;
     defer if (builtin.mode == .debug) countMarksWalked(from, walked);
-    if (inclusive) try stack.append(general, from) else try pushChildren(general, &stack, from);
+    if (!inclusive) {
+        try pushMarked(general, &stack, from);
+    } else if (!isSkippedContent(from)) try stack.append(general, from);
     while (stack.pop()) |node| {
         if (builtin.mode == .debug) walked += 1;
         if (node.node_type == NodeBase.ELEMENT_NODE) {
-            if (isSkippedContent(node)) continue;
-            const element = instanceOf(node) orelse continue;
             // An element never styled under a marked ancestor - no style
             // state, or one with no style in it (made since for something
             // else: its inline declaration block, element_style.of): inserted
@@ -9829,8 +9829,8 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
             // invalidation's markInserted, [ruling stylerecalc1-18]). Its
             // whole subtree is resolved, as Blink's recalc resolves a node
             // whose NeedsStyleRecalc the insertion set.
-            const state = element_style.existingOf(element) orelse {
-                try out.append(allocator, node);
+            const state = element_style.existingOfNode(node) orelse {
+                if (instanceOf(node) != null) try out.append(allocator, node);
                 continue;
             };
             if (state.cached == null) {
@@ -9848,15 +9848,29 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
             }
             if (!walk.descendants or (walk.below_hidden and !state.cached.?.rendered)) continue;
         } else if (node.node_type != NodeBase.DOCUMENT_NODE and !isShadowRoot(node)) continue;
-        try pushChildren(general, &stack, node);
+        try pushMarked(general, &stack, node);
     }
 }
 
-/// `node`'s children onto `stack`, in reverse so it hands them out in tree
-/// order: a host's shadow tree, then its light children.
-fn pushChildren(allocator: Allocator, stack: *std.ArrayList(*NodeBase), node: *NodeBase) Allocator.Error!void {
-    var child = node.lastChild();
-    while (child) |c| : (child = c.previousSibling()) try stack.append(allocator, c);
+/// `node`'s children that the walk goes on with onto `stack`, in reverse so
+/// it hands them out in tree order: a host's shadow tree, then its light
+/// children - the elements that have a mark or no style, which in a list
+/// with one row changed is that row. Of a closed details that is its first
+/// summary alone, all that it shows (dom.details_contents), asked once of
+/// the parent and not of each child.
+fn pushMarked(allocator: Allocator, stack: *std.ArrayList(*NodeBase), node: *NodeBase) Allocator.Error!void {
+    if (details_contents.isDetails(node) and !details_contents.isOpen(node)) {
+        if (details_contents.firstSummary(node)) |summary| try stack.append(allocator, summary);
+    } else {
+        var child = node.lastChild();
+        while (child) |c| : (child = c.previousSibling()) {
+            if (c.node_type != NodeBase.ELEMENT_NODE) continue;
+            if (element_style.existingOfNode(c)) |state| {
+                if (state.cached != null and !state.walk.subtree and !state.walk.descendants and !state.walk.resolved) continue;
+            }
+            try stack.append(allocator, c);
+        }
+    }
     if (node.is_shadow_host) if (@import("../tree_helpers.zig").shadowRootForHost(node)) |shadow| try stack.append(allocator, shadow);
 }
 
