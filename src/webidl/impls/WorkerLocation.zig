@@ -119,7 +119,7 @@ pub fn direct_href(location: *const State) error{AskGeneric}![]const u8 {
 /// "The origin attribute must return the serialization of the WorkerLocation
 /// object's url's origin."
 pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
+    const internal = (instance.stateAs(State) orelse return error.InvalidStateError).own._internal orelse return error.InvalidStateError;
     return instance.ctx.allocator.dupe(u8, internal.internal_location.getOrigin());
 }
 
