@@ -232,6 +232,28 @@ test "#692 daily: a quiet round reads within; a 4% wait on one three-row subsyst
     try testing.expect(std.mem.indexOf(u8, out2.written(), "DAILY CHECK: ALERT - storage waits 1.0400 in wall time\n") != null);
 }
 
+test "a restart leaves the host as it was: its memory moves by a few MB; a new kernel, another governor or less memory is a change, and the page says on which day (GitHub #1188)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const store: fences.Store = .{};
+    const pass = try cost.passOfEngines(a, try round(a, &.{ .{ .workload = "dom.a" }, .{ .workload = "dom.b" } }), .crane, .crane_control);
+    const was = "host=h kernel=7.0.0-48-generic cpu=AMD RYZEN AI MAX+ 395 w/ Radeon 8060S microcode=0xb700037 smt=1 governor=powersave boost=1 nmi_watchdog=0 perf_event_paranoid=1 cpus=32 mem_kb=128643036\n";
+    for ([_]struct { []const u8, []const u8, bool }{
+        // The rounds on either side of a restart, 25L and 26L.
+        .{ "mem_kb=128643036", "mem_kb=128648860", false },
+        .{ "mem_kb=128643036", "mem_kb=125000000", true },
+        .{ "7.0.0-48-generic", "7.0.0-51-generic", true },
+        .{ "governor=powersave", "governor=performance", true },
+    }) |c| {
+        const now = try std.mem.replaceOwned(u8, a, was, c[0], c[1]);
+        var out: Io.Writer.Allocating = .init(a);
+        const r = try check(a, &out.writer, &pass, &store, now, was, null, &.{});
+        try testing.expectEqual(c[2], r.host_changed);
+        try testing.expect(std.mem.indexOf(u8, out.written(), if (c[2]) "taken within it (the page says on which day the machine changed)\n" else "host: as the last round (host=h kernel=") != null);
+    }
+}
+
 test "#692 daily: a 2% shift over the whole suite alerts on the trimmed means; a row over the quiet bar trips; a changed host is a bridge; the anchor is read for the long view only" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

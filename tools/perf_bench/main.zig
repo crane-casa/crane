@@ -805,6 +805,8 @@ pub fn hostInfo(arena: Allocator, io: Io) !journal.Host {
                 .smt = proc.linux.readFile("/sys/devices/system/cpu/smt/active", try arena.alloc(u8, 64)),
                 .governor = proc.linux.readFile("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", try arena.alloc(u8, 64)),
                 .boost = proc.linux.readFile("/sys/devices/system/cpu/cpufreq/boost", try arena.alloc(u8, 64)),
+                .nmi_watchdog = proc.linux.readFile("/proc/sys/kernel/nmi_watchdog", try arena.alloc(u8, 64)),
+                .perf_event_paranoid = proc.linux.readFile("/proc/sys/kernel/perf_event_paranoid", try arena.alloc(u8, 64)),
             }),
         };
     }
@@ -852,7 +854,7 @@ fn cpuinfoValue(cpuinfo: []const u8, key: []const u8) ?[]const u8 {
 /// What of the machine moves a figure and is not its name, its CPU or its
 /// kernel (`journal.Host.tuning`): the CPU's microcode, whether each core
 /// runs two threads, and how its clock is governed.
-fn linuxTuning(arena: Allocator, cpuinfo: []const u8, files: struct { smt: ?[]const u8, governor: ?[]const u8, boost: ?[]const u8 }) !?[]const u8 {
+fn linuxTuning(arena: Allocator, cpuinfo: []const u8, files: struct { smt: ?[]const u8 = null, governor: ?[]const u8 = null, boost: ?[]const u8 = null, nmi_watchdog: ?[]const u8 = null, perf_event_paranoid: ?[]const u8 = null }) !?[]const u8 {
     var out: std.ArrayList(u8) = .empty;
     for ([_]struct { []const u8, ?[]const u8 }{
         .{ "microcode", cpuinfoValue(cpuinfo, "microcode") },
@@ -927,9 +929,9 @@ test "a Linux host's description: its distribution and kernel, CPU, cores and me
     try std.testing.expectEqual(@as(u64, 131811640 * 1024), linuxMemoryBytes("MemTotal:       131811640 kB\nMemFree:        1024 kB\n"));
     try std.testing.expectEqual(@as(u64, 0), linuxMemoryBytes("MemFree: 1 kB\n"));
     // What else moves a figure: what the host says of it, and nothing for one that says nothing.
-    try std.testing.expectEqualStrings("microcode=0xb700037 smt=1 governor=powersave boost=1", (try linuxTuning(a, "processor\t: 0\nmicrocode\t: 0xb700037\n", .{ .smt = "1\n", .governor = "powersave\n", .boost = "1\n" })).?);
-    try std.testing.expectEqualStrings("governor=performance", (try linuxTuning(a, cpuinfo, .{ .smt = null, .governor = "performance\n", .boost = "\n" })).?);
-    try std.testing.expectEqual(@as(?[]const u8, null), try linuxTuning(a, cpuinfo, .{ .smt = null, .governor = null, .boost = null }));
+    try std.testing.expectEqualStrings("microcode=0xb700037 smt=1 governor=powersave boost=1 nmi_watchdog=0 perf_event_paranoid=1", (try linuxTuning(a, "processor\t: 0\nmicrocode\t: 0xb700037\n", .{ .smt = "1\n", .governor = "powersave\n", .boost = "1\n", .nmi_watchdog = "0\n", .perf_event_paranoid = "1\n" })).?);
+    try std.testing.expectEqualStrings("governor=performance", (try linuxTuning(a, cpuinfo, .{ .governor = "performance\n", .boost = "\n" })).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), try linuxTuning(a, cpuinfo, .{}));
 }
 
 fn runGcBench(gpa: Allocator, arena: Allocator, io: Io, args: *const Args) !void {

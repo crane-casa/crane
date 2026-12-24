@@ -2396,6 +2396,93 @@ test "the way of measuring changed between two days of the chart: the page says 
     try testing.expect(!has((try render(a, .{ .linux = &before }, .{})).index_html, "way of measuring"));
 }
 
+/// The days' section of a series, as a reader reads it.
+fn daysOf(a: Allocator, recs: []const journal.Record) ![]const u8 {
+    const m = try report.build(a, recs);
+    return textOf(a, try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "progress"));
+}
+
+test "the machine changed between two days of the chart: the page says on which, and behind the rounds what changed; a restart is no change (GitHub #1188)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A new kernel with round 22L, on the 18th; restarts with 20L and 25L, each of which moves the memory by a few MB; and
+    // from 23L on the rows say how the CPU is set, which is no change of it.
+    const tuning = "microcode=0xb700037 smt=1 governor=powersave boost=1";
+    var recs = try seriesOf(a, &december);
+    for (recs.items) |*r| {
+        if (r.round >= 20 and r.round < 25) r.host.memory_bytes -= 5_963_776;
+        if (r.round >= 22) r.host.os = "Ubuntu 26.04.1 LTS (Linux 7.0.0-48-generic)";
+        if (r.round >= 23) r.host.tuning = tuning;
+    }
+    const m = try report.build(a, recs.items);
+    const progress = try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "progress");
+    inline for (.{ "t", "m", "i", "c" }) |key| try expectSays(try textOf(a, try panelOf(progress, key)), "On December 18 the machine changed, so that day’s step is not all Crane’s.");
+    const text = try textOf(a, progress);
+    try expectSays(text, "Before round 22L the machine changed from Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic) to Ubuntu 26.04.1 LTS (Linux 7.0.0-48-generic).");
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "Before round"));
+    // With another governor too, on the 24th, and with it the new way of measuring; or that alone.
+    const after = try seriesOf(a, &.{.{ 27, "2026-12-24T10:00:00Z", 1500 }});
+    for (after.items) |*r| {
+        r.host = recs.items[recs.items.len - 1].host;
+        r.own_tasks = true;
+    }
+    try recs.appendSlice(a, after.items);
+    try expectSays(try daysOf(a, recs.items), "On December 18 the machine changed and on December 24 the way of measuring, so those days’ steps are not all Crane’s.");
+    for (recs.items) |*r| {
+        if (r.round >= 21) r.host.os = linux_host.os;
+        if (r.round == 27) r.host.tuning = "microcode=0xb700037 smt=1 governor=performance boost=1";
+    }
+    const both = try daysOf(a, recs.items);
+    try expectSays(both, "On December 24 the machine and the way of measuring changed, so that day’s step is not all Crane’s.");
+    try expectSays(both, "Before round 27L the machine changed from governor=powersave to governor=performance.");
+    // Another machine of the same kind on the 21st: two days with a change, and never its name.
+    for (recs.items) |*r| if (r.round >= 25) {
+        r.host.name = "srvr";
+        r.own_tasks = null;
+    };
+    const two = try daysOf(a, recs.items);
+    try expectSays(two, "On December 21 and December 24 the machine changed, so those days’ steps are not all Crane’s.");
+    try expectSays(two, "Before round 25L the machine changed to another of the same kind.");
+    try testing.expect(!has(two, "srv"));
+    // A change before the chart's first day is behind the rounds alone, and a series on one machine says nothing of it.
+    const early = try seriesOf(a, &december);
+    for (early.items) |*r| if (r.round >= 15) {
+        r.host.cpu = "AMD EPYC 9355P";
+        r.host.cores = 64;
+    };
+    const old = try daysOf(a, early.items);
+    try testing.expect(!has(old, "the machine changed, so"));
+    try expectSays(old, "Before round 15L the machine changed from AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, 32 cores to AMD EPYC 9355P, 64 cores.");
+    try testing.expect(!has(try daysOf(a, (try seriesOf(a, &december)).items), "the machine changed"));
+}
+
+test "a browser's figure of another machine does not stand beside Crane's; one from before a restart does (GitHub #1188)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Round 26L runs all five. Round 27L runs Crane alone, on the machine after a restart, or with a new kernel.
+    for ([_]struct { journal.Host, []const u8 }{
+        .{ blk: {
+            var h = linux_host;
+            h.memory_bytes -= 5_963_776;
+            break :blk h;
+        }, "Test Unit Crane Chrome 26L Firefox 26L Ladybird 26L Lightpanda 26L dom.a ms 2.0 4.0 6.0 8.0 10.0" },
+        .{ blk: {
+            var h = linux_host;
+            h.os = "Ubuntu 26.04.1 LTS (Linux 7.0.0-48-generic)";
+            break :blk h;
+        }, "Test Unit Crane dom.a" },
+    }) |c| {
+        var recs = try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z");
+        const before = recs.items.len;
+        try addEngine(a, &recs, 27, "2026-12-24T10:00:00Z", .{ .crane, "74c6c1780a0" }, 1, &three);
+        for (recs.items[before..]) |*r| r.host = c[0];
+        const m = try report.build(a, recs.items);
+        try expectSays(try textOf(a, try panelOf(try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "round"), "t")), c[1]);
+    }
+}
+
 test "the sections in their order, and how it is measured: the runs in words, the machine by its processor and never by its name or a path on it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
