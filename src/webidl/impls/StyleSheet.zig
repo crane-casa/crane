@@ -26,17 +26,19 @@ pub const ImplError = error{
 pub const construction_args = .{"sheet_record"};
 
 pub const InternalState = struct {
+    /// In the object's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+    /// Every sheet's wrapper has a place for that of its `cssRules`, CSSStyleSheet's attribute (codegen same_object_children.zig, `in_fields`).
+    pub const traced_fields: u8 = 1;
+
     /// Held.
     record: *dom.style.SheetRecord,
 };
 
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
-}
+const Own = runtime.OwnState(State, InternalState);
 
 fn recordOf(instance: *runtime.Instance) ?*dom.style.SheetRecord {
-    const internal = getInternal(instance) orelse return null;
+    const internal = Own.get(instance) orelse return null;
     return internal.record;
 }
 
@@ -46,23 +48,19 @@ pub fn installHooks() void {
 }
 
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
     _ = allocator;
     const record: *dom.style.SheetRecord = args.sheet_record;
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = .{ .record = record };
+    Own.createFor(StateType, instance).* = .{ .record = record };
     record.ref();
-    instance.getState(State).own._internal = internal;
 }
 
 /// The object goes: it lets its sheet go.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return;
-    state.own._internal = null;
-    internal.record.object.clearIf(instance);
-    internal.record.unref();
-    runtime.arenaOf(instance).destroy(InternalState, internal);
+    const internal = Own.get(instance) orelse return;
+    const record = internal.record;
+    Own.remove(instance);
+    record.object.clearIf(instance);
+    record.unref();
 }
 
 /// "The type attribute must return the type": "text/css".

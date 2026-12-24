@@ -237,13 +237,29 @@ pub const CSSStyleSheet = struct {
         return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_cssRules_generation)) cached else null;
     }
 
+    pub const first_cssRules = struct {
+        pub const owner_field = 0;
+        pub const object_field: ?u8 = 0;
+        pub const how: @import("dom").same_object_cache.Made = .per_miss;
+
+        pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {
+            return CSSStyleSheetImpl.get_cssRules(instance);
+        }
+
+        pub inline fn name(instance: *runtime.Instance, object: *runtime.Instance) void {
+            const state = instance.getState(State);
+            state.own.cached_cssRules = object;
+            state.own.cached_cssRules_generation = runtime.SlabAllocator.generationOf(object);
+        }
+    };
+
     pub fn get_cssRules(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_cssRules) @compileError("CSSStyleSheetImpl declares no get_cssRules: CSSStyleSheet.cssRules is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (kept_cssRules(state)) |cached| return cached;
         const value = try CSSStyleSheetImpl.get_cssRules(instance);
-        try @import("dom").same_object_cache.made(instance, value, "cssRules", .per_miss);
+        try @import("dom").same_object_cache.madeInFields(instance, value, "cssRules", 0, 0, .per_miss);
         state.own.cached_cssRules = value;
         state.own.cached_cssRules_generation = runtime.SlabAllocator.generationOf(value);
         return value;

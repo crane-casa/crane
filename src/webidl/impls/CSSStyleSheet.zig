@@ -116,16 +116,16 @@ pub fn get_ownerRule(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 ///
 /// Spec: https://drafts.csswg.org/cssom-1/#dom-cssstylesheet-cssrules
 pub fn get_cssRules(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return ruleList(instance);
+    return ruleList(instance, .css_rules);
 }
 
 /// Getter for rules: "The rules attribute must follow the same steps as
 /// cssRules, and return the same object cssRules would return."
 pub fn get_rules(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return ruleList(instance);
+    return ruleList(instance, .rules);
 }
 
-fn ruleList(instance: *runtime.Instance) !*runtime.Instance {
+fn ruleList(instance: *runtime.Instance, asked: enum { css_rules, rules }) !*runtime.Instance {
     const record = try recordOf(instance);
     if (!record.origin_clean) return error.SecurityError;
     const state = instance.getState(State);
@@ -133,6 +133,8 @@ fn ruleList(instance: *runtime.Instance) !*runtime.Instance {
     // are weak.
     if (interfaces.CSSStyleSheet.kept_cssRules(state)) |list| return list;
     if (interfaces.CSSStyleSheet.kept_rules(state)) |list| return list;
+    // The list keeps its sheet. The read of `cssRules` ties the two by a field of each one's wrapper, but where script has not seen the sheet.
+    if (asked == .css_rules and engine.hasWrapper(instance)) return dom.style.objects.newRuleList(.{ .sheet = record }, instance);
     return dom.style.objects.ruleList(.{ .sheet = record }, instance);
 }
 
