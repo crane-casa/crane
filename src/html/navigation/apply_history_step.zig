@@ -66,6 +66,9 @@
 //!   waits; only the commits still made inline (a javascript: URL's
 //!   result, committed in its evaluation task as Chrome and Safari do -
 //!   JointHistory.settleApply states the evidence) settle a running apply.
+//! - Steps 12 to 14 and 20: a traversal or a reload that waits for the pages of
+//!   frames alone lets by what has nothing to do with those frames
+//!   (`ApplyItem.letsBy`; GitHub #1007).
 //! - "Apply the push/replace history step" runs inline in the finalize
 //!   (JointHistory.finalizeSameDocument says why).
 //! - A traversal whose target step is forward of the current one, appended
@@ -146,6 +149,9 @@ const Change = struct {
     /// The navigable stays on the entry it displays (`giveWay`): its step-12
     /// task, if it comes still, does nothing.
     given_up: bool = false,
+    /// Its step-12 task has asked for its page (12.8), which is all that is waited
+    /// for now.
+    populating: bool = false,
 };
 
 /// An apply on the traversable's queue (see the file comment).
@@ -208,6 +214,9 @@ pub const ApplyItem = struct {
     /// It has given way while its beforeunload handlers ran (`giveWay`): it ends
     /// as they return.
     gave_way: bool = false,
+    /// It has let something else by (`letsBy`): the history is at its target step,
+    /// and it waits for its pages.
+    aside: bool = false,
 
     // What the run decided, for the later phases.
     phase: enum { start, changes, nonchanging } = .start,
@@ -226,6 +235,8 @@ pub const ApplyItem = struct {
                 // Step 14.1: only a traversal lets synchronous navigation
                 // steps jump it (see the file comment).
                 .accepts_sync = if (kind == .traverse) &acceptsSync else null,
+                .lets_by = if (kind == .traverse or kind == .reload) &letsBy else null,
+                .steps_aside = &stepsAside,
             },
             .navigables = navigables,
             .top_id = top.id,
@@ -238,9 +249,86 @@ pub const ApplyItem = struct {
     /// Step 14.1's condition for synchronous navigation steps targeting
     /// `target`: the apply waits for its change jobs, and `target` is not in
     /// navigablesThatMustWaitBeforeHandlingSyncNavigation.
+    ///
+    /// Not where this one will let them by (`letsBy`), a task or two from now: their
+    /// step comes after this one's then, and not ahead of it.
     fn acceptsSync(item: *Item, target: u64) bool {
         const self: *ApplyItem = @fieldParentPtr("item", item);
-        return self.phase == .changes and !self.mustWait(target);
+        if (self.phase != .changes or self.mustWait(target)) return false;
+        const navigable = self.navigables.byId(target) orelse return true;
+        return !self.awaitsCrossDocumentChange() or self.concerns(navigable);
+    }
+
+    /// Whether what is asked of `navigable` has to do with the pages that this apply
+    /// waits for: it is on its way to one, is in the page that such a frame shows, or
+    /// the tab itself is on its way.
+    fn concerns(self: *const ApplyItem, navigable: *BrowsingContext) bool {
+        for (self.changes.items) |c| {
+            if (!self.awaits(c)) continue;
+            const bc = self.navigables.byId(c.navigable) orelse continue;
+            if (bc.parent == null or isSelfOrUnder(navigable, bc)) return true;
+        }
+        return false;
+    }
+
+    /// Whether the end of `change` is waited for still.
+    fn awaits(self: *const ApplyItem, change: Change) bool {
+        return std.mem.indexOfScalar(u64, self.item.waiting_on.items, change.navigable) != null;
+    }
+
+    /// Whether `next`, which is behind this traversal or reload in the queue, runs
+    /// while this one waits.
+    ///
+    /// STATED DEVIATION ([ruling bugs808-27]; docs/deviations.md; GitHub #1007): when
+    /// all that a traversal or a reload waits for is the pages of frames, what has
+    /// nothing to do with those frames goes on: another frame is shown its next page
+    /// or is loaded again, one is added or taken away. In HTML all of it waits behind
+    /// the traversal, and that for its last page (steps 12 to 14): a frame that went
+    /// back to a page which did not come kept every other frame where it was. In
+    /// Chrome 159 and Firefox 161 each frame waits for its own page alone.
+    ///
+    /// The traversal steps aside then: its step 20 comes at once
+    /// (JointHistory.stepAside), so that what the others are shown is a step after
+    /// it, as in HTML's order, and Back undoes what was shown last. Chrome and
+    /// Firefox put it after the step that the traversal leaves, and move back over it
+    /// when the page has come: Back does nothing then, and what the other frame
+    /// showed before is a Forward away, or lost. The page that is being left keeps a
+    /// place ahead (JointHistory.clearAfter), which HTML's order forgets.
+    ///
+    /// Nothing passes the tab's own traversal or reload. Another traversal waits for
+    /// this one as in HTML, but once this one is aside: the history is at a step that
+    /// it can count from, and a page that is wanted no more is not waited for.
+    fn letsBy(item: *Item, next: *Item) bool {
+        const self: *ApplyItem = @fieldParentPtr("item", item);
+        if (self.phase != .changes) return false;
+        for (self.changes.items) |c| {
+            if (!self.awaits(c)) continue;
+            // A task of it is still to run, or it is the tab's.
+            if (!c.populating) return false;
+            if (self.navigables.byId(c.navigable)) |bc| if (bc.parent == null) return false;
+        }
+        const navigable = if (next.target) |target|
+            // What the page that is being left does with its own history has its place
+            // (JointHistory.listPending). Before this one is aside, it jumps.
+            if (self.aside) return true else target
+        else navigable: {
+            if (next.run != &run) return false;
+            const other: *const ApplyItem = @fieldParentPtr("item", next);
+            break :navigable switch (other.kind) {
+                .traverse => return self.aside,
+                .update => return true,
+                .push_replace => other.commit_navigable,
+                .reload => other.reload_navigable,
+            };
+        };
+        return !self.concerns(self.navigables.byId(navigable) orelse return true);
+    }
+
+    fn stepsAside(item: *Item) void {
+        const self: *ApplyItem = @fieldParentPtr("item", item);
+        self.aside = true;
+        const top = self.navigables.byId(self.top_id) orelse return;
+        if (top.joint_history) |history| history.stepAside(item.token);
     }
 
     /// Whether `navigable` is in navigablesThatMustWaitBeforeHandlingSyncNavigation:
@@ -405,6 +493,10 @@ pub const ApplyItem = struct {
         defer crossing.deinit(allocator);
         var changed: std.ArrayListUnmanaged(*BrowsingContext) = .empty;
         defer changed.deinit(allocator);
+        // Those whose page has not come from a traversal that stepped aside, and which
+        // this one leaves on the page that they show still.
+        var staying: std.ArrayListUnmanaged(u64) = .empty;
+        defer staying.deinit(allocator);
         for (tree.items) |bc| {
             if (bc.parent) |parent| {
                 if (std.mem.indexOfScalar(*BrowsingContext, skipped.items, parent) != null) {
@@ -422,14 +514,21 @@ pub const ApplyItem = struct {
                 if (parent_stays) try self.nonchanging.append(allocator, bc.id);
                 continue;
             }
-            const same_document = !reload_pending and current.document_state == target_entry.document_state and
+            const late = history.lateEntry(bc.id);
+            if (late == target_entry and !reload_pending) {
+                try staying.append(allocator, bc.id);
+                try self.nonchanging.append(allocator, bc.id);
+                continue;
+            }
+            const shown = late orelse current;
+            const same_document = !reload_pending and shown.document_state == target_entry.document_state and
                 target_entry.document != null and target_entry.document == bc.getActiveDocument();
-            const displayed = history.activeEntry(bc.id) orelse current;
+            const displayed = late orelse history.activeEntry(bc.id) orelse current;
             const old_url = try allocator.dupe(u8, displayed.url);
             self.changes.append(allocator, .{
                 .navigable = bc.id,
                 .old_url = old_url,
-                .from_entry = current.id,
+                .from_entry = shown.id,
                 .target_entry = target_entry.id,
                 .same_document = same_document,
                 .same_origin = std.mem.eql(u8, displayed.origin, target_entry.origin),
@@ -491,6 +590,10 @@ pub const ApplyItem = struct {
         history.holdAllViews();
         history.beginApply(self.token(), target);
         for (self.changes.items) |c| history.setCurrentEntry(c.navigable, c.target_entry);
+        for (staying.items) |id| {
+            const bc = navigables.byId(id) orelse continue;
+            if (dom.navigables.integrationOf(@ptrCast(bc))) |integration| integration.clearOngoingNavigation();
+        }
         // Step 8.4: "Set navigable's ongoing navigation to "traversal"" -
         // for every changing navigable before any step-12 task runs
         // (integrator, 2026-10-28: a navigate handler of an earlier navigable
@@ -651,7 +754,7 @@ pub const ApplyItem = struct {
         var waiting = false;
         for (self.nonchanging.items) |id| {
             const bc = navigables.byId(id) orelse continue;
-            if (!history.isViewHeld(id)) continue;
+            if (!history.isViewHeld(id) or history.lateEntry(id) != null) continue;
             // Stated (file comment): one that would be written the length
             // and index it has needs no task.
             const has = history.historyView(id);
@@ -794,7 +897,11 @@ const JobTask = struct {
         defer self.allocator.destroy(self);
         // Ended here unless the job went on: a queued update task, or a
         // population that will report its end.
-        if (self.steps()) return;
+        if (self.steps()) {
+            // Its page is waited for, and nothing else: others may go by.
+            if (self.kind == .change) TraversalQueue.stirred(self.navigables, self.top_id);
+            return;
+        }
         if (self.kind == .change) clearTraversal(self.navigables, self.navigable);
         self.ended();
     }
@@ -916,6 +1023,7 @@ const JobTask = struct {
         // Its navigation takes over the "traversal" step 8.4 set (its id is
         // the ongoing traversal's); one that commits at once has ended it.
         if (item.kind == .reload) item.populated = true;
+        c.populating = true;
         const by: dom.navigables.TraversedBy = if (item.browser_ui) .browser_ui else if (item.kind == .reload and item.reload_navigable == navigable.id) .{ .reloading_document = item.reload_reason } else .document;
         return dom.navigables.traverseNavigable(@ptrCast(navigable), entry.id, entry.url, entry.resource, c.from_entry, .{ .traversable_id = top_id, .token = self.token }, by);
     }
@@ -1253,7 +1361,8 @@ pub fn pendingCrossDocumentDelta(top: *BrowsingContext, navigable: ?u64) ?*Apply
         i -= 1;
         if (crossDocumentDelta(queue.items.items[i], navigable)) |pending| return pending;
     }
-    if (queue.running) |item| return crossDocumentDelta(item, navigable);
+    var begun = queue.waiting();
+    while (begun.next()) |item| if (crossDocumentDelta(item, navigable)) |pending| return pending;
     return null;
 }
 
@@ -1276,10 +1385,19 @@ fn crossDocumentDelta(item: *Item, navigable: ?u64) ?*ApplyItem {
 /// that is shown, and one to the new target takes its place: one document loads, or
 /// none when the target is what is shown (WPT's cross-document-traversal-
 /// cross-document-traversal.html, a child navigable's own History; the page's Back
-/// that the user presses while the tab goes back, GitHub #975).
+/// that the user presses while the tab goes back, GitHub #975). One that has stepped
+/// aside (`letsBy`) goes on beside the new one, which counts from the step that the
+/// history is at, unless it takes the same navigable elsewhere.
 pub fn coalesceDelta(top: *BrowsingContext, pending: *ApplyItem, delta: i32) void {
     const history = top.jointHistory() catch return;
     const queue = top.traversal_queue orelse return;
+    if (pending.aside) {
+        const target = history.stepByDelta(delta) orelse return;
+        return traverse(top, pending.allocator, .{ .step = target }, .{
+            .cross_document_delta = changesDocument(top, history, target),
+            .delta_navigable = pending.delta_navigable,
+        });
+    }
     const running = if (queue.running) |item| item == &pending.item else false;
     if (!running) {
         switch (pending.target) {
@@ -1353,8 +1471,8 @@ pub fn giveWay(navigable: *BrowsingContext, asker: Asker) void {
     const top = navigable.getTop();
     const queue = top.traversal_queue orelse return;
     if (navigable == top) giveWayQueued(queue, asker);
-    const item = queue.running orelse return;
-    if (givesWay(item, asker)) giveUp(queue, navigable, item);
+    var begun = queue.waiting();
+    while (begun.next()) |item| if (givesWay(item, asker)) giveUp(queue, navigable, item);
 }
 
 /// The traversals and the reloads that wait in `queue` and give way to what
@@ -1387,7 +1505,8 @@ pub const Whose = enum { anyones, the_users };
 /// ignored.
 pub fn staysOnItsWay(navigable: *BrowsingContext, asker: Asker, whose: Whose) bool {
     const queue = navigable.getTop().traversal_queue orelse return false;
-    if (queue.running) |item| if (holdsAgainst(item, navigable, asker, whose)) return true;
+    var begun = queue.waiting();
+    while (begun.next()) |item| if (holdsAgainst(item, navigable, asker, whose)) return true;
     for (queue.items.items) |item| if (holdsAgainst(item, navigable, asker, whose)) return true;
     return false;
 }
@@ -1400,8 +1519,8 @@ fn holdsAgainst(item: *Item, navigable: *BrowsingContext, asker: Asker, whose: W
     return apply.takesElsewhere(navigable);
 }
 
-/// The running traversal or reload `item` leaves `navigable` on the entry it
-/// displays: it ends, unless it changes other navigables too or `navigable`'s
+/// The traversal or reload `item`, which has begun, leaves `navigable` on the entry
+/// it displays: it ends, unless it changes other navigables too or `navigable`'s
 /// page is there already.
 fn giveUp(queue: *TraversalQueue, navigable: *BrowsingContext, item: *Item) void {
     const top = navigable.getTop();
@@ -1421,7 +1540,9 @@ fn giveUp(queue: *TraversalQueue, navigable: *BrowsingContext, item: *Item) void
     self.replaced = true;
     const alone = self.changes.items.len == 1;
     if (top.joint_history) |history| {
-        if (alone) history.abandonApply(item.token) else history.keepActiveEntry(navigable.id, change.from_entry) catch {};
+        if (alone) history.abandonApply(item.token);
+        // The history is past the page that it was to show, or goes there with others.
+        if (!alone or history.lateEntry(navigable.id) != null) history.keepActiveEntry(navigable.id, change.from_entry) catch {};
     }
     if (dom.navigables.integrationOf(@ptrCast(navigable))) |integration| {
         if (integration.ongoing_navigation == .traversal) integration.clearOngoingNavigation();
@@ -1456,6 +1577,8 @@ fn abandon(queue: *TraversalQueue, top: *BrowsingContext, item: *Item) void {
     if (top.joint_history) |history| history.abandonApply(item.token);
     for (self.changes.items) |*c| {
         c.given_up = true;
+        // It was on its way before, by one that had stepped aside.
+        if (top.joint_history) |history| if (history.lateEntry(c.navigable) != null) history.keepActiveEntry(c.navigable, c.from_entry) catch {};
         const bc = self.navigables.byId(c.navigable) orelse continue;
         const integration = dom.navigables.integrationOf(@ptrCast(bc)) orelse continue;
         if (integration.ongoing_navigation == .traversal) integration.clearOngoingNavigation();
@@ -1510,7 +1633,9 @@ fn targetOf(item: *Item, history: *JointHistory, step: u32) ?u32 {
 /// ends, its frames' too, so only what that step has is loaded, and nothing is
 /// waited for (GitHub #984): Chrome's NavigationController has one pending entry,
 /// and a new one takes its place. HTML adds each press to the queue, and each
-/// loads its page there. When the history is at the step, that is all.
+/// loads its page there. When the history is at the step, that is all. The page of a
+/// frame that others went by (`letsBy`) is part of the step that the history is at:
+/// it still comes if `step` has it too.
 pub fn goToStep(top: *BrowsingContext, allocator: Allocator, step: u32) void {
     var ended: std.ArrayListUnmanaged(u64) = .empty;
     defer ended.deinit(allocator);
@@ -1577,11 +1702,14 @@ pub fn replaceReloads(navigable: *BrowsingContext, asker: Asker) Replaced {
             replace(item);
         } else i += 1;
     }
-    const item = queue.running orelse return replaced;
-    const apply = givesWayTo(item, navigable.id, asker) orelse return replaced;
-    const ended_navigation = apply.ended_navigation and !apply.populated;
-    giveUp(queue, navigable, item);
-    return .{ .any = true, .ended_navigation = replaced.ended_navigation or ended_navigation };
+    var begun = queue.waiting();
+    while (begun.next()) |item| {
+        const apply = givesWayTo(item, navigable.id, asker) orelse continue;
+        const ended_navigation = apply.ended_navigation and !apply.populated;
+        giveUp(queue, navigable, item);
+        replaced = .{ .any = true, .ended_navigation = replaced.ended_navigation or ended_navigation };
+    }
+    return replaced;
 }
 
 /// `item`'s apply, when it is a reload of the navigable `navigable` that gives
@@ -1636,7 +1764,10 @@ pub fn pendingReload(navigable: *BrowsingContext) u64 {
     for (queue.items.items) |item| if (isReloadOf(item, navigable.id)) {
         last = @max(last, item.token);
     };
-    if (last == 0) if (queue.running) |item| if (isReloadOf(item, navigable.id)) return item.token;
+    var begun = queue.waiting();
+    while (begun.next()) |item| if (isReloadOf(item, navigable.id)) {
+        last = @max(last, item.token);
+    };
     return last;
 }
 
@@ -1680,7 +1811,8 @@ pub fn commitsBesideQueue(navigable: *BrowsingContext) bool {
     if (navigable.parent == null) return false;
     const top = navigable.getTop();
     const queue = top.traversal_queue orelse return true;
-    if (queue.running) |item| if (!isOtherLinesFinalize(item, navigable)) return false;
+    var begun = queue.waiting();
+    while (begun.next()) |item| if (!isOtherLinesFinalize(item, navigable)) return false;
     for (queue.items.items) |item| if (!isOtherLinesFinalize(item, navigable)) return false;
     return true;
 }
@@ -1837,15 +1969,14 @@ const NextService = enum { nothing, between_tasks, task };
 
 fn nextService(top: *BrowsingContext) NextService {
     const queue = top.traversal_queue orelse return .nothing;
-    if (queue.running) |running| {
-        // Woken for the synchronous navigation steps it lets through
-        // (step 14.1).
-        if (!running.proceed_pending) return .task;
+    const first = switch (queue.nextStep()) {
+        .none => return .nothing,
         // Steps 15-20 of any apply (`scheduleService` says why).
-        return if (running.run == &ApplyItem.run) .between_tasks else .task;
-    }
-    if (queue.items.items.len == 0) return .nothing;
-    const first = queue.items.items[0];
+        .proceed => |running| return if (running.run == &ApplyItem.run) .between_tasks else .task,
+        // The synchronous navigation steps it lets through (step 14.1).
+        .jump => return .task,
+        .first => |item| item,
+    };
     if (first.run != &ApplyItem.run) return .task;
     const apply: *ApplyItem = @fieldParentPtr("item", first);
     return if (apply.kind == .push_replace) .between_tasks else .task;
