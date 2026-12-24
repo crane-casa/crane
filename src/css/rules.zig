@@ -22,6 +22,7 @@
 //! Spec: https://encoding.spec.whatwg.org/#utf-8-decode
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const tokenizer = @import("tokenizer.zig");
 const Tokenizer = tokenizer.Tokenizer;
@@ -454,7 +455,7 @@ fn consumeStyleSheetContents(parser: *Parser) Allocator.Error!Rules {
     while (true) switch (try parser.consumeSheetItem()) {
         .nothing => {},
         .end => break,
-        .declaration => unreachable,
+        .declaration => invariant.fail(@src(), "at a sheet's top level there are rules"),
         .rule => |parsed| {
             var rule = parsed;
             errdefer rule.deinit(allocator);

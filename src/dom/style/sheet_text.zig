@@ -21,6 +21,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const css = @import("css");
 const selector = @import("selector");
 const rules = @import("rules.zig");
@@ -85,7 +86,7 @@ pub fn sheet(into: *rules.SheetBuilder, text: []const u8) Allocator.Error!void {
             .end => return,
             // (What is no rule to CSS Syntax does not end the preamble.)
             .nothing => into.goBack(position),
-            .declaration => unreachable,
+            .declaration => invariant.fail(@src(), "at a sheet's top level there are rules"),
             .rule => |*parsed| if (reader.tokens.leftOpen()) {
                 try into.leavePreamble();
                 const read = try reader.group(&into.options, parsed, at);
