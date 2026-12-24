@@ -96,7 +96,7 @@ fn canonicalPositionIsEditable(node: *Instance, offset: u32) bool {
 /// caret at its hit position (Blink passes kNone for mouse focus). Runs
 /// before the focusing steps, so focus listeners see the caret.
 pub fn caretOnFocus(element: *Instance) void {
-    if (selectionBeforeTextControl(element)) return;
+    if (@import("user_input.zig").isTextControl(element)) return; // `intoTextControl`
     const root = rootEditable(element) orelse return;
     if (root != element) return;
     // Only where the focusing steps will focus it (focusPosition's checks).
@@ -123,7 +123,7 @@ pub fn caretOnFocus(element: *Instance) void {
 /// caretOnFocus. editing/run/caret-navigation-after-removing-line-break.html:
 /// all three browsers.
 pub fn caretOnSequentialFocus(element: *Instance) void {
-    if (selectionBeforeTextControl(element)) return;
+    if (@import("user_input.zig").isTextControl(element)) return; // `intoTextControl`
     const root = rootEditable(element) orelse return;
     if (root != element) return;
     if (focus.isHostInert(element)) return;
@@ -134,26 +134,25 @@ pub fn caretOnSequentialFocus(element: *Instance) void {
     interfaces.Selection.call_collapse(selection, first.node, .passed(first.offset)) catch {};
 }
 
-/// A text control taking the focus takes the selection into its own
-/// editor, which the document's Selection shows as the point just before
-/// the control in its parent: Blink's TextControlElement::
-/// UpdateSelectionOnFocus restores the control's selection in its inner
-/// editor, and DOMSelection reports a selection inside the UA shadow tree
-/// at its host (ShadowAdjustedNode / Offset); Gecko collapses the document
-/// selection before the control (bug 2032191). html/interaction/focus/
-/// focus-selection.html: Chrome 157 and Firefox 160 pass, Safari 27.2
-/// leaves the selection. Whether `element` was such a control (then the
-/// caller is done).
-fn selectionBeforeTextControl(element: *Instance) bool {
-    if (!@import("user_input.zig").isTextControl(element)) return false;
-    if (focus.isHostInert(element)) return true;
-    if (!(dom.style.engine.isRenderedForFocus(element) catch false)) return true;
-    const p = parent(element) orelse return true;
-    const index = editing.indexOf(element) catch return true;
-    const document = interfaces.Node.get_ownerDocument(element) catch return true;
-    const selection = (interfaces.Document.call_getSelection(document orelse return true) catch return true) orelse return true;
-    interfaces.Selection.call_collapse(selection, p, .passed(index)) catch {};
-    return true;
+/// The focus comes to `element`. When it is a text control the selection goes into it, whatever
+/// brought the focus: the document's Selection is at the point before the control from now on, as in
+/// Blink (TextControlElement::UpdateSelectionOnFocus restores the selection of its inner editor,
+/// which DOMSelection reports at the host) and Gecko (bug 2032191). html/interaction/focus/
+/// focus-selection.html asks it of focus(); a press, a label and a dialog are Chrome 160's and
+/// Firefox 162's (wpt-results/lanes/str652/fields-evidence/fieldselection.txt; GitHub #1032).
+///
+/// `by_tab`: a field of one line has its text selected, whatever the user may do in it, so that what
+/// is typed takes its place. HTML leaves what the focus does to a selection to the user agent, and
+/// all three browsers do this for the Tab key alone: Blink (HTMLInputElement::
+/// UpdateSelectionOnFocus with SelectionBehaviorOnFocus::kReset, by select()), Gecko
+/// (HTMLInputElement::PostHandleEvent, for a focus that a key brings) and WebKit (HTMLInputElement::
+/// setDefaultSelectionAfterFocus). A text area keeps its caret, as does a field that a script, a
+/// label or a dialog focuses (GitHub #1033; tabselect.txt, tabselect2.txt beside it). `select`
+/// follows the focus' events, where the selection became another one.
+pub fn intoTextControl(element: *Instance, by_tab: bool) void {
+    if (!@import("user_input.zig").isTextControl(element)) return;
+    if (by_tab and @import("form_associated.zig").isInput(element)) interfaces.HTMLInputElement.call_select(element) catch {};
+    dom.selection.enterControl(element);
 }
 
 const Position = struct { node: *Instance, offset: u32 };

@@ -1,6 +1,7 @@
 //! What the user does to a slider, the input element's Range state (HTML
-//! 4.10.5.1.13, which leaves "the user interface" to the browser; GitHub #997):
-//! its keys, a press on its track, and a drag of its thumb.
+//! 4.10.5.1.13, which leaves "the user interface" to the browser; GitHub #997,
+//! #1083): its keys, a press on its track, and a drag of its thumb, by a mouse or a
+//! finger.
 //!
 //! The keys and the values are Chrome's (asked of Chrome 159; Blink's
 //! RangeInputType::HandleKeydownEvent and SliderThumbElement::
@@ -52,9 +53,18 @@ pub fn isSlider(element: *Instance) bool {
     return std.mem.eql(u8, form_associated.inputType(element, &buffer), "range");
 }
 
-/// The primary button of a pointer went down on `target`, at `point` of the
-/// page: the slider that it holds from now on, moved there unless its thumb is
-/// what was pressed. Null for anything else, and for a disabled one.
+/// A way across the page, or down it.
+pub const Axis = enum { x, y };
+
+/// The way of `element`, a slider. Null for anything else.
+pub fn axisOf(element: *Instance) ?Axis {
+    if (!isSlider(element)) return null;
+    return if (Lines.of(element).vertical) .y else .x;
+}
+
+/// The primary button of a pointer went down on `target`, or a finger, at `point`
+/// of the page: the slider that it holds from now on, moved there unless its thumb
+/// is what was pressed. Null for anything else, and for a disabled one.
 pub fn pressed(target: *Instance, point: ?Point) ?Hold {
     if (!isSlider(target) or form_associated.isDisabled(target)) return null;
     const hold: Hold = .{ .slider = .of(target), .from = interfaces.HTMLInputElement.get_valueAsNumber(target) catch return null };

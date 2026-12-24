@@ -114,13 +114,11 @@ test "a finger comes down, moves and lifts: its pointer, its touch, and its tap'
         \\pointerdown one 50,20
         \\touchstart one, changed 0@50,20 one, down 0@50,20 one, on it 0@50,20 one
     );
-    // A touchMove that moves nothing is none.
+    // A touchMove that moves nothing is none, and of one that may be a tap still the touch
+    // events say nothing (GitHub #1028).
     try touch(&f, "touchMove", "{\"x\":50,\"y\":20}");
     try touch(&f, "touchMove", "{\"x\":53,\"y\":22}");
-    try expectHeard(&f,
-        \\pointermove one 53,22
-        \\touchmove one, changed 0@53,22 one, down 0@53,22 one, on it 0@53,22 one
-    );
+    try expectHeard(&f, "pointermove one 53,22");
     try touch(&f, "touchEnd", "");
     try expectHeard(&f,
         \\pointerup one 53,22
@@ -149,6 +147,8 @@ test "a finger that goes far over an element does not click it" {
     var f: Fixture = .{};
     try open(&f, "'pointerup', 'touchend', 'mousedown', 'click'");
     defer f.stop();
+    // The page keeps the finger's way for itself.
+    _ = try f.evaluate("one.style.touchAction = 'none'");
     try touch(&f, "touchStart", "{\"x\":10,\"y\":20}");
     for ([_][]const u8{ "{\"x\":30,\"y\":20}", "{\"x\":60,\"y\":20}", "{\"x\":90,\"y\":20}" }) |point| {
         _ = try f.call("Input.dispatchTouchEvent", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"type\":\"touchMove\",\"touchPoints\":[{s}]}}", .{point}));

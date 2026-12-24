@@ -270,6 +270,10 @@ typedef struct {
                                    exposes none, as a shipping browser;
                                    true for an embedder running tests
                                    (web-platform-tests) */
+    bool enable_automation;     /* the embedder runs the Browser for a
+                                   program and tells its pages so:
+                                   navigator.webdriver is true (Chrome's
+                                   --enable-automation); false, the default */
 } crane_browser_options_t;
 
 typedef enum {

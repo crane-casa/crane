@@ -89,6 +89,11 @@ pub const Options = struct {
     /// tests (web-platform-tests), as Chrome's WPT runs pass
     /// --js-flags=--expose-gc and Firefox's set dom.testing.testutils.enabled.
     enable_test_utils: bool = false,
+    /// Chrome's `--enable-automation` (GitHub #165): every Browser the command
+    /// line makes tells its pages that a program runs it, by a true
+    /// `navigator.webdriver` (BrowserConfig.enable_automation). Puppeteer and
+    /// Playwright pass it to the browser that they launch.
+    enable_automation: bool = false,
     /// A leak-checking allocator (std's DebugAllocator; per-allocation stack
     /// traces with CRANE_LEAK_TRACES=1) instead of libc malloc; what leaked
     /// is reported at exit.
@@ -1021,6 +1026,8 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             options.disable_back_forward_cache = true;
         } else if (std.mem.eql(u8, arg, "--enable-test-utils")) {
             options.enable_test_utils = true;
+        } else if (std.mem.eql(u8, arg, "--enable-automation") or valueOf(arg, "--enable-automation") != null) {
+            options.enable_automation = true;
         } else if (std.mem.eql(u8, arg, "--check-leaks")) {
             options.check_leaks = true;
         } else if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) {
@@ -1583,7 +1590,8 @@ pub fn chromeProxyRules(allocator: std.mem.Allocator, options: Options) !?ProxyR
 /// command line's proxy). --user-data-dir is its profile directory (decision
 /// D6, the user 2026-11-21) unless --isolated forces an in-memory one.
 /// --disable-back-forward-cache keeps no page in its back/forward cache;
-/// --enable-test-utils exposes the TestUtils namespace (GitHub #601). Its
+/// --enable-test-utils exposes the TestUtils namespace (GitHub #601);
+/// --enable-automation makes navigator.webdriver true (GitHub #165). Its
 /// general memory is the Browser's heap (`.crane`, allocator hardening batch
 /// B), never the embedder option `.host`: crane is the browser.
 pub fn browserConfig(options: Options, rules: ?*ProxyRules) BrowserConfig {
@@ -1600,6 +1608,7 @@ pub fn browserConfigWith(options: Options, rules: ?*ProxyRules, profile: ?*brows
         .accept_insecure_certs = options.accept_insecure_certs,
         .profile = profile,
         .enable_test_utils = options.enable_test_utils,
+        .enable_automation = options.enable_automation,
     };
     if (comptime @hasField(BrowserConfig, "profile_dir")) config.profile_dir = if (options.isolated) null else options.user_data_dir;
     if (options.disable_back_forward_cache) config.back_forward_cache_size = 0;

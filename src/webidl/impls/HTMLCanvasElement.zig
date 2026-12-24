@@ -103,6 +103,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     if (Own.get(instance)) |internal| {
         // The context, if it is still the one this canvas made, loses its
         // state: script that still holds it gets InvalidStateError.
+        internal.context_kept.endHandOut(instance, context_slot);
         internal.deinit();
     }
     Own.remove(instance);

@@ -51,7 +51,8 @@ fn bottomOf(top: *Instance) !*Instance {
 // Focus.
 
 test "focus() of an element 8,192 deep, and :focus-within of every element around it" {
-    try page(
+    // On a main thread's stack: focus() lays the page out, to bring the element into view (GitHub #1020).
+    try deep_page.runOnMainStack(
         \\const b = deep(document.body, undefined, FEW);
         \\const field = b.appendChild(document.createElement('input'));
         \\field.focus();

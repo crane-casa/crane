@@ -7,7 +7,8 @@ fn roundtrip(allocator: std.mem.Allocator, source: []const u8, expected: []const
     if (comptime !@hasDecl(css.typed_om, "pending_reification")) return std.testing.expect(false);
     const pending = (try css.pending_values.Pending.create(.{ .allocator = allocator }, .{ .longhand = .width }, source)) orelse return error.TestUnexpectedResult;
     defer pending.unref();
-    const graph = try css.typed_om.pending_reification.fromNodes(allocator, pending.nodes);
+    var pair: [2]css.substitution.Node = undefined;
+    const graph = try css.typed_om.pending_reification.fromNodes(allocator, pending.tree(&pair));
     defer graph.deinit();
     try std.testing.expectEqual(count, try graph.length(0));
     const text = try css.typed_om.unparsed.serialize(allocator, 0, graph);
@@ -35,7 +36,8 @@ test "variable names decode while fallback whitespace and empty fallback presenc
     const allocator = std.testing.allocator;
     const pending = (try css.pending_values.Pending.create(.{ .allocator = allocator }, .{ .longhand = .width }, "var(--a\\ b, var(--c,))")) orelse return error.TestUnexpectedResult;
     defer pending.unref();
-    const graph = try css.typed_om.pending_reification.fromNodes(allocator, pending.nodes);
+    var pair: [2]css.substitution.Node = undefined;
+    const graph = try css.typed_om.pending_reification.fromNodes(allocator, pending.tree(&pair));
     defer graph.deinit();
     const outer = (try graph.segment(0, 0)).variable;
     try std.testing.expectEqualStrings("--a b", outer.name);

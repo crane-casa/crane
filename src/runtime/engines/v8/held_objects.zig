@@ -48,7 +48,9 @@
 //! keeps nothing but the node it is read from: `element.style`, whose
 //! declarations are its element's inline block (GitHub #764), and
 //! `element.classList`, `relList`, `part`, `attributes` and `dataset`, which say
-//! what the element's attributes are at each use (GitHub #945). Each was an
+//! what the element's attributes are at each use, `childNodes` and `children`,
+//! and the lists that one kind of element has, `rows`, `cells`, `tBodies` and
+//! `labels`, which say what its tree is (GitHub #945, #963). Each was an
 //! instance, a State, a wrapper with its record and anchor, two edges in
 //! private properties to tie it to the element's wrapper, and a memo of them:
 //! 14,200 instructions of the 20,700 of `createElement('i').style`. A kept
@@ -355,6 +357,13 @@ pub const KeptAttribute = struct {
     /// The number of the object's kind.
     number: u8,
 
+    /// Whether the attribute of `node` is null now, whatever object it had before (`input.labels`).
+    inline fn isNone(comptime self: KeptAttribute, node: *const NodeBase) bool {
+        const asked = "kept_none_" ++ self.getter["get_".len..];
+        // hasdecl: codegen writes it into the generated interface of an attribute that can be null (held_results.zig `Kept.may_be_null`).
+        return if (comptime @hasDecl(self.Owner, asked)) @field(self.Owner, asked)(node) else false;
+    }
+
     /// The word: of an object that is told by its generation (rare_data.Kept), or
     /// of a list that holds its node and clears the word as it ends.
     pub const Own = union(enum) { kept: rare_data.Kept, list: rare_data.Field };
@@ -378,13 +387,13 @@ pub const KeptAttribute = struct {
 /// Answer the call `info` of a kept attribute's getter (the head comment,
 /// "Kept objects"): `this` is the page's own wrapper of a node that has the
 /// attribute, and the node's object is returned - made now, when it has none.
-/// False, with nothing done, for every other receiver, and when the realm
-/// makes no such object: the getter's own steps answer.
+/// False, with nothing done, for every other receiver, while the attribute is
+/// null, and when the realm makes no such object: the getter's own steps answer.
 pub inline fn returnedKept(comptime attribute: KeptAttribute, info: *const ffi.FunctionCallbackInfo) bool {
     const isolate = layout.isolateOf(info);
     const node = nodeOf(layout.receiverNodeSlot(isolate, info) orelse return false) orelse return false;
     const instance = node.instance();
-    if (!instance.implements(attribute.Owner.State)) return false;
+    if (!instance.implements(attribute.Owner.State) or attribute.isNone(node)) return false;
     if (rare_data.get(node.rare, attribute.field)) |hold| if (layout.returnNodeWrapper(info, hold)) {
         protocol_agents.countReadPath(isolate, "kept_reads");
         return true;
@@ -449,7 +458,9 @@ fn ownObjectIn(comptime number: u8, isolate: *ffi.Isolate, of: *runtime.Instance
         // hasdecl: a generated interface's table is pub (`kinds`).
         if (comptime @TypeOf(Owner) != type or @typeInfo(Owner) != .@"struct" or !@hasDecl(Owner, "kept_objects")) continue;
         inline for (Owner.kept_objects) |row| if (comptime row[4] == number) if (of.implements(Owner.State)) {
-            const object = @field(Owner, row[0])(of) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+            const answer = @field(Owner, row[0])(of) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+            // An attribute that is null now has no object to give, though the page has one of when it was not.
+            const object = if (comptime @typeInfo(@TypeOf(answer)) == .optional) answer orelse return null else answer;
             const wrapper = try @import("conversions.zig").instanceToV8InWorld(isolate, object, world);
             // An undefined is the conversion's own (no wrapper there): owned.
             if (ffi.v8_Value_IsUndefined(wrapper)) return @ptrCast(wrapper);

@@ -39,8 +39,8 @@ pub fn deinit(instance: *runtime.Instance) void {
     _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
 
-/// Getter for webdriver
+/// WebDriver 4: "Returns true if webdriver-active flag is set, false
+/// otherwise."
 pub fn get_webdriver(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    return error.NotImplemented;
+    return instance.ctx.isUnderRemoteControl();
 }

@@ -51,7 +51,7 @@ test "named view transition pseudo-elements take <pt-name-and-class-selector>" {
 
 fn pseudoOf(list: *const selector.SelectorList) *const selector.PseudoElementSelector {
     for (list.selectors[0].compound.simple_selectors) |*simple| switch (simple.*) {
-        .PseudoElement => |*p| return p,
+        .PseudoElement => |p| return p,
         else => {},
     };
     unreachable;

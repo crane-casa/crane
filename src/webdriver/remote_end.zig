@@ -171,9 +171,12 @@ pub const RemoteEnd = struct {
     events: bidi_log.Events,
 
     /// A remote end for `browser`, on its thread. `allocator` outlives it.
+    /// The session is one of the active sessions from here on, so the
+    /// webdriver-active flag is set (8.1 step 14; `navigator.webdriver`).
     pub fn create(allocator: std.mem.Allocator, browser: *Browser) !*RemoteEnd {
         const self = try allocator.create(RemoteEnd);
         self.* = .{ .allocator = allocator, .browser = browser, .nodes = .init(allocator), .events = .init(allocator, browser) };
+        browser.scope.automation_holds += 1;
         return self;
     }
 
@@ -181,6 +184,9 @@ pub const RemoteEnd = struct {
     /// ended" now and nothing after (each script reaction frees its own
     /// record when it runs or is dropped).
     pub fn destroy(self: *RemoteEnd) void {
+        // "Close the session": the flag is down where no session is left, and
+        // no host holds it up (BrowserConfig.enable_automation).
+        self.browser.scope.automation_holds -= 1;
         self.events.deinit();
         for (self.scripts.items) |pending| pending.abandon();
         self.scripts.deinit(self.allocator);

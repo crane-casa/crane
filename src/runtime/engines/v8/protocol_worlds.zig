@@ -537,6 +537,8 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
 /// and its collections' walks visit world wrappers.
 fn noteActive(worlds: *AgentWorlds, isolate: *ffi.Isolate, main: Context) void {
     if (main.browserScope()) |scope| scope.isolated_worlds_active.store(true, .monotonic);
+    // From here an object may have a wrapper in either world, tied to the other's by their anchors (young_objects.zig `Names.arm`).
+    ffi.v8_YoungObjects_SettleAll(isolate);
     if (worlds.active) return;
     worlds.active = true;
     node_wrappers.noteWorlds(isolate, worlds);

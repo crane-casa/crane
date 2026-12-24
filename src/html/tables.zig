@@ -2,11 +2,11 @@
 //! HTMLTableRowsCollection in WebKit uses the same three traversal phases:
 //! https://github.com/WebKit/WebKit/blob/main/Source/WebCore/html/HTMLTableRowsCollection.cpp
 const std = @import("std");
-const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
 const Filter = dom.live_collections.TableFilter;
+const NodeBase = dom.NodeBase;
 
 /// `owner`'s [SameObject] collection of the rows, sections or cells `filter` names, for its getter: the one `kept` has, or a new one.
 pub fn collection(kept: *dom.same_object_cache.KeptCollection, owner: *runtime.Instance, filter: Filter, comptime attribute: []const u8) !*runtime.Instance {
@@ -19,10 +19,8 @@ pub fn collection(kept: *dom.same_object_cache.KeptCollection, owner: *runtime.I
 }
 
 pub fn isNamed(node: *runtime.Instance, comptime name: []const u8) bool {
-    if (node.stateAs(interfaces.HTMLElement.State) == null) return false;
-    var local = interfaces.Element.get_localName(node) catch return false;
-    defer local.deinit(node.ctx.allocator);
-    return std.mem.eql(u8, local.asSlice(), name);
+    const data = dom.element_data.of(node) orelse return false;
+    return data.name.is(.html, name);
 }
 
 pub fn firstChildNamed(parent: *runtime.Instance, comptime name: []const u8) !?*runtime.Instance {
@@ -33,36 +31,71 @@ pub fn firstChildNamed(parent: *runtime.Instance, comptime name: []const u8) !?*
     return null;
 }
 
-/// Visit only the immediate HTML children named by the collection's filter.
-/// table.rows: all thead rows, then direct rows and tbody rows, then tfoot rows.
-/// A section inside another table/section is never descended into.
-pub fn forEach(root: *runtime.Instance, filter: Filter, context: anytype, comptime visit: fn (@TypeOf(context), *runtime.Instance) anyerror!void) anyerror!void {
-    if (filter == .table_rows) {
-        for (0..3) |phase| {
-            var child = try interfaces.Node.get_firstChild(root);
-            while (child) |current| : (child = try interfaces.Node.get_nextSibling(current)) {
-                if ((phase == 0 and isNamed(current, "thead")) or
-                    (phase == 1 and isNamed(current, "tbody")) or
-                    (phase == 2 and isNamed(current, "tfoot")))
-                {
-                    try forEach(current, .section_rows, context, visit);
-                } else if (phase == 1 and current.stateAs(interfaces.HTMLTableRowElement.State) != null) {
-                    try visit(context, current);
+/// The elements of one of a table's lists, in its order, one after another along the links: a child of `root` each, or - of `table_rows` - a
+/// child of a section that is one. They are told by their names, which decide the interface that an HTML element implements; no other
+/// element's name is one. (One that is in a section of another table, or in a section's section, is none.)
+///
+/// Nothing is allocated, and nothing is to run between two of them that changes the table.
+pub const Elements = struct {
+    reader: dom.element_data.NodeReader,
+    filter: Filter,
+    root: *NodeBase,
+    /// Which of the table's children the pass is for: `table_rows` comes past them three times. The rows in its thead elements first, then its
+    /// own and those of its tbody elements, then those in its tfoot elements.
+    pass: enum { heads, bodies, feet } = .heads,
+    /// Where the walk is: the next one to look at, or none any more; and the section that it is in, if it is in one.
+    at: ?*NodeBase,
+    within: ?*NodeBase = null,
+
+    /// Null in a process where no Element is.
+    pub fn of(root: *NodeBase, filter: Filter) ?Elements {
+        const reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(root.instance())) orelse return null;
+        return .{ .reader = reader, .filter = filter, .root = root, .at = root.firstElementChild() };
+    }
+
+    pub fn next(self: *Elements) ?*NodeBase {
+        while (true) {
+            const node = self.at orelse {
+                if (self.within) |section| {
+                    self.at = section.nextElementSibling();
+                    self.within = null;
+                    continue;
                 }
+                if (self.filter != .table_rows) return null;
+                self.pass = switch (self.pass) {
+                    .heads => .bodies,
+                    .bodies => .feet,
+                    .feet => return null,
+                };
+                self.at = self.root.firstElementChild();
+                continue;
+            };
+            self.at = node.nextElementSibling();
+            const name = self.reader.viewOf(node).name;
+            switch (self.filter) {
+                .bodies => if (name.is(.html, "tbody")) return node,
+                .section_rows => if (name.is(.html, "tr")) return node,
+                .row_cells => if (name.is(.html, "td") or name.is(.html, "th")) return node,
+                .table_rows => {
+                    if ((self.within != null or self.pass == .bodies) and name.is(.html, "tr")) return node;
+                    if (self.within == null and name.is(.html, switch (self.pass) {
+                        .heads => "thead",
+                        .bodies => "tbody",
+                        .feet => "tfoot",
+                    })) {
+                        self.within = node;
+                        self.at = node.firstElementChild();
+                    }
+                },
             }
         }
-        return;
     }
-    var child = try interfaces.Node.get_firstChild(root);
-    while (child) |current| : (child = try interfaces.Node.get_nextSibling(current)) {
-        const matches = switch (filter) {
-            .bodies => isNamed(current, "tbody"),
-            .section_rows => current.stateAs(interfaces.HTMLTableRowElement.State) != null,
-            .row_cells => current.stateAs(interfaces.HTMLTableCellElement.State) != null,
-            .table_rows => invariant.fail(@src(), "table_rows walks its own way (above)"),
-        };
-        if (matches) try visit(context, current);
-    }
+};
+
+/// Visit each of `root`'s elements that `filter` names (`Elements`).
+pub fn forEach(root: *runtime.Instance, filter: Filter, context: anytype, comptime visit: fn (@TypeOf(context), *runtime.Instance) anyerror!void) anyerror!void {
+    var each = Elements.of(dom.node_base.ofState(root.state), filter) orelse return;
+    while (each.next()) |element| try visit(context, element.instance());
 }
 
 const Scan = struct {

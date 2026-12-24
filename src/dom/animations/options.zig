@@ -371,7 +371,7 @@ fn viewTransitionPseudoElement(allocator: Allocator, text: []const u8) error{Out
     defer list.deinit();
     if (list.selectors.len != 1 or list.selectors[0].combinators.len != 0) return null;
     for (list.selectors[0].compound.simple_selectors) |*simple| switch (simple.*) {
-        .PseudoElement => |*pseudo| if (pseudo.isNamedViewTransition()) {
+        .PseudoElement => |pseudo| if (pseudo.isNamedViewTransition()) {
             const open = std.mem.indexOfScalar(u8, text, '(') orelse return null;
             const out = try allocator.dupe(u8, text);
             _ = std.ascii.lowerString(out[0..open], out[0..open]);

@@ -473,7 +473,7 @@ pub const SVGTextPathElement = struct {
         // [SameObject] - Return cached instance
         if (kept_startOffset(state)) |cached| return cached;
         const value = try SVGTextPathElementImpl.get_startOffset(instance);
-        try @import("dom").same_object_cache.made(instance, value, "startOffset", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "startOffset", .per_miss);
         state.own.cached_startOffset = value;
         state.own.cached_startOffset_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -491,7 +491,7 @@ pub const SVGTextPathElement = struct {
         // [SameObject] - Return cached instance
         if (kept_method(state)) |cached| return cached;
         const value = try SVGTextPathElementImpl.get_method(instance);
-        try @import("dom").same_object_cache.made(instance, value, "method", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "method", .per_miss);
         state.own.cached_method = value;
         state.own.cached_method_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -509,7 +509,7 @@ pub const SVGTextPathElement = struct {
         // [SameObject] - Return cached instance
         if (kept_spacing(state)) |cached| return cached;
         const value = try SVGTextPathElementImpl.get_spacing(instance);
-        try @import("dom").same_object_cache.made(instance, value, "spacing", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "spacing", .per_miss);
         state.own.cached_spacing = value;
         state.own.cached_spacing_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -527,7 +527,7 @@ pub const SVGTextPathElement = struct {
         // [SameObject] - Return cached instance
         if (kept_side(state)) |cached| return cached;
         const value = try SVGTextPathElementImpl.get_side(instance);
-        try @import("dom").same_object_cache.made(instance, value, "side", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "side", .per_miss);
         state.own.cached_side = value;
         state.own.cached_side_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -544,7 +544,7 @@ pub const SVGTextPathElement = struct {
         // [SameObject] - Return cached instance
         if (kept_href(state)) |cached| return cached;
         const value = try mixins.SVGURIReference.get_href(instance);
-        try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "href", .per_miss);
         state.own.cached_href = value;
         state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;

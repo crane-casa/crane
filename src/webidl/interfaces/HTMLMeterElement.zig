@@ -492,6 +492,8 @@ pub const HTMLMeterElement = struct {
         try reflection.set(f64, instance, .{ .name = "optimum" }, value);
     }
 
+    pub const kept_labels = HTMLMeterElementImpl.kept_labels;
+
     pub fn get_labels(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_labels) @compileError("HTMLMeterElementImpl declares no get_labels: HTMLMeterElement.labels is not implemented");
         return try HTMLMeterElementImpl.get_labels(instance);
@@ -541,5 +543,14 @@ pub const HTMLMeterElement = struct {
         .set_optimum = true,
         .get_labels = @hasDecl(HTMLMeterElementImpl, "get_labels"),
         .call_constructor = @hasDecl(HTMLMeterElementImpl, "call_constructor"),
+    };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_labels", "NodeList", "own_list_object", "", 11 },
     };
 };
