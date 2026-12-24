@@ -282,6 +282,12 @@ fn atAPoint() !void {
     // Beside an image the child that it is.
     try hand.expect("at('image', 30, 10)", "<div image> 1");
     try hand.expect("at('image', 55, 10)", "<div image> 2");
+    // ... and so of what else no place is in. A canvas has it in itself. The very middle is before it, where a client clicks.
+    inline for (.{ .{ "img", "<div image> 1" }, .{ "video", "<div image> 1" }, .{ "iframe", "<div image> 1" }, .{ "progress", "<div image> 1" }, .{ "canvas", "<canvas> 0" } }) |row| {
+        errdefer std.debug.print("over {s}\n", .{row[0]});
+        try hand.page.run("image.children[0].replaceWith(Object.assign(document.createElement('" ++ row[0] ++ "'), { style: 'width: 40px; height: 20px; border: 0' }))");
+        try hand.expect("at('image', 40, 10)", row[1]);
+    }
     try hand.expect("String(document.caretPositionFromPoint(-5, 10))", "null");
     try hand.expect("String(document.caretRangeFromPoint(-5, 10))", "null");
 }

@@ -56,11 +56,13 @@ pub fn caretAt(document: *Instance, x: f64, y: f64) ?Position {
         return .{ .node = element, .offset = to.offset };
     }
     const found = (nearestIn(element, x, y) orelse return null).position;
-    // Beside an element that no place can be in, an image, it is one of its parent's; a canvas or a video has it
-    // before its first child (WPT css/cssom/caretRangeFromPoint.tentative.html).
+    // Beside an element that no place can be in, an image or a video, it is one of its parent's; a canvas has it
+    // before its first child (WPT css/cssom/caretPositionFromPoint-audioVideo.html, caretRangeFromPoint.tentative.html;
+    // as in Chrome 160, while Firefox 162 names the element for each of them:
+    // wpt-results/lanes/str652/richtext-evidence/replaced.txt).
     const base = dom.instance_bridge.getNodeBase(element) orelse return found;
     const parent = (base.parent_node orelse return found).registeredInstance();
-    if (parent != found.node or isVoid(element)) return found;
+    if (parent != found.node or holdsNoPlace(element)) return found;
     return .{ .node = element, .offset = 0 };
 }
 
@@ -81,10 +83,13 @@ pub fn seenFrom(position: Position, known: []const *Instance) Position {
     return at;
 }
 
-/// HTML 13.1.2: an element that never has a child.
-fn isVoid(element: *Instance) bool {
+/// An element that never has a child (HTML 13.1.2), or whose children are not shown.
+fn holdsNoPlace(element: *Instance) bool {
     const names = dom.node_creation.elementNames(element) orelse return false;
-    inline for (.{ "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr" }) |name| {
+    inline for (.{
+        "area",  "base",   "br",    "col",    "embed",    "hr",     "img",   "input", "link", "meta", "source", "track", "wbr",
+        "audio", "iframe", "meter", "object", "progress", "select", "video",
+    }) |name| {
         if (std.mem.eql(u8, names.local_name, name)) return true;
     }
     return false;
