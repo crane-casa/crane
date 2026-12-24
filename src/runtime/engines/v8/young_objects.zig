@@ -41,7 +41,9 @@
 //! - in a YOUNG one, once it has copied what lives, `judge` reads of each young object where it went, or that it is dead. A dead one's
 //!   record is from there what the record of any wrapper is that V8 found dead: it leaves its object and waits on the agent's queue for
 //!   its end (wrapper_cache.zig `diedInRow`). A living one gets its handle, or its anchor, at the collection's end (`survived`), once.
-//! - before a FULL one none is young, and what holds something for script has its anchor (`settleAll`).
+//! - a FULL one has two steps. When V8 begins to MARK, what holds something for script gets its anchor (`settleAll`): the anchor of an
+//!   object that gets it while V8 marks is marked, and its object with all that it leads to, so that what is dead would live until the
+//!   collection after. And when V8 is about to move and to take back, none is young from there.
 //!
 //! ## What keeps it true to V8
 //!
@@ -106,11 +108,21 @@ pub fn fieldsFor(comptime Interface: type) u8 {
 pub const Hooks = extern struct {
     data: ?*anyopaque,
     judge: *const fn (?*anyopaque) callconv(.c) void,
-    settle_all: *const fn (?*anyopaque, bool) callconv(.c) void,
+    settle_all: *const fn (?*anyopaque, Settling) callconv(.c) void,
     settle: *const fn (?*anyopaque, *ffi.WrapperCell) callconv(.c) void,
     ground: *const fn (?*anyopaque, *ffi.WrapperCell) callconv(.c) void,
     named: *const fn (?*anyopaque, u32) callconv(.c) ?*ffi.WrapperCell,
     is_young: *const fn (usize) callconv(.c) bool,
+};
+
+/// v8_wrapper.cpp's CraneSettling: why the agent's young objects are gone over (`settleAll`).
+const Settling = enum(c_int) {
+    /// V8 begins to mark for a full collection. It moves nothing: what holds nothing for script stays young.
+    marking_begins,
+    /// V8 is about to move what lives and to take back the rest.
+    collection_begins,
+    /// Each gets its anchor: the agent ends, or has an isolated world from here.
+    every_one,
 };
 
 /// v8_wrapper.cpp's CraneYoungShared, field for field: what `take` reads and writes of the isolate's record. BORROWED, for the
@@ -467,22 +479,22 @@ pub fn survived(isolate: *ffi.Isolate) void {
     }.visit);
 }
 
-/// A full collection begins (v8_wrapper.cpp settleYoungObjects): none is young from here, and each that may hold something for script has
-/// its anchor, which the collection asks for it. With `anchors` each has.
-fn settleAll(data: ?*anyopaque, anchors: bool) callconv(.c) void {
+/// What may hold something for script has its anchor from here, which a full collection asks for it; and unless V8 only begins to mark, none
+/// is young (v8_wrapper.cpp settleYoungObjects).
+fn settleAll(data: ?*anyopaque, why: Settling) callconv(.c) void {
     const names: *Names = @ptrCast(@alignCast(data.?));
     const Visit = struct {
-        inline fn visit(all: bool, record: *Cell) void {
+        inline fn visit(for_what: Settling, record: *Cell) void {
             if (record.wrapper == null) return;
-            if (all or holdsForScript(record)) settleNamed(record) else ground(record);
+            if (for_what == .every_one or holdsForScript(record)) settleNamed(record) else if (for_what != .marking_begins) ground(record);
         }
     };
-    if (!anchors and !names.grounded) return each(names, 0, false, Visit.visit);
+    if (why != .every_one and !names.grounded) return each(names, 0, why, Visit.visit);
     // One that was grounded may be in any chunk.
     const caches = names.caches orelse return;
     for (caches.items) |cache| {
         var at = cache.chunks;
-        while (at) |chunk| : (at = chunk.next) for (&chunk.cells) |*record| if (record.bits.named) Visit.visit(anchors, record);
+        while (at) |chunk| : (at = chunk.next) for (&chunk.cells) |*record| if (record.bits.named) Visit.visit(why, record);
     }
     names.grounded = false;
 }
