@@ -189,6 +189,8 @@ pub const Entry = struct {
     setter: bool = false,
     /// The member is an indexed getter whose impl answers for its whole list as well: `direct_<member>_run` and `direct_<member>_place`.
     whole: bool = false,
+    /// Of a namespace's operation: its second overload, with another count of arguments, is a direct member too, `direct_<member>__1`.
+    second_overload: bool = false,
 };
 
 /// Several members of `definer`.
@@ -202,12 +204,13 @@ fn of(comptime definer: []const u8, comptime members: []const []const u8) [membe
 /// direct_members.zig `answerWithNoObject`; GitHub #971). The namespace's impl declares `direct_<operation>`:
 ///
 ///     fn (text: *dom.CallText, other: *dom.CallText) error{AskGeneric}!bool
+///     fn (text: *dom.CallText) error{AskGeneric}!bool
 ///     fn (data: dom.CallCharacters) error{AskGeneric}!T       T writes itself where the binding has room, as an object's member's does
 ///
-/// `error.AskGeneric` is the generic callback's to answer, and so is a call with another number of arguments, which is of another overload.
+/// `error.AskGeneric` is the generic callback's to answer, and so is a call with a number of arguments that no direct member has.
 pub const of_namespaces = [_]Entry{
     .{ .definer = "CSS", .member = "escape" },
-    .{ .definer = "CSS", .member = "supports" },
+    .{ .definer = "CSS", .member = "supports", .second_overload = true },
 };
 
 /// The static operations that the binding answers of the realm the call runs in and its argument, a list of objects (engines/v8

@@ -1362,6 +1362,11 @@ inline fn tryAnswerWithNoObject(comptime read: anytype, info: *const ffi.Functio
     if (layout.argumentCount(info) != takes.len) return error.AskGeneric;
     if (comptime takes[0].? == dom.CallCharacters) {
         try answerCharacters(read, null, isolate, info);
+    } else if (comptime takes.len == 1) {
+        comptime std.debug.assert(takes[0].? == *dom.CallText);
+        const text = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
+        const left = try setResult(isolate, info, try read(text));
+        if (comptime checks) invariant.assert(left == .nothing, @src());
     } else {
         comptime std.debug.assert(takes.len == 2 and takes[0].? == *dom.CallText and takes[1].? == *dom.CallText);
         const text = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
