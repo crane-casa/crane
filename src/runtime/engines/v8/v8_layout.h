@@ -116,8 +116,9 @@ CRANE_V8_LAYOUT(elements_header_size, 8, internal::Internals::kFixedArrayHeaderS
 CRANE_V8_LAYOUT(iterator_target_field, 0, kIteratorTarget)
 CRANE_V8_LAYOUT(iterator_place_field, 1, kIteratorPlace)
 
-// v8_wrapper.cpp's own: the field of an observable array's handler that has its list (ObservableArrayField).
+// v8_wrapper.cpp's own: the fields of an observable array's handler that have its list and its Proxy (ObservableArrayField).
 CRANE_V8_LAYOUT(observable_array_list_field, 0, kObservableArrayList)
+CRANE_V8_LAYOUT(observable_array_proxy_field, 2, kObservableArrayProxy)
 
 // v8_wrapper.cpp's own: a node wrapper's anchor (NodeAnchor), the tag it is wrapped with, and its slot field.
 CRANE_V8_LAYOUT(node_anchor_tag, 2, crane_tags::kNodeAnchor)

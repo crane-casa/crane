@@ -347,7 +347,9 @@ test "an observable array of platform objects: values converted, the owner's ste
     var reports: Reports = .{};
     const global = try protocol.evaluateClassicScript(page.realm, .{ .utf8 = "globalThis" }, "", null, reports.reporter());
     defer global.release();
-    try protocol.setProperty(page.realm, global.value, "arr", protocol.observableArrayValue(array));
+    const value = try protocol.observableArrayValue(array);
+    defer value.release();
+    try protocol.setProperty(page.realm, global.value, "arr", value.value);
     try page.eval("globalThis.x = d.createElement('div'); globalThis.y = d.createElement('div'); arr[0] = x; arr[1] = y;");
     try testing.expectEqual(@as(usize, 2), ArraySteps.sets);
     try testing.expectEqual(@as(usize, 2), ArraySteps.last_changed);

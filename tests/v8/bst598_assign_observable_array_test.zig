@@ -93,7 +93,9 @@ fn refused(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     const array = made.arrays[@intCast(layout.smiArgument(info, 0).?)];
     var items: std.ArrayList(*runtime.Instance) = .empty;
     defer items.deinit(testing.allocator);
-    const all = protocol.observableArrayValue(array) == .undefined and
+    const value: ?protocol.Owned = protocol.observableArrayValue(array) catch null;
+    if (value) |given| given.release();
+    const all = value == null and
         std.meta.eql(protocol.assignObservableArray(array, .undefined), error.OperationFailed) and
         std.meta.eql(protocol.replaceObservableArrayItems(array, &.{}), error.OperationFailed) and
         std.meta.eql(protocol.observableArrayItems(array, testing.allocator, &items), error.OperationFailed);
@@ -215,7 +217,9 @@ const Begin = struct {
     }
 
     fn exposeArray(isolate: *ffi.Isolate, context: *ffi.Context, name: []const u8, array: *protocol.ObservableArray) !void {
-        return expose(isolate, context, name, @ptrCast(@alignCast(protocol.observableArrayValue(array).handle.ptr)));
+        const value = try protocol.observableArrayValue(array);
+        defer value.release();
+        return expose(isolate, context, name, @ptrCast(@alignCast(value.value.handle.ptr)));
     }
 
     fn expose(isolate: *ffi.Isolate, context: *ffi.Context, name: []const u8, value: *ffi.Value) !void {
@@ -324,8 +328,8 @@ test "bst598 assign: a trap is called on its array's handler and on nothing else
         \\at('length') === 2 && at('\u0661length'.slice(1)) === 2 && at('1') === b[2] && at(String(1)) === b[2] &&
         \\['01', '-0', '1.0', '+1', ' 1', '1e0', '2', '4294967294', '4294967295', '42949672951', '\u0661', '', 'len', 'Length', Symbol()].every((key) => at(key) === undefined) ? 'ok' : 'no'
     );
-    // The Proxy goes and its handler does not: the array's state is there for as long as the handler. The array is gone all the same:
-    // its owner is told, and its name is refused.
+    // Whoever has the handler has the array: it is there still when the page has let go of the Proxy. (The two went apart when each
+    // had a handle, and the array was gone for its owner though its handler answered.)
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(page.agent));
     const before = v8.observable_array.liveCount(isolate);
     try page.expectOk("!refused(0) ? 'ok' : 'no'");
@@ -333,13 +337,14 @@ test "bst598 assign: a trap is called on its array's handler and on nothing else
     try page.expectOk("delete globalThis.list; 'ok'");
     for (0..4) |_| protocol.requestGarbageCollection(page.agent);
     try testing.expectEqual(before, v8.observable_array.liveCount(isolate));
-    try testing.expectEqual(@as(usize, 1), Steps.gone.times);
-    try testing.expect(Steps.gone.owner == made.owner);
-    try page.expectOk("refused(0) && handler.get([], 'length', []) === 2 && handler.get([], '0', []) === b[1] ? 'ok' : 'no'");
+    try testing.expectEqual(@as(usize, 0), Steps.gone.times);
+    try page.expectOk("!refused(0) && handler.get([], 'length', []) === 2 && handler.get([], '0', []) === b[1] ? 'ok' : 'no'");
+    try page.expectOk("assign(0, [b[3]]); handler.get([], 'length', []) === 1 && handler.get([], '0', []) === b[3] ? 'ok' : 'no'");
     try page.expectOk("delete globalThis.handler; 'ok'");
     for (0..4) |_| protocol.requestGarbageCollection(page.agent);
     try testing.expectEqual(before - 1, v8.observable_array.liveCount(isolate));
     try testing.expectEqual(@as(usize, 1), Steps.gone.times);
+    try testing.expect(Steps.gone.owner == made.owner);
     // The state is gone now too. A Debug build finds the name in no agent's arrays; another trusts who keeps it to have forgotten it.
     if (builtin.mode == .debug) try page.expectOk("refused(0) ? 'ok' : 'no'");
 }
