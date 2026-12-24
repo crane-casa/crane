@@ -1680,7 +1680,15 @@ const Run = struct {
         const ended = ends_row(all, @ptrCast(entries[0..alike]), &self.left.keeper, self.left.queue);
         self.left.room -= @intCast(ended);
         cache.giveBackRow(entries[0..ended]);
+        if (comptime builtin.mode == .debug) countRow(cache, @min(count + 1, most), ended);
         return ended;
+    }
+
+    /// Debug builds: how many records the rows look at, and how many objects end there.
+    fn countRow(cache: *const WrapperCache, looked_at: usize, ended: usize) void {
+        const record = @import("protocol_agents.zig").callbackRecordOf(cache.isolate orelse return) orelse return;
+        record.read_path_counts.row_looks += looked_at;
+        record.read_path_counts.row_ends += ended;
     }
 
     /// How many of `objects`, from the first one on, are of the interface whose vtable is `vtable` and the ones that their records

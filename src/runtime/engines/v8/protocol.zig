@@ -2012,6 +2012,9 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // Round 6: the host's microtasks of every kind, and those V8 was given.
         .{ .name = "host_microtasks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().host_microtasks) },
         .{ .name = "host_microtask_runs", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().host_microtask_runs) },
+        // Round 47: what the rows of dead objects looked at, and ended.
+        .{ .name = "row_looks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().row_looks) },
+        .{ .name = "row_ends", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().row_ends) },
         .{ .name = "cpp_heap_used_bytes", .value = if (ffi.v8_Isolate_GetCurrent()) |isolate| @intCast(ffi.v8_Isolate_CppHeapUsedBytes(isolate)) else 0 },
         .{ .name = "flag_writes", .value = ffi.v8_Platform_FlagWrites() },
         // [memory_limit] The process's cage budget (cage_budget.zig; GH
