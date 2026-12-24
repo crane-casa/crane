@@ -30,6 +30,7 @@ const dom = @import("dom");
 const platform = @import("platform");
 const layout_reads = @import("layout_reads.zig");
 const pointer_point = @import("pointer_point.zig");
+const range_control = @import("forms/range_control.zig");
 const user_scroll = @import("user_scroll.zig");
 const Weak = @import("user_input.zig").Weak;
 
@@ -50,6 +51,8 @@ pub const Pan = struct {
     /// The page has canceled a move since: the slop is no part of the way any more.
     was_canceled: bool = false,
     ways: Ways = .{},
+    /// The way of the slider that the finger is on: along it, it scrolls nothing.
+    slider: ?range_control.Axis = null,
     rail: Rail = .{},
     /// What scrolls: a scroll container, or a document for its page.
     box: ?Weak = null,
@@ -59,7 +62,8 @@ pub const Pan = struct {
     pub const State = enum {
         /// Not decided yet.
         open,
-        /// The page's: it canceled touchstart, or there is another finger.
+        /// The page's: it canceled touchstart, or there is another finger. Or a slider's that the
+        /// finger holds.
         the_pages,
         /// `touch-action` keeps it from scrolling: its pointer events go on.
         kept,
@@ -73,7 +77,7 @@ pub const Pan = struct {
     pub fn begin(target: *Instance, at: ?Point) Pan {
         // Nothing scrolls without a renderer.
         if (platform.capabilities.layout == .unsupported) return .{ .state = .the_pages };
-        return .{ .from = at, .ways = .of(target) };
+        return .{ .from = at, .ways = .of(target), .slider = range_control.axisOf(target) };
     }
 
     /// The page has the gesture, if nobody has it yet.
@@ -103,15 +107,17 @@ pub const Pan = struct {
 
     /// The page has heard of a move to `at` of the contact that went down on `target` in `document`, and
     /// did not cancel it. True where the user agent takes the gesture now: what scrolls is found, the
-    /// caller ends the pointer's events, and then asks for the scroll.
-    pub fn takes(self: *Pan, document: *Instance, target: *Instance, at: Point) bool {
+    /// caller ends the pointer's events, and then asks for the scroll. `holds`: the contact holds the
+    /// slider that it is on, which a disabled one is not.
+    pub fn takes(self: *Pan, document: *Instance, target: *Instance, at: Point, holds: bool) bool {
         if (self.state != .open or !self.is_out) return false;
         var way = at.minus(self.from orelse return false);
         // It was canceled.
         if (way.x == 0 and way.y == 0) return false;
         const across = @abs(way.x) > @abs(way.y);
-        self.state = if (if (across) self.ways.x else self.ways.y) .scrolls else .kept;
-        if (self.state == .kept) return false;
+        const slides = if (self.slider) |axis| axis == @as(range_control.Axis, if (across) .x else .y) else false;
+        self.state = if (slides) (if (holds) .the_pages else .kept) else if (if (across) self.ways.x else self.ways.y) .scrolls else .kept;
+        if (self.state != .scrolls) return false;
         self.rail = .of(way);
         if (!self.was_canceled) {
             const length = std.math.hypot(way.x, way.y);

@@ -657,6 +657,8 @@ pub const Pointer = struct {
     legacy_mouse: ?Weak = null,
     /// What becomes of a touch's way (touch_pan.zig): a scroll, or the page's.
     pan: touch_pan.Pan = .{},
+    /// The page canceled the touch event that told of this frame's change of it.
+    touch_canceled: bool = false,
     /// What `Touch.identifier` says of a touch: the embedder's own number for it
     /// (CDP's touch point id), else its pointer id.
     touch_identifier: ?i32 = null,
@@ -665,7 +667,7 @@ pub const Pointer = struct {
     /// The option of a native list box this device last picked without
     /// Shift: a Shift+click's range starts there (select_picker.mouseDown).
     listbox_anchor: ?Weak = null,
-    /// The slider that the primary button is down on (forms/range_control.zig):
+    /// The slider that the primary button is down on, or this finger (forms/range_control.zig):
     /// the pointer's events are its own until the release, as Blink's slider
     /// thumb takes them (LocalFrame's SetPointerCapture).
     slider: ?range_control.Hold = null,
@@ -1948,11 +1950,19 @@ fn touchFrameSteps(points: []const *Pointer, modifiers: Modifiers) void {
         }
     };
     // Touch events, by kind of change.
+    for (points) |point| point.touch_canceled = false;
     fireTouchEvents(points, .pressed, "touchstart", modifiers);
+    for (points) |point| if (point.touch_change == .pressed) holdSlider(point);
     fireTouchEvents(points, .moved, "touchmove", modifiers);
-    for (points) |point| if (point.touch_change == .moved) panBy(point, modifiers);
+    for (points) |point| if (point.touch_change == .moved) followFinger(point, modifiers);
     fireTouchEvents(points, .released, "touchend", modifiers);
     fireTouchEvents(points, .cancelled, "touchcancel", modifiers);
+    for (points) |point| if (point.touch_change == .released or point.touch_change == .cancelled) {
+        const held = point.slider orelse continue;
+        point.slider = null;
+        // A canceled touchend is no commitment to the value, in Chrome and Firefox.
+        if (!point.touch_canceled) held.end();
+    };
     // A tap: the one contact of its gesture lifted where it went down.
     for (points) |point| {
         if (point.touch_change != .released) continue;
@@ -2033,15 +2043,27 @@ fn leftSlop(point: *const Pointer) bool {
     return std.math.hypot(by.x, by.y) > touch_pan.slop;
 }
 
-/// The page has heard of the move of `point`, or need not: what it scrolls. Where the user
-/// agent takes the gesture now, the pointer's events end first (Pointer Events 4, 7.1).
-fn panBy(point: *Pointer, modifiers: Modifiers) void {
+/// The default action of a touchstart on a slider (forms/range_control.zig): the finger holds
+/// it until it lifts, and makes no click on it, in Chrome and Firefox (GitHub #1083).
+fn holdSlider(point: *Pointer) void {
+    if (point.touch_canceled) return;
+    point.slider = range_control.pressed(liveTarget(point.touch_start) orelse return, point.point) orelse return;
+    point.not_a_tap = true;
+}
+
+/// The page has heard of the move of `point`, or need not: what it scrolls, or slides. Where
+/// the user agent takes the gesture now, the pointer's events end first (Pointer Events 4, 7.1).
+fn followFinger(point: *Pointer, modifiers: Modifiers) void {
     const at = point.point orelse return;
     if (liveTarget(point.touch_start)) |start| if (nodeDocument(start)) |document| {
-        if (point.pan.takes(document, start, at)) endTouchPointer(point, start, modifiers, true);
+        if (point.pan.takes(document, start, at, point.slider != null)) endTouchPointer(point, start, modifiers, true);
     };
-    // What it went down on may be gone by now.
-    if (point.pan.state == .scrolls) point.pan.scroll(at);
+    switch (point.pan.state) {
+        // What it went down on may be gone by now.
+        .scrolls => point.pan.scroll(at),
+        .the_pages => if (point.slider) |held| if (!point.touch_canceled) held.move(at),
+        .open, .kept => {},
+    }
 }
 
 fn touchMoved(point: *Pointer, modifiers: Modifiers) void {
@@ -2133,6 +2155,7 @@ fn fireTouchEvents(points: []const *Pointer, change: TouchChange, comptime event
                 const other_target = liveTarget(other.touch_start) orelse continue;
                 if (other_target != target) continue;
                 other.not_a_tap = true;
+                other.touch_canceled = true;
                 switch (change) {
                     .pressed => other.pan.leaveToThePage(),
                     .moved => other.pan.canceled(other.point),
