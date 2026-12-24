@@ -195,6 +195,8 @@ pub const Lookup = struct {
     /// looked up (WebKit isCacheable: the document element).
     parent: ?*const ComputedStyle = null,
     inputs: Inputs = .{},
+    /// The style that the element had: what `add` shares first with the new one.
+    last: ?*const ComputedStyle = null,
 };
 
 pub const MatchedPropertiesCache = struct {
@@ -514,6 +516,7 @@ pub const MatchedPropertiesCache = struct {
     /// while the key has room. Never fails: running out of memory only
     /// leaves `style` holding its own groups and the cache without it.
     pub fn add(self: *MatchedPropertiesCache, lookup: Lookup, dependencies: ?css.cascade.Dependencies, style: *ComputedStyle) void {
+        if (lookup.last) |last| self.shareWith(last, style);
         // A resolution with an own block: first adopt among the elements
         // whose own blocks have the same shape, whatever their content (the
         // path every such resolution took before lane style1 b5, when it was
@@ -522,6 +525,7 @@ pub const MatchedPropertiesCache = struct {
             var by_shape = lookup;
             by_shape.key = shape;
             by_shape.shape = null;
+            by_shape.last = null;
             self.add(by_shape, null, style);
         };
         self.enter(lookup.generation);
@@ -561,6 +565,19 @@ pub const MatchedPropertiesCache = struct {
         bucket.len += 1;
         self.entries += 1;
         if (self.entries > self.room) self.prune();
+    }
+
+    /// The groups and records of `style`, just made, that say what the element's
+    /// `last` one said are that one's from here on (GitHub #1086). A change of the
+    /// page - a class of the root's, a theme - moves a value or two of each style: a
+    /// layout finds the rest the same by their addresses
+    /// (dom.layout_source.layoutValuesDiffer), which it asks for each element, and
+    /// the page's two states have their groups once.
+    fn shareWith(self: *MatchedPropertiesCache, last: *const ComputedStyle, style: *ComputedStyle) void {
+        var scan = style.adoption();
+        if (scan.pending.mask != 0) _ = style.adoptEqualGroupsIn(last, &scan, &self.difference_hints);
+        if (style.customHeldAlone()) _ = style.adoptEqualCustom(last);
+        self.adoption_compares +%= scan.compared;
     }
 
     /// Adoption, the most recent entry first (Blink's Find scans

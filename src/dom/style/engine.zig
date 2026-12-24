@@ -5093,7 +5093,8 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
     // One that an entry of the matched-properties cache has, and other elements, is
     // written into by `ComputedStyle.writable` alone.
     var base = blk: {
-        const cascaded = try cascadeOrHit(res, ctx, pseudo);
+        const had = if (pseudo) |p| (if (state.pseudoCached(p)) |kept| &kept.cached else null) else if (state.cached) |*c| c else null;
+        const cascaded = try cascadeOrHit(res, ctx, pseudo, if (had) |cached| cached.base orelse cached.style else null);
         if (pseudo != null or !res.smil_computed) break :blk cascaded;
         errdefer cascaded.release();
         const animated = (try resolveSmil(res, element, ctx, &smil_block)) orelse break :blk cascaded;
@@ -5248,7 +5249,9 @@ fn containersAskFor(active: *Active, names: []const u32) bool {
 /// the cascade runs, records what it read, and the cache shares and keeps
 /// the result. The caller is one more holder of the style: it lets go of it
 /// (`release`), and writes into it by `ComputedStyle.writable`.
-fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8) Error!*ComputedStyle {
+///
+/// `last` is the style that the element had, for the new one to share with.
+fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8, last: ?*const ComputedStyle) Error!*ComputedStyle {
     const cache = res.engine.matchedPropertiesCache() orelse {
         var deps: css.cascade.Dependencies = .{};
         var with_deps = ctx;
@@ -5269,6 +5272,7 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
         .matched = res.matched.items,
         .parent = ctx.parent,
         .inputs = .of(ctx),
+        .last = last,
     };
     // What no entry can stand for (design 3.2): the root and a select or its
     // picker (WebKit isCacheable: the document element, base appearance) and
