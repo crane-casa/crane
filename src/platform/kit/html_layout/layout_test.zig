@@ -394,7 +394,7 @@ const Late = struct {
         out.* = .{ .tree = f.tree.revision_value, .document = f.tree.document_revision };
         const node = f.late orelse return;
         f.late = null;
-        if (node != 0) f.layout.invalidate(document, .{ .id = node }, .style, .none);
+        if (node != 0) _ = f.layout.invalidate(document, .{ .id = node }, .style, .none);
     }
 
     fn pulledInputs(context: ?*anyopaque, _: platform.LayoutNode) callconv(.c) u64 {
