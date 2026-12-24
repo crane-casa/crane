@@ -138,10 +138,16 @@ pub fn supportsCondition(allocator: std.mem.Allocator, condition_text: []const u
 pub fn supportsConditionInMode(allocator: std.mem.Allocator, condition_text: []const u8, quirks: bool, selector_check: ?SelectorCheck, namespaces: ?*const NamespaceMap) bool {
     if (ofOneDeclaration(condition_text, quirks)) |supported| return supported;
     const evaluator: Evaluator = .{ .allocator = allocator, .selector_check = selector_check, .namespaces = namespaces, .quirks = quirks };
-    if (evaluator.condition(condition_text) orelse false) return true;
+    // (One that is a condition says the same in parentheses.)
+    if (evaluator.condition(condition_text)) |result| return result;
     const wrapped = std.fmt.allocPrint(allocator, "({s})", .{condition_text}) catch return false;
     defer allocator.free(wrapped);
     return evaluator.condition(wrapped) orelse false;
+}
+
+/// `supportsCondition` of a condition that is one plain declaration, with no memory but the call's own frame. Null for any other.
+pub fn supportsOneDeclaration(condition_text: []const u8) ?bool {
+    return ofOneDeclaration(condition_text, false);
 }
 
 /// `supportsConditionInMode` of a condition that is one plain declaration (rules.PlainDeclarations), in parentheses or not: what nearly every one is that a
@@ -249,6 +255,8 @@ const Evaluator = struct {
         switch (open.token_type) {
             .left_paren => {
                 const inner = block(tok) orelse return null;
+                // `(display: grid)`, as nearly every one is.
+                if (ofOneDeclaration(inner, self.quirks)) |supported| return supported;
                 if (self.condition(inner)) |result| return result;
                 if (self.declaration(inner)) |result| return result;
                 return false;
@@ -302,14 +310,15 @@ const Evaluator = struct {
 /// (crash1-selector-depth.html, "selector() counts its own block").
 fn block(tok: *Tokenizer) ?[]const u8 {
     const start = tok.pos;
-    var closers: [rules.max_nested_blocks]tokenizer_mod.TokenType = undefined;
+    var closers = @import("owned_room.zig").unfilled([rules.max_nested_blocks]tokenizer_mod.TokenType);
     closers[0] = .right_paren;
     var depth: usize = 1;
     while (true) {
         const before = tok.pos;
         const t = tok.next();
         switch (t.token_type) {
-            .eof => return tok.input[start..],
+            // (A comment behind the last token is nothing, here as before a `)`.)
+            .eof => return tok.input[start..before],
             .bad_string, .bad_url => return null,
             .left_paren, .left_bracket, .left_brace => {
                 if (depth == closers.len) return null;

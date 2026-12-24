@@ -1081,6 +1081,7 @@ pub fn weakHoldIsEmpty(_: engine.WeakHold) bool {
 }
 pub fn releaseWeakHold(_: engine.WeakHold) void {}
 pub fn traceWrapperOf(_: *Tracer, _: *Instance) void {}
+pub fn wrapForWalk(_: *Instance) Error!void {}
 pub fn traceVisitOnce(_: *Tracer, _: *const anyopaque) bool {
     return true;
 }

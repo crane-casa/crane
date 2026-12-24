@@ -837,6 +837,7 @@ pub const tracedHoldIsEmpty = protocol_tracing.tracedHoldIsEmpty;
 pub const releaseTracedHold = protocol_tracing.releaseTracedHold;
 pub const traceHeld = protocol_tracing.traceHeld;
 pub const traceWrapperOf = protocol_tracing.traceWrapperOf;
+pub const wrapForWalk = protocol_tracing.wrapForWalk;
 
 const protocol_weak_holds = @import("protocol_weak_holds.zig");
 pub const keepValueWeak = protocol_weak_holds.keepValueWeak;

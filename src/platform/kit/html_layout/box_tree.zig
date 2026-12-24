@@ -49,6 +49,8 @@
 const std = @import("std");
 const platform = @import("platform");
 const source_mod = @import("source.zig");
+const replaced_mod = @import("replaced.zig");
+const date_fields = replaced_mod.date_fields;
 const style_mod = @import("style.zig");
 
 const LayoutNode = platform.LayoutNode;
@@ -91,6 +93,8 @@ pub const Replaced = enum(u8) {
     svg,
     audio,
     text_input,
+    /// A field for a date, a month, a week or a time.
+    date_input,
     checkbox,
     radio,
     range,
@@ -113,10 +117,17 @@ pub const OutOfFlow = enum(u8) {
     absolute,
     fixed,
     fixed_held,
+    /// In the top layer, `position: absolute`: its containing block is the
+    /// initial one (CSS Position 4 3.1), whatever is around it.
+    page,
 
     /// Absolutely positioned (CSS 2 9.6), a fixed box too.
     pub fn isPositioned(self: OutOfFlow) bool {
         return @backingInt(self) >= @backingInt(OutOfFlow.absolute);
+    }
+
+    pub fn isFloat(self: OutOfFlow) bool {
+        return self == .float_left or self == .float_right;
     }
 };
 
@@ -239,7 +250,14 @@ pub const More = packed struct(u8) {
     /// Its contents do not begin at its content box's top: `Tree.content_shifts`
     /// says how far below it.
     contents_shifted: bool = false,
-    _: u4 = 0,
+    /// What its last layout asked its children for: each that was not laid out
+    /// since has that in `asked` (block.passUnchanged).
+    asked_inside: AskedBaseline = .first,
+    /// It is a size container whose contents were not read yet (`Tree.waiting`).
+    waits: bool = false,
+    /// A size container that was laid out since the source was told last how
+    /// large one is (`Tree.sized`).
+    sized: bool = false,
 };
 
 /// Which of the baselines of what is in a box is its own (CSS Align 3 9.1).
@@ -308,10 +326,16 @@ pub const Box = struct {
         return @bitCast(std.hash.Wyhash.hash(0, text));
     }
 
-    /// Whether its element's children have no box: it is replaced, or a button
-    /// whose contents are its label.
+    /// Whether its element's children have no box: it is replaced, a button
+    /// whose contents are its label, or the root of a drawing.
     pub fn isChildless(self: *const Box) bool {
-        return self.replaced != .no or self.html_role == .input_button;
+        return self.replaced != .no or self.html_role == .input_button or self.html_role == .drawing;
+    }
+
+    /// Whether what is in it may ask how large it is. (A text box has its
+    /// parent's style.)
+    pub fn isSizeContainer(self: *const Box) bool {
+        return self.style.size_container and self.node_kind == .element;
     }
 
     pub fn isBlockLevel(self: *const Box) bool {
@@ -387,6 +411,9 @@ pub const HtmlRole = enum(u8) {
     /// An `<input>` that is a button (`type` submit, reset or button), whose
     /// label is its text (LayoutSource.text).
     input_button,
+    /// The svg element that is the root of its document: sized by its style, as
+    /// any root is, and what is in it is drawn, not laid out (SVG 2 7.2).
+    drawing,
 
     /// Whether the element uses HTML 15.5.3's button layout (block.zig).
     pub fn isButton(self: HtmlRole) bool {
@@ -465,6 +492,20 @@ pub const Tree = struct {
     /// A `fixed_held` one was: few pages have one, and the extents look for
     /// one between it and what holds it only then.
     has_fixed_held: bool = false,
+    /// A box in the top layer was made in this tree.
+    has_top_layer: bool = false,
+    /// Those there are, in the order that `paint_order` has them.
+    top_order: std.ArrayList(LayoutNode) = .empty,
+    /// How many boxes are size containers (LayoutStyle.size_container).
+    containers: u32 = 0,
+    /// Whether the contents of one are read after the source was told how large
+    /// it is. (The layout that a Debug build compares with reads all at once.)
+    /// `clear` keeps it.
+    defers: bool = false,
+    /// The size containers whose contents are to be read (`More.waits`), and
+    /// those that were laid out, or went, since the source was told last.
+    waiting: std.ArrayList(LayoutNode) = .empty,
+    sized: std.ArrayList(LayoutNode) = .empty,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
     /// Each node's box.
@@ -484,6 +525,11 @@ pub const Tree = struct {
     /// size of its own (replaced.zig) - beside the boxes, which a replaced
     /// one is among few of ([ruling geo2-21]: 8 bytes a box).
     naturals: std.AutoArrayHashMapUnmanaged(Index, platform.NaturalSize) = .empty,
+    /// How many boxes are selects, whose width is of what is in them: a change
+    /// there has no box that says so (incremental.zig `relabels`).
+    selects: u32 = 0,
+    /// How often the labels of one were measured. A test reads it.
+    measured_labels: u64 = 0,
     /// Every absolutely positioned and fixed box, by box, with its static
     /// position: placed after the flow (block.layoutPositioned).
     positioned: std.AutoArrayHashMapUnmanaged(Index, Static) = .empty,
@@ -520,6 +566,9 @@ pub const Tree = struct {
         self.contents.deinit(allocator);
         self.positioned.deinit(allocator);
         self.styles.deinit(allocator);
+        self.top_order.deinit(allocator);
+        self.waiting.deinit(allocator);
+        self.sized.deinit(allocator);
         if (self.paint_order) |order| allocator.free(order);
         self.* = .{};
     }
@@ -532,6 +581,7 @@ pub const Tree = struct {
             self.styles.release(allocator, box.style);
         }
         self.naturals.clearRetainingCapacity();
+        self.selects = 0;
         self.offsets.clearRetainingCapacity();
         self.content_ends.clearRetainingCapacity();
         self.content_shifts.clearRetainingCapacity();
@@ -540,6 +590,10 @@ pub const Tree = struct {
         self.has_rtl = false;
         self.has_fixed = false;
         self.has_fixed_held = false;
+        self.has_top_layer = false;
+        self.containers = 0;
+        self.waiting.clearRetainingCapacity();
+        self.sized.clearRetainingCapacity();
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
         self.fragments.clearRetainingCapacity();
@@ -629,6 +683,7 @@ pub const Tree = struct {
     pub fn invalidatePaintOrder(self: *Tree, allocator: Allocator) void {
         if (self.paint_order) |order| allocator.free(order);
         self.paint_order = null;
+        self.top_order.clearRetainingCapacity();
     }
 
     /// Append `child` (unlinked) as `parent`'s last child.
@@ -696,14 +751,38 @@ pub const Tree = struct {
         self.freeBox(allocator, index);
     }
 
+    /// What replaced box `index` is sized from: of a select how wide its labels are
+    /// too, which are measured when it is laid out for the first time, and again once
+    /// one of them or their font was another (`relabel`).
+    pub fn naturalOf(self: *Tree, reader: source_mod.Reader, index: Index) Allocator.Error!?platform.NaturalSize {
+        const own = self.naturals.getPtr(index) orelse return null;
+        const box = self.get(index);
+        if (box.replaced == .select and !own.has_width) {
+            own.width = try replaced_mod.widthOfLabels(box, own.*, reader.text(box.node), reader.scratch);
+            own.has_width = true;
+            self.measured_labels += 1;
+        }
+        return own.*;
+    }
+
+    /// The labels of select `index` are to be measured again.
+    pub fn relabel(self: *Tree, index: Index) void {
+        if (self.naturals.getPtr(index)) |own| own.has_width = false;
+    }
+
     fn freeBox(self: *Tree, allocator: Allocator, index: Index) void {
         const box = self.get(index);
         if (box.flags.free) return;
         if (box.replaced != .no) _ = self.naturals.swapRemove(index);
+        if (box.replaced == .select) self.selects -= 1;
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         self.dropContentEnd(index);
+        if (box.isSizeContainer()) {
+            self.noteSized(index);
+            self.containers -= 1;
+        }
         self.styles.release(allocator, box.style);
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
             if (at == index) _ = self.by_node.swapRemove(box.node.id);
@@ -716,6 +795,26 @@ pub const Tree = struct {
         box.* = .{ .node = .none, .node_kind = .none, .kind = .text, .style = undefined, .flags = .{ .free = true } };
         // `add` made room for every slot.
         self.free.appendAssumeCapacity(index);
+    }
+
+    /// Size container `index` was laid out, or goes: the source is told how
+    /// large it is. (`keepContainer` made room.)
+    pub fn noteSized(self: *Tree, index: Index) void {
+        const box = self.get(index);
+        if (box.more.sized) return;
+        box.more.sized = true;
+        self.sized.appendAssumeCapacity(box.node);
+    }
+
+    /// `index` is a new box of a size container, `empty` when nothing that is in
+    /// the element has a box. Each one there is takes a place in `sized` once
+    /// between two times that the source is told.
+    fn keepContainer(self: *Tree, allocator: Allocator, index: Index, empty: bool) Allocator.Error!void {
+        try self.sized.ensureTotalCapacity(allocator, self.sized.items.len + self.containers + 1);
+        self.containers += 1;
+        if (!self.defers or empty) return;
+        try self.waiting.append(allocator, self.get(index).node);
+        self.get(index).more.waits = true;
     }
 
     /// Point `box`'s fragments at `count` slots: its own while they are
@@ -789,6 +888,18 @@ pub const Tree = struct {
         return none;
     }
 
+    /// Whether nothing that is in the flow of `index`'s parent is before it there.
+    pub fn isFirstInFlow(self: *const Tree, index: Index) bool {
+        const parent = self.get(index).parent;
+        if (parent == none) return true;
+        var it = self.children(parent);
+        while (it.next()) |child| {
+            if (child == index) return true;
+            if (self.get(child).inFlow()) return false;
+        }
+        return true;
+    }
+
     /// The box whose overflow and whose clipping `index` is subject to first
     /// (CSS 2 10.1's containing block, CSS Overflow 3 2's "containing block
     /// chain"): its parent, for a box in the flow and a float; for an
@@ -801,7 +912,7 @@ pub const Tree = struct {
         const box = self.get(index);
         switch (box.out_of_flow) {
             .no, .float_left, .float_right => return box.parent,
-            .fixed => return none,
+            .fixed, .page => return none,
             .absolute => {
                 var at = box.parent;
                 while (at != none and !self.get(at).holdsPositioned()) at = self.get(at).parent;
@@ -999,8 +1110,13 @@ pub const StyleStore = struct {
     };
 
     pub fn deinit(self: *StyleStore, allocator: Allocator) void {
-        for (self.set.keys()) |shared| allocator.destroy(shared);
+        for (self.set.keys()) |shared| destroy(allocator, shared);
         self.set.deinit(allocator);
+    }
+
+    fn destroy(allocator: Allocator, shared: *Shared) void {
+        if (shared.style.step_count != 0) allocator.free(style_mod.stepsOf(&shared.style));
+        allocator.destroy(shared);
     }
 
     /// The kept style equal to `value`, one reference more.
@@ -1010,11 +1126,12 @@ pub const StyleStore = struct {
             entry.key_ptr.*.refs += 1;
             return &entry.key_ptr.*.style;
         }
-        const shared = allocator.create(Shared) catch |err| {
-            self.set.swapRemoveAt(entry.index);
-            return err;
-        };
+        errdefer self.set.swapRemoveAt(entry.index);
+        const shared = try allocator.create(Shared);
+        errdefer allocator.destroy(shared);
         shared.* = .{ .style = value.*, .refs = 1 };
+        // Its own: the source's are the next style's (LayoutStyle.steps).
+        if (value.step_count != 0) shared.style.steps = (try allocator.dupe(platform.LayoutStep, style_mod.stepsOf(value))).ptr;
         entry.key_ptr.* = shared;
         return &shared.style;
     }
@@ -1029,7 +1146,7 @@ pub const StyleStore = struct {
         shared.refs -= 1;
         if (shared.refs != 0) return;
         _ = self.set.swapRemoveAdapted(style, Adapted{});
-        allocator.destroy(shared);
+        destroy(allocator, shared);
     }
 
     pub fn count(self: *const StyleStore) usize {
@@ -1305,7 +1422,7 @@ pub const Builder = struct {
     /// declared [...] inline" (CSS Tables 3 2.1), as a button is in the browsers.
     pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, what: enum { other, line_break, button }) struct { Kind, OutOfFlow } {
         const out_of_flow: OutOfFlow = switch (style.position) {
-            .absolute => .absolute,
+            .absolute => if (style.top_layer) .page else .absolute,
             .fixed => .fixed,
             else => switch (style.float) {
                 .left => .float_left,
@@ -1345,8 +1462,26 @@ pub const Builder = struct {
     }
 
     /// The box of element (or pseudo-element box) `node` with `style` (a
-    /// reference the box takes) under `parent`, and its children's.
+    /// reference the box takes) under `parent`, and its children's. (`childrenOf`,
+    /// `boxOf` and this are on the stack once for each box around, so what each
+    /// needs before the next is entered is in functions that have returned by then:
+    /// block.Midway.)
     pub fn element(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, style: *const LayoutStyle) Allocator.Error!Index {
+        var inside: Inside = .nothing;
+        const index = try self.elementAlone(parent, node, node_kind, style, &inside);
+        if (inside == .nothing) return index;
+        self.depth += 1;
+        defer self.depth -= 1;
+        if (inside == .select) try self.selectChildren(index, node, style) else try self.childrenOf(index, node, style);
+        return index;
+    }
+
+    /// Whose boxes are still to be made in an element's box: its children's, or a
+    /// customizable select's (`selectChildren`).
+    const Inside = enum { nothing, children, select };
+
+    /// `element` without its children.
+    noinline fn elementAlone(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, style: *const LayoutStyle, inside: *Inside) Allocator.Error!Index {
         var local: []const u8 = "";
         var html = false;
         if (node_kind == .element) {
@@ -1358,7 +1493,9 @@ pub const Builder = struct {
         const is_br = html and std.mem.eql(u8, local, "br");
         const is_input = html and std.mem.eql(u8, local, "input");
         var role: HtmlRole = if (!html) .other else if (parent == none) .root else if (std.mem.eql(u8, local, "body")) .body else if (std.mem.eql(u8, local, "table")) .table else if (std.mem.eql(u8, local, "td") or std.mem.eql(u8, local, "th")) .cell else if (std.mem.eql(u8, local, "button")) .button else .other;
-        const foreign_svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg") and parent != none;
+        const svg = !html and node_kind == .element and std.mem.eql(u8, local, "svg");
+        const foreign_svg = svg and parent != none;
+        if (svg and parent == none) role = .drawing;
         const reads_attributes = (html and readsAttributes(local)) or foreign_svg;
         // A customizable select (appearance: base-select) is no replaced
         // box: it lays out its own children (HTML 15.5.16).
@@ -1366,9 +1503,10 @@ pub const Builder = struct {
         const replaced: Replaced = if (base_select) .no else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
         if (is_input and replaced == .no and role == .other) role = .input_button;
         const kind, var out_of_flow = kindOf(style, replaced, if (is_br) .line_break else if (role.isButton()) .button else .other);
+        if (style.top_layer) self.tree.has_top_layer = true;
         if (out_of_flow == .fixed) {
             self.tree.has_fixed = true;
-            if (self.tree.holderOfFixed(parent) != none) {
+            if (!style.top_layer and self.tree.holderOfFixed(parent) != none) {
                 out_of_flow = .fixed_held;
                 self.tree.has_fixed_held = true;
             }
@@ -1384,11 +1522,14 @@ pub const Builder = struct {
             .flags = .{ .reads_attributes = reads_attributes or base_select },
         });
         try self.tree.by_node.put(self.allocator, node.id, index);
+        if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).isChildless() or (style.content_visibility_hidden and !self.tree.lays_out_skipped));
         if (replaced != .no) {
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
+            if (replaced == .select) self.tree.selects += 1;
             return index;
         }
-        if (style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
+        if (self.tree.get(index).more.waits) return index;
+        if (role == .drawing or style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
         if (node_kind != .element or role == .input_button) {
             // A pseudo-element's generated text, or a button's label, read when
             // laid out.
@@ -1399,13 +1540,7 @@ pub const Builder = struct {
             }
             return index;
         }
-        self.depth += 1;
-        defer self.depth -= 1;
-        if (base_select) {
-            try self.selectChildren(index, node, style);
-        } else {
-            try self.childrenOf(index, node, style);
-        }
+        inside.* = if (base_select) .select else .children;
         return index;
     }
 
@@ -1464,39 +1599,54 @@ pub const Builder = struct {
         }
     };
 
+    /// The run whose boxes are made now, and those that it interrupted, in the pass's scratch.
+    const Runs = struct {
+        run: Run,
+        outer: std.ArrayList(Run) = .empty,
+
+        /// The next node whose box is made; null once the last run has ended.
+        noinline fn next(self: *Runs, builder: *Builder) Allocator.Error!?LayoutNode {
+            while (self.run.next == self.run.children.len) {
+                self.run.end(builder);
+                self.run = self.outer.pop() orelse return null;
+                if (self.run.contents == .to_enter) try builder.enterContents(&self.run);
+            }
+            defer self.run.next += 1;
+            return self.run.children[self.run.next];
+        }
+
+        /// The children of `node`, an element with no box of its own whose `style` is this run's to release, come in its place.
+        noinline fn interrupt(self: *Runs, builder: *Builder, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
+            self.outer.append(builder.reader.scratch, self.run) catch |err| {
+                builder.tree.styles.release(builder.allocator, style);
+                return err;
+            };
+            self.run = .{ .parent = self.run.parent, .style = style, .holds = true };
+            try builder.enter(&self.outer, &self.run, node);
+        }
+
+        /// After an error.
+        noinline fn abandon(self: *Runs, builder: *Builder) void {
+            self.run.end(builder);
+            for (self.outer.items) |interrupted| interrupted.end(builder);
+        }
+    };
+
     /// The boxes of `node`'s flat-tree children, under `parent`; `style` is `node`'s. The children of a display: contents element are
     /// `parent`'s boxes too, in its place: such elements in one another are a list here, not a call each - none makes a box, so
     /// `max_depth` counts none of them (GitHub #830).
     pub fn childrenOf(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
-        // The runs this one interrupted, in the pass's scratch.
-        var outer: std.ArrayList(Run) = .empty;
-        var run: Run = .{ .parent = parent, .style = style };
-        errdefer {
-            run.end(self);
-            for (outer.items) |interrupted| interrupted.end(self);
-        }
-        try self.enter(&outer, &run, node);
-        while (true) {
-            if (run.next == run.children.len) {
-                run.end(self);
-                run = outer.pop() orelse return;
-                if (run.contents == .to_enter) try self.enterContents(&run);
-                continue;
-            }
-            const child = run.children[run.next];
-            run.next += 1;
-            const inner = (try self.boxOf(run.parent, child, run.style)) orelse continue;
-            outer.append(self.reader.scratch, run) catch |err| {
-                self.tree.styles.release(self.allocator, inner);
-                return err;
-            };
-            run = .{ .parent = run.parent, .style = inner, .holds = true };
-            try self.enter(&outer, &run, child);
+        var runs: Runs = .{ .run = .{ .parent = parent, .style = style } };
+        errdefer runs.abandon(self);
+        try self.enter(&runs.outer, &runs.run, node);
+        while (try runs.next(self)) |child| {
+            const inner = (try self.boxOf(runs.run.parent, child, runs.run.style)) orelse continue;
+            try runs.interrupt(self, child, inner);
         }
     }
 
     /// `run`, which has the parent and the style of `node`'s children, given the children.
-    fn enter(self: *Builder, outer: *std.ArrayList(Run), run: *Run, node: LayoutNode) Allocator.Error!void {
+    noinline fn enter(self: *Builder, outer: *std.ArrayList(Run), run: *Run, node: LayoutNode) Allocator.Error!void {
         run.children = try self.reader.children(node);
         if (run.style.details) try self.detailsRuns(outer, run);
     }
@@ -1515,7 +1665,7 @@ pub const Builder = struct {
         // ::marker and ::before stand first, ::after last (LayoutSource.children).
         var first: usize = 0;
         while (first < children.len) : (first += 1) switch (self.reader.kind(children[first])) {
-            .marker, .before => parts[first] = children[first],
+            .backdrop, .marker, .before => parts[first] = children[first],
             else => break,
         };
         const last = if (children.len > first and self.reader.kind(children[children.len - 1]) == .after) children.len - 1 else children.len;
@@ -1578,27 +1728,52 @@ pub const Builder = struct {
     /// are the caller's to make in its place, its style: a reference the caller
     /// owns.
     fn boxOf(self: *Builder, parent: Index, child: LayoutNode, parent_style: *const LayoutStyle) Allocator.Error!?*const LayoutStyle {
+        var met: Met = undefined;
+        switch (try self.meet(parent, child, parent_style, &met)) {
+            .passed => return null,
+            .contents => return met.style,
+            .box => {
+                const made = try self.element(parent, child, met.kind, met.style);
+                if (self.offered != null) try self.noteMade(parent, made);
+                return null;
+            },
+        }
+    }
+
+    /// A child whose box, or whose children's boxes in its place, are still to be made: what it is, and its style, a reference
+    /// whoever makes them owns.
+    const Met = struct { style: *const LayoutStyle, kind: platform.LayoutNodeKind };
+
+    /// `box`, an element's, was made under `parent`, which may be in the level that is generated again.
+    noinline fn noteMade(self: *Builder, parent: Index, box: Index) Allocator.Error!void {
+        const offered = self.offered.?;
+        if (offered.holds(parent)) try offered.made.append(self.reader.scratch, box);
+    }
+
+    /// Flat-tree child `child` of `parent`: a text has its box here; an element that is to have one (`box`), or its children in
+    /// its place (`contents`), is `met`.
+    noinline fn meet(self: *Builder, parent: Index, child: LayoutNode, parent_style: *const LayoutStyle, met: *Met) Allocator.Error!enum { passed, contents, box } {
         self.tree.visits += 1;
         switch (self.reader.kind(child)) {
             .text => {
                 if (self.reader.text(child).len == 0) {
                     self.noBox(child);
-                    return null;
+                    return .passed;
                 }
                 self.tree.styles.retain(parent_style);
                 const index = try self.append(parent, .{ .node = child, .node_kind = .text, .kind = .text, .style = parent_style });
                 try self.tree.by_node.put(self.allocator, child.id, index);
             },
-            .element, .before, .after, .marker => |kind| {
+            .element, .backdrop, .before, .after, .marker => |kind| {
                 if (self.depth >= max_depth) {
                     self.noBox(child);
-                    return null;
+                    return .passed;
                 }
                 // An element box of the level being generated again, whose
                 // own subtree is current: linked as it is (incremental.zig).
                 if (kind == .element) if (self.offered) |offered| if (try self.takeOffered(offered, child, parent)) |kept| {
                     self.tree.link(parent, kept);
-                    return null;
+                    return .passed;
                 };
                 const read = try self.styleOf(child);
                 if (self.seen) |seen| {
@@ -1607,23 +1782,24 @@ pub const Builder = struct {
                 }
                 const style = read orelse {
                     self.noBox(child);
-                    return null;
+                    return .passed;
                 };
                 switch (style.display.box) {
                     .none => {
                         self.tree.styles.release(self.allocator, style);
                         self.noBox(child);
-                        return null;
+                        return .passed;
                     },
                     .contents => {
                         self.noBox(child);
                         errdefer self.tree.styles.release(self.allocator, style);
                         if (kind == .element) {
                             try self.tree.contents.put(self.allocator, child.id, .{ .level = self.tree.levelNode(parent), .skips = style.details and !style.details_open });
-                            return style;
+                            met.* = .{ .style = style, .kind = kind };
+                            return .contents;
                         }
                         self.tree.styles.release(self.allocator, style);
-                        return null;
+                        return .passed;
                     },
                     else => {},
                 }
@@ -1632,14 +1808,14 @@ pub const Builder = struct {
                 if (kind == .marker and style.list_style_position == .outside) {
                     self.tree.styles.release(self.allocator, style);
                     self.noBox(child);
-                    return null;
+                    return .passed;
                 }
-                const made = try self.element(parent, child, kind, style);
-                if (self.offered) |offered| if (offered.holds(parent)) try offered.made.append(self.reader.scratch, made);
+                met.* = .{ .style = style, .kind = kind };
+                return .box;
             },
             .document, .none => {},
         }
-        return null;
+        return .passed;
     }
 
     /// `child`'s box in the level that is generated again, to be linked under
@@ -1724,6 +1900,7 @@ pub const Builder = struct {
         // The attribute read below ends `local`'s borrow.
         if (eql(u8, local, "input")) {
             const type_value = (try self.reader.attribute(node, "type")) orelse "text";
+            if (date_fields.indexOf(type_value) != null) return .date_input;
             const Entry = struct { []const u8, Replaced };
             const types = [_]Entry{
                 .{ "checkbox", .checkbox }, .{ "radio", .radio }, .{ "range", .range },
@@ -1749,8 +1926,16 @@ pub const Builder = struct {
                 .height = try self.number(node, "height", 150),
             },
             .text_input => .{ .width = try self.number(node, "size", 20) },
+            // Which of them it is.
+            .date_input => .{ .width = @floatFromInt(date_fields.indexOf((try self.reader.attribute(node, "type")) orelse "") orelse 0) },
             .textarea => .{ .width = try self.number(node, "cols", 20), .height = try self.number(node, "rows", 2) },
-            .select => .{ .height = try self.number(node, "size", 0) },
+            // A list box's rows, 0 for a drop-down box; how wide its labels are is
+            // measured when it is laid out (`has_width`: Tree.naturalOf).
+            .select => blk: {
+                const multiple = (try self.reader.attribute(node, "multiple")) != null;
+                const rows = try self.number(node, "size", if (multiple) 4 else 0);
+                break :blk .{ .height = if (multiple or rows > 1) rows else 0 };
+            },
             else => .{},
         };
     }
@@ -1912,6 +2097,10 @@ pub fn anonymousStyle(parent: *const LayoutStyle) LayoutStyle {
     style.letter_spacing = parent.letter_spacing;
     style.word_spacing = parent.word_spacing;
     style.text_indent = parent.text_indent;
+    if (parent.text_indent.step_count != 0) {
+        style.steps = parent.steps;
+        style.step_count = parent.step_count;
+    }
     style.text_align = parent.text_align;
     style.text_transform = parent.text_transform;
     style.white_space_collapse = parent.white_space_collapse;

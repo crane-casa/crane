@@ -790,6 +790,8 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
         if (fire_events and isElement(entry)) commitUserEdit(entry);
         if (!old_chain.isLive(i)) continue;
         const document = nodeDocument(entry);
+        // What is typed into it from here on is another step of the history.
+        if (document) |d| if (isElement(entry)) @import("execcommand/undo.zig").focusLeft(d, entry);
         const document_generation = if (document) |d| runtime.SlabAllocator.generationOf(d) else 0;
         // Browsers over the spec's later designation in step 4.1:
         // Blink Document::SetFocusedElement, WebKit Document::setFocusedElement,
@@ -837,6 +839,7 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
                     // `focus` find it there; those of `blur` have run, and one may have written
                     // the field.
                     if (entry == new_focus_target) @import("selection_focus.zig").intoTextControl(entry, trigger == .keyboard);
+                    if (entry == new_focus_target) @import("forms/date_parts.zig").enter(entry);
                 }
             }
         } else if (isDocument(entry)) {
@@ -1227,9 +1230,10 @@ fn sameDecision(a: anytype, b: @TypeOf(a)) bool {
     return x.element == y.element and x.generation == y.generation and x.visible == y.visible;
 }
 
-/// The revision of `document`'s top-level traversable's :focus-visible
-/// inputs (`BrowsingContext.focus_visible_revision`), 0 with none: the style
-/// engine's pull (dom.focus_matching.focusVisibleRevision).
+/// The revision of what the focus' pseudo-classes read besides the element
+/// that a document designates, for `document`'s top-level traversable
+/// (`BrowsingContext.focus_visible_revision`), 0 with none: it is in the key
+/// of a style that asked for the focus (dom.focus_matching.focusVisibleRevision).
 pub fn focusVisibleRevision(document: *Instance) u64 {
     const traversable = traversableOf(topLevelDocumentOf(document)) orelse return 0;
     return traversable.focus_visible_revision;
@@ -1237,19 +1241,31 @@ pub fn focusVisibleRevision(document: *Instance) u64 {
 
 /// An input of :focus-visible that is no tree mutation changed for
 /// `document` (its designMode: an editing host takes text input,
-/// `takesTextInput`): cached styles that read :focus-visible are stale.
+/// `takesTextInput`): cached styles that asked for the focus are stale.
 pub fn focusVisibleInputsChanged(document: *Instance) void {
     focusVisibleMoved(document, traversableOf(topLevelDocumentOf(document)) orelse return);
 }
 
 /// Who matches :focus-visible may be another now in `traversable`, which `document` is in:
-/// the cached styles that read it are stale by the revision, and a layout is told of the
-/// element that has the focus, the only one that can match (GitHub #1053).
+/// the cached styles that asked for the focus are stale by the revision, and the layout and
+/// who waits for a change of the page are told of the element that has the focus, the only one
+/// that can match (GitHub #1053).
 fn focusVisibleMoved(document: *Instance, traversable: *dom.browser_state.BrowsingContext) void {
     traversable.focus_visible_revision +%= 1;
     const area = designatedFocusedArea(document);
     if (!isElement(area)) return;
-    dom.style.designations.focusVisibleMoved(nodeDocument(area) orelse return, area);
+    const its = nodeDocument(area) orelse return;
+    dom.style.designations.focusVisibleMoved(its, area);
+    dom.update_the_rendering.changed(its);
+}
+
+/// dom.style.designations: the focus has left the frame that shows `document`, or has come to it.
+/// The styles there that asked for the focus have the same element in their key: they are stale by
+/// the revision (GitHub #1090).
+pub fn focusCrossed(document: *Instance) void {
+    const traversable = traversableOf(topLevelDocumentOf(document)) orelse return;
+    traversable.focus_visible_revision +%= 1;
+    dom.update_the_rendering.changed(document);
 }
 
 /// HTML "allow focus steps". The focus-without-user-activation feature's
@@ -1750,6 +1766,8 @@ fn takePendingEdit(element: *Instance) bool {
 /// finds nothing pending.
 pub fn commitUserEdit(entry: *Instance) void {
     if (!form_associated.isInput(entry) and !form_associated.isTextArea(entry)) return;
+    // A date and time control has said its changes, but for what is typed into its part still.
+    if (@import("forms/date_parts.zig").leave(entry)) return;
     if (!takePendingEdit(entry)) return;
     // HTML focus update step 2.1: commit user validity before change.
     dom.form_controls.setUserValidity(entry, true) catch {};

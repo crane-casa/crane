@@ -1,0 +1,69 @@
+//! The matrix that an element's coordinates are transformed by (CSS Transforms 2 3.1, "current transformation matrix"): its `translate`,
+//! `rotate`, `scale` and `transform`, in this order, around its `transform-origin`, with the percentages of its reference box. What a box
+//! is on is the reader's to know: an SVG element has it from its drawing (dom.svg_geometry), a CSS box from the layout.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const box_transforms = @import("box_transform_values.zig");
+const functions = @import("transform_functions.zig");
+const transform_values = @import("transform_values.zig");
+const ComputedStyle = @import("computed_style.zig").ComputedStyle;
+
+/// Column-major: the element in column c, row r is at c * 4 + r.
+pub const Matrix = box_transforms.Matrix;
+
+/// The reference box of an element, from where its coordinates begin.
+pub const Reference = struct { x: f64 = 0, y: f64 = 0, width: f64 = 0, height: f64 = 0 };
+
+/// Whether `style` transforms its element at all: of nearly every one it does not.
+pub fn transforms(style: *const ComputedStyle) bool {
+    return !(style.get(.transform).isKeyword(.none) and style.get(.translate).isKeyword(.none) and
+        style.get(.rotate).isKeyword(.none) and style.get(.scale).isKeyword(.none));
+}
+
+/// The matrix of `style`, or null where `transforms` is false.
+pub fn matrixOf(allocator: Allocator, style: *const ComputedStyle, box: Reference) Allocator.Error!?Matrix {
+    if (!transforms(style)) return null;
+    const size: [2]f64 = .{ box.width, box.height };
+    const origin: [3]f64 = switch (style.get(.transform_origin)) {
+        .transform_origin => |given| try given.usedLengths(allocator, size),
+        // The initial value, 50% 50%.
+        else => .{ size[0] / 2, size[1] / 2, 0 },
+    };
+    // "Start with the identity matrix. Translate by the computed X, Y, and Z values of transform-origin. Translate by the computed X, Y,
+    // and Z values of translate. Rotate by the computed <angle> about the specified axis of rotate. Scale by the computed X, Y, and Z
+    // values of scale. (...) Multiply by each of the transform functions in transform from left to right. Translate by the negated
+    // computed X, Y and Z values of transform-origin."
+    var matrix = translation(box.x + origin[0], box.y + origin[1], origin[2]);
+    inline for (.{ .translate, .rotate, .scale }) |longhand| {
+        const value = style.get(longhand);
+        if (value == .transform) if (try individual(allocator, value.transform, size)) |own| {
+            matrix = box_transforms.multiply(matrix, own);
+        };
+    }
+    const list = style.get(.transform);
+    if (list == .transform_list) if (try list.transform_list.usedMatrix(allocator, size)) |own| {
+        matrix = box_transforms.multiply(matrix, own);
+    };
+    return box_transforms.multiply(matrix, translation(-box.x - origin[0], -box.y - origin[1], -origin[2]));
+}
+
+fn translation(x: f64, y: f64, z: f64) Matrix {
+    return .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1 };
+}
+
+/// The matrix of `translate`, `rotate` or `scale`.
+fn individual(allocator: Allocator, value: *const transform_values.Transform, size: [2]f64) Allocator.Error!?Matrix {
+    var arguments = value.components;
+    for (&arguments, 0..) |*number, i| {
+        const basis: ?f64 = if (value.kind == .translate and i < 2) size[i] else null;
+        number.* = try number.compute(allocator, .{ .percentage_basis = basis });
+    }
+    defer for (arguments) |number| number.unref();
+    const function: functions.Function = .{ .allocator = allocator, .computed = true, .kind = switch (value.kind) {
+        .translate => .translate3d,
+        .rotate => .rotate3d,
+        .scale => .scale3d,
+    }, .arguments = if (value.kind == .rotate) &arguments else arguments[0..3] };
+    return box_transforms.matrixOf(&.{function});
+}

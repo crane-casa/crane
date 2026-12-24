@@ -444,12 +444,10 @@ fn description(host: ?*anyopaque, instance: *anyopaque, buffer: [*]u8, capacity:
     return written.len;
 }
 
-/// The templates of the isolate's interfaces, and that of a window's named
-/// properties object, for what the isolate's heap query leaves out
-/// (v8_wrapper.cpp isInspectableHeapObject).
+/// The templates of the isolate's interfaces, for what the isolate's heap
+/// query leaves out (v8_wrapper.cpp isInspectableHeapObject).
 fn anyInterface(host: ?*anyopaque, data: ?*anyopaque, asks: *const fn (data: ?*anyopaque, template: *ffi.FunctionTemplate) callconv(.c) bool) callconv(.c) bool {
     const inspector = inspectorOfHost(host) orelse return false;
-    if (protocol_agents.callbackRecordOf(inspector.isolate)) |record| if (record.window_properties_template) |template| if (asks(data, template)) return true;
     const storage = isolate_templates.getTemplateStorage(inspector.isolate) orelse return false;
     var registered = storage.registered.valueIterator();
     while (registered.next()) |interface| if (asks(data, interface.template)) return true;

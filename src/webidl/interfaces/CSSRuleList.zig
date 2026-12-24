@@ -167,8 +167,7 @@ pub const CSSRuleList = struct {
     }
 
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("CSSRuleListImpl declares no get_length: CSSRuleList.length is not implemented");
-        return try CSSRuleListImpl.get_length(instance);
+        return if (comptime @hasDecl(CSSRuleListImpl, "get_length")) try CSSRuleListImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
@@ -177,12 +176,17 @@ pub const CSSRuleList = struct {
         return try CSSRuleListImpl.call_item(instance, index);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_length = CSSRuleListImpl.direct_length;
+    pub const direct_item = CSSRuleListImpl.direct_item;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_length = @hasDecl(CSSRuleListImpl, "get_length"),
+        .get_length = true,
         .call_item = @hasDecl(CSSRuleListImpl, "call_item"),
     };
 };

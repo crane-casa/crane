@@ -2850,7 +2850,7 @@ pub fn registerMethod(
     // an unforgeable one's neither writable nor configurable.
     v8.v8_ObjectTemplate_SetWithAttributes(
         proto_tmpl,
-        name_str,
+        @ptrCast(name_str),
         @ptrCast(method_tmpl),
         attributes,
     );

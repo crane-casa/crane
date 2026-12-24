@@ -252,6 +252,8 @@ pub const svg_reflection = @import("svg_reflection.zig");
 pub const svg_values = @import("svg_values.zig");
 /// SVG 2 4.5.2: a length in user units, resolved without layout.
 pub const svg_lengths = @import("svg_lengths.zig");
+pub const svg_fragments = @import("svg_fragments.zig");
+pub const svg_geometry = @import("svg_geometry.zig");
 /// SVG 2 4.5.4: the native list behind the SVG list interfaces.
 pub const svg_lists = @import("svg_lists.zig");
 /// SVG Animations 2 2.17: the values <animate> and <animateTransform> give
@@ -515,6 +517,8 @@ pub const image_sources = @import("image_sources.zig");
 /// the flat tree and computed values a renderer reads, and node ids that
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
+/// A select's list of options, and the labels that it shows them by.
+pub const option_list = @import("option_list.zig");
 pub const details_contents = @import("details_contents.zig");
 /// A Browser's image decodes: the pixel decodes of its image resources and
 /// the thread that runs them ([ruling imgdecode1-1]).
@@ -526,6 +530,7 @@ pub const canvas_2d = @import("canvas_2d.zig");
 /// HTML 4.12.5.1.6-4.12.5.1.8: a canvas path (a context's current default
 /// path, a Path2D's) and the 2D transformation matrix.
 pub const canvas_path = @import("canvas_path.zig");
+pub const path_length = @import("path_length.zig");
 /// HTML 4.12.5.5: a bitmap serialized as a file, and its data: URL.
 pub const bitmap_serialization = @import("bitmap_serialization.zig");
 

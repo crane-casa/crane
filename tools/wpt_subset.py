@@ -617,6 +617,9 @@ INCLUDE = [
     # fullscreen flag, the fullscreen element, its events, :fullscreen), nothing
     # drawn. Geometry, screen-size and reftest-only files are excluded below.
     ('fullscreen/', 'Fullscreen API: requestFullscreen/exitFullscreen, the fullscreen element and events, :fullscreen; geometry exceptions below'),
+    # Pointer Lock 2.0 (the integrator, 2026-12-24, with the feature, #1095): all three browsers ship it. The lock is state
+    # and events, nothing drawn. The files that fewer than two browsers pass are excluded below.
+    ('pointerlock/', 'Pointer Lock 2.0: the request and its conditions, the events of a mouse whose pointer is locked, the ends of a lock'),
     # Lane tpw (the integrator, 2026-11-22 12:50 AM ET, under the scope line): Page Visibility is HTML's
     # (6.2, all three browsers ship it); Screen Orientation is the W3C Screen Orientation API, whose
     # ScreenOrientation (type, angle, onchange, lock/unlock) Chrome and Firefox ship and whose reading half
@@ -1195,6 +1198,12 @@ EXCLUDE = [
     # NotSupportedError); only Firefox 160 passes the iframe subtest; Safari 27.2 has no lock(). On a UA that
     # cannot lock it tests nothing reachable (the integrator, 2026-11-22 1:08 AM ET).
     ('screen-orientation/fullscreen-interactions.html', 'needs a device that can lock the orientation: its iframe subtest asserts a pre-spec SecurityError'),
+    # Pointer Lock files that fewer than two browsers pass whole (wpt.fyi stable, the aligned runs of 2026-12-18: Chrome 160,
+    # Firefox 162, Safari 27.3).
+    ('pointerlock/pointerlock_api_behavior.html', 'Chrome alone passes both subtests (Firefox 1/2, Safari 1/2): how pointerlockchange is made'),
+    ('pointerlock/pointerlock_unadjustedMovement.html', 'Safari alone passes it: a request with unadjustedMovement'),
+    ('pointerlock/pointerlock_unadjustedMovement_update.html', 'no browser passes it (0/2 three times): a request that changes unadjustedMovement while the lock is held'),
+    ('pointerlock/pointerlock_wheel_event_outside_target.html', 'no browser passes both subtests (Chrome 1/2, Firefox 0/2, Safari 0/2): a wheel over another element than the locked one'),
     # Resize Observer files whose every subtest asserts a laid-out box size or waits for a notification that only
     # a size change brings (0/N on a production runner of lane/tpf d68a3ec18 with no renderer, 2026-11-22; all
     # three browsers pass them) - lane tpw.

@@ -86,6 +86,7 @@ pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instanc
     impl.set(document, state, element);
     // The boxes that `:hover` and `:active` choose, and the styles, may be others now.
     if (moved) |tell| tell(document, state, was, element);
+    if (impl.moved != null) @import("style/designations.zig").counted(document);
     @import("update_the_rendering.zig").changed(document);
 }
 
@@ -133,6 +134,7 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
         acted = true;
     }
     if (@import("pointer_capture.zig").removingSteps(document, node)) acted = true;
+    if (@import("html").pointer_lock.removingSteps(document, node)) acted = true;
     return acted;
 }
 

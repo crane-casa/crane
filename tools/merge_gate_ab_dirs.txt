@@ -562,6 +562,7 @@ src/html/popover.zig	html/semantics/popovers,html/semantics/interactive-elements
 src/html/close_watchers.zig	html/semantics/interactive-elements,html/semantics/popovers,html/interaction	close watchers
 src/html/details.zig	html/semantics/interactive-elements	details
 src/html/fullscreen.zig	fullscreen	fullscreen
+src/html/pointer_lock.zig	pointerlock,fullscreen	the pointer lock
 src/html/geolocation.zig	geolocation	geolocation
 src/html/screen_orientation.zig	screen-orientation	screen
 src/html/screen_info.zig	css/mediaqueries,css/cssom-view,screen-orientation	screen
@@ -578,7 +579,7 @@ src/html/focus*.zig	html/interaction,html/semantics,shadow-dom,css/selectors,edi
 src/html/pseudo_classes.zig	css/selectors,html/semantics	pseudo-classes
 src/html/reading_flow.zig	css,html/interaction	reading flow
 src/html/user_activation.zig	html/interaction,fullscreen,clipboard-apis,html/browsers,editing	user activation
-src/html/user_input.zig	html/interaction,editing,dom/events,html/semantics/forms	user input
+src/html/user_input.zig	html/interaction,editing,dom/events,html/semantics/forms,pointerlock	user input
 src/html/serialization.zig	domparsing,html/webappapis/dynamic-markup-insertion,html/syntax,dom/nodes,shadow-dom	serialization
 src/html/html_insertion.zig	domparsing,html/webappapis/dynamic-markup-insertion,dom/nodes,shadow-dom,trusted-types	innerHTML
 src/html/dom_parser.zig	domparsing,trusted-types	DOMParser
