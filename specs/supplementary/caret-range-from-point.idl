@@ -1,8 +1,10 @@
 // Crane supplementary IDL - not in webref.
-// Document's caretRangeFromPoint(). No standard has it yet: CSSOM View has
-// caretPositionFromPoint() for the same question, and csswg-drafts pull request
-// 12362 adds this one beside it (WPT css/cssom/caretRangeFromPoint.tentative.html
-// tests it). All three browsers ship it, so golden rule 2 adds it:
+// Document's caretRangeFromPoint(). No standard has it yet. csswg-drafts pull
+// request 12362 (open, read 2026-12-24) adds it to CSSOM View beside
+// caretPositionFromPoint(), with that method's steps and a Range for the answer.
+// All three browsers ship it, with the signature below, so golden rule 2 adds it
+// with theirs (the pull request has two required doubles, and WPT's
+// css/cssom/caretRangeFromPoint.tentative.html calls it with none):
 //
 // - Blink, third_party/blink/renderer/core/dom/document.idl ("Non-standard
 //   APIs"): Range caretRangeFromPoint(optional long x = 0, optional long y = 0).
