@@ -319,7 +319,11 @@ const Model = struct {
         for (0..count) |n| {
             if (self.steps.items[to][n] == self.steps.items[self.current][n]) continue;
             self.h.setCurrentEntry(id(n), self.h.entryAt(id(n), used.items[to]).?.id);
-            self.late[n] = self.current;
+            // Where the page that it shows begins: the steps after that one are
+            // others' pages, which may have come by when it is left.
+            var first = self.current;
+            while (first > 0 and self.steps.items[first - 1][n] == self.window[n]) first -= 1;
+            self.late[n] = first;
         }
         self.h.stepAside(self.token);
         self.current = to;
@@ -342,10 +346,9 @@ const Model = struct {
         self.h.waitOver(self.token, id(n));
     }
 
-    /// The step after the current one, up to where `n`'s page is, that has all that the
-    /// window shows.
-    fn stepAhead(self: *const Model, n: usize) ?usize {
-        for (self.steps.items[self.current + 1 .. self.late[n].? + 1], self.current + 1..) |step, i| {
+    /// The step after the current one that has all that the window shows.
+    fn stepAhead(self: *const Model) ?usize {
+        for (self.steps.items[self.current + 1 ..], self.current + 1..) |step, i| {
             if (std.meta.eql(step, self.window)) return i;
         }
         return null;
@@ -355,7 +358,7 @@ const Model = struct {
     /// not when the page of another frame has come that was to change with it, and
     /// changed first.
     fn hasPlaceFor(self: *const Model, n: usize) bool {
-        if (self.late[n].? > self.current) return self.stepAhead(n) != null;
+        if (self.late[n].? > self.current) return self.stepAhead() != null;
         return self.current + 1 == self.steps.items.len or std.meta.eql(self.window, self.steps.items[self.beforeNext(n)]);
     }
 
@@ -370,7 +373,7 @@ const Model = struct {
     fn stays(self: *Model, n: usize) !void {
         const own = self.late[n].?;
         if (own > self.current) {
-            self.current = self.stepAhead(n).?;
+            self.current = self.stepAhead().?;
             return;
         }
         // On its way forward: its pages from there on are ahead as they were, or
