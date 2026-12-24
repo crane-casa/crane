@@ -111,9 +111,9 @@ pub fn querySelectorText(scope: *const NodeBase, selectors: *CallText) FoundNode
 
 /// `DomCall.first` with its buffers: the first match into `first`, which is
 /// null.
-inline fn findFirst(operands: *AttributeOperands, in_quirks: *Narrowing, call: *const DomCall, scope_node: *NodeBase, scope: *runtime.Instance, list: *const SelectorList, plan: *QueryPlan, first: *?*NodeBase) error{OutOfMemory}!void {
+inline fn findFirst(operands: *AttributeOperands, call: *const DomCall, scope_node: *NodeBase, scope: *runtime.Instance, list: *const SelectorList, plan: *QueryPlan, first: *?*NodeBase) error{OutOfMemory}!void {
     var matcher = call.matcher(scope_node);
-    const narrowing = plan.narrowingIn(matcher.quirks, list, in_quirks);
+    const narrowing = &plan.narrowing;
     var nth_cache = NthIndexCache{ .allocator = scope.ctx.getAllocator() };
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
@@ -180,9 +180,9 @@ pub fn querySelectorAllText(scope: *const NodeBase, selectors: *CallText, room: 
 }
 
 /// `DomCall.every` with its buffers.
-inline fn findEvery(operands: *AttributeOperands, in_quirks: *Narrowing, call: *const DomCall, allocator: std.mem.Allocator, scope_node: *NodeBase, list: *const SelectorList, plan: *QueryPlan, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!void {
+inline fn findEvery(operands: *AttributeOperands, call: *const DomCall, allocator: std.mem.Allocator, scope_node: *NodeBase, list: *const SelectorList, plan: *QueryPlan, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!void {
     var matcher = call.matcher(scope_node);
-    const narrowing = plan.narrowingIn(matcher.quirks, list, in_quirks);
+    const narrowing = &plan.narrowing;
     var nth_cache = NthIndexCache{ .allocator = allocator };
     defer nth_cache.deinit();
     matcher.nth_cache = &nth_cache;
@@ -667,7 +667,7 @@ const ListFilter = struct {
     fn read(self: *ListFilter, matcher: *const Matcher, list: *const SelectorList) void {
         self.matcher = matcher;
         self.list = list;
-        self.table = if (matcher.quirks) null else attribute_values.classTable(matcher.reader.scope);
+        self.table = attribute_values.classTable(matcher.reader.scope);
         // Twice when reading one class's id freed another's record, and
         // then without them.
         for (0..3) |round| {
@@ -700,12 +700,12 @@ const ListFilter = struct {
             },
             .Type => typed = true,
             .Class => |*class| {
-                if (self.matcher.quirks or !classes or classed) {
+                if (!classes or classed) {
                     whole = false;
                     continue;
                 }
                 // No table, or no token: no element has the class.
-                const token = classOperand(.of(self.matcher), false, self.table orelse return, class);
+                const token = classOperand(.of(self.matcher), self.matcher.quirks, self.table orelse return, class);
                 if (token == .empty) return;
                 if (token == by_bytes) {
                     whole = false;
@@ -827,7 +827,7 @@ const ListFilter = struct {
         var found = ~self.classed;
         for (self.classes[0..self.class_count]) |*class| {
             // No memory for the value's tokens: the matcher compares bytes.
-            if (hasOperand(table, id, class.token) catch return self.leaveClasses()) found |= class.set;
+            if (hasClassOperand(self.matcher.quirks, table, id, class.token) catch return self.leaveClasses()) found |= class.set;
         }
         self.values[place] = @backingInt(id);
         self.of_values[place] = found;
@@ -1009,9 +1009,9 @@ const QueryChain = struct {
                 step.tag = tag;
             },
             .Class => |*class| {
-                // Quirks mode compares folded tokens, a long name its bytes,
-                // and a name that is no token matches nothing: the matcher's.
-                const operand = if (self.matcher.quirks or step.class != .empty) by_bytes else if (self.table) |table| classOperand(.of(self.matcher), self.matcher.quirks, table, class) else by_bytes;
+                // A long name's bytes are compared, and a name that is no token
+                // matches nothing: the matcher's.
+                const operand = if (step.class != .empty) by_bytes else if (self.table) |table| classOperand(.of(self.matcher), self.matcher.quirks, table, class) else by_bytes;
                 if (operand != by_bytes and operand != .empty) step.class = operand else step.whole = false;
             },
             else => step.whole = false,
@@ -1125,7 +1125,7 @@ const QueryChain = struct {
             // The id is not the class's any more: the matcher reads the
             // compound afresh, as it does with no memory for the tokens.
             if (table.operand_frees != self.frees) return self.passesFresh(index, node);
-            if (!(hasOperand(table, data.classId(), step.class) catch return self.passesFresh(index, node))) return false;
+            if (!(hasClassOperand(self.matcher.quirks, table, data.classId(), step.class) catch return self.passesFresh(index, node))) return false;
         }
         return step.whole or self.passesFresh(index, node);
     }
@@ -1269,6 +1269,13 @@ inline fn hasOperand(table: *attribute_values.Table, id: attribute_values.ValueI
     return false;
 }
 
+/// `hasOperand`, where `quirks` for a document in quirks mode, whose class
+/// operands and values are compared in lower case (attribute_values
+/// .Table.hasClass): most values are in lower case, and compared as they are.
+inline fn hasClassOperand(quirks: bool, table: *attribute_values.Table, id: attribute_values.ValueId, operand: attribute_values.ValueId) error{OutOfMemory}!bool {
+    return hasOperand(table, if (!id.isLowercase() and quirks) try table.foldedOf(id) else id, operand);
+}
+
 /// One DOM query call's reads of its scope's document, made once (lane
 /// match1, GitHub #649, [ruling match1-3]): the node document from the
 /// scope's own link, and in one lookup of the document's state what the
@@ -1329,20 +1336,18 @@ const DomCall = struct {
     /// DOM querySelector's search below `scope_node`: the first match, none, or
     /// `.ask` for no memory.
     ///
-    /// This function declares the query's buffers - its attribute operands and,
-    /// for a quirks mode document, what narrows it - and nothing else, and so
-    /// do `every` and `closestFrom`. ReleaseSafe writes 0xAA over an
-    /// `undefined` buffer where it is declared: 576 bytes and more on every
-    /// query, and few use either. Runtime safety is off for the declarations
+    /// This function declares the query's buffer - its attribute operands - and
+    /// nothing else, and so do `every` and `closestFrom`. ReleaseSafe writes
+    /// 0xAA over an `undefined` buffer where it is declared: 576 bytes and more
+    /// on every query, and few use it. Runtime safety is off for the declarations
     /// only - the user's approval, 2026-11-06 ("ok to turn off ReleaseSafe's
     /// safety around the buffer"): the function that uses them keeps every
     /// check (dom/mutation.zig `insert`).
     inline fn first(self: *const DomCall, scope_node: *NodeBase, scope: *runtime.Instance, list: *const SelectorList, plan: *QueryPlan) FoundNode {
         @setRuntimeSafety(false);
         var operands: AttributeOperands = undefined;
-        var in_quirks: Narrowing = undefined;
         var found: ?*NodeBase = null;
-        findFirst(&operands, &in_quirks, self, scope_node, scope, list, plan, &found) catch return .ask;
+        findFirst(&operands, self, scope_node, scope, list, plan, &found) catch return .ask;
         return .of(found);
     }
 
@@ -1351,8 +1356,7 @@ const DomCall = struct {
     inline fn every(self: *const DomCall, allocator: std.mem.Allocator, scope_node: *NodeBase, list: *const SelectorList, plan: *QueryPlan, room: std.mem.Allocator, out: *std.ArrayList(*NodeBase)) error{OutOfMemory}!void {
         @setRuntimeSafety(false);
         var operands: AttributeOperands = undefined;
-        var in_quirks: Narrowing = undefined;
-        return findEvery(&operands, &in_quirks, self, allocator, scope_node, list, plan, room, out);
+        return findEvery(&operands, self, allocator, scope_node, list, plan, room, out);
     }
 
     /// Step 3 of matches(): "match a selector against an element", `node`, with
@@ -1488,8 +1492,7 @@ const DomCall = struct {
                     if (candidate.node_type != ELEMENT_NODE) continue;
                     const id = by_field.classIdOf(candidate);
                     if (id != other) {
-                        const has = if (quirks) table.hasFoldedToken(id, operand) else hasOperand(table, id, operand);
-                        if (has catch classBytesHave(quirks, self.viewOf(candidate), class.class_name)) return candidate;
+                        if (hasClassOperand(quirks, table, id, operand) catch classBytesHave(quirks, self.viewOf(candidate), class.class_name)) return candidate;
                         other = id;
                     }
                     if (debug_checks) self.check(scope, candidate, list, kind, false);
@@ -1828,6 +1831,7 @@ pub fn setQueryHasEpoch(document: *runtime.Instance, epoch: u32) void {
 /// is done), false when the caller must walk.
 inline fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, narrowing: *Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
     const id = narrowing.id orelse return false;
+    if (matcher.quirks) return false;
     return forEachWithId(matcher, scope_node, list, fast, id, narrowing, context, take);
 }
 
@@ -1992,7 +1996,6 @@ fn filterKey(matcher: *const Matcher, fast: FastPath, scope: *runtime.BrowserSco
         },
         else => return null,
     };
-    if (matcher.quirks) return null;
     const table = attribute_values.classTable(scope) orelse return null;
     const operand = classOperand(.of(matcher), matcher.quirks, table, class);
     return if (operand == by_bytes) null else .class(operand);
@@ -2322,7 +2325,6 @@ const IndexPlan = struct {
             if (self.len == self.requirements.len) break;
             const requirement: Requirement = switch (simple.*) {
                 .Class => |*class| blk: {
-                    if (matcher.quirks) continue;
                     // No table: no element has a class.
                     const table = attribute_values.classTable(scope) orelse return .nothing;
                     // The class matcher's own operand (`by_bytes`: a name kept as
@@ -3817,8 +3819,7 @@ inline fn classIs(keeps: Keeps, quirks: bool, data: ElementData, class: *const s
     if (operand == by_bytes) return classBytesHave(quirks, data, class.class_name);
     // No token: the class of no element.
     if (operand == .empty) return false;
-    const found = if (quirks) table.hasFoldedToken(id, operand) else hasOperand(table, id, operand);
-    return found catch classBytesHave(quirks, data, class.class_name);
+    return hasClassOperand(quirks, table, id, operand) catch classBytesHave(quirks, data, class.class_name);
 }
 
 /// `attributeHas` by the ids of the selector's name (`namesOf`), for a DOM query's own test of one element: the element's

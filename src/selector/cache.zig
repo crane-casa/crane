@@ -513,8 +513,7 @@ pub const QueryPlan = struct {
     /// attribute selector is written with a `[` (Selectors 4 6.1), so a text
     /// without one has none, and a query skips them.
     attribute_operands: bool,
-    /// What narrows its candidates outside quirks mode (a query of a quirks
-    /// mode document asks `Narrowing.of` itself).
+    /// What narrows its candidates.
     narrowing: Narrowing,
     /// A querySelector of this text last walked no more than a few elements
     /// (dom.selector_matching `Asked.cheap`): the next one walks as many
@@ -523,21 +522,13 @@ pub const QueryPlan = struct {
     /// only by another such query.
     ends_early: bool = false,
 
-    /// What narrows a query of `list`, this plan's: kept, or worked out into
-    /// `in_quirks` for a quirks mode document.
-    pub inline fn narrowingIn(self: *QueryPlan, quirks: bool, list: *const SelectorList, in_quirks: *Narrowing) *Narrowing {
-        if (!quirks) return &self.narrowing;
-        in_quirks.* = .of(list, self.fast, true);
-        return in_quirks;
-    }
-
     pub fn of(list: *const SelectorList, source: []const u8) QueryPlan {
         const fast = FastPath.of(list);
         return .{
             .fast = fast,
             .keeps_has = list.keepsHasResults(),
             .attribute_operands = std.mem.indexOfScalar(u8, source, '[') != null,
-            .narrowing = .of(list, fast, false),
+            .narrowing = .of(list, fast),
         };
     }
 };
@@ -549,8 +540,9 @@ pub const QueryPlan = struct {
 /// was about 120 instructions of a querySelector that ends at the first
 /// elements it meets.
 pub const Narrowing = struct {
-    /// The ID of the compound nearest the subject that has one, null in
-    /// quirks mode (IDs match ASCII case-insensitively there).
+    /// The ID of the compound nearest the subject that has one. (A query of a
+    /// quirks mode document does not ask: IDs match ASCII case-insensitively
+    /// there, and a map finds one as it is written.)
     id: ?[]const u8 = null,
     /// `id` is the subject compound's own.
     id_subject: bool = false,
@@ -594,12 +586,12 @@ pub const Narrowing = struct {
         };
     }
 
-    pub fn of(list: *const SelectorList, fast: FastPath, quirks: bool) Narrowing {
+    pub fn of(list: *const SelectorList, fast: FastPath) Narrowing {
         var out: Narrowing = .{};
         if (list.selectors.len != 1) return out;
         const complex = &list.selectors[0];
         if (complex.is_relative) return out;
-        out.subject = listed(&complex.compound, quirks);
+        out.subject = listed(&complex.compound);
         out.tag = !out.subject and switch (fast) {
             .tag => |tag| tag.name.ptr == tag.lower_name.ptr,
             .filtered => |filter| switch (filter) {
@@ -614,11 +606,10 @@ pub const Narrowing = struct {
                 .Descendant, .Child => {},
                 .NextSibling, .SubsequentSibling => break,
             }
-            if (!listed(&pair.compound, quirks)) continue;
+            if (!listed(&pair.compound)) continue;
             out.root = &pair.compound;
             break;
         }
-        if (quirks) return out;
         out.id = idIn(&complex.compound);
         out.id_subject = out.id != null;
         if (!out.id_subject) for (complex.combinators, 0..) |*pair, index| {
@@ -632,14 +623,14 @@ pub const Narrowing = struct {
         return out;
     }
 
-    /// Whether the compound has a requirement a query index lists: a class
-    /// (outside quirks mode), an attribute in no namespace, or one of those
-    /// in the S of an `:nth-child(An+B of S)`.
-    pub fn listed(compound: *const parser.CompoundSelector, quirks: bool) bool {
+    /// Whether the compound has a requirement a query index lists: a class,
+    /// an attribute in no namespace, or one of those in the S of an
+    /// `:nth-child(An+B of S)`.
+    pub fn listed(compound: *const parser.CompoundSelector) bool {
         for (compound.simple_selectors) |*simple| switch (simple.*) {
-            .Class => if (!quirks) return true,
+            .Class => return true,
             .Attribute => |*attribute| if (attribute.namespace == .none) return true,
-            .PseudoClass => |*pseudo| if (nthOf(pseudo)) |s| if (listed(s, quirks)) return true,
+            .PseudoClass => |*pseudo| if (nthOf(pseudo)) |s| if (listed(s)) return true,
             else => {},
         };
         return false;
