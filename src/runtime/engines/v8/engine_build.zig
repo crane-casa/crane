@@ -620,7 +620,8 @@ fn addSource(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved
 /// The wrapper as LLVM code, for the optimizer of the program `module` links
 /// (`request.code`): compiled exactly as into `module` - its target, mode and
 /// C sanitizer - with the compiler stopping before machine code. An object of
-/// one C++ file in Zig's full link-time mode is that code itself.
+/// one C++ file in Zig's full link-time mode is that code itself. Zig has the
+/// mode for ELF alone; for Mach-O clang is asked for the code.
 fn sourceAsCode(b: *std.Build, module: *std.Build.Module, resolved: *const Resolved, extra: []const []const u8) std.Build.LazyPath {
     const wrapper = b.addObject(.{
         .name = "v8_wrapper",
@@ -632,8 +633,9 @@ fn sourceAsCode(b: *std.Build, module: *std.Build.Module, resolved: *const Resol
             .strip = module.strip,
         }),
     });
-    wrapper.lto = .full;
-    addSourceTo(b, wrapper.root_module, resolved, wrapper_source, extra);
+    const elf = module.resolved_target.?.result.ofmt == .elf;
+    if (elf) wrapper.lto = .full;
+    addSourceTo(b, wrapper.root_module, resolved, wrapper_source, if (elf) extra else std.mem.concat(b.allocator, []const u8, &.{ extra, &.{"-emit-llvm"} }) catch @panic("OOM"));
     return wrapper.getEmittedBin();
 }
 

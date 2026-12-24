@@ -16,12 +16,15 @@
 //! page ran is too: what the profile does not know costs speed and nothing
 //! else. It never changes what a program computes, and no check goes with it.
 //!
-//!   counted_profile optimize (--profile=<file> --indexed=<out> --report=<out> | --record=<out>)
-//!                            --code=<LLVM code>... -- <the linker and its arguments>
+//!   counted_profile optimize [--profile=<file> --indexed=<out> --report=<out> | --record=<out>]
+//!                            [--code=<LLVM code>...] [--taken=<out> --library=<file>...]
+//!                            -- <the linker and its arguments>
 //!       the step that optimizes a program at its link, with a profile: the
 //!       counts are handed over, and the report says how much of the profile
 //!       the program still has; or for the recording program: each block gets
-//!       its counter, and the names of the program's functions are written
+//!       its counter, and the names of the program's functions are written.
+//!       With --taken the program is a Mach-O one (`Unread`): the linker is
+//!       told what those libraries take from it (taken_symbols.zig)
 //!   counted_profile check <report> --least=<percent>
 //!       exit 1 when less of the profile than that still fits: record it again
 //!   counted_profile record --program=<recording program> --functions=<names>
@@ -48,6 +51,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const testing = std.testing;
+const taken_symbols = @import("taken_symbols.zig");
 const BitcodeReader = std.zig.llvm.BitcodeReader;
 
 // ----------------------------------------------------------------------------
@@ -583,8 +587,10 @@ pub fn readProgram(arena: Allocator, file: []const u8) ProgramError!Program {
 
 const Section = struct { address: u64, len: u64, bytes: []const u8 };
 
-/// The section `name` of the ELF file `file`, or null: it has none.
+/// The section `name` of `file`, an ELF or a Mach-O program, or null: it has
+/// none.
 fn sectionOf(file: []const u8, name: []const u8) error{NotAProgram}!?Section {
+    if (file.len >= 4 and std.mem.readInt(u32, file[0..4], .little) == std.macho.MH_MAGIC_64) return sectionOfMachO(file, name);
     const elf = std.elf;
     if (file.len < @sizeOf(elf.Elf64_Ehdr) or !std.mem.eql(u8, file[0..4], elf.MAGIC)) return error.NotAProgram;
     const head = std.mem.bytesToValue(elf.Elf64_Ehdr, file[0..@sizeOf(elf.Elf64_Ehdr)]);
@@ -597,6 +603,23 @@ fn sectionOf(file: []const u8, name: []const u8) error{NotAProgram}!?Section {
         if (!std.mem.eql(u8, std.mem.sliceTo(said, 0), name)) continue;
         const empty = section.sh_type == @backingInt(elf.SHT.NOBITS);
         return .{ .address = section.sh_addr, .len = section.sh_size, .bytes = if (empty) "" else try bytesOf(file, section.sh_offset, section.sh_size) };
+    }
+    return null;
+}
+
+fn sectionOfMachO(file: []const u8, name: []const u8) error{NotAProgram}!?Section {
+    const macho = std.macho;
+    const head = std.mem.bytesToValue(macho.mach_header_64, (try bytesOf(file, 0, @sizeOf(macho.mach_header_64)))[0..@sizeOf(macho.mach_header_64)]);
+    var commands = macho.LoadCommandIterator.init(&head, file[@sizeOf(macho.mach_header_64)..]) catch return error.NotAProgram;
+    while (commands.next() catch return error.NotAProgram) |command| {
+        if (command.hdr.cmd != .SEGMENT_64) continue;
+        const segment = command.cast(macho.segment_command_64) orelse return error.NotAProgram;
+        if (@as(u64, segment.nsects) * @sizeOf(macho.section_64) > command.data.len - @sizeOf(macho.segment_command_64)) return error.NotAProgram;
+        for (command.getSections()) |unaligned| {
+            const section = unaligned;
+            if (!std.mem.eql(u8, section.sectName(), name)) continue;
+            return .{ .address = section.addr, .len = section.size, .bytes = if (section.isZerofill()) "" else try bytesOf(file, section.offset, section.size) };
+        }
     }
     return null;
 }
@@ -752,7 +775,7 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
 
     const profile_path = option(args, "profile");
     const record_path = option(args, "record");
-    if ((profile_path == null) == (record_path == null)) fail("optimize: either --profile= or --record=", .{});
+    if (profile_path != null and record_path != null) fail("optimize: either --profile= or --record=", .{});
     var functions: Functions = .{};
     for (args) |arg| {
         const path = std.mem.cutPrefix(u8, arg, "--code=") orelse continue;
@@ -792,6 +815,18 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
         try command.appendSlice(arena, &.{ "-mllvm", try std.fmt.allocPrint(arena, "-pgo-test-profile-file={s}", .{indexed_path}) });
     }
 
+    var unread: ?Unread = null;
+    if (option(args, "taken")) |path| {
+        var names: taken_symbols.Names = .empty;
+        for (args) |arg| if (std.mem.cutPrefix(u8, arg, "--library=")) |library|
+            taken_symbols.addTaken(arena, read(arena, io, library), &names) catch |err| fail("{s}: {t}", .{ library, err });
+        var text: Io.Writer.Allocating = .init(arena);
+        for (names.keys()) |name| try text.writer.print("-u\n{s}\n", .{name});
+        write(io, path, text.written());
+        try command.append(arena, try std.fmt.allocPrint(arena, "@{s}", .{path}));
+        unread = .{};
+    }
+
     var child = std.process.spawn(io, .{ .argv = command.items, .stdin = .ignore, .stderr = .pipe }) catch |err| fail("{s}: {t}", .{ command.items[0], err });
     var refused: std.StringHashMapUnmanaged(void) = .empty;
     var buffer: [64 * 1024]u8 = undefined;
@@ -801,15 +836,55 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
             _ = try refused.getOrPut(arena, try arena.dupe(u8, name));
             continue;
         }
+        if (unread) |*u| if (u.expects(line)) continue;
         std.debug.print("{s}\n", .{line});
     }
     const code: u8 = switch (try child.wait(io)) {
         .exited => |code| code,
         else => 1,
     };
-    if (code != 0) return code;
+    if (code != 0) {
+        if (unread == null or !unread.?.isAll(code) or !try wroteItsObjects(arena, io, command.items)) return code;
+    }
     if (profile) |p| write(io, need(args, "report"), try reportText(arena, p, try measure(arena, p, fitted, &refused)));
     return 0;
+}
+
+/// How the linker ends with a Mach-O program. The toolchain's ELF linker is the
+/// one that optimizes at a link. It makes a Mach-O program's machine code as
+/// the code itself asks for, writes the objects (--lto-obj-path), goes on to
+/// link them, and cannot read them. That error is its last word when all went
+/// well, and its only one.
+const Unread = struct {
+    said: bool = false,
+    others: usize = 0,
+
+    /// Whether `line` is that error. Any other error is counted.
+    fn expects(self: *Unread, line: []const u8) bool {
+        if (std.mem.endsWith(u8, line, ".lto.o: not an ELF file")) {
+            self.said = true;
+            return true;
+        }
+        if (std.mem.indexOf(u8, line, "error: ") != null) self.others += 1;
+        return false;
+    }
+
+    /// Whether the exit code `code` came of it alone.
+    fn isAll(self: Unread, code: u8) bool {
+        return code == 1 and self.said and self.others == 0;
+    }
+};
+
+/// Whether every object is there that `command`, a link, was to write.
+fn wroteItsObjects(arena: Allocator, io: Io, command: []const []const u8) !bool {
+    const first = option(command, "lto-obj-path") orelse return false;
+    const parts = std.fmt.parseInt(usize, option(command, "lto-partitions") orelse "1", 10) catch return false;
+    for (0..parts) |i| {
+        const path = if (i == 0) first else try std.fmt.allocPrint(arena, "{s}{d}", .{ first, i });
+        const stat = Io.Dir.cwd().statFile(io, path, .{}) catch return false;
+        if (stat.size == 0) return false;
+    }
+    return true;
 }
 
 fn runRecord(init: std.process.Init, args: []const []const u8) !u8 {
@@ -1114,9 +1189,12 @@ test "the summary says how often the coldest block of each share of the counts r
     try testing.expectEqualSlices(u64, &.{ 999_999, 10, 4 }, words[8 + 15 * 3 ..][0..3]);
 }
 
-/// An ELF file with the two sections of a recording program: counters from
-/// `address` on, and `records` behind them.
-fn programFile(arena: Allocator, address: u64, counters: usize, records: []const FunctionData) ![]const u8 {
+const Format = enum { elf, macho };
+
+/// A program of `format` with the two sections of a recording program:
+/// counters from `address` on, and `records` behind them.
+fn programFile(arena: Allocator, format: Format, address: u64, counters: usize, records: []const FunctionData) ![]const u8 {
+    if (format == .macho) return machOFile(arena, address, counters, records);
     const elf = std.elf;
     const names = "\x00.shstrtab\x00__llvm_prf_cnts\x00__llvm_prf_data\x00";
     const data = std.mem.sliceAsBytes(records);
@@ -1138,6 +1216,32 @@ fn programFile(arena: Allocator, address: u64, counters: usize, records: []const
     return out.written();
 }
 
+fn machOFile(arena: Allocator, address: u64, counters: usize, records: []const FunctionData) ![]const u8 {
+    const macho = std.macho;
+    const data = std.mem.sliceAsBytes(records);
+    const commands = @sizeOf(macho.uuid_command) + @sizeOf(macho.segment_command_64) + 2 * @sizeOf(macho.section_64);
+    const at = @sizeOf(macho.mach_header_64) + commands;
+    const segment: [16]u8 = "__DATA".* ++ @as([10]u8, @splat(0));
+    var sections: [2]macho.section_64 = @splat(std.mem.zeroes(macho.section_64));
+    for (&sections, [_][15]u8{ "__llvm_prf_cnts".*, "__llvm_prf_data".* }) |*section, name| {
+        section.segname = segment;
+        section.sectname = name ++ [_]u8{0};
+    }
+    sections[0].addr = address;
+    sections[0].size = counters * 8;
+    sections[0].flags = macho.S_ZEROFILL;
+    sections[1].addr = address + counters * 8;
+    sections[1].size = data.len;
+    sections[1].offset = at;
+    var out: Io.Writer.Allocating = .init(arena);
+    try out.writer.writeAll(std.mem.asBytes(&macho.mach_header_64{ .cputype = macho.CPU_TYPE_ARM64, .filetype = macho.MH_EXECUTE, .ncmds = 2, .sizeofcmds = commands }));
+    try out.writer.writeAll(std.mem.asBytes(&std.mem.zeroInit(macho.uuid_command, .{ .cmd = .UUID, .cmdsize = @sizeOf(macho.uuid_command) })));
+    try out.writer.writeAll(std.mem.asBytes(&std.mem.zeroInit(macho.segment_command_64, .{ .cmd = .SEGMENT_64, .cmdsize = commands - @sizeOf(macho.uuid_command), .segname = segment, .nsects = 2 })));
+    try out.writer.writeAll(std.mem.sliceAsBytes(&sections));
+    try out.writer.writeAll(data);
+    return out.written();
+}
+
 test "the counters of two processes are added up, each counting for as much as the other" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
@@ -1152,10 +1256,12 @@ test "the counters of two processes are added up, each counting for as much as t
         record.counters_len = len;
         record.counters = @as(i64, @intCast(address + first * 8)) - @as(i64, @intCast(address + 5 * 8 + i * @sizeOf(FunctionData)));
     }
-    const program = try readProgram(arena, try programFile(arena, address, 5, &records));
+    const program = try readProgram(arena, try programFile(arena, .elf, address, 5, &records));
     try testing.expectEqual(0x2340, program.into_page);
     try testing.expectEqual(5 * 8, program.bytes);
     try testing.expectEqual(3, program.functions.len);
+    // A Mach-O program says the same.
+    try testing.expectEqualDeep(program, try readProgram(arena, try programFile(arena, .macho, address, 5, &records)));
 
     var tally: Tally = try .init(arena, program);
     const page = try arena.alloc(u8, Program.page);
@@ -1191,7 +1297,24 @@ test "a file that is no recording program is refused" {
     var record = std.mem.zeroes(FunctionData);
     record.counters_len = 9;
     record.counters = -8;
-    try testing.expectError(error.NotAProgram, readProgram(arena, try programFile(arena, 0x1000, 1, &.{record})));
+    for ([_]Format{ .elf, .macho }) |format| try testing.expectError(error.NotAProgram, readProgram(arena, try programFile(arena, format, 0x1000, 1, &.{record})));
+    const whole = try programFile(arena, .macho, 0x1000, 1, &.{std.mem.zeroes(FunctionData)});
+    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0 .. whole.len - 1]));
+    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0..100]));
+}
+
+test "a link that wrote Mach-O objects ends with one error of its own, and any other is a failure" {
+    const last = "ld.lld: error: /dev/null.lto.o: not an ELF file";
+    var alone: Unread = .{};
+    try testing.expect(!alone.isAll(1));
+    try testing.expect(!alone.expects("ld.lld: warning: something else"));
+    try testing.expect(alone.expects(last));
+    try testing.expect(alone.isAll(1));
+    try testing.expect(!alone.isAll(139));
+    var beside: Unread = .{};
+    try testing.expect(!beside.expects("ld.lld: error: undefined symbol: x"));
+    try testing.expect(beside.expects(last));
+    try testing.expect(!beside.isAll(1));
 }
 
 test "a report says its share, and another text says none" {
