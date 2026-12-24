@@ -865,7 +865,7 @@ fn selectSequentialStart(document: *runtime.Instance, element: *runtime.Instance
     };
     // Out of memory for its edge, likewise (lane traceerr1): the range stays
     // the document's, unwrapped, and the next start draws the edge again.
-    rare.sequential_start.handOut(document, range, .{ .name = "sequentialFocusStart" }) catch return;
+    rare.sequential_start.handOut(document, range, document_state.kept_slots.sequential_start) catch return;
     interfaces.Range.call_selectNodeContents(range, element) catch {};
     rare.sequential_start_unset = false;
 }
@@ -1026,6 +1026,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         }
         // Off the module loaders' walk before the deinit disposes the loader.
         document_state.ModuleLoaderDocuments.remove(instance);
+        internal.endHandOuts(instance);
         internal.deinit();
     }
     Registry.remove(instance);
@@ -4401,7 +4402,7 @@ pub fn call_getSelection(instance: *runtime.Instance) anyerror!?*runtime.Instanc
     };
     // It is this document's for the document's whole life, whatever script
     // keeps of it (`KeptChild`).
-    try internal.selection_kept.handOut(instance, selection, .{ .name = "selection" });
+    try internal.selection_kept.handOut(instance, selection, document_state.kept_slots.selection);
     @import("dom").selection.bindDocument(selection, instance);
     return selection;
 }

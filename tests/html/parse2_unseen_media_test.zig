@@ -2,8 +2,9 @@
 //!
 //! HTML 4.8.11.11: a media element has a list of text tracks, and each track element a text track of its own. Crane makes the
 //! objects of both when a track comes into a media element, whoever puts it there: a parser, for a page that shows a video and
-//! never touches it by script. The element keeps them by an edge from its wrapper. One that has none has the edge wait for it,
-//! and the waiting edge holds the object strongly: the element's end has to end it (dom.same_object KeptChild.release).
+//! never touches it by script. The element keeps them by an edge from its wrapper. One that has none had the edge wait for it,
+//! and the waiting edge holds the object strongly. The list keeps its tracks, the track of a track element keeps that one, and it
+//! is in the media element's tree: so none of them ever went, and each video that a page showed stayed with its page.
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
