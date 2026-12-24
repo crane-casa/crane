@@ -387,7 +387,7 @@ pub const Image = struct {
 pub const Pixels = struct {
     /// What the images in it have, and the room.
     bytes: usize = 0,
-    most: usize = 64 << 20,
+    most: usize = 32 << 20,
     oldest: ?*Image = null,
     newest: ?*Image = null,
     /// The decodes that ran where the pixels were asked for.

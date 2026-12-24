@@ -39,6 +39,7 @@ const runtime = @import("runtime");
 const node_base = @import("node_base.zig");
 const NodeBase = node_base.NodeBase;
 const node_rare_data = @import("node_rare_data.zig");
+const node_steps = @import("node_steps.zig");
 const character_data = @import("character_data.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const node_creation = @import("node_creation.zig");
@@ -309,8 +310,8 @@ fn isLastInTree(at: *NodeBase, root: *NodeBase) bool {
 /// the tree's frees take out (pinned in tests/html/dm2_dying_figure_test.zig).
 /// Only for a node not released (its storage left the figure then).
 inline fn countedBytes(node: *const NodeBase, instance: *const runtime.Instance) usize {
-    // A plain type's is a constant of the type.
-    var bytes = if (plain_teardown.Plain.of(instance)) |plain| plain.storage_bytes else instance_bridge.storageBytes(instance);
+    // A plain type's is a constant of the type, which keeps nothing beside its node.
+    var bytes = if (plain_teardown.Plain.of(instance)) |plain| plain.storage_bytes else instance_bridge.storageBytes(instance) + bytesBeside(instance);
     if (node.child_facts.leaf) bytes += character_data.Data.ofLeaf(node).countedBytes();
     if (!node.rare.isEmpty()) {
         bytes += node_rare_data.nodeFieldsOwnBytes(node.rare);
@@ -318,6 +319,14 @@ inline fn countedBytes(node: *const NodeBase, instance: *const runtime.Instance)
         while (observers.next()) |_| bytes += @sizeOf(node_base.ObserverRegistration);
     }
     return bytes;
+}
+
+/// What the kind of `instance` says that it keeps beside its node and that
+/// goes with it (dom.node_steps `BytesBeside`): megabytes for an img whose
+/// picture was decoded, which the engine would else believe alive.
+fn bytesBeside(instance: *const runtime.Instance) usize {
+    const steps = node_steps.ofInstance(instance) orelse return 0;
+    return (steps.bytes_beside orelse return 0)(instance);
 }
 
 /// Take `child`, `parent`'s last child, out of its sibling links (a node's

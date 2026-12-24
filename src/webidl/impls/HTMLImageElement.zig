@@ -142,6 +142,7 @@ pub const InternalState = struct {
         .moving = &imgMovingSteps,
         .adopting = &adoptingSteps,
         .attribute_changed = .of(Stepped, attributeChangeSteps),
+        .bytes_beside = &pictureBytes,
     };
     /// An img that was never given a source is its attributes: nothing was asked of its requests (dom.plain_teardown,
     /// dom.prepared_elements). `getOrCreateInternal` makes the state.
@@ -515,6 +516,19 @@ pub fn set_crossOrigin(instance: *runtime.Instance, value: ?runtime.DOMString) a
     } else {
         try Element.call_removeAttribute(instance, runtime.DOMString.initInterned("crossorigin"));
     }
+}
+
+/// What of its Browser's figure goes with the element: its requests' pictures
+/// that nothing else holds. In the collector's pause (dom.node_steps
+/// `BytesBeside`).
+fn pictureBytes(instance: *const runtime.Instance) usize {
+    const internal = Registry.get(instance) orelse return 0;
+    var bytes: usize = 0;
+    if (internal.current.image) |image| bytes += image.ofOneHolder();
+    if (internal.pending) |pending| if (pending.image) |image| {
+        bytes += image.ofOneHolder();
+    };
+    return bytes;
 }
 
 /// The current request's image, when the request is available (partially
