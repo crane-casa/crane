@@ -27,7 +27,6 @@ const direct = [_][]const u8{
     "const e = doc.createElement('option'); e.defaultSelected = true; if (e.selected) k++;",
     "const e = doc.createElement('option'); e.disabled = true; if (e.disabled && !e.selected) k++;",
     "const e = doc.createElement('button'); e.setAttribute('commandfor', 'b' + i); if (e.commandForElement === null) k++;",
-    "const e = doc.createElement('script'); e.setAttribute('src', 'x' + i + '.js'); if (e.async && e.getAttribute('src') === 'x' + i + '.js') k++;",
     "const e = doc.createElement('script'); e.setAttribute('async', ''); if (e.async) k++;",
     "const e = doc.createElement('script'); e.type = 'module'; if (e.type === 'module') k++;",
     "const e = doc.createElement('script'); e.defer = true; if (e.defer && e.async) k++;",
@@ -37,8 +36,10 @@ const direct = [_][]const u8{
     "const e = doc.createElement('link'); e.disabled = true; if (e.disabled) k++;",
 };
 
-/// Each with one write that is the generic call's: the steps set another attribute, let go of an object, look for an image, or are a select's.
+/// Each with one write that is the generic call's: the steps set another attribute, let go of an object, look for an image, or are a select's; or
+/// Trusted Types has data for the attribute (ins653_trusted_writes_test), which says nothing of the steps.
 const generic = [_][]const u8{
+    "const e = doc.createElement('script'); e.setAttribute('src', 'x' + i + '.js'); if (e.async && e.getAttribute('src') === 'x' + i + '.js') k++;",
     "const e = doc.createElement('input'); e.value = 'mine'; e.type = 'hidden'; if (e.getAttribute('value') === 'mine' && e.value === 'mine') k++;",
     "const e = doc.createElement('input'); e.checked = true; e.type = 'checkbox'; if (e.checked && e.type === 'checkbox') k++;",
     "sourced.type = i & 1 ? 'image' : 'text'; if (sourced.type === (i & 1 ? 'image' : 'text')) k++;",
