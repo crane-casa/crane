@@ -556,7 +556,7 @@ pub fn get_data(instance: *runtime.Instance) anyerror!runtime.JSValue {
 /// NotificationAction per entry of this's notification's actions - always
 /// empty for a notification the constructor made (3.2 step 2).
 pub fn get_actions(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const internal = getInternal(instance) orelse return error.NotImplemented;
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
     // 1. Let frozenActions be an empty list. 2. For each entry of this's
     //    notification's actions: none (createNotification step 21).
     // 3. Return the result of create a frozen array from frozenActions.

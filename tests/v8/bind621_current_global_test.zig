@@ -46,7 +46,8 @@ test "the current realm's own global is asked of V8 once between two collections
     }
 }
 
-/// `one`, `two` and `three` of each realm: the three realms' WindowProxies; `ask(k)`: the k-th realm's own `document` getter.
+/// `w0`, `w1` and `w2` of each realm: the three realms' WindowProxies; `own<k>` of the k-th: its own `navigator` getter, whose answer
+/// is another object for each Window, one with no document too.
 fn introduce(realms: []const @import("runtime").Context) !void {
     for (realms, 0..) |realm, i| {
         for (realms, 0..) |other, j| {
@@ -56,7 +57,7 @@ fn introduce(realms: []const @import("runtime").Context) !void {
             try page_mod.setGlobal(realm, try std.fmt.bufPrint(&name, "w{d}", .{j}), proxy);
         }
         var source: [160]u8 = undefined;
-        try page_mod.ok(realm, try std.fmt.bufPrint(&source, "globalThis.own{d} = Object.getOwnPropertyDescriptor(window, 'document').get; globalThis.tag = {d}; 'ok'", .{ i, i }));
+        try page_mod.ok(realm, try std.fmt.bufPrint(&source, "globalThis.own{d} = Object.getOwnPropertyDescriptor(window, 'navigator').get; globalThis.tag = {d}; 'ok'", .{ i, i }));
     }
 }
 
@@ -69,7 +70,8 @@ test "each realm's function acts on the Window it is called on, in every order a
     const script =
         \\(() => {
         \\  const all = [w0, w1, w2], getters = [w0.own0, w1.own1, w2.own2];
-        \\  const wanted = all.map((w) => w.document);
+        \\  const wanted = all.map((w) => w.navigator);
+        \\  if (new Set(wanted).size !== 3) return 'the windows are told apart by nothing';
         \\  let seed = SEED;
         \\  const random = (n) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % n;
         \\  for (let i = 0; i < 400; i++) {

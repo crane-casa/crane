@@ -180,7 +180,7 @@ pub const SVGAnimatedLengthList = struct {
         // [SameObject] - Return cached instance
         if (kept_baseVal(state)) |cached| return cached;
         const value = try SVGAnimatedLengthListImpl.get_baseVal(instance);
-        try @import("dom").same_object_cache.made(instance, value, "baseVal", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "baseVal", .per_miss);
         state.own.cached_baseVal = value;
         state.own.cached_baseVal_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -198,7 +198,7 @@ pub const SVGAnimatedLengthList = struct {
         // [SameObject] - Return cached instance
         if (kept_animVal(state)) |cached| return cached;
         const value = try SVGAnimatedLengthListImpl.get_animVal(instance);
-        try @import("dom").same_object_cache.made(instance, value, "animVal", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "animVal", .per_miss);
         state.own.cached_animVal = value;
         state.own.cached_animVal_generation = runtime.SlabAllocator.generationOf(value);
         return value;

@@ -154,7 +154,9 @@ test "the [HTMLConstructor] table is the 77 interfaces HTML and its applicable s
 /// one brings its member back and changes its pin again:
 /// getVideoPlaybackQuality() came back with GH #126 (10 -> 11),
 /// HTMLImageElement x and y with GH #307 (28 -> 30), HTMLMarqueeElement
-/// start() and stop() with lane blk10 (HTML 16.3.1; 13 -> 15). HTMLPortalElement, back on the Window since the
+/// start() and stop() with lane blk10 (HTML 16.3.1; 13 -> 15), HTMLInputElement
+/// webkitdirectory (63 -> 64) and HTMLVideoElement disablePictureInPicture and
+/// requestPictureInPicture() (11 -> 13) with GH #227. HTMLPortalElement, back on the Window since the
 /// user's ruling of 2026-12-09 (#30's table emptied), is pinned 8 -> 4: its
 /// old pin (413578b8/8) less its stub members src, referrerPolicy,
 /// activate() and postMessage() (#216); onmessage, onmessageerror,
@@ -191,7 +193,7 @@ const prototype_shapes = "{" ++
     "'HTMLHtmlElement':'a4a8752e/3'," ++
     "'HTMLIFrameElement':'2bc1d5c3/24'," ++
     "'HTMLImageElement':'0bc3edcf/30'," ++
-    "'HTMLInputElement':'04b835a6/63'," ++
+    "'HTMLInputElement':'c02113ae/64'," ++
     "'HTMLInstallElement':'b559e791/5'," ++
     "'HTMLLIElement':'9d39cf04/4'," ++
     "'HTMLLabelElement':'acfbbe3d/5'," ++
@@ -236,7 +238,7 @@ const prototype_shapes = "{" ++
     "'HTMLTrackElement':'484ba327/13'," ++
     "'HTMLUListElement':'328916e8/4'," ++
     "'HTMLUserMediaElement':'b6554603/7'," ++
-    "'HTMLVideoElement':'e4b7e109/11'," ++
+    "'HTMLVideoElement':'69e69624/13'," ++
     "}";
 
 /// The interface objects' own properties (keys, kinds and attributes) on

@@ -419,7 +419,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_in1(state)) |cached| return cached;
         const value = try SVGFESpecularLightingElementImpl.get_in1(instance);
-        try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
         state.own.cached_in1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -437,7 +437,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_surfaceScale(state)) |cached| return cached;
         const value = try SVGFESpecularLightingElementImpl.get_surfaceScale(instance);
-        try @import("dom").same_object_cache.made(instance, value, "surfaceScale", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "surfaceScale", .per_miss);
         state.own.cached_surfaceScale = value;
         state.own.cached_surfaceScale_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -455,7 +455,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_specularConstant(state)) |cached| return cached;
         const value = try SVGFESpecularLightingElementImpl.get_specularConstant(instance);
-        try @import("dom").same_object_cache.made(instance, value, "specularConstant", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "specularConstant", .per_miss);
         state.own.cached_specularConstant = value;
         state.own.cached_specularConstant_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -473,7 +473,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_specularExponent(state)) |cached| return cached;
         const value = try SVGFESpecularLightingElementImpl.get_specularExponent(instance);
-        try @import("dom").same_object_cache.made(instance, value, "specularExponent", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "specularExponent", .per_miss);
         state.own.cached_specularExponent = value;
         state.own.cached_specularExponent_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -491,7 +491,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_kernelUnitLengthX(state)) |cached| return cached;
         const value = try SVGFESpecularLightingElementImpl.get_kernelUnitLengthX(instance);
-        try @import("dom").same_object_cache.made(instance, value, "kernelUnitLengthX", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "kernelUnitLengthX", .per_miss);
         state.own.cached_kernelUnitLengthX = value;
         state.own.cached_kernelUnitLengthX_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -509,7 +509,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_kernelUnitLengthY(state)) |cached| return cached;
         const value = try SVGFESpecularLightingElementImpl.get_kernelUnitLengthY(instance);
-        try @import("dom").same_object_cache.made(instance, value, "kernelUnitLengthY", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "kernelUnitLengthY", .per_miss);
         state.own.cached_kernelUnitLengthY = value;
         state.own.cached_kernelUnitLengthY_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -526,7 +526,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x", .per_miss);
         state.own.cached_x = value;
         state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -543,7 +543,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y", .per_miss);
         state.own.cached_y = value;
         state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -560,7 +560,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_width(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
-        try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "width", .per_miss);
         state.own.cached_width = value;
         state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -577,7 +577,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_height(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
-        try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "height", .per_miss);
         state.own.cached_height = value;
         state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -594,7 +594,7 @@ pub const SVGFESpecularLightingElement = struct {
         // [SameObject] - Return cached instance
         if (kept_result(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
-        try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "result", .per_miss);
         state.own.cached_result = value;
         state.own.cached_result_generation = runtime.SlabAllocator.generationOf(value);
         return value;

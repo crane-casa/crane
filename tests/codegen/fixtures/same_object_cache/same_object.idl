@@ -1,10 +1,14 @@
 interface Part {
   readonly attribute DOMString name;
 };
+interface SVGAnimatedLength {
+  readonly attribute DOMString name;
+};
 interface Owner {
   [SameObject] readonly attribute Part part;
   [SameObject] readonly attribute Part? maybePart;
   [SameObject] readonly attribute any value;
+  [SameObject] readonly attribute SVGAnimatedLength extent;
 };
 interface Plain {
   readonly attribute Part part;

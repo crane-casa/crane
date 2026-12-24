@@ -104,9 +104,13 @@ test "Document's state keeps none of what few Documents set: that is its rare da
 // of boxes were asked by (refcount.DocumentCounts.boxes_asked, boxes_layout):
 // 1,576 -> 1,584 bytes, the same 1,584-byte block: no byte more per Document.
 //
+// Lane parse2 (GitHub #312) keeps a document's `all` where its other live
+// collections are, by the getter's own cache, and no more in the state:
+// 1,584 -> 1,552 bytes.
+//
 // The pin has one line of its own, and what moved it is told above, not in
 // the test's name: two lanes that move it meet in that line alone.
-const pinned = 1584;
+const pinned = 1552;
 
 test "Document's state has the size pinned here in a safe build" {
     const T = document_state.InternalState;

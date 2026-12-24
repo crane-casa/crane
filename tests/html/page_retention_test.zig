@@ -415,7 +415,9 @@ test "an owner with no engine realm frees the children it keeps whole, slots and
     defer context.deinit();
     try testing.expect(!context.hasEngine());
 
-    const kept = [_][]const u8{ "StyleSheetList", "HTMLAllCollection", "FontFaceSet", "CSSStyleProperties", "NamedNodeMap" };
+    // Not its live collections, document.all among them: each holds the document, and is its own wrapper's until script has it
+    // (dom.same_object_cache.keepCollection).
+    const kept = [_][]const u8{ "StyleSheetList", "FontFaceSet", "CSSStyleProperties", "NamedNodeMap" };
     const before = liveSlots(&kept);
 
     const document = try interfaces.Document.init(testing.allocator, &context);
@@ -424,7 +426,6 @@ test "an owner with no engine realm frees the children it keeps whole, slots and
     try dom.document_internals.setDocumentType(document, .html);
     try dom.document_internals.setContentType(document, "text/html");
     _ = try interfaces.Document.get_styleSheets(document);
-    _ = try interfaces.Document.get_all(document);
     _ = try interfaces.Document.get_fonts(document);
     const html = try interfaces.Document.call_createElement(document, runtime.DOMString.initInterned("html"), .notPassed());
     _ = try interfaces.Node.call_appendChild(document, html);

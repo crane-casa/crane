@@ -3831,7 +3831,7 @@ fn convertValueAs(
 /// decoder would make each of those bytes a U+FFFD, so a string holding a
 /// surrogate code point is made from its UTF-16 instead - the decode
 /// value_operations.ownHandle does for the protocol's own copies. Every other
-/// string (ASCII, well-formed UTF-8) keeps String::NewFromUtf8. A new Global
+/// string (ASCII, well-formed UTF-8) is v8_String_NewFromUtf8's. A new Global
 /// the caller owns; null when V8 refuses it (longer than String::kMaxLength).
 pub fn newStringFromWtf8(isolate: *v8.Isolate, bytes: []const u8) ?*v8.Value {
     if (bytes.len == 0) return @ptrCast(v8.v8_String_Empty(isolate));
@@ -5518,8 +5518,6 @@ pub fn throwWebIDLErrorFromContextFor(
         throwRangeError(isolate, "The encoding label provided is a replacement encoding.");
     } else if (std.mem.eql(u8, error_name, "DecodingError")) {
         throwTypeErrorFromContext(isolate, context, "The encoded data was not valid.");
-    } else if (std.mem.eql(u8, error_name, "NotImplemented")) {
-        throwDOMException(isolate, "NotSupportedError", "This feature is not yet implemented");
     } else {
         throwError(isolate, error_name);
     }

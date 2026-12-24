@@ -410,6 +410,7 @@ pub export fn crane_browser_create(options: ?*const BrowserOptions, out: ?*?*CBr
         if (o.disable_back_forward_cache) config.back_forward_cache_size = 0;
         // The testing APIs (GitHub #601): off unless the embedder asks.
         config.enable_test_utils = o.enable_test_utils;
+        config.enable_automation = o.enable_automation;
         // Kept for the Browser's life, as every string the options borrow.
         config.profile_dir = self.keep(o.profile_dir) catch break :blk .out_of_memory;
         config.user_agent = self.keep(o.user_agent) catch break :blk .out_of_memory;

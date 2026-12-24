@@ -358,6 +358,33 @@ test "small9 R3: a type with no addition ignores calcMode linear's keyTimes 0;1 
     try expectSample(&d, 1, 1, 1, 0);
 }
 
+test "calcMode spline with keyTimes: a type with no addition switches where the eased progress passes the half (GitHub #142)" {
+    // Asked of the browsers on 2026-12-24, for a boolean, an enumeration, a string, a class and two CSS properties: Chrome 160 and
+    // Safari 27.3 so, Firefox 162 at the second key time, which is the end. The two curves pass the half at 0.9912 and at 0.0088.
+    for ([_]struct { splines: []const u8, before: f64, after: f64 }{
+        .{ .splines = "1 0 1 0", .before = 0.991, .after = 0.9915 },
+        .{ .splines = "0 1 0 1", .before = 0.0085, .after = 0.009 },
+    }) |case| {
+        for ([_]?[]const u8{ "a", null }) |from| {
+            var f = (try make(.{ .from = from, .to = "b", .key_times = "0;1", .key_splines = case.splines, .calc_mode = "spline" }, discrete_type)).?;
+            defer f.deinit();
+            try expectSample(&f, 0, 0, 0, 0);
+            try expectSample(&f, case.before, 0, 0, 0);
+            try expectSample(&f, case.after, 1, 1, 0);
+            try expectSample(&f, 1, 1, 1, 0);
+        }
+        // Without keyTimes all three switch at the half, and a values list switches at its key times.
+        var half = (try make(.{ .from = "a", .to = "b", .key_splines = case.splines, .calc_mode = "spline" }, discrete_type)).?;
+        defer half.deinit();
+        try expectSample(&half, 0.5, 0, 0, 0);
+        try expectSample(&half, 0.5001, 1, 1, 0);
+        var list = (try make(.{ .values = "a;b", .key_times = "0;1", .key_splines = case.splines, .calc_mode = "spline" }, discrete_type)).?;
+        defer list.deinit();
+        try expectSample(&list, 0.9999, 0, 0, 0);
+        try expectSample(&list, 1, 1, 1, 0);
+    }
+}
+
 test "small9 unchanged: calcMode discrete without keyTimes switches AT the half; values lists switch at each boundary" {
     // Written discrete: Blink and WebKit snap the percentage to 0 below the
     // half and 1 from it, Gecko floors - all three "to" at exactly 0.5
