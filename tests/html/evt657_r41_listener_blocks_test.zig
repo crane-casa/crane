@@ -8,6 +8,7 @@
 
 const h = @import("refcount_holders_helpers.zig");
 const dom = @import("dom");
+const give_up = @import("give_up");
 const std = h.std;
 const testing = h.testing;
 
@@ -68,11 +69,11 @@ fn whatWaitsGoes() !void {
     try testing.expect(dom.listener_blocks.resting(page.browser.scope) > 5000);
     // The event loop has nothing to do: all of them go back to the heap.
     try drain(page);
-    for (0..200) |_| {
-        if (dom.listener_blocks.resting(page.browser.scope) == 0) break;
+    const waiting: give_up.Deadline = .default();
+    while (dom.listener_blocks.resting(page.browser.scope) != 0) {
+        if (!waiting.on("the event loop's idle turn")) return error.TheBlocksStay;
         _ = try page.browser.runEventLoopBlocking(20);
     }
-    try testing.expectEqual(@as(usize, 0), dom.listener_blocks.resting(page.browser.scope));
 }
 
 test "evt657 r41: what waits of the listeners' blocks goes back to the heap when the page is at rest" {
