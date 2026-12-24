@@ -573,6 +573,33 @@ test "a character past U+00FF is as wide as its own glyph, or as DejaVu Sans's w
     };
 }
 
+test "two letters beside one another stand as their face has them" {
+    // Chrome 160 on Linux: the width of an element with the text at 2048 px, to a unit.
+    const rows = [_]struct { []const u8, [4]f64 }{
+        .{ "AV", .{ 2694, 2580, 2671, 2458 } },
+        .{ "To", .{ 2132, 2163, 2156, 2458 } },
+        .{ "A V", .{ 3320, 3188, 3453, 3687 } },
+        .{ "a A", .{ 2787, 2961, 3307, 3687 } },
+        .{ "a b", .{ 2445, 2847, 3206, 3687 } },
+        .{ "1 1", .{ 2560, 2847, 3257, 3687 } },
+        .{ "r.", .{ 1081, 1138, 1305, 2458 } },
+        .{ "\u{2019}s", .{ 1366, 1442, 1718, 2458 } },
+        .{ "Yé", .{ 2388, 2505, 2239, 2458 } },
+        .{ "Ты", .{ 2525, 2633, 2868, 2458 } },
+        .{ "ΑΥ", .{ 2647, 2580, 2652, 2458 } },
+        // What nobody sees does not come between two letters.
+        .{ "T\u{AD}o", .{ 2132, 2163, 2156, 2458 } },
+        .{ "A\u{A0}V", .{ 3470, 3301, 3453, 3687 } },
+    };
+    for (rows) |row| for ([_]*const Face{ &liberation_serif, &liberation_sans, &dejavu_sans, &liberation_mono }, row[1]) |face, want| {
+        const font: Font = .{ .face = face, .size = 2048 };
+        testing.expectEqual(want, font.width(row[0])) catch |failed| {
+            std.debug.print("{s}\n", .{row[0]});
+            return failed;
+        };
+    };
+}
+
 test "the family list picks the first face a table knows, else the generic family" {
     try testing.expectEqual(&liberation_sans, faceFor("helvetica neue,helvetica,arial", .sans_serif, false));
     try testing.expectEqual(&liberation_sans, faceFor("segoe ui,roboto", .sans_serif, false));
