@@ -71,7 +71,7 @@ test "the element that a #fragment names gets the focus where it can have it, an
 }
 
 const routes = [_]http.Route{
-    .{ .path = "/page.html", .content_type = "text/html", .body = "<!doctype html><style>body{margin:0}</style><link rel=stylesheet href=/late.css><div style='height:1000px' class=above></div><p id=t>x</p><div style='height:3000px'></div>" },
+    .{ .path = "/page.html", .content_type = "text/html", .body = "<!doctype html><style>body{margin:0}</style><link rel=stylesheet href=/late.css><div style='height:1000px' class=above></div><p id=t style=margin:0>x</p><div style='height:3000px'></div>" },
     .{ .path = "/late.css", .content_type = "text/css", .body = ".above{padding-top:500px}", .held = true },
 };
 

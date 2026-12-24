@@ -100,7 +100,7 @@ fn moments() !void {
         .{ "const o = box(); $('t').focus(); o.scrollTop = 0; $('t').focus(); return [pos(o)]", "220,0" },
         .{ "const o = box(); $('t').focus({ preventScroll: true }); $('t').focus(); return [pos(o)]", "0,0" },
         // One that does not get it.
-        .{ "const o = box('visibility:hidden'); $('t').focus(); return [pos(o), active()]", "0,0 | body" },
+        .{ "const o = box('display:none'); $('t').focus(); return [pos(o), active()]", "0,0 | body" },
         .{ "const o = box(); $('t').disabled = true; $('t').focus(); return [pos(o), active()]", "0,0 | body" },
         // A host that hands the focus on: to where the element is that gets it.
         .{ "const o = box(); $('t').outerHTML = '<p id=t style=\"margin:0;height:400px\"></p>'; $('t').attachShadow({ mode: 'open', delegatesFocus: true }).innerHTML = '<div style=\"height:300px\"></div><button style=\"height:20px;display:block\">b</button>'; $('t').focus(); return [o.scrollTop, active()]", "1210 | t" },

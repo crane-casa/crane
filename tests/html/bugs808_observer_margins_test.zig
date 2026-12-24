@@ -89,7 +89,7 @@ fn scrollMargins() !void {
         .{ .name = "root, percentages", .options = "{ root: $('s'), scrollMargin: '60% 10%' }", .expected = "true -18,-58,240,220 / 2,152,220,10 0.18" },
         // On each scroll container on the way; rootMargin goes through none.
         .{ .name = "on the way", .options = "{ root: document, scrollMargin: '60px' }", .expected = "true -60,-60,1144,888 / 2,152,260,10 0.22" },
-        .{ .name = "on the way, root's", .options = "{ rootMargin: '60px' }", .expected = "false -60,-60,1144,888 / 0,0,0,0 0" },
+        .{ .name = "on the way, of the root", .options = "{ rootMargin: '60px' }", .expected = "false -60,-60,1144,888 / 0,0,0,0 0" },
         .{ .name = "on the way, percentages", .options = "{ root: document, scrollMargin: '60% 0px' }", .expected = "true 0,-460.8,1024,1689.6 / 2,152,200,10 0.17" },
         .{ .name = "on the way, less", .page = "box(70)", .options = "{ root: document, scrollMargin: '-10px' }", .expected = "true 10,10,1004,748 / 12,72,180,20 0.3" },
         // A box that clips and does not scroll has none.
