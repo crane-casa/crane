@@ -102,7 +102,9 @@ step('drawings', () => {
   box.remove();
   return n;
 });
-step('where the page has been', async () => {
+step('where the page has been', async (round) => {
+  // A browser takes no more than 200 of these from a page in ten seconds.
+  if (round > 3) return;
   let n = 0;
   for (let i = 0; i < 30; i++) {
     history.pushState({ i }, '', '?p=' + i);

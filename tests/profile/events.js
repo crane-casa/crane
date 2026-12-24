@@ -82,7 +82,7 @@ step('comes and goes', () => {
   b.remove();
   if (n !== 1500) throw new Error('ran ' + n);
 });
-step('handlers', () => {
+step('handlers', (round) => {
   const b = root().appendChild(el('div'));
   b.innerHTML =
     '<a href="#x" onclick="window.hits = (window.hits || 0) + 1; return false">a</a><input value=1><button>b</button>';
@@ -107,7 +107,7 @@ step('handlers', () => {
     k.focus();
     k.click();
   }
-  if (window.hits !== 220) throw new Error('hits ' + window.hits);
+  if (window.hits !== 220 * (round + 1)) throw new Error('hits ' + window.hits);
   b.remove();
   return n;
 });

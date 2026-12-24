@@ -1,3 +1,4 @@
+rounds = 3;
 step('timers', async () => {
   let n = 0;
   for (let r = 0; r < 6; r++) {

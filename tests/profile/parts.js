@@ -37,7 +37,8 @@ class Plain extends HTMLElement {
     this.dispatchEvent(new CustomEvent('ready', { bubbles: true }));
   }
 }
-step('define', async () => {
+step('define', async (round) => {
+  if (round > 0) return;
   const late = root().appendChild(el('div'));
   late.innerHTML = '<x-late></x-late>'.repeat(50);
   customElements.define('x-counter', Counter);

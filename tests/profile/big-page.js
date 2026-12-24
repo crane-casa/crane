@@ -1,5 +1,6 @@
 // A page as large as real ones are: about six thousand elements, with what a build tool, a component library and a tag
 // manager leave on them.
+rounds = 2;
 const thread = (i) =>
   `<article class="thread css-${(i * 7919 % 46656).toString(36)}${
     i % 4 ? '' : ' is-pinned'

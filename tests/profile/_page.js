@@ -1,6 +1,8 @@
-// Every training page declares steps; they run in order after the page's load, each on its own, and #done says that they ended and which failed.
+// Every training page declares steps; they run in order after the page's load, each on its own, in several rounds, and #done says that they ended and which failed.
 'use strict';
 const steps = [];
+// How often all of them run: a page whose steps are long says a smaller number.
+let rounds = 12;
 const step = (name, run) => steps.push([name, run]);
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -29,13 +31,15 @@ const sentence = (seed, n) => {
 };
 addEventListener('load', async () => {
   const failed = [];
-  for (const [name, run] of steps) {
-    try {
-      await run();
-    } catch (e) {
-      failed.push(name + ': ' + (e && (e.stack || e.message || e.name)));
+  for (let round = 0; round < rounds; round++) {
+    for (const [name, run] of steps) {
+      try {
+        await run(round);
+      } catch (e) {
+        failed.push(name + ': ' + (e && (e.stack || e.message || e.name)));
+      }
+      await wait(0);
     }
-    await wait(0);
   }
   const d = el('div', failed.length ? 'failed' : 'fine', failed.join('\n'));
   d.id = 'done';
