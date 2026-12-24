@@ -98,6 +98,21 @@ step('drawings', () => {
     '<svg width="24" height="24"><path d="M0 0h24v24H0z" fill="none"/><use href="#i"/></svg>'.repeat(60),
   );
   let n = box.querySelectorAll('svg path').length;
+  // A set of icons, each used in many places, which changes with what is around it.
+  const icons = box.appendChild(el('div'));
+  icons.innerHTML = `<svg hidden><symbol id="i" viewBox="0 0 24 24"><path d="M4 4h16"/></symbol><symbol id="k"><circle r="4"/></symbol></svg>${
+    '<button class="btn"><svg class="icon" width="24" height="24" aria-hidden="true"><use href="#i"/></svg><b>x</b></button>'.repeat(40)
+  }`;
+  for (let r = 0; r < 6; r++) {
+    for (const b of icons.querySelectorAll('.btn')) {
+      b.classList.toggle('on');
+      b.setAttribute('aria-pressed', r % 2 === 0);
+      b.lastChild.dataset.k = r;
+      if (r === 3) b.querySelector('use').setAttribute('href', '#k');
+      n += getComputedStyle(b).display.length;
+    }
+  }
+  if (icons.querySelectorAll('.on').length || n < 200) throw new Error('icons ' + n);
   for (const e of box.querySelectorAll('rect')) n += e.getAttribute('class').length;
   box.remove();
   return n;

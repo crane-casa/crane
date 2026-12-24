@@ -82,6 +82,38 @@ step('comes and goes', () => {
   b.remove();
   if (n !== 1500) throw new Error('ran ' + n);
 });
+// A library listens on one element for everything that a page can send, on the way in and on the way out.
+step('one element hears all', () => {
+  const box = root().appendChild(el('div'));
+  box.innerHTML = '<div class="row"><p>a <b>b</b></p><button class="btn" type="button"><span>c</span></button><input value="v"></div>'.repeat(12);
+  const types =
+    'abort auxclick beforeinput cancel canplay change click close compositionend compositionstart contextmenu copy cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange emptied ended error focusin focusout gotpointercapture input invalid keydown keypress keyup lostpointercapture mousedown mousemove mouseout mouseover mouseup paste pause play pointercancel pointerdown pointermove pointerout pointerover pointerup reset resize scroll select submit toggle touchend touchmove touchstart volumechange waiting wheel'
+      .split(' ');
+  let n = 0;
+  const hear = (e) => {
+    if (e.target !== box) n += e.eventPhase;
+  };
+  for (const t of types) {
+    box.addEventListener(t, hear, true);
+    box.addEventListener(t, hear);
+  }
+  const spans = box.querySelectorAll('span'), fields = box.querySelectorAll('input');
+  for (let i = 0; i < 260; i++) {
+    const s = spans[i % 12];
+    s.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, button: 0 }));
+    s.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, composed: true }));
+    s.click();
+    fields[i % 12].dispatchEvent(new InputEvent('input', { bubbles: true, data: 'v' }));
+    s.dispatchEvent(new CustomEvent('of-the-page', { bubbles: true }));
+  }
+  for (const t of types) {
+    box.removeEventListener(t, hear, true);
+    box.removeEventListener(t, hear);
+  }
+  spans[0].click();
+  box.remove();
+  if (n !== 260 * 4 * (1 + 3)) throw new Error('heard ' + n);
+});
 step('handlers', (round) => {
   const b = root().appendChild(el('div'));
   b.innerHTML =

@@ -119,7 +119,13 @@ step('text as shown', () => {
     box.children[r].classList.toggle('hidden');
     n += box.innerText.length;
     for (const c of box.children) n += c.innerText.length;
+    // Who looks for a text looks at each part again and again, and nothing has changed since.
+    for (let i = 0; i < 4; i++) {
+      n += box.innerText.length;
+      for (const c of box.children) if (c.innerText.includes('nowhere')) n = NaN;
+    }
   }
+  if (isNaN(n)) throw new Error('found what is nowhere');
   box.firstChild.innerText = 'one\ntwo';
   if (!box.firstChild.querySelector('br')) throw new Error('br');
   box.remove();
