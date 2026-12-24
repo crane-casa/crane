@@ -41,6 +41,16 @@ pub fn watchForms(document: *runtime.Instance, of: ?*const NodeBase, ids: u32) ?
     return @import("refcount.zig").watchForms(document, of, ids) orelse return null;
 }
 
+/// The document's number of the elements that it has, and of what lists ask them for, while a list stands by it (dom.list_watch), and the
+/// same for a list that is found now, below `root`.
+const list_watch = @import("list_watch.zig");
+fn listVersion(document: *runtime.Instance, by_attributes: bool) ?u64 {
+    return @import("refcount.zig").listVersion(document, by_attributes);
+}
+fn watchList(document: *runtime.Instance, root: *const NodeBase, asks: list_watch.Asks) ?u64 {
+    return @import("refcount.zig").watchList(document, root, asks);
+}
+
 /// The traced slot a live collection's wrapper keeps its root's opaque root
 /// in (dom.node_holds.MemberHold; refcount design 5h). One slot for every kind
 /// of collection, HTMLCollection's and NodeList's.
@@ -187,23 +197,39 @@ pub const Seen = struct {
     /// Set with `key`.
     document: Link = undefined,
 
-    /// Which of a document's numbers: that of its tree, attributes and data, or that of what its forms hold (`treeVersion`, `formsVersion`).
-    pub const Number = enum { tree, forms };
+    /// Which of a document's numbers: that of its tree, attributes and data (`treeVersion`), that of what its forms hold
+    /// (`formsVersion`), or those that move with an element that comes or goes, and with a change of an attribute that a list is of
+    /// (dom.list_watch).
+    pub const Number = enum { tree, forms, elements, attributes };
 
-    /// What is found below `root` from here on is known by the document's `number` as it is now. False: there is no document to ask.
-    pub fn begin(self: *Seen, comptime number: Number, root: *const NodeBase) bool {
+    /// What is found below `root` from here on is known by the document's `number` as it is now. `asks`: what the elements are asked for,
+    /// for the last two numbers; who takes one of those says when it ends (`end`). False: there is no document to ask.
+    pub fn begin(self: *Seen, number: Number, root: *const NodeBase, asks: list_watch.Asks) bool {
         self.* = .{};
         const document = nodeDocument(root.instance()) orelse return false;
+        const key = documentKey(root);
+        if (key == 0) return false;
         const version = switch (number) {
             .tree => treeVersion(document),
             .forms => watchForms(document, root, 0),
+            .elements, .attributes => watchList(document, root, asks),
         } orelse return false;
-        self.* = .{ .key = documentKey(root), .version = version, .document = .to(document) };
-        return self.key != 0;
+        self.* = .{ .key = key, .version = version, .document = .to(document) };
+        return true;
+    }
+
+    /// What was found by `number` is found again, or nobody asks for it any more: its document has one list less to watch for.
+    pub fn end(self: *Seen, number: Number) void {
+        if (self.key == 0) return;
+        const seen = self.*;
+        self.* = .{};
+        if (number != .elements and number != .attributes) return;
+        if (runtime.SlabAllocator.generationOf(seen.document.instance) != seen.document.generation) return;
+        @import("refcount.zig").unwatchList(seen.document.instance, number == .attributes, seen.version);
     }
 
     /// Whether it is as it was.
-    pub inline fn isStill(self: *const Seen, comptime number: Number, root: *const NodeBase) bool {
+    pub inline fn isStill(self: *const Seen, number: Number, root: *const NodeBase) bool {
         const is_document = root.node_type == NodeBase.DOCUMENT_NODE;
         const key = if (is_document) root.keyAsDocument() else root.documentKey();
         if (self.key == 0 or key != self.key) return false;
@@ -217,6 +243,7 @@ pub const Seen = struct {
         const now: u64 = switch (number) {
             .tree => counts.version.tree,
             .forms => counts.forms,
+            .elements, .attributes => counts.lists.version(number == .attributes),
         };
         if (builtin.mode == .debug) invariant.assert((now == self.version) == self.isStillByRegistry(number), @src());
         return now == self.version;
@@ -224,11 +251,12 @@ pub const Seen = struct {
 
     /// `isStill` for a document that has no node of its own, once the keys
     /// agree.
-    noinline fn isStillByRegistry(self: *const Seen, comptime number: Number) bool {
+    noinline fn isStillByRegistry(self: *const Seen, number: Number) bool {
         if (runtime.SlabAllocator.generationOf(self.document.instance) != self.document.generation) return false;
         return switch (number) {
             .tree => treeVersion(self.document.instance),
             .forms => formsVersion(self.document.instance),
+            .elements, .attributes => listVersion(self.document.instance, number == .attributes),
         } == self.version;
     }
 };
@@ -301,10 +329,34 @@ pub const IndexCache = struct {
         return self.freshBy(.forms, root_base);
     }
 
+    /// `fresh` for a list of what has an attribute (`beginList`).
+    pub inline fn freshList(self: *const IndexCache, root_base: *const NodeBase) bool {
+        return self.freshBy(.attributes, root_base);
+    }
+
     inline fn freshBy(self: *const IndexCache, comptime number: Seen.Number, root_base: *const NodeBase) bool {
-        if (self.document_key == 0) return false;
-        const seen: Seen = .{ .key = self.document_key, .version = self.version orelse return false, .document = self.document orelse return false };
-        return seen.isStill(number, root_base);
+        return (self.seen() orelse return false).isStill(number, root_base);
+    }
+
+    inline fn seen(self: *const IndexCache) ?Seen {
+        if (self.document_key == 0) return null;
+        return .{ .key = self.document_key, .version = self.version orelse return null, .document = self.document orelse return null };
+    }
+
+    /// `begin` and `keyDocument` for a list that asks its elements for `asks`, an attribute at least, found from here on again below
+    /// `root_base`: it stands until an element comes or goes, or has another answer (`freshList`). Who has it says when it ends.
+    pub fn beginList(self: *IndexCache, root_base: *const NodeBase, asks: list_watch.Asks) void {
+        self.endList();
+        var now: Seen = .{};
+        if (now.begin(.attributes, root_base, asks)) self.* = .{ .version = now.version, .document = now.document, .document_key = now.key };
+    }
+
+    pub fn endList(self: *IndexCache) void {
+        if (self.seen()) |known| {
+            var ended = known;
+            ended.end(.attributes);
+        }
+        self.* = .{};
     }
 
     /// After `begin`: remember the document key of the root whose document

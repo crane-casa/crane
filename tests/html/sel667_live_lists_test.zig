@@ -301,3 +301,39 @@ test "a live list is walked for as far as script asks" {
         try testing.expect(made.list_elements <= 405);
     }
 }
+
+/// Whether the page's document looks at its changes for a live list.
+fn watches(fixture: *Fixture) !bool {
+    const context = fixture.browser.current_context orelse return error.NoPage;
+    const counts = dom.refcount.documentCounts(context.document_instance orelse return error.NoDocument) orelse return error.NoCounts;
+    return counts.version.lists_watch;
+}
+
+test "a document looks at its changes for as long as a list stands: a collected one stands no more" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(page);
+    try testing.expect(!try watches(&fixture));
+    for (lists) |of| {
+        errdefer std.debug.print("{s}\n", .{of[0]});
+        var source: [256]u8 = undefined;
+        // One that is read, by name too, and one that nobody read.
+        try fixture.expectOk(try std.fmt.bufPrint(&source, "(() => {{ const list = {s}; document.getElementsByTagName('i'); return list.length && list.length && list[0] && (list.none ?? 'ok'); }})()", .{of[0]}));
+        try testing.expect(try watches(&fixture));
+        // (A document's own collections, a table's and a select's are the same objects for as long as those live.)
+        if (std.mem.indexOf(u8, of[0], "getElements") != null) {
+            try fixture.collect();
+            try fixture.expectOk("'ok'");
+            try testing.expect(!try watches(&fixture));
+        }
+        // An element that comes ends it too, until a list is read again.
+        try fixture.expectOk(try std.fmt.bufPrint(&source, "globalThis.list = {s}; list.length; document.body.append('text'); 'ok'", .{of[0]}));
+        try testing.expect(try watches(&fixture));
+        try fixture.expectOk("document.body.append(document.createElement('i')); 'ok'");
+        try testing.expect(!try watches(&fixture));
+        try fixture.expectOk("list.length; 'ok'");
+        try testing.expect(try watches(&fixture));
+        try fixture.expectOk("document.body.lastChild.remove(); globalThis.list = null; 'ok'");
+        try testing.expect(!try watches(&fixture));
+    }
+}

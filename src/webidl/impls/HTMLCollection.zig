@@ -3,7 +3,8 @@
 //! Each is rooted at a node (`What` says which of them it is of): an element's `children`, which has no instance where the page has it
 //! (`kept_children`); a node's getElementsByTagName(), -TagNameNS() and
 //! -ClassName(); a document's images, forms, links, scripts and named elements; a form's or a fieldset's `elements`; a select's options;
-//! a table's bodies, rows and cells. It is filled by its first read, and again by the first one after a change that can touch it.
+//! a table's bodies, rows and cells. It is filled by its first read, and again by the first one after a change that can touch it: an
+//! element that came or went, or another value of an attribute that it asks its elements for (`Stands`; dom.list_watch).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -49,7 +50,11 @@ pub const InternalState = struct {
     elements: live_collections.LinkList = .{},
     /// Where script's names were found among `elements`; of a node's `children`, the node has that (`childNames`).
     answers: name_answers.NameAnswers = .{},
-    /// Debug: the tree version a list of controls was last compared at (`checkControls`).
+    /// Which of its document's numbers the elements stand by, and that script asks for them by their names, so that they stand no longer
+    /// than those do (`Stands`).
+    by: live_collections.Seen.Number = .tree,
+    by_name: bool = false,
+    /// Debug: the tree version that `elements` were last compared with a walk at (`checkFound`).
     checked_at: if (debug_checks) ?u64 else void = if (debug_checks) null else {},
 
     /// runtime.VTable.trace_held_nodes (the wrapper redesign's P6, design
@@ -66,7 +71,7 @@ pub const InternalState = struct {
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{"length"});
-            runtime.endKnowsFields(InternalState, &.{ "collection", "root", "what", "seen", "elements", "answers", "checked_at" });
+            runtime.endKnowsFields(InternalState, &.{ "collection", "root", "what", "seen", "elements", "answers", "by", "by_name", "checked_at" });
         }
         const self: *const InternalState = &state._embedded;
         return self.what != .children and self.what.outsideBytes() == 0 and self.elements.outsideBytes() == 0 and self.answers.table == null and
@@ -74,7 +79,44 @@ pub const InternalState = struct {
     }
 
     pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
-        state._embedded.root.letGo(queue);
+        const internal: *InternalState = &state._embedded;
+        // Before its root, which may be its document's last hold.
+        internal.seen.end(internal.by);
+        internal.root.letGo(queue);
+    }
+};
+
+/// Which of its document's numbers a collection's elements stand by, and what it asks them for.
+const Stands = struct {
+    by: live_collections.Seen.Number,
+    asks: dom.list_watch.Asks = .{},
+
+    fn of(internal: *const InternalState) Stands {
+        var asks: dom.list_watch.Asks = switch (internal.what) {
+            // What a form holds has a number of its own (dom.form_watch).
+            .controls => return .{ .by = .forms },
+            // Which elements have a document's name is asked of its maps, by more than their attributes (dom.tree_ordered_map).
+            .named => return .{ .by = .tree },
+            .class_names => |*names| classed: {
+                var room: KeptName.Room = undefined;
+                break :classed .{ .of = .{ .class = true }, .classes = dom.list_watch.classBits(names.bytes(&room)) };
+            },
+            .document => |filter| .{ .of = .{ .any_href = filter == .links, .any_name = filter == .anchors } },
+            .nothing, .children, .every, .qualified_name, .html_qualified_name, .in_namespace, .options, .table => .{},
+        };
+        if (internal.by_name) {
+            asks.of.id = true;
+            asks.of.name = true;
+        }
+        return .{ .by = if (asks.of.any()) .attributes else .elements, .asks = asks };
+    }
+
+    /// What `internal` finds below `node` from here on stands so. False when nothing says how long.
+    fn begin(internal: *InternalState, node: *const NodeBase) bool {
+        internal.seen.end(internal.by);
+        const stands: Stands = .of(internal);
+        internal.by = stands.by;
+        return internal.seen.begin(stands.by, node, stands.asks);
     }
 };
 
@@ -167,6 +209,7 @@ pub fn deinitOwn(collection: *runtime.Instance) void {
     // others (WebKit's ~HTMLCollection removes its cache entry). Ones that no script saw are freed while their element lives
     // (dom.same_object_cache `keepCollection`).
     if (internal.what == .children) if (internal.root.get()) |owner| dom.same_object_cache.collectionFreed(owner, collection);
+    internal.seen.end(internal.by);
     internal.root.release(collection, live_collections.root_slot);
     internal.what.deinit(allocator);
     internal.elements.deinit(allocator);
@@ -313,10 +356,12 @@ const Taken = struct {
     batch: [32]Link = undefined,
     waiting: usize = 0,
     failed: bool = false,
+    /// A Debug build's comparison (`checkFound`), which is no filling to a test's counts.
+    checks: bool = false,
 
     /// The walk came to one more element, for a test's counts.
-    inline fn came(_: *const Taken) void {
-        if (comptime builtin.is_test) dom.work_counts.add(.list_elements);
+    inline fn came(self: *const Taken) void {
+        if (comptime builtin.is_test) if (!self.checks) dom.work_counts.add(.list_elements);
     }
 
     inline fn take(self: *Taken, node: *NodeBase) bool {
@@ -355,6 +400,10 @@ fn fill(internal: *InternalState, node: *NodeBase) bool {
         else => if (node.firstChild() == null) return true,
     }
     var taken: Taken = .{ .allocator = runtime.allocatorOf(internal.collection), .elements = &internal.elements };
+    return fillInto(&taken, internal, node);
+}
+
+fn fillInto(taken: *Taken, internal: *const InternalState, node: *NodeBase) bool {
     switch (internal.what) {
         .nothing, .children => {},
         .every => dom.descendant_elements.forEach(node, &struct {
@@ -364,24 +413,24 @@ fn fill(internal: *InternalState, node: *NodeBase) bool {
                 self.taken.came();
                 return self.taken.take(one);
             }
-        }{ .taken = &taken }),
+        }{ .taken = taken }),
         .qualified_name, .html_qualified_name => |*name| {
             var room: KeptName.Room = undefined;
-            takeNamed(&taken, node, ByQualifiedName{ .name = name.bytes(&room), .html = internal.what == .html_qualified_name });
+            takeNamed(taken, node, ByQualifiedName{ .name = name.bytes(&room), .html = internal.what == .html_qualified_name });
         },
-        .in_namespace => |of| takeNamed(&taken, node, of.*),
+        .in_namespace => |of| takeNamed(taken, node, of.*),
         .class_names => |*names| {
             var room: KeptName.Room = undefined;
-            takeClasses(&taken, node, names.bytes(&room));
+            takeClasses(taken, node, names.bytes(&room));
         },
-        .document => |filter| takeOfDocument(&taken, node, filter),
-        .named => |of| dom.tree_ordered_map.collectNamed(node.instance(), of.kind, of.name, &taken, Taken.add) catch return false,
+        .document => |filter| takeOfDocument(taken, node, filter),
+        .named => |of| dom.tree_ordered_map.collectNamed(node.instance(), of.kind, of.name, taken, Taken.add) catch return false,
         .controls => |of| {
-            const ids = takeControls(&taken, node.instance(), of == .of_fieldset, false);
+            const ids = takeControls(taken, node.instance(), of == .of_fieldset, false);
             if (live_collections.nodeDocument(node.instance())) |document| _ = live_collections.watchForms(document, node, ids);
         },
-        .options => |which| takeOptions(&taken, node.instance(), which == .selected) catch return false,
-        .table => |filter| @import("html").tables.forEach(node.instance(), filter, &taken, takeOne) catch return false,
+        .options => |which| takeOptions(taken, node.instance(), which == .selected) catch return false,
+        .table => |filter| @import("html").tables.forEach(node.instance(), filter, taken, takeOne) catch return false,
     }
     return taken.end();
 }
@@ -410,7 +459,7 @@ fn takeNamed(taken: *Taken, node: *NodeBase, filter: anytype) void {
         .taken = taken,
     };
     dom.descendant_elements.forEach(node, &names);
-    noteNames(node, &names.judged);
+    if (!taken.checks) noteNames(node, &names.judged);
 }
 
 /// Debug: how many names were compared for the list (tree_ordered_map.QueryStats).
@@ -496,7 +545,7 @@ fn takeOfDocument(taken: *Taken, node: *NodeBase, filter: live_collections.Docum
         .taken = taken,
     };
     dom.descendant_elements.forEach(node, &listed);
-    noteNames(node, &listed.judged);
+    if (!taken.checks) noteNames(node, &listed.judged);
 }
 
 /// The names a document's own collection (HTML 3.1.5) can take.
@@ -583,20 +632,14 @@ const BelowFieldset = struct {
 // Whether what it has is what it is of still
 // ============================================================================
 
-/// Whether `elements` is what the collection's root, whose node is `node`, has now. A form's controls are until a change that can
-/// touch them, by a number of the document's that moves with a change of any of what they depend on - ancestors, the form attribute and
-/// the IDs it names, input types, a parser association, a form-associated custom element's upgrade (dom.form_watch); a select's selected
-/// options are asked for at each read; any other's until the document's tree version moves.
-inline fn isUnchanged(internal: *const InternalState, node: *const NodeBase) bool {
-    switch (internal.what) {
-        .controls => {
-            const same = internal.seen.isStill(.forms, node);
-            if (comptime debug_checks) if (same) checkControls(@constCast(internal));
-            return same;
-        },
-        .options => |which| return which == .all and internal.seen.isStill(.tree, node),
-        else => return internal.seen.isStill(.tree, node),
-    }
+/// Whether `elements` is what the collection's root, whose node is `node`, has now: until a change that can touch them, by a number of the
+/// document's that moves with a change of what they depend on. Of a form's controls that is their ancestors, the form attribute and the IDs
+/// it names, input types, a parser association, a form-associated custom element's upgrade (dom.form_watch); of most others which elements
+/// there are, and one attribute of theirs (`Stands`). A select's selected options are asked for at each read, and never stand.
+inline fn isUnchanged(internal: *const InternalState, node: *NodeBase) bool {
+    const same = internal.seen.isStill(internal.by, node);
+    if (comptime debug_checks) if (same) checkFound(@constCast(internal), node);
+    return same;
 }
 
 /// What a collection has now, in tree order. A node's `children` are read off its links, by the count and the place among them that a long
@@ -666,9 +709,8 @@ noinline fn fillAgain(internal: *InternalState, node: *NodeBase) void {
     // First, so that what changes the document while it is filled is seen by the next read.
     const lasts = switch (internal.what) {
         .nothing, .children => true,
-        .controls => internal.seen.begin(.forms, node),
-        .options => |which| which == .all and internal.seen.begin(.tree, node),
-        else => internal.seen.begin(.tree, node),
+        .options => |which| which == .all and Stands.begin(internal, node),
+        else => Stands.begin(internal, node),
     };
     const kept = internal.elements.outsideBytes();
     const filled = fill(internal, node);
@@ -676,23 +718,25 @@ noinline fn fillAgain(internal: *InternalState, node: *NodeBase) void {
     // keeps alive again (GitHub #321).
     if (internal.elements.outsideBytes() != kept) engine.instanceStorageChanged(internal.collection);
     // What is not all of them is no answer to keep.
-    if (!filled or !lasts) internal.seen = .{};
+    if (!filled or !lasts) internal.seen.end(internal.by);
 }
 
-/// Debug: a list of controls that says it is unchanged is what a walk finds now, asked again whenever the page changed since
-/// (HTMLFormElement's `checkNamed`).
-fn checkControls(internal: *InternalState) void {
-    const owner = internal.root.get() orelse return;
-    const document = live_collections.nodeDocument(owner) orelse return;
+/// Debug: a list that says it is unchanged is what a walk finds now, asked again whenever the page changed since (HTMLFormElement's
+/// `checkNamed`). One that stands by the tree version did not.
+fn checkFound(internal: *InternalState, node: *NodeBase) void {
+    if (internal.what == .named) return;
+    const document = live_collections.nodeDocument(node.instance()) orelse return;
     const version = live_collections.treeVersion(document) orelse return;
     if (internal.checked_at == version or !dom.refcount.comparesForms(document)) return;
     internal.checked_at = version;
     const allocator = runtime.allocatorOf(internal.collection);
     var elements: live_collections.LinkList = .{};
     defer elements.deinit(allocator);
-    var taken: Taken = .{ .allocator = allocator, .elements = &elements };
-    _ = takeControls(&taken, owner, internal.what.controls == .of_fieldset, true);
-    if (!taken.end()) return;
+    var taken: Taken = .{ .allocator = allocator, .elements = &elements, .checks = true };
+    if (internal.what == .controls) {
+        _ = takeControls(&taken, node.instance(), internal.what.controls == .of_fieldset, true);
+        if (!taken.end()) return;
+    } else if (!fillInto(&taken, internal, node)) return;
     const now = elements.slice();
     const kept = internal.elements.slice();
     invariant.assert(now.len == kept.len, @src());
@@ -913,8 +957,21 @@ pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{A
     return elements.at(place) catch error.AskGeneric;
 }
 
-/// Where `name` is among the elements, looked for and kept. The document's version says that the answers stand, which `elementsNow` asked.
+/// Where `name` is among the elements, looked for and kept. The answers stand as long as the elements do, which `elementsNow` asked: from
+/// the first name on until a change of an ID or a name too.
 noinline fn findPlace(internal: *InternalState, elements: Elements, name: *dom.CallText) error{AskGeneric}!name_answers.Place {
+    if (!internal.by_name) {
+        internal.by_name = true;
+        switch (internal.by) {
+            // These two move with a name too.
+            .tree, .forms => {},
+            .elements, .attributes => {
+                const node = internal.root.treeNode() orelse return error.AskGeneric;
+                // (What stands by nothing is filled again at the next read.)
+                if (internal.seen.key != 0 and !Stands.begin(internal, node)) return error.AskGeneric;
+            },
+        }
+    }
     const look: Look = .{
         .elements = elements,
         .answers = &internal.answers,

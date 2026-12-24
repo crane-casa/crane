@@ -277,6 +277,7 @@ pub const ToWrite = @import("call_text.zig").ToWrite;
 pub const TextList = @import("call_text.zig").TextList;
 pub const name_answers = @import("name_answers.zig");
 pub const form_watch = @import("form_watch.zig");
+pub const list_watch = @import("list_watch.zig");
 pub const parser_form_owners = @import("parser_form_owners.zig");
 /// An element's qualified name as one shared record: static for known
 /// names, else its Browser's interned one (lane nd2 N2; Blink's QualifiedName).

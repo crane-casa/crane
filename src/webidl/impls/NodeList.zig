@@ -130,6 +130,8 @@ pub fn deinitOwn(list: *runtime.Instance) void {
         },
         .labels => |*of| of.release(list, live_collections.root_slot),
         .elements_by_name => |named| {
+            // Before the document, whose last hold this may be.
+            named.cache.endList();
             named.document.release(list, live_collections.root_slot);
             named.items.deinit(allocator);
             named.name.deinit(allocator);
@@ -295,7 +297,7 @@ inline fn countedItems(internal: *const InternalState) ?[]const live_collections
     if (internal.items != .elements_by_name) return null;
     const named = internal.items.elements_by_name;
     const document = named.document.treeNode() orelse return null;
-    return if (named.items.complete and named.cache.fresh(document)) named.items.items.items else null;
+    return if (named.items.complete and named.cache.freshList(document)) named.items.items.items else null;
 }
 
 /// `childNodes` as the page has it: a list with no instance (codegen held_results.zig, "Kept objects"), each of whose members is a function
@@ -434,21 +436,18 @@ fn isWanted(element: *runtime.Instance, name: []const u8, wanted: ?u32, count: *
 }
 
 /// The document of `named` while it stands, with the cache one that may be read: begun again, and the items that were counted under it
-/// dropped, when the version of the document's tree moved.
+/// dropped, when an element came or went, or the name of one is another (dom.list_watch).
 fn prepareCache(named: *ElementsByName) ?*runtime.Instance {
     const document = named.document.get() orelse {
-        named.cache = .{};
+        named.cache.endList();
         named.items.drop();
         return null;
     };
     const base = dom.node_base.ofState(document.state);
-    // Nothing changed since the last full check.
-    if (named.cache.fresh(base)) return document;
+    if (named.cache.freshList(base)) return document;
     dom.work_counts.add(.lists_filled);
-    const of = live_collections.nodeDocument(document);
-    const version = if (of) |one| live_collections.treeVersion(one) else null;
-    if (!named.cache.begin(.to(document), of, version)) named.items.drop();
-    named.cache.keyDocument(base);
+    named.items.drop();
+    named.cache.beginList(base, .{ .of = .{ .name = true } });
     return document;
 }
 
