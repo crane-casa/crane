@@ -79,6 +79,18 @@ const worker_script =
 /// As the loop ran them on 2026-12-24, too.
 const recorded_in_worker = "script end, microtask, timer 0, nested, nested microtask, file, fetch, port 1, nested timer, its text, port 2, timer 40";
 
+/// The worker's answer to the last question is there.
+fn untilAnswered(browser: *browser_mod.Browser, page: anytype) !void {
+    const waiting: give_up.Deadline = .default();
+    while (true) {
+        const count = try page.evaluateScriptToString("String(answers.length)", testing.allocator);
+        defer testing.allocator.free(count);
+        if (!std.mem.eql(u8, count, "0")) return;
+        if (!waiting.on("the worker's answer")) return error.TheWorkerIsSilent;
+        _ = try browser.runEventLoopBlocking(20);
+    }
+}
+
 fn askAWorker() !void {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .platform = .{ .virtual_clock = true } });
     defer browser.deinit();
@@ -91,14 +103,7 @@ fn askAWorker() !void {
     try page.runScript(source);
     for (0..3) |round| {
         try page.runScript("answers.length = 0; worker.postMessage('ask');");
-        const waiting: give_up.Deadline = .default();
-        while (true) {
-            const count = try page.evaluateScriptToString("String(answers.length)", testing.allocator);
-            defer testing.allocator.free(count);
-            if (!std.mem.eql(u8, count, "0")) break;
-            if (!waiting.on("the worker's answer")) return error.TheWorkerIsSilent;
-            _ = try browser.runEventLoopBlocking(20);
-        }
+        try untilAnswered(browser, page);
         const order = try page.evaluateScriptToString("answers[0]", testing.allocator);
         defer testing.allocator.free(order);
         errdefer std.debug.print("round {d}\n", .{round});
