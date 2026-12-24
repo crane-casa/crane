@@ -24,7 +24,7 @@ const markup =
     \\<div id=pad contenteditable style="padding: 20px">in it</div>
     \\<div id=image contenteditable>ab<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width=40 height=20>cd</div>
     \\<p id=text>some words of a page, <a id=link href=#x>a link</a> and <i id=i>more</i> words</p>
-    \\<p id=none style="user-select: none">nothing here</p>
+    \\<p id=none style="user-select: none">nothing <b>here</b></p>
     \\<p id=button><button id=b style="font: inherit; border: 0; padding: 0">press me</button> beside</p>
     \\<ul id=list style="padding-left: 40px"><li id=li>an item</li></ul>
     \\<div id=nested contenteditable>out <span contenteditable=false>island</span> side</div>
@@ -127,6 +127,7 @@ const caret_rows = [_]Row{
     // Beside the paragraph, on the body.
     .{ .{ "text", 400, 10 }, "\"a link\" 6" },
     .{ .{ "none", 33, 10 }, "nothing" },
+    .{ .{ "none", 93, 10 }, "nothing" },
     .{ .{ "b", 23, 10 }, "nothing" },
     .{ .{ "button", 143, 10 }, "\" beside\" 6" },
     .{ .{ "li", 33, 10 }, "\"an item\" 3" },
@@ -277,7 +278,7 @@ fn atAPoint() !void {
         try hand.expect(try std.fmt.bufPrint(&buffer, "at('{s}', {d}, {d})", row[0]), row[1]);
     }
     // Not only in what a user may select.
-    try hand.expect("at('none', 33, 10)", "\"nothing he\" 3");
+    try hand.expect("at('none', 33, 10)", "\"nothing \" 3");
     try hand.expect("at('b', 23, 10)", "\"press me\" 2");
     // Beside an image the child that it is.
     try hand.expect("at('image', 30, 10)", "<div image> 1");
