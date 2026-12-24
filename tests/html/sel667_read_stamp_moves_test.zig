@@ -240,15 +240,16 @@ test "a write to an element's state moves the stamp: focus, target, form control
     defer p.close();
     try p.run("customElements.define('x-s', class extends HTMLElement { constructor() { super(); window.internals = this.attachInternals(); } })");
     // The page is laid out: focus() and a fragment lay it out, to bring an element into view (GitHub #1019, #1020), and from then on what a state
-    // reaches is told to the layout, which `state_changes` counts.
+    // reaches is told to the layout, which `state_changes` counts - of a state whose rules set more than what is painted. Those for the focus, the
+    // pointer and the target set colours here; :modal and :popover-open have rules of the user agent's for a box.
     try p.run("document.body.offsetHeight");
     try p.expectRows(&.{
-        .{ .id = "r1", .before = red, .write = "$('r1').focus()", .after = blue, .moves = "singletons focused focus_matches state_changes" },
-        .{ .id = "r1", .before = blue, .write = "$('r1').blur()", .after = red, .moves = "singletons focused focus_matches state_changes" },
-        .{ .id = "r2", .before = red, .write = "$('i2').focus()", .after = blue, .moves = "singletons focused focus_matches state_changes" },
-        .{ .id = "r17", .before = red, .write = "$('r17').focus({ focusVisible: true })", .after = blue, .moves = "generation singletons focused state_changes" },
+        .{ .id = "r1", .before = red, .write = "$('r1').focus()", .after = blue, .moves = "singletons focused focus_matches" },
+        .{ .id = "r1", .before = blue, .write = "$('r1').blur()", .after = red, .moves = "singletons focused focus_matches" },
+        .{ .id = "r2", .before = red, .write = "$('i2').focus()", .after = blue, .moves = "singletons focused focus_matches" },
+        .{ .id = "r17", .before = red, .write = "$('r17').focus({ focusVisible: true })", .after = blue, .moves = "generation singletons focused" },
         // The fragment's element cannot have the focus, so nothing has it from then on (GitHub #1019).
-        .{ .id = "r3", .before = red, .write = "location.hash = '#r3'", .after = blue, .moves = "singletons focused focus_matches state_changes" },
+        .{ .id = "r3", .before = red, .write = "location.hash = '#r3'", .after = blue, .moves = "singletons focused focus_matches" },
         .{ .id = "r4", .before = red, .write = "$('c4').checked = true", .after = blue, .moves = "state_changes" },
         .{ .id = "r5", .before = red, .write = "$('c5').indeterminate = true", .after = blue, .moves = "state_changes" },
         .{ .id = "r6", .before = blue, .write = "$('c6').value = 'v'", .after = red, .moves = "state_changes" },
@@ -270,15 +271,15 @@ test "a write to an element's state moves the stamp: focus, target, form control
     var pointer = html.user_input.Pointer{};
     const hover = try p.prove("r14", "color", red);
     html.user_input.pointerMove(&pointer, try p.element("r14"), .{});
-    try p.expectMoved(hover, "r14", "color", blue, "singletons state_changes");
+    try p.expectMoved(hover, "r14", "color", blue, "singletons");
     html.user_input.pointerMove(&pointer, try p.element("r15"), .{});
     const active = try p.prove("r15", "color", red);
     html.user_input.pointerDown(&pointer, 0, .{});
     // The press is the last input, which :focus-visible reads.
-    try p.expectMoved(active, "r15", "color", blue, "generation singletons state_changes");
+    try p.expectMoved(active, "r15", "color", blue, "generation singletons");
     const released = try p.prove("r15", "color", blue);
     html.user_input.pointerUp(&pointer, 0, .{});
-    try p.expectMoved(released, "r15", "color", red, "singletons state_changes");
+    try p.expectMoved(released, "r15", "color", red, "singletons");
 }
 
 test "a write to a sheet moves the stamp: rules, their declarations, selectors and media, disabled, a style element's text, adopted sheets, registered properties" {

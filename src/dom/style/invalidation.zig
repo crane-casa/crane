@@ -120,6 +120,8 @@ const isContent = @import("../selector_matching.zig").isContent;
 const element_style = @import("element_style.zig");
 const hooks = @import("hooks.zig");
 const sheet_mod = @import("sheet.zig");
+const painted = @import("painted.zig");
+const DeclarationBlock = @import("css").declarations.DeclarationBlock;
 const engine_mod = @import("engine.zig");
 const layout_source = @import("../layout_source.zig");
 
@@ -456,6 +458,10 @@ pub const Designation = enum { hover, active, focus, focus_within, focus_visible
 const Designated = struct {
     /// Some selector reads it.
     read: bool = false,
+    /// A rule that reads it sets more than what is painted (`painted.sets`), so that a
+    /// box may be another one with it: only then has a layout anything to hear of it.
+    /// Most rules for :hover, :active and :focus set colours, a shadow or an outline.
+    moves_boxes: bool = false,
     /// How the compounds that read it relate to their selector's subject, merged.
     relation: Relation = .{},
     /// A key of each compound that reads it, one of which an element carries whose
@@ -566,6 +572,11 @@ pub const Features = struct {
     subject_keys: std.StringHashMapUnmanaged(void) = .empty,
     /// The subject feature of the rule being added (`addContents`).
     subject: Subject = .whole,
+    /// The declarations of that rule; null for the boundary of an @scope, inside
+    /// which any rule may be.
+    declarations: ?*const DeclarationBlock = null,
+    /// Some rule asks a container for its style: what it finds there may be anything.
+    asks_styles: bool = false,
     /// Some selector reads a state a form control's presence elsewhere can
     /// change: a form's or fieldset's :valid/:invalid (or :user-valid,
     /// :user-invalid), a :default submit button, a radio group's
@@ -738,10 +749,15 @@ pub const Features = struct {
     pub fn addContents(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
         for (contents.rules.items) |*rule| {
             self.subject = try self.subjectOf(&rule.complex.compound);
+            self.declarations = rule.block;
             if (self.collect_rule_subjects) try self.addSubject(&self.rule_subjects);
             try self.addComplex(rule.complex, .self, .plain);
         }
         self.subject = .whole;
+        self.declarations = null;
+        for (contents.conditions.items) |condition| if (condition.container) |container| {
+            if (container.style_queries.len != 0) self.asks_styles = true;
+        };
         for (contents.scopes.items) |scope| {
             if (scope.start) |list| try self.addList(list, .self, .scope);
             if (scope.end) |list| try self.addList(list, .self, .scope);
@@ -887,6 +903,7 @@ pub const Features = struct {
     fn noteDesignated(self: *Features, state: Designation, compound: *const selector.CompoundSelector, outer: Outer, ctx: Context) Allocator.Error!void {
         const place = &self.designated[@backingInt(state)];
         place.read = true;
+        if (!place.moves_boxes) place.moves_boxes = if (self.declarations) |block| !painted.isAllOf(block) else true;
         place.relation = place.relation.merge(switch (ctx) {
             .plain => relationFor(outer),
             .has => .{ .in_has = true },
@@ -2293,8 +2310,8 @@ pub const Moving = struct {
     /// Some style may have been marked stale.
     marked: bool = false,
 
-    /// Null when nobody has to hear: no layout of the document is kept, or no
-    /// selector reads the state.
+    /// Null when nobody has to hear: no layout of the document is kept, no
+    /// selector reads the state, or the rules that do set nothing that a layout reads.
     pub fn begin(document: *NodeBase, state: Designation) ?Moving {
         const counts = refcount.countsOfDocumentNode(document) orelse return null;
         if (!counts.version.layout_watch) return null;
@@ -2306,7 +2323,7 @@ pub const Moving = struct {
         const features = featuresOf(engine) orelse return whole;
         if (features.opaque_selector) return whole;
         const place = &features.designated[@backingInt(state)];
-        if (!place.read) return null;
+        if (!place.read or !place.moves_boxes and !features.asks_styles) return null;
         return .{ .document = document, .engine = engine, .reached = .{ .features = features, .place = place } };
     }
 
