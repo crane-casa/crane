@@ -30,10 +30,17 @@ const routes = [_]http.Route{
     .{ .path = "/held.js", .body = "log.push('external ' + !!document.getElementById('after') + ' ' + document.currentScript.id)", .held = true },
     .{ .path = "/script.xhtml", .content_type = xhtml, .body = head ++ "</head><body><div id=\"t\">t</div><script id=\"s\" src=\"/held.js\"/><script>log.push('next')</script><p id=\"after\">after</p></body></html>" },
     .{ .path = "/broken.xhtml", .content_type = xhtml, .body = head ++ "</head><body><div id=\"t\">t</div><script id=\"s\" src=\"/held.js\"></script><p id=\"after\">after</q></body></html>" },
+    .{ .path = "/made.xhtml", .content_type = xhtml, .body = made_page },
     .{ .path = "/late.js", .body = "log.push('deferred ' + !!document.getElementById('after') + ' ' + document.readyState)" },
     .{ .path = "/order.xhtml", .content_type = xhtml, .body = head ++ "<script defer=\"\" src=\"/late.js\"/><script type=\"module\">log.push('module ' + document.readyState)</script></head>" ++
         "<body><div id=\"t\">t</div><script>log.push('inline ' + document.readyState)</script><p id=\"after\">after</p></body></html>" },
 };
+
+/// What the HTML parser gives an element as it makes it, the XML parser gives it: the place of a script's text, and no registry where the
+/// attribute says so (GitHub #1202).
+const made_page = "<?xml version=\"1.0\"?>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><head>\n<script>var log = []; onerror = (message, url, line, column) => { log.push(line + ':' + column); return true; };\n" ++
+    "customElements.define('c-d', class extends HTMLElement {});</script>\n\n  <script>\n  nobody();</script></head><body>\n" ++
+    "<a-b customelementregistry=\"\"/><c-d customelementregistry=\"\"/><a-b/><c-d/><script>/* here */ nobody();</script></body></html>";
 
 const Fixture = struct {
     server: *http.Server,
@@ -79,14 +86,19 @@ const Fixture = struct {
     /// The page `path` in a frame, stopped at what the server holds of `held` - and the turns of the page around it, which go on.
     fn stopAt(self: *Fixture, comptime path: []const u8, held: []const u8) !void {
         const before = self.server.count(held);
-        try self.run("globalThis.turns = 0; globalThis.frame = document.createElement('iframe'); frame.src = '" ++ path ++ "'; document.body.append(frame);");
+        try self.run("globalThis.frame = document.createElement('iframe'); frame.src = '" ++ path ++ "'; document.body.append(frame);");
         const waiting: give_up.Deadline = .default();
         while (self.server.count(held) == before) {
             if (!waiting.on(held)) return error.NeverAsked;
             _ = try self.browser.runEventLoopBlocking(5);
         }
-        try self.run("(function turn() { if (turns++ < 20) setTimeout(turn) })()");
-        try self.until("turns > 20 && frames[0].ticks > 3");
+        try self.turns("true");
+    }
+
+    /// Twenty tasks of the page, and until `source` holds: the pages here never settle, for each counts on.
+    fn turns(self: *Fixture, comptime source: []const u8) !void {
+        try self.run("globalThis.turns = 0; (function turn() { if (turns++ < 20) setTimeout(turn) })()");
+        try self.until("turns > 20 && " ++ source);
     }
 };
 
@@ -98,9 +110,12 @@ fn sheetsBlock() !void {
         errdefer std.debug.print("{s}\n", .{path});
         fixture.server.hold("/held.css");
         try fixture.stopAt(path, "/held.css");
-        try fixture.says("[frames[0].log, frames[0].document.readyState, !!frames[0].document.getElementById('t')].join()", "first,loading,true");
+        // The instruction is above the first script too.
+        const first = comptime !std.mem.eql(u8, path, "/instruction.xhtml");
+        if (first) try fixture.turns("frames[0].ticks > 3");
+        try fixture.says("[frames[0].log, frames[0].document.readyState, !!frames[0].document.getElementById('t')].join()", if (first) "first,loading,true" else ",loading,false");
         fixture.server.release("/held.css");
-        try fixture.until("frames[0].log.includes('load')");
+        try fixture.until("frames[0].log?.includes('load')");
         try fixture.says("frames[0].log.join()", "first,fixed false,DOMContentLoaded,load");
         try fixture.run("frame.remove()");
     }
@@ -120,6 +135,7 @@ fn scriptsBlock() !void {
     try fixture.open();
     defer fixture.close();
     try fixture.stopAt("/script.xhtml", "/held.js");
+    try fixture.turns("frames[0].ticks > 3");
     try fixture.says("[frames[0].log, frames[0].document.readyState, frames[0].document.getElementById('after')].join()", "first,loading,");
     fixture.server.release("/held.js");
     try fixture.until("frames[0].log.includes('load')");
@@ -137,12 +153,12 @@ fn pageGoesOn() !void {
     var fixture: Fixture = undefined;
     try fixture.open();
     defer fixture.close();
-    // What the parser stands in is taken out of the page and nobody has it: the rest goes into it all the same.
+    // What the parser stands in is taken out of the page and nobody has it: the rest goes into it all the same, where no script runs.
     try fixture.stopAt("/script.xhtml", "/held.js");
     try fixture.run("globalThis.part = new WeakRef(frames[0].document.body); frames[0].document.body.remove(); for (let i = 0; i < 3; i++) TestUtils.gc();");
     fixture.server.release("/held.js");
     try fixture.until("frames[0].log.includes('load')");
-    try fixture.says("[frames[0].log, frames[0].document.body, frames[0].document.getElementById('after')].join('|')", "first,external false s,next,DOMContentLoaded,load||");
+    try fixture.says("[frames[0].log, frames[0].document.body, frames[0].document.getElementById('after')].join('|')", "first,external false s,DOMContentLoaded,load||");
     // A page that is not well-formed says so where it stops being so, after its script.
     fixture.server.hold("/held.js");
     try fixture.run("frame.remove()");
@@ -166,7 +182,7 @@ fn pageIsLeft() !void {
     try fixture.run("frames[0].stop()");
     try fixture.says("[frames[0].log, frames[0].document.readyState].join()", "first,complete");
     fixture.server.release("/held.js");
-    try loop_settle.settle(fixture.browser);
+    try fixture.turns("true");
     try fixture.says("[frames[0].log, frames[0].document.getElementById('after')].join()", "first,");
     // It is left for another page, then taken out, then the browser ends, each while its parser waits.
     fixture.server.hold("/held.js");
@@ -177,10 +193,25 @@ fn pageIsLeft() !void {
     try fixture.run("frame.remove()");
     try fixture.stopAt("/script.xhtml", "/held.js");
     try fixture.run("frame.remove(); frame = null; for (let i = 0; i < 3; i++) TestUtils.gc();");
-    try loop_settle.settle(fixture.browser);
+    try fixture.turns("true");
     try fixture.stopAt("/link.xhtml", "/held.css");
 }
 
 test "an XHTML page is stopped, left and closed while its parser waits" {
     try helpers.onFreshThread(pageIsLeft);
+}
+
+fn elementsAreMade() !void {
+    var fixture: Fixture = undefined;
+    try fixture.open();
+    defer fixture.close();
+    try fixture.run("globalThis.frame = document.createElement('iframe'); frame.src = '/made.xhtml'; document.body.append(frame);");
+    try fixture.until("frames[0].document.URL.endsWith('/made.xhtml') && frames[0].document.readyState === 'complete'");
+    // The line and the column of what threw, in the page.
+    try fixture.says("frames[0].log.join()", "7:3,8:94");
+    try fixture.says("Array.from(frames[0].document.querySelectorAll('a-b, c-d'), (each) => each.customElementRegistry === null ? 'none' : each.customElementRegistry === frames[0].customElements).join()", "none,none,true,true");
+}
+
+test "a script of an XHTML page knows its place, and an element with customelementregistry has no registry" {
+    try helpers.onFreshThread(elementsAreMade);
 }

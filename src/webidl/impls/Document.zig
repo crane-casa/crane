@@ -4610,9 +4610,9 @@ fn lifecycleParsingStopped(document: *runtime.Instance) void {
     };
 }
 
-/// HTML XML parsing uses the same end steps (§14.2, §13.2.7). Until the
-/// navigation XML parser exists, its received empty document still needs
-/// readiness, queued lifecycle events, and ready-for-post-load state.
+/// HTML XML parsing uses the same end steps (§14.2, §13.2.7). A document that
+/// never had a parser still needs readiness, queued lifecycle events, and
+/// ready-for-post-load state.
 fn lifecycleFinishWithoutParser(document: *runtime.Instance) void {
     const internal = getInternal(document) orelse return;
     if (internal.active_parser != null or internal.ready_state != ._loading_) return;

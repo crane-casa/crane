@@ -714,8 +714,7 @@ fn createNavigationDocument(
 /// scripting support is enabled unless the navigable's sandbox blocks
 /// scripts. Errors are "reported inline by mutating the Document": the tree
 /// up to the first error stays and Chrome's and Safari's message block goes
-/// in (xml_document_parser.insertErrorMessageBlock says why that shape). Its
-/// "the end" runs once the commit returns (finishParserlessNavigation).
+/// in (xml_document_parser.insertErrorMessageBlock says why that shape).
 fn parseXmlForIframe(
     runtime_ctx_ptr: ?*anyopaque,
     browsing_ctx_ptr: *html_core.BrowsingContext,
@@ -742,15 +741,12 @@ fn parseXmlForIframe(
         xml_parser.insertErrorMessageBlock(document, failure) catch {};
         return document;
     };
-    defer allocator.free(decoded.text);
     document_internals.setEncoding(document, sniffing.canonicalName(decoded.encoding)) catch {};
-    const failure = xml_parser.parseInto(document, decoded.text, .{
-        .scripting = dom_module.document_scripts.scriptingEnabled(document),
-    }) catch |err| {
+    // The document has its parser until its end, which may wait for scripts
+    // and style sheets: "the end" is the parser's then.
+    scripted_parser.parseXMLWithScripting(document, decoded.text, dom_module.document_scripts.scriptingEnabled(document)) catch |err| {
         log.warn("[parseXmlForIframe] parsing stopped: {}", .{err});
-        return document;
     };
-    if (failure) |found| xml_parser.insertErrorMessageBlock(document, found) catch {};
     return document;
 }
 
@@ -6836,9 +6832,9 @@ fn traversalInFlight(list: *const Navigables, integration: *IFrameIntegration, w
     return wait.token == w.token and wait.traversable_id == w.traversable_id;
 }
 
-/// HTML §14.2: XML EOF uses the same "the end" as HTML. The XML parser is
-/// not implemented yet, but its received document still needs completion.
-/// Loading HTML may instead own a suspended parser; leave its EOF to it.
+/// HTML §14.2: XML EOF uses the same "the end" as HTML. An XML document that
+/// never had a parser - its bytes are of no encoding, or there was no memory -
+/// needs its completion too. One that has its parser is left to it.
 fn finishParserlessNavigation(integration: *IFrameIntegration) void {
     const content_type = integration.getLoadedContentType() orelse return;
     if (html_module.navigation.document_type.classify(content_type) != .xml) return;
