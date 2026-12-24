@@ -44,11 +44,14 @@ pub const overload_resolver = @import("overload_resolver.zig");
 const template_registry = @import("template_registry.zig");
 const window_properties = @import("window_properties.zig");
 const value_operations = @import("value_operations.zig");
+const webidl_conversions = @import("webidl_conversions.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
 const found_iterator = @import("found_iterator.zig");
 const held_objects = @import("held_objects.zig");
 const named_members = @import("named_members.zig");
+const stateless_objects = @import("stateless_objects.zig");
+const number_objects = @import("number_objects.zig");
 const list_arrays = @import("list_arrays.zig");
 const string_caches = @import("string_caches.zig");
 const iterator_objects = @import("iterator_objects.zig");
@@ -3880,7 +3883,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 // [NotEnumerable] named getter).
                 if (special.named_properties_in_own_keys) namedPropertyEnumerator else null,
                 namedPropertyDefiner,
-                namedPropertyDescriptor,
+                if (descriptor_says_more) namedPropertyDescriptor else null,
                 if (masking_named_interceptor) .kOnlyInterceptStrings else .kNonMaskingAndOnlyInterceptStrings,
             );
             // Named properties and no indexed ones: an array index is a
@@ -3896,10 +3899,16 @@ pub fn V8Interface(comptime Interface: type) type {
                     forwardedIndexDeleter,
                     null,
                     forwardedIndexDefiner,
-                    forwardedIndexDescriptor,
+                    if (descriptor_says_more) forwardedIndexDescriptor else null,
                 );
             }
         }
+
+        /// Whether a visible named property's descriptor is another than the one V8 makes of what the query and the getter say
+        /// (15.7.112.43 src/objects/js-objects.cc JSReceiver::GetOwnPropertyDescriptor): it is, by its [[Writable]], where there is
+        /// no named setter, which the query may not say (`namedQuery`). A copy of a data set, its entries: V8 asks for the descriptor
+        /// of each name first, and made one of an object that was made for it.
+        const descriptor_says_more = !has_named_setter;
 
         fn createTemplateCore(isolate: *v8.Isolate) *v8.FunctionTemplate {
             @setEvalBranchQuota(20000);
@@ -3982,7 +3991,10 @@ pub fn V8Interface(comptime Interface: type) type {
             // the templates, so it is regenerated with them (design 4.8).
             const instance_tmpl = v8.v8_FunctionTemplate_InstanceTemplate(template);
             defer v8.v8_ObjectTemplate_Dispose(instance_tmpl);
-            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime runtime.lifetime.tracedFieldsOf(Interface.State));
+            // An object of an interface with no state has one too, which says
+            // so (stateless_objects.zig), and one whose state is numbers has
+            // them there (number_objects.zig).
+            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else if (of_numbers) number_objects.fields else runtime.lifetime.tracedFieldsOf(Interface.State));
 
             // Per WebIDL spec, platform objects of [Global] interfaces have immutable [[Prototype]].
             // Also some specific interfaces like Location.
@@ -4385,6 +4397,8 @@ pub fn V8Interface(comptime Interface: type) type {
                 const setter: ?v8.TemplateFunction = if (setter_cb) |callback| .{
                     .callback = callback,
                     .accepts_any_receiver = comptime acceptsAnyReceiver(prop_name, .setter),
+                    // (SetterCallback reads its receiver's fields.)
+                    .receiver = if (comptime of_numbers) template.? else null,
                 } else null;
                 v8.v8_ObjectTemplate_SetMemberAccessor(
                     if (unforgeable) instance_tmpl else proto_tmpl,
@@ -4524,6 +4538,10 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Lane bind621: a member that only reads its node is
                     // answered from the node (direct_members.zig); what that
                     // cannot answer, the paths below do, from their first step.
+                    if (comptime of_numbers) {
+                        if (comptime !(direct and signed)) @compileError(interface_name ++ "." ++ prop_name ++ " is an attribute of an object of numbers, and no direct member with a signature");
+                        if (number_objects.answer(Interface, prop_name, @field(Interface, direct_members.declarationName(prop_name)), info)) return;
+                    }
                     if (comptime direct) return direct_members.answer(Interface, receiver, direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), info, indirect);
                     if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), comptime direct_members.firstOf(Interface, prop_name), info, indirect);
                     if (comptime reads_handler and signed) if (direct_members.answerNoHandler(info)) return;
@@ -4911,6 +4929,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (comptime kept_views.len != 0) if (held_objects.receiver(info)) |held| {
                         inline for (kept_views, 0..) |View, at| if (held.kind == View.kept_number) return @call(viewCall(at), View.MethodCallback(zig_name).ofKept, .{ info, held.of });
                     };
+                    if (comptime runs_default_to_json and of_numbers) if (number_objects.toJson(Interface, info)) return;
                     if (comptime direct) {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
@@ -5188,12 +5207,19 @@ pub fn V8Interface(comptime Interface: type) type {
                 result_owned.* = true;
                 return v8.v8_Undefined(isolate);
             };
-            const result = v8.v8_Object_NewInContext(context) orelse return error.OutOfMemory;
-            errdefer v8.v8_Object_Dispose(result);
-
             // "exposed" is a fact of the object's realm (WebKit asks
             // castedThis->realm(), Gecko the unwrapped object).
             const object_context: *v8.Context = instance.ctx.getEngineContextAs(v8.Context) orelse context;
+            // Numbers and booleans alone, which run nothing and hold nothing, exposed wherever the interface is: the object is made at once.
+            if (comptime number_objects.jsonShapeOf(Interface)) |shape| at_once: {
+                var values: [entries.len]v8.DictionaryValue = undefined;
+                inline for (entries, &values) |entry, *value| value.* = number_objects.jsonValue(@field(entry[1], entry[2])(instance) catch break :at_once);
+                const made = v8.v8_Object_NewShaped(context, shape, &values) orelse break :at_once;
+                result_owned.* = true;
+                return made;
+            }
+            const result = v8.v8_Object_NewInContext(context) orelse return error.OutOfMemory;
+            errdefer v8.v8_Object_Dispose(result);
             const scope = realmExposureScope(object_context);
             const secure = realmIsSecureContext(object_context);
 
@@ -5705,12 +5731,21 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Uses comptime reflection to parse constructor arguments and call
         /// the appropriate Interface.call_constructor() with converted arguments.
         fn constructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime stateless_number != 0) if (stateless_objects.construct(Interface, info)) return;
+            if (comptime of_numbers) if (number_objects.construct(Interface, info)) return;
             if (comptime has_direct_constructor) if (direct_members.construct(Interface, Interface.direct_constructor, info)) return;
+            if (comptime constructs_plainly) if (direct_members.constructPlainly(Interface, info)) return;
             binding_plumbing.construct(info, &constructor_plumbing);
         }
 
+        /// Its number among the interfaces whose objects have no state, 0 for any other (stateless_objects.zig).
+        const stateless_number = stateless_objects.numberOf(Interface);
+        /// Whether an object's state is a few numbers, which the engine's own object can have (number_objects.zig).
+        const of_numbers = number_objects.kindOf(Interface) != 0;
         // hasdecl: codegen writes `direct_constructor` into a generated interface its direct_members.zig lists, and into no other
         const has_direct_constructor = @hasDecl(Interface, "direct_constructor");
+        // hasdecl: codegen writes `constructs_plainly` into a generated interface its direct_members.zig lists, and into no other
+        const constructs_plainly = @hasDecl(Interface, "constructs_plainly");
 
         /// What this interface's constructor callback needs that is its own;
         /// the rest of its steps are binding_plumbing.construct's, shared by
@@ -5734,6 +5769,7 @@ pub fn V8Interface(comptime Interface: type) type {
             .vtable = &Interface.vtable,
             .plain = !is_html_constructor and Interface.vtable.counted == null and !hasConditionalUnforgeables(Interface) and
                 !std.mem.eql(u8, interface_name, "DOMException"),
+            .makes_nodes_directly = Interface.vtable.counted != null and (has_direct_constructor or constructs_plainly),
             .traces_construction = std.mem.eql(u8, interface_name, "Worker") or std.mem.eql(u8, interface_name, "MutationObserver"),
             .dom_exception = std.mem.eql(u8, interface_name, "DOMException"),
             .construct = callConstructorWithArgs,
@@ -5952,10 +5988,10 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Window, no @@iterator.
         const list_arrays_of: ?type = if (!has_indexed_getter or !exposes(Interface, "get_length") or is_global_interface or masking_named_interceptor)
             null
-        else if (direct_item_of) |Definer|
-            list_arrays.Nodes(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?))
+        else if (direct_item_of) |Definer| if (direct_members.givesText(@field(Definer, direct_members.declarationOf(indexed_getter_name.?))))
+            list_arrays.Texts(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)))
         else
-            list_arrays.Items(Interface, is_held_view);
+            list_arrays.Nodes(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?)) else list_arrays.Items(Interface, is_held_view);
 
         /// Indexed property getter for array-like access (obj[0], obj[1], etc.)
         /// Called when JavaScript accesses an indexed property on objects with WebIDL "getter" operations.
@@ -7702,25 +7738,23 @@ pub fn V8Interface(comptime Interface: type) type {
         fn namedPropertyEnumerator(info: *const v8.PropertyCallbackInfo) callconv(.c) void {
             if (comptime !has_named_getter) return;
 
-            // Every handle made here is this callback's: SetReturnValue and
-            // Array::Set copy what they are given.
-            const isolate = info.getIsolate();
-            const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
-            defer v8.v8_Context_Dispose(v8_context);
-
             const instance = holderInstance(info) orelse {
-                const empty_arr = v8.v8_Array_New(isolate, 0);
-                defer v8.v8_Array_Dispose(empty_arr);
-                info.setReturnValue(@ptrCast(empty_arr));
+                _ = v8.v8_PropertyCallbackInfo_SetReturnList(info, &.{}, 0);
                 return;
             };
 
+            const isolate = info.getIsolate();
             if (comptime lists_names_behind_indices) {
                 // The indexed enumerator listed them already, or they come
                 // here to be filtered as names: its answer is V8's alone now.
                 if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.listed_names.end();
             }
 
+            if (returnNames(instance, info)) return;
+            // Every handle made here is this callback's: SetReturnValue and
+            // Array::Set copy what they are given.
+            const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
+            defer v8.v8_Context_Dispose(v8_context);
             var names = VisibleNames.of(instance, info, isolate);
             defer names.deinit();
             const result_arr = v8.v8_Array_New(isolate, @intCast(names.keys.items.len));
@@ -7730,6 +7764,41 @@ pub fn V8Interface(comptime Interface: type) type {
             }
             info.setReturnValue(@ptrCast(result_arr));
         }
+
+        /// The keys of `namedPropertyEnumerator`, made Strings in the Array that they are answered in, all at once. False, with nothing
+        /// answered, for a text with half a surrogate pair, which only its UTF-16 keeps, and without memory.
+        fn returnNames(instance: *runtime.Instance, info: *const v8.PropertyCallbackInfo) bool {
+            // The list's room, with runtime safety off for its declaration only (`keyBufferNote`).
+            @setRuntimeSafety(false);
+            var room: [1024]u8 = undefined;
+            return returnNamesIn(&room, instance, info);
+        }
+
+        fn returnNamesIn(room: *[1024]u8, instance: *runtime.Instance, info: *const v8.PropertyCallbackInfo) bool {
+            // Gone with the call, in one piece: past the room, a list is the heap's.
+            var fallback: std.heap.BufferFirstAllocator = .init(room, runtime.allocatorOf(instance));
+            var arena = std.heap.ArenaAllocator.init(fallback.allocator());
+            defer arena.deinit();
+            const alloc = arena.allocator();
+            const names = Interface.getSupportedPropertyNames(instance, alloc) catch return false;
+            var few: [16]v8.ListItem = undefined;
+            const items = if (names.len <= few.len) few[0..names.len] else alloc.alloc(v8.ListItem, names.len) catch return false;
+            var visible: usize = 0;
+            for (names) |given| {
+                const text = given.asSlice();
+                if (comptime !hides_no_name) {
+                    const state = NameState.of(instance, info, text);
+                    if (state.own or !named_properties_mask and state.in_prototype_chain) continue;
+                }
+                items[visible] = webidl_conversions.textItem(text) orelse return false;
+                visible += 1;
+            }
+            return v8.v8_PropertyCallbackInfo_SetReturnList(info, items.ptr, visible);
+        }
+
+        /// Whether each supported property name is a visible one (3.9.7): nothing of a prototype's hides one of an object with
+        /// [LegacyOverrideBuiltIns], and one that has a named setter besides has no String property of its own (named_members.zig).
+        const hides_no_name = named_properties_mask and has_named_setter;
 
         /// O's visible supported property names (WebIDL 3.9.6 step 3), in
         /// order, as V8 strings: none when the list could not be made.
@@ -9003,6 +9072,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return binding_plumbing.heldSetter(info, &View.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
                         if (comptime HeldView != void) if (held.kind == 0) return binding_plumbing.heldSetter(info, &HeldView.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
                     };
+                    if (comptime of_numbers) if (number_objects.write(Interface, prop_name, info)) return;
                     // Lane ins653: a write that nothing is told of, by the
                     // direct member (direct_members.zig); any other from its
                     // first step.

@@ -50,6 +50,25 @@ pub fn eventInitFrom(dictionary: anytype) EventInit {
     };
 }
 
+/// The options that an event's constructor was given (`argument`: the address of its `webidl.Opt` of a dictionary), read where
+/// they stand: such a dictionary is some two hundred bytes, the ones it inherits from inside it, and a copy for each of those
+/// was a seventh of what `el.click()` costs. Without options, the dictionary that none of its members was given. BORROWED from
+/// the argument.
+pub inline fn optionsOf(argument: anytype) *const @FieldType(@typeInfo(@TypeOf(argument)).pointer.child, "value") {
+    return if (argument.was_passed) &argument.value else noOptions(@FieldType(@typeInfo(@TypeOf(argument)).pointer.child, "value"));
+}
+
+/// The dictionary of type `Init` that no member was given.
+pub fn noOptions(comptime Init: type) *const Init {
+    return &struct {
+        const none: Init = withNoMember(Init);
+    }.none;
+}
+
+fn withNoMember(comptime Init: type) Init {
+    return if (comptime @hasField(Init, "base")) .{ .base = withNoMember(@FieldType(Init, "base")) } else .{};
+}
+
 /// A UIEventInit dictionary's own members (view, detail, which), defaults
 /// applied.
 pub fn uiEventInitFrom(dictionary: anytype) UIEventInit {
@@ -155,6 +174,23 @@ pub inline fn start(comptime EventPart: type, comptime Made: type, realm: runtim
     state.own.returnValue = true;
     takeTimeStamp(state, internal, realm);
     return state;
+}
+
+/// A new event of `Interface`, which inherits from Event, for a constructor that was given `event_type` and nothing else: what
+/// an impl's `direct_constructor` begins with, and ends with where each attribute the interface adds is 0, false, null or ""
+/// before a dictionary says otherwise, as its State is made. A type longer than an event has room for is the generic
+/// callback's.
+pub inline fn startOfType(comptime Interface: type, realm: runtime.Context, event_type: *const CallText) error{AskGeneric}!*runtime.Instance {
+    if (event_type.len > event_dispatch.inline_type_capacity) return error.AskGeneric;
+    const event = Interface.init(realm.allocator, realm) catch return error.AskGeneric;
+    startPlainly(RootOf(Interface.State), Interface.State, realm, event, event_type, null);
+    return event;
+}
+
+/// The State at the root of `State`'s chain: Event's own.
+fn RootOf(comptime State: type) type {
+    const Base = @FieldType(State, "base");
+    return if (Base == void) State else RootOf(Base);
 }
 
 /// "Inner event creation steps" 3, now: "Initialize event's timeStamp attribute to the relative high resolution coarse time

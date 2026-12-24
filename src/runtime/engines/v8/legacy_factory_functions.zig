@@ -30,6 +30,7 @@
 //! the binding then gives its wrapper NewTarget's.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -38,6 +39,10 @@ const v8 = @import("ffi.zig");
 const conv = @import("conversions.zig");
 const interface = @import("interface.zig");
 const context_manager = @import("context_manager.zig");
+const isolate_templates = @import("isolate_templates.zig");
+const layout = @import("v8_layout.zig");
+const plain_node_wrap = @import("plain_node_wrap.zig");
+const protocol_agents = @import("protocol_agents.zig");
 
 const Kind = enum { image, audio, option };
 
@@ -114,6 +119,7 @@ fn Callback(comptime factory: Factory) type {
     const kind = factory.kind;
     return struct {
         fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime kind == .image) if (answerImage(info)) return;
             const isolate = info.getIsolate();
             const context = info.getFunctionCreationContext() orelse return;
             defer v8.v8_Context_Dispose(context);
@@ -172,9 +178,13 @@ fn Callback(comptime factory: Factory) type {
             }
             const wrapper = v8.v8_Global_Clone(borrowed) orelse return;
             defer v8.v8_Global_Dispose(wrapper);
-            // NewTarget's realm could not be told (a revoked Proxy): that
-            // exception.
-            if (!applyNewTargetPrototype(info, wrapper, isolate, context, factory.interface)) return;
+            switch (applyNewTargetPrototype(info, wrapper, isolate, context, factory.interface)) {
+                // NewTarget's realm could not be told (a revoked Proxy): that
+                // exception.
+                .threw => return,
+                .has_it => if (comptime kind == .image) learnImage(info, isolate, context, element),
+                .given => {},
+            }
             info.setReturnValue(wrapper);
         }
     };
@@ -184,27 +194,102 @@ fn Callback(comptime factory: Factory) type {
 /// with NewTarget, steps 3.2-3.3, for the object a factory made: the prototype
 /// of the receiver V8 made for the call (interface.settleReceiverPrototype).
 /// `new Image()` (NewTarget the factory, whose prototype IS the interface
-/// prototype object) changes nothing. False: an exception is pending.
+/// prototype object) changes nothing: `has_it`. `threw`: an exception is
+/// pending.
 fn applyNewTargetPrototype(
     info: *const v8.FunctionCallbackInfo,
     wrapper: *v8.Value,
     isolate: *v8.Isolate,
     context: *v8.Context,
     comptime interface_name: []const u8,
-) bool {
-    if (!v8.v8_Value_IsObject(wrapper)) return true;
+) enum { has_it, given, threw } {
+    if (!v8.v8_Value_IsObject(wrapper)) return .given;
     const receiver = info.getThis();
     defer v8.v8_Object_Dispose(receiver);
-    if (!interface.settleReceiverPrototype(info, receiver, isolate, context, interface_name)) return false;
-    const prototype = v8.v8_Object_GetPrototypeV2(receiver) orelse return true;
+    if (!interface.settleReceiverPrototype(info, receiver, isolate, context, interface_name)) return .threw;
+    const prototype = v8.v8_Object_GetPrototypeV2(receiver) orelse return .given;
     defer v8.v8_Value_Dispose(prototype);
     if (v8.v8_Object_GetPrototypeV2(@ptrCast(wrapper))) |current| {
         defer v8.v8_Value_Dispose(current);
-        if (v8.v8_Value_StrictEquals(current, prototype)) return true;
+        if (v8.v8_Value_StrictEquals(current, prototype)) return .has_it;
     }
     _ = v8.v8_Object_SetPrototypeV2(@ptrCast(wrapper), context, prototype);
+    return .given;
+}
+
+/// The steps of `new Image()` as the realm's last one had them (`learnImage`): the element is a copy of what "create an
+/// element" gives in the Window's document for `img` (dom.prepared_elements), and its wrapper one of the realm's prepared
+/// object of the interface (plain_node_wrap.zig). The sizes, when the call has any, are integers; every other argument's
+/// conversion is the callback's. False, with nothing done, for any other call.
+///
+/// The object V8 made for the call says of which factory it is and that nothing is special about NewTarget: its map is the
+/// one those of `new Image()` have in this realm, and in no other. A subclass's has its own, another NewTarget's too, an
+/// isolated world's. The document is asked of the Window each time: the one a frame starts with is replaced under it.
+fn answerImage(info: *const v8.FunctionCallbackInfo) bool {
+    const isolate = layout.isolateOf(info);
+    const object = layout.constructed(info) orelse return false;
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
+    const last = storage.last_call orelse return false;
+    if (last.image.map != layout.mapOf(object)) return false;
+    const teardown = storage.deferred_teardown orelse return false;
+    var sizes: [image_sizes.len]?u32 = @splat(null);
+    const given = layout.argumentCount(info);
+    if (given > sizes.len) return false;
+    for (sizes[0..@intCast(given)], 0..) |*size, at| {
+        const index: c_int = @intCast(at);
+        // An `unsigned long` of a small integer is its value modulo 2^32.
+        if (layout.smiArgument(info, index)) |integer| size.* = @bitCast(integer) else if (layout.nullishArgument(isolate, info, index) != .undefined) return false;
+    }
+    const window: *runtime.Instance = @ptrCast(@alignCast(last.image.window.?));
+    const table: *plain_node_wrap.Table = @ptrCast(@alignCast(last.image.table.?));
+    if (comptime builtin.mode == .debug) auditImage(info, window);
+    const document = interfaces.Window.get_document(window) catch return false;
+    const node = dom.prepared_elements.make(dom.node_base.ofState(document.state), image_place) orelse return false;
+    const element = node.instanceOfNew();
+    inline for (image_sizes, sizes) |name, size| if (size) |number| setNumberAttribute(element.ctx.allocator, element, name, number) catch {
+        dom.node_creation.destroyUninserted(element);
+        return false;
+    };
+    if (plain_node_wrap.wrapIn(table, isolate, node, element, .in_a_callback) == null) {
+        dom.node_creation.destroyUninserted(element);
+        return false;
+    }
+    invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
     return true;
 }
+
+/// Debug builds: the call is of the realm that `window` is of.
+fn auditImage(info: *const v8.FunctionCallbackInfo, window: *const runtime.Instance) void {
+    const context = info.getFunctionCreationContext() orelse invariant.fail(@src(), "the factory of a realm that ended was known");
+    defer v8.v8_Context_Dispose(context);
+    invariant.assert(context_manager.getWindowForContext(context) == window, @src());
+}
+
+/// The callback answered `new Image()`, the call `info` is, with `element`, and nothing was special about it: the next one
+/// of its realm may be answered by `answerImage`. `context` is the factory's own.
+fn learnImage(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, context: *v8.Context, element: *runtime.Instance) void {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    const object = layout.constructed(info) orelse return;
+    // Not an isolated world's factory, whose elements have their wrappers in that world.
+    if (!layout.runsInContext(info, @ptrCast(@alignCast(element.ctx.engine_ctx orelse return)))) return;
+    const window = context_manager.getWindowForContext(context) orelse return;
+    const table = plain_node_wrap.openTable(isolate, element.ctx) orelse return;
+    if (storage.last_call == null) storage.last_call = v8.v8_Isolate_LastCall(isolate);
+    const last = storage.last_call orelse return;
+    last.image = .{ .map = layout.mapOf(object), .window = window, .table = table };
+}
+
+/// The attributes that the arguments of `new Image(width, height)` are the values of.
+const image_sizes = [_][]const u8{ "width", "height" };
+
+/// What `img` is among the names of the elements that a document prepares.
+const image_place = blk: {
+    @setEvalBranchQuota(100_000);
+    break :blk @backingInt(dom.prepared_elements.placeIn(.html, "img").?);
+};
 
 /// The associated Document of `context`'s realm's own Window, as the realm's creator recorded it; null for a realm that has
 /// ended or has none. Not the Window that the context's global object leads to: that object is the browsing context's
@@ -295,9 +380,11 @@ fn construct(comptime kind: Kind, isolate: *v8.Isolate, context: *v8.Context, in
     };
 }
 
+/// "Creating an element given document, `local_name`, and the HTML namespace", which `document.createElement()` is not in a
+/// document that is no HTML: an SVG page's `new Image()` is an HTML element.
 fn createElement(document: *runtime.Instance, comptime local_name: []const u8) !*runtime.Instance {
-    const Options = @typeInfo(@TypeOf(interfaces.Document.call_createElement)).@"fn".param_types[2].?;
-    return interfaces.Document.call_createElement(document, runtime.DOMString.initInterned(local_name), Options.notPassed());
+    const Options = @typeInfo(@TypeOf(interfaces.Document.call_createElementNS)).@"fn".param_types[3].?;
+    return interfaces.Document.call_createElementNS(document, runtime.DOMString.initInterned(@import("infra").namespaces.HTML_NAMESPACE), runtime.DOMString.initInterned(local_name), Options.notPassed());
 }
 
 /// "Set an attribute value" with a number: its decimal representation.

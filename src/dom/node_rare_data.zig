@@ -1185,8 +1185,9 @@ pub fn shadowRootGone(ctx: Context, holder: *Holder) void {
 }
 
 /// What the live lists of a node's children (`childNodes`, `children`) leave in its block: their own places, empty once they
-/// went, and the number of the children with a cursor among them (dom.child_index). None of it owns anything.
-const of_lists: Present = bit(.child_nodes) | bit(.children) | bit(.child_index) | bit(.child_cursor);
+/// went, and the numbers of the children and of the elements among them, each with a cursor (dom.child_index). None of it owns
+/// anything.
+const of_lists: Present = bit(.child_nodes) | bit(.children) | bit(.child_index) | bit(.child_cursor) | bit(.element_index) | bit(.element_cursor);
 
 /// The block of a node that is about to be freed goes, when lists of its children alone made it and none of them is left. False,
 /// and nothing changed, for any other.

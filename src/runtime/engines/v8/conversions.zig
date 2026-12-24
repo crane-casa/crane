@@ -2828,6 +2828,14 @@ fn isPlatformObjectMember(comptime T: type, comptime field: Zig017Field) bool {
     return Payload == *runtime.Instance and memberInterface(T, field.name) != null;
 }
 
+/// The interface that member `field` of dictionary `T`, one object or none, is of; null for any other member, a list of
+/// objects among them.
+fn objectMemberInterface(comptime T: type, comptime field: Zig017Field) ?type {
+    const Value = if (isOptValue(field.type)) @FieldType(field.type, "value") else field.type;
+    const Payload = if (@typeInfo(Value) == .optional) @typeInfo(Value).optional.child else Value;
+    return if (Payload == *runtime.Instance) memberInterface(T, field.name) else null;
+}
+
 /// What the adapter reads for dictionary `T`. Its address names the
 /// dictionary there: the member keys are made for it once an isolate.
 fn DictionaryTable(comptime T: type) type {
@@ -2878,18 +2886,54 @@ pub fn dictionaryArgument(
 
 /// Room for what `plainDictionaryArgument` reads of a dictionary of type `T`.
 pub fn PlainReads(comptime T: type) type {
-    return [dictionaryMemberCount(T)]v8.MemberRead;
+    return struct {
+        members: [dictionaryMemberCount(T)]v8.MemberRead,
+        /// The text of each member that is a string.
+        texts: [textMembersBefore(T, std.meta.fieldNames(T).len)][longest_plain_text]u8,
+    };
+}
+
+/// Of a member that is a string: the name of any key, of what an input did, of a pointer's type, and then some.
+const longest_plain_text = 40;
+
+fn isTextMember(comptime field: Zig017Field) bool {
+    return field.type == ?runtime.DOMString or field.type == runtime.DOMString;
+}
+
+/// How many members of `T` are strings before field `index` of its `dictionaryMemberOrder`: the place of that one's text.
+fn textMembersBefore(comptime T: type, comptime index: usize) usize {
+    comptime {
+        @setEvalBranchQuota(1_000_000);
+        var count: usize = 0;
+        for (dictionaryMemberOrder(T)[0..index]) |field| {
+            count += if (isInheritedDictionaryField(field)) textMembersBefore(field.type, std.meta.fieldNames(field.type).len) else @intFromBool(isTextMember(field));
+        }
+        return count;
+    }
 }
 
 /// Argument `index` of the call as its dictionary type `T`, for a caller that has done nothing yet: null, and nothing done,
 /// for an argument the page's script may run for, or that may be refused (v8_FunctionCallbackInfo_ReadPlainDictionary).
-/// Booleans, numbers, `any`s, enumerations and members of an interface type convert here; an object that gives a member of
-/// another type - a text, a list, a function - is answered null, as is one that gives a string that is none of an
-/// enumeration's values, a number out of its range, an object of another interface or an isolated world's, or that lacks a
-/// required member. An `any` member's value is lent, its handle's word in `reads`: good as long as both the call and `reads`.
+/// Booleans, numbers, `any`s, enumerations, short texts of ASCII and members of an interface type convert here; an object
+/// that gives a member of another type - a list, a function - is answered null, as is one that gives another text, one that
+/// is none of an enumeration's values, a number out of its range, an object of another interface or an isolated world's, or
+/// that lacks a required member. An `any` member's value is lent, its handle's word in `reads`, and a text lies there: good
+/// as long as both the call and `reads`.
 pub fn plainDictionaryArgument(comptime T: type, info: *const v8.FunctionCallbackInfo, index: c_int, reads: *PlainReads(T)) ?T {
-    if (!v8.v8_FunctionCallbackInfo_ReadPlainDictionary(info, index, &DictionaryTable(T).dictionary, reads)) return null;
-    return plainDictionaryFrom(T, v8.v8_layout.isolateOf(info), reads, 0) catch null;
+    if (!v8.v8_FunctionCallbackInfo_ReadPlainDictionary(info, index, &DictionaryTable(T).dictionary, &reads.members)) return null;
+    return plainDictionaryFrom(T, v8.v8_layout.isolateOf(info), &reads.members, 0, &reads.texts) catch null;
+}
+
+/// The String in the slot at `slot`, a flat one of ASCII, copied into `room`: null for any other value.
+fn plainTextFrom(slot: usize, room: *[longest_plain_text]u8) ?runtime.DOMString {
+    const text = v8.v8_layout.oneByteText(slot) orelse return null;
+    if (text.len > room.len) return null;
+    var seen: u8 = 0;
+    for (room[0..text.len], text) |*to, character| {
+        to.* = character;
+        seen |= character;
+    }
+    return if (seen < 0x80) .initInterned(room[0..text.len]) else null;
 }
 
 /// The enumeration that dictionary member `field` is of, or null: a nullable one is none, whose null is a value.
@@ -2898,12 +2942,13 @@ fn enumerationOf(comptime T: type, comptime field: Zig017Field) ?type {
     return if (@typeInfo(Payload) == .@"enum" and !isNullableMember(T, field.name)) Payload else null;
 }
 
-inline fn plainDictionaryFrom(comptime T: type, isolate: *v8.Isolate, reads: [*]v8.MemberRead, comptime first: usize) error{AskGeneric}!T {
+/// `first` and `texts` are the places of `T`'s members and of their texts: past those of what inherits nothing.
+inline fn plainDictionaryFrom(comptime T: type, isolate: *v8.Isolate, reads: [*]v8.MemberRead, comptime first: usize, texts: [*][longest_plain_text]u8) error{AskGeneric}!T {
     var result: T = undefined;
     inline for (comptime dictionaryMemberOrder(T), 0..) |field, field_index| {
         const at = first + comptime dictionaryMemberOffset(T, field_index);
         if (comptime isInheritedDictionaryField(field)) {
-            @field(result, field.name) = try plainDictionaryFrom(field.type, isolate, reads, at);
+            @field(result, field.name) = try plainDictionaryFrom(field.type, isolate, reads, at, texts + comptime textMembersBefore(T, field_index));
             continue;
         }
         const read = &reads[at];
@@ -2926,10 +2971,18 @@ inline fn plainDictionaryFrom(comptime T: type, isolate: *v8.Isolate, reads: [*]
             if (read.state != .lent) return error.AskGeneric;
             const text = v8.v8_layout.oneByteText(read.value.lent) orelse return error.AskGeneric;
             out.* = enumFromIdlValue(E, text) orelse return error.AskGeneric;
-        } else if (comptime memberInterface(T, field.name)) |Interface| {
+        } else if (comptime objectMemberInterface(T, field)) |Interface| {
             if (read.state != .lent) return error.AskGeneric;
             const object = @import("direct_members.zig").lentObject(Interface, isolate, read.value.lent) orelse return error.AskGeneric;
             out.* = if (comptime isOptValue(field.type)) .passed(object) else object;
+        } else if (comptime isTextMember(field)) {
+            if (read.state == .lent) {
+                out.* = plainTextFrom(read.value.lent, &texts[comptime textMembersBefore(T, field_index)]) orelse return error.AskGeneric;
+            } else if (comptime @typeInfo(field.type) == .optional and isNullableMember(T, field.name)) {
+                // Null is a value of it; what a number or a boolean is the text of, the generic callback says.
+                if (read.state != .null) return error.AskGeneric;
+                out.* = null;
+            } else return error.AskGeneric;
         } else return error.AskGeneric;
     }
     return result;
