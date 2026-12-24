@@ -504,8 +504,11 @@ pub fn setFocusEmulation(traversable: *dom.browser_state.BrowsingContext, enable
 fn systemFocusMayHaveChanged(traversable: *dom.browser_state.BrowsingContext, tab: *dom.browser_state.TabScope) void {
     const document: *Instance = @ptrCast(@alignCast(traversable.getActiveDocument() orelse return));
     // :focus and :focus-within read the currently focused area, which the
-    // answer decides: every cached style of the tab is stale.
+    // answer decides: every cached style of the tab is stale, and a layout is
+    // told of the elements that have them by it.
     focusVisibleInputsChanged(document);
+    const area = designatedFocusedArea(document);
+    if (isElement(area)) if (nodeDocument(area)) |its| dom.style.designations.focused(its, area, null);
     if (tab.hasSystemFocus() == tab.focus_reported or tab.focus_task_queued) return;
     const loop = document.ctx.getOptionalEventLoop() orelse {
         tab.focus_reported = tab.hasSystemFocus();
@@ -1117,7 +1120,7 @@ fn focusMethodSteps(this: *Instance, document: *Instance, focus_visible: ?bool) 
     // focusVisible.html). Step 4 (scroll into view): nothing is laid out.
     if (traversableOf(document)) |traversable| {
         const decided: @TypeOf(traversable.focus_visible) = if (focus_visible) |visible| .{ .element = element, .generation = runtime.SlabAllocator.generationOf(element), .visible = visible } else null;
-        if (!sameDecision(traversable.focus_visible, decided)) traversable.focus_visible_revision +%= 1;
+        if (!sameDecision(traversable.focus_visible, decided)) focusVisibleMoved(document, traversable);
         traversable.focus_visible = decided;
     }
 }
@@ -1140,8 +1143,17 @@ pub fn focusVisibleRevision(document: *Instance) u64 {
 /// `document` (its designMode: an editing host takes text input,
 /// `takesTextInput`): cached styles that read :focus-visible are stale.
 pub fn focusVisibleInputsChanged(document: *Instance) void {
-    const traversable = traversableOf(topLevelDocumentOf(document)) orelse return;
+    focusVisibleMoved(document, traversableOf(topLevelDocumentOf(document)) orelse return);
+}
+
+/// Who matches :focus-visible may be another now in `traversable`, which `document` is in:
+/// the cached styles that read it are stale by the revision, and a layout is told of the
+/// element that has the focus, the only one that can match (GitHub #1053).
+fn focusVisibleMoved(document: *Instance, traversable: *dom.browser_state.BrowsingContext) void {
     traversable.focus_visible_revision +%= 1;
+    const area = designatedFocusedArea(document);
+    if (!isElement(area)) return;
+    dom.style.designations.focusVisibleMoved(nodeDocument(area) orelse return, area);
 }
 
 /// HTML "allow focus steps". The focus-without-user-activation feature's
@@ -1327,7 +1339,7 @@ pub fn noteInputModality(document: *Instance, pointer: bool) void {
     // Only a change moves the revision: a key press after a key press keeps
     // every cached style.
     const same = if (traversable.input_modality) |old| old.document == modality.document and old.generation == modality.generation and old.pointer == modality.pointer else false;
-    if (!same or traversable.focus_visible != null) traversable.focus_visible_revision +%= 1;
+    if (!same or traversable.focus_visible != null) focusVisibleMoved(document, traversable);
     traversable.input_modality = modality;
     // User input ends what a focus() call's focusVisible decided.
     traversable.focus_visible = null;

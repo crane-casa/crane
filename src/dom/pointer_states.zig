@@ -76,8 +76,12 @@ pub fn get(document: *runtime.Instance, state: State) ?*runtime.Instance {
 pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instance) void {
     const impl = implementation.get() orelse return;
     if (element) |e| markDesignation(document, e);
+    const designations = @import("style/designations.zig");
+    const heard = designations.isHeard(document);
+    const was = if (heard) get(document, state) else null;
     impl.set(document, state, element);
-    // The styles that `:hover` and `:active` choose may be others now.
+    // The boxes that `:hover` and `:active` choose, and the styles, may be others now.
+    if (heard) designations.pointed(document, state, was, element);
     @import("update_the_rendering.zig").changed(document);
 }
 

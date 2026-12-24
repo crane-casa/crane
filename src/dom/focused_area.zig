@@ -81,7 +81,10 @@ pub fn set(document: *runtime.Instance, element: ?*runtime.Instance) void {
     // its own bit, which the focus removing steps ask first ([ruling
     // ins653-16]; never cleared).
     if (element) |e| @import("pointer_states.zig").markDesignation(document, e);
+    const was = if (impl.get(document)) |designated| if (designated.isLive()) designated.element else null else null;
     impl.set(document, if (element) |e| .{ .element = e, .generation = runtime.SlabAllocator.generationOf(e) } else null);
+    // The boxes that `:focus`, `:focus-within` and `:focus-visible` choose may be others now.
+    @import("style/designations.zig").focused(document, was, element);
     // The Accessibility agents' focus events (one inline check while no
     // DevTools agent is enabled).
     const inspector_probes = @import("inspector_probes.zig");

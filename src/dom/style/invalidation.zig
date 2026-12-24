@@ -368,6 +368,28 @@ test "a filter of names says yes of each name it was given, in any case, and no 
     try std.testing.expect(names.mayHave(.id, "any"));
 }
 
+/// The states that an element has because something designates it, and that no
+/// attribute and no child of it says: a pointing device, the focus, an address, the
+/// top layer (dom/style/designations.zig, which tells of each that moves).
+pub const Designation = enum { hover, active, focus, focus_within, focus_visible, target, popover_open, modal, fullscreen };
+
+/// What the sheets reach for one of them.
+const Designated = struct {
+    /// Some selector reads it.
+    read: bool = false,
+    /// How the compounds that read it relate to their selector's subject, merged.
+    relation: Relation = .{},
+    /// A key of each compound that reads it, one of which an element carries whose
+    /// state some selector reads: the mouse goes over all of a page's boxes, and most
+    /// of them have no rule for it. (Blink records the same on the element as it
+    /// matches: ComputedStyle::AffectedByHover and Element::
+    /// ChildrenOrSiblingsAffectedByHover.)
+    readers: Subjects = .{},
+    /// The subjects of the rules that read it in an ancestor position, as in
+    /// `Features.descendant_sets`.
+    subjects: Subjects = .{},
+};
+
 /// The names some selector of a document's sheets reaches through a sibling
 /// combinator, :nth-child(of S), :has() or an @scope boundary, with the
 /// relation (Blink's RuleInvalidationData, WebKit's RuleFeatureSet, reduced
@@ -476,6 +498,12 @@ pub const Features = struct {
     /// (Blink's pseudo invalidation sets, scheduled by
     /// Element::PseudoStateChanged).
     pseudo: [@typeInfo(PseudoGroup).@"enum".field_names.len]Relation = @splat(.{}),
+    /// What the sheets reach for each state that something designates an element
+    /// to (`Designation`).
+    designated: [@typeInfo(Designation).@"enum".field_names.len]Designated = @splat(.{}),
+    /// The keys of the compound around the one being read, which is on the same
+    /// element: `.menu:not(:hover)` reads the state of a `.menu` alone.
+    around: Subject = .whole,
     /// `names` by their numbers, made at the first change that asks
     /// (`numbersIn`).
     numbers: ?Numbers = null,
@@ -618,6 +646,10 @@ pub const Features = struct {
         self.positional_subjects.keys.deinit(self.allocator);
         self.first_child_subjects.keys.deinit(self.allocator);
         self.last_child_subjects.keys.deinit(self.allocator);
+        for (&self.designated) |*place| {
+            place.readers.keys.deinit(self.allocator);
+            place.subjects.keys.deinit(self.allocator);
+        }
         var subjects = self.subject_keys.keyIterator();
         while (subjects.next()) |key| self.allocator.free(key.*);
         self.subject_keys.deinit(self.allocator);
@@ -772,6 +804,35 @@ pub const Features = struct {
         self.pseudo[@backingInt(group)] = self.pseudo[@backingInt(group)].merge(add);
     }
 
+    /// `compound`, of relation `outer`, reads `state` of the element that it matches.
+    fn noteDesignated(self: *Features, state: Designation, compound: *const selector.CompoundSelector, outer: Outer, ctx: Context) Allocator.Error!void {
+        const place = &self.designated[@backingInt(state)];
+        place.read = true;
+        place.relation = place.relation.merge(switch (ctx) {
+            .plain => relationFor(outer),
+            .has => .{ .in_has = true },
+            .scope => .{ .document = true },
+        });
+        const own = try self.subjectOf(compound);
+        try self.addSubjectTo(&place.readers, if (own == .whole) self.around else own);
+        if (ctx == .plain and outer == .ancestor) try self.addSubject(&place.subjects);
+    }
+
+    /// The selectors of a pseudo-class in `compound` that matches the same element:
+    /// `list`, whose compounds know the keys of the one around them.
+    fn addListInside(self: *Features, compound: *const selector.CompoundSelector, list: *const selector.SelectorList, relation: Outer, ctx: Context) Allocator.Error!void {
+        const around = self.around;
+        defer self.around = around;
+        // One with a combinator has compounds of other elements.
+        if (hasComplex(list)) {
+            self.around = .whole;
+        } else {
+            const own = try self.subjectOf(compound);
+            if (own != .whole) self.around = own;
+        }
+        try self.addList(list, relation, ctx);
+    }
+
     /// The merged relation of the pseudo-classes in `groups`.
     fn pseudoRelation(self: *const Features, groups: PseudoGroups) Relation {
         var relation: Relation = .{};
@@ -792,7 +853,7 @@ pub const Features = struct {
             .PseudoClass => |pseudo| switch (pseudo.kind) {
                 .Not, .Is, .Where => |list| {
                     if (ctx == .has and hasComplex(list)) self.has_opaque = true;
-                    try self.addList(list, relation, ctx);
+                    try self.addListInside(compound, list, relation, ctx);
                 },
                 .Has => |list| {
                     self.uses_has = true;
@@ -846,8 +907,22 @@ pub const Features = struct {
                 .ReadOnly, .ReadWrite => self.notePseudo(.read_write, relation, ctx),
                 .PlaceholderShown, .Autofill => self.notePseudo(.placeholder, relation, ctx),
                 .InRange, .OutOfRange => self.notePseudo(.range, relation, ctx),
-                .Open, .Modal => self.notePseudo(.open, relation, ctx),
-                .PopoverOpen => self.notePseudo(.popover, relation, ctx),
+                .Open => self.notePseudo(.open, relation, ctx),
+                .Modal => {
+                    self.notePseudo(.open, relation, ctx);
+                    try self.noteDesignated(.modal, compound, relation, ctx);
+                },
+                .PopoverOpen => {
+                    self.notePseudo(.popover, relation, ctx);
+                    try self.noteDesignated(.popover_open, compound, relation, ctx);
+                },
+                .Fullscreen => try self.noteDesignated(.fullscreen, compound, relation, ctx),
+                .Hover => try self.noteDesignated(.hover, compound, relation, ctx),
+                .Active => try self.noteDesignated(.active, compound, relation, ctx),
+                .Focus => try self.noteDesignated(.focus, compound, relation, ctx),
+                .FocusWithin => try self.noteDesignated(.focus_within, compound, relation, ctx),
+                .FocusVisible => try self.noteDesignated(.focus_visible, compound, relation, ctx),
+                .Target => try self.noteDesignated(.target, compound, relation, ctx),
                 .Lang => self.notePseudo(.lang, relation, ctx),
                 .Dir => self.notePseudo(.dir, relation, ctx),
                 .Heading => self.notePseudo(.heading, relation, ctx),
@@ -961,8 +1036,12 @@ pub const Features = struct {
 
     /// Add the current rule's subject to `set`.
     fn addSubject(self: *Features, set: *Subjects) Allocator.Error!void {
+        return self.addSubjectTo(set, self.subject);
+    }
+
+    fn addSubjectTo(self: *Features, set: *Subjects, subject: Subject) Allocator.Error!void {
         if (set.whole) return;
-        switch (self.subject) {
+        switch (subject) {
             .whole => {
                 set.whole = true;
                 set.keys.clearAndFree(self.allocator);
@@ -2058,6 +2137,82 @@ fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) bool
         if (!walkHasAnchors(features, parent, elementSibling(node, false))) return false;
     }
     if (!invalidate(node, keepsSubtree(relation) and !node.is_shadow_host)) return false;
+    return invalidateSiblings(node, relation);
+}
+
+/// A state (`Designation`) moves in the document whose own node is `document`, from some
+/// elements to others: `reach` for each of them, then `end`. Their styles, and those
+/// that the sheets reach from them for the state, are invalidated, and the document's
+/// layout hears of each. A style that read the state is found stale by its key without
+/// this, whenever it is read (element_style.Key.singletons, StyleEngine.observeTopLayer,
+/// observeFocusVisible) - but the layout keeps what it has read, so a menu that
+/// `.menu:hover > ul` shows had no box until something else changed (GitHub #1053).
+pub const Moving = struct {
+    document: *NodeBase,
+    engine: *engine_mod.StyleEngine,
+    /// Null when every style of the document is told to be stale at the end.
+    reached: ?struct { features: *Features, place: *Designated },
+
+    /// Null when nobody has to hear: no layout of the document is kept, or no
+    /// selector reads the state.
+    pub fn begin(document: *NodeBase, state: Designation) ?Moving {
+        const counts = refcount.countsOfDocumentNode(document) orelse return null;
+        if (!counts.version.layout_watch) return null;
+        const engine = engineOfNode(document) orelse return null;
+        if (!engine.hasActiveSheets()) return null;
+        const whole: Moving = .{ .document = document, .engine = engine, .reached = null };
+        // As for `stateChanged`: what this does not model.
+        if (engine.resolving or !countsSerials(engine, document)) return whole;
+        const features = featuresOf(engine) orelse return whole;
+        if (features.opaque_selector) return whole;
+        const place = &features.designated[@backingInt(state)];
+        if (!place.read) return null;
+        return .{ .document = document, .engine = engine, .reached = .{ .features = features, .place = place } };
+    }
+
+    /// `node` has come to the state or lost it. One of another document, or of none, has
+    /// no box here.
+    pub fn reach(self: *Moving, node: *NodeBase) void {
+        const reached = self.reached orelse return;
+        if (!node.is_connected or node.getNodeDocument() != self.document) return;
+        if (!reached.place.readers.whole) {
+            const readers: Probe = .of(&.{&reached.place.readers});
+            if (!readers.carriedBy(node)) return;
+        }
+        if (inUseShadowTreeOf(node, self.document)) {
+            if (!invalidateUseTree(node)) self.reached = null;
+            return;
+        }
+        reached.features.noteSerial(node);
+        if (!designationReaches(reached.features, reached.place, node)) self.reached = null;
+    }
+
+    pub fn end(self: *Moving) void {
+        if (self.reached != null) return;
+        self.engine.notifyDynamicStateChanged(self.document.registeredInstance() orelse return);
+    }
+};
+
+/// The styles that `node`'s coming to the state of `place`, or losing it, reaches,
+/// invalidated: its own, and what the relations of the compounds that read it reach from
+/// it, as `attributeChanged` does for a name. False when that is not modelled.
+fn designationReaches(features: *Features, place: *Designated, node: *NodeBase) bool {
+    const relation = place.relation;
+    if (relation.document) return false;
+    if (relation.in_has) {
+        if (features.has_opaque) return false;
+        const parent = node.parent_node orelse return false;
+        if (!walkHasAnchors(features, parent, elementSibling(node, false))) return false;
+    }
+    const by_sets = relation.ancestor and !node.is_shadow_host and !place.subjects.whole;
+    var own = relation;
+    if (by_sets) own.ancestor = false;
+    if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return false;
+    if (by_sets) {
+        var sets: SetList = .{};
+        _ = sets.add(&place.subjects);
+        if (!invalidateDescendantsOnce(features, node, &sets)) return false;
+    }
     return invalidateSiblings(node, relation);
 }
 
