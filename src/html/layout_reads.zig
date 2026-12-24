@@ -294,6 +294,47 @@ pub fn scrollViewportTo(document: *runtime.Instance, x: f64, y: f64) ?platform.P
     }
 }
 
+/// The scroll position of `element`'s own scrolling box (protocol 6.9
+/// scrollPosition): the origin for one that has none, and with no renderer. A
+/// page that was never laid out has nothing scrolled: it is not laid out for
+/// this.
+pub fn scrollPosition(element: *runtime.Instance) platform.Point {
+    if (platform.capabilities.layout == .unsupported or !documentLaidOut(element)) {
+        return .{};
+    } else {
+        const browser, const document = laidOut(element) orelse return .{};
+        return platform.scrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+    }
+}
+
+/// Move `element`'s own scrolling box, where it has one, to `point` or as near
+/// as its scrolling area lets it (protocol 6.9 setScrollPosition). The scroll
+/// events are the caller's (html.scrolling).
+pub fn setScrollPosition(element: *runtime.Instance, point: platform.Point) void {
+    if (platform.capabilities.layout == .unsupported) {
+        return;
+    } else {
+        const browser, const document = laidOut(element) orelse return;
+        platform.setScrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), point, .instant);
+    }
+}
+
+/// An element whose box shows only a part of what is in it (platform.Clip).
+pub const Clip = struct { element: *runtime.Instance, left: f64, top: f64, right: f64, bottom: f64, scroll_container: bool };
+
+/// The nearest such element around `element` in its containing block chain,
+/// before `within` (protocol 6.9 clipAround).
+pub fn clipAround(element: *runtime.Instance, within: ?*runtime.Instance) ?Clip {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element) orelse return null;
+        const clip = platform.clipAround(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), dom.layout_source.nodeId(within)) orelse return null;
+        const around = dom.layout_source.nodeOf(document, clip.node) orelse return null;
+        return .{ .element = around, .left = clip.left, .top = clip.top, .right = clip.right, .bottom = clip.bottom, .scroll_container = clip.scroll_container };
+    }
+}
+
 /// CSSOM View 5's hit test at (`x`, `y`) of `document`'s viewport: the
 /// elements whose boxes are there, topmost first, the root element last -
 /// the renderer's answer (platform 6.9 hitTest), its ids resolved back to

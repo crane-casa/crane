@@ -1,0 +1,205 @@
+//! The scroll positions of elements (scroll.zig; GitHub #640): what one moves, how far one goes, and when it is forgotten.
+
+const std = @import("std");
+const platform = @import("platform");
+const root = @import("root.zig");
+const test_tree = @import("test_tree.zig");
+const Fixture = @import("incremental_test.zig").Fixture;
+
+const testing = std.testing;
+const LayoutLength = platform.LayoutLength;
+const LayoutStyle = platform.LayoutStyle;
+const TestTree = test_tree.TestTree;
+
+fn sized(width: f64, height: f64) LayoutStyle {
+    var style = test_tree.block();
+    style.width = LayoutLength.fixed(width);
+    style.height = LayoutLength.fixed(height);
+    return style;
+}
+
+fn scroller(width: f64, height: f64) LayoutStyle {
+    var style = sized(width, height);
+    style.overflow_x = .auto;
+    style.overflow_y = .auto;
+    return style;
+}
+
+fn placed(position: LayoutStyle.Position, x: f64, y: f64) LayoutStyle {
+    var style = sized(5, 5);
+    style.position = position;
+    style.inset = .{ LayoutLength.fixed(y), .{}, .{}, LayoutLength.fixed(x) };
+    return style;
+}
+
+fn scroll(f: *Fixture, node: u64, x: f64, y: f64) void {
+    f.layout.setScrollPosition(TestTree.document, .{ .id = node }, .{ .x = x, .y = y }, .instant);
+}
+
+fn expectAt(f: *Fixture, node: u64, x: f64, y: f64) !void {
+    try testing.expectEqual(platform.Point{ .x = x, .y = y }, f.layout.scrollPosition(TestTree.document, .{ .id = node }));
+}
+
+fn expectPlace(f: *Fixture, node: u64, x: f64, y: f64) !void {
+    const rect = try f.rect(node);
+    try testing.expectEqual([2]f64{ x, y }, [2]f64{ rect.x, rect.y });
+}
+
+fn clipOf(f: *Fixture, node: u64, within: u64) ?platform.Clip {
+    return f.layout.clipAround(TestTree.document, .{ .id = node }, .{ .id = within });
+}
+
+test "a scroll position is asked for with no layout, set within what there is to scroll, and moves the box's contents" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const outer = try f.tree.element(body, "div", scroller(200, 100));
+    const inner = try f.tree.element(outer, "div", scroller(50, 40));
+    const contents = try f.tree.element(inner, "div", sized(80, 300));
+    _ = try f.tree.element(outer, "div", sized(500, 500));
+    f.layout.setSource(f.tree.source());
+    // Nothing is scrolled before anything was laid out.
+    try expectAt(&f, inner, 0, 0);
+    try testing.expectEqual(@as(u64, 0), f.layout.passes);
+    scroll(&f, inner, 1000, 60);
+    try expectAt(&f, inner, 30, 60);
+    try expectPlace(&f, contents, -30, -60);
+    try expectPlace(&f, inner, 0, 0);
+    scroll(&f, outer, 10, 1000);
+    try expectAt(&f, outer, 10, 440);
+    try expectPlace(&f, inner, -10, -440);
+    try expectPlace(&f, contents, -40, -500);
+    // The page moves them all, and where a box is in its offsetParent stays.
+    f.tree.viewport = .{ .width = 800, .height = 50 };
+    f.tree.touchDocument();
+    f.layout.setScrollPosition(TestTree.document, TestTree.document, .{ .x = 0, .y = 20 }, .instant);
+    try expectPlace(&f, contents, -40, -520);
+    try testing.expectEqual(@as(f64, 0), f.layout.layoutBox(TestTree.document, .{ .id = contents }).?.offset.y);
+    // Back, and a box that does not scroll.
+    scroll(&f, inner, -5, 0);
+    try expectAt(&f, inner, 0, 0);
+    scroll(&f, contents, 5, 5);
+    try expectAt(&f, contents, 0, 0);
+    try testing.expectEqual(@as(usize, 1), f.doc().positions.count());
+}
+
+test "a box moves with the scroll containers in its containing block chain, and a point finds it where it is" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const outer = try f.tree.element(body, "div", scroller(100, 100));
+    const first = try f.tree.element(outer, "div", sized(100, 100));
+    const second = try f.tree.element(outer, "div", sized(100, 300));
+    const absolute = try f.tree.element(second, "div", placed(.absolute, 60, 50));
+    const fixed = try f.tree.element(second, "div", placed(.fixed, 70, 80));
+    try f.start();
+    scroll(&f, outer, 0, 90);
+    try expectPlace(&f, second, 0, 10);
+    try expectPlace(&f, absolute, 60, 50);
+    try expectPlace(&f, fixed, 70, 80);
+    const cases = [_]struct { f64, f64, u64 }{ .{ 5, 5, first }, .{ 5, 15, second }, .{ 62, 52, absolute }, .{ 72, 82, fixed } };
+    for (cases) |case| {
+        const hits = try f.layout.hitTest(TestTree.document, .{ .x = case[0], .y = case[1] }, .pointer, testing.allocator);
+        defer testing.allocator.free(hits);
+        try testing.expectEqual(case[2], hits[0].id);
+    }
+    // What the box does not show is not there: its contents go on to 310.
+    const outside = try f.layout.hitTest(TestTree.document, .{ .x = 5, .y = 105 }, .pointer, testing.allocator);
+    defer testing.allocator.free(outside);
+    for (outside) |hit| try testing.expect(hit.id != second);
+    // With the box positioned, it holds the absolutely positioned one.
+    f.tree.at(outer).style.position = .relative;
+    f.restyled(outer);
+    try expectPlace(&f, absolute, 60, -40);
+    try expectPlace(&f, fixed, 70, 80);
+}
+
+test "clipAround gives the boxes that show only a part of a node, the nearest first" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const spacer = try f.tree.element(body, "div", sized(10, 30));
+    var style = scroller(200, 100);
+    style.border = .{ 1, 2, 3, 4 };
+    style.position = .relative;
+    const outer = try f.tree.element(body, "div", style);
+    const plain = try f.tree.element(outer, "div", sized(100, 400));
+    var clip = sized(50, 60);
+    clip.overflow_x = .clip;
+    const middle = try f.tree.element(plain, "div", clip);
+    const node = try f.tree.element(middle, "div", sized(500, 500));
+    const absolute = try f.tree.element(middle, "div", placed(.absolute, 60, 50));
+    const fixed = try f.tree.element(middle, "div", placed(.fixed, 70, 80));
+    try f.start();
+    scroll(&f, outer, 0, 20);
+    const near = clipOf(&f, node, 0) orelse return error.NoClip;
+    // It is 4 right of the border's place, and 1 below, 20 up; down it lets all out.
+    try testing.expectEqual(platform.Clip{ .node = .{ .id = middle }, .left = 4, .top = -std.math.inf(f64), .right = 54, .bottom = std.math.inf(f64), .scroll_container = false }, near);
+    const around = clipOf(&f, middle, 0) orelse return error.NoClip;
+    try testing.expectEqual(platform.Clip{ .node = .{ .id = outer }, .left = 4, .top = 31, .right = 204, .bottom = 131, .scroll_container = true }, around);
+    try testing.expectEqual(around, clipOf(&f, absolute, 0).?);
+    // The viewport ends it, and so does the box that is asked to.
+    const none: ?platform.Clip = null;
+    try testing.expectEqual(none, clipOf(&f, outer, 0));
+    try testing.expectEqual(none, clipOf(&f, fixed, 0));
+    try testing.expectEqual(none, clipOf(&f, middle, outer));
+    try testing.expectEqual(none, clipOf(&f, node, middle));
+    try testing.expectEqual(none, clipOf(&f, spacer, 0));
+}
+
+test "a position is kept while its element is in the document, and moved by a layout that leaves less to scroll" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const wrapper = try f.tree.element(body, "div", test_tree.block());
+    const box = try f.tree.element(wrapper, "div", scroller(100, 100));
+    const contents = try f.tree.element(box, "div", sized(100, 400));
+    try f.start();
+    scroll(&f, box, 0, 250);
+    // It has no box, and one that does not scroll, for a while.
+    for ([_]LayoutStyle{ test_tree.none(), sized(100, 100) }) |style| {
+        f.tree.at(box).style = style;
+        f.restyled(box);
+        try expectAt(&f, box, 0, 0);
+        f.tree.at(box).style = scroller(100, 100);
+        f.restyled(box);
+        try expectAt(&f, box, 0, 250);
+    }
+    // Less to scroll: once a layout has seen it, it is so, and it is told.
+    try testing.expectEqual(@as(u64, 0), f.tree.scrolled_by_layout);
+    f.tree.at(contents).style = sized(100, 120);
+    f.restyled(contents);
+    try expectAt(&f, box, 0, 20);
+    try testing.expectEqual(@as(u64, 1), f.tree.scrolled_by_layout);
+    f.tree.at(contents).style = sized(100, 400);
+    f.restyled(contents);
+    try expectAt(&f, box, 0, 20);
+    try testing.expectEqual(@as(u64, 1), f.tree.scrolled_by_layout);
+    // What leaves the document begins again; what goes with another does too, and a neighbour's leaving is nothing to it.
+    const other = try f.tree.element(body, "div", test_tree.block());
+    f.inserted(body, other);
+    f.tree.remove(other);
+    f.removed(body, other);
+    try expectAt(&f, box, 0, 20);
+    f.tree.remove(wrapper);
+    f.removed(body, wrapper);
+    try f.tree.insertBefore(body, wrapper, 0);
+    f.inserted(body, wrapper);
+    try expectAt(&f, box, 0, 0);
+    try testing.expectEqual(@as(usize, 0), f.doc().positions.count());
+}
+
+test "nothing is kept of a node that is no more, though nobody told of its removal" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const box = try f.tree.element(body, "div", scroller(100, 100));
+    _ = try f.tree.element(box, "div", sized(100, 400));
+    try f.start();
+    scroll(&f, box, 0, 250);
+    f.tree.remove(box);
+    f.tree.free(box);
+    f.mutated(body, .tree);
+    _ = f.layout.layoutBox(TestTree.document, .{ .id = body });
+    try testing.expectEqual(@as(usize, 0), f.doc().positions.count());
+}

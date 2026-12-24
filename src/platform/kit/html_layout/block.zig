@@ -354,11 +354,15 @@ pub const FloatContext = struct {
 
 const counts_floats = builtin.mode == .debug;
 
-/// The direction of `box`'s containing block (its parent box's; the root's
-/// is ltr).
+/// The direction of `box`'s containing block (its parent box's, past the inline
+/// boxes it is in; the root's is ltr).
 fn containerDirection(tree: *const Tree, box: *const Box) LayoutStyle.Direction {
-    if (box.parent == box_tree.none) return .ltr;
-    return tree.get(box.parent).style.direction;
+    var at = box.parent;
+    while (at != box_tree.none) : (at = tree.get(at).parent) {
+        const parent = tree.get(at);
+        if (parent.kind != .inline_box) return parent.style.direction;
+    }
+    return .ltr;
 }
 
 /// CSS Sizing 4 aspect-ratio for a non-replaced box: the content width an
@@ -384,6 +388,8 @@ fn ratioHeight(style: *const LayoutStyle, content_width: f64, extra_h: f64, extr
 pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     if (box.parent == box_tree.none) return true;
     if (box.out_of_flow != .no or box.kind == .atomic_inline) return true;
+    // An inline box, whatever its style says of a block's contents.
+    if (box.kind == .inline_box) return false;
     const style = box.style;
     if (style.display.inner != .flow) return true;
     if (style.display.box == .internal) return true;
@@ -500,10 +506,6 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     if (cacheHit(ctx, index, available, mode)) return tree.get(index).result();
     tree.layouts += 1;
     const box = tree.get(index);
-    // A block-level or atomic box has no fragments: an inline box an
-    // earlier layout gave some is a block now (block-in-inline).
-    tree.fragment_garbage += box.fragment_count;
-    box.fragment_count = 0;
     const style = box.style;
     if (style.direction == .rtl and !tree.has_rtl) try tree.keepLefts(ctx.allocator);
     const cb_width = available.width;
@@ -597,9 +599,9 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     const shares = !bfc and available.floats != null;
     const floats_before = if (shares) available.floats.?.count else 0;
     const definite_height = if (specified_height orelse ratio_height) |h| style_mod.clamp(h, style.min_height, style.max_height, height_basis, extra_v) else null;
-    // An anonymous box is ignored by a percentage in it, as an inline box
-    // around a block is (CSS 2 9.2.1.1): it is of what they are in.
-    const ignored = box.kind == .anonymous_block or box.flags.promoted;
+    // An anonymous box is ignored by a percentage in it (CSS 2 9.2.1.1): it
+    // is of what the box is in.
+    const ignored = box.kind == .anonymous_block;
     const child_available: Available = .{
         .width = content_width,
         .height = if (ignored) available.height else definite_height,
@@ -626,13 +628,18 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     const may_collapse_through = !top_separated and zero_height and frame_v == 0;
     box.baseline = std.math.nan(f64);
 
+    // Its last line's end, where a block in an inline box comes after it.
+    var lines_end: ?f64 = null;
     if (box.replaced != .no) {
         content_height = replaced_height.?;
     } else if (hasOnlyInlineChildren(tree, index)) {
-        const lines = try inline_layout.layout(ctx, index, content_width, child_available);
+        const lines = try inline_layout.layout(ctx, index, content_width, child_available, top_separated, &result.top);
         content_height = lines.height;
         if (lines.first_baseline) |b| box.baseline = border[top] + box.padding[top] + b;
-        if (!lines.has_lines and style.line_if_empty) {
+        if (lines.flow) |flow| {
+            content_height = endFlow(flow, bottom_separated, may_collapse_through, &result);
+            lines_end = lines.lines_end;
+        } else if (!lines.has_lines and style.line_if_empty) {
             // An empty editing host keeps one line, the strut's (its
             // out-of-flow children are no content): Blink's
             // LayoutBlock::HasLineIfEmpty; Gecko and WebKit give an empty
@@ -650,18 +657,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         }
     } else {
         const flow = try layoutBlockChildren(ctx, index, child_available, top_separated, &result.top);
-        content_height = flow.end;
-        const through = flow.collapses_through and may_collapse_through;
-        if (!bottom_separated or through) {
-            result.bottom = result.bottom.join(flow.trailing);
-        } else {
-            content_height += flow.trailing.sum();
-        }
-        content_height = @max(0, content_height);
-        if (through) {
-            result.collapses_through = true;
-            result.bottom = result.bottom.join(result.top);
-        }
+        content_height = endFlow(flow, bottom_separated, may_collapse_through, &result);
         box.baseline = if (flow.first_baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
     }
     // Where the content ends in the flow, whatever height the box gets.
@@ -687,7 +683,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
     // root - each at least its normal size.
     if (quirkFill(ctx, index, available)) |fill| content_height = @max(content_height, fill - frame_v);
-    try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) content_end else null);
+    try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) .{ .all = content_end, .lines = lines_end orelse content_end } else null);
     box.height = content_height + frame_v;
     if (box.height > 0 or frame_v > 0) result.collapses_through = false;
     box.flags.placed_floats = shares and available.floats.?.count > floats_before;
@@ -767,7 +763,24 @@ fn rootFill(ctx: *const Context, box: *const Box) ?f64 {
     return ctx.viewport.height - box.margin[top] - box.margin[bottom];
 }
 
-const FlowResult = struct {
+/// What the end of the blocks in a box gives it: how high its content is, and
+/// the margins that are its own too.
+fn endFlow(flow: FlowResult, bottom_separated: bool, may_collapse_through: bool, result: *Result) f64 {
+    var height = flow.end;
+    const through = flow.collapses_through and may_collapse_through;
+    if (!bottom_separated or through) {
+        result.bottom = result.bottom.join(flow.trailing);
+    } else {
+        height += flow.trailing.sum();
+    }
+    if (through) {
+        result.collapses_through = true;
+        result.bottom = result.bottom.join(result.top);
+    }
+    return @max(0, height);
+}
+
+pub const FlowResult = struct {
     /// Where the last in-flow child's bottom border edge is (or 0), from the
     /// content box's top.
     end: f64,
@@ -778,6 +791,34 @@ const FlowResult = struct {
     first_baseline: ?f64,
 };
 
+/// How far the blocks of a box, one below the other, have come (CSS 2 9.4.1).
+pub const Stack = struct {
+    /// Where the last one with content ends, from the content box's top.
+    cursor: f64 = 0,
+    /// The margins below that, and those of the ones after it that collapse
+    /// through.
+    pending: Strut = .{},
+    /// Nothing is above but margins, which are the box's own.
+    at_top: bool,
+    collapses_through: bool = true,
+    first_baseline: ?f64 = null,
+    /// `margin-trim: block-start` of the first ones is not done.
+    trimming_start: bool = false,
+    /// The last one placed collapses through.
+    last_collapsed: bool = false,
+
+    /// Where what comes next begins, if it has no margin.
+    pub fn next(self: Stack) f64 {
+        return self.cursor + self.pending.sum();
+    }
+
+    pub fn finish(self: Stack) FlowResult {
+        // A box collapsed through at the top keeps its strut with the
+        // parent's top: nothing trails.
+        return .{ .end = self.cursor, .trailing = if (self.at_top) .{} else self.pending, .collapses_through = self.collapses_through, .first_baseline = self.first_baseline };
+    }
+};
+
 /// Lay out the block-level children of `index` (CSS 2 9.4.1): stacked
 /// from the content box's top, their adjoining margins collapsed. When the
 /// box's top is not separated from its first child's, the first child's
@@ -786,12 +827,7 @@ const FlowResult = struct {
 fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_separated: bool, parent_top: *Strut) Allocator.Error!FlowResult {
     const tree = ctx.tree;
     const trim = tree.get(index).style;
-    var cursor: f64 = 0;
-    var pending: Strut = .{};
-    var at_top = !top_separated;
-    var collapses_through = true;
-    var first_baseline: ?f64 = null;
-    var trimming_start = trim.margin_trim_block_start;
+    var stack: Stack = .{ .at_top = !top_separated, .trimming_start = trim.margin_trim_block_start };
     // The self-collapsing children after the last child with content: where
     // margin-trim block-end puts them when it discards their margins.
     var trailing_through: std.ArrayList(Index) = .empty;
@@ -800,10 +836,9 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
     while (it.next()) |child| {
         const c = tree.get(child);
         if (c.out_of_flow != .no) {
-            try layoutOutOfFlow(ctx, child, index, available, cursor + pending.sum());
+            try layoutOutOfFlow(ctx, child, index, available, stack.next());
             continue;
         }
-        var shift: f64 = 0;
         // A child that did not change, offered what it was offered, with no
         // float in its context: what it answered (cacheHit's test, the
         // common case of a parent laid out again around one changed child -
@@ -812,104 +847,135 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
         const hit = no_floats and quickHit(ctx, c, available);
         // Its place alone when nothing collapses or trims around it: below
         // the content so far and the margins pending, as the general steps
-        // below would put it.
-        if (hit and !at_top and !trimming_start and !c.flags.collapses_through and c.style.clear == .none) {
+        // of `settle` would put it.
+        if (hit and !stack.at_top and !stack.trimming_start and !c.flags.collapses_through and c.style.clear == .none) {
             const own_top = c.cache.top;
             c.x = c.margin[left];
-            c.y = cursor + pending.join(own_top).sum();
+            c.y = stack.cursor + stack.pending.join(own_top).sum();
             trailing_through.clearRetainingCapacity();
-            if (first_baseline == null) {
-                if (c.baselineOrNull()) |b| first_baseline = c.y + b;
+            if (stack.first_baseline == null) {
+                if (c.baselineOrNull()) |b| stack.first_baseline = c.y + b;
             }
-            collapses_through = false;
-            cursor = c.y + c.height;
-            pending = c.cache.bottom;
+            stack.collapses_through = false;
+            stack.cursor = c.y + c.height;
+            stack.pending = c.cache.bottom;
             continue;
         }
-        var r = if (hit) c.result() else blk: {
-            // The child's border-box top as its margins would put it, for
-            // the floats beside it (its own collapse may move it later).
-            const estimated = cursor + pending.join(Strut.of(style_mod.resolveOr(c.style.margin[top], available.width, 0))).sum();
-            var child_available = available;
-            child_available.bfc_y = available.bfc_y + estimated;
-            // CSS 2 9.5: a box that establishes a formatting context does
-            // not overlap the floats beside it: its room shrinks to the band.
-            if (available.floats) |floats| if (floats.count > 0 and establishesBfc(tree, c)) {
-                const l, const r = floats.band(child_available.bfc_y, child_available.bfc_y + 1, available.bfc_x, available.bfc_x + available.width);
-                shift = l - available.bfc_x;
-                child_available.width = @max(0, r - l);
-                child_available.bfc_x = l;
-            };
-            break :blk try layoutBlockLevel(ctx, child, child_available, .normal);
-        };
-        // CSS Box 4 3.3.1 margin-trim: block-start discards the first
-        // block-level child's block-start margin and every margin collapsed
-        // with it - its strut; a self-collapsing child's bottom collapses
-        // with its top, and the next child's top with both, so the trim goes
-        // on through a run of self-collapsing children to the first child
-        // with content.
-        if (trimming_start) {
-            r.top = .{};
-            if (r.collapses_through) r.bottom = .{} else trimming_start = false;
-        }
-        const cb = tree.get(child);
-        cb.x = cb.margin[left] + shift;
-        // CSS 2 9.5.2: clearance puts the border box below the floats it
-        // clears; the margins above it then do not collapse with it.
-        if (c.style.clear != .none) if (available.floats) |floats| if (floats.clearance(c.style.clear)) |bottom_edge| {
-            const clear_y = bottom_edge - available.bfc_y;
-            if (cursor + pending.join(r.top).sum() < clear_y) {
-                cb.y = clear_y;
-                at_top = false;
-                collapses_through = false;
-                cursor = cb.y + cb.height;
-                pending = r.bottom;
-                trailing_through.clearRetainingCapacity();
-                continue;
-            }
-        };
-        if (r.collapses_through) {
-            const through = r.top.join(r.bottom);
-            if (at_top) {
-                parent_top.* = parent_top.join(through);
-                cb.y = 0;
-            } else {
-                // Placed as if it had a bottom border (8.3.1).
-                cb.y = cursor + pending.join(r.top).sum();
-                pending = pending.join(through);
-            }
-            if (trim.margin_trim_block_end) try trailing_through.append(ctx.allocator, child);
-            continue;
-        }
-        trailing_through.clearRetainingCapacity();
-        if (at_top) {
-            parent_top.* = parent_top.join(r.top);
-            cb.y = 0;
+        // A copy: `stack` stays out of memory in this loop, whose other steps
+        // are few.
+        const before = stack;
+        if (hit) {
+            stack = settle(tree, child, c.result(), 0, available, parent_top, before);
         } else {
-            cb.y = cursor + pending.join(r.top).sum();
+            const offer = offerOf(tree, child, available, before);
+            const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
+            stack = settle(tree, child, result, offer.shift, available, parent_top, before);
         }
-        if (first_baseline == null) {
-            if (cb.baselineOrNull()) |b| first_baseline = cb.y + b;
-        }
-        at_top = false;
-        collapses_through = false;
-        cursor = cb.y + cb.height;
-        pending = r.bottom;
+        if (!stack.last_collapsed) trailing_through.clearRetainingCapacity() else if (trim.margin_trim_block_end) try trailing_through.append(ctx.allocator, child);
     }
-    // A box collapsed through at the top keeps its strut with the parent's
-    // top: nothing trails.
-    if (at_top) pending = .{};
     // margin-trim block-end: the last block-level child's block-end margin
     // and those collapsed with it - what trails, the self-collapsing
     // children's margins too - are discarded (3.3.1): those children sit at
     // the last content edge.
     if (trim.margin_trim_block_end) {
-        pending = .{};
-        if (!at_top) for (trailing_through.items) |t| {
-            tree.get(t).y = cursor;
+        stack.pending = .{};
+        if (!stack.at_top) for (trailing_through.items) |t| {
+            tree.get(t).y = stack.cursor;
         };
     }
-    return .{ .end = cursor, .trailing = pending, .collapses_through = collapses_through, .first_baseline = first_baseline };
+    return stack.finish();
+}
+
+/// `offerOf`, the layout and `settle` of a block that is no child of the box
+/// that lays it out: one in an inline box (inline.zig). (`layoutBlockChildren`
+/// takes the steps itself: a page nests blocks a thousand deep, and each
+/// function between two of them has a frame there.)
+pub fn placeChild(ctx: *Context, child: Index, available: Available, parent_top: *Strut, before: Stack) Allocator.Error!Stack {
+    const offer = offerOf(ctx.tree, child, available, before);
+    const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
+    return settle(ctx.tree, child, result, offer.shift, available, parent_top, before);
+}
+
+/// What block-level `child` is laid out in below what `before` has, and how far
+/// to the right of the content box's left side that is.
+fn offerOf(tree: *const Tree, child: Index, available: Available, before: Stack) struct { available: Available, shift: f64 } {
+    const c = tree.get(child);
+    // The child's border-box top as its margins would put it, for the floats
+    // beside it (its own collapse may move it later).
+    const estimated = before.cursor + before.pending.join(Strut.of(style_mod.resolveOr(c.style.margin[top], available.width, 0))).sum();
+    var offered = available;
+    offered.bfc_y = available.bfc_y + estimated;
+    // CSS 2 9.5: a box that establishes a formatting context does not overlap
+    // the floats beside it: its room shrinks to the band.
+    if (available.floats) |floats| if (floats.count > 0 and establishesBfc(tree, c)) {
+        const l, const r = floats.band(offered.bfc_y, offered.bfc_y + 1, available.bfc_x, available.bfc_x + available.width);
+        offered.width = @max(0, r - l);
+        offered.bfc_x = l;
+        return .{ .available = offered, .shift = l - available.bfc_x };
+    };
+    return .{ .available = offered, .shift = 0 };
+}
+
+/// Put block-level `child`, which its layout answered `result` for, below what
+/// `before` has, its top margin collapsed with those above it (8.3.1); at the
+/// top of a box that has nothing to separate them they join `parent_top`, the
+/// box's own. What there is with it.
+fn settle(tree: *Tree, child: Index, result: Result, shift: f64, available: Available, parent_top: *Strut, before: Stack) Stack {
+    var stack = before;
+    stack.last_collapsed = false;
+    var r = result;
+    // CSS Box 4 3.3.1 margin-trim: block-start discards the first
+    // block-level child's block-start margin and every margin collapsed
+    // with it - its strut; a self-collapsing child's bottom collapses
+    // with its top, and the next child's top with both, so the trim goes
+    // on through a run of self-collapsing children to the first child
+    // with content.
+    if (stack.trimming_start) {
+        r.top = .{};
+        if (r.collapses_through) r.bottom = .{} else stack.trimming_start = false;
+    }
+    const cb = tree.get(child);
+    cb.x = cb.margin[left] + shift;
+    // CSS 2 9.5.2: clearance puts the border box below the floats it
+    // clears; the margins above it then do not collapse with it.
+    if (cb.style.clear != .none) if (available.floats) |floats| if (floats.clearance(cb.style.clear)) |bottom_edge| {
+        const clear_y = bottom_edge - available.bfc_y;
+        if (stack.cursor + stack.pending.join(r.top).sum() < clear_y) {
+            cb.y = clear_y;
+            stack.at_top = false;
+            stack.collapses_through = false;
+            stack.cursor = cb.y + cb.height;
+            stack.pending = r.bottom;
+            return stack;
+        }
+    };
+    if (r.collapses_through) {
+        const through = r.top.join(r.bottom);
+        if (stack.at_top) {
+            parent_top.* = parent_top.join(through);
+            cb.y = 0;
+        } else {
+            // Placed as if it had a bottom border (8.3.1).
+            cb.y = stack.cursor + stack.pending.join(r.top).sum();
+            stack.pending = stack.pending.join(through);
+        }
+        stack.last_collapsed = true;
+        return stack;
+    }
+    if (stack.at_top) {
+        parent_top.* = parent_top.join(r.top);
+        cb.y = 0;
+    } else {
+        cb.y = stack.cursor + stack.pending.join(r.top).sum();
+    }
+    if (stack.first_baseline == null) {
+        if (cb.baselineOrNull()) |b| stack.first_baseline = cb.y + b;
+    }
+    stack.at_top = false;
+    stack.collapses_through = false;
+    stack.cursor = cb.y + cb.height;
+    stack.pending = r.bottom;
+    return stack;
 }
 
 /// A float or an absolutely positioned child of block container `parent`,
