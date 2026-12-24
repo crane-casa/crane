@@ -1,5 +1,6 @@
 //! Lane bind621 (GitHub #1042): a style sheet's rules, made from where each stands in its text (src/dom/style/sheet_text.zig), are the ones that the
-//! tokens of the whole text make (`rules.parseSheetSource`, which DevTools reads a sheet by).
+//! tokens of the whole text make (`rules.parseSheetSource`, which DevTools reads a sheet by). So are those of a longer one, whose declarations are read
+//! when something asks for them (GitHub #1080).
 const std = @import("std");
 const testing = std.testing;
 const dom = @import("dom");
@@ -8,10 +9,18 @@ const css = dom.style.css;
 const Rule = rules.Rule;
 const sweep = @import("root").poisoning.checkAllAllocationFailures;
 
-const Options = struct { user_agent: bool = false, quirks: bool = false };
+const Options = struct { user_agent: bool = false, quirks: bool = false, late: bool = false };
 
-/// The rules of `text` both ways, held beside each other.
-fn bothWays(allocator: std.mem.Allocator, text: []const u8, options: Options) !void {
+/// `text` and white space behind it: as long as a sheet whose declarations are read late.
+fn long(allocator: std.mem.Allocator, text: []const u8) ![]u8 {
+    const space: [4096]u8 = @splat(' ');
+    return std.mem.concat(allocator, u8, &.{ text, &space });
+}
+
+/// The rules of `short` both ways, held beside each other.
+fn bothWays(allocator: std.mem.Allocator, short: []const u8, options: Options) !void {
+    const text = if (options.late) try long(allocator, short) else short;
+    defer if (options.late) allocator.free(text);
     const build: rules.BuildOptions = .{ .parse = .{ .allocator = allocator, .user_agent = options.user_agent, .quirks = options.quirks } };
     var made: std.ArrayList(*Rule) = .empty;
     defer free(allocator, &made);
@@ -20,7 +29,9 @@ fn bothWays(allocator: std.mem.Allocator, text: []const u8, options: Options) !v
         for (imports.items) |slot| if (slot) |rule| rule.unref();
         imports.deinit(allocator);
     }
-    try rules.parseSheet(build, text, &made, &imports);
+    if (options.late) {
+        _ = try rules.readSheet(build, text, .borrowed, &made, &imports);
+    } else try rules.parseSheet(build, text, &made, &imports);
     var read: std.ArrayList(*Rule) = .empty;
     defer free(allocator, &read);
     allocator.free(try rules.parseSheetSource(build, text, &read));
@@ -139,7 +150,7 @@ const texts = [_][]const u8{
 };
 
 test "a sheet's rules are the ones that its tokens make, whatever it holds" {
-    for (texts) |text| for ([_]Options{ .{}, .{ .quirks = true } }) |options| try bothWays(testing.allocator, text, options);
+    for (texts) |text| for ([_]Options{ .{}, .{ .quirks = true }, .{ .late = true } }) |options| try bothWays(testing.allocator, text, options);
 }
 
 test "the user agent's sheets are made as their tokens make them" {
@@ -168,6 +179,7 @@ test "whatever is put together of a sheet's parts, its rules are the ones that i
         text.clearRetainingCapacity();
         for (0..r.uintLessThan(usize, 28)) |_| try text.appendSlice(testing.allocator, parts[r.uintLessThan(usize, parts.len)]);
         try bothWays(testing.allocator, text.items, .{});
+        try bothWays(testing.allocator, text.items, .{ .late = true });
         if (std.mem.indexOfScalar(u8, text.items, '{') != null) made += 1;
     }
     try testing.expect(made > 3_000);
@@ -190,6 +202,7 @@ test "a rule past the most blocks that are open at once goes as its tokens say" 
             const text = try nested(testing.allocator, openings, depth, inner);
             defer testing.allocator.free(text);
             try bothWays(testing.allocator, text, .{});
+            try bothWays(testing.allocator, text, .{ .late = true });
         };
     }
 }
@@ -198,6 +211,25 @@ fn swept(allocator: std.mem.Allocator, text: []const u8) !void {
     var made: std.ArrayList(*Rule) = .empty;
     defer free(allocator, &made);
     try rules.parseSheet(.{ .parse = .{ .allocator = allocator } }, text, &made, null);
+}
+
+fn askAll(list: []const *Rule) !void {
+    for (list) |rule| {
+        if (try rule.block()) |block| try testing.expect(!block.kind.unread);
+        if (rule.children()) |children| try askAll(children.items);
+    }
+}
+
+/// `swept` of a text whose declarations are read late, and then read.
+fn sweptLate(allocator: std.mem.Allocator, text: []const u8, given: bool) !void {
+    var made: std.ArrayList(*Rule) = .empty;
+    defer free(allocator, &made);
+    const own = if (given) try allocator.dupe(u8, text) else text;
+    var is_mine = given;
+    defer if (is_mine) allocator.free(own);
+    const asks = try rules.readSheet(.{ .parse = .{ .allocator = allocator } }, own, if (given) .given else .borrowed, &made, null);
+    if (given) is_mine = !asks.has_text;
+    try askAll(made.items);
 }
 
 test "a selector of more brackets than blocks may be open is no rule, and an @import may come behind it" {
@@ -218,5 +250,105 @@ test "a sheet whose reading runs out of memory anywhere keeps none of it" {
         "@media print{.a{color:var(--x)}@layer l{b{top:0}}color:red}@import 'x';",
         "a{color:red;&:hover{top:0}left:0;@media all{right:0;b{top:0}}c{width:1px\\9;top:0}}",
         "@namespace s url(t);s|a:not(.b){speak:none;--x:1;--y:{}}.c::nope{top:0}.d:nope{top:0}",
-    }) |text| try sweep("bind621_sheet_text_test", swept, .{text});
+    }) |text| {
+        try sweep("bind621_sheet_text_test", swept, .{text});
+        const longer = try long(testing.allocator, text);
+        defer testing.allocator.free(longer);
+        try sweep("bind621_sheet_text_test", sweptLate, .{ longer, false });
+        try sweep("bind621_sheet_text_test", sweptLate, .{ longer, true });
+    }
+}
+
+test "the declarations stay in the text where that alone tells their end, and what they load, and only in a long sheet" {
+    for ([_]struct { bool, []const u8 }{
+        .{ true, "a{color:red}" },
+        .{ true, "a{color:rgb(1,2,3);width:calc((1px + 2px)*3);grid-template-columns:[x] 1fr}" },
+        .{ true, "a{content:'}';font-family:\"a;{\"}" },
+        .{ true, "a{/* } */top:0;/* { */}" },
+        .{ true, "a{color:var(--x);--y:1 / 2;top:0!important;colour:red;:x}" },
+        .{ true, "a:not(.b)>c{top:0}" },
+        // Nothing to read.
+        .{ false, "a{}" },
+        // A rule in it, or a part of one.
+        .{ false, "a{top:0;b{left:0}}" },
+        .{ false, "a{--x:{y}}" },
+        .{ false, "a{@media all{top:0}}" },
+        .{ false, "a{@nope;top:0}" },
+        // What loads something.
+        .{ false, "a{background:url(b.png)}" },
+        .{ false, "a{background:URL( 'b.png' )}" },
+        .{ false, "a{background:image-set('b.png' 1x)}" },
+        .{ false, "a{background:-webkit-image-set('b.png' 1x)}" },
+        .{ false, "a{--x:src('b.png')}" },
+        .{ false, "a{content:counter(x) 'y'}" },
+        // Only the tokens tell its end.
+        .{ false, "a{width:1px\\9}" },
+        .{ false, "a{top:0" },
+        .{ false, "a{color:rgb(1,2,3}" },
+        .{ false, "a{x:[(])}" },
+        .{ false, "a{x:)}" },
+        .{ false, "a{content:'b}" },
+        .{ false, "a{/* top:0}" },
+    }) |row| for (0..34) |before| {
+        const late, const text = row;
+        errdefer std.debug.print("{s}, {d} behind the start\n", .{ text, before });
+        const space: [34]u8 = @splat(' ');
+        const brace = std.mem.indexOfScalar(u8, text, '{').? + 1;
+        const moved = try std.mem.concat(testing.allocator, u8, &.{ text[0..brace], if (text[brace] == '}') "" else space[0..before], text[brace..] });
+        defer testing.allocator.free(moved);
+        const longer = try long(testing.allocator, moved);
+        defer testing.allocator.free(longer);
+        for ([_][]const u8{ longer, moved }) |sheet| {
+            var made: std.ArrayList(*Rule) = .empty;
+            defer free(testing.allocator, &made);
+            _ = try rules.readSheet(.{ .parse = .{ .allocator = testing.allocator } }, sheet, .borrowed, &made, null);
+            // (One that has no end takes the white space behind it for its own.)
+            if (made.items.len == 0) continue;
+            try testing.expectEqual(late and sheet.len >= 4096, made.items[0].blockPlace().?.kind.unread);
+        }
+    };
+}
+
+test "what may animate says so before it is read" {
+    for ([_]struct { bool, []const u8 }{
+        .{ true, "transition:all 1s" },
+        .{ true, "color:red;-WEBKIT-Animation: spin 1s" },
+        .{ true, "animation-name:var(--x)" },
+        .{ true, "all:unset" },
+        .{ true, "color:red;ALL : initial" },
+        .{ false, "color:red;position:relative" },
+        .{ false, "transform:none;font-size:small;content:'x'" },
+        .{ false, "--all-of-it:1;x-all:2;overflow:scroll" },
+        .{ false, "" },
+    }) |row| for (0..34) |before| {
+        errdefer std.debug.print("{s}, {d} behind the start\n", .{ row[1], before });
+        const space: [34]u8 = @splat(' ');
+        const text = try std.mem.concat(testing.allocator, u8, &.{ space[0..before], row[1] });
+        defer testing.allocator.free(text);
+        try testing.expectEqual(row[0], css.block_text.mayAnimate(text));
+    };
+}
+
+test "a sheet gives its text to its rules, and the last that is read gives it back" {
+    const SheetRecord = dom.style.SheetRecord;
+    const longer = try long(testing.allocator, ".a{color:red}.b{top:0}@media all{.c{left:0}}.d{background:url(e.png)}");
+    defer testing.allocator.free(longer);
+    const sheet = try SheetRecord.create(testing.allocator, longer, .{});
+    const text = sheet.text.?.ptr;
+    const list = try sheet.rulesWith(.{ .allocator = testing.allocator });
+    try testing.expect(sheet.text == null);
+    const first, const second, const third = .{ list.items[0], list.items[1], list.items[2].children().?.items[0] };
+    try testing.expect(first.data.style.source.?.text.ptr == text and first.data.style.source.?.refs == 3);
+    try testing.expect(list.items[3].data.style.source == null);
+    // What it loads and animates is known with nothing read.
+    try testing.expect(sheet.mayLoad() and !sheet.mayAnimate());
+    _ = try first.block();
+    _ = try first.block();
+    try testing.expect(first.data.style.source == null and second.data.style.source.?.refs == 2);
+    // One that is held stays when the sheet goes, and the text with it.
+    third.ref();
+    defer third.unref();
+    sheet.unref();
+    try testing.expect(third.data.style.source.?.refs == 1);
+    try testing.expectEqual(@as(usize, 1), (try third.block()).?.length());
 }

@@ -296,7 +296,7 @@ pub fn replaceRules(object: *runtime.Instance, record: *SheetRecord, text: []con
         for (new_rules.items) |r| r.unref();
         new_rules.deinit(record.allocator);
     }
-    const asks = try rules_mod.readSheet(.{ .parse = context.options() }, text, &new_rules, null);
+    const asks = try rules_mod.readSheet(.{ .parse = context.options() }, text, .borrowed, &new_rules, null);
     var i: usize = 0;
     while (i < new_rules.items.len) {
         if (new_rules.items[i].kind() == .import) {

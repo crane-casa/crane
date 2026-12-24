@@ -817,7 +817,8 @@ pub fn ruleMayHaveResources(rule: *@import("rules.zig").Rule) bool {
     if (rule.data == .import) if (rule.data.import.child) |child| {
         if (sheetMayHaveResources(child)) return true;
     };
-    if (rule.block()) |block| for (block.entries.items) |entry| switch (entry) {
+    // (One whose declarations are in the sheet's text still loads nothing: css.block_text.laterEnd.)
+    if (rule.blockPlace()) |block| for (block.entries.items) |entry| switch (entry) {
         .typed => |declaration| switch (declaration.value) {
             .value => |value| switch (value) {
                 .text => |text| if (mayHaveResources(text.bytes)) return true,

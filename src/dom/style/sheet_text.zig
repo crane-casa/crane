@@ -9,6 +9,9 @@
 //! - Any other selector is read by the selector parser, of its own text. A rule whose selector is invalid is dropped with nothing made for it.
 //! - What is in a group - @media, @supports, @layer, @container, @starting-style - and in a style rule (CSS Nesting 1) is read the same way.
 //! - Every other at-rule, and whatever the bytes alone do not tell, is read by its tokens (css.rules.Tokens), one thing at a time.
+//! - Of a longer sheet a style rule's declarations stay in the text until something asks for them: its first match, or script (`Later`, `readBlock`;
+//!   GitHub #1080). Blink does so for linked sheets (CSSLazyParsingState; StyleRule::Properties, core/css/style_rule.cc). WebKit had it for them too
+//!   from 2016 to 2022 (CSSDeferredParser), and Gecko reads all at once.
 //!
 //! What comes of it is what the tokens of the whole text make (`rules.parseSheetSource`): the tests hold the two beside each other, and a Debug build
 //! does for each style rule.
@@ -97,6 +100,112 @@ pub fn sheet(into: *rules.SheetBuilder, text: []const u8) Allocator.Error!void {
     }
 }
 
+/// The text of a sheet whose rules' declarations are read when something asks for them, and what they are read with (GitHub #1080). Each of those rules
+/// holds it, and gives its hold back when they are read, or when it ends: with the last one the text goes.
+pub const SheetSource = struct {
+    allocator: Allocator,
+    refs: u32 = 1,
+    text: []const u8,
+    /// The text is this one's to free: a sheet that gives its own keeps it until all of it is read.
+    owns_text: bool,
+    quirks: bool,
+    /// There was something to resolve a url with. (There is none in what is read late, and what is kept of the rest says so.)
+    resolves: bool,
+    namespaces: ?*css.namespace_map.NamespaceMap,
+    resources: ?*css.style_values.ResourceSource,
+
+    fn create(options: *const css.properties.ParseOptions, text: []const u8, given: bool) Allocator.Error!*SheetSource {
+        const a = options.allocator;
+        const self = try a.create(SheetSource);
+        errdefer a.destroy(self);
+        self.* = .{
+            .allocator = a,
+            .text = if (given) text else try a.dupe(u8, text),
+            .owns_text = !given,
+            .quirks = options.quirks,
+            .resolves = options.url_resolver != null,
+            .namespaces = options.namespaces,
+            .resources = options.resource_source,
+        };
+        if (self.namespaces) |map| map.retain();
+        if (self.resources) |source| source.ref();
+        return self;
+    }
+
+    pub fn unref(self: *SheetSource) void {
+        self.refs -= 1;
+        if (self.refs != 0) return;
+        if (self.namespaces) |map| map.release();
+        if (self.resources) |source| source.unref();
+        if (self.owns_text) self.allocator.free(self.text);
+        self.allocator.destroy(self);
+    }
+
+    fn parseOptions(self: *const SheetSource) css.properties.ParseOptions {
+        return .{
+            .allocator = self.allocator,
+            .quirks = self.quirks,
+            .url_resolver = if (self.resolves) .{ .context = self, .resolve = noUrl } else null,
+            .namespaces = self.namespaces,
+            .resource_source = self.resources,
+        };
+    }
+
+    /// css.block_text.laterEnd leaves no url in what is read late: it would stay as it is written.
+    fn noUrl(_: *const anyopaque, _: Allocator, url: []const u8) ?[]u8 {
+        if (comptime builtin.mode == .debug) std.debug.panic("a url in declarations that were read late: {s}", .{url});
+        return null;
+    }
+};
+
+/// The text of a sheet that is read, some of whose rules' declarations may stay in it (`rules.readSheet`).
+pub const Later = struct {
+    text: []const u8,
+    given: bool,
+    /// Made for the first rule that needs it. This is a hold of it.
+    source: ?*SheetSource = null,
+
+    /// The shortest text of which they do: a few rules cost less than what is kept to read them late.
+    pub const least = 4096;
+
+    /// A hold for one more rule.
+    fn hold(self: *Later, options: *const css.properties.ParseOptions) Allocator.Error!*SheetSource {
+        const source = self.source orelse made: {
+            self.source = try .create(options, self.text, self.given);
+            break :made self.source.?;
+        };
+        source.refs += 1;
+        return source;
+    }
+
+    /// All of the sheet is read: a text that was given is the rules' now, if there are any that need it. Whether it is.
+    pub fn takeText(self: *Later) bool {
+        const source = self.source orelse return false;
+        source.owns_text = true;
+        return self.given;
+    }
+
+    pub fn deinit(self: *Later) void {
+        if (self.source) |source| source.unref();
+        self.source = null;
+    }
+};
+
+/// The declarations of the style rule `rule`, which nobody asked for yet.
+pub fn readBlock(rule: *Rule) Allocator.Error!void {
+    const style = &rule.data.style;
+    const source = style.source.?;
+    var reader: Reader = undefined;
+    reader.start(source.allocator, source.text);
+    defer reader.end();
+    const options = source.parseOptions();
+    const end_of_it = try reader.declarationsAt(&options, style.from);
+    invariant.assert(end_of_it == style.to, @src());
+    style.block = try reader.declared.moveOut();
+    style.source = null;
+    source.unref();
+}
+
 const Reader = struct {
     text: []const u8,
     tokens: Tokens,
@@ -146,6 +255,19 @@ const Reader = struct {
             parsed = try selectorOf(&options, prelude) orelse return self.dropped(brace + 1);
         }
         errdefer if (parsed) |read| rules.freeSelector(a, read);
+        if (options.later) |later| if (css.block_text.laterEnd(self.text, brace + 1)) |close| if (close != brace + 1) {
+            const source = try later.hold(&options.parse);
+            const rule = self.makeLater(&options, prelude, counts, &parsed, source, brace + 1, close) catch |err| {
+                source.unref();
+                return err;
+            } orelse {
+                source.unref();
+                return .{ .dropped = close + 1 };
+            };
+            // (A rule in another is held to its tokens with that one.)
+            if (comptime builtin.mode == .debug) if (options.nesting == null) self.checkLater(&options, self.text[at .. close + 1], rule);
+            return .{ .rule = .{ .rule = rule, .end = close + 1 } };
+        };
 
         self.depth += 1;
         defer self.depth -= 1;
@@ -196,6 +318,43 @@ const Reader = struct {
         }
         if (comptime builtin.mode == .debug) if (self.depth == 1 or options.nesting == null) self.check(&options, self.text[at..inside.at], rule);
         return .{ .rule = .{ .rule = rule, .end = inside.at } };
+    }
+
+    /// `make` of a rule whose declarations stay in the text, `source`'s, from `from` to `to`. The hold of it is the rule's then.
+    fn makeLater(self: *Reader, options: *const BuildOptions, prelude: []const u8, counts: ?selector.plain.Counts, parsed: *?selector.CssomSelector, source: *SheetSource, from: usize, to: usize) Allocator.Error!?*Rule {
+        const rule = try self.make(options, prelude, counts, parsed, false) orelse return null;
+        const style = &rule.data.style;
+        style.source = source;
+        style.from = @intCast(from);
+        style.to = @intCast(to);
+        style.block.kind.unread = true;
+        return rule;
+    }
+
+    /// The declarations from `from` to the end of their block, into `declared`: where that is. There is no rule and no at-rule among them.
+    fn declarationsAt(self: *Reader, options: *const css.properties.ParseOptions, from: usize) Allocator.Error!usize {
+        var inside: BlockText = .{ .text = self.text, .at = from };
+        self.seen = .empty;
+        while (true) switch (inside.next()) {
+            .declaration => |written| try self.declared.addWritten(options.*, written, &self.seen),
+            .end => return inside.at,
+            .rule, .at_rule => invariant.fail(@src(), "a block with a rule in it is read with its sheet"),
+            .unknown => {
+                var item = try self.tokens.blockItem(inside.at, 1);
+                defer item.free(self.tokens.parser.allocator);
+                inside.at = self.tokens.end();
+                switch (item) {
+                    .declaration => |declaration| {
+                        try self.declared.appendDeclarations(options.*, &.{declaration});
+                        self.seen = self.declared.seenIn();
+                    },
+                    .nothing => {},
+                    // (Behind the brace.)
+                    .end => return inside.at - 1,
+                    .rule => invariant.fail(@src(), "a block with a rule in it is read with its sheet"),
+                }
+            },
+        };
     }
 
     /// The end of the rule whose block begins at `from`, and nothing of it kept.
@@ -280,6 +439,27 @@ const Reader = struct {
         if (made == null or !rules.same(rule, made.?)) std.debug.panic("a style rule is not what its tokens are: {s}", .{text});
     }
 
+    /// Debug: `rule`, whose declarations stay in the text, is what the tokens of `text` make, once they are read as they will be, and what is said of it
+    /// until then holds: it loads nothing, and what may animate says so. It is left as it was, and so is the heap (`check`).
+    fn checkLater(self: *const Reader, options: *const BuildOptions, text: []const u8, rule: *Rule) void {
+        const style = &rule.data.style;
+        const unread = style.block;
+        defer style.block = unread;
+        var room: [8 * 1024]u8 = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&room, options.parse.allocator);
+        var own = style.source.?.parseOptions();
+        own.allocator = first.allocator();
+        var other: Reader = undefined;
+        other.start(own.allocator, self.text);
+        defer other.end();
+        const close = other.declarationsAt(&own, style.from) catch return;
+        invariant.assert(close == style.to, @src());
+        style.block = other.declared;
+        invariant.assert(!@import("resource_loading.zig").ruleMayHaveResources(rule), @src());
+        invariant.assert(!other.declared.kind.animated or css.block_text.mayAnimate(self.text[style.from..style.to]), @src());
+        self.check(options, text, rule);
+    }
+
     /// What stands in the block of `parent` from `from` on, `first` before it: rules, and runs of declarations between them (CSS Syntax 3 5.5.5, CSS
     /// Nesting 1 5; `rules.buildChildren` of the tokens' tree). To behind the block's end.
     fn contents(self: *Reader, around: BuildOptions, parent: *Rule, from: usize, first: ?Tokens.Item) Allocator.Error!usize {
@@ -290,7 +470,7 @@ const Reader = struct {
             if (given == null) switch (inside.next()) {
                 .declaration => |written| {
                     // (Kept until the run ends, but for those of a run that goes on.)
-                    const block = if (rules.runThatGoesOn(parent)) |rule| rule.block().? else &self.declared;
+                    const block = if (rules.runThatGoesOn(parent)) |rule| rule.blockPlace().? else &self.declared;
                     try block.addWritten(options.parse, written, null);
                     continue;
                 },
@@ -326,7 +506,7 @@ const Reader = struct {
                     return inside.at;
                 },
                 .declaration => |declaration| {
-                    const block = if (rules.runThatGoesOn(parent)) |rule| rule.block().? else &self.declared;
+                    const block = if (rules.runThatGoesOn(parent)) |rule| rule.blockPlace().? else &self.declared;
                     try block.appendDeclarations(options.parse, &.{declaration});
                 },
                 .rule => |*parsed| {

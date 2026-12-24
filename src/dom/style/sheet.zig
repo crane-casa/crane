@@ -403,15 +403,17 @@ pub const SheetRecord = struct {
             for (slots.items) |slot| if (slot) |r| r.unref();
             slots.deinit(self.allocator);
         }
-        const asks = try rules_mod.readSheet(.{ .parse = sourced }, self.text orelse "", &list, &slots);
-        for (list.items) |r| r.parent_sheet = self;
-        self.rules = list;
-        self.import_slots = slots;
         // Retain raw stylesheet source text only while DevTools has adopted a
         // Browser (`titlesObserved`), so `CSS.getStyleSheetText` and source
         // line ranges work with zero memory overhead on normal pages.
-        if (!inspector_probes.titlesObserved()) {
-            if (self.text) |t| self.allocator.free(t);
+        const observed = inspector_probes.titlesObserved();
+        const asks = try rules_mod.readSheet(.{ .parse = sourced }, self.text orelse "", if (observed) .borrowed else .given, &list, &slots);
+        for (list.items) |r| r.parent_sheet = self;
+        self.rules = list;
+        self.import_slots = slots;
+        if (!observed) {
+            // (The rules have it, for what nobody asked of them yet: SheetSource.)
+            if (!asks.has_text) if (self.text) |t| self.allocator.free(t);
             self.text = null;
         }
         self.noteAsks(asks);
@@ -523,8 +525,9 @@ pub const RulesOf = union(enum) {
 pub const RuleData = struct {
     complex: *const selector.ComplexSelector,
     specificity: css.cascade.Specificity,
+    /// The rule's declarations, which may be in the sheet's text still (`declarations`).
     block: *const DeclarationBlock,
-    /// The rule's position among the sheet's rules (order of appearance).
+    /// The rule's position among the sheet's rules (order of appearance): it is `Contents.style_rules`' at that place.
     position: u32,
     /// The rule's layer, an index into `Contents.layers`; null unlayered.
     layer: ?u16,
@@ -549,6 +552,12 @@ pub const RuleData = struct {
     /// What its bucket proves of its subject compound (`Cover`): 0 when
     /// the compound is matched in full.
     cover: u8 = 0,
+
+    /// `block`, read now if nobody asked for it before: what a rule of `contents` that matches is asked for (GitHub #1080).
+    pub inline fn declarations(self: *const RuleData, contents: *const Contents) Allocator.Error!*const DeclarationBlock {
+        if (self.block.kind.unread) _ = try contents.style_rules.items[self.position].block();
+        return self.block;
+    }
 };
 
 /// Bucket coverage (lane sel667, GitHub #667, [ruling sel667-1] B2c;
@@ -1463,7 +1472,7 @@ const Compiler = struct {
     fn styleRule(self: *Compiler, rule: *Rule, condition: ?u32, layer: ?u16) Allocator.Error!void {
         const a = self.contents.allocator;
         const selectors = rule.matchingSelectors().?;
-        const block = rule.block().?;
+        const block = rule.blockPlace().?;
         try self.contents.style_rules.append(a, rule);
         const position = self.position;
         self.position += 1;

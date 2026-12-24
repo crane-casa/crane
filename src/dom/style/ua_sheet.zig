@@ -133,7 +133,7 @@ fn makeImmortal(c: *Contents) void {
     for (c.style_rules.items) |rule| {
         // Contents.style_rules contains declaration-bearing rules. Skip a
         // future unknown kind instead of dereferencing its absent block.
-        const block = rule.block() orelse {
+        const block = rule.blockPlace() orelse {
             std.debug.assert(false);
             continue;
         };
@@ -156,7 +156,7 @@ fn destroyContents(c: *Contents) void {
     for (c.style_rules.items) |rule| {
         // Contents.style_rules contains declaration-bearing rules. Skip a
         // future unknown kind instead of dereferencing its absent block.
-        const block = rule.block() orelse {
+        const block = rule.blockPlace() orelse {
             std.debug.assert(false);
             continue;
         };
@@ -234,7 +234,7 @@ test "nested UA declaration blocks immortalize and free their shared text once" 
     try std.testing.expectEqual(@as(usize, 3), contents.style_rules.items.len);
     const nested = contents.style_rules.items[2];
     try std.testing.expectEqualStrings("nested_declarations", @tagName(nested.kind()));
-    var iterator = nested.block().?.typed();
+    var iterator = nested.blockPlace().?.typed();
     var checked = false;
     while (iterator.next()) |declaration| switch (declaration.value) {
         .value => |value| if (value.sharedText()) |text| {

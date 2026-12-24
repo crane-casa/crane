@@ -128,7 +128,7 @@ pub const DeclarationBlock = struct {
     /// directly (page descriptors, font faces, font requests, animation
     /// effect blocks) never writes an element's own block, the only blocks
     /// whose hash is read; Debug builds recompute every cached hash read.
-    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "addWritten", "moveTo", "setProperty", "setSupportedProperty", "setPlain", "setPlainText", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
+    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "addWritten", "moveTo", "moveOut", "setProperty", "setSupportedProperty", "setPlain", "setPlainText", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
 
     pub const Kind = packed struct(u8) {
         /// Anchor Position 1 §6.4 limits position-try descriptors at every
@@ -146,7 +146,10 @@ pub const DeclarationBlock = struct {
         /// a change of a declaration asks of all that stand behind it, a border's
         /// seventeen of each other, begins with this (`mappingConflictAfter`).
         logical: bool = false,
-        _: u2 = 0,
+        /// A style rule's that nobody asked for yet: its declarations are in the text of its sheet still, and there are none here (dom.style.rules
+        /// `Rule.block` reads them; GitHub #1080).
+        unread: bool = false,
+        _: u1 = 0,
     };
 
     pub const Context = enum(u3) {
@@ -447,6 +450,15 @@ pub const DeclarationBlock = struct {
         self.kind.animated = false;
         self.kind.logical = false;
         self.contentChanged();
+        return moved;
+    }
+
+    /// `moveTo` memory of their own, for as many as they are.
+    pub fn moveOut(self: *DeclarationBlock) Allocator.Error!DeclarationBlock {
+        const room = try self.allocator.alloc(Entry, self.entries.items.len);
+        var moved = self.moveTo(room);
+        moved.kind.in_place = false;
+        moved.contentChanged();
         return moved;
     }
 
@@ -1195,11 +1207,13 @@ pub const DeclarationBlock = struct {
 
     /// The declarations the cascade reads: the typed ones.
     pub fn typed(self: *const DeclarationBlock) TypedIterator {
+        invariant.assert(!self.kind.unread, @src());
         return .{ .entries = self.entries.items };
     }
 
     /// The custom property declarations, in order.
     pub fn customs(self: *const DeclarationBlock) CustomIterator {
+        invariant.assert(!self.kind.unread, @src());
         return .{ .entries = if (self.custom_count == 0) &.{} else self.entries.items };
     }
 

@@ -247,6 +247,116 @@ fn find(text: []const u8, from: usize, comptime of: enum { value, prelude }) ?Fo
     }
 }
 
+/// Where the `}` is of the block whose content begins at `from`, if its declarations can be read some other time, by themselves (GitHub #1080): the end
+/// is found sixteen bytes at a time, and what a sheet has to know of its rules at once is known of these with nothing read. Null where the block has
+///
+/// - a `{`, a rule's of its own, which is matched by itself (CSS Nesting 1), or an `@`;
+/// - a function that takes a resource, url(), src() or an image-set(): what a sheet may load is asked when it is read, and a url is resolved then;
+/// - a function and a string, which a substitution may bring together as a url;
+/// - what only the tokens tell the end of: an escape outside of a string, a bracket that another's mark closes or that the `}` finds open, a string or
+///   a comment with no end.
+pub fn laterEnd(text: []const u8, from: usize) ?usize {
+    var at = from;
+    // The brackets that are open, and which of them are `[`.
+    var depth: usize = 0;
+    var squares: u64 = 0;
+    var string = false;
+    var function = false;
+    while (at < text.len) {
+        const bytes = bytesAt(text, at);
+        // `[`, `\` and `]` are `{`, `|` and `}` but for one bit; `'`, `(` and `)` stand side by side too.
+        const braces = (bytes | @as(Bytes, @splat(0x20))) -% @as(Bytes, @splat('{')) <= @as(Bytes, @splat(2));
+        const brackets = bytes -% @as(Bytes, @splat('\'')) <= @as(Bytes, @splat(2));
+        const others = (bytes == @as(Bytes, @splat('"'))) | (bytes == @as(Bytes, @splat('/'))) | (bytes == @as(Bytes, @splat('@')));
+        var found: u16 = @bitCast(braces | brackets | others);
+        var next = at + 16;
+        while (found != 0) {
+            const i = at + @ctz(found);
+            found &= found - 1;
+            switch (text[i]) {
+                '}' => return if (depth == 0 and !(string and function)) i else null,
+                '{', '\\', '@' => return null,
+                '(', '[' => |bracket| {
+                    if (depth == 64) return null;
+                    if (bracket == '[') {
+                        squares |= @as(u64, 1) << @intCast(depth);
+                    } else {
+                        if (takesResource(text[from..i])) return null;
+                        function = true;
+                    }
+                    depth += 1;
+                },
+                ')', ']' => |bracket| {
+                    if (depth == 0) return null;
+                    depth -= 1;
+                    const bit = @as(u64, 1) << @intCast(depth);
+                    if ((squares & bit != 0) != (bracket == ']')) return null;
+                    squares &= ~bit;
+                },
+                '"', '\'', '/' => |mark| {
+                    // What is in them is stepped over, in this group and in the next ones.
+                    const behind = if (mark == '/') (if (i + 1 < text.len and text[i + 1] == '*') afterComment(text, i) else continue) else afterString(text, i);
+                    next = @max(at + 16, behind orelse return null);
+                    string = string or mark != '/';
+                    const stepped = behind.? - at;
+                    if (stepped >= 16) break;
+                    found &= @as(u16, 0xffff) << @intCast(stepped);
+                },
+                // (`|`)
+                else => {},
+            }
+        }
+        at = next;
+    }
+    return null;
+}
+
+const Bytes = @Vector(16, u8);
+
+/// The sixteen bytes at `at`, with white space behind the end of the text.
+inline fn bytesAt(text: []const u8, at: usize) Bytes {
+    if (at + 16 <= text.len) return text[at..][0..16].*;
+    var last: [16]u8 = @splat(' ');
+    const rest = text[@min(at, text.len)..];
+    @memcpy(last[0..rest.len], rest);
+    return last;
+}
+
+/// Whether `before`, up to a `(`, ends with the name of a function that takes a resource, or with a longer one that ends as they do.
+fn takesResource(before: []const u8) bool {
+    if (before.len < 3) return false;
+    return switch (before[before.len - 1] | 0x20) {
+        'l' => std.ascii.endsWithIgnoreCase(before, "url"),
+        'c' => std.ascii.endsWithIgnoreCase(before, "src"),
+        't' => std.ascii.endsWithIgnoreCase(before, "image-set"),
+        else => false,
+    };
+}
+
+/// Whether a declaration in `text`, a block's, may be one of transition-* or animation-*: it has the word "transition" or "animation" in it, in any case,
+/// or the shorthand of them all, `all`.
+pub fn mayAnimate(text: []const u8) bool {
+    const animation = "animation";
+    const transition = "transition";
+    // The one has its `ni` at 1, the other its `ns` at 3, and few other words of a sheet have either.
+    var at: usize = 0;
+    while (at < text.len) : (at += 16) {
+        const first = bytesAt(text, at) | @as(Bytes, @splat(0x20));
+        const second = bytesAt(text, at + 1) | @as(Bytes, @splat(0x20));
+        var found: u16 = @bitCast(((first == @as(Bytes, @splat('n'))) & ((second == @as(Bytes, @splat('i'))) | (second == @as(Bytes, @splat('s'))))) |
+            ((first == @as(Bytes, @splat('l'))) & (second == @as(Bytes, @splat('l')))));
+        while (found != 0) {
+            const i = at + @ctz(found);
+            found &= found - 1;
+            if (i >= 1 and std.ascii.startsWithIgnoreCase(text[i - 1 ..], animation)) return true;
+            if (i >= 3 and std.ascii.startsWithIgnoreCase(text[i - 3 ..], transition)) return true;
+            // (`x-all: 1` and `overflow: all` too: it is no word that a value has often.)
+            if (i >= 1 and std.ascii.startsWithIgnoreCase(text[i - 1 ..], "all") and (i == 1 or marks[text[i - 2]] != .name) and (i + 2 == text.len or marks[text[i + 2]] != .name)) return true;
+        }
+    }
+    return false;
+}
+
 /// Whether the `(` at `paren` opens a url that is one token ("consume a url token"), and where that ends. (`url("a")` is a function with a string.)
 fn urlAt(text: []const u8, paren: usize) union(enum) { no, unknown, ends: usize } {
     if (paren < 3 or !std.ascii.eqlIgnoreCase(text[paren - 3 .. paren], "url")) return .no;

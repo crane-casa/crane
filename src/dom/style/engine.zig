@@ -6971,7 +6971,7 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         if (rule.starting and !res.starting) continue;
         if (found.has(name)) {
             // Not matched here: another element of the path may need it.
-            if (recording and (std.mem.eql(u8, name, "marker") or declaresContent(rule.block))) try noteGeneratedStep(res, rule, rule.scope == null);
+            if (recording and (std.mem.eql(u8, name, "marker") or declaresContent(try rule.declarations(contents)))) try noteGeneratedStep(res, rule, rule.scope == null);
             continue;
         }
         // ::before and ::after only from a rule that declares `content`:
@@ -6980,7 +6980,7 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
         // ElementRuleCollector::DidMatchRule sets no HasPseudoElementStyle
         // bit for such a rule (`*::before { box-sizing: border-box }` would
         // otherwise give every element both).
-        if (!std.mem.eql(u8, name, "marker") and !declaresContent(rule.block)) continue;
+        if (!std.mem.eql(u8, name, "marker") and !declaresContent(try rule.declarations(contents))) continue;
         if (recording) matcher.matcher.state_reads.?.beyond_path = false;
         const holds = rule.scope != null or matcher.matchesCandidate(node, rule.complex, name);
         if (recording) {
@@ -7065,7 +7065,7 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
         source.scope_proximity = proximity;
         if (rule.layer) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
         if (rule.starting) res.starting_matched = true;
-        try res.matched.append(res.allocator, .{ .block = rule.block, .source = source });
+        try res.matched.append(res.allocator, .{ .block = try rule.declarations(contents), .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, active_sheet.record);
         if (res.container_probe) |probe| if (probe.pending) {
             probe.hit = true;
@@ -7124,7 +7124,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
         source.scope_proximity = proximity;
         if (rule.layer) |l| source.layer = active_sheet.layer_order[l] else if (active_sheet.import_layer) |l| source.layer = l;
         if (rule.starting) res.starting_matched = true;
-        try res.matched.append(res.allocator, .{ .block = rule.block, .source = source });
+        try res.matched.append(res.allocator, .{ .block = try rule.declarations(contents), .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, active_sheet.record);
         if (res.container_probe) |probe| if (probe.pending) {
             probe.hit = true;
@@ -7237,7 +7237,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
         } else if (!matcher.matchesCandidate(node, rule.complex, pseudo)) continue;
         const source = ruleSource(rule, base, active_sheet, specificity, proximity);
         if (rule.starting) res.starting_matched = true;
-        try res.matched.append(res.allocator, .{ .block = rule.block, .source = source });
+        try res.matched.append(res.allocator, .{ .block = try rule.declarations(contents), .source = source });
         if (res.inspect_collector) |ic| try ic.recordRule(contents, rule, source, if (active_sheet) |s| s.record else null);
         if (res.container_probe) |probe| if (probe.pending) {
             probe.hit = true;
@@ -7277,7 +7277,7 @@ fn recordRule(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: 
         matchesUnscoped(matcher, node, rule, covered);
     const retest = reads.beyond_path or res.container_read;
     if (!holds and !retest) return;
-    const declared: Matched = .{ .block = rule.block, .source = ruleSource(rule, base, active_sheet, specificity, css.cascade.no_scope) };
+    const declared: Matched = .{ .block = try rule.declarations(contents), .source = ruleSource(rule, base, active_sheet, specificity, css.cascade.no_scope) };
     try sharing.memo.note(sharing.allocator, sharing.path, declared, if (retest) .{ .at = 0, .covered = covered, .contents = contents, .rule = rule } else null);
     if (holds) try res.matched.append(res.allocator, declared);
 }
@@ -7523,7 +7523,7 @@ fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool
 }
 
 pub fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
-    if (rule.block()) |block| if (blockDeclaresAnimations(block)) return true;
+    if (rule.blockPlace()) |block| if (if (block.kind.unread) css.block_text.mayAnimate(rule.unreadText()) else blockDeclaresAnimations(block)) return true;
     if (rule.data == .import) if (rule.data.import.child) |child| {
         if (sheetDeclaresAnimations(child)) return true;
     };

@@ -45,6 +45,8 @@ const selector = @import("selector");
 const sheet_mod = @import("sheet.zig");
 
 const SheetRecord = sheet_mod.SheetRecord;
+const sheet_text = @import("sheet_text.zig");
+const SheetSource = sheet_text.SheetSource;
 const DeclarationBlock = css.declarations.DeclarationBlock;
 const MediaQueryList = css.media_queries.MediaQueryList;
 
@@ -192,6 +194,10 @@ pub const Data = union(Kind) {
         /// ordinary flat leaves keep only their authored AST.
         resolved: ?*selector.SelectorList = null,
         children: std.ArrayList(*Rule) = .empty,
+        /// While nobody asked for the declarations: the text that they are in, held, and from where to where they stand there (`Rule.block`).
+        source: ?*SheetSource = null,
+        from: u32 = 0,
+        to: u32 = 0,
     },
     nested_declarations: struct { selectors: selector.SelectorList, block: DeclarationBlock },
     container: struct { conditions: css.container_queries.List, children: std.ArrayList(*Rule) = .empty },
@@ -290,6 +296,7 @@ pub const Rule = struct {
                 s.block.deinit();
                 freeResolved(a, s.resolved);
                 releaseChildren(a, &s.children);
+                if (s.source) |source| source.unref();
             },
             .nested_declarations => |*n| {
                 n.selectors.deinit();
@@ -400,8 +407,20 @@ pub const Rule = struct {
         };
     }
 
-    /// The declaration block of a style, @font-face or @page rule.
-    pub fn block(self: *Rule) ?*DeclarationBlock {
+    /// The declaration block of a style, @font-face or @page rule. A style rule's may be in the text of its sheet still, and is read from there now.
+    pub fn block(self: *Rule) Allocator.Error!?*DeclarationBlock {
+        if (self.data == .style and self.data.style.block.kind.unread) try sheet_text.readBlock(self);
+        return self.blockPlace();
+    }
+
+    /// The text of a style rule's declarations that nobody asked for yet, between the braces.
+    pub fn unreadText(self: *const Rule) []const u8 {
+        const style = &self.data.style;
+        return style.source.?.text[style.from..style.to];
+    }
+
+    /// Where `block` is, read or not: the same place for as long as the rule is.
+    pub fn blockPlace(self: *Rule) ?*DeclarationBlock {
         return switch (self.data) {
             .style => |*s| &s.block,
             .nested_declarations => |*n| &n.block,
@@ -468,6 +487,7 @@ pub const Rule = struct {
             .style => |*style| {
                 try out.appendSlice(allocator, self.prelude);
                 try out.appendSlice(allocator, " {");
+                _ = try self.block();
                 if (style.children.items.len == 0) {
                     if (style.block.length() != 0) {
                         try out.append(allocator, ' ');
@@ -1075,6 +1095,9 @@ pub const BuildOptions = struct {
     /// from (`parseSheetSource`), for DevTools' source ranges; null for
     /// every other build.
     source_sink: ?*const SourceSink = null,
+    /// Where style rules' declarations are left in the text of the sheet, until something asks for them (`readSheet`; GitHub #1080). Null for every
+    /// other build.
+    later: ?*sheet_text.Later = null,
 };
 
 /// What a build reports to DevTools' CSS domain: Blink's CSSParserObserver
@@ -1434,7 +1457,7 @@ pub fn runThatGoesOn(parent: *Rule) ?*Rule {
 /// `item` into `parent`, after what is in it, where CSS takes it. `options` are those inside of the parent (`optionsInside`).
 pub fn addChild(options: BuildOptions, parent: *Rule, item: *const css.rules.Rule) Allocator.Error!void {
     if (item.kind == .declarations) if (runThatGoesOn(parent)) |previous| {
-        try previous.block().?.appendDeclarations(options.parse, item.declarations);
+        try previous.blockPlace().?.appendDeclarations(options.parse, item.declarations);
         if (options.source_sink) |sink| try sink.joined(sink.context, previous, item);
         return;
     };
@@ -1461,8 +1484,8 @@ pub fn keepChild(options: *const BuildOptions, parent: *Rule, child: *Rule) Allo
 pub fn same(a: *Rule, b: *Rule) bool {
     if (a.kind() != b.kind() or !std.mem.eql(u8, a.prelude, b.prelude)) return false;
     if (a.data == .style and a.data.style.selectors.selectors.len != b.data.style.selectors.selectors.len) return false;
-    if (a.block()) |block| {
-        const other = b.block().?;
+    if (a.block() catch return true) |block| {
+        const other = (b.block() catch return true) orelse return false;
         if (block.entries.items.len != other.entries.items.len or block.kind.animated != other.kind.animated or block.kind.logical != other.kind.logical) return false;
         if (!block.interchangeable(other)) return false;
         for (block.entries.items, other.entries.items) |*x, *y| if (x.* == .unparsed and (!std.mem.eql(u8, x.unparsed.name, y.unparsed.name) or !std.mem.eql(u8, x.unparsed.value, y.unparsed.value))) return false;
@@ -1510,7 +1533,7 @@ fn buildFunctionBody(options: BuildOptions, parent: *Rule, items: []const css.ru
         if (item.kind == .declarations) {
             if (list.items.len != 0 and list.items[list.items.len - 1].kind() == .function_declarations) {
                 const previous = list.items[list.items.len - 1];
-                try previous.block().?.appendDeclarations(options.parse, item.declarations);
+                try previous.blockPlace().?.appendDeclarations(options.parse, item.declarations);
                 if (options.source_sink) |sink| try sink.joined(sink.context, previous, item);
                 continue;
             }
@@ -1801,25 +1824,36 @@ pub fn selectorSupported(allocator: Allocator, text: []const u8, map: ?*const cs
 pub fn parseSheet(options: BuildOptions, text: []const u8, out: *std.ArrayList(*Rule), imports: ?*std.ArrayList(?*Rule)) Allocator.Error!void {
     var builder: SheetBuilder = .init(options, out, imports);
     defer builder.deinit();
-    return @import("sheet_text.zig").sheet(&builder, text);
+    return sheet_text.sheet(&builder, text);
 }
 
-/// What the rules of a sheet ask of the page.
+/// What the rules of a sheet ask of the page, and of its text.
 pub const Asks = struct {
     /// One may load a resource (resource_loading.ruleMayHaveResources).
     loads: bool = false,
     /// One declares a transition or an animation (engine.ruleDeclaresAnimations).
     animates: bool = false,
+    /// The text that was given is theirs now: they free it.
+    has_text: bool = false,
 };
 
 /// `parseSheet`, and what the rules ask of the page: each is asked when it is made and at hand. Asked when all of a sheet of a thousand were made, they
 /// came back from memory for it, twice: a tenth of the time that their parse took (GitHub #1042).
-pub fn readSheet(options: BuildOptions, text: []const u8, out: *std.ArrayList(*Rule), imports: ?*std.ArrayList(?*Rule)) Allocator.Error!Asks {
+///
+/// Of a longer sheet the declarations of most rules stay in the text until something asks for them (GitHub #1080): a page that links a framework's
+/// uses few of its rules, and three fifths of what a rule costs is its declarations. `text` is copied for them, or taken when it is `given`: it is
+/// `options.parse.allocator`'s, and the rules' when `Asks` say so.
+pub fn readSheet(options: BuildOptions, text: []const u8, given: enum { given, borrowed }, out: *std.ArrayList(*Rule), imports: ?*std.ArrayList(?*Rule)) Allocator.Error!Asks {
     var builder: SheetBuilder = .init(options, out, imports);
     defer builder.deinit();
     var asks: Asks = .{};
     builder.asks = &asks;
-    try @import("sheet_text.zig").sheet(&builder, text);
+    var later: sheet_text.Later = .{ .text = text, .given = given == .given };
+    defer later.deinit();
+    // (The user agent's sheets are every thread's: nothing is written there after they are made.)
+    if (text.len >= sheet_text.Later.least and !options.parse.user_agent) builder.options.later = &later;
+    try sheet_text.sheet(&builder, text);
+    asks.has_text = later.takeText();
     return asks;
 }
 
@@ -2145,7 +2179,7 @@ test "pending declarations retain the last namespace bindings from their sheet" 
     var tree: std.ArrayList(*Rule) = .empty;
     defer freeForTest(&tree);
     try parseForTest("@namespace p 'urn:first'; @namespace p 'urn:last'; @namespace 'urn:default'; div { --value: var(--x) }", &tree);
-    const pending = tree.items[3].block().?.getCustom("--value").?.value.pending;
+    const pending = tree.items[3].blockPlace().?.getCustom("--value").?.value.pending;
     const map = pending.namespaces orelse return error.ExpectedNamespaceMap;
     try testing.expectEqualStrings("urn:last", map.lookup("p").?);
     try testing.expectEqualStrings("urn:default", map.default.?);
@@ -2163,7 +2197,7 @@ test "parsing replacement sheet contents never reuses the supplied old namespace
         var tree: std.ArrayList(*Rule) = .empty;
         defer freeForTest(&tree);
         try parseSheet(.{ .parse = .{ .allocator = testing.allocator, .namespaces = old } }, text, &tree, null);
-        const map = tree.items[tree.items.len - 1].block().?.getCustom("--value").?.value.pending.namespaces;
+        const map = tree.items[tree.items.len - 1].blockPlace().?.getCustom("--value").?.value.pending.namespaces;
         if (i == 0) try testing.expect(map == null) else try testing.expectEqualStrings("urn:new", map.?.lookup("p").?);
     }
 }
