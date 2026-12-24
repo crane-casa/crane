@@ -221,6 +221,11 @@ fn selections() !void {
         try hand.expect("said()", pressed.selected);
         hand.release(0);
     }
+    // Behind a line that wraps the last word of it (Firefox; in Chrome the first one of the next line).
+    try hand.page.run("make('textarea', '', words)");
+    try hand.press(198, 30, 2, 0, .{});
+    try hand.expect("said()", "30-35");
+    hand.release(0);
     // Words: UAX 29's, as Chrome has them.
     for ([_]struct { f64, []const u8 }{ .{ 53, "5-6" }, .{ 83, "7-10" }, .{ 103, "10-11" }, .{ 193, "17-21" }, .{ 233, "22-26" } }) |pressed| {
         try hand.page.run("make('input', '', \"hello, big-world it's 42.5 x\")");

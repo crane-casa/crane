@@ -50,7 +50,7 @@ pub const Hold = struct {
         }
         const field = self.field.get() orelse return;
         const to = placeIn(field, point) orelse return;
-        const span = spanAt(field, to.offset, self.by) orelse return;
+        const span = spanAt(field, to, self.by) orelse return;
         // Before what the press took the selection goes back from its end, and after it on from its
         // start.
         const next: Selection = if (span.start < self.taken.start)
@@ -90,7 +90,7 @@ pub fn pressed(field: *Instance, point: ?pointer_point.Point, count: u32, extend
     };
     var hold: Hold = .{ .field = .of(field), .taken = .{ .start = to.offset, .end = to.offset }, .by = by, .at = point };
     if (by != .letters) {
-        hold.taken = spanAt(field, to.offset, by) orelse return null;
+        hold.taken = spanAt(field, to, by) orelse return null;
         select(field, .{ .start = hold.taken.start, .end = hold.taken.end }, null);
         return hold;
     }
@@ -133,16 +133,16 @@ fn select(field: *Instance, next: Selection, caret: ?field_caret.To) void {
     if (caret) |to| to.taken(field) else field_caret.moved(field);
 }
 
-/// The word or the line of `field`'s text that `offset` is in, or `offset` itself.
-fn spanAt(field: *Instance, offset: u32, by: By) ?Span {
-    if (by == .letters or by == .nothing) return .{ .start = offset, .end = offset };
+/// The word or the line of `field`'s text that `to` is in, or the place itself.
+fn spanAt(field: *Instance, to: field_caret.To, by: By) ?Span {
+    if (by == .letters or by == .nothing) return .{ .start = to.offset, .end = to.offset };
     var text = (dom.form_controls.editorText(field) catch return null) orelse return null;
     defer text.deinit(field.ctx.allocator);
     const whole = text.asSlice();
     // A field of one line is one, and what a password has in it no press says.
     if (!form_associated.isTextArea(field) and (by == .lines or isPassword(field))) return .{ .start = 0, .end = form_associated.utf16Length(whole) };
-    const byte = infra.wtf8.positionOfCodeUnit(whole, offset).byte;
-    const span = if (by == .lines) lineAt(whole, byte) else @import("word_navigation.zig").wordAt(whole, byte);
+    const byte = infra.wtf8.positionOfCodeUnit(whole, to.offset).byte;
+    const span = if (by == .lines) lineAt(whole, byte) else @import("word_navigation.zig").wordAt(whole, byte, to.upstream);
     return .{ .start = form_associated.utf16Length(whole[0..span[0]]), .end = form_associated.utf16Length(whole[0..span[1]]) };
 }
 

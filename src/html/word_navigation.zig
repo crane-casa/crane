@@ -28,34 +28,49 @@ fn segmentKind(segment: []const u8) SegmentKind {
 
 /// What a second press takes when it puts the caret at byte `at` of `text`: from where to where, in
 /// bytes. That is the word, the punctuation mark or the space behind the caret (UAX 29's, as in Chrome
-/// 160), and at the end of a line or of the text the last word there. (Firefox 162 takes the word before a
-/// space, "it" of "it's", and at the end of a line what Crane does; Chrome takes the line break there, with
-/// which the next letter would join two lines: docs/deviations.md.)
-pub fn wordAt(text: []const u8, at: usize) [2]usize {
+/// 160), and at the end of a line or of the text the last word before it. `ends_line`: a line wraps
+/// there. (Firefox 162 takes the word before a space, "it" of "it's", and at the end of a line what Crane
+/// does; Chrome takes the line break there, with which the next letter would join two lines, and where a
+/// line wraps the first word of the next one: docs/deviations.md.)
+pub fn wordAt(text: []const u8, at: usize, ends_line: bool) [2]usize {
     var iterator = word.WordIterator.init(text);
-    var before: [2]usize = .{ 0, 0 };
-    var follows_word = false;
+    // The last segment of the line, and the last one of it that is no space.
+    var before: ?[2]usize = null;
+    var last: ?[2]usize = null;
     while (iterator.next()) |segment| {
         const found: [2]usize = .{ iterator.pos - segment.len, iterator.pos };
         const is_line_break = segment[0] == '\n' or segment[0] == '\r';
-        if (found[1] > at) return if (is_line_break and follows_word) before else found;
-        before = found;
-        follows_word = !is_line_break;
+        if (found[1] > at) {
+            if (!is_line_break and !(ends_line and found[0] >= at)) return found;
+            return last orelse before orelse found;
+        }
+        before = if (is_line_break) null else found;
+        if (is_line_break) last = null else if (!isBlank(segment)) last = found;
     }
-    return before;
+    return last orelse before orelse .{ at, at };
+}
+
+fn isBlank(segment: []const u8) bool {
+    for (segment) |byte| if (!std.ascii.isWhitespace(byte)) return false;
+    return true;
 }
 
 test "a second press takes the word, the mark or the space that is behind the caret, and at the end of a line its last word" {
-    const text = "one two, three\nfour\n\nit's 42.5";
+    const text = "one two, three \nfour\n\n \nit's 42.5 ";
     for ([_][3]usize{
         .{ 0, 0, 3 },    .{ 2, 0, 3 },    .{ 3, 3, 4 },    .{ 4, 4, 7 },    .{ 7, 7, 8 },    .{ 8, 8, 9 },
-        .{ 13, 9, 14 },  .{ 14, 9, 14 },  .{ 15, 15, 19 }, .{ 19, 15, 19 }, .{ 20, 20, 21 }, .{ 23, 21, 25 },
-        .{ 26, 26, 30 }, .{ 30, 26, 30 },
+        .{ 13, 9, 14 },  .{ 14, 14, 15 }, .{ 15, 9, 14 },  .{ 16, 16, 20 }, .{ 20, 16, 20 }, .{ 21, 21, 22 },
+        .{ 22, 22, 23 }, .{ 23, 22, 23 }, .{ 26, 24, 28 }, .{ 29, 29, 33 }, .{ 33, 33, 34 }, .{ 34, 29, 33 },
     }) |row| {
         errdefer std.debug.print("at {d}\n", .{row[0]});
-        try std.testing.expectEqual([2]usize{ row[1], row[2] }, wordAt(text, row[0]));
+        try std.testing.expectEqual([2]usize{ row[1], row[2] }, wordAt(text, row[0], false));
     }
-    try std.testing.expectEqual([2]usize{ 0, 0 }, wordAt("", 0));
+    try std.testing.expectEqual([2]usize{ 0, 0 }, wordAt("", 0, false));
+    // Where a line wraps, before the space or after it.
+    try std.testing.expectEqual([2]usize{ 0, 3 }, wordAt("one two", 3, true));
+    try std.testing.expectEqual([2]usize{ 0, 3 }, wordAt("one two", 4, true));
+    // In the middle of a word that is broken there.
+    try std.testing.expectEqual([2]usize{ 0, 7 }, wordAt("onetwo1", 3, true));
 }
 
 pub fn move(text: []const u8, offset: u32, forward: bool) u32 {
