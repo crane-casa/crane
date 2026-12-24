@@ -1888,7 +1888,9 @@ test "a select is as wide as what it has to show now: an option inserted, remove
     var f = try Fixture.init();
     defer f.deinit();
     _, const body = try test_tree.page(&f.tree);
-    const select = try f.tree.element(body, "select", test_tree.inlineBlock());
+    var style = test_tree.inlineBlock();
+    style.appearance_none = false;
+    const select = try f.tree.element(body, "select", style);
     const first = try f.tree.element(select, "option", test_tree.block());
     const says = try f.tree.text(first, "XX");
     try f.start();
