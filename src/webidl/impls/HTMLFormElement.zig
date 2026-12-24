@@ -770,7 +770,7 @@ pub fn isSupportedPropertyName(instance: *runtime.Instance, name: runtime.DOMStr
 /// and holds nothing: it names nothing. A page asks a form that it has just made for its members, and each read of one asks for a control of
 /// that name first.
 inline fn stateWithNames(form: *runtime.Instance) !?*InternalState {
-    if (form.getState(State).own._internal) |internal| return internal;
+    if (madeState(form)) |internal| return internal;
     return if (holdsNothing(dom.node_base.ofState(form.state))) null else try ownState(form);
 }
 
