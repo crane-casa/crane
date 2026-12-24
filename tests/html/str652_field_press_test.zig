@@ -2,7 +2,7 @@
 //! that what a client typed after a click on a field with a text went in front of the text.
 //!
 //! The rows are Chrome for Testing 160.0.8195.19's and Firefox 162's on Linux, which agree but where a row says so
-//! (wpt-results/lanes/str652/1067-evidence/fieldclicks.txt, fieldpresses.txt), for letters of 10 pixels.
+//! (wpt-results/lanes/str652/1067-evidence/fieldclicks.txt, fieldpresses.txt, fieldpresses2.txt), for letters of 10 pixels.
 
 const std = @import("std");
 const testing = std.testing;
@@ -23,8 +23,9 @@ const script =
     \\globalThis.words = [...Array(24).keys()].map(i => 'word' + (i + 1)).join(' ');
     \\globalThis.make = (kind, attributes, value) => {
     \\  box.innerHTML = '<' + kind + ' ' + attributes + '>'; globalThis.t = box.firstElementChild; if (value) t.value = value;
-    \\  globalThis.heard = []; for (const type of ['select', 'mouseup', 'dblclick']) t.addEventListener(type, () => heard.push(type));
+    \\  globalThis.heard = []; for (const type of ['select', 'mouseup', 'click', 'dblclick']) t.addEventListener(type, () => heard.push(type));
     \\};
+    \\globalThis.since = () => heard.splice(0).join(' ');
     \\globalThis.said = () => (document.activeElement === t ? '' : 'not focused ') + t.selectionStart + (t.selectionEnd === t.selectionStart ? '' : '-' + t.selectionEnd + (t.selectionDirection === 'backward' ? ' backward' : ''));
 ;
 
@@ -170,8 +171,10 @@ fn selections() !void {
     for ([_]Pressed{
         .{ .x = 23, .count = 2, .selected = "0-5" },
         .{ .x = 83, .count = 2, .selected = "6-11" },
-        // On a space the word after it, as in Chrome (Firefox takes the one before it).
-        .{ .x = 55, .count = 2, .selected = "6-11" },
+        // On the space between them, as in Chrome: the caret goes to one side of it, and what is behind the caret is taken, the
+        // space or the word (Firefox takes the word before both).
+        .{ .x = 53, .count = 2, .selected = "5-6" },
+        .{ .x = 57, .count = 2, .selected = "6-11" },
         .{ .x = 200, .count = 2, .selected = "6-11" },
         .{ .x = 23, .count = 3, .selected = "0-11" },
         // A drag, over the edges of the field too.
@@ -199,11 +202,125 @@ fn selections() !void {
     try hand.move(53, 50);
     try hand.expect("said()", "2-21");
     hand.release(0);
+    // In one: a line has its line break with it (in Chrome; Firefox leaves it), and behind its last word there is that one (in
+    // Firefox; Chrome takes the line break alone).
+    for ([_]Lines{
+        .{ .x = 23, .y = 10, .count = 2, .selected = "0-3" },
+        .{ .x = 23, .y = 10, .count = 3, .selected = "0-8" },
+        .{ .x = 150, .y = 10, .count = 2, .selected = "4-7" },
+        .{ .x = 23, .y = 30, .count = 3, .selected = "8-14" },
+        .{ .x = 23, .y = 50, .count = 2, .selected = "14-15" },
+        .{ .x = 23, .y = 50, .count = 3, .selected = "14-15" },
+        .{ .x = 23, .y = 10, .count = 3, .to = .{ 23, 30 }, .selected = "0-14" },
+        .{ .x = 23, .y = 30, .count = 3, .to = .{ 23, 10 }, .selected = "0-14 backward" },
+    }) |pressed| {
+        errdefer std.debug.print("{d} presses at {d}, {d}\n", .{ pressed.count, pressed.x, pressed.y });
+        try hand.page.run("make('textarea', '', 'one two\\nthree\\n\\nfour')");
+        try hand.press(pressed.x, pressed.y, pressed.count, 0, .{});
+        if (pressed.to) |to| try hand.move(to[0], to[1]);
+        try hand.expect("said()", pressed.selected);
+        hand.release(0);
+    }
+    // Words: UAX 29's, as Chrome has them.
+    for ([_]struct { f64, []const u8 }{ .{ 53, "5-6" }, .{ 83, "7-10" }, .{ 103, "10-11" }, .{ 193, "17-21" }, .{ 233, "22-26" } }) |pressed| {
+        try hand.page.run("make('input', '', \"hello, big-world it's 42.5 x\")");
+        try hand.press(pressed[0], 20, 2, 0, .{});
+        try hand.expect("said()", pressed[1]);
+        hand.release(0);
+    }
+    try hand.page.run("make('input', 'type=password', 'hello world')");
+    try hand.press(83, 20, 2, 0, .{});
+    try hand.expect("said()", "0-11");
+    hand.release(0);
 }
+
+const Lines = struct { x: f64, y: f64, count: u32, to: ?[2]f64 = null, selected: []const u8 };
 
 test "a second press in a field selects the word, a third all of it, and a drag what it goes over" {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(selections);
+}
+
+fn heard() !void {
+    var hand = try Hand.open();
+    defer hand.page.close();
+    // The page hears of what is selected when the button is up again, however far the pointer went, after the click (Chrome).
+    try hand.page.run(hello);
+    try hand.press(23, 20, 1, 0, .{});
+    for ([_]f64{ 33, 43, 53, 63 }) |x| try hand.move(x, 20);
+    try hand.expect("since()", "");
+    hand.release(0);
+    try hand.expect("since()", "mouseup click select");
+    try hand.expect("said()", "2-6");
+    try hand.press(23, 20, 2, 0, .{});
+    hand.release(0);
+    try hand.expect("since()", "mouseup click mouseup click dblclick select");
+    // A caret is nothing to tell.
+    try hand.press(83, 20, 1, 0, .{});
+    hand.release(0);
+    try hand.expect("since()", "mouseup click");
+    // What is selected stays while the button is down in it, for a drag of it, and the caret goes there when it is up.
+    try hand.page.run("t.setSelectionRange(2, 7); heard.length = 0; globalThis.downAndUp = []; t.addEventListener('mouseup', () => downAndUp.push(said())); t.addEventListener('click', () => downAndUp.push(said()))");
+    try hand.press(43, 20, 1, 0, .{});
+    try hand.expect("said()", "2-7");
+    hand.release(0);
+    try hand.expect("said() + ' ' + downAndUp", "4 2-7,4");
+    // ... unless the pointer has gone on, or the page has kept the release for itself.
+    try hand.page.run("t.setSelectionRange(2, 7)");
+    try hand.press(43, 20, 1, 0, .{});
+    try hand.move(83, 20);
+    hand.release(0);
+    try hand.expect("said()", "2-7");
+    try hand.page.run("t.onmouseup = e => e.preventDefault()");
+    try hand.press(43, 20, 1, 0, .{});
+    hand.release(0);
+    try hand.expect("said()", "2-7");
+    // The field that has not the focus keeps what was selected in it.
+    try hand.page.run(hello ++ "; t.focus(); t.setSelectionRange(2, 7); t.blur()");
+    try hand.press(43, 20, 1, 0, .{});
+    try hand.expect("said()", "2-7");
+    hand.release(0);
+    try hand.expect("said()", "4");
+}
+
+test "a page hears of a selection when the button is up, and a press in what is selected leaves it until then" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(heard);
+}
+
+fn pagesThatSelect() !void {
+    var hand = try Hand.open();
+    defer hand.page.close();
+    // What pages do to have a field's text selected when it is clicked. The first click selects all with each of them, and the next
+    // one where the page asks for it at each click (in Firefox; Chrome puts the caret there after the page's click listener).
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "t.onfocus = () => t.select()", "4" },
+        .{ "t.onfocus = () => t.select(); t.onmouseup = e => e.preventDefault()", "0-11" },
+        .{ "t.onfocus = () => t.setSelectionRange(0, 11)", "4" },
+        .{ "t.onclick = () => t.select()", "0-11" },
+    }) |of| {
+        errdefer std.debug.print("{s}\n", .{of[0]});
+        const make = try std.fmt.allocPrint(testing.allocator, "{s}; {s}", .{ hello, of[0] });
+        defer testing.allocator.free(make);
+        try hand.page.run(make);
+        for ([_][]const u8{ "0-11", of[1] }) |expected| {
+            try hand.press(43, 20, 1, 0, .{});
+            hand.release(0);
+            try hand.expect("said()", expected);
+        }
+        // The same when the field gets the focus again, all of its text selected still or not.
+        try hand.page.run("t.blur()");
+        try hand.press(43, 20, 1, 0, .{});
+        hand.release(0);
+        try hand.expect("said()", "0-11");
+        try hand.write("X");
+        try hand.expect("t.value", "X");
+    }
+}
+
+test "a page that selects a field's text when the field gets the focus or a click has it selected after the click" {
+    if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(pagesThatSelect);
 }
 
 fn inAFrame() !void {
