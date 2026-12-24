@@ -4097,7 +4097,12 @@ pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").Cal
 }
 
 pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric}!*NodeBase {
-    if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| return fragment;
+    const prepared_elements = @import("dom").prepared_elements;
+    if (prepared_elements.makeFragment(document)) |fragment| return fragment;
+    if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| {
+        prepared_elements.learnFragment(document, fragment);
+        return fragment;
+    }
     return madeNode(call_createDocumentFragment(@constCast(document.instance())));
 }
 
@@ -6117,7 +6122,10 @@ fn updateVisibilityState(document: *runtime.Instance, state: enums.DocumentVisib
     // (html.screen_orientation: a document that is visible again hears the
     // orientation it missed).
     @import("html").screen_orientation.changeSteps(document);
-    // W3C Geolocation §6.5 step 5: resume position requests suspended while
+    // Step 5: "Run the view transition page visibility change steps with
+    // document."
+    @import("dom").view_transitions.pageVisibilityChanged(document);
+    // Step 6, W3C Geolocation §6.5 step 5: resume position requests suspended while
     // document's visibility state was "hidden".
     @import("html").geolocation.visibilityChanged(document);
     // Step 7: "Fire an event named visibilitychange at document, with its

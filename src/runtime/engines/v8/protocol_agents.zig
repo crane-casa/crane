@@ -268,6 +268,8 @@ pub const ReadPathCounts = struct {
     /// node has, and the objects made for one (held_objects.returnedKept).
     kept_reads: DebugCount = debug_zero,
     kept_objects_made: DebugCount = debug_zero,
+    /// Objects of numbers that became the wrapper of an instance (number_objects.zig `become`).
+    number_objects_bound: DebugCount = debug_zero,
     /// GitHub #766: the CSS properties set through a kept object with a String
     /// the argument table had or took (interface.keptCssPropertySetter).
     kept_property_writes: DebugCount = debug_zero,
@@ -1355,6 +1357,10 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
     // wrapper (Chrome 157 and Firefox 160 pass
     // webidl/ecmascript-binding/es-exceptions/DOMException-is-error.any.js).
     ffi.v8_Isolate_SetNativeErrorInstancePredicate(isolate, &@import("conversions.zig").isDOMExceptionInstance);
+    // An object of an interface that has no state asks its realm for the instance that stands for all of them.
+    @import("stateless_objects.zig").install(isolate);
+    // One whose state is numbers becomes an instance's wrapper when something asks for the platform object itself.
+    @import("number_objects.zig").install(isolate);
 
     // The hooks the host supplied, and only those: a hook left null is the
     // host's choice to have no such behaviour.

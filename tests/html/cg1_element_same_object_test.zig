@@ -100,6 +100,26 @@ test "children, part, dataset and attributeStyleMap: the same object every read,
     try native_read_page.onPage(eachCacheInItsField);
 }
 
+fn childrenOfWhatIsNoElement(page: Page) !void {
+    const fragment = try interfaces.Document.call_createDocumentFragment(page.document);
+    const root = try interfaces.Element.call_attachShadow(try page.element("div"), .{ .mode = ._open_ });
+    inline for (.{ interfaces.Document, interfaces.DocumentFragment, interfaces.DocumentFragment }, .{ page.document, fragment, root }) |Interface, owner| {
+        const children = try Interface.get_children(owner);
+        try testing.expect((try Interface.get_children(owner)) == children);
+        const node = dom.instance_bridge.getNodeBase(owner) orelse return error.NoNode;
+        try testing.expect(rare_data.get(node.rare, .children) == children);
+        // Beside its other list, and neither moves the other.
+        const nodes = try interfaces.Node.get_childNodes(owner);
+        try testing.expect(rare_data.get(node.rare, .child_nodes) == nodes and nodes != children);
+        try testing.expect((try Interface.get_children(owner)) == children);
+    }
+    dom.node_creation.destroyUninserted(fragment);
+}
+
+test "a document's, a fragment's and a shadow root's children: the same object every read, in the node's rare data" {
+    try native_read_page.onPage(childrenOfWhatIsNoElement);
+}
+
 fn attributesAndStyleAreTheImpls(page: Page) !void {
     const div = try page.element("div");
 
