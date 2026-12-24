@@ -2347,14 +2347,14 @@ const SingletonState = struct {
     focused: ?*runtime.Instance,
 };
 
-/// The document's singleton states, by address and generation, together with
-/// the designated focused element (if live) so `Resolution.isFocused` checks
-/// focus in O(1) for non-focused elements.
+/// The document's singleton states, by generation (`designationKey`), together
+/// with the designated focused element (if live) so `Resolution.isFocused`
+/// checks focus in O(1) for non-focused elements.
 fn singletonState(document: *runtime.Instance) SingletonState {
     var key: [5]u64 = @splat(0);
     var focused: ?*runtime.Instance = null;
     if (focused_area.get(document)) |d| if (d.isLive()) {
-        key[0] = @intFromPtr(d.element) ^ d.generation;
+        key[0] = d.generation;
         focused = d.element;
     };
     for (std.enums.values(pointer_states.State)) |state| key[singletonOf(state)] = designationKey(pointer_states.get(document, state));
@@ -2371,13 +2371,16 @@ fn singletonOf(state: pointer_states.State) usize {
     };
 }
 
-/// What a key has for `element`, which something designates: 0 for none.
+/// What a key has for `element`, which something designates: 0 for none. Its
+/// generation, which no other instance of the Browser has or had. (With the
+/// address in it by exclusive or, two elements of a page could have the same,
+/// and a state that went from one to the other passed for one that had not
+/// moved.)
 fn designationKey(element: ?*runtime.Instance) u64 {
-    const e = element orelse return 0;
-    return @intFromPtr(e) ^ runtime.SlabAllocator.generationOf(e);
+    return runtime.SlabAllocator.generationOf(element orelse return 0);
 }
 
-/// The document's singleton states, by address and generation.
+/// The document's singleton states, by generation.
 fn singletonKey(document: *runtime.Instance) [5]u64 {
     return singletonState(document).key;
 }
