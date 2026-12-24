@@ -4397,6 +4397,8 @@ pub fn V8Interface(comptime Interface: type) type {
                 const setter: ?v8.TemplateFunction = if (setter_cb) |callback| .{
                     .callback = callback,
                     .accepts_any_receiver = comptime acceptsAnyReceiver(prop_name, .setter),
+                    // (SetterCallback reads its receiver's fields.)
+                    .receiver = if (comptime of_numbers) template.? else null,
                 } else null;
                 v8.v8_ObjectTemplate_SetMemberAccessor(
                     if (unforgeable) instance_tmpl else proto_tmpl,
@@ -4927,6 +4929,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (comptime kept_views.len != 0) if (held_objects.receiver(info)) |held| {
                         inline for (kept_views, 0..) |View, at| if (held.kind == View.kept_number) return @call(viewCall(at), View.MethodCallback(zig_name).ofKept, .{ info, held.of });
                     };
+                    if (comptime runs_default_to_json and of_numbers) if (number_objects.toJson(Interface, info)) return;
                     if (comptime direct) {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
@@ -5202,12 +5205,19 @@ pub fn V8Interface(comptime Interface: type) type {
                 result_owned.* = true;
                 return v8.v8_Undefined(isolate);
             };
-            const result = v8.v8_Object_NewInContext(context) orelse return error.OutOfMemory;
-            errdefer v8.v8_Object_Dispose(result);
-
             // "exposed" is a fact of the object's realm (WebKit asks
             // castedThis->realm(), Gecko the unwrapped object).
             const object_context: *v8.Context = instance.ctx.getEngineContextAs(v8.Context) orelse context;
+            // Numbers and booleans alone, which run nothing and hold nothing, exposed wherever the interface is: the object is made at once.
+            if (comptime number_objects.jsonShapeOf(Interface)) |shape| at_once: {
+                var values: [entries.len]v8.DictionaryValue = undefined;
+                inline for (entries, &values) |entry, *value| value.* = number_objects.jsonValue(@field(entry[1], entry[2])(instance) catch break :at_once);
+                const made = v8.v8_Object_NewShaped(context, shape, &values) orelse break :at_once;
+                result_owned.* = true;
+                return made;
+            }
+            const result = v8.v8_Object_NewInContext(context) orelse return error.OutOfMemory;
+            errdefer v8.v8_Object_Dispose(result);
             const scope = realmExposureScope(object_context);
             const secure = realmIsSecureContext(object_context);
 
@@ -7756,15 +7766,21 @@ pub fn V8Interface(comptime Interface: type) type {
         /// The keys of `namedPropertyEnumerator`, made Strings in the Array that they are answered in, all at once. False, with nothing
         /// answered, for a text with half a surrogate pair, which only its UTF-16 keeps, and without memory.
         fn returnNames(instance: *runtime.Instance, info: *const v8.PropertyCallbackInfo) bool {
-            const alloc = runtime.allocatorOf(instance);
+            // The list's room, with runtime safety off for its declaration only (`keyBufferNote`).
+            @setRuntimeSafety(false);
+            var room: [1024]u8 = undefined;
+            return returnNamesIn(&room, instance, info);
+        }
+
+        fn returnNamesIn(room: *[1024]u8, instance: *runtime.Instance, info: *const v8.PropertyCallbackInfo) bool {
+            // Gone with the call, in one piece: past the room, a list is the heap's.
+            var fallback: std.heap.BufferFirstAllocator = .init(room, runtime.allocatorOf(instance));
+            var arena = std.heap.ArenaAllocator.init(fallback.allocator());
+            defer arena.deinit();
+            const alloc = arena.allocator();
             const names = Interface.getSupportedPropertyNames(instance, alloc) catch return false;
-            defer {
-                for (names) |*given| given.deinit(alloc);
-                if (names.len > 0) alloc.free(names);
-            }
             var few: [16]v8.ListItem = undefined;
             const items = if (names.len <= few.len) few[0..names.len] else alloc.alloc(v8.ListItem, names.len) catch return false;
-            defer if (names.len > few.len) alloc.free(items);
             var visible: usize = 0;
             for (names) |given| {
                 const text = given.asSlice();

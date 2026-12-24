@@ -372,9 +372,9 @@ pub fn Reads(comptime moved: ?Moved) type {
             return taggedField(object, placed("internal_fields_offset") + index * placed("internal_field_size"));
         }
 
-        /// `Object::SetInternalField` of the object V8 made for a construct call (`constructed`) with the small integer `value`: the tagged
-        /// half of field `index`'s slot, which its template has. V8's collector has nothing to be told of a small integer.
-        pub inline fn setConstructedField(info: *const FunctionCallbackInfo, comptime index: u32, value: i32) void {
+        /// `Object::SetInternalField` of `this` with the small integer `value`: the tagged half of field `index`'s slot, which the object's
+        /// template has (`receiverField`). V8's collector has nothing to be told of a small integer.
+        pub inline fn setReceiverField(info: *const FunctionCallbackInfo, comptime index: u32, value: i32) void {
             const object = frameOf(info)[receiver_index];
             const word: *align(1) u32 = @ptrFromInt(object +% (placed("internal_fields_offset") + index * placed("internal_field_size") -% heap_object_tag));
             word.* = @bitCast(value << smi_shift);

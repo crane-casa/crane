@@ -3294,9 +3294,14 @@ pub extern fn v8_FunctionCallbackInfo_GiveNumbers(info: *const FunctionCallbackI
 /// The return value is a new object of numbers, of the interface numbered `kind`: a copy of `prepared`, its realm's prepared object of the
 /// interface, by the weak handle v8_Context_PreparedObject made, with `numbers`.
 pub extern fn v8_FunctionCallbackInfo_ReturnNumbers(info: *const FunctionCallbackInfo, prepared: *const Object, kind: u16, numbers: [*]const f64, count: u32) void;
-/// Number `place` of `this` is the call's argument from here. False, with nothing done, when `this` is no object of numbers of the interface
-/// numbered `kind`, or the argument no Number.
-pub extern fn v8_FunctionCallbackInfo_SetNumber(info: *const FunctionCallbackInfo, kind: u16, place: u32) bool;
+/// Field `field` of `this`, an object of numbers, is the call's argument from here. False, with nothing done, when that is no Number.
+pub extern fn v8_FunctionCallbackInfo_SetNumber(info: *const FunctionCallbackInfo, field: u32) bool;
+/// The numbers that `this` is, and of which interface; 0, with nothing written, for any other object.
+pub extern fn v8_FunctionCallbackInfo_ReceiverNumbers(info: *const FunctionCallbackInfo, numbers: *[4]f64) u16;
+/// A new object of the call's realm, its result: `shape`'s members with `values`. False, and nothing set, for none.
+pub extern fn v8_FunctionCallbackInfo_SetReturnShaped(info: *const FunctionCallbackInfo, shape: *const DictionaryShape, values: [*]const DictionaryValue) bool;
+/// The same object of `context`'s realm: owned, or null.
+pub extern fn v8_Object_NewShaped(context: *Context, shape: *const DictionaryShape, values: [*]const DictionaryValue) ?*Value;
 /// The value of the HeapNumber at the tagged address `number`. Makes no handle, and may be called in a fast call.
 pub extern fn v8_HeapNumber_Value(number: usize) f64;
 /// The number of the interface that `object` is of when it is one of theirs, and 0 for any other.

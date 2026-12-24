@@ -6794,6 +6794,26 @@ static MaybeLocal<Object> newShapedObject(Isolate* isolate, Local<Context> ctx, 
     return objectFromTemplate(isolate, record, ctx, templ, shape->count, values);
 }
 
+bool v8_FunctionCallbackInfo_SetReturnShaped(const FunctionCallbackInfo<Value>* info, const CraneDictionaryShape* shape, const CraneDictionaryValue* values) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Object> object;
+    if (!newShapedObject(isolate, isolate->GetCurrentContext(), shape, values).ToLocal(&object)) return false;
+    info->GetReturnValue().Set(object);
+    return true;
+}
+
+extern "C" Global<Value>* v8_Object_NewShaped(Global<Context>* context, const CraneDictionaryShape* shape, const CraneDictionaryValue* values) {
+    if (!context || context->IsEmpty()) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<Object> object;
+    if (!newShapedObject(isolate, ctx, shape, values).ToLocal(&object)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, object));
+}
+
 /// `newDictionaryObject` in `context`, as a Global the caller owns; null where
 /// it is empty.
 extern "C" Global<Value>* v8_Object_NewDictionary(Global<Context>* context, const CraneDictionaryName* names, size_t count, const CraneDictionaryValue* values) {
@@ -25653,6 +25673,7 @@ void v8_Isolate_SetNumberObjects(Isolate* isolate, uint16_t kinds, void* (*insta
 /// the numbers in its fields until now: one is made with them, and the object is
 /// its wrapper from here (number_objects.zig `become`). Null for any other object,
 /// and when none could be made.
+static void numbersOf(Local<Object> object, double* numbers);
 static void* instanceOfNumbers(Isolate* isolate, Local<Object> object) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->number_instance) return nullptr;
@@ -25661,11 +25682,8 @@ static void* instanceOfNumbers(Isolate* isolate, Local<Object> object) {
     HandleScope handle_scope(isolate);
     void* realm = object->GetAlignedPointerFromEmbedderDataInCreationContext(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
     if (!realm) return nullptr;
-    double numbers[kNumberObjectFields - 1] = {};
-    for (int i = 0; i < kNumberObjectFields - 1; i++) {
-        Local<Value> number = object->GetInternalField(1 + i).As<Value>();
-        if (number->IsNumber()) numbers[i] = number.As<Number>()->Value();
-    }
+    double numbers[kNumberObjectFields - 1];
+    numbersOf(object, numbers);
     void* instance = record->number_instance(isolate, realm, kind, trackHandle(new Global<Object>(isolate, object)), numbers);
     // Its fields say nothing any more.
     if (instance) object->SetInternalField(0, Undefined(isolate));
@@ -25697,13 +25715,28 @@ void v8_FunctionCallbackInfo_ReturnNumbers(const FunctionCallbackInfo<Value>* in
     info->GetReturnValue().Set(made);
 }
 
-bool v8_FunctionCallbackInfo_SetNumber(const FunctionCallbackInfo<Value>* info, uint16_t kind, uint32_t place) {
-    IsolateData* record = isolateData(info->GetIsolate());
+bool v8_FunctionCallbackInfo_SetNumber(const FunctionCallbackInfo<Value>* info, uint32_t field) {
     Local<Value> number = (*info)[0];
-    if (!record || !number->IsNumber() || place + 1 >= kNumberObjectFields) return false;
-    if (numberObjectKindOf(record, info->This()) != kind) return false;
-    info->This()->SetInternalField(static_cast<int>(1 + place), number);
+    if (!number->IsNumber()) return false;
+    info->This()->SetInternalField(static_cast<int>(field), number);
     return true;
+}
+
+/// The numbers in the fields of `object`, one of an interface of numbers.
+static void numbersOf(Local<Object> object, double* numbers) {
+    for (int i = 0; i < kNumberObjectFields - 1; i++) {
+        Local<Value> number = object->GetInternalField(1 + i).As<Value>();
+        numbers[i] = number->IsNumber() ? number.As<Number>()->Value() : 0;
+    }
+}
+
+uint16_t v8_FunctionCallbackInfo_ReceiverNumbers(const FunctionCallbackInfo<Value>* info, double* numbers) {
+    IsolateData* record = isolateData(info->GetIsolate());
+    if (!record) return 0;
+    HandleScope handle_scope(info->GetIsolate());
+    const uint16_t kind = numberObjectKindOf(record, info->This());
+    if (kind != 0) numbersOf(info->This(), numbers);
+    return kind;
 }
 
 double v8_HeapNumber_Value(uintptr_t number) {

@@ -187,21 +187,25 @@ pub fn kept_getSupportedPropertyNames(element: *runtime.Instance, allocator: std
     return names.toOwnedSlice(allocator);
 }
 
+/// HTML 3.2.6.6, the name-value pairs of a DOMStringMap, step 3: each "-" that an ASCII lower alpha follows goes, and that letter becomes
+/// upper case. In one block of the name's own length.
 fn toCamelCase(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
-    var result: std.ArrayList(u8) = .empty;
-    defer result.deinit(allocator);
-
-    var i: usize = 0;
-    while (i < name.len) {
-        if (name[i] == '-' and i + 1 < name.len and std.ascii.isLower(name[i + 1])) {
-            try result.append(allocator, std.ascii.toUpper(name[i + 1]));
-            i += 2;
+    var hyphens: usize = 0;
+    if (name.len > 1) for (name[0 .. name.len - 1], name[1..]) |character, next| {
+        hyphens += @intFromBool(character == '-' and std.ascii.isLower(next));
+    };
+    const result = try allocator.alloc(u8, name.len - hyphens);
+    var from: usize = 0;
+    for (result) |*to| {
+        if (name[from] == '-' and from + 1 < name.len and std.ascii.isLower(name[from + 1])) {
+            to.* = std.ascii.toUpper(name[from + 1]);
+            from += 2;
         } else {
-            try result.append(allocator, name[i]);
-            i += 1;
+            to.* = name[from];
+            from += 1;
         }
     }
-    return result.toOwnedSlice(allocator);
+    return result;
 }
 
 /// Convert camelCase name to hyphenated attribute name (data-*)

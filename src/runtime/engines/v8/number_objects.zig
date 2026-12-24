@@ -20,9 +20,9 @@
 //!   member's answer, of a State that has the numbers and lasts as long as the call (`answer`, and `fast` for the code V8
 //!   optimizes). V8 checked the receiver by the getter's v8::Signature, and every interface that inherits one of these is one too,
 //!   so the fields are there to be read.
-//! - A setter that is given a Number writes it (`write`).
-//! - Whatever else asks for the platform object itself - an argument of the interface, structuredClone(), toJSON(), an isolated
-//!   world - gets one: an Instance is made with the numbers, and the object is its wrapper from then on, as if it had been made with
+//! - A setter that is given a Number writes it (`write`), and toJSON() makes its object of the numbers (`toJson`).
+//! - Whatever else asks for the platform object itself - an argument of the interface, structuredClone(), an isolated world -
+//!   gets one: an Instance is made with the numbers, and the object is its wrapper from then on, as if it had been made with
 //!   it (`become`). Every way from an object to its instance is v8_wrapper.cpp `instanceOfObject`, which asks here.
 //!
 //! ## Which are made
@@ -131,13 +131,76 @@ pub inline fn fast(comptime Interface: type, comptime read: anytype, object: lay
     return read(&state);
 }
 
-/// Answer the call `info` of the setter of `Interface`'s attribute `attribute`: its number is the one given. False with nothing done
-/// for a receiver that is none of these, and for a value that is to be converted.
+/// Answer the call `info` of the setter of `Interface`'s attribute `attribute`, whose receiver V8 checked: its number is the one given.
+/// False with nothing done for an object that has an instance, and for a value that is to be converted.
 pub inline fn write(comptime Interface: type, comptime attribute: []const u8, info: *const ffi.FunctionCallbackInfo) bool {
     const at = comptime placeOf(Interface, attribute) orelse @compileError(Interface.Meta.name ++ "." ++ attribute ++ " can be written, and is none of the numbers that its objects are");
-    if (!ffi.v8_FunctionCallbackInfo_SetNumber(info, comptime kindOf(Interface), at)) return false;
+    if (!isOne(layout.receiverField(info, 0))) return false;
+    if (layout.smiArgument(info, 0)) |integer| layout.setReceiverField(info, 1 + at, integer) else if (!ffi.v8_FunctionCallbackInfo_SetNumber(info, 1 + at)) return false;
     protocol_agents.countReadPath(layout.isolateOf(info), "direct_member_calls");
     return true;
+}
+
+/// The default toJSON() steps (WebIDL 3.7.7.1.1) for an object of `Interface` or of one that inherits it, when `this` of the call `info` is
+/// one with no instance: a new object with a property for each attribute, in their order. False with nothing done for any other.
+pub noinline fn toJson(comptime Interface: type, info: *const ffi.FunctionCallbackInfo) bool {
+    const shape = comptime jsonShapeOf(Interface) orelse @compileError(Interface.Meta.name ++ "'s toJSON() has something else than numbers");
+    var numbers: [most]f64 = undefined;
+    if (!implements(Interface, ffi.v8_FunctionCallbackInfo_ReceiverNumbers(info, &numbers))) return false;
+    var state: Interface.State = undefined;
+    inline for (Interface.numbers, 0..) |number, at| numberIn(&state, number[0]).* = numbers[at];
+    var values: [Interface.default_to_json.len]ffi.DictionaryValue = undefined;
+    inline for (Interface.default_to_json, &values) |entry, *value| value.* = jsonValue(@field(Interface, "direct_" ++ entry[0])(&state));
+    if (!ffi.v8_FunctionCallbackInfo_SetReturnShaped(info, shape, &values)) return false;
+    protocol_agents.countReadPath(layout.isolateOf(info), "direct_member_calls");
+    return true;
+}
+
+/// Whether the interface numbered `kind` is `Interface`, or inherits it.
+fn implements(comptime Interface: type, kind: u16) bool {
+    return switch (kind) {
+        inline stateless_objects.count + 1...stateless_objects.count + kinds.len => |one| comptime inherits: {
+            var State: type = kinds[one - stateless_objects.count - 1].State;
+            while (State != void) : (State = @FieldType(State, "base")) if (State == Interface.State) break :inherits true;
+            break :inherits false;
+        },
+        else => false,
+    };
+}
+
+/// The names in the object that the default toJSON() of `Interface` makes, when each value is a number or a boolean, for an attribute that
+/// is exposed wherever the interface is: null for any other, whose steps go one after another.
+pub fn jsonShapeOf(comptime Interface: type) ?*const ffi.DictionaryShape {
+    return comptime shape: {
+        const entries = Interface.default_to_json;
+        if (entries.len == 0 or entries.len > @import("engine").DictionaryShape.max_members) break :shape null;
+        var names: [entries.len][]const u8 = undefined;
+        for (entries, &names) |entry, *name| {
+            const Owner = entry[1];
+            const Answer = @typeInfo(@TypeOf(@field(Owner, entry[2]))).@"fn".return_type.?;
+            switch (@typeInfo(if (@typeInfo(Answer) == .error_union) @typeInfo(Answer).error_union.payload else Answer)) {
+                .float, .int, .bool => {},
+                else => break :shape null,
+            }
+            // hasdecl: codegen writes both tables pub, into the Meta of the interfaces alone that have such a member (writer.writeMetadata)
+            if (@hasDecl(Owner.Meta, "secure_context_members") or @hasDecl(Owner.Meta, "exposed_members")) break :shape null;
+            name.* = entry[0];
+        }
+        const all = names;
+        const Kept = struct {
+            const shape: ffi.DictionaryShape = .of(&all);
+        };
+        break :shape &Kept.shape;
+    };
+}
+
+/// A number or a boolean as a member of such an object.
+pub fn jsonValue(value: anytype) ffi.DictionaryValue {
+    return switch (@typeInfo(@TypeOf(value))) {
+        .bool => .{ .kind = 2, .boolean = @intFromBool(value) },
+        .int => .{ .kind = 3, .number = @floatFromInt(value) },
+        else => .{ .kind = 3, .number = value },
+    };
 }
 
 /// Answer the construct call `info` is of `Interface`'s constructor: V8 made the object, and it is given its numbers. False with
@@ -162,8 +225,8 @@ inline fn giveIntegers(comptime Interface: type, isolate: *ffi.Isolate, info: *c
     var integers: [Interface.numbers.len]i32 = undefined;
     inline for (Interface.numbers, 0..) |number, at| integers[at] = if (at >= given) number[1] else layout.smiArgument(info, at) orelse
         if (layout.nullishArgument(isolate, info, at) == .undefined) number[1] else return false;
-    layout.setConstructedField(info, 0, ffi.stateless_mark + comptime kindOf(Interface));
-    inline for (integers, 1..) |integer, at| layout.setConstructedField(info, at, integer);
+    layout.setReceiverField(info, 0, ffi.stateless_mark + comptime kindOf(Interface));
+    inline for (integers, 1..) |integer, at| layout.setReceiverField(info, at, integer);
     return true;
 }
 
