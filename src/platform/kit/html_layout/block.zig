@@ -941,11 +941,11 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
         // are few.
         const before = stack;
         if (hit) {
-            stack = settle(tree, child, c.result(), 0, available, parent_top, before);
+            stack = settle(tree, child, c.result(), 0, null, available, parent_top, before);
         } else {
             const offer = offerOf(tree, child, available, before);
             const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
-            stack = settle(tree, child, result, offer.shift, available, parent_top, before);
+            stack = settle(tree, child, result, offer.shift, offer.clears, available, parent_top, before);
         }
         if (!stack.last_collapsed) trailing_through.clearRetainingCapacity() else if (trim.margin_trim_block_end) try trailing_through.append(ctx.allocator, child);
     }
@@ -969,34 +969,47 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
 pub fn placeChild(ctx: *Context, child: Index, available: Available, parent_top: *Strut, before: Stack) Allocator.Error!Stack {
     const offer = offerOf(ctx.tree, child, available, before);
     const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
-    return settle(ctx.tree, child, result, offer.shift, available, parent_top, before);
+    return settle(ctx.tree, child, result, offer.shift, offer.clears, available, parent_top, before);
 }
 
-/// What block-level `child` is laid out in below what `before` has, and how far
-/// to the right of the content box's left side that is.
-fn offerOf(tree: *const Tree, child: Index, available: Available, before: Stack) struct { available: Available, shift: f64 } {
+/// What a block-level child is laid out in.
+const Offer = struct {
+    available: Available,
+    /// How far to the right of the content box's left side that is.
+    shift: f64,
+    /// The bottom of the floats that it clears, in the float context's
+    /// coordinates: of those before it, not of one that is in it.
+    clears: ?f64,
+};
+
+/// What block-level `child` is laid out in below what `before` has.
+fn offerOf(tree: *const Tree, child: Index, available: Available, before: Stack) Offer {
     const c = tree.get(child);
     // The child's border-box top as its margins would put it, for the floats
     // beside it (its own collapse may move it later).
     const estimated = before.cursor + before.pending.join(Strut.of(style_mod.resolveOr(c.style.margin[top], available.width, 0))).sum();
     var offered = available;
     offered.bfc_y = available.bfc_y + estimated;
+    // CSS 2 9.5.2: below the floats that it clears, where `settle` puts it, so
+    // that what is in it is beside none of them (GitHub #1128).
+    const clears = if (available.floats) |floats| floats.clearance(c.style.clear) else null;
+    if (clears) |bottom_edge| offered.bfc_y = @max(offered.bfc_y, bottom_edge);
     // CSS 2 9.5: a box that establishes a formatting context does not overlap
     // the floats beside it: its room shrinks to the band.
     if (available.floats) |floats| if (floats.count > 0 and establishesBfc(tree, c)) {
         const l, const r = floats.band(offered.bfc_y, offered.bfc_y + 1, available.bfc_x, available.bfc_x + available.width);
         offered.width = @max(0, r - l);
         offered.bfc_x = l;
-        return .{ .available = offered, .shift = l - available.bfc_x };
+        return .{ .available = offered, .shift = l - available.bfc_x, .clears = clears };
     };
-    return .{ .available = offered, .shift = 0 };
+    return .{ .available = offered, .shift = 0, .clears = clears };
 }
 
 /// Put block-level `child`, which its layout answered `result` for, below what
 /// `before` has, its top margin collapsed with those above it (8.3.1); at the
 /// top of a box that has nothing to separate them they join `parent_top`, the
-/// box's own. What there is with it.
-fn settle(tree: *Tree, child: Index, result: Result, shift: f64, available: Available, parent_top: *Strut, before: Stack) Stack {
+/// box's own. (`shift` and `clears`: `Offer`'s.) What there is with it.
+fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, available: Available, parent_top: *Strut, before: Stack) Stack {
     var stack = before;
     stack.last_collapsed = false;
     var r = result;
@@ -1014,7 +1027,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, available: Avai
     cb.x = cb.margin[left] + shift;
     // CSS 2 9.5.2: clearance puts the border box below the floats it
     // clears; the margins above it then do not collapse with it.
-    if (cb.style.clear != .none) if (available.floats) |floats| if (floats.clearance(cb.style.clear)) |bottom_edge| {
+    if (clears) |bottom_edge| {
         const clear_y = bottom_edge - available.bfc_y;
         if (stack.cursor + stack.pending.join(r.top).sum() < clear_y) {
             cb.y = clear_y;
@@ -1025,7 +1038,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, available: Avai
             stack.pending = r.bottom;
             return stack;
         }
-    };
+    }
     if (r.collapses_through) {
         const through = r.top.join(r.bottom);
         if (stack.at_top) {
