@@ -267,12 +267,12 @@ const Between = enum { layout, update };
 
 /// The colour of a button is read until nothing of its style is looked at any more; the state comes, and the
 /// style is made again; the state goes, and the colour is read.
-fn goesByRead(comptime rule: []const u8, there: Action, back: Action, between: Between) !void {
+fn goesByRead(rule: []const u8, there: Action, back: Action, between: Between) !void {
     errdefer std.debug.print("{s}\n", .{rule});
     const page = try helpers.Page.open();
     defer page.close();
     const more = if (between == .update) " #far { transition: margin-left 1ms }" else "";
-    const markup = try std.fmt.allocPrint(testing.allocator, "document.body.innerHTML = `<style>" ++ styles ++ rule ++ "{s}</style>" ++ body ++ "`; globalThis.colour = () => getComputedStyle(button).color;", .{more});
+    const markup = try std.fmt.allocPrint(testing.allocator, "document.body.innerHTML = `<style>{s} {s}{s}</style>{s}`; globalThis.colour = () => getComputedStyle(button).color;", .{ styles, rule, more, body });
     defer testing.allocator.free(markup);
     try page.run(markup);
     var hand: Hand = .{ .page = page };
