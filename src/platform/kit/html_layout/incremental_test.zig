@@ -379,6 +379,64 @@ test "a change of a value no box reads (a colour) lays nothing out" {
     try testing.expectEqual(layouts, f.doc().tree.layouts);
 }
 
+test "a restyle that tells of a whole page asks nothing about what is hidden but the style of what hides it, and makes no level again" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const first = f.tree.nodes.items.len;
+    const card = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    // Three hundred elements in a menu, four deep, and as many in a closed details.
+    const menu = try f.tree.element(body, "ul", test_tree.none());
+    var closed = test_tree.block();
+    closed.details = true;
+    const more = try f.tree.element(body, "details", closed);
+    _ = try f.tree.text(try f.tree.element(more, "summary", sized(test_tree.block(), null, 10)), "X");
+    for ([_]u64{ menu, more }) |hides| for (0..75) |_| {
+        const item = try f.tree.element(hides, "li", test_tree.block());
+        const link = try f.tree.element(try f.tree.element(item, "a", test_tree.inlineBox()), "b", test_tree.inlineBox());
+        _ = try f.tree.text(try f.tree.element(link, "i", test_tree.inlineBox()), "XX");
+    };
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    const top = (try f.rect(after)).y;
+    const told = f.tree.nodes.items.len;
+    // In the order of the tree, and from its end: what is told of an element comes before what is told of the one that hides it.
+    for ([_]bool{ false, true }) |backwards| {
+        for (first..told) |i| {
+            const node = 1 + if (backwards) told - 1 - (i - first) else i;
+            if (f.tree.at(node).kind == .element) f.restyled(node);
+        }
+        const styles, const lists, const parents = .{ f.tree.styles_read, f.tree.lists_read, f.tree.parents_asked };
+        const visits, const layouts = .{ f.visits(), f.doc().tree.layouts };
+        _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+        // Those of the four that have a box, and the menu's: once for what is told of before it, and once for itself.
+        try testing.expect(f.tree.styles_read - styles <= 4 + 2);
+        // (A Debug build reads those of the four that have a box, to see that nothing in them moved: the details' in two parts.)
+        try testing.expect(f.tree.lists_read - lists <= 4 + 1);
+        try testing.expectEqual(visits, f.visits());
+        try testing.expectEqual(layouts, f.doc().tree.layouts);
+        // In the order of the tree, one for each of them.
+        if (!backwards) try testing.expect(f.tree.parents_asked - parents <= 2 * 75 * 4 + 8);
+        try f.expectWhole();
+    }
+    // What is shown has its boxes, whatever was told of what is in it.
+    f.tree.at(f.tree.at(menu).children.items[7]).style = sized(test_tree.block(), null, 30);
+    f.restyled(f.tree.at(menu).children.items[7]);
+    f.tree.at(menu).style = test_tree.block();
+    f.restyled(menu);
+    try f.expectWhole();
+    try testing.expectEqual(top + 74 * 10 + 30, (try f.rect(after)).y);
+    f.tree.at(menu).style = test_tree.contents();
+    f.restyled(menu);
+    try f.expectWhole();
+    f.tree.at(menu).style = test_tree.none();
+    f.restyled(f.tree.at(menu).children.items[7]);
+    f.restyled(menu);
+    try f.expectWhole();
+    try testing.expectEqual(top, (try f.rect(after)).y);
+    _ = card;
+}
+
 test "an element inserted before 1,000 siblings lays out itself and its parent, not the siblings" {
     var f = try Fixture.init();
     defer f.deinit();
