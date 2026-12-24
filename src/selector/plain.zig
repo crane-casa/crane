@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const bytes = @import("infra").bytes;
 const parser = @import("parser.zig");
 const Allocator = std.mem.Allocator;
 
@@ -201,8 +202,7 @@ inline fn afterSpace(source: []const u8, from: usize) usize {
 /// The length of the name at `start`, or null where none stands: "would start an ident sequence" (CSS Syntax 3 4.3.9). A `--name`, which is a
 /// custom property's in a rule, is the parser's.
 inline fn nameLength(source: []const u8, start: usize) ?usize {
-    var at = start;
-    while (kindAt(source, at) == .name) at += 1;
+    const at = bytes.nameEnd(source, start);
     if (at == start) return null;
     const letter = source[start + @intFromBool(source[start] == '-' and at - start > 1)];
     return if (std.ascii.isAlphabetic(letter) or letter == '_') at - start else null;
@@ -598,7 +598,7 @@ const Writer = struct {
     }
 
     inline fn say(self: *Writer, words: []const u8) void {
-        for (self.room.text[self.text..][0..words.len], words) |*to, c| to.* = c;
+        bytes.copyShort(self.room.text[self.text..][0..words.len], words);
         self.text += words.len;
     }
 

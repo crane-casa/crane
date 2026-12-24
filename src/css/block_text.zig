@@ -18,6 +18,7 @@
 //! Spec: https://drafts.csswg.org/css-syntax-3/#consume-declaration
 
 const std = @import("std");
+const nameEnd = @import("infra").bytes.nameEnd;
 const tokenizer = @import("tokenizer.zig");
 const value_text = @import("value_text.zig");
 
@@ -56,8 +57,7 @@ pub const BlockText = struct {
             if (start == text.len) return .unknown;
             switch (marks[text[start]]) {
                 .name => {
-                    var at = start + 1;
-                    while (at < text.len and marks[text[at]] == .name) at += 1;
+                    var at = nameEnd(text, start + 1);
                     const name = text[start..at];
                     if (tokenizer.startsPlainIdent(name)) {
                         // The name goes on with a letter that is not ASCII, and with an escape.
@@ -188,6 +188,24 @@ const marks: [256]Mark = blk: {
     break :blk out;
 };
 
+/// The first byte of `text` behind `from` that is something in a value or a selector (`Mark.isQuiet`), found sixteen bytes at a time.
+inline fn quietEnd(text: []const u8, from: usize) usize {
+    var at = from;
+    while (at < text.len) : (at += 16) {
+        const bytes = bytesAt(text, at);
+        // `[`, `\` and `]` are `{`, `|` and `}` but for one bit; `!` and `"`, and `'`, `(` and `)`, stand side by side.
+        var found: u16 = @bitCast(((bytes | @as(Bytes, @splat(0x20))) -% @as(Bytes, @splat('{')) <= @as(Bytes, @splat(2))) |
+            (bytes -% @as(Bytes, @splat('\'')) <= @as(Bytes, @splat(2))) | (bytes -% @as(Bytes, @splat('!')) <= @as(Bytes, @splat(1))) |
+            (bytes == @as(Bytes, @splat(';'))) | (bytes == @as(Bytes, @splat('/'))) | (bytes == @as(Bytes, @splat(0))));
+        while (found != 0) : (found &= found - 1) {
+            const i = at + @ctz(found);
+            // (A `|` is not.)
+            if (!marks[text[i]].isQuiet()) return i;
+        }
+    }
+    return text.len;
+}
+
 /// The `;`, `{` or `}` that `at` is the place of, and whether a `!` stands before it.
 const Found = struct { at: usize, mark: Mark, bang: bool };
 
@@ -199,7 +217,7 @@ fn find(text: []const u8, from: usize, comptime of: enum { value, prelude }) ?Fo
     var depth: usize = 0;
     var squares: u64 = 0;
     while (true) {
-        while (at < text.len and marks[text[at]].isQuiet()) at += 1;
+        at = quietEnd(text, at);
         if (at == text.len) return null;
         const mark = marks[text[at]];
         switch (mark) {
