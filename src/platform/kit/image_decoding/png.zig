@@ -473,16 +473,13 @@ fn unfilter(filter: u8, line: []u8, filtered: []const u8, previous: ?[]const u8,
         // Sub: Recon(x) = Filt(x) + Recon(a).
         // Average: Recon(x) = Filt(x) + floor((Recon(a) + Recon(b)) / 2).
         // Paeth: Recon(x) = Filt(x) + PaethPredictor(Recon(a), Recon(b), Recon(c)).
-        1, 3, 4 => switch (bpp) {
-            inline 3, 4 => |pixel_bytes| switch (filter) {
-                inline 1, 3, 4 => |kind| unfilterPixels(pixel_bytes, kind, line, filtered, previous),
-                else => unreachable,
-            },
+        inline 1, 3, 4 => |kind| switch (bpp) {
+            inline 3, 4 => |pixel_bytes| unfilterPixels(pixel_bytes, kind, line, filtered, previous),
             else => for (line, filtered, 0..) |*x, filt, i| {
                 const a: u8 = if (i >= bpp) line[i - bpp] else 0;
                 const b: u8 = if (previous) |up| up[i] else 0;
                 const c: u8 = if (i >= bpp) (if (previous) |up| up[i - bpp] else 0) else 0;
-                x.* = filt +% switch (filter) {
+                x.* = filt +% switch (kind) {
                     1 => a,
                     3 => @as(u8, @intCast((@as(u16, a) + b) / 2)),
                     else => paeth(a, b, c),
