@@ -9,6 +9,8 @@
 //! - an object that is dropped young never had an anchor, whether a constructor made it or a member of another object;
 //! - one that lives has one from the first collection that finds it alive if it holds something for script, which the next full one asks
 //!   the anchor for, and else none; and what has one gets no other;
+//! - what a realm that is gone had goes with the full collection that finds it dead, though V8 had begun to mark for it before the objects of
+//!   that realm had anything beside them;
 //! - whatever stands beside it, it is what it is: its identity, its members, what script puts on it, what native code asks its record for;
 //! - what a script writes in a number is never taken for one of the names the adapter gives such objects;
 //! - an object whose realm or whose agent ends while it is young is let go of as any other: nothing leaks, and a member called on it
@@ -234,6 +236,47 @@ test "node650: a full collection asks each object for what it holds, whatever st
         );
         try ok(page.realm, "kept = []; 'ok'");
     }
+}
+
+/// How many realms V8 has: those that something reaches, as of the last full collection.
+fn realms(page: *const Page) usize {
+    var count: usize = 0;
+    ffi.v8_Isolate_GetContextCounts(isolateOf(page), &count, null);
+    return count;
+}
+
+test "node650: a realm that is gone goes with the next full collection, whatever stood beside its objects when V8 began to mark" {
+    // What V8 marks while it is marking lives until the full collection after that one, and all that it leads to: an object that gets its
+    // anchor then keeps its realm so. A page that loads one frame after the other had a third more memory for that, by each frame's
+    // CustomElementRegistry. With and without a young collection that finds the objects alive.
+    var left: [2]usize = undefined;
+    for ([_]bool{ false, true }, &left) |lived, *there| {
+        var queue = DeferredTeardown.init(testing.allocator);
+        defer queue.deinit();
+        var page = try Page.makeWithQueue(.{}, &queue);
+        defer page.end();
+        full(&page);
+        safePoint(&page);
+        const before = realms(&page);
+        for (0..10) |_| {
+            const frame = try page.childRealm();
+            // (The second of an interface in a realm is young, the first says how.)
+            try ok(frame, "globalThis.d = new Document(); d.append(d.createElement('p')); globalThis.p = d.firstChild; d.createRange(); globalThis.range = d.createRange(); range.selectNodeContents(p); new EventTarget(); globalThis.target = new EventTarget(); target.onx = target; 'ok'");
+            if (lived) try young(&page);
+            // Script may hold its window still: it is there until the collector takes it.
+            engine.destroyWindowRealm(frame, .navigable_destroyed);
+        }
+        safePoint(&page);
+        try testing.expect(realms(&page) >= before + 10);
+        const collections = try counter("full_gc_count");
+        try testing.expect(ffi.v8_test_Isolate_StartIncrementalMarking(isolateOf(&page)));
+        // V8 ends what it has begun in place of the next young collection.
+        ffi.v8_test_Isolate_MinorGC(isolateOf(&page), 1);
+        try testing.expectEqual(collections + 1, try counter("full_gc_count"));
+        there.* = realms(&page) - before;
+    }
+    errdefer std.debug.print("of 10 realms {d} are there after the collection that ended them, {d} where a young one had found their objects alive\n", .{ left[0], left[1] });
+    try testing.expectEqual([2]usize{ 0, 0 }, left);
 }
 
 test "node650: a young object is what it is afterwards: its members, its identity, what script puts on it and what is done with it" {
