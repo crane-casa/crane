@@ -34,8 +34,6 @@ const routes = [_]http.Route{
     // Two frames: the second one's Back waits for its page.
     .{ .path = "/two.html", .content_type = "text/html", .body = "<!doctype html><title>two</title><iframe src=/first.html></iframe><iframe src=/slow-back.html></iframe>" },
     .{ .path = "/slow-back.html", .content_type = "text/html", .body = "<!doctype html><title>slow back</title>", .held = true, .held_after = 1 },
-    // The tab's own Back waits for its page: one with a frame is in no back/forward cache.
-    .{ .path = "/slow-tab.html", .content_type = "text/html", .body = "<!doctype html><title>slow tab</title><iframe srcdoc=x></iframe>", .held = true, .held_after = 1 },
     .{ .path = "/one.html", .content_type = "text/html", .body = "<!doctype html><title>one</title><iframe src=/first.html></iframe>" },
     .{ .path = "/other.html", .content_type = "text/html", .body = "<!doctype html><title>other</title>" },
 };
@@ -253,18 +251,19 @@ test "the text that a script's address gives is the page that stays, whatever wa
 }
 
 test "a page that is there and waits for its turn does not come after a script's text that was asked for later" {
-    const place = try Place.start(&routes, false);
+    // The tab's Back asks for its page: none is kept.
+    const place = try Place.startWith(&routes, false, .{ .back_forward_cache_size = 0 });
     defer place.stop();
     // Its turn comes after the tab's own Back. (After another frame's it does not
     // wait: GitHub #1007.)
-    try place.browser.navigate(places.origin ++ "/slow-tab.html", .window);
-    try place.until("w.document.title === 'slow tab' && w.document.readyState === 'complete'");
+    try place.browser.navigate(places.origin ++ "/slow-back.html", .window);
+    try place.until("w.document.title === 'slow back' && w.document.readyState === 'complete'");
     try place.turns(1);
     try place.run("(w.location.href = '/one.html')");
     try place.until("w.document.title === 'one' && w.document.readyState === 'complete'");
     try place.turns(1);
     try place.run("(w.sessionStorage.made = '', w.history.back())");
-    try place.untilAsked("/slow-tab.html", 2);
+    try place.untilAsked("/slow-back.html", 2);
     try place.run("w.frames[0].eval(\"location.href = '/next.html'\")");
     for (0..60) |_| {
         if (place.server.answered("/next.html") > 0) break;
@@ -278,6 +277,6 @@ test "a page that is there and waits for its turn does not come after a script's
     try place.until("w.frames[0].document.title === 'text'");
     try place.turns(10);
     try place.expect("w.sessionStorage.made + 'at ' + w.frames[0].document.title", "at text");
-    place.server.release("/slow-tab.html");
-    try place.until("w.document.title === 'slow tab'");
+    place.server.release("/slow-back.html");
+    try place.until("w.document.title === 'slow back'");
 }
