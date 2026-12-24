@@ -326,6 +326,7 @@ pub fn installHooks() void {
         .clone_from = &cloneAttributesHook,
         .style_write = &styleWriteHook,
         .style_set = &styleSetHook,
+        .set_style_directly = &setStyleDirectly,
     });
     // The list, the ID and classes and the qualified name, read in place by
     // the tree's own algorithms (the selector matcher, getElementById, the
@@ -2341,7 +2342,11 @@ fn setAttributeHook(element: *runtime.Instance, local_name: []const u8, value: [
 /// it none but CSSOM's. One element type is told of it: SVG's animation
 /// elements hear of every attribute by its name (`TypeSteps.ofEvery`).
 fn styleWriteHook(instance: *runtime.Instance) ?dom.element_attributes.StyleWrite {
-    const internal = getInternal(instance) orelse return null;
+    return styleWriteOf(instance, getInternal(instance) orelse return null);
+}
+
+/// `styleWriteHook` of the element whose state `internal` is.
+inline fn styleWriteOf(instance: *runtime.Instance, internal: *InternalState) ?dom.element_attributes.StyleWrite {
     if (!isStyledNamespace(internal.data.name.namespace)) return null;
     if (internal.bits().customElementState() == .custom) return null;
     if (internal.data.name.namespace == .svg) if (dom.node_steps.ofInstance(instance)) |steps| if (steps.attribute_changed) |*type_steps| {
@@ -2363,6 +2368,20 @@ fn styleWriteHook(instance: *runtime.Instance) ?dom.element_attributes.StyleWrit
 /// Spec: https://drafts.csswg.org/cssom-1/#update-style-attribute-for
 /// Spec: https://dom.spec.whatwg.org/#concept-element-attributes-set-value
 fn styleSetHook(write: *const dom.element_attributes.StyleWrite, plain: bool) dom.element_attributes.Error!void {
+    return styleSetOf(write, plain);
+}
+
+/// `dom.element_attributes.setStyleDirectly`: what `styleWriteHook` asks, what is written (dom.style.inline_style `writePlain`) and what
+/// `styleSetHook` does, in one function.
+fn setStyleDirectly(instance: *runtime.Instance, property: @import("css").properties.Property, given: *const dom.element_attributes.StyleGiven) error{ AskGeneric, OutOfMemory }!void {
+    const write = styleWriteOf(instance, getInternal(instance) orelse return error.AskGeneric) orelse return error.AskGeneric;
+    const block = try dom.style.inline_style.blockToWrite(instance, write.style) orelse return error.AskGeneric;
+    const changed = try dom.style.inline_style.writePlain(block, property, given) orelse return error.AskGeneric;
+    // A value read at one look names no resource. What a removal took out may have.
+    if (changed) try styleSetOf(&write, given.* == .number or given.text.len != 0);
+}
+
+inline fn styleSetOf(write: *const dom.element_attributes.StyleWrite, plain: bool) error{OutOfMemory}!void {
     const instance = write.element;
     const node = write.node;
     const document = write.document;
@@ -2374,7 +2393,7 @@ fn styleSetHook(write: *const dom.element_attributes.StyleWrite, plain: bool) do
         // "Change an attribute" steps 1 and 2. A second change before anybody
         // reads the first writes nothing.
         old = data.storedAt(index).?.value;
-        if (old != .unwritten) old = try data.setValueAt(scope, index, .unwritten);
+        if (old != .unwritten) old = try data.setValueAt(scope, index, .unwritten) else if (!node.is_connected and isToldAlready(write)) return;
     } else {
         // "Append an attribute" step 1.
         try data.appendStyle(scope);
@@ -2398,6 +2417,17 @@ fn styleSetHook(write: *const dom.element_attributes.StyleWrite, plain: bool) do
         state.inline_state = .parsed;
     };
     if (dom.inspector_probes.active()) dom.inspector_probes.didInvalidateStyleAttr(instance);
+}
+
+/// Whether nobody has anything to hear of another change of the style of the element of `write`, which is in no document and whose
+/// style attribute's value is still to be written: whoever reads it, a selector or a script, has it written first
+/// (dom.element_data `ElementData.writeOut`), the element resolves no style, and the insertion that brings it into a document marks it for
+/// one. So what the last change told is all there is to tell, but to a debugger, of a value that Content Security Policy blocked, and of a
+/// declaration that animates.
+inline fn isToldAlready(write: *const dom.element_attributes.StyleWrite) bool {
+    const state = write.style.* orelse return false;
+    const block = if (state.inline_block) |*its| its else return false;
+    return state.inline_state == .parsed and !block.kind.animated and !dom.inspector_probes.active();
 }
 
 /// `dom.element_attributes.remove`: "remove an attribute by namespace and
