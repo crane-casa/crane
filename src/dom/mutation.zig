@@ -2679,7 +2679,7 @@ pub const Reference = union(enum) {
 pub inline fn insertNodesDirectly(given: *const CallNodes, parent: *NodeBase, reference: Reference) error{AskGeneric}!void {
     if (given.count != 1) return severalDirectly(given, parent, reference, .none);
     if (given.nodes[0]) |node| return insertDirectly(node, parent, reference.in(parent));
-    return insertTextDirectly((given.textAt(0) orelse return error.AskGeneric).bytes(), parent, reference.in(parent));
+    return insertTextDirectly(given.textAt(0) orelse return error.AskGeneric, parent, reference.in(parent));
 }
 
 /// ... and "replace" of `child`, `parent`'s, with it. `reference`: the child that comes after them.
@@ -2687,7 +2687,7 @@ pub inline fn replaceWithNodesDirectly(child: *NodeBase, given: *const CallNodes
     if (given.count != 1) return severalDirectly(given, parent, reference, .{ .child = child });
     // One that has a place goes from there, which is a change of two parents.
     if (given.nodes[0]) |node| return if (node.parent_node == null or node == child) replaceDirectly(child, node, parent) else severalDirectly(given, parent, reference, .{ .child = child });
-    return replaceWithTextDirectly(child, (given.textAt(0) orelse return error.AskGeneric).bytes(), parent);
+    return replaceWithTextDirectly(child, given.textAt(0) orelse return error.AskGeneric, parent);
 }
 
 /// ... and "replace all" with it within `parent`.
@@ -2699,13 +2699,14 @@ pub inline fn replaceAllWithNodesDirectly(given: *const CallNodes, parent: *Node
         const one = old == null or old.?.next_sibling == null;
         return if (one and (node.parent_node == null or node == old)) replaceAllDirectly(node, parent) else severalDirectly(given, parent, .end, .all);
     }
-    const string = (given.textAt(0) orelse return error.AskGeneric).bytes();
+    const text = given.textAt(0) orelse return error.AskGeneric;
     // An empty Text is one, and `textContent = ''` makes none.
-    return if (string.len == 0) error.AskGeneric else replaceAllWithTextDirectly(parent, string);
+    return if (text.len == 0) error.AskGeneric else replaceAllWithTextDirectly(parent, text);
 }
 
-/// `insertDirectly` of a new Text whose data is `string`.
-pub noinline fn insertTextDirectly(string: []const u8, parent: *NodeBase, child: ?*NodeBase) error{AskGeneric}!void {
+/// `insertDirectly` of a new Text whose data is `string`: its bytes, or the text of the String that they are (`*CallText`;
+/// dom.character_data setLeafData).
+pub noinline fn insertTextDirectly(string: anytype, parent: *NodeBase, child: ?*NodeBase) error{AskGeneric}!void {
     const around: Around = .of(parent);
     // Before the Text is made, so that a parent that somebody listens to costs none.
     const children = askParent(parent, .insertion, &around) catch return error.AskGeneric;
@@ -2719,7 +2720,7 @@ pub noinline fn insertTextDirectly(string: []const u8, parent: *NodeBase, child:
 }
 
 /// `replaceDirectly` with a new Text whose data is `string`.
-noinline fn replaceWithTextDirectly(child: *NodeBase, string: []const u8, parent: *NodeBase) error{AskGeneric}!void {
+noinline fn replaceWithTextDirectly(child: *NodeBase, string: anytype, parent: *NodeBase) error{AskGeneric}!void {
     const around: Around = .of(parent);
     _ = askParent(parent, .removal, &around) catch return error.AskGeneric;
     const text = try newTextFor(parent, &around, string);
@@ -2730,7 +2731,7 @@ noinline fn replaceWithTextDirectly(child: *NodeBase, string: []const u8, parent
 }
 
 /// A new Text whose data is `string`, for a place within `parent`: no part of the tree yet.
-inline fn newTextFor(parent: *NodeBase, around: *const Around, string: []const u8) error{AskGeneric}!*NodeBase {
+inline fn newTextFor(parent: *NodeBase, around: *const Around, string: anytype) error{AskGeneric}!*NodeBase {
     return node_copy.newTextUnder(parent, around.document orelse return error.AskGeneric, around.counts orelse return error.AskGeneric, string) catch error.AskGeneric;
 }
 
@@ -2957,8 +2958,7 @@ noinline fn makeTexts(given: *const CallNodes, parent: *NodeBase, connected: boo
     errdefer for (made[0..count]) |at| dropNewText(nodes[at].?);
     for (nodes, 0..) |*argument, at| {
         if (argument.* != null) continue;
-        const string = (given.textAt(at) orelse return error.AskGeneric).bytes();
-        const text = try newTextFor(parent, around, string);
+        const text = try newTextFor(parent, around, given.textAt(at) orelse return error.AskGeneric);
         argument.* = text;
         made[count] = @intCast(at);
         count += 1;
@@ -3429,7 +3429,7 @@ const TextPlace = struct {
 
 /// "Replace all" with a new Text whose data is `string`, not empty, within `parent`, where nobody is told: of one Text or of
 /// nothing.
-pub fn replaceAllWithTextDirectly(parent: *NodeBase, string: []const u8) error{AskGeneric}!void {
+pub fn replaceAllWithTextDirectly(parent: *NodeBase, string: anytype) error{AskGeneric}!void {
     const place = try textPlace(parent);
     if (place.takes != null) return putString(parent, &place, string);
     // Nothing of the tree has changed yet: a failed allocation is a no.
@@ -3487,7 +3487,7 @@ fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void {
 }
 
 /// "Replace data" for a direct writer: all the data of `node`, a Text or a Comment, by `string`.
-pub fn setDataDirectly(node: *NodeBase, string: []const u8) error{AskGeneric}!void {
+pub fn setDataDirectly(node: *NodeBase, string: anytype) error{AskGeneric}!void {
     if (node.node_type != TEXT_NODE and node.node_type != COMMENT_NODE) return error.AskGeneric;
     const around: Around = .of(node);
     const document = around.document orelse return error.AskGeneric;
@@ -3514,7 +3514,7 @@ pub fn setDataDirectly(node: *NodeBase, string: []const u8) error{AskGeneric}!vo
 }
 
 /// `string` for the Text that `textPlace` said takes it (`replaceOnlyText`). Out of memory changes nothing.
-fn putString(parent: *NodeBase, place: *const TextPlace, string: []const u8) error{AskGeneric}!void {
+fn putString(parent: *NodeBase, place: *const TextPlace, string: anytype) error{AskGeneric}!void {
     const around = &place.around;
     const document = around.shared().?;
     const text = place.takes.?;

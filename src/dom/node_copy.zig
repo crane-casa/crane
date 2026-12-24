@@ -40,6 +40,7 @@ const builtin = @import("builtin");
 const runtime = @import("runtime");
 const invariant = @import("invariant");
 const attribute_change_steps = @import("attribute_change_steps.zig");
+const character_data = @import("character_data.zig");
 const custom_elements = @import("custom_elements.zig");
 const document_internals = @import("document_internals.zig");
 const element_data = @import("element_data.zig");
@@ -192,14 +193,22 @@ pub fn newUnplaced(comptime Interface: type, document: *NodeBase, ctx: runtime.C
     return node_base.ofState(made.state);
 }
 
-/// A new Text node with `string` in `document`, `parent`'s, whose counts are `counts`, for a place within `parent`.
-pub fn newTextUnder(parent: *const NodeBase, document: *const NodeBase, counts: *refcount.DocumentCounts, string: []const u8) !*NodeBase {
+/// A new Text node with `string` in `document`, `parent`'s, whose counts are `counts`, for a place within `parent`. `string`: its bytes,
+/// or the text of the String that they are (`*CallText`), whose block it then has (dom.character_data setLeafData).
+pub fn newTextUnder(parent: *const NodeBase, document: *const NodeBase, counts: *refcount.DocumentCounts, string: anytype) !*NodeBase {
+    if (prepared_elements.makeLeafUnder(interfaces.Text, document)) |text| {
+        errdefer interfaces.Text.deinit(text.instance());
+        try character_data.setLeafData(text, string);
+        if (builtin.mode == .debug) invariant.assert(text.documentWordEquals(parent) and refcount.countsOfDocumentNode(document) == counts, @src());
+        return text;
+    }
     const ctx = parent.instance().ctx;
     if (NewNode.in(document, counts, &interfaces.Text.vtable)) |found| {
         var in = found;
-        const text = try interfaces.Text.initWith(ctx.allocator, ctx, .{ .scanned = in.birth(), .data = string });
-        if (builtin.mode == .debug) invariant.assert(node_base.ofState(text.state).documentWordEquals(parent), @src());
-        return node_base.ofState(text.state);
+        const text = node_base.ofState((try interfaces.Text.initWith(ctx.allocator, ctx, .{ .scanned = in.birth(), .data = string })).state);
+        if (builtin.mode == .debug) invariant.assert(text.documentWordEquals(parent), @src());
+        prepared_elements.learnLeafUnder(interfaces.Text, document, text);
+        return text;
     }
     const text = node_base.ofState((try interfaces.Text.initWith(ctx.allocator, ctx, .{ .data = string })).state);
     text.nameDocumentOf(parent);

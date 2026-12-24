@@ -6,6 +6,7 @@
 //! same each time too, or nearly, so it is kept with the text, once asked. Blink's String is a StringImpl, which keeps its is-lower-ASCII flag and whether it
 //! is the one AtomicString of its text in its header (platform/wtf/text/string_impl.h, hash_and_flags_).
 const std = @import("std");
+const runtime = @import("runtime");
 const names = @import("names.zig");
 const SelectorQueryCache = @import("selector").SelectorQueryCache;
 const ValueId = @import("attribute_values.zig").ValueId;
@@ -116,8 +117,19 @@ pub const CallText = extern struct {
     html_tag: u8 = tag_unasked,
     svg_tag: u8 = tag_unasked,
     mathml_tag: u8 = tag_unasked,
+    /// How many UTF-16 code units `block` has; the text's own number once there is one.
+    units: u16 = 0,
+    /// Whose the text is for longer than the call: the table of an agent that has a place for its String. Null for one read for a
+    /// call alone, whose place the next String's takes.
+    keeper: ?*const Keeper = null,
+    /// The bytes as a Text or a Comment made of them has them: its block, which the next one made of the String has with it
+    /// (dom.character_data Data.Holders). One of those that have it is this text; null for none, before the first.
+    block: ?[*]const u8 = null,
     /// The bytes of a text of `Words.most` or fewer again; zero for a longer one.
     words: Words = .{},
+
+    /// The heap that the blocks of its Browser's texts come from, and the figure they are in.
+    pub const Keeper = struct { allocator: std.mem.Allocator, memory: *runtime.gc.ExternalMemory };
 
     pub const Found = extern union { selector: *SelectorQueryCache.Entry, place: usize };
 
@@ -165,6 +177,11 @@ pub const CallText = extern struct {
     pub inline fn bytes(self: *const CallText) []const u8 {
         const start: [*]const u8 = @ptrCast(self);
         return (start + @sizeOf(CallText))[0..self.len];
+    }
+
+    /// The bytes that a node is given, or the ones of the String's text that it is given: a `[]const u8` or a `*CallText`.
+    pub inline fn bytesOf(given: anytype) []const u8 {
+        return if (comptime @TypeOf(given) == *CallText) given.bytes() else given;
     }
 
     /// The bytes' place among the tag names of `namespace`, or null when they are none of them, exactly as written. `placeOf` is the

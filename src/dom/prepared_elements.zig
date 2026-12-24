@@ -32,7 +32,8 @@
 //! (html custom_elements/construction.zig), so what is prepared is what super() gives, before the class has seen it.
 //!
 //! A FRAGMENT (GitHub #963) has no name, and is made so too, from the document's last one that `createDocumentFragment` made by its
-//! steps (`makeFragment`, `learnFragment`). A page makes one for each list it puts in.
+//! steps (`makeFragment`, `learnFragment`). A page makes one for each list it puts in. So is a TEXT or a COMMENT (GitHub #1075), with
+//! no data, which its maker gives it (`makeLeaf`, `learnLeaf`): most of what a page makes is texts.
 //!
 //! WHEN it ends: with the document; when the document's custom element registry changes, which moves where a new element's
 //! registry is (`forget`); and with every other document's of its Browser when the event loop is idle or the system is
@@ -55,6 +56,7 @@ const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const character_data = @import("character_data.zig");
 const custom_elements = @import("custom_elements.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const instance_bridge = @import("instance_bridge.zig");
@@ -82,8 +84,10 @@ pub const PreparedElements = struct {
     /// Those of custom element definitions, in no order. A definition and a text say which is theirs, with this document's stamp
     /// beside it (Definition.prepared_stamp, CallText.found_stamp): 0 before the first.
     constructed: std.ArrayListUnmanaged(*Constructed) = .empty,
-    /// What its fragments are made from (`makeFragment`); null before the first.
+    /// What its fragments, its texts and its comments are made from (`makeFragment`, `makeLeaf`); each null before the first.
     fragment: ?*const Prepared = null,
+    text: ?*const Prepared = null,
+    comment: ?*const Prepared = null,
     stamp: u64 = 0,
     /// The storage of dead nodes, one for each interface the document prepared elements of, or made copies of
     /// (`storageForCopies`). OWNED.
@@ -124,7 +128,7 @@ pub const PreparedElements = struct {
             for (list) |prepared| if (prepared) |one| one.destroy(self.allocator, one);
             self.allocator.free(list);
         }
-        if (self.fragment) |prepared| prepared.destroy(self.allocator, prepared);
+        for ([_]?*const Prepared{ self.fragment, self.text, self.comment }) |kept| if (kept) |prepared| prepared.destroy(self.allocator, prepared);
         for (self.constructed.items) |one| one.destroy(self);
         self.constructed.deinit(self.allocator);
         while (self.storage) |storage| {
@@ -181,8 +185,9 @@ pub const Prepared = struct {
     fresh: *const fn (slab: *runtime.SlabAllocator) ?*runtime.Instance,
     destroy: *const fn (allocator: std.mem.Allocator, prepared: *const Prepared) void,
     /// Where dead ones of its interface leave their storage: the document's (PreparedElements.storage). Null for an inert document's
-    /// fragments, which the document that keeps its nodes' has (`keeperOf`, asked each time: it may be gone).
+    /// fragments, texts and comments, which the document that keeps its nodes' has (`keeperOf`, asked each time: it may be gone).
     storage: ?*runtime.DeadStorage,
+    vtable: *const runtime.VTable,
     /// What one's block is in its Browser's figure of the DOM's bytes (instance_bridge.registerMade).
     bytes: usize,
 };
@@ -322,6 +327,7 @@ fn Like(comptime Interface: type) type {
                     .fresh = &fresh,
                     .destroy = &destroy,
                     .storage = storage,
+                    .vtable = &Interface.vtable,
                     .bytes = instance_bridge.bytesOfState(@sizeOf(State), @alignOf(State)),
                 },
                 .state = @as(*const State, @ptrCast(@alignCast(element.state))).*,
@@ -349,7 +355,7 @@ fn Like(comptime Interface: type) type {
 /// figure yet, which is the caller's to do, once for as many as it makes (`make`). Null without memory. `State` is the
 /// interface's, or another of its size: it is copied as bytes, and a node's NodeBase is at one place in every State.
 inline fn another(comptime State: type, prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase) ?*NodeBase {
-    const storage = prepared.storage orelse storageForCopies(keeperOf(document), &interfaces.DocumentFragment.vtable) orelse return null;
+    const storage = prepared.storage orelse storageForCopies(keeperOf(document), prepared.vtable) orelse return null;
     const instance = storage.take(State) orelse prepared.fresh(storage.slab) orelse return null;
     instance.ctx = elements.realm;
     const Bytes = [@sizeOf(State)]u8;
@@ -357,7 +363,7 @@ inline fn another(comptime State: type, prepared: *const Prepared, elements: *co
     const node = node_base.ofState(instance.state);
     node.setOwnerInstance(instance);
     if (comptime builtin.mode == .debug) {
-        if (node.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE) auditFragment(node, document) else if (node.rare.loneDefinition() == null) audit(node, document);
+        if (node.node_type != NodeBase.ELEMENT_NODE) auditNameless(node, document) else if (node.rare.loneDefinition() == null) audit(node, document);
     }
     return node;
 }
@@ -501,6 +507,37 @@ pub inline fn makeFragment(document: *const NodeBase) ?*NodeBase {
     return node;
 }
 
+/// Another Text or Comment, an `Interface`, as `createTextNode` and `createComment` make it in `document`, but with no data yet
+/// (dom.character_data setLeafData): as `makeFragment` in all else.
+pub inline fn makeLeaf(comptime Interface: type, document: *const NodeBase) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    const prepared = @field(elements, leafField(Interface)) orelse return null;
+    const node = another(Interface.State, prepared, elements, document) orelse return null;
+    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    refcount.detachedNodeMade(elements.counts);
+    return node;
+}
+
+/// `makeLeaf` for one that gets its place at once (refcount.linkCopy), and is none of `document`'s detached trees.
+pub inline fn makeLeafUnder(comptime Interface: type, document: *const NodeBase) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    const prepared = @field(elements, leafField(Interface)) orelse return null;
+    const node = another(Interface.State, prepared, elements, document) orelse return null;
+    node.rc_flags.foreign = false;
+    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    refcount.copiesMade(elements.counts, 1);
+    return node;
+}
+
+/// The field of `PreparedElements` that is for the leaves of `Interface`.
+fn leafField(comptime Interface: type) []const u8 {
+    return switch (Interface) {
+        interfaces.Text => "text",
+        interfaces.Comment => "comment",
+        else => @compileError("a document prepares no " ++ @typeName(Interface)),
+    };
+}
+
 /// `makeFragment` in the inert document of templates' contents that `document`, a live Document's node, has (HTML 4.12.3 "appropriate
 /// template contents owner document"), for a template's contents: it gets its place at once (refcount.hostAttached), and is none of that
 /// document's detached trees. Null, with nothing done, before the inert document is made and has made its first, and without memory.
@@ -535,6 +572,33 @@ pub fn learnFragment(document: *const NodeBase, fragment: *const NodeBase) void 
     if (elements.fragment != null) return;
     const Fragment = Like(interfaces.DocumentFragment);
     elements.fragment = if (keeperOf(document) == document) Fragment.keep(elements, instance) else Fragment.keepWith(elements, null, instance);
+}
+
+/// `createTextNode` or `createComment` just made `leaf`, an `Interface`, in `document`, by its steps, and nothing has touched it: the next
+/// one is made like it, but for its data. Without memory, the one after.
+pub fn learnLeaf(comptime Interface: type, document: *const NodeBase, leaf: *const NodeBase) void {
+    const State = Interface.State;
+    const instance = leaf.instance();
+    invariant.assert(instance.vtable == &Interface.vtable, @src());
+    if (!plain_teardown.isNewLeaf(leaf)) return;
+    const field = fieldOf(document);
+    const elements = field.* orelse PreparedElements.create(document.instance(), field) orelse return;
+    const kept = &@field(elements, leafField(Interface));
+    if (kept.* != null) return;
+    const Leaf = Like(Interface);
+    const prepared = (if (keeperOf(document) == document) Leaf.keep(elements, instance) else Leaf.keepWith(elements, null, instance)) orelse return;
+    // The first one's data is its own, and so is the block it may have.
+    character_data.Data.ofLeaf(node_base.ofState(prepared.state)).reset();
+    invariant.assert(allNull(prepared.state, comptime nullsOf(State, 0).?), @src());
+    kept.* = prepared;
+}
+
+/// `learnLeaf` of one that was made for a place, and is none of the document's detached trees (`makeLeafUnder`).
+pub fn learnLeafUnder(comptime Interface: type, document: *const NodeBase, leaf: *NodeBase) void {
+    // As it would be alone, which is what the next one is made from.
+    leaf.rc_flags.foreign = true;
+    defer leaf.rc_flags.foreign = false;
+    learnLeaf(Interface, document, leaf);
 }
 
 // ============================================================================
@@ -798,9 +862,13 @@ fn audit(node: *const NodeBase, document: *const NodeBase) void {
     invariant.assert(name.is_static and custom_elements.lookup(registry, name.namespace_uri, name.local_name, null) == null, @src());
 }
 
-/// The same of `node`, a fragment, which `createDocumentFragment` makes.
-fn auditFragment(node: *const NodeBase, document: *const NodeBase) void {
-    invariant.assert(plain_teardown.isNewFragment(node) and @import("template_contents.zig").host(node.instance()) == null, @src());
+/// The same of `node`, a fragment, a text or a comment, which `createDocumentFragment` and its likes make.
+fn auditNameless(node: *const NodeBase, document: *const NodeBase) void {
+    if (node.child_facts.leaf) {
+        invariant.assert(plain_teardown.isNewLeaf(node) and character_data.Data.ofLeaf(node).getLength() == 0, @src());
+    } else {
+        invariant.assert(plain_teardown.isNewFragment(node) and @import("template_contents.zig").host(node.instance()) == null, @src());
+    }
     invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and node.instance().ctx == document.instance().ctx, @src());
 }
 

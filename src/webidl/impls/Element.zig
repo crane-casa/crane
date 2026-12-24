@@ -3270,14 +3270,13 @@ pub fn call_insertAdjacentText(instance: *runtime.Instance, where: runtime.DOMSt
 /// `call_insertAdjacentText` where nobody is told of the new Text (dom.mutation insertTextDirectly, which asks). A `where` in
 /// upper case is the generic member's, and so is one that throws.
 pub fn direct_insertAdjacentText(element: *dom.NodeBase, where: *dom.CallText, data: *dom.CallText) error{AskGeneric}!void {
-    const string = data.bytes();
-    if (where.is("beforeend")) return dom.mutation.insertTextDirectly(string, element, null);
-    if (where.is("afterbegin")) return dom.mutation.insertTextDirectly(string, element, element.firstChild());
+    if (where.is("beforeend")) return dom.mutation.insertTextDirectly(data, element, null);
+    if (where.is("afterbegin")) return dom.mutation.insertTextDirectly(data, element, element.firstChild());
     const before = where.is("beforebegin");
     if (!before and !where.is("afterend")) return error.AskGeneric;
     // Beside an element that has no parent: null, and nothing happens.
     const parent = element.parent_node orelse return;
-    try dom.mutation.insertTextDirectly(string, parent, if (before) element else element.next_sibling);
+    try dom.mutation.insertTextDirectly(data, parent, if (before) element else element.next_sibling);
 }
 
 /// Operation: requestFullscreen (Fullscreen 3, "the requestFullscreen(options)

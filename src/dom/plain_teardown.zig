@@ -546,6 +546,12 @@ pub fn isNewFragment(node: *const NodeBase) bool {
     return plain.content == .fragment and node.rare.isEmpty();
 }
 
+/// Whether `node` is a text or a comment as `createTextNode` and `createComment` leave it, whatever its data.
+pub fn isNewLeaf(node: *const NodeBase) bool {
+    const plain = plainOfNew(node, 0) orelse return false;
+    return plain.content == .text and node.rare.isEmpty();
+}
+
 /// The name of `node` when it is a new element, whose flags are its type's but for `apart`, and has nothing beside its rare data.
 fn nameOfNew(node: *const NodeBase, apart: u64) ?*const element_name.ElementName {
     const plain = plainOfNew(node, apart) orelse return null;
@@ -618,8 +624,8 @@ pub const Slice = struct {
     kept_in: ?*runtime.DeadStorage = null,
     /// The name of the last lone element that held nothing, a static record: no element of it lets go of one.
     static_name: ?*const element_name.ElementName = null,
-    /// The last lone node was an element like the one before it, and left its storage where that one did: the next may be like
-    /// them (`freeAlike`).
+    /// The last lone node was an element like the one before it, or a text or a comment as that one was, and left its storage where
+    /// that one did: the next may be like them (`freeAlike`).
     alike: bool = false,
     /// How many `freeAlike` freed.
     in_a_loop: usize = 0,
@@ -705,7 +711,7 @@ pub const Slice = struct {
         self.owe(node, plain.storage_bytes);
         self.trees += 1;
         self.lone += @intFromBool(node.rc_flags.foreign);
-        self.alike = false;
+        self.alike = plain.content == .text and instance.vtable == self.kept_type;
         const nothing = self.holdsNothing(node, plain);
         // The Debug audit wants every level's teardown run.
         if (audits or !nothing) {
@@ -855,17 +861,25 @@ pub const Slice = struct {
     pub const most_of_a_tree = 1024;
     pub const most_below = runtime.gc.DeferredTeardown.high_water;
 
-    /// `freeLone` for the last ones of `dead`, while each is an element like the one it freed last (`alike`): how many. A page
+    /// `freeLone` for the last ones of `dead`, while each is an element like the one it freed last, or a text or a comment (`alike`): how many. A page
     /// that makes and drops elements has a hundred thousand of a kind at one safe point, and each was asked, found and entered
     /// in the books by itself: 230 instructions. Here a node is a stamp and ten words that read as they read in the last one,
     /// and what the books are owed is owed once.
     pub fn freeAlike(self: *Slice, dead: []const runtime.lifetime.DeadWrapper) usize {
         const storage = self.kept_in orelse return 0;
-        if (self.static_name == null or !self.allowed) return 0;
+        if (!self.allowed) return 0;
         const vtable = self.kept_type.?;
         const plain: *const Plain = @ptrCast(@alignCast(vtable.plain_teardown.?));
-        const places = Places.of(plain, vtable.state_size) orelse return 0;
         var keeper = storage.keeper();
+        if (plain.content == .text) {
+            const freed = if (vtable.state_size == @sizeOf(Leaf) and keeper.engine.freesToZero())
+                self.freeLeavesAlike(plain, dead, &keeper, .known)
+            else
+                self.freeLeavesAlike(plain, dead, &keeper, .asked);
+            return self.wentAlike(plain, storage, keeper, freed);
+        }
+        if (self.static_name == null) return 0;
+        const places = Places.of(plain, vtable.state_size) orelse return 0;
         // A type that keeps several objects has a loop of its own, so that no other's asks for more than the one.
         const freed = if (places.second != 0)
             self.freeWhileAlike(plain, dead, &keeper, places, .several)
@@ -873,6 +887,58 @@ pub const Slice = struct {
             self.freeWhileAlike(plain, dead, &keeper, most_places, .known)
         else
             self.freeWhileAlike(plain, dead, &keeper, places, .one);
+        return self.wentAlike(plain, storage, keeper, freed);
+    }
+
+    /// The State of a text, and of a comment.
+    const Leaf = @import("interfaces").Text.State;
+
+    /// The loop of `freeAlike` for texts, or for comments: each lets go of the block of its data, which others may have
+    /// (dom.character_data Data.Holders). `.known`: the length of its State is, when Crane is compiled, and the heap's freed blocks read zero.
+    noinline fn freeLeavesAlike(self: *Slice, plain: *const Plain, dead: []const runtime.lifetime.DeadWrapper, keeper: *runtime.DeadStorage.Keeper, comptime size: enum { known, asked }) usize {
+        const vtable = self.kept_type.?;
+        const document = self.document;
+        const flags = plain.flags | foreign_root;
+        const stop = dead.len - @min(dead.len, keeper.room);
+        var held: usize = 0;
+        var left = dead.len;
+        while (left != stop) {
+            // (As in `freeWhileAlike`.)
+            const at = left -% 1;
+            const wrapper = dead.ptr[at];
+            if (at >= ahead) {
+                const next = &dead.ptr[at -% ahead];
+                @prefetch(next.instance, .{ .rw = .write });
+                const state = @as([*]const u8, @ptrCast(next.target)) - node_base.offset_in_state;
+                @prefetch(state, .{ .rw = .write });
+                @prefetch(state + 64, .{ .rw = .write });
+                @prefetch(state + vtable.state_size - 1, .{ .rw = .write });
+            }
+            if (!SlabAllocator.standsWith(wrapper.instance, wrapper.generation, wrapper_gone)) break;
+            const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
+            if (wrapper.instance.vtable != vtable or countsOf(node) != lone_counts or flagsOf(node) & (root_mask | foreign_root) != flags) break;
+            if (!node.rare.isEmpty() or node.document_generation != document) break;
+            if (builtin.mode == .debug) {
+                invariant.assert(node.wrapper.isEmpty() and node.parent_node == null, @src());
+                setCounts(node, 0);
+                invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0, @src());
+            }
+            held += releaseContent(node, plain, self.scope);
+            if (comptime size == .known) keeper.keepOf(@sizeOf(Leaf), @alignCast(wrapper.instance), stateOfLeaf(node)) else keeper.keep(@alignCast(wrapper.instance));
+            left = at;
+        }
+        // (As `freeLone` has it.)
+        if (held != 0) self.scope.dom_memory.sub(held);
+        return dead.len - left;
+    }
+
+    /// The State of `node`, a text or a comment (node_base.ofState, the other way).
+    inline fn stateOfLeaf(node: *NodeBase) *align(8) [@sizeOf(Leaf)]u8 {
+        return @ptrCast(@as([*]align(8) [8]u8, @ptrCast(node)) - node_base.offset_in_state / 8);
+    }
+
+    /// `freed` nodes that `plain` is of have gone in a loop, and left their storage with `keeper`: what the books get of it.
+    inline fn wentAlike(self: *Slice, plain: *const Plain, storage: *runtime.DeadStorage, keeper: runtime.DeadStorage.Keeper, freed: usize) usize {
         storage.kept(keeper);
         self.plain += freed;
         self.trees += freed;

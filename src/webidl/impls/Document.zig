@@ -4075,15 +4075,27 @@ pub fn direct_createEvent(document: *const NodeBase, interface: *@import("dom").
 }
 
 pub fn direct_createTextNode(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    const string = data.bytes();
-    if (node_copy.newIn(interfaces.Text, @constCast(document), .{ .data = string })) |text| return text;
-    return madeNode(call_createTextNode(@constCast(document.instance()), .initInterned(string)));
+    return newLeaf(interfaces.Text, document, data) orelse madeNode(call_createTextNode(@constCast(document.instance()), .initInterned(data.bytes())));
 }
 
 pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    const string = data.bytes();
-    if (node_copy.newIn(interfaces.Comment, @constCast(document), .{ .data = string })) |comment| return comment;
-    return madeNode(call_createComment(@constCast(document.instance()), .initInterned(string)));
+    return newLeaf(interfaces.Comment, document, data) orelse madeNode(call_createComment(@constCast(document.instance()), .initInterned(data.bytes())));
+}
+
+/// A new Text or Comment, an `Interface`, with `data`: made as the document's first was (dom.prepared_elements), or that one, by its steps.
+/// Null, and nothing made, where the caller has to take them one by one, and without memory.
+inline fn newLeaf(comptime Interface: type, document: *const NodeBase, data: *@import("dom").CallText) ?*NodeBase {
+    const prepared_elements = @import("dom").prepared_elements;
+    if (prepared_elements.makeLeaf(Interface, document)) |leaf| {
+        @import("dom").character_data.setLeafData(leaf, data) catch {
+            Interface.deinit(leaf.instance());
+            return null;
+        };
+        return leaf;
+    }
+    const leaf = node_copy.newIn(Interface, @constCast(document), .{ .data = data }) orelse return null;
+    prepared_elements.learnLeaf(Interface, document, leaf);
+    return leaf;
 }
 
 pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric}!*NodeBase {
