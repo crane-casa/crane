@@ -650,6 +650,7 @@ inline fn elementsNow(internal: *InternalState) Elements {
 }
 
 noinline fn fillAgain(internal: *InternalState, node: *NodeBase) void {
+    dom.work_counts.add(.lists_filled);
     internal.elements.clear();
     internal.answers.end();
     // First, so that what changes the document while it is filled is seen by the next read.

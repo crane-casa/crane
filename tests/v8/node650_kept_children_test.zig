@@ -43,6 +43,10 @@ const kinds = [_]Kind{
     // A node's lists of its children, which say what the tree is (lane sel667).
     .{ .attribute = "childNodes", .interface = "NodeList", .field = .child_nodes_object, .change = "element.append('t'), object.length === 1 && object[0] === element.firstChild" },
     .{ .attribute = "children", .interface = "HTMLCollection", .field = .children_object, .change = "element.append('t', doc.createElement('i')), object.length === 1 && object.item(0) === element.lastChild" },
+    // The lists that one kind of element has, each in the word that is for what is of one kind of element (lane ins653, GitHub #963).
+    .{ .attribute = "rows", .interface = "HTMLCollection", .field = .rel_list_object, .tag = "table", .makes = &.{ "doc.createElement('table')", "doc.createElement('tbody')" }, .change = "element.append('t', doc.createElement('tr')), object.length === 1 && object[0] === element.lastChild" },
+    .{ .attribute = "cells", .interface = "HTMLCollection", .field = .rel_list_object, .tag = "tr", .makes = &.{"doc.createElement('tr')"}, .change = "element.append('t', doc.createElement('td')), object.length === 1 && object.item(0) === element.lastChild" },
+    .{ .attribute = "labels", .interface = "NodeList", .field = .rel_list_object, .tag = "input", .makes = &.{ "doc.createElement('input')", "doc.createElement('button')", "doc.createElement('meter')", "doc.createElement('output')", "doc.createElement('progress')", "doc.createElement('select')", "doc.createElement('textarea')" }, .change = "doc.createElement('label').append(element), object.length === 1 && object[0] === element.parentNode" },
 };
 
 const WindowHost = struct {

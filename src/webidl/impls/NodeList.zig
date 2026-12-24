@@ -391,6 +391,7 @@ noinline fn walkedLength(of: *const runtime.Instance) u32 {
 /// The labels of the element that `of` holds, the caller's to free. Asked at each read: which element a label is for can change with no
 /// change of the tree.
 fn labelsNow(allocator: std.mem.Allocator, of: *const NodeMemberHold) []*runtime.Instance {
+    dom.work_counts.add(.lists_filled);
     return form_associated.labelsOf(allocator, of.get() orelse return &.{}) catch &.{};
 }
 
