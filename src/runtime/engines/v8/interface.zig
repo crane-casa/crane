@@ -4863,7 +4863,7 @@ pub fn V8Interface(comptime Interface: type) type {
                                 if (conversion_err == conv.ConversionError.ExceptionPending) return true;
                             };
                         }
-                        conv.throwTypeError(isolate, "Failed to execute '" ++ comptime set[0].function["call_".len..] ++ "' on '" ++ interface_name ++ "': no overload matches these arguments");
+                        conv.throwTypeError(isolate, "Failed to execute '" ++ comptime overloadedName(set) ++ "' on '" ++ interface_name ++ "': no overload matches these arguments");
                     },
                     // GetMethod threw; the exception is already pending.
                     error.JavaScriptException => {},
@@ -4876,19 +4876,29 @@ pub fn V8Interface(comptime Interface: type) type {
             if (chosen == 0) return false;
             if (!set[chosen].implemented) {
                 args.release();
-                conv.throwTypeError(isolate, "Failed to execute '" ++ comptime set[0].function["call_".len..] ++ "' on '" ++ interface_name ++ "': no overload matches these arguments");
+                conv.throwTypeError(isolate, "Failed to execute '" ++ comptime overloadedName(set) ++ "' on '" ++ interface_name ++ "': no overload matches these arguments");
                 return true;
             }
             inline for (set, 0..) |overload, k| {
                 // An absent overload's delegate is never bound.
                 if (comptime k != 0 and overload.implemented) {
                     if (k == chosen) {
-                        MethodCallback(overload.function).callback(info);
+                        (if (comptime isStaticOperation(overload.function)) StaticMethodCallback(overload.function) else MethodCallback(overload.function)).callback(info);
                         return true;
                     }
                 }
             }
             return false;
+        }
+
+        fn isStaticOperation(comptime zig_name: []const u8) bool {
+            return std.mem.startsWith(u8, zig_name, "call_static_");
+        }
+
+        /// The name that script calls the operation of `set` by.
+        fn overloadedName(comptime set: []const webidl.overload_resolution.Overload) []const u8 {
+            const first = set[0].function;
+            return first[(if (isStaticOperation(first)) "call_static_" else "call_").len..];
         }
 
         /// Step 11 alone, for a call step 12 is about to reject: convert,

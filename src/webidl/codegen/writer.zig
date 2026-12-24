@@ -3970,9 +3970,9 @@ fn constructorRequiredArgumentCount(constructor: types.Constructor) usize {
 /// overload. Each argument carries the categories step 12 of the algorithm
 /// distinguishes on - see `writeOverloadKinds`.
 ///
-/// Static and special operations are not overloaded here: the whole IDL corpus
-/// has one static overload set (SubtleCrypto.supports) and the special ones
-/// are named-property handlers with their own binding.
+/// A static set is one as well, by its functions' names: `call_static_supports`
+/// and `call_static_supports__1`. Special operations are not overloaded here:
+/// they are named-property handlers with their own binding.
 fn writeOverloadDelegates(
     writer: anytype,
     impl_name: []const u8,
@@ -3989,11 +3989,12 @@ fn writeOverloadDelegates(
     for (overload_sets) |set| {
         if (!isResolvableOverloadSet(set)) continue;
         any = true;
+        const prefix = operationPrefix(set.operations[0]);
         for (set.operations[1..], 1..) |op, k| {
             if (inheritedFrom(options, op.mixin)) |mixin| {
-                try writer.print("    pub const call_{s}__{d} = mixins.{s}.call_{s}__{d};\n\n", .{ set.name, k, mixin, set.name, k });
+                try writer.print("    pub const {s}{s}__{d} = mixins.{s}.{s}{s}__{d};\n\n", .{ prefix, set.name, k, mixin, prefix, set.name, k });
                 // The mixin module's delegate runs the bracket.
-                if (operationRunsCEReactions(op)) try ce_functions.add("call_{s}__{d}", .{ set.name, k });
+                if (operationRunsCEReactions(op)) try ce_functions.add("{s}{s}__{d}", .{ prefix, set.name, k });
                 continue;
             }
             var suffix_buf: [16]u8 = undefined;
@@ -4011,21 +4012,22 @@ fn writeOverloadDelegates(
     for (overload_sets) |set| {
         if (!isResolvableOverloadSet(set)) continue;
         try writer.print("        .{{ \"{s}\", &[_]webidl.overload_resolution.Overload{{\n", .{set.name});
+        const prefix = operationPrefix(set.operations[0]);
         for (set.operations, 0..) |op, k| {
             if (k == 0) {
-                try writer.print("            .{{ .function = \"call_{s}\", .args = &.{{", .{set.name});
+                try writer.print("            .{{ .function = \"{s}{s}\", .args = &.{{", .{ prefix, set.name });
             } else {
                 // An inherited overload is implemented when the mixin's impl
                 // has it; the mixin module's gated delegate answers either way.
                 // GH #216: a whole-body NotImplemented stub is not implemented.
                 var stub_buf: [256]u8 = undefined;
-                const overload_function = try std.fmt.bufPrint(&stub_buf, "call_{s}__{d}", .{ set.name, k });
+                const overload_function = try std.fmt.bufPrint(&stub_buf, "{s}{s}__{d}", .{ prefix, set.name, k });
                 if (try modelStub(options.model, if (inheritedFrom(options, op.mixin)) |mixin| mixin else impl_name, overload_function)) {
-                    try writer.print("            .{{ .function = \"call_{s}__{d}\", .implemented = false, .args = &.{{", .{ set.name, k });
+                    try writer.print("            .{{ .function = \"{s}\", .implemented = false, .args = &.{{", .{overload_function});
                 } else if (inheritedFrom(options, op.mixin)) |mixin| {
-                    try writer.print("            .{{ .function = \"call_{s}__{d}\", .implemented = @hasDecl(@import(\"impls\").{s}, \"call_{s}__{d}\"), .args = &.{{", .{ set.name, k, mixin, set.name, k });
+                    try writer.print("            .{{ .function = \"{s}\", .implemented = @hasDecl(@import(\"impls\").{s}, \"{s}\"), .args = &.{{", .{ overload_function, mixin, overload_function });
                 } else {
-                    try writer.print("            .{{ .function = \"call_{s}__{d}\", .implemented = @hasDecl({s}, \"call_{s}__{d}\"), .args = &.{{", .{ set.name, k, impl_name, set.name, k });
+                    try writer.print("            .{{ .function = \"{s}\", .implemented = @hasDecl({s}, \"{s}\"), .args = &.{{", .{ overload_function, impl_name, overload_function });
                 }
             }
             for (op.arguments, 0..) |arg, i| {
@@ -5234,9 +5236,14 @@ fn legacyNullToEmptyMask(op: types.Operation) u32 {
 fn isResolvableOverloadSet(set: overload.OverloadSet) bool {
     if (!set.isOverloaded()) return false;
     for (set.operations) |op| {
-        if (op.static or op.special != null or op.name == null) return false;
+        if (op.special != null or op.name == null) return false;
     }
     return true;
+}
+
+/// What the function of an operation begins with. A set holds static ones alone, or none (overload.zig groupOperationsByName).
+fn operationPrefix(op: types.Operation) []const u8 {
+    return if (op.static) "call_static_" else "call_";
 }
 
 /// `.{ .kinds = &.{ ... }, .nullable = .., .optionality = .. }` for one argument.
@@ -6329,10 +6336,10 @@ const ImplementedTable = struct {
             const overload_name = if (k == 0) name else try std.fmt.bufPrint(&buf, "{s}__{d}", .{ name, k });
             if (k != 0) try expression.writer.writeAll(", ");
             // A stub overload is absent (stubs.zig).
-            if (try self.isStub("call_", overload_name)) {
+            if (try self.isStub(prefix, overload_name)) {
                 try expression.writer.writeAll("false");
             } else {
-                try expression.writer.print("@hasDecl({s}, \"call_{s}\")", .{ self.impl_name, overload_name });
+                try expression.writer.print("@hasDecl({s}, \"{s}{s}\")", .{ self.impl_name, prefix, overload_name });
             }
         }
         try expression.writer.writeAll(" })");
