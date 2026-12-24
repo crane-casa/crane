@@ -1993,7 +1993,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "call_roots_kept", .value = @intCast(isolate_templates.callRootsOfCurrent().kept) },
         .{ .name = "call_roots_frames", .value = @intCast(isolate_templates.callRootsOfCurrent().frames) },
         // The frames' own holds (engine.FrameHold) that stand: counted in Debug builds, 0 between tasks.
-        .{ .name = "frame_holds", .value = FrameHold.standing() },
+        .{ .name = "frame_holds", .value = @intCast(FrameHold.standing()) },
         // Debug builds: new wraps of a node whose last wrapper was finalized
         // while its counts kept it (isolate_templates.checkNotWrappedAgain);
         // 0 in release builds, which do not count.
