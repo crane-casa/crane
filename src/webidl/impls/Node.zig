@@ -2146,12 +2146,12 @@ fn cloneSingleNode(scope: *CloneScope, node: *runtime.Instance, node_base: *Node
 /// Text nodes after node, so the next node in tree order is found after each
 /// one is done with.
 ///
-/// A departure from the standard (docs/deviations.md): steps 4 to 7 are for a
-/// text with another right behind it. For one with none, step 4 replaces data
-/// with nothing in the place of nothing, and a mutation observer hears that
+/// A departure from the standard (docs/deviations.md): step 4 is for a text
+/// with data right behind it. For one with none, or with empty texts alone, it
+/// puts nothing in the place of nothing, and a mutation observer hears that
 /// the text changed, for every text of the tree. Blink's
 /// Text::MergeNextSiblingNodes, WebKit's Node::normalize and Gecko's
-/// nsINode::Normalize leave such a text alone.
+/// nsINode::Normalize leave the data of such a text alone.
 pub fn call_normalize(instance: *runtime.Instance) anyerror!void {
     const root = &(getInternal(instance) orelse return error.InvalidStateError).base;
     var current = root.firstChild();
@@ -2183,13 +2183,14 @@ fn mergeTexts(node: *NodeBase, node_length: u32) !void {
     // exclusive Text nodes (excluding itself), in tree order."
     // Step 4: "Replace data of node with length, 0, and data." Where nobody is
     // told, all of it at once.
-    const at_once = dom_module.node_steps.directWritesNow() and whole: {
+    // (Where data is empty the node has it already: `call_normalize`.)
+    const done = !dataFollows(node) or dom_module.node_steps.directWritesNow() and whole: {
         var data = try dataFrom(node, allocator);
         defer data.deinit(allocator);
         dom_module.mutation.setDataDirectly(node, data.items) catch break :whole false;
         break :whole true;
     };
-    if (!at_once) {
+    if (!done) {
         var data = try dataFrom(node.next_sibling.?, allocator);
         defer data.deinit(allocator);
         try interfaces.CharacterData.call_replaceData(instance, node_length, 0, runtime.DOMString.initInterned(data.items));
@@ -2210,6 +2211,16 @@ fn mergeTexts(node: *NodeBase, node_length: u32) !void {
         if (merged.node_type != NodeType.TEXT_NODE) break;
         try removeText(merged);
     }
+}
+
+/// Whether one of the exclusive Text nodes right behind `node` has data.
+fn dataFollows(node: *const NodeBase) bool {
+    var at = node.next_sibling;
+    while (at) |text| : (at = text.next_sibling) {
+        if (text.node_type != NodeType.TEXT_NODE) return false;
+        if (dom_module.character_data.Data.ofLeaf(text).getLength() != 0) return true;
+    }
+    return false;
 }
 
 /// The data of the exclusive Text node `first` and of the ones right behind it, concatenated as code units: a pair of surrogates split
