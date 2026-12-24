@@ -243,7 +243,12 @@ pub const More = packed struct(u8) {
     /// Its contents do not begin at its content box's top: `Tree.content_shifts`
     /// says how far below it.
     contents_shifted: bool = false,
-    _: u5 = 0,
+    /// It is a size container whose contents were not read yet (`Tree.waiting`).
+    waits: bool = false,
+    /// A size container that was laid out since the source was told last how
+    /// large one is (`Tree.sized`).
+    sized: bool = false,
+    _: u3 = 0,
 };
 
 pub const Box = struct {
@@ -306,6 +311,12 @@ pub const Box = struct {
     /// whose contents are its label.
     pub fn isChildless(self: *const Box) bool {
         return self.replaced != .no or self.html_role == .input_button;
+    }
+
+    /// Whether what is in it may ask how large it is. (A text box has its
+    /// parent's style.)
+    pub fn isSizeContainer(self: *const Box) bool {
+        return self.style.size_container and self.node_kind == .element;
     }
 
     pub fn isBlockLevel(self: *const Box) bool {
@@ -463,6 +474,16 @@ pub const Tree = struct {
     has_top_layer: bool = false,
     /// Those there are, in the order that `paint_order` has them.
     top_order: std.ArrayList(LayoutNode) = .empty,
+    /// How many boxes are size containers (LayoutStyle.size_container).
+    containers: u32 = 0,
+    /// Whether the contents of one are read after the source was told how large
+    /// it is. (The layout that a Debug build compares with reads all at once.)
+    /// `clear` keeps it.
+    defers: bool = false,
+    /// The size containers whose contents are to be read (`More.waits`), and
+    /// those that were laid out, or went, since the source was told last.
+    waiting: std.ArrayList(LayoutNode) = .empty,
+    sized: std.ArrayList(LayoutNode) = .empty,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
     /// Each node's box.
@@ -519,6 +540,8 @@ pub const Tree = struct {
         self.positioned.deinit(allocator);
         self.styles.deinit(allocator);
         self.top_order.deinit(allocator);
+        self.waiting.deinit(allocator);
+        self.sized.deinit(allocator);
         if (self.paint_order) |order| allocator.free(order);
         self.* = .{};
     }
@@ -540,6 +563,9 @@ pub const Tree = struct {
         self.has_fixed = false;
         self.has_fixed_held = false;
         self.has_top_layer = false;
+        self.containers = 0;
+        self.waiting.clearRetainingCapacity();
+        self.sized.clearRetainingCapacity();
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
         self.fragments.clearRetainingCapacity();
@@ -705,6 +731,10 @@ pub const Tree = struct {
         if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         if (box.more.contents_shifted) _ = self.content_shifts.swapRemove(index);
         self.dropContentEnd(index);
+        if (box.isSizeContainer()) {
+            self.noteSized(index);
+            self.containers -= 1;
+        }
         self.styles.release(allocator, box.style);
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
             if (at == index) _ = self.by_node.swapRemove(box.node.id);
@@ -717,6 +747,26 @@ pub const Tree = struct {
         box.* = .{ .node = .none, .node_kind = .none, .kind = .text, .style = undefined, .flags = .{ .free = true } };
         // `add` made room for every slot.
         self.free.appendAssumeCapacity(index);
+    }
+
+    /// Size container `index` was laid out, or goes: the source is told how
+    /// large it is. (`keepContainer` made room.)
+    pub fn noteSized(self: *Tree, index: Index) void {
+        const box = self.get(index);
+        if (box.more.sized) return;
+        box.more.sized = true;
+        self.sized.appendAssumeCapacity(box.node);
+    }
+
+    /// `index` is a new box of a size container, `empty` when nothing that is in
+    /// the element has a box. Each one there is takes a place in `sized` once
+    /// between two times that the source is told.
+    fn keepContainer(self: *Tree, allocator: Allocator, index: Index, empty: bool) Allocator.Error!void {
+        try self.sized.ensureTotalCapacity(allocator, self.sized.items.len + self.containers + 1);
+        self.containers += 1;
+        if (!self.defers or empty) return;
+        try self.waiting.append(allocator, self.get(index).node);
+        self.get(index).more.waits = true;
     }
 
     /// Point `box`'s fragments at `count` slots: its own while they are
@@ -1386,10 +1436,12 @@ pub const Builder = struct {
             .flags = .{ .reads_attributes = reads_attributes or base_select },
         });
         try self.tree.by_node.put(self.allocator, node.id, index);
+        if (style.size_container and node_kind == .element) try self.tree.keepContainer(self.allocator, index, self.tree.get(index).isChildless() or (style.content_visibility_hidden and !self.tree.lays_out_skipped));
         if (replaced != .no) {
             try self.tree.naturals.put(self.allocator, index, try self.naturalOf(node, replaced));
             return index;
         }
+        if (self.tree.get(index).more.waits) return index;
         if (style.content_visibility_hidden and !self.tree.lays_out_skipped) return index;
         if (node_kind != .element or role == .input_button) {
             // A pseudo-element's generated text, or a button's label, read when

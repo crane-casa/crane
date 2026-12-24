@@ -725,6 +725,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     box.more.last_line = available.last_line;
     box.flags.collapses_through = result.collapses_through;
     box.cache = .{ .width = available.width, .height = optional(available.height), .quirk_height = optional(available.quirk_height), .top = result.top, .bottom = result.bottom };
+    if (box.isSizeContainer()) tree.noteSized(index);
     return result;
 }
 
