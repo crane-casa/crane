@@ -543,6 +543,7 @@ pub fn installHooks() void {
     // The steps other code runs on inputs.
     dom.attribute_change_steps.install("input", InternalState.node_steps.attribute_changed.?);
     dom.activation.install(.{
+        .only_of = &interfaces.HTMLInputElement.vtable,
         .has = &hasActivationBehavior,
         .run = &runActivationBehavior,
         .legacy_pre_activation = &legacyPreActivation,
