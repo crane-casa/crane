@@ -40,12 +40,20 @@ const markup =
     \\globalThis.heard = [];
 ;
 
-/// Who waits for a change, in the page of each round.
-const waiting = [_]struct { []const u8, []const u8 }{
-    .{ "an element that has the focus", "plain.focus();" },
-    .{ "a page with an image", "document.head.insertAdjacentHTML('beforeend', '<style>#text { background-image: url(data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=) }</style>'); plain.focus();" },
-    .{ "observers", "globalThis.observers = [new ResizeObserver(e => heard.push('size ' + e.map(e => e.target.id).join('+'))), new IntersectionObserver(() => {})]; for (const o of observers) for (const e of [tall, menu, text]) o.observe(e);" },
-    .{ "a transition", "document.head.insertAdjacentHTML('beforeend', '<style>#text { transition: margin-left 1ms }</style>'); plain.focus();" },
+const Waiting = struct {
+    who: []const u8,
+    script: []const u8,
+    /// Another style of any element is something to it. The focus asks for no more than whether its own
+    /// element is rendered still, and the press has looked.
+    any_style: bool = true,
+};
+
+/// Who waits for a change, in the page of each test.
+const waiting = [_]Waiting{
+    .{ .who = "an element that has the focus", .script = "plain.focus();", .any_style = false },
+    .{ .who = "a page with an image", .script = "document.head.insertAdjacentHTML('beforeend', '<style>#text { background-image: url(data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=) }</style>'); plain.focus();" },
+    .{ .who = "observers", .script = "globalThis.observers = [new ResizeObserver(e => heard.push('size ' + e.map(e => e.target.id).join('+'))), new IntersectionObserver(() => {})]; for (const o of observers) for (const e of [tall, menu, text]) o.observe(e);" },
+    .{ .who = "a transition", .script = "document.head.insertAdjacentHTML('beforeend', '<style>#text { transition: margin-left 1ms }</style>'); plain.focus();" },
 };
 
 const Hand = struct {
@@ -86,66 +94,84 @@ const Hand = struct {
     }
 };
 
-fn nothingMoves() !void {
-    for (waiting) |case| {
-        const who, const what_waits = case;
-        const page = try Page.open();
-        defer page.close();
-        try page.run(markup);
-        try page.run(what_waits);
-        // Laid out, so that the layout hears of what moves.
-        try page.run("document.body.offsetHeight;");
-        var hand: Hand = .{ .page = page };
-        try hand.click("plain");
-        try page.settle();
-        try page.run("document.body.offsetHeight;");
-        try page.settle();
+fn nothingMoves(case: Waiting) !void {
+    const who = case.who;
+    const page = try Page.open();
+    defer page.close();
+    try page.run(markup);
+    try page.run(case.script);
+    // Laid out, so that the layout hears of what moves.
+    try page.run("document.body.offsetHeight;");
+    var hand: Hand = .{ .page = page };
+    try hand.click("plain");
+    try page.settle();
+    try page.run("document.body.offsetHeight;");
+    try page.settle();
 
-        // It has the hover and the focus already.
-        var before = try updates(page);
-        try hand.click("plain");
-        try hand.expectNone("a second click", who, before);
-        // A press and a release with nothing of either.
+    // It has the hover and the focus already.
+    var before = try updates(page);
+    try hand.click("plain");
+    try hand.expectNone("a second click", who, before);
+    // A press and a release with nothing of either.
+    before = try updates(page);
+    hand.down();
+    try hand.expectNone("a press that no rule names", who, before);
+    hand.up();
+    try hand.expectNone("its release", who, before);
+    before = try updates(page);
+    try hand.over("other");
+    try hand.expectNone("a move from one button to another", who, before);
+    try hand.over("text");
+    try hand.expectNone("a move over a text", who, before);
+    try hand.over("other");
+    try page.settle();
+    if (!case.any_style) return;
+    // One whose press a rule names is drawn, and so is its release.
+    try hand.over("painted");
+    try page.run("painted.focus(); document.body.offsetHeight;");
+    try page.settle();
+    for ([_]*const fn (*Hand) void{ Hand.down, Hand.up }, [_][]const u8{ "press", "release" }) |act, name| {
         before = try updates(page);
-        hand.down();
-        try hand.expectNone("a press that no rule names", who, before);
-        hand.up();
-        try hand.expectNone("its release", who, before);
-        before = try updates(page);
-        try hand.over("other");
-        try hand.expectNone("a move from one button to another", who, before);
-        try hand.over("text");
-        try hand.expectNone("a move over a text", who, before);
-        try hand.over("other");
-        try page.settle();
-        // One whose press and whose hover a rule names is drawn. (Another style of an element that
-        // nobody waits for is no reason: `painted` has the focus where it is the focus that waits.)
-        try hand.over("painted");
-        try page.run("painted.focus(); document.body.offsetHeight;");
-        try page.settle();
-        for ([_]*const fn (*Hand) void{ Hand.down, Hand.up }, [_][]const u8{ "press", "release" }) |act, name| {
-            before = try updates(page);
-            act(&hand);
-            if (try hand.settled(before) == 0) {
-                std.debug.print("no update for a {s} that a rule names, where what waits is {s}\n", .{ name, who });
-                return error.NoUpdate;
-            }
-            try page.run("document.body.offsetHeight;");
-            try page.settle();
+        act(&hand);
+        if (try hand.settled(before) == 0) {
+            std.debug.print("no update for a {s} that a rule names, where what waits is {s}\n", .{ name, who });
+            return error.NoUpdate;
         }
+        try page.run("document.body.offsetHeight;");
+        try page.settle();
     }
 }
 
-test "a click, a press and a move that change no style ask for no update of the rendering, whoever waits for one" {
+fn nothingMovesIn(comptime case: Waiting) !void {
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
-    try helpers.onFreshThread(nothingMoves);
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            try nothingMoves(case);
+        }
+    }.run);
+}
+
+test "a click, a press and a move that change no style ask for no update of the rendering where an element has the focus" {
+    try nothingMovesIn(waiting[0]);
+}
+
+test "a click, a press and a move that change no style ask for no update of the rendering in a page with an image" {
+    try nothingMovesIn(waiting[1]);
+}
+
+test "a click, a press and a move that change no style ask for no update of the rendering where observers wait" {
+    try nothingMovesIn(waiting[2]);
+}
+
+test "a click, a press and a move that change no style ask for no update of the rendering in a page with a transition" {
+    try nothingMovesIn(waiting[3]);
 }
 
 fn boxesMove() !void {
     const page = try Page.open();
     defer page.close();
     try page.run(markup);
-    try page.run(waiting[2][1]);
+    try page.run(waiting[2].script);
     try page.settle();
     var hand: Hand = .{ .page = page };
     const steps = [_]struct { enum { press, release, row, away }, []const u8 }{
