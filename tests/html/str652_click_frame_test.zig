@@ -228,3 +228,34 @@ test "an observer and a transition hear of what a hover shows in the frame after
     if (comptime platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(nobodyElseReads);
 }
+
+/// What comes between a focus that hides its element and the update that takes the focus away again.
+const between = [_][]const u8{
+    // Nothing asks for it.
+    "plain.setAttribute('data-n', 1)",
+    "document.createElement('div').append('text')",
+    // The mouse, over what no rule is for.
+    "",
+};
+
+fn hiddenByItsFocus() !void {
+    for (between) |script| {
+        errdefer std.debug.print("{s}\n", .{if (script.len == 0) "the mouse" else script});
+        const page = try Page.open();
+        defer page.close();
+        try page.run("document.body.innerHTML = '<style>#field:focus { display: none }</style><input id=field><button id=plain>plain</button><button id=other>other</button>'");
+        var hand: Hand = .{ .page = page };
+        try hand.over("other");
+        try page.settle();
+        try page.run("field.focus()");
+        if (script.len == 0) try hand.over("plain") else try page.run(script);
+        try page.settle();
+        const got = try page.evaluate("document.activeElement.localName");
+        defer testing.allocator.free(got);
+        try testing.expectEqualStrings("body", got);
+    }
+}
+
+test "an element that its focus hides loses it, whatever comes before the update that takes it" {
+    try helpers.onFreshThread(hiddenByItsFocus);
+}
