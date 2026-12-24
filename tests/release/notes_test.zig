@@ -49,6 +49,17 @@ test "the per-target summary says the floor, system libraries and how the binary
     try expectClean(skipped);
 }
 
+test "a target's line says that its counted profile is too old, and nothing of one that is not (GitHub #790)" {
+    const a = testing.allocator;
+    const old = try notes.countedText(a, "62.4 percent of the counts are of functions that this program has as they were counted: 9 of 12 functions, counted on x86_64-linux at 0123456789\nTOO OLD: less than 75 percent. Too much of Crane has changed.\nthe most of the others, in percent of all counts:\n 12.00  a.b\n");
+    defer a.free(old);
+    try testing.expectEqualStrings("; slower than it could be: its optimizer still had 62.4 percent of its [counted profile](https://github.com/crane-casa/crane/blob/main/docs/releasing.md#the-counted-profile)", old);
+    try expectClean(old);
+    try testing.expectEqualStrings("", try notes.countedText(a, "91.0 percent of the counts are of functions that this program has as they were counted: 11 of 12 functions, counted on x86_64-linux at 0123456789\n"));
+    try testing.expectEqualStrings("", try notes.countedText(a, "no counted profile: none has been recorded for x86_64-macos yet (GitHub #790)\n"));
+    try testing.expectEqualStrings("", try notes.countedText(a, ""));
+}
+
 test "BUILD_INFO.txt carries the target, commit, tools and floors and no builder line" {
     const a = testing.allocator;
     const text = try notes.buildInfo(a, .{

@@ -16,18 +16,19 @@
 //! page ran is too: what the profile does not know costs speed and nothing
 //! else. It never changes what a program computes, and no check goes with it.
 //!
-//!   counted_profile optimize [--profile=<file> --indexed=<out> --report=<out> | --record=<out>]
+//!   counted_profile optimize [--profile=<file> --indexed=<out> --report=<out> --least=<percent> | --record=<out>]
 //!                            [--code=<LLVM code>...] [--taken=<out> --library=<file>...]
 //!                            -- <the linker and its arguments>
 //!       the step that optimizes a program at its link, with a profile: the
 //!       counts are handed over, and the report says how much of the profile
-//!       the program still has; or for the recording program: each block gets
+//!       the program still has, and that it is to be recorded again when that
+//!       is less than --least; or for the recording program: each block gets
 //!       its counter, and the names of the program's functions are written.
 //!       With --taken the program is a Mach-O one (`Unread`): the linker is
 //!       told what those libraries take from it (taken_symbols.zig)
-//!   counted_profile check <report> --least=<percent> [--warn=true]
-//!       says the report, and that the profile is to be recorded again when
-//!       less than that of it still fits: exit 1 then, or with --warn 0
+//!   counted_profile check <report> [--warn=true]
+//!       says the report: exit 1 when there is no profile or it is to be
+//!       recorded again, with --warn 0
 //!   counted_profile record --program=<recording program> --functions=<names>
 //!                          --target=<name> --commit=<sha> --out=<file> --work=<directory>
 //!                          --pages=<tests/profile> --wpt=<tests/wpt> --fw-matrix=<tool>
@@ -872,7 +873,10 @@ fn runOptimize(gpa: Allocator, arena: Allocator, io: Io, all: []const []const u8
     if (code != 0) {
         if (unread == null or !unread.?.isAll(code) or !try wroteItsObjects(arena, io, command.items)) return code;
     }
-    if (profile) |p| write(io, need(args, "report"), try reportText(arena, p, try measure(arena, p, fitted, &refused)));
+    if (profile) |p| {
+        const least = std.fmt.parseFloat(f64, need(args, "least")) catch fail("--least=: a number", .{});
+        write(io, need(args, "report"), try reportText(arena, p, try measure(arena, p, fitted, &refused), least));
+    }
     return 0;
 }
 
@@ -982,9 +986,12 @@ fn addDirectory(arena: Allocator, io: Io, path: []const u8, program: Program, ta
     return found;
 }
 
-fn reportText(arena: Allocator, profile: Profile, kept: Fit) Allocator.Error![]const u8 {
+/// What a program has of its profile. Less than `least` percent of the counts
+/// is too little (`too_old`).
+fn reportText(arena: Allocator, profile: Profile, kept: Fit, least: f64) Allocator.Error![]const u8 {
     var text: std.ArrayList(u8) = .empty;
     try text.print(arena, "{d:.1} percent of the counts are of functions that this program has as they were counted: {d} of {d} functions, counted on {s} at {s}\n", .{ kept.percent(), kept.functions_kept, kept.functions, profile.target, profile.commit });
+    if (kept.percent() < least) try text.print(arena, "TOO OLD: less than {d} percent. Too much of Crane has changed since the profile was recorded, which costs speed and nothing else: record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
     if (kept.gone.len > 0) try text.print(arena, "the most of the others, in percent of all counts:\n", .{});
     for (kept.gone) |counted| try text.print(arena, "{d:>6.2}  {s}\n", .{ 100.0 * @as(f64, @floatFromInt(counted.total())) / @as(f64, @floatFromInt(kept.counts)), counted.bare[0..@min(counted.bare.len, 150)] });
     return text.items;
@@ -1000,19 +1007,20 @@ fn reportedPercent(report: []const u8) ?f64 {
 /// why there is none (build.zig).
 const Age = enum { fits, too_old, no_profile };
 
-fn ageOf(report: []const u8, least: f64) Age {
-    const percent = reportedPercent(report) orelse return .no_profile;
-    return if (percent >= least) .fits else .too_old;
+fn ageOf(report: []const u8) Age {
+    if (reportedPercent(report) == null) return .no_profile;
+    return if (std.mem.indexOf(u8, report, too_old) == null) .fits else .too_old;
 }
+
+/// What each reader of a report looks for: the check, the daily performance
+/// report, and the nightly's notes (tools/release/notes.zig `countedText`).
+const too_old = "\nTOO OLD: less than ";
 
 fn runCheck(arena: Allocator, io: Io, args: []const []const u8) !u8 {
     if (args.len == 0) fail("check: name the report", .{});
     const report = read(arena, io, args[0]);
-    const least = std.fmt.parseFloat(f64, need(args, "least")) catch fail("--least=: a number", .{});
     std.debug.print("counted_profile: {s}", .{report});
-    const age = ageOf(report, least);
-    if (age == .too_old) std.debug.print("counted_profile: LESS THAN {d} PERCENT: too much of Crane has changed since the profile was recorded. Record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
-    return if (age == .fits or option(args, "warn") != null) 0 else 1;
+    return if (ageOf(report) == .fits or option(args, "warn") != null) 0 else 1;
 }
 
 // ----------------------------------------------------------------------------
@@ -1357,11 +1365,15 @@ test "a link that wrote Mach-O objects ends with one error of its own, and any o
 test "a report says its share, and another text says none" {
     var state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer state.deinit();
-    const text = try reportText(state.allocator(), small, .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = 987, .gone = &.{.{ .bare = "gone", .shape = 7, .counts = &.{ 9, 4 } }} });
+    const kept: Fit = .{ .functions = 4, .functions_kept = 3, .counts = 1000, .counts_kept = 987, .gone = &.{.{ .bare = "gone", .shape = 7, .counts = &.{ 9, 4 } }} };
+    const text = try reportText(state.allocator(), small, kept, 98.7);
     try testing.expectEqual(98.7, reportedPercent(text).?);
     try testing.expect(std.mem.endsWith(u8, text, "\nthe most of the others, in percent of all counts:\n  1.30  gone\n"));
     try testing.expectEqual(null, reportedPercent("no such report\n"));
-    try testing.expectEqual(.fits, ageOf(text, 98.7));
-    try testing.expectEqual(.too_old, ageOf(text, 99));
-    try testing.expectEqual(.no_profile, ageOf("no counted profile: -Dcounted-profile=none\n", 0));
+    // What is asked for is enough; less than that is said, and nothing else changes.
+    try testing.expectEqual(.fits, ageOf(text));
+    const old = try reportText(state.allocator(), small, kept, 99);
+    try testing.expectEqual(.too_old, ageOf(old));
+    try testing.expectEqual(98.7, reportedPercent(old).?);
+    try testing.expectEqual(.no_profile, ageOf("no counted profile: -Dcounted-profile=none\n"));
 }
