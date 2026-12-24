@@ -58,10 +58,10 @@ pub const BlockText = struct {
             switch (marks[text[start]]) {
                 .name => {
                     var at = nameEnd(text, start + 1);
+                    // The name goes on with a letter that is not ASCII, and with an escape.
+                    if (at < text.len and (text[at] >= 0x80 or text[at] == '\\' or text[at] == 0)) return .unknown;
                     const name = text[start..at];
                     if (tokenizer.startsPlainIdent(name)) {
-                        // The name goes on with a letter that is not ASCII, and with an escape.
-                        if (at < text.len and (text[at] >= 0x80 or text[at] == '\\')) return .unknown;
                         while (at < text.len and marks[text[at]] == .space) at += 1;
                         if (at < text.len) switch (text[at]) {
                             ':' => return self.declarationOf(name, at + 1),
@@ -72,7 +72,9 @@ pub const BlockText = struct {
                 },
                 .close_brace => return .end,
                 .at => return .at_rule,
-                else => {},
+                // A name begins with an escape too, and with a letter that is not ASCII.
+                .escape, .nul => return .unknown,
+                else => if (text[start] >= 0x80) return .unknown,
             }
             // "Consume a qualified rule", which a `;` ends as well here: nothing then.
             const found = find(text, start, .prelude) orelse return .unknown;

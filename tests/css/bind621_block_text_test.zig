@@ -28,9 +28,12 @@ fn compare(text: []const u8) !struct { usize, bool } {
                 if (item != .declaration) return error.NoDeclaration;
                 try testing.expect(std.ascii.eqlIgnoreCase(written.name, item.declaration.name));
                 try testing.expectEqual(item.declaration.important, written.important);
+                // (A value with a var() in it is kept as it was written.)
+                const expected = try css.rules.serializeComponentValues(a, item.declaration.value);
+                defer a.free(expected);
                 const value = try css.rules.serializeComponentValues(a, written.value);
                 defer a.free(value);
-                try testing.expectEqualStrings(item.declaration.value, value);
+                try testing.expectEqualStrings(expected, value);
                 at = tokens.end();
                 try testing.expectEqual(css.block_text.afterSpace(text, at, true), css.block_text.afterSpace(text, inside.at, true));
                 count += 1;
@@ -76,6 +79,7 @@ test "the marks of a block say what its tokens do" {
         .{ 1, false, "color:red;caf\u{e9}:1;left:0}" },
         .{ 1, false, "color:red;c\\6flor:blue;left:0}" },
         .{ 1, false, "color:red;\\74op:0;left:0}" },
+        .{ 1, false, "color:red;-\\77 ebkit-transform:none;left:0}" },
         .{ 1, false, "color:red;\u{e9}:1;left:0}" },
         .{ 1, false, "color:red;top:0 !ie;left:0}" },
         .{ 1, false, "color:red;background:url(a b);left:0}" },

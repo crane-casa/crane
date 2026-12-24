@@ -87,6 +87,7 @@ fn sameTexts(allocator: std.mem.Allocator, a: *Rule, b: *Rule, as_tokens: bool) 
 const texts = [_][]const u8{
     "",                                                                                              " \n\t ",
     "a{}",                                                                                           "a { color: red }",
+    "a{\\63olor:red;t\\6fp:0;-\\77 ebkit-transform:none;\\2d-x:1;left:0}b{\\--y:2}",                 ".c{caf\u{e9}:1;\u{e9}:2;color:red}",
     ".a{color:red}.b{color:blue}",                                                                   "/* c */ .a /* c */ { /* c */ color /* c */ : /* c */ red /* c */ ; /* c */ } /* c */",
     ".a{color:red;/* a } in it */}b{top:0}",                                                         "/* no end .a{color:red}",
     ".a{color:red}/* no end",                                                                        ".a{color:red;/* no end }",
