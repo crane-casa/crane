@@ -7,6 +7,9 @@
 //! change - a focused element, an observer, a page with images - got a frame, and in Long Animation
 //! Frames the next key belonged to the click's.
 //!
+//! Each input is a task of its own, whose end asks whether an update is due (dom.script_timing
+//! `endInputTask`): the press that a rule names is drawn, and so is its release.
+//!
 //! The changes that these updates are for, by the way: tests/html/parse2_unneeded_updates_test.zig.
 
 const std = @import("std");
@@ -114,23 +117,21 @@ fn nothingMoves() !void {
         try hand.expectNone("a move over a text", who, before);
         try hand.over("other");
         try page.settle();
-        // A rule names the state, and both are over before the task is.
+        // One whose press and whose hover a rule names is drawn. (Another style of an element that
+        // nobody waits for is no reason: `painted` has the focus where it is the focus that waits.)
         try hand.over("painted");
+        try page.run("painted.focus(); document.body.offsetHeight;");
         try page.settle();
-        try page.run("document.body.offsetHeight;");
-        try page.settle();
-        before = try updates(page);
-        hand.down();
-        hand.up();
-        try page.run("plain.focus();");
-        try page.settle();
-        before = try updates(page);
-        try page.run("painted.focus();");
-        try page.settle();
-        before = try updates(page);
-        hand.down();
-        hand.up();
-        try hand.expectNone("a press and its release, whose styles are the same", who, before);
+        for ([_]*const fn (*Hand) void{ Hand.down, Hand.up }, [_][]const u8{ "press", "release" }) |act, name| {
+            before = try updates(page);
+            act(&hand);
+            if (try hand.settled(before) == 0) {
+                std.debug.print("no update for a {s} that a rule names, where what waits is {s}\n", .{ name, who });
+                return error.NoUpdate;
+            }
+            try page.run("document.body.offsetHeight;");
+            try page.settle();
+        }
     }
 }
 
@@ -209,12 +210,7 @@ fn nobodyElseReads() !void {
         try hand.over("text");
         try page.settle();
         for (0..3) |_| {
-            // Past the row and back in one task, with nothing for anybody.
             try page.run("heard.length = 0;");
-            const before = try updates(page);
-            try hand.over("label");
-            try hand.over("text");
-            try hand.expectNone("a mouse that was over the row and is not", case.who, before);
             for ([_][2][]const u8{ .{ "label", case.over }, .{ "text", case.away } }) |step| {
                 errdefer std.debug.print("over {s}\n", .{step[0]});
                 try hand.over(step[0]);

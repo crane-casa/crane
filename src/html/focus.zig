@@ -383,11 +383,7 @@ pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
 pub fn focusedAreaOf(document: *Instance) ?*Instance {
     if (dom.focused_area.get(document) == null) return null;
     if (designatedAreaOf(document)) |element| {
-        if (isFocusableArea(element)) {
-            // It is one with the styles that there are now: `fixupWaits` is asked of what moves after them.
-            _ = dom.style.engine.stylesMoved(document);
-            return element;
-        }
+        if (isFocusableArea(element)) return element;
         const generation = runtime.SlabAllocator.generationOf(document);
         focusUpdateSteps(focusChain(element), focusChain(document), document, .other, hasSystemFocus(document));
         // A blur listener can navigate or choose a new focus target. The

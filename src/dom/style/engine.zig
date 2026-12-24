@@ -101,7 +101,6 @@ pub const available_images = @import("available_images.zig");
 const matched_properties_cache = @import("matched_properties_cache.zig");
 const match_sharing = @import("match_sharing.zig");
 const invalidation = @import("invalidation.zig");
-const designations = @import("designations.zig");
 const ancestor_filter = @import("ancestor_filter.zig");
 /// Why each full-document style update ran (GitHub #427).
 pub const update_counts = @import("update_counts.zig");
@@ -602,7 +601,6 @@ pub const StyleEngine = struct {
             }
             if (self.mentions) |*mentions| mentions.deinit();
             self.invalidation.dropFeatures(allocator);
-            self.invalidation.unheard.deinit(allocator);
             // Hints its elements still hold live on, uncached.
             if (self.svg_hints) |cache| cache.destroy();
             if (self.resources) |resources| resources.destroy();
@@ -664,8 +662,6 @@ pub const StyleEngine = struct {
         /// asked since (`layoutAsks`): its next write says nothing new. Compared,
         /// never read: it may be gone.
         layout_told: ?*const NodeBase = null,
-        /// What the pointer moved, of which the layout hears when it asks.
-        unheard: designations.Unheard = .{},
         /// The names the active sheets' selectors reach other elements
         /// through; built when first asked, dropped with the active sheets.
         features: ?*invalidation.Features = null,
@@ -696,27 +692,10 @@ pub const StyleEngine = struct {
         return tree_version -% handled;
     }
 
-    /// The layout reads the revision of `document`, whose engine this is
-    /// (dom.layout_source.revision), and the reports since the last time: a change
-    /// from here on is a new one. What the pointer moved is reported first. `tree` is
-    /// the revision's part of that name.
-    pub fn layoutAsks(self: *StyleEngine, document: *runtime.Instance, tree: u64) void {
-        const rare = self.ensureRare() catch return;
-        designations.layoutAsks(document, self, &rare.invalidation.unheard, tree);
-        rare.invalidation.layout_told = null;
-    }
-
-    /// Whether `layoutAsks` has something to report.
-    pub fn layoutHasToAsk(self: *const StyleEngine) bool {
-        const rare = self.rare orelse return false;
-        return rare.invalidation.unheard.moved.items.len != 0;
-    }
-
-    /// What the pointer moves and the document's layout, which is kept, hears of
-    /// later; null when there is no memory for it.
-    pub fn unheard(self: *StyleEngine) ?*designations.Unheard {
-        const rare = self.ensureRare() catch return null;
-        return &rare.invalidation.unheard;
+    /// The layout reads the document's revision (dom.layout_source.revision), and
+    /// the reports since the last time: a change from here on is a new one.
+    pub fn layoutAsks(self: *StyleEngine) void {
+        if (self.rare) |rare| rare.invalidation.layout_told = null;
     }
 
     /// Whether an update of the document's styles, or who waits for one, compares
@@ -1379,16 +1358,6 @@ pub const StyleEngine = struct {
         if (revision == seen) return;
         (try self.ensureRare()).focus_visible_revision = revision;
         self.moveGeneration(.focus_visible);
-    }
-
-    /// The page around the frame that this document is in has given it the focus, or taken it
-    /// back. What is designated here is what it was, and is :focus now, or is no more: the
-    /// key of a style names it (`singletonKey`) and does not say which. The layout hears of
-    /// the elements (designations.focused).
-    pub fn focusCrossed(self: *StyleEngine, document: *runtime.Instance) void {
-        if (self.active == null) return;
-        self.moveGeneration(.focus_visible);
-        self.askForUpdate(document);
     }
 
     /// Fullscreen 5.2's user-agent rules (ua_sheet's fullscreen sheet) are
@@ -2393,7 +2362,7 @@ fn singletonOf(state: pointer_states.State) usize {
 }
 
 /// What a key has for `element`, which something designates: 0 for none.
-pub fn designationKey(element: ?*runtime.Instance) u64 {
+fn designationKey(element: ?*runtime.Instance) u64 {
     const e = element orelse return 0;
     return @intFromPtr(e) ^ runtime.SlabAllocator.generationOf(e);
 }

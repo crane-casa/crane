@@ -1,10 +1,10 @@
-//! The styles in a frame as the focus leaves the frame and comes back to it.
+//! The styles and the boxes in a frame as the focus leaves the frame and comes back to it.
 //!
 //! An element of a frame is :focus, and what is above it :focus-within, while it is in "the current
-//! focus chain of the top-level traversable" (HTML 4.16.3): while the frame has the focus too. Where
-//! the page around it takes the focus from the frame itself - it is inert, or hidden - what was
-//! focused in it stays its document's focused area. A style is kept by what is designated in its own
-//! document, which did not move, so nothing said that it is another.
+//! focus chain of the top-level traversable" (HTML 4.16.3): while the frame has the focus too. A
+//! style is kept by what is designated in its own document, so whoever takes the focus from a frame -
+//! an element of the page around it, or the page that makes the frame inert or hides it - has to take
+//! it back in the frame's document as well.
 
 const std = @import("std");
 const testing = std.testing;
