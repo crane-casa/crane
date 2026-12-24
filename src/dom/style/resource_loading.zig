@@ -502,10 +502,12 @@ pub const State = struct {
 
 /// Font Loading 3 §3.1 environment changes only notify a set that already
 /// exists. In particular, releasing a stylesheet never constructs fonts.
+/// What a sheet brings to the styles was told when it was made
+/// (StyleEngine.sheetsChanged): the end of its load is the font set's to
+/// hear of, and nobody else's.
 pub fn fontEnvironmentChanged(document: *runtime.Instance) void {
     const style = hooks.engineOf(document) orelse return;
     const state = style.resourceState() orelse return;
-    state.touchAll();
     const set = state.fontSet() orelse return;
     set.environmentChanged();
 }
