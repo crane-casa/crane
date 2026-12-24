@@ -2,22 +2,28 @@
 # Build V8 15.7.112.43 - the newest 15.7.112.x on build day, the V8 Chrome 157 stable ships (the user,
 # 2026-11-10: "the same V8 that Chrome 157 uses"; ruling R1: the newest 15.7.112.x tag) - as Crane's
 # static monolith for THIS host (macOS arm64 or Linux x86-64), the way Chrome builds it: against
-# Chromium's own libc++ (see "THE C++ LIBRARY"), with ICU (see "ICU"). It installs BESIDE every other
-# archive and touches nothing of theirs: $CRANE_V8/15.7.112.43-icu/ holds include/ (+ the build's own
+# Chromium's own libc++ (see "THE C++ LIBRARY"), with ICU (see "ICU"), with the profiles that Chromium
+# publishes (see "THE PROFILES") and link-time optimization. It installs BESIDE every other
+# archive and touches nothing of theirs: $CRANE_V8/$V8_TAG-$V8_BUILD/ holds include/ (+ the build's own
 # v8-gn.h), out/static/obj/ (the three V8 archives, libc++_chromium.a and librust_v8.a), libcxx/ (that
 # libc++'s headers and the compile flags a consumer needs, read from the build), icu/ (ICU's public
-# headers and the defines a consumer compiles them with, read from the build), args.gn, PROVENANCE,
-# SHA256SUMS, LICENSES.txt (see "LICENSES"), ninja-tail.txt, rust.txt and smoke.txt. The plan: tmp/plans/v8-update-plan.md (lane
-# v8up). V8's sources are never patched.
+# headers and the defines a consumer compiles them with, read from the build), checks.tsv (see "THE
+# CHECKS"), args.gn, PROVENANCE, SHA256SUMS, LICENSES.txt (see "LICENSES"), ninja-tail.txt, rust.txt and
+# smoke.txt. The plan: tmp/plans/v8-update-plan.md (lane v8up). V8's sources are never patched.
 #
-#   scripts/build-v8-15.7.sh [--static|--dynamic] <step>...   (in this order the first time; `all` runs them all)
-#     --static   (default; or V8_LINK=static) static monolith under $CRANE_V8/$V8_TAG-icu/out/static/obj/
-#     --dynamic  (or V8_LINK=dynamic) component shared libraries under $CRANE_V8/$V8_TAG-icu/out/dynamic/
+#   scripts/build-v8-15.7.sh [--static|--dynamic] [--profile=none|builtins|published] [--thinlto|--no-thinlto] <step>...
+#                (in this order the first time; `all` runs them all)
+#     --static   (default; or V8_LINK=static) static monolith under $CRANE_V8/$V8_TAG-$V8_BUILD/out/static/obj/
+#     --dynamic  (or V8_LINK=dynamic) component shared libraries under $CRANE_V8/$V8_TAG-$V8_BUILD/out/dynamic/
+#     --profile, --thinlto  a static build has --profile=published and --thinlto, as what ships has; a dynamic
+#                one neither. --profile=none --no-thinlto is V8 without either, to compare with.
 #     deps       the commands needed, the pinned Zig, free disk (needs ~25 GB: checkout ~10, out ~10)
 #     checkout   V8 at the pinned commit in a gclient root of its own ($V8_ROOT, default
 #                ~/v8-15.7.112.43), at that tag's DEPS: V8's clang (llvmorg-24-init-7747), gn, ninja,
 #                its Rust toolchain (Temporal), cpython3, Chromium's libc++ - with --nohooks (no hook
 #                is needed: no sysroot, no Xcode download, LASTCHANGE written here)
+#     profile    what --profile names, fetched by name and checked by SHA-256 ("THE PROFILES"); with
+#                --profile=none, nothing
 #     build      gn gen + ninja v8_monolith v8_libplatform v8_libbase, Chromium's libc++ and libc++abi,
 #                and the generated v8-gn.h; then regular ("fat") archives of GN's thin ones
 #     verify     one C++ library only (Chromium's std::__Cr; never std::__1 or libstdc++); whether the
@@ -29,14 +35,16 @@
 #                Temporal call, a cppgc allocation that survives a full collection - twice: linked by
 #                `zig cc` (LLD on Linux), and as a Debug Zig executable linked by Zig's own linker
 #                (-fno-lld: the self-hosted ELF linker Crane's Debug x86_64 builds use), which must run
-#                past main (ELF RELOCATIONS)
+#                past main (ELF RELOCATIONS). Then one of V8's checks fails in the program, and the reader
+#                of Crane's crash log must find it in checks.tsv
+#     failed-check  that last test alone, for a program and a list made elsewhere: V8_SMOKE, V8_CHECKS
 #     licenses   LICENSES.txt: what the archives bundle - each component's version, license and full license
 #                text - from GN's graph of the archives' targets (see "LICENSES"); no compile
-#     install    copy everything to $CRANE_V8/$V8_TAG.new/, write and check SHA256SUMS, then swap it in;
-#                a replaced install's SHA256SUMS is kept as $CRANE_V8/$V8_TAG.SHA256SUMS.replaced-<UTC>
+#     install    copy everything to $CRANE_V8/$V8_TAG-$V8_BUILD.new/, write and check SHA256SUMS, then swap it in;
+#                a replaced install's SHA256SUMS is kept beside it, as ...SHA256SUMS.replaced-<UTC>
 #                (a pinned artifact is never rewritten in place). In --dynamic mode, installs atomically
-#                into $CRANE_V8/$V8_TAG-icu/out/dynamic/ without touching out/static/.
-#     tarball    pack a clean relocatable tarball ($TARBALL_OUT/crane-v8-$V8_TAG-icu-$V8_LINK-$HOST_OS-$TARGET_CPU.tar.gz
+#                into $CRANE_V8/$V8_TAG-$V8_BUILD/out/dynamic/ without touching out/static/.
+#     tarball    pack a clean relocatable tarball ($TARBALL_OUT/crane-v8-$V8_TAG-$V8_BUILD-$V8_LINK-$HOST_OS-$TARGET_CPU.tar.gz
 #                and .sha256) matching -Dv8-dir=<unpacked> -Dv8-link=$V8_LINK
 #     clean      delete the build directory (intermediates) after install; the checkout stays
 #
@@ -85,6 +93,57 @@
 # sets ICU's default locale through ICU's C API, as d8 does with --icu-locale (src/d8/d8.cc) and Chrome
 # with the browser's locale (base/i18n/rtl.cc SetICUDefaultLocale).
 #
+# THE PROFILES (GitHub #51). A profile says how often each branch and each call of a program ran while
+# somebody measured it; the compiler lays out the code and inlines by it. It is an input of the build, as a
+# compiler flag is, and no byte of it is in the archives or in this repository. --profile takes:
+#  - none: neither. What the archives of v8-prebuilt-15.7.112.43, the first ones, were built with.
+#  - builtins: V8's profile of its own builtins, which V8's release process records for every version and
+#    publishes (tools/builtins-pgo/download_profiles.py; storage.googleapis.com/chromium-v8-builtins-pgo).
+#    mksnapshot reads it. One file, x64.profile, serves both processors: "x64 profile can be applied to
+#    arm64" (BUILD.gn). mksnapshot refuses it for a builtin whose graph is not the one that was profiled, so
+#    a configuration it does not fit fails the build here, as in Chrome.
+#  - published: that one, and the profile of the C++ that Chrome's own release was compiled with
+#    (chrome_pgo_phase = 2). Chrome 157.0.8103.78 ships this very V8 commit, and chrome/build/<target>.pgo.txt
+#    at its tag names one file for each target: `linux` for both processors (Chromium's
+#    build/config/compiler/pgo/BUILD.gn goes by the system there), `mac-arm` and `mac`. The files lie in the
+#    bucket that Chromium's checkout reads (tools/update_pgo_profiles.py). A function of V8 has the name it
+#    has in Chrome's tree, and a file-local one carries its file's path: ../../v8/src/... there, ../../src/...
+#    in a checkout of V8 alone. The step writes the names as this checkout has them, or no file-local
+#    function would find its counts. A function takes its counts only when its branches are those of the
+#    function that was profiled, and what a failed check does is part of them: V8 is compiled as that
+#    release was, with is_official_build. Of 4,460 functions in sixteen files of V8 364 stood without
+#    counts before that, LookupIterator's and Factory's among them, and 90 after it, half of them in code
+#    that Chrome never ran. What the switch brings besides is in "THE CHECKS".
+#    The profile is used whole. Crane calls V8 otherwise than Blink does - Chrome never ran 150 of the 549
+#    functions of V8's API that Crane's adapter calls - and to leave those without counts was tried: the
+#    suite ran the same instructions (0.9788 of a V8 without a profile, 0.9783 with every count).
+# Static builds only: a component build is for work on Crane, not for its speed.
+#
+# THE CHECKS. With is_official_build V8 says nothing where one of its checks fails (V8_LOGGING_LEVEL 0; Chromium's
+# libc++ too): the process ends in a trap, a place of its own for each check, and no check is gone. The place is what
+# a crash report has, so the build writes down what stands at each: it compiles with line tables (symbol_level = 1),
+# reads the traps out of the machine code, asks the line tables where they are from - file, line, the text there, what
+# it was inlined into - and then takes the line tables out of the archives, which are as large as without them.
+# checks.tsv is that list, about 60,000 places; it lies beside the archives and in the symbols package of a release, and
+# `zig build crash-symbols` reads it (tools/crash_lines.zig; docs/building.md, "A crash of a release"). No unwind table is
+# left out, as that switch has it in Chrome: Crane's own traces walk through V8's frames.
+#
+# HIDDEN SYMBOLS. A monolith's own objects are compiled with every symbol visible to other libraries (gni/v8.gni), so
+# that each read of one of V8's variables goes through a table. Chrome's V8 is compiled with them hidden, and so is
+# this one, with --profile=published: Crane is one program, and its link sees hidden symbols as well as others.
+#
+# LINK-TIME OPTIMIZATION (GitHub #51; --thinlto). V8's C++ is compiled to LLVM's code, as Chrome's is, and
+# one link of it all inlines across its files. That link is made here, by V8's own lld, because Crane's cannot:
+# Zig's LLVM is older than V8's clang and does not read its code, and Zig's Mach-O linker reads none. It is a
+# link of an executable that lacks its other half - nothing of it is kept but the machine code that it makes on
+# the way (--lto-obj-path, -object_path_lto), one object for each file - and because the rest of the program is
+# not there to ask for V8's functions, the link is told which can be asked for (-u): all that V8's public headers
+# declare, all of ICU's, and what Crane's adapter needs besides (`asked_symbols`), 18,000 of 106,000. The rest is
+# V8's own, which the optimizer may inline into its only caller or drop, as it does in Chrome. Chrome's own
+# options for that link, but one: a call through a class of V8 is never bound to the one subclass that the link
+# sees (no -fwhole-program-vtables), because Crane has subclasses of v8::Platform, v8::Task and others.
+# scripts/build-v8-official.sh found the way for V8 13.1 on macOS (lane v8opt1).
+#
 # GN ARGUMENTS (each a choice; the plan's section 3): out/static's 13.1.203 arguments (the same list as
 # scripts/build-v8-official.sh control_args) EXCEPT use_custom_libcxx (above) and v8_enable_i18n_support
 # (ICU, above), plus:
@@ -123,25 +182,42 @@
 # V8_LINK (static [default] or dynamic), TARBALL_OUT (output directory for step `tarball`, default $CRANE_V8),
 # ZIG (the pinned Zig), JOBS (ninja -j; default the CPU count), STOP (a file whose existence stops the
 # script between steps; default $V8_ROOT/STOP; a TERM to the pid in $V8_ROOT/build.pid stops ninja
-# too), OUT (the build directory under $V8, default out/${V8_LINK}-15.7-icu), DEVELOPER_DIR (macOS: an Xcode;
-# Chromium's build/ asks xcodebuild for the SDK, which the Command Line Tools cannot answer).
+# too), OUT (the build directory under $V8, default out/${V8_LINK}-15.7-icu and what sets the build apart),
+# DEVELOPER_DIR (macOS: an Xcode; Chromium's build/ asks xcodebuild for the SDK, which the Command Line Tools
+# cannot answer).
 set -euo pipefail
 # Chromium's Rust build scripts refuse to run if TARGET is set in the environment
 # (avoids confusing bindgen with Cargo's TARGET variable).
 unset TARGET
 
+# The checkout that this script is of, and its C++ that calls V8.
+CRANE="$(cd "$(dirname "$0")/.." && pwd)"
+ADAPTER="$CRANE/src/runtime/engines/v8/v8_wrapper.cpp"
 V8_LINK="${V8_LINK:-static}"
+V8_PROFILE="${V8_PROFILE:-}"
+V8_THINLTO="${V8_THINLTO:-}"
 STEPS=()
 for arg in "$@"; do
   case "$arg" in
     --static) V8_LINK=static ;;
     --dynamic) V8_LINK=dynamic ;;
+    --profile=*) V8_PROFILE="${arg#--profile=}" ;;
+    --thinlto) V8_THINLTO=1 ;;
+    --no-thinlto) V8_THINLTO=0 ;;
     *) STEPS+=("$arg") ;;
   esac
 done
 case "$V8_LINK" in
   static|dynamic) ;;
   *) echo "build-v8-15.7: invalid V8_LINK='$V8_LINK' (expected static or dynamic)" >&2; exit 2 ;;
+esac
+# A static build is what ships, a dynamic one is for work on Crane.
+if [ "$V8_LINK" = static ]; then : "${V8_PROFILE:=published}" "${V8_THINLTO:=1}"; else : "${V8_PROFILE:=none}" "${V8_THINLTO:=0}"; fi
+case "$V8_PROFILE" in
+  none) ;;
+  builtins|published)
+    [ "$V8_LINK" = static ] || { echo "build-v8-15.7: --profile=$V8_PROFILE is for static builds" >&2; exit 2; } ;;
+  *) echo "build-v8-15.7: invalid V8_PROFILE='$V8_PROFILE' (expected none, builtins or published)" >&2; exit 2 ;;
 esac
 
 V8_TAG=15.7.112.43
@@ -158,13 +234,16 @@ V8_ROOT="${V8_ROOT:-$HOME/v8-$V8_TAG}"
 V8="$V8_ROOT/v8"
 CRANE_V8="${CRANE_V8:-$HOME/projects/crane/jsengines/v8}"
 TARBALL_OUT="${TARBALL_OUT:-$CRANE_V8}"
-# The install's name: the tag and what sets this archive apart from the first 15.7 build, ICU (the
-# "-icu" directory sits beside 15.7.112.43/, which builds of an older Crane still link).
-INSTALL_NAME="$V8_TAG-icu"
+# Crane's own number for these archives of that V8, which says how they are built. A published archive is never
+# replaced, and a checkout names the archives that it links (src/runtime/engines/v8/build/archives.zig): another way
+# to build them is the next number, in a directory and a release of its own, beside the ones that older checkouts link.
+# 15.7.112.43 had no ICU, 15.7.112.43-icu no profiles and no link-time optimization; 2 has both.
+V8_BUILD=2
+INSTALL_NAME="$V8_TAG-$V8_BUILD"
 DEST="$CRANE_V8/$INSTALL_NAME"
 ZIG="${ZIG:-$HOME/crane-toolchains/zig-0.17.1-dev+77c319a0f0/bin/zig}"
 ZIG_VERSION=0.17.1-dev+77c319a0f0
-OUT="${OUT:-out/${V8_LINK}-15.7-icu}"
+[ "$V8_THINLTO" = 0 ] || [ "$V8_LINK" = static ] || { echo "build-v8-15.7: --thinlto is for static builds" >&2; exit 2; }
 STOP="${STOP:-$V8_ROOT/STOP}"
 LLVM="$V8/third_party/llvm-build/Release+Asserts"
 case "$(uname -m)" in
@@ -183,6 +262,11 @@ case "$(uname -s)" in
   Linux)  HOST_OS=linux; GN_DIR=linux64; SHARED_EXT=so; NCPU=$(nproc) ;;
   *) echo "build-v8-15.7: unsupported host $(uname -s)" >&2; exit 1 ;;
 esac
+variant=""
+[ "$V8_PROFILE" = none ] || variant="-$V8_PROFILE"
+[ "$V8_THINLTO" = 0 ] || variant="$variant-thinlto"
+[ "$TARGET_CPU" = "$HOST_CPU" ] || variant="$variant-$TARGET_CPU"
+OUT="${OUT:-out/${V8_LINK}-15.7-icu$variant}"
 CROSS_LINUX_ARM64=0
 if [ "$HOST_OS" = linux ] && [ "$HOST_CPU" = x64 ] && [ "$TARGET_CPU" = arm64 ]; then
   CROSS_LINUX_ARM64=1
@@ -193,6 +277,35 @@ LINUX_GLIBC_FLOOR=2.31
 JOBS="${JOBS:-$NCPU}"
 # Linux: no CREL relocations in any object (see "ELF RELOCATIONS").
 [ "$HOST_OS" != linux ] || export CCC_OVERRIDE_OPTIONS='#x-Wa,--crel,--allow-experimental-crel'
+# No call bound to the subclass a link sees, and no second half of each file's code for it ("LINK-TIME OPTIMIZATION").
+if [ "$V8_THINLTO" = 1 ]; then
+  if [ "$HOST_OS" = linux ]; then CCC_OVERRIDE_OPTIONS="$CCC_OVERRIDE_OPTIONS x-fwhole-program-vtables x-fsplit-lto-unit"
+  else export CCC_OVERRIDE_OPTIONS='#x-fwhole-program-vtables x-fsplit-lto-unit'; fi
+fi
+
+# V8's own symbols hidden, as in Chrome ("HIDDEN SYMBOLS").
+[ "$V8_PROFILE" != published ] || export CCC_OVERRIDE_OPTIONS="${CCC_OVERRIDE_OPTIONS:-#} s/-fvisibility=default/-fvisibility=hidden/"
+
+# The profiles ("THE PROFILES"): what each file is called, and its SHA-256 as it is served.
+BUILTINS_PROFILE_URL="https://storage.googleapis.com/chromium-v8-builtins-pgo/by-version/$V8_TAG/x64.profile"
+BUILTINS_PROFILE_SHA256=e577f2839be777bd9c5794773c0357201e170f3b1893443d8cb1f48f064d7076
+CXX_PROFILE_URL=https://storage.googleapis.com/chromium-optimization-profiles/pgo_profiles
+case "$HOST_OS-$TARGET_CPU" in
+  linux-*)
+    CXX_PROFILE_TARGET=linux
+    CXX_PROFILE=chrome-linux-8103-1794332022-d7cbe9b498d2d84ec8889ebbd931ebf22b294439-f2eda314b26bd7c82178f9124a277c90e271f8c5.profdata
+    CXX_PROFILE_SHA256=dcc4c4fc53da8c5dd4d69feacd45e1e1581b1455b929a78edc3ddd4421322bbb ;;
+  mac-arm64)
+    CXX_PROFILE_TARGET=mac-arm
+    CXX_PROFILE=chrome-mac-arm-8103-1794339562-84ddfc7d1c5fe7fc113e444ab916130f0f2bfbbe-daac8bae4a27dc53b769aa796473fc6a5ddd8cdd.profdata
+    CXX_PROFILE_SHA256=d06b4421e1b0b3d4fc7f6609c8d79aa4df3745380eb7c4c5d5fbc0c8e8330b9f ;;
+  mac-x64)
+    CXX_PROFILE_TARGET=mac
+    CXX_PROFILE=chrome-mac-8103-1794332022-41983ad5b7801167ab1d707db37f3ac7a4bbe43c-f2eda314b26bd7c82178f9124a277c90e271f8c5.profdata
+    CXX_PROFILE_SHA256=a98301652bc30b58cca16345fffd1b47674eb16df87d1794d97e9e1a7ed19f25 ;;
+esac
+# The C++ profile under this checkout's names, where Chromium's own checkout keeps its profiles.
+CXX_PROFILE_HERE="chrome/build/pgo_profiles/v8-$CXX_PROFILE"
 
 if command -v sha256sum > /dev/null; then SHA256=sha256sum; else SHA256="shasum -a 256"; fi
 PIDFILE="$V8_ROOT/build.pid"
@@ -224,7 +337,7 @@ is_component_build = false
 v8_monolithic = true
 v8_use_external_startup_data = false
 is_debug = false
-symbol_level = 0
+symbol_level = $( [ "$V8_PROFILE" = published ] && echo 1 || echo 0 )
 v8_enable_sandbox = true
 v8_enable_pointer_compression = true
 v8_enable_gdbjit = false
@@ -253,6 +366,38 @@ ARGS
 use_sysroot = true
 use_glib = false
 ARGS
+  fi
+  if [ "$V8_PROFILE" != none ]; then
+    cat <<ARGS
+# V8's profile of its own builtins ("THE PROFILES")
+v8_enable_builtins_optimization = true
+ARGS
+  fi
+  if [ "$V8_PROFILE" = published ]; then
+    cat <<ARGS
+# and the profile of its C++ that Chrome's release of the same V8 was compiled with, on code of that release's shape
+is_official_build = true
+chrome_pgo_phase = 2
+pgo_data_path = "//$CXX_PROFILE_HERE"
+# what that switch turns on and these archives go without: control-flow checks, link-time optimization by the final link, no unwind tables, dSYM files
+is_cfi = false
+use_thin_lto = $( [ "$V8_THINLTO" = 1 ] && echo true || echo false )
+exclude_unwind_tables = false
+ARGS
+    if [ "$HOST_OS" = mac ]; then
+      cat <<ARGS
+enable_dsyms = false
+enable_stripping = false
+ARGS
+    fi
+  fi
+  if [ "$V8_THINLTO" = 1 ]; then
+    cat <<ARGS
+# "LINK-TIME OPTIMIZATION"; Rust's code stays machine code, which Zig's linker reads
+thin_lto_enable_cache = false
+toolchain_supports_rust_thin_lto = false
+ARGS
+    [ "$V8_PROFILE" = published ] || echo "use_thin_lto = true"
   fi
 }
 
@@ -380,6 +525,60 @@ GCLIENT
   log "checkout: $("$LLVM/bin/clang" --version | head -1); $("$V8/third_party/rust-toolchain/bin/rustc" --version); $(du -sh "$V8_ROOT" | cut -f1)"
 }
 
+# <url> <SHA-256> <file>: the file, unless it is there already; never one with another sum.
+fetch_pinned() {
+  mkdir -p "$(dirname "$3")"
+  if [ ! -s "$3" ]; then
+    curl -fsS --retry 3 -o "$3.part" "$1" || die "cannot fetch $1"
+    mv "$3.part" "$3"
+  fi
+  [ "$($SHA256 "$3" | cut -d' ' -f1)" = "$2" ] || die "$3 is not the pinned file (SHA-256 $2)"
+}
+
+# llvm-profdata of this clang: the package that DEPS names beside clang's own for a checkout with
+# checkout_clang_coverage_tools, by its SHA-256 there.
+profdata_tool() {
+  [ ! -x "$LLVM/bin/llvm-profdata" ] || return 0
+  local dir pin
+  case "$HOST_OS-$HOST_CPU" in linux-x64) dir=Linux_x64 ;; mac-arm64) dir=Mac_arm64 ;; mac-x64) dir=Mac ;; *) die "no llvm-profdata for $HOST_OS-$HOST_CPU" ;; esac
+  pin=$(python3 -I - "$V8/DEPS" "$dir" <<'PY'
+import re, sys
+m = re.search(r"'object_name': '(%s/llvm-code-coverage-[^']+)',\s*'sha256sum': '([0-9a-f]{64})'" % sys.argv[2], open(sys.argv[1]).read())
+print(*m.groups()) if m else sys.exit("DEPS names no llvm-code-coverage package")
+PY
+) || die "DEPS names no llvm-code-coverage package for $dir"
+  local package="$V8_ROOT/pgo/${pin%% *}"
+  fetch_pinned "https://commondatastorage.googleapis.com/chromium-browser-clang/${pin%% *}" "${pin##* }" "$package"
+  # (Python unpacks it: macOS hosts have no xz.)
+  python3 -I -c 'import sys, tarfile; t = tarfile.open(sys.argv[1]); t.extract("bin/llvm-profdata", sys.argv[2])' "$package" "$LLVM" \
+    || die "cannot unpack llvm-profdata"
+}
+
+step_profile() {
+  check_stop profile
+  [ "$V8_PROFILE" != none ] || { log "profile: none"; return; }
+  fetch_pinned "$BUILTINS_PROFILE_URL" "$BUILTINS_PROFILE_SHA256" "$V8/tools/builtins-pgo/profiles/x64.profile"
+  log "V8's profile of its builtins: $(grep -c '^builtin_hash,' "$V8/tools/builtins-pgo/profiles/x64.profile") builtins"
+  [ "$V8_PROFILE" = published ] || return 0
+  profdata_tool
+  local as_served="$V8_ROOT/pgo/$CXX_PROFILE" here="$V8/$CXX_PROFILE_HERE"
+  fetch_pinned "$CXX_PROFILE_URL/$CXX_PROFILE" "$CXX_PROFILE_SHA256" "$as_served"
+  # An input of every compile, so written only when it is not there: a new date compiles V8 again.
+  mkdir -p "$(dirname "$here")"
+  if [ ! -s "$here" ]; then
+    "$LLVM/bin/llvm-profdata" merge --text "$as_served" -o - \
+      | LC_ALL=C sed -e 's#^\.\./\.\./v8/#../../#' -e 's#^gen/v8/#gen/#' > "$here.proftext" || die "cannot read $as_served"
+    "$LLVM/bin/llvm-profdata" merge -o "$here.part" "$here.proftext"
+    grep -c '^\.\./\.\./src/.*;[^:]*$' "$here.proftext" > "$here.locals" || die "no file-local function of V8 in $CXX_PROFILE"
+    rm -f "$here.proftext"
+    mv "$here.part" "$here"
+  fi
+  # pgo/BUILD.gn makes this file, which holds the profile's name, an input of every compile too.
+  [ "$(cat "$V8/chrome/build/$CXX_PROFILE_TARGET.pgo.txt" 2> /dev/null)" = "$CXX_PROFILE" ] \
+    || printf '%s' "$CXX_PROFILE" > "$V8/chrome/build/$CXX_PROFILE_TARGET.pgo.txt"
+  log "Chrome's profile of the C++ ($CXX_PROFILE_TARGET): $(cat "$here.locals") names of V8's file-local functions rewritten"
+}
+
 # The ninja names of Chromium's libc++ and libc++abi targets (source sets GN reaches through
 # //build/config:common_deps, so a static library such as the monolith does not carry them).
 libcxx_targets() {
@@ -397,6 +596,220 @@ dynamic_libcxx_name() {
 }
 dynamic_libs() {
   echo "libv8.$SHARED_EXT" "libv8_libplatform.$SHARED_EXT" "libv8_libbase.$SHARED_EXT" "$(dynamic_libcxx_name)" "libicuuc.$SHARED_EXT" "libthird_party_icu_icui18n.$SHARED_EXT"
+}
+
+# The objects that ninja archived in "$1", by their paths under $OUT, each once.
+archived_objects() {
+  "$V8/third_party/ninja/ninja" -C "$V8/$OUT" -t query "$1" \
+    | awk '/^  input:/ {f = 1; next} /^  outputs:/ {f = 0} f && $1 != "|" && $1 != "||" && $1 ~ /\.[ao]$/ {print $1}' \
+    | while IFS= read -r f; do
+        case "$f" in
+          *.o) echo "$f" ;;
+          *) [ "$(head -c 7 "$V8/$OUT/$f")" = '!<thin>' ] || die "$1 holds a regular archive: $f"
+             "$LLVM/bin/llvm-ar" t "$V8/$OUT/$f" | sed "s#^$V8/$OUT/##" ;;
+        esac
+      done | awk '!seen[$0]++'
+}
+
+# What the object "$1" holds: llvm (its code, or the wrapper that Mach-O targets put around it), machine or other.
+object_kind() {
+  case "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" in
+    dec0170b|4243c0de) echo llvm ;;
+    cffaedfe|7f454c46) echo machine ;;
+    *) echo other ;;
+  esac
+}
+
+# <file of ninja's commands> <object under $OUT> <absolute file>: that object's machine code, made by its own compile command
+# (the last -fno-lto wins; without the list of headers that ninja reads).
+machine_code() {
+  local command; command=$(grep -F -- " -o $2" "$1" | tail -1 || true)
+  [ -n "$command" ] || die "no compile command for $2"
+  ( cd "$V8/$OUT" && eval "$(echo "$command" | sed -e "s#-o $2#-fno-lto -o $3#" -e 's# -MMD -MF [^ ]*##')" ) || die "cannot compile $2 to machine code"
+  [ "$(object_kind "$3")" = machine ] || die "$3 is no machine code"
+}
+
+# clang++ for one file that includes V8's public headers as a program does, for the target: its flags, one a line.
+consumer_flags() {
+  libcxx_consumer_flags
+  printf '%s\n' -std=c++20 -fno-exceptions -fno-rtti -DV8_GN_HEADER -I "$V8/$OUT/gen/include" -I "$V8/include"
+  if [ "$HOST_OS" = mac ]; then printf '%s\n' -arch "$( [ "$TARGET_CPU" = arm64 ] && echo arm64 || echo x86_64 )" -isysroot "$(xcrun --sdk macosx --show-sdk-path)"
+  else printf '%s\n' "--target=$( [ "$TARGET_CPU" = arm64 ] && echo aarch64 || echo x86_64 )-linux-gnu" "--sysroot=$V8/build/linux/debian_bullseye_$( [ "$TARGET_CPU" = arm64 ] && echo arm64 || echo amd64 )-sysroot"; fi
+}
+
+# <scratch directory> <file with every symbol the archives could give>: those of them that a program can ask for, one a line.
+# - What V8's public headers declare: clang prints the symbol of each declaration it reads. A constructor and a destructor
+#   have up to three symbols each and clang prints one, so the others are taken by the name without its variant.
+# - The tables of V8's public classes, which a class of the program's that inherits from one refers to.
+# - Every symbol of the libraries beside V8 (ICU, whose headers the archives carry too, zlib, abseil...).
+# - What Crane's adapter asks for beside these (V8's own offsets and test hooks), compiled as it stands in this checkout.
+asked_symbols() {
+  local w=$1 all=$2 flags=() f
+  [ -s "$ADAPTER" ] || die "no $ADAPTER: --thinlto asks Crane's adapter which symbols it needs"
+  while IFS= read -r f; do flags+=("$f"); done < <(consumer_flags)
+  ( cd "$V8/include" && find . -name '*.h' | sed 's#^\./##' | grep -v -E '^(v8-gn|js_protocol.*|.*(win|fuchsia|etw).*)\.h$' | LC_ALL=C sort | sed 's/.*/#include "&"/' ) > "$w/headers.cc"
+  "$LLVM/bin/clang++" "${flags[@]}" -fsyntax-only "$w/headers.cc" || die "V8's public headers do not compile together"
+  "$LLVM/bin/clang++" "${flags[@]}" -fsyntax-only -Xclang -ast-dump=json "$w/headers.cc" | sed -n 's/.*"mangledName": "\([^"]*\)".*/\1/p' | LC_ALL=C sort -u > "$w/declared"
+  [ "$(wc -l < "$w/declared")" -gt 1000 ] || die "clang names only $(wc -l < "$w/declared") symbols in V8's headers"
+  while IFS= read -r f; do flags+=("$f"); done < <(icu_consumer_flags)
+  "$LLVM/bin/clang++" "${flags[@]}" -O0 -DCRANE_TRACK_GLOBALS=1 -DCRANE_COUNT_LIVE_HANDLES=1 -DCRANE_FOR_TESTS=1 -I "$V8/third_party/icu/source/common" -I "$V8/third_party/icu/source/i18n" \
+    -c "$ADAPTER" -o "$w/adapter.o" || die "Crane's adapter does not compile against this V8"
+  "$LLVM/bin/llvm-nm" -u --format=just-symbols "$w/adapter.o" | LC_ALL=C sort -u > "$w/adapter"
+  grep -v -E '^obj/(v8_|torque_|cppgc_|src/)' "$w/code" | tr '\n' '\0' | xargs -0 "$LLVM/bin/llvm-nm" --extern-only --defined-only --format=just-symbols 2> /dev/null | grep -v ':$' | grep . | LC_ALL=C sort -u > "$w/beside"
+  python3 -I - "$all" "$w/declared" "$w/adapter" "$w/beside" <<'PY'
+import re, sys
+def lines(path): return {line.strip() for line in open(path) if line.strip()}
+def one(symbol): return re.sub(r"([CD])[0-5](E)", r"\1?\2", symbol)   # a constructor's or destructor's variants under one name
+every, declared, adapter, beside = map(lines, sys.argv[1:5])
+wanted = {one(s) for s in declared | adapter}
+tables = re.compile(r"_?_ZT[VTIS]N?(?!N?2v88internal|N?2v84base|N?12_GLOBAL__N)")
+print("\n".join(sorted(s for s in every if one(s) in wanted or s in beside or tables.match(s))))
+PY
+}
+
+# V8's archives from its LLVM code ("LINK-TIME OPTIMIZATION"): one link of all of it, whose machine code is
+# archived with the few members that were machine code already (assembly, the embedded builtins).
+thinlto_archives() {
+  local out="$V8/$OUT" w="$V8/$OUT/thinlto" m lib nm="$LLVM/bin/llvm-nm" start; start=$(date +%s)
+  check_stop "the ThinLTO link"
+  cd "$out"
+  rm -rf "$w"; mkdir -p "$w/objs"
+  archived_objects obj/libv8_monolith.a > "$w/members"
+  [ "$(wc -l < "$w/members")" -gt 1000 ] || die "ninja names only $(wc -l < "$w/members") objects of the monolith"
+  while IFS= read -r m; do
+    case "$(object_kind "$m")" in
+      llvm) echo "$m" >> "$w/code" ;;
+      machine) echo "$m" >> "$w/machine" ;;
+      *) die "$m is neither LLVM code nor machine code" ;;
+    esac
+  done < "$w/members"
+  # Every symbol that is not a file's own (llvm-nm heads each file's list with its name).
+  tr '\n' '\0' < "$w/code" | xargs -0 "$nm" --extern-only --defined-only --format=just-symbols 2> /dev/null \
+    | grep -v ':$' | grep . | LC_ALL=C sort -u > "$w/symbols"
+  asked_symbols "$w" "$w/symbols" | sed 's/^/-u /' > "$w/keep.rsp"
+  log "ThinLTO: one link of $(wc -l < "$w/code" | tr -d ' ') files of LLVM code beside $(wc -l < "$w/machine" | tr -d ' ') of machine code; $(wc -l < "$w/keep.rsp" | tr -d ' ') of $(wc -l < "$w/symbols" | tr -d ' ') symbols can be asked for"
+  # Chrome's options for its browser (build/config/compiler/BUILD.gn: thinlto_optimize_max, import_instr_limit,
+  # inlinehint-threshold; pgo/BUILD.gn: ext-tsp with a profile).
+  local options=(--lto-O2 --thinlto-jobs="$JOBS" -mllvm -import-instr-limit=30 -mllvm -inlinehint-threshold=360 -mllvm -disable-auto-upgrade-debug-info)
+  [ "$V8_PROFILE" != published ] || options+=(-mllvm -enable-ext-tsp-block-placement=1)
+  if [ "$HOST_OS" = mac ]; then
+    local arch=arm64 minimum
+    [ "$TARGET_CPU" = arm64 ] || arch=x86_64
+    minimum=$(sed -n 's/^ *mac_deployment_target = "\([0-9.]*\)"/\1/p' "$V8/build/config/mac/mac_sdk_overrides.gni" "$V8/build/config/mac/mac_sdk.gni" 2> /dev/null | head -1)
+    [ -n "$minimum" ] || die "build/config/mac names no mac_deployment_target"
+    run_long "$LLVM/bin/ld64.lld" -arch "$arch" -platform_version macos "$minimum" "$(xcrun --sdk macosx --show-sdk-version)" -syslibroot "$(xcrun --sdk macosx --show-sdk-path)" \
+      -execute -e "$( grep -m1 V87Dispose "$w/keep.rsp" | sed 's/^-u //' )" -undefined dynamic_lookup -o "$w/none" "${options[@]}" -object_path_lto "$w/objs" @"$w/keep.rsp" $(cat "$w/code" "$w/machine") -lSystem \
+      > "$w/link.txt" 2>&1 || { tail -40 "$w/link.txt"; die "the ThinLTO link failed"; }
+  else
+    # A position-independent executable: its code runs at any address, as V8's own objects do, and calls V8's
+    # functions directly, not through a table that another library could change.
+    local emulation=elf_x86_64
+    [ "$TARGET_CPU" = x64 ] || emulation=aarch64linux
+    run_long "$LLVM/bin/ld.lld" -m "$emulation" -pie --no-dynamic-linker --entry=0 --unresolved-symbols=ignore-all -z notext -o "$w/none" "${options[@]}" \
+      --lto-obj-path="$w/objs/v8.o" @"$w/keep.rsp" $(cat "$w/code" "$w/machine") \
+      > "$w/link.txt" 2>&1 || { tail -40 "$w/link.txt"; die "the ThinLTO link failed"; }
+  fi
+  rm -f "$w/none"
+  # A file whose every function went into others leaves an object of nothing.
+  find "$w/objs" -type f -size 0 -delete
+  ( cd "$w/objs" && for m in *; do case "$m" in *.o) ;; *) mv "$m" "$m.o" ;; esac; done )
+  # The machine code that was there: named by its path, or two files of one name would be one.
+  while IFS= read -r m; do cp "$m" "$w/objs/$(echo "$m" | sed -e 's#^obj/##' -e 's#/#__#g')"; done < "$w/machine"
+  for lib in monolith libplatform_fat libbase_fat; do rm -f "obj/libv8_$lib.a"; done
+  ( cd "$w/objs" && find . -name '*.o' | LC_ALL=C sort | xargs "$LLVM/bin/llvm-ar" rcs "$out/obj/libv8_monolith.a" )
+  # libplatform and libbase are in the monolith; the two archives beside it, which Crane links too, hold nothing.
+  for lib in libplatform libbase; do "$LLVM/bin/llvm-ar" rcs "obj/libv8_${lib}_fat.a"; done
+  # libc++ and libc++abi, which the program's own C++ links: machine code made from their LLVM code, each by itself.
+  mkdir -p "$w/libcxx"
+  find obj/buildtools/third_party/libc++ obj/buildtools/third_party/libc++abi -name '*.o' | LC_ALL=C sort > "$w/libcxx.members"
+  "$V8/third_party/ninja/ninja" -C "$out" -t commands $(libcxx_targets) > "$w/libcxx.commands"
+  while IFS= read -r m; do
+    machine_code "$w/libcxx.commands" "$m" "$w/libcxx/$(echo "$m" | sed -e 's#^obj/buildtools/third_party/##' -e 's#/#__#g')"
+  done < "$w/libcxx.members"
+  rm -f obj/libc++_chromium.a
+  ( cd "$w/libcxx" && find . -name '*.o' | LC_ALL=C sort | xargs "$LLVM/bin/llvm-ar" rcs "$out/obj/libc++_chromium.a" )
+  log "ThinLTO: the archives took $(( $(date +%s) - start )) s"
+  ls -la obj/libv8_monolith.a obj/libv8_libplatform_fat.a obj/libv8_libbase_fat.a obj/libc++_chromium.a
+}
+
+# The table of V8's checks ("THE CHECKS"), from the objects of the monolith, named one a line in "$1" (paths under $OUT):
+# checks.tsv, a line for each function that ends the process somewhere - its symbol and its size - and under it, each after
+# a tab, those places: the offset in the function, file:line, what stands there, and the calls it was inlined through.
+checks_table() {
+  python3 -I - "$LLVM/bin" "$V8" "$V8/$OUT" "$1" "$JOBS" "$V8_TAG $HOST_OS $TARGET_CPU" > "$V8/$OUT/checks.tsv" <<'PY' || die "the table of V8's checks could not be made"
+import concurrent.futures, functools, os, re, subprocess, sys, tempfile
+llvm, v8, out, objects, jobs, build = sys.argv[1:7]
+@functools.lru_cache(maxsize=None)
+def source(path):
+    try: return open(path, errors="replace").read().split("\n")
+    except OSError: return []
+def statement(path, line):   # a check may go over several lines: up to its closing bracket
+    text = ""
+    for part in source(path)[line - 1:line + 5]:
+        text = (text + " " + part.strip()).strip()
+        if text.count("(") <= text.count(")"): break
+    return text.replace("\t", " ")[:200]
+def tool(name, *args, text=None):
+    done = subprocess.run([os.path.join(llvm, name), *args], input=text, capture_output=True, text=True, errors="replace")
+    if done.returncode: raise RuntimeError(f"{name} {args[-1]}: {done.stderr[:300]}")
+    return done.stdout
+def place(at):
+    found = re.match(r"(.*):(\d+):\d+$", at)
+    if not found: return None
+    path = os.path.normpath(os.path.join(out, found.group(1)))
+    return os.path.relpath(path, v8), int(found.group(2)), path
+def checks(name):
+    path = os.path.join(out, name)
+    with open(path, "rb") as f: elf = f.read(4) == b"\x7fELF"
+    with tempfile.TemporaryDirectory() as scratch:
+        if elf:   # a section for each function there: one for all of them, so that an address names one place
+            script = os.path.join(scratch, "script")
+            with open(script, "w") as f: f.write("SECTIONS { .text : { *(.text .text.*) } }")
+            tool("ld.lld", "-r", "-T", script, "-o", os.path.join(scratch, "o"), path)
+            path = os.path.join(scratch, "o")
+        functions = []
+        for line in tool("llvm-nm", "--defined-only", "--numeric-sort", path).split("\n"):
+            part = line.split()
+            if len(part) == 3 and part[1] in "tTwWvV" and not re.match(r"ltmp|L|\.L|l_", part[2]): functions.append((int(part[0], 16), part[2]))
+        code = tool("llvm-objdump", "-d", "--no-show-raw-insn", "--no-leading-headers", "-j", ".text" if elf else "__text", path)
+        # V8's own trap is `brk #0; hlt #0; brk #1` on arm64 and `int3; ud2` on x86-64, the compiler's own `brk #1` and `ud2` or `ud1`.
+        # An `int3` without its `ud2` is the filling between two functions.
+        steps = [(int(a, 16), i) for a, i in re.findall(r"^\s*([0-9a-f]+):\s+(\S+(?:\s+#(?:0x)?[0-9a-f]+\s*$)?)", code, re.M)] + [(0, "")]
+        at = []
+        for i, (a, step) in enumerate(steps[:-1]):
+            step, before, after = re.sub(r"\s+#(0x)?", " ", step).strip(), steps[i - 1][1] if i else "", steps[i + 1][1]
+            if step == "brk 0" or (step == "brk 1" and not before.startswith("hlt")) or (step == "int3" and after.startswith("ud2")) or (step in ("ud1", "ud2") and before != "int3"): at.append(a)
+        if not at or not functions: return []
+        answers = tool("llvm-symbolizer", "--obj=" + path, "--inlines", "--functions=linkage", text="".join(hex(a) + "\n" for a in at)).split("\n\n")
+    rows, j = [], 0
+    for a, answer in zip(at, answers):
+        while j + 1 < len(functions) and functions[j + 1][0] <= a: j += 1
+        lines = answer.strip("\n").split("\n")
+        frames = [(name, place(where)) for name, where in zip(lines[0::2], lines[1::2])]
+        frames = [f for f in frames if f[1] and f[1][1]]
+        # what every check is made of is not where it stands
+        while len(frames) > 1 and (frames[0][0].startswith("operator()") or re.search(r"immediate-crash|__assertion_handler", frames[0][1][0])): frames.pop(0)
+        if not frames or functions[j][0] > a: continue
+        here = frames[0][1]
+        end = functions[j + 1][0] if j + 1 < len(functions) else 0
+        rows.append((functions[j][1], max(0, end - functions[j][0]), a - functions[j][0], f"{here[0]}:{here[1]}\t{statement(here[2], here[1])}\t" + " < ".join(f"{w[0]}:{w[1]}" for _, w in frames[1:] if w != here)))
+    return rows
+names = [line.strip() for line in open(objects) if line.strip()]
+with concurrent.futures.ThreadPoolExecutor(int(jobs)) as pool: rows = sorted({row for found in pool.map(checks, names) for row in found})
+print(f"# crane-v8-checks/1 {build}: where V8 ends the process, {len(rows)} places (docs/building-v8.md)")
+last = None
+for name, size, offset, text in rows:
+    if (name, size) != last: print(f"{name}\t{size}"); last = (name, size)
+    print(f"\t{offset:#x}\t{text}")
+print(f"checks: {len(rows)} places in {len(names)} objects", file=sys.stderr)
+if len(rows) < 10000: sys.exit("checks: V8 has more than that")
+PY
+}
+
+# The archives named, without the line tables that the checks were read from.
+without_lines() {
+  local a
+  for a in "$@"; do "$LLVM/bin/llvm-strip" -S "$a" || die "cannot strip $a"; done
 }
 
 step_build() {
@@ -437,6 +850,14 @@ step_build() {
   log "ninja took $(( $(date +%s) - start )) s"
   tail -3 "$OUT/ninja.log.txt"
   [ -s "$OUT/gen/include/v8-gn.h" ] || die "the build wrote no gen/include/v8-gn.h"
+  if [ "$V8_THINLTO" = 1 ]; then
+    thinlto_archives
+    [ "$V8_PROFILE" = published ] || return 0
+    ( cd "$V8/$OUT" && find thinlto/objs -name '*.o' ) > "$V8/$OUT/checked-objects"
+    checks_table "$V8/$OUT/checked-objects"
+    cd "$V8/$OUT/obj" && without_lines libv8_monolith.a libc++_chromium.a
+    return
+  fi
   # Regular archives: GN makes thin ones (members by path), which a link elsewhere cannot read.
   cd "$OUT/obj"
   local lib
@@ -452,6 +873,11 @@ step_build() {
   # Chromium's libc++ and libc++abi objects, one archive.
   rm -f libc++_chromium.a
   "$LLVM/bin/llvm-ar" rcs libc++_chromium.a $(find buildtools/third_party/libc++ buildtools/third_party/libc++abi -name '*.o' | LC_ALL=C sort)
+  if [ "$V8_PROFILE" = published ]; then
+    archived_objects obj/libv8_monolith.a > "$V8/$OUT/checked-objects"
+    checks_table "$V8/$OUT/checked-objects"
+    without_lines libv8_monolith.a libv8_libplatform_fat.a libv8_libbase_fat.a libc++_chromium.a
+  fi
   ls -la libv8_monolith.a libv8_libplatform_fat.a libv8_libbase_fat.a libc++_chromium.a
 }
 
@@ -676,9 +1102,13 @@ PYIN
           *)
             if [ "$(head -c 7 "$f")" = '!<thin>' ]; then
               # A thin archive names its members by path, relative to the archive's directory.
+              # With --thinlto the C++ ones (the error handler of Rust's allocator) are LLVM code: compiled again.
               local m d; d=$(dirname "$f")
               "$LLVM/bin/llvm-ar" t "$f" | while IFS= read -r m; do
-                case "$m" in /*) cp "$m" "$w/$n/" ;; *) cp "$d/$m" "$w/$n/" ;; esac
+                case "$m" in /*) ;; *) m="$d/$m" ;; esac
+                if [ "$(object_kind "$m")" = llvm ]; then
+                  machine_code "$OUT/d8-commands.txt" "${m#"$V8/$OUT/"}" "$V8/$w/$n/$(basename "$m")"
+                else cp "$m" "$w/$n/"; fi
               done
             else
               ( cd "$w/$n" && "$LLVM/bin/llvm-ar" x "$f" )
@@ -687,8 +1117,12 @@ PYIN
     esac
   done < "$OUT/d8-link-inputs.txt"
   find "$w" -type f ! -name '*.o' -delete
+  while IFS= read -r f; do
+    [ "$(object_kind "$f")" = machine ] || die "librust_v8.a: $(basename "$f") is no machine code, and Zig's linker reads no other"
+  done < <(find "$w" -type f -name '*.o')
   rm -f "$OUT/obj/librust_v8.a"
   ( cd "$w" && find . -name '*.o' | LC_ALL=C sort | xargs "$LLVM/bin/llvm-ar" rcs "$V8/$OUT/obj/librust_v8.a" )
+  without_lines "$V8/$OUT/obj/librust_v8.a"
   rm -rf "$w"
   fi
   # The system libraries and frameworks, as link flags.
@@ -728,9 +1162,17 @@ smoke_source() {
   cat <<'CC'
 // scripts/build-v8-15.7.sh smoke: the archives as Crane links them (Zig, -DV8_GN_HEADER, Chromium's
 // libc++ headers and objects, no Zig libc++).
+#include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/ldsyms.h>
+#else
+extern "C" const char __ehdr_start[];
+#endif
 #include "cppgc/allocation.h"
 #include "cppgc/garbage-collected.h"
 #include "cppgc/persistent.h"
@@ -743,12 +1185,45 @@ struct Leaf final : cppgc::GarbageCollected<Leaf> {
   int value = 41;
   void Trace(cppgc::Visitor*) const {}
 };
+// Where a failed check ended the process, as Crane's crash log has it (tools/crash_handler.zig): counted from the program's first byte.
+void at_trap(int, siginfo_t*, void* context) {
+  auto& machine = static_cast<ucontext_t*>(context)->uc_mcontext;
+#if defined(__APPLE__) && defined(__aarch64__)
+  auto at = machine->__ss.__pc;
+#elif defined(__APPLE__)
+  auto at = machine->__ss.__rip;
+#elif defined(__aarch64__)
+  auto at = machine.pc;
+#else
+  auto at = machine.gregs[REG_RIP];
+#endif
+#if defined(__APPLE__)
+  const void* first = &_mh_execute_header;
+#else
+  const void* first = __ehdr_start;
+#endif
+#if defined(__aarch64__)
+  const char* processor = "aarch64";
+#else
+  const char* processor = "x86_64";
+#endif
+  std::printf("Images:\n  0 program %s - 0x0 crane\nFrames:\n  0 0x%llx\n", processor, static_cast<unsigned long long>(at) - reinterpret_cast<uintptr_t>(first));
+  std::fflush(stdout);
+  _exit(0);
+}
 // Linked from a Zig main (step smoke, Zig's own linker): main renamed, with C linkage.
 #ifdef CRANE_V8_SMOKE_ZIG_MAIN
-extern "C" int crane_v8_smoke_main();
+extern "C" int crane_v8_smoke_main(int, char**);
 #define main crane_v8_smoke_main
 #endif
-int main() {
+int main(int argc, char**) {
+  if (argc > 1) {  // Step failed-check: V8 wants a platform, and has none.
+    struct sigaction action = {};
+    action.sa_sigaction = at_trap;
+    action.sa_flags = SA_SIGINFO;
+    for (int signal : {SIGTRAP, SIGILL}) sigaction(signal, &action, nullptr);
+    v8::V8::InitializePlatform(nullptr);
+  }
   v8::V8::SetFlagsFromString("--expose-gc");
   // ICU as Crane's adapter starts it: V8's InitializeICU (the data is linked in, so it loads nothing),
   // then ICU's default locale through ICU's own C API, from a BCP 47 tag.
@@ -807,6 +1282,23 @@ install_icu_headers() {
   [ -s "$to/uloc.h" ] && [ -s "$to/urename.h" ] && [ -s "$to/ucol.h" ] || die "ICU's public headers are incomplete in $to"
 }
 
+# <the smoke program> <the list of the checks>: one of V8's checks fails in the program, and the reader of Crane's crash log finds what
+# stands there, by the program's symbols and the list ("THE CHECKS").
+failed_check() {
+  local t rc=0; t=$(mktemp -d)
+  "$1" a-check-fails > "$t/entry" || rc=$?
+  [ "$rc" = 0 ] && grep -q '^  0 0x' "$t/entry" || { cat "$t/entry"; rm -rf "$t"; die "no failed check in $1 (rc $rc)"; }
+  ZIG_GLOBAL_CACHE_DIR="$t/gc" "$ZIG" run --cache-dir "$t/c" "$CRANE/tools/crash_lines.zig" -- "$1" --checks="$2" "$t/entry" > "$t/told" 2>&1 || rc=$?
+  cat "$t/told"
+  [ "$rc" = 0 ] && grep -q "a check of V8's failed: src/init/v8.cc:[0-9]*: CHECK_NOT_NULL(platform)" "$t/told" || { rm -rf "$t"; die "the list of V8's checks does not have the one that failed"; }
+  rm -rf "$t"
+}
+
+# The same for a program made elsewhere: V8_SMOKE and V8_CHECKS name it and the list.
+step_failed_check() {
+  failed_check "${V8_SMOKE:?the smoke program}" "${V8_CHECKS:?the checks.tsv beside its archives}"
+}
+
 step_smoke() {
   check_stop smoke
   local o="$V8/$OUT/obj" t inc
@@ -840,6 +1332,10 @@ step_smoke() {
     zig_cc_target=(-target "x86_64-linux-gnu.$LINUX_GLIBC_FLOOR")
     zig_exe_target=(-target "x86_64-linux-gnu.$LINUX_GLIBC_FLOOR")
     zig_linker_flags=(-fno-lld)
+  elif [ "$HOST_OS" = mac ] && [ "$TARGET_CPU" != "$HOST_CPU" ]; then
+    # Rosetta runs the programs. With a target named, Zig looks for nothing of the system's by itself.
+    zig_cc_target=(-target x86_64-macos --sysroot "$(xcrun --sdk macosx --show-sdk-path)" -F/System/Library/Frameworks -L/usr/lib)
+    zig_exe_target=("${zig_cc_target[@]}")
   fi
   local rc=0
   # Compile as Crane compiles v8_wrapper.cpp (C++20, no exceptions, no RTTI), but against Chromium's
@@ -870,9 +1366,8 @@ step_smoke() {
   ZIG_GLOBAL_CACHE_DIR="$t/gc" "$ZIG" cc ${zig_cc_target[@]+"${zig_cc_target[@]}"} "$t/smoke.o" "${link_inputs[@]}" ${extra[@]+"${extra[@]}"} -o "$t/smoke" > "$t/link.txt" 2>&1 || rc=$?
   if [ "$rc" != 0 ]; then
     {
-      echo "LINK FAILED (rc $rc). Undefined symbols (Rust std/temporal ones mean Crane's link must add Rust):"
-      grep -i -E 'undefined' "$t/link.txt" | head -60
-      echo "lines naming 'undefined': $(grep -c -i 'undefined' "$t/link.txt" || true)"
+      echo "LINK FAILED (rc $rc); $(wc -l < "$t/link.txt" | tr -d ' ') lines, $(grep -c -i 'undefined' "$t/link.txt" || true) of them name an undefined symbol (Rust std/temporal ones mean Crane's link must add Rust). The first:"
+      head -60 "$t/link.txt" | cut -c1-400
     } | tee "$V8/$OUT/smoke.txt"
     cp "$t/link.txt" "$V8/$OUT/smoke-link.txt"
     rm -rf "$t"
@@ -894,6 +1389,7 @@ step_smoke() {
     cat "$V8/$OUT/smoke.txt"
     [ "$other" = 0 ] && [ "$cr" -gt 0 ] || die "the smoke binary holds another C++ library than Chromium's"
     [ "$rc" = 0 ] || { rm -rf "$t"; die "the smoke test failed (rc $rc)"; }
+    [ "$V8_PROFILE" != published ] || failed_check "$t/smoke" "$V8/$OUT/checks.tsv" | tee -a "$V8/$OUT/smoke.txt"
   fi
   # The same program as a Debug Zig executable linked by Zig's OWN linker (-fno-lld on x86_64 Linux):
   # on x86_64 Linux the one Crane's Debug builds use (the snapshot generator, the test binaries), which
@@ -902,8 +1398,8 @@ step_smoke() {
   ZIG_GLOBAL_CACHE_DIR="$t/gc" "$ZIG" cc ${zig_cc_target[@]+"${zig_cc_target[@]}"} -x c++ -std=c++20 -fno-exceptions -fno-rtti "${flags[@]}" -DV8_GN_HEADER \
     ${icu_flags[@]+"${icu_flags[@]}"} -DCRANE_V8_SMOKE_ZIG_MAIN -I "$inc" -I "$t/icu-include" -c "$t/smoke.cc" -o "$t/smoke-zig.o" > "$t/compile-zig.txt" 2>&1 \
     || { cat "$t/compile-zig.txt"; rm -rf "$t"; die "the Zig-linker smoke compile failed"; }
-  printf '%s\n' 'extern fn crane_v8_smoke_main() c_int;' \
-    'pub fn main() u8 {' '    return @intCast(crane_v8_smoke_main());' '}' > "$t/smoke_main.zig"
+  printf '%s\n' 'extern fn crane_v8_smoke_main(c_int, ?*anyopaque) c_int;' \
+    'pub fn main() u8 {' '    return @intCast(crane_v8_smoke_main(1, null));' '}' > "$t/smoke_main.zig"
   rc=0
   local zig_sys=()
   # shellcheck disable=SC2207
@@ -1019,7 +1515,7 @@ cargo_toml_field() {
 }
 
 # The license expression's SPDX ids, one per line.
-license_ids() { printf '%s\n' "$1" | tr '()' '  ' | tr ' ' '\n' | grep -vE '^(AND|OR|WITH|)$' || true; }
+license_ids() { printf '%s\n' "$1" | tr '()' '  ' | tr ' ' '\n' | grep -vE '^(AND|OR|WITH)?$' || true; }
 
 # The "component" record of $1 ($2 how it is reached: linked, gn-source, gn-dep), on stdout, and its license
 # files appended to $3.
@@ -1076,7 +1572,8 @@ license_record() {
       if [ -z "$files" ]; then
         for f in LICENSE LICENSE.TXT LICENSE.txt src/LICENSE.TXT src/LICENSE COPYING; do [ -f "$dir/$f" ] && { files="$dir/$f"; break; }; done
       else
-        files=$(for f in $files; do case "$f" in //*) echo "${f#//}" ;; *) echo "$dir/$f" ;; esac; done | tr '\n' ' ')
+        # (Patterns in both parentheses: macOS's own bash, 3.2, ends $( at the first single one.)
+        files=$(for f in $files; do case "$f" in (//*) echo "${f#//}" ;; (*) echo "$dir/$f" ;; esac; done | tr '\n' ' ')
       fi
       [ -n "$license" ] || license="-" ;;
   esac
@@ -1211,6 +1708,7 @@ step_install() {
   mkdir -p "$DEST/out/static/obj" "$DEST/libcxx"
   cd "$V8"
   cp $(for a in $(archives); do echo "$OUT/obj/$a"; done) "$DEST/out/static/obj/"
+  [ ! -s "$OUT/checks.tsv" ] || cp "$OUT/checks.tsv" "$DEST/checks.tsv"
   cp -R include "$DEST/include"
   cp "$OUT/gen/include/v8-gn.h" "$DEST/include/v8-gn.h"
   # Chromium's libc++ for consumers: its headers and the flags, rewritten to the installed copies.
@@ -1237,6 +1735,10 @@ step_install() {
     echo "clang: $("$LLVM/bin/clang" --version | head -1)"
     echo "rustc: $("$V8/third_party/rust-toolchain/bin/rustc" --version)"
     echo "libc++: Chromium's (third_party/libc++ at this tag's DEPS, std::__Cr, hardened); libc++_chromium.a"
+    if [ "$V8_PROFILE" = none ]; then echo "profiles: none"
+    else echo "profile of V8's builtins: $BUILTINS_PROFILE_URL (SHA-256 $BUILTINS_PROFILE_SHA256)"; fi
+    [ "$V8_PROFILE" != published ] || echo "profile of the C++: $CXX_PROFILE_URL/$CXX_PROFILE (SHA-256 $CXX_PROFILE_SHA256), its names as a checkout of V8 alone has them"
+    [ "$V8_THINLTO" = 0 ] || echo "link-time optimization: ThinLTO, in a link of V8 alone"
     [ "$HOST_OS" != mac ] || echo "SDK: macOS $(xcrun --sdk macosx --show-sdk-version)"
     if [ "$HOST_OS" = linux ]; then
       echo "sysroot: Chromium's Debian Bullseye ($(sed -n 's/^use_sysroot = //p' "$OUT/args.gn" | head -1)); glibc floor $LINUX_GLIBC_FLOOR, the smoke linked at -target <arch>-linux-gnu.$LINUX_GLIBC_FLOOR"
@@ -1264,14 +1766,14 @@ step_install() {
 step_tarball() {
   check_stop tarball
   mkdir -p "$TARBALL_OUT"
-  local archive="$TARBALL_OUT/crane-v8-$V8_TAG-icu-$V8_LINK-$HOST_OS-$TARGET_CPU.tar.gz"
+  local archive="$TARBALL_OUT/crane-v8-$INSTALL_NAME-$V8_LINK-$HOST_OS-$TARGET_CPU.tar.gz"
   if [ "$V8_LINK" = dynamic ]; then
     [ -s "$DEST/out/dynamic/SHA256SUMS" ] || die "dynamic build not installed at $DEST/out/dynamic; run 'install' first"
     tar -C "$DEST" -czf "$archive" out/dynamic
   else
     [ -s "$DEST/SHA256SUMS" ] || die "static build not installed at $DEST; run 'install' first"
     local items=() f
-    for f in out/static include libcxx icu system-libs.txt args.gn LICENSES.txt PROVENANCE SHA256SUMS; do
+    for f in out/static include libcxx icu system-libs.txt args.gn checks.tsv LICENSES.txt PROVENANCE SHA256SUMS; do
       [ -e "$DEST/$f" ] && items+=("$f")
     done
     tar -C "$DEST" -czf "$archive" "${items[@]}"
@@ -1292,13 +1794,14 @@ step_clean() {
   log "clean: checkout now $(du -sh "$V8_ROOT" | cut -f1); free $(df -Ph "$V8_ROOT" | awk 'NR == 2 {print $4}')"
 }
 
-[ "${#STEPS[@]}" -gt 0 ] || { sed -n '2,41p' "$0"; exit 2; }
+[ "${#STEPS[@]}" -gt 0 ] || { sed -n '2,49p' "$0"; exit 2; }
 mkdir -p "$V8_ROOT"
 echo "$$ $0 $*" > "$PIDFILE"
 for step in "${STEPS[@]}"; do
   case "$step" in
-    all) for s in deps checkout build rust verify smoke licenses install; do "step_$s"; done ;;
-    deps|checkout|build|verify|rust|smoke|licenses|install|tarball|clean) "step_$step" ;;
+    all) for s in deps checkout profile build rust verify smoke licenses install; do "step_$s"; done ;;
+    deps|checkout|profile|build|verify|rust|smoke|licenses|install|tarball|clean) "step_$step" ;;
+    failed-check) step_failed_check ;;
     *) die "unknown step: $step" ;;
   esac
 done
