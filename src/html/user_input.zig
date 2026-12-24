@@ -2816,6 +2816,13 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             if (isNumberInput(target) and (motion == .line_up or motion == .line_down)) return stepNumber(target, motion == .line_up);
             return moveTextControlByLines(keyboard, target, motion, modifiers.shift);
         }
+        // A page of a text area's lines on. Where its caret goes no further, and from a field of one
+        // line, the page around it scrolls (GitHub #1036).
+        const page_down = isKey(key, "PageDown");
+        if ((page_down or isKey(key, "PageUp")) and !modifiers.ctrl and !modifiers.alt and !modifiers.meta) {
+            if (form_associated.isTextArea(target) and moveTextControlByPage(keyboard, target, page_down, modifiers.shift)) return;
+            return scrollPageByKey(target, key, modifiers);
+        }
         // SD1-TEXTCONTROL-WORD-KEYS: navigation also applies to readonly
         // controls. The modifier follows navigator.platform, as WPT's
         // EditorTestUtils does; ordinary keys take no new string lookups.
@@ -3020,6 +3027,10 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     // date or a time, are theirs, those too that move nothing yet.
     if (form_associated.isInput(target) and !isKeyboardActivatable(target)) return;
     if (@import("execcommand/root.zig").isEditableTarget(target)) return;
+    scrollPageByKey(target, key, modifiers);
+}
+
+fn scrollPageByKey(target: *Instance, key: Key, modifiers: Modifiers) void {
     const document = nodeDocument(target) orelse return;
     user_scroll.byKey(document, scrollStart(document, target), key.key, modifiers.ctrl, modifiers.alt, modifiers.shift, modifiers.meta);
 }
@@ -3289,6 +3300,48 @@ fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretM
         },
     };
     moveCaretTo(target, selection, next, extend);
+}
+
+/// PageDown (`down`) and PageUp in the text area `target`: its caret goes on by as many lines as a page
+/// of it has, in its column - the start of the first line, and the end of the last - from the end of
+/// the selection that the key goes to, or, with Shift, from the one that moves. Chrome 160's
+/// (wpt-results/lanes/str652/fields-evidence/pagekeys.txt; Blink's ModifySelectionWithPageGranularity).
+/// False when it is there already.
+fn moveTextControlByPage(keyboard: *Keyboard, target: *Instance, down: bool, extend: bool) bool {
+    const selection = dom.form_controls.editorSelection(target) orelse return false;
+    var value = getValue(target) orelse return false;
+    defer value.deinit(target.ctx.allocator);
+    const text = value.asSlice();
+    const from_end = if (extend) !selection.backward else down;
+    const caret = if (from_end) selection.end else selection.start;
+    var line: FieldLine = .around(text, caret);
+    const kept: ?u32 = if (keyboard.column) |column| (if (column.field.get() == target and column.caret == caret) column.at else null) else null;
+    const column = kept orelse line.columnOf(caret);
+    for (0..linesOfPage(target)) |_| line = (if (down) line.after(text) else line.before(text)) orelse break;
+    const is_last = (if (down) line.after(text) else line.before(text)) == null;
+    const next = if (!is_last) line.atColumn(column) else if (down) line.end else line.start;
+    if (next == caret and (extend or selection.start == selection.end)) return false;
+    keyboard.column = .{ .field = Weak.of(target), .caret = next, .at = column };
+    moveCaretTo(target, selection, next, extend);
+    return true;
+}
+
+/// How many lines of the text area `area` a page goes on by: as many as there are in what a page
+/// scrolls by, so that one of before stays (Blink's VerticalScrollDistance).
+fn linesOfPage(area: *Instance) usize {
+    const rows: f64 = @floatFromInt(@max(interfaces.HTMLTextAreaElement.get_rows(area) catch 2, 1));
+    const metrics = @import("layout_reads.zig").layoutBox(area) orelse return @intFromFloat(@max(rows - 1, 1));
+    const held = (dom.style.engine.computedStyle(area, null) catch null) orelse return 1;
+    defer held.release();
+    const size = held.style.get(.font_size).length.value;
+    const line = switch (held.style.get(.line_height)) {
+        .length => |length| length.value,
+        .number => |number| number * size,
+        // Of the font: a text area that is as high as its rows says it. TODO(renderer): the layout
+        // knows it of any other.
+        else => if (held.style.keyword(.height) == .auto) (if (@import("layout_reads.zig").contentBox(area)) |box| box.content.height / rows else size * 1.2) else size * 1.2,
+    };
+    return @intFromFloat(std.math.clamp(@divFloor(user_scroll.pageStep(metrics.client.height), @max(line, 1)), 1, 10_000));
 }
 
 /// A line of a field's text, without its line break. TODO(renderer): a line that the
