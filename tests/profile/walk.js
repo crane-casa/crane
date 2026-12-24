@@ -30,6 +30,41 @@ step('recursion', () => {
   for (let i = 0; i < 4; i++) visit(tree);
   if (!seen[8]) throw new Error('no comment');
 });
+// The loops of older code read a list again in each of their turns, and a style or a class list for each thing they do with it.
+step('by number', () => {
+  const box = root().appendChild(el('div'));
+  box.innerHTML = `<div class="item b" title="t" data-id="7" data-kind="old">a <b>b</b> c<i>d</i></div>`.repeat(60) +
+    `<table>${'<tr><td>1<td>2<td>3'.repeat(20)}</table><form><select>${'<option>x'.repeat(30)}</select>${
+      '<input name=q>'.repeat(10)
+    }</form>`;
+  let n = 0;
+  for (let i = 0; i < box.children.length; i++) {
+    const c = box.children[i];
+    for (let k = 0; k < c.childNodes.length; k++) {
+      if (c.childNodes[k].nodeType === 1) n += c.childNodes[k].childNodes.length;
+    }
+    for (let k = 0; k < c.attributes.length; k++) n += c.attributes[k].name.length;
+    if (i >= 60) continue;
+    c.style.position = 'absolute';
+    c.style.left = i + 'px';
+    c.style.top = c.style.left;
+    if (c.classList.contains('b')) c.classList.remove('b');
+    else c.classList.add('b');
+    c.classList.add('seen');
+    if (c.dataset.id) n += c.dataset.kind.length + +c.dataset.id;
+  }
+  const table = box.getElementsByTagName('table')[0],
+    form = box.getElementsByTagName('form')[0],
+    list = form.elements[0];
+  for (let i = 0; i < table.rows.length; i++) {
+    for (let k = 0; k < table.rows[i].cells.length; k++) n += +table.rows[i].cells[k].innerHTML;
+  }
+  for (let i = 0; i < list.options.length; i++) if (list.options[i].selected) n += list.options[i].text.length;
+  for (let i = 0; i < form.elements.length; i++) if (form.elements[i].name) n += form.elements[i].name.length;
+  if (n !== 2461) throw new Error('counted ' + n);
+  box.remove();
+  return n;
+});
 step('children', () => {
   let n = 0;
   const count = (e) => {
