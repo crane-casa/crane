@@ -505,6 +505,10 @@ pub const EnvironmentOptions = struct {
         /// The suppression file: only proven false positives of the
         /// uninstrumented V8 (tools/test_launcher/tsan_suppressions.txt).
         suppressions: ?[]const u8 = null,
+        /// What names the functions of a report, which the runtime asks
+        /// before it looks at the suppressions (tools/symbolizer.zig). Null:
+        /// what it finds on PATH, `llvm-symbolizer`, else `addr2line`.
+        symbolizer: ?[]const u8 = null,
     };
 };
 
@@ -946,6 +950,10 @@ test "the test environment under ThreadSanitizer: a race halts the child, with t
     defer tsan.deinit();
     try testing.expectEqualStrings("halt_on_error=1:second_deadlock_stack=1:suppressions=/abs/tsan_suppressions.txt", tsan.get("TSAN_OPTIONS").?);
 
+    var named = try testEnvironment(gpa, &base, .{ .sanitize_thread = .{ .symbolizer = "/abs/llvm-symbolizer" } });
+    defer named.deinit();
+    try testing.expectEqualStrings("halt_on_error=1:second_deadlock_stack=1:external_symbolizer_path=/abs/llvm-symbolizer", named.get("TSAN_OPTIONS").?);
+
     try base.put("TSAN_OPTIONS", "history_size=7");
     var by_hand = try testEnvironment(gpa, &base, .{ .sanitize_thread = .{} });
     defer by_hand.deinit();
@@ -995,6 +1003,38 @@ test "real processes: under ThreadSanitizer a data race halts the test child, an
     try testing.expectEqual(sched.Verdict.fail, run.records[1].verdict);
     try testing.expect(std.mem.indexOf(u8, run.records[1].output, "WARNING: ThreadSanitizer: data race") != null);
     try testing.expectEqual(sched.Status.pass, run.records[2].first);
+}
+
+test "real processes: a race's report has its functions and lines from the symbolizer the build names, with nothing on PATH" {
+    // GitHub #1081: on PATH a Linux host may have none but `addr2line`, which
+    // reads the whole debug information first, minutes in each process.
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const fixture = @import("launcher_fixture");
+    const gpa = testing.allocator;
+    const io = testing.io;
+    const argv = [_][]const u8{ fixture.tsan_path, "--listen=-", "--seed=0x1" };
+    const md = try queryMetadata(gpa, io, &argv);
+    defer md.deinit(gpa);
+    var base: std.process.Environ.Map = .init(gpa);
+    defer base.deinit();
+    var env = try testEnvironment(gpa, &base, .{ .sanitize_thread = .{ .symbolizer = fixture.symbolizer_path } });
+    defer env.deinit();
+    var racing = [_]u32{1};
+    var plan = try @import("plan.zig").make(gpa, &racing, .{ .seed = 1, .shuffle = false, .batch_size = 0 });
+    defer plan.deinit(gpa);
+    var exec = try Executor.init(gpa, io, &argv, 60 * std.time.ns_per_s, 1);
+    defer exec.deinit();
+    exec.environ_map = &env;
+    var run = try sched.Run.init(gpa, io, &plan, md.names.len, exec.executor(), .{ .jobs = 1, .alone_runs = 1 });
+    defer run.deinit();
+    try run.execute();
+    const report = run.records[1].output;
+    errdefer std.debug.print("{s}\n", .{report});
+    try testing.expect(std.mem.indexOf(u8, report, "WARNING: ThreadSanitizer: data race") != null);
+    // Both sides of the race: the thread that writes, and the test itself.
+    try testing.expect(std.mem.indexOf(u8, report, "tsan_fixture_test.zig:") != null);
+    try testing.expect(std.mem.indexOf(u8, report, "tsan_fixture_test.test.races") != null);
+    try testing.expect(std.mem.indexOf(u8, report, "<null>") == null);
 }
 
 test "real processes: the many-Browsers variant runs a busy Browser beside each test, and only with it does a test that assumes it is alone fail" {
@@ -1119,7 +1159,7 @@ fn manyBrowsersFixture(path: []const u8) !void {
     // them the busy Browser's V8 printed thousands of unsuppressed reports
     // into this test's output and its children exited 66.
     const fixture = @import("launcher_fixture");
-    const sanitized: ?EnvironmentOptions.SanitizeThread = if (fixture.many_browsers_sanitized) .{ .suppressions = fixture.tsan_suppressions_path } else null;
+    const sanitized: ?EnvironmentOptions.SanitizeThread = if (fixture.many_browsers_sanitized) .{ .suppressions = fixture.tsan_suppressions_path, .symbolizer = if (builtin.os.tag == .linux) fixture.symbolizer_path else null } else null;
     var base: std.process.Environ.Map = .init(gpa);
     defer base.deinit();
     // The suppression file names functions, and the sanitizer learns a

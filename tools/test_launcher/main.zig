@@ -30,6 +30,7 @@
 //! way the seed is printed with a replay command.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Io = std.Io;
 const plan_mod = @import("plan.zig");
 const sched = @import("scheduler.zig");
@@ -109,6 +110,9 @@ const Args = struct {
     /// The executable is built with ThreadSanitizer (-Dsanitize-thread).
     sanitize_thread: bool = false,
     tsan_suppressions: ?[]const u8 = null,
+    /// `--tsan-symbolizer=PATH`: what names the functions of its reports
+    /// (tools/symbolizer.zig).
+    tsan_symbolizer: ?[]const u8 = null,
     /// The many-Browsers variant (-Dmany-browsers).
     many_browsers: bool = false,
     /// Tests that need their process to themselves (`--alone=NAME`, each with
@@ -215,6 +219,8 @@ const Args = struct {
                 a.sanitize_thread = true;
             } else if (value(arg, "--tsan-suppressions=")) |v| {
                 a.tsan_suppressions = v;
+            } else if (value(arg, "--tsan-symbolizer=")) |v| {
+                a.tsan_symbolizer = v;
             } else if (std.mem.eql(u8, arg, "--many-browsers")) {
                 a.many_browsers = true;
             } else if (value(arg, "--alone=")) |v| {
@@ -258,6 +264,7 @@ const Args = struct {
         }
         if (a.exe == null) return error.MissingExecutable;
         if (a.tsan_suppressions != null and !a.sanitize_thread) return error.SuppressionsWithoutSanitizeThread;
+        if (a.tsan_symbolizer != null and !a.sanitize_thread) return error.SymbolizerWithoutSanitizeThread;
         a.slow = slow.items;
         a.verify = verify.items;
         a.alone = alone.items;
@@ -428,9 +435,11 @@ test "args: options, defaults, and errors" {
     try std.testing.expect(d.shuffle);
     try std.testing.expectEqual(SeedSpec.random, d.seedSpec());
     try std.testing.expectEqual(@as(?u32, 3), (try Args.parse(arena, &.{ "x", "--parallel=3" })).jobs);
-    const t = try Args.parse(arena, &.{ "x", "--sanitize-thread", "--tsan-suppressions=/s.txt", "--many-browsers", "--report-only" });
+    const t = try Args.parse(arena, &.{ "x", "--sanitize-thread", "--tsan-suppressions=/s.txt", "--tsan-symbolizer=/bin/llvm-symbolizer", "--many-browsers", "--report-only" });
     try std.testing.expect(t.sanitize_thread and t.many_browsers and t.report_only);
     try std.testing.expectEqualStrings("/s.txt", t.tsan_suppressions.?);
+    try std.testing.expectEqualStrings("/bin/llvm-symbolizer", t.tsan_symbolizer.?);
+    try std.testing.expectError(error.SymbolizerWithoutSanitizeThread, Args.parse(arena, &.{ "x", "--tsan-symbolizer=/s" }));
     try std.testing.expect(!d.sanitize_thread and !d.many_browsers);
     try std.testing.expectError(error.SuppressionsWithoutSanitizeThread, Args.parse(arena, &.{ "x", "--tsan-suppressions=/s.txt" }));
     // ThreadSanitizer's slowdown stretches the timeout; nothing else does.
@@ -647,6 +656,15 @@ const Printer = struct {
     }
 };
 
+/// Which program names the functions of ThreadSanitizer's reports: the wrong
+/// one costs each process that meets a report minutes (GitHub #1081).
+fn namesFrom(symbolizer: ?[]const u8) []const u8 {
+    return symbolizer orelse switch (builtin.os.tag) {
+        .linux => "llvm-symbolizer on PATH, else addr2line",
+        else => "the system's symbolizer",
+    };
+}
+
 fn fmtSeconds(ns: u64) f64 {
     return @as(f64, @floatFromInt(ns)) / std.time.ns_per_s;
 }
@@ -709,6 +727,7 @@ pub fn main(init: std.process.Init) !void {
     const md = child_mod.queryMetadataIn(gpa, io, &child_argv, if (listing_environ) |*env| env else null) catch |err|
         launcherFailure(out, "could not list the tests of {s}: {f}", .{ name, exe, child_mod.FmtError{ .err = err } });
     defer md.deinit(gpa);
+    if (args.sanitize_thread) try out.print("test_launcher: {s} [ThreadSanitizer]: the names in a report come from {s}\n", .{ name, namesFrom(args.tsan_symbolizer) });
 
     var index_of: std.StringHashMapUnmanaged(u32) = .empty;
     for (md.names, 0..) |n, i| try index_of.put(arena, n, @intCast(i));
@@ -835,7 +854,7 @@ pub fn main(init: std.process.Init) !void {
     // Every test child: the launcher's environment with the time zone and
     // locale fixed and the proxies cleared (child.testEnvironment).
     var test_environ = try child_mod.testEnvironment(gpa, init.environ_map, .{
-        .sanitize_thread = if (args.sanitize_thread) .{ .suppressions = args.tsan_suppressions } else null,
+        .sanitize_thread = if (args.sanitize_thread) .{ .suppressions = args.tsan_suppressions, .symbolizer = args.tsan_symbolizer } else null,
         .many_browsers = args.many_browsers,
         .child_env = args.child_env,
     });
@@ -844,7 +863,7 @@ pub fn main(init: std.process.Init) !void {
     // A process that runs a test declared alone: the same, without the busy
     // Browser.
     var alone_environ = try child_mod.testEnvironment(gpa, init.environ_map, .{
-        .sanitize_thread = if (args.sanitize_thread) .{ .suppressions = args.tsan_suppressions } else null,
+        .sanitize_thread = if (args.sanitize_thread) .{ .suppressions = args.tsan_suppressions, .symbolizer = args.tsan_symbolizer } else null,
         .many_browsers = false,
         .child_env = args.child_env,
     });
