@@ -298,6 +298,7 @@ pub const entries = [_]Entry{
     .{ .definer = "HTMLElement", .member = "title", .setter = true },
     .{ .definer = "HTMLElement", .member = "hidden", .setter = true },
     .{ .definer = "HTMLInputElement", .member = "checked", .setter = true },
+    .{ .definer = "HTMLInputElement", .member = "type", .setter = true },
     .{ .definer = "Document", .member = "title", .setter = true },
     .{ .definer = "HTMLElement", .member = "dir" },
     .{ .definer = "HTMLElement", .member = "hidden" },

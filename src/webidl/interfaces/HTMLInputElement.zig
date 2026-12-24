@@ -1457,6 +1457,7 @@ pub const HTMLInputElement = struct {
     pub const direct_form = HTMLInputElementImpl.direct_form;
     pub const direct_indeterminate = HTMLInputElementImpl.direct_indeterminate;
     pub const direct_type = HTMLInputElementImpl.direct_type;
+    pub const direct_set_type = HTMLInputElementImpl.direct_set_type;
     pub const direct_value = HTMLInputElementImpl.direct_value;
     pub const direct_selectionStart = HTMLInputElementImpl.direct_selectionStart;
     pub const direct_selectionEnd = HTMLInputElementImpl.direct_selectionEnd;

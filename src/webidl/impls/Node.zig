@@ -643,17 +643,16 @@ pub fn direct_replaceChild(parent: *NodeBase, node: *NodeBase, child: *NodeBase)
 
 /// `set_nodeValue` of a Text or a Comment, whose data it is, where nobody is told; any other node's is the setter's.
 pub fn direct_set_nodeValue(node: *NodeBase, value: *dom_module.CallText) error{AskGeneric}!void {
-    return dom_module.mutation.setDataDirectly(node, value.bytes());
+    return dom_module.mutation.setDataDirectly(node, value);
 }
 
 /// `set_textContent` of an element or a fragment that has no child or one Text, where nobody is told: "string replace all"
 /// with a string that is not empty. And of a Text or a Comment: its data.
 pub fn direct_set_textContent(parent: *NodeBase, value: *dom_module.CallText) error{AskGeneric}!void {
-    const string = value.bytes();
-    if (parent.child_facts.leaf) return dom_module.mutation.setDataDirectly(parent, string);
+    if (parent.child_facts.leaf) return dom_module.mutation.setDataDirectly(parent, value);
     // Step 1: "If string is not the empty string", for null otherwise.
-    if (string.len == 0) return dom_module.mutation.replaceAllDirectly(null, parent);
-    return dom_module.mutation.replaceAllWithTextDirectly(parent, string);
+    if (value.len == 0) return dom_module.mutation.replaceAllDirectly(null, parent);
+    return dom_module.mutation.replaceAllWithTextDirectly(parent, value);
 }
 
 /// A new Text node whose data is `string` and whose node document is `parent`'s.
@@ -1896,6 +1895,9 @@ const Clone = struct {
             registry = try self.scope.globalRegistryOf(owner);
         };
         invariant.assert(try interfaces.Element.get_customElementRegistry(copy.instance()) == registry, @src());
+        // Step 2.4 creates it: no definition is for it.
+        const names = dom_module.node_creation.elementNames(source.instance()) orelse return error.InvalidStateError;
+        invariant.assert(dom_module.custom_elements.lookup(registry, names.namespace, names.local_name, null) == null, @src());
     }
 
     /// Debug: the links of the whole copy, read back once, against the source's - only where no step ran that could have

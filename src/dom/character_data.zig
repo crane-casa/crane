@@ -25,6 +25,7 @@ const infra = @import("infra");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const node_base = @import("node_base.zig");
+const CallText = @import("call_text.zig").CallText;
 const Hook = @import("hook.zig").Hook;
 
 pub const Steps = struct {
@@ -69,10 +70,56 @@ pub fn setData(node: *runtime.Instance, data: []const u8) error{OutOfMemory}!voi
 
 /// `setData` for the leaf `node`. Most texts that a page writes again and again are short, and the data that was there was: both
 /// are in the node's own word, so nothing is allocated, freed or counted.
-pub inline fn setLeafData(node: *node_base.NodeBase, data: []const u8) error{OutOfMemory}!void {
+///
+/// `given`: the bytes, or the text of a String that script passed (`*CallText`), whose block the node has then with the others that
+/// were made of it (`Data.Holders`).
+pub inline fn setLeafData(node: *node_base.NodeBase, given: anytype) error{OutOfMemory}!void {
     const kept: Data = .ofLeaf(node);
+    const data = CallText.bytesOf(given);
     if (data.len <= Data.inline_capacity and kept.storage() == .in_word) return kept.putInWord(data);
+    if (comptime @TypeOf(given) == *CallText) return setText(node, kept, given);
     return setData(node.instance(), data);
+}
+
+/// `setLeafData` of a String's text for a leaf that was just made, which has none yet (dom.prepared_elements makeLeaf).
+pub inline fn setNewLeafData(node: *node_base.NodeBase, text: *CallText) error{OutOfMemory}!void {
+    const kept: Data = .ofLeaf(node);
+    if (builtin.mode == .debug) invariant.assert(kept.getData().len == 0 and kept.storage() == .in_word, @src());
+    const data = text.bytes();
+    if (data.len <= Data.inline_capacity) return kept.putInWord(data);
+    // (In the figure since it was made, by the one who made it.)
+    if (text.block) |block| return kept.takeBlock(block, text.len, text.units);
+    return setText(node, kept, text);
+}
+
+/// `setLeafData` of a String's text that is not all in words.
+noinline fn setText(node: *node_base.NodeBase, kept: Data, text: *CallText) error{OutOfMemory}!void {
+    const scope = runtime.BrowserScope.ofInstance(node.instance());
+    if (text.block) |block| {
+        // In the figure since it was made, by the one who made it.
+        const before = kept.countedBytes();
+        kept.haveBlock(scope.allocator, block, text.len, text.units);
+        if (before != 0) scope.dom_memory.sub(before);
+        return;
+    }
+    try setData(node.instance(), text.bytes());
+    const keeper = text.keeper orelse return;
+    // What the node's data was made as is not always a block.
+    if (kept.storage() != .heap or keeper.memory != &scope.dom_memory) return;
+    if (builtin.mode == .debug) invariant.assert(keeper.allocator.ptr == scope.allocator.ptr, @src());
+    text.block = kept.shareBlock();
+    text.units = @intCast(kept.getLength());
+    keeper.held += 1;
+}
+
+/// The text of a String lets go of the block it has (`CallText.block`): before its table writes another's there, and after a
+/// collection, whose Strings the table finds no more.
+pub fn letGoOfBlock(text: *CallText) void {
+    const block = text.block orelse return;
+    text.block = null;
+    const keeper = text.keeper.?;
+    keeper.held -= 1;
+    if (Data.letGo(keeper.allocator, block[0..text.len])) keeper.memory.sub(Data.figureOf(text.len));
 }
 
 /// Called by ProcessingInstruction's installHooks, once at process start.
@@ -125,8 +172,8 @@ pub fn processingInstructionDataChanged(node: *runtime.Instance) void {
 ///   7d1680b9a0d4, SetTo and ReleaseBuffer); Blink's parser shares the same
 ///   texts as atoms (core/html/parser/html_construction_site.cc
 ///   CheckWhitespaceAndConvertToString at 3ad43ecbc857);
-/// - anything else one exact-size block of the node's allocator, as long
-///   text was before.
+/// - anything else one block of the node's allocator, which the nodes with
+///   the same text may have together (`Holders`).
 /// Which is told by the length and the `shared` bit, never by an address
 /// range (lesson
 /// debugging-a-heuristic-over-pointer-ranges-breaks-when-the-allocators-layout-moves),
@@ -181,7 +228,7 @@ pub const Data = struct {
         in_word,
         /// A slice of the static whitespace blob (`sharedWhitespace`).
         shared,
-        /// A block of the node's allocator, `size.bytes` long.
+        /// A block of the node's allocator: `size.bytes` bytes behind the count of those that have it (`Holders`).
         heap,
     };
 
@@ -213,13 +260,52 @@ pub const Data = struct {
         self.word.* = .zero;
     }
 
-    /// The data of a copy "clone a node" makes from its source (dom.node_copy), just claimed: the
-    /// source's two words, with a block of the copy's own where the bytes are in one.
-    pub inline fn copyFrom(self: Data, allocator: std.mem.Allocator, source: Data) error{OutOfMemory}!void {
-        var word = source.word.*;
-        if (source.storage() == .heap) word = .{ .ptr = try newBlock(allocator, source.getData()) };
-        self.word.* = word;
+    /// The data of a copy "clone a node" makes from its source (dom.node_copy), just claimed: the source's two words, and
+    /// its block, where the bytes are in one, with it (`Holders`). Nothing is allocated, and nothing counted: the block is in the
+    /// figure already.
+    pub inline fn copyFrom(self: Data, source: Data) void {
+        if (source.storage() == .heap) _ = source.shareBlock();
+        self.word.* = source.word.*;
         self.head.* = source.head.*;
+    }
+
+    /// How many have a block, in front of its bytes: each node whose data they are, and the text of the String of a page that they
+    /// were made of, for as long as its agent's table keeps that (dom.CallText). A template's rows have the texts of the template,
+    /// and what a loop makes of one String has it, in one block for all, as Blink's and WebKit's texts have one StringImpl. The
+    /// bytes are never written in place, so a change to one of them is that one's own.
+    ///
+    /// A plain number: a Browser's nodes, and its window agent's table, are used on one thread, and two Browsers have no block
+    /// together. The last to let go frees it, and until then it is in the Browser's figure once (`countedBytes`).
+    const Holders = u32;
+
+    inline fn holdersOf(block: [*]const u8) *Holders {
+        return @ptrCast(@alignCast(@constCast(block - @sizeOf(Holders))));
+    }
+
+    /// What a block with `len` bytes of data is in the Browser's figure (runtime.gc.ExternalMemory.blockBytes).
+    pub inline fn figureOf(len: usize) usize {
+        return runtime.gc.ExternalMemory.blockBytes(@sizeOf(Holders) + len);
+    }
+
+    /// This data's block, which one more has from here on.
+    inline fn shareBlock(self: Data) [*]const u8 {
+        const block = self.word.ptr;
+        holdersOf(block).* += 1;
+        return block;
+    }
+
+    /// Make the `len` bytes of `block`, `units` code units, the data, whatever it was: one more has them.
+    fn haveBlock(self: Data, allocator: std.mem.Allocator, block: [*]const u8, len: u32, units: u32) void {
+        const old = self.stored();
+        self.takeBlock(block, len, units);
+        old.free(allocator);
+    }
+
+    /// `haveBlock` of data that has no block.
+    inline fn takeBlock(self: Data, block: [*]const u8, len: u32, units: u32) void {
+        holdersOf(block).* += 1;
+        self.word.* = .{ .ptr = block };
+        self.head.* = .{ .size = .{ .bytes = @intCast(len), .shared = false }, .units = units };
     }
 
     /// Every call below that can allocate or free takes the allocator the
@@ -232,23 +318,36 @@ pub const Data = struct {
     /// `deinit` for a node whose storage goes next, so nobody reads its words again (dom.plain_teardown). Answers what the
     /// data held of the DOM memory (`countedBytes`), the caller's to take off.
     pub inline fn release(self: Data, allocator: std.mem.Allocator) usize {
-        const held = self.countedBytes();
-        if (held != 0) self.stored().free(allocator);
-        return held;
+        if (self.storage() != .heap) return 0;
+        const block = self.getData();
+        return if (letGo(allocator, block)) figureOf(block.len) else 0;
     }
 
-    /// A block with a copy of `data`, and its free: std's `dupe` and `free` fill a text's bytes in a safe build before they are
-    /// written, and before the heap clears them (runtime.browser_heap). A Debug build keeps the second: a test's allocator
-    /// clears nothing, and the fill is what a reader of a freed text finds.
+    /// Room for `len` bytes in a block of their own, that who asked has.
+    inline fn newRoom(allocator: std.mem.Allocator, len: usize) error{OutOfMemory}![*]u8 {
+        // std's `alloc` fills the bytes in a safe build before they are written (runtime.browser_heap).
+        const block = allocator.rawAlloc(@sizeOf(Holders) + len, .of(Holders), @returnAddress()) orelse return error.OutOfMemory;
+        const room = block + @sizeOf(Holders);
+        holdersOf(room).* = 1;
+        return room;
+    }
+
+    /// A block with a copy of `data`.
     inline fn newBlock(allocator: std.mem.Allocator, data: []const u8) error{OutOfMemory}![*]const u8 {
-        const block = allocator.rawAlloc(data.len, .@"1", @returnAddress()) orelse return error.OutOfMemory;
-        @memcpy(block[0..data.len], data);
-        return block;
+        const room = try newRoom(allocator, data.len);
+        @memcpy(room[0..data.len], data);
+        return room;
     }
 
-    inline fn freeBlock(allocator: std.mem.Allocator, block: []const u8) void {
-        if (builtin.mode == .debug) return allocator.free(block);
-        allocator.rawFree(@constCast(block), .@"1", @returnAddress());
+    /// One that has the block of `data` lets go of it: whether it was the last, and the block is freed. A Debug build fills it
+    /// first (std's `free`): a test's allocator clears nothing, and the fill is what a reader of a freed text finds.
+    fn letGo(allocator: std.mem.Allocator, data: []const u8) bool {
+        const holders = holdersOf(data.ptr);
+        holders.* -= 1;
+        if (holders.* != 0) return false;
+        const block: []align(@alignOf(Holders)) u8 = @alignCast(@constCast((data.ptr - @sizeOf(Holders))[0 .. @sizeOf(Holders) + data.len]));
+        if (builtin.mode == .debug) allocator.free(block) else allocator.rawFree(block, .of(Holders), @returnAddress());
+        return true;
     }
 
     /// Where the bytes are.
@@ -256,17 +355,19 @@ pub const Data = struct {
         return self.stored().storage();
     }
 
-    /// What the data holds of its Browser's DOM memory
-    /// (runtime.BrowserScope.dom_memory) now: its block, as that figure
-    /// counts one (runtime.gc.ExternalMemory.blockBytes), or 0 for data in
-    /// the word or the shared blob. CharacterData counts it - the difference
+    /// What leaves its Browser's DOM memory
+    /// (runtime.BrowserScope.dom_memory) with the data now: its block, as
+    /// that figure counts one (`figureOf`), where nobody else has it, and 0
+    /// for one that others have, for data in the word and for the shared
+    /// blob. CharacterData counts it - the difference
     /// across each change of the data (its impl's `recount`) - and the walk
     /// that weighs a dying tree sums it (dom.tree_teardown.measureUpTo), so
-    /// both read this one answer.
+    /// both read this one answer: of a block that a dying tree has twice it
+    /// says nothing, and the sum is a floor, as it is of all it leaves out.
     pub fn countedBytes(self: Data) usize {
         return switch (self.storage()) {
             .in_word, .shared => 0,
-            .heap => runtime.gc.ExternalMemory.blockBytes(self.head.size.bytes),
+            .heap => if (holdersOf(self.word.ptr).* == 1) figureOf(self.head.size.bytes) else 0,
         };
     }
 
@@ -292,11 +393,11 @@ pub const Data = struct {
             return if (self.size.shared) .shared else .heap;
         }
 
-        /// The one free path, so neither the blob nor the word is ever freed.
+        /// The one free path, so neither the blob nor the word is ever freed, and a block when nobody has it any more.
         fn free(self: Stored, allocator: std.mem.Allocator) void {
             switch (self.storage()) {
                 .in_word, .shared => {},
-                .heap => freeBlock(allocator, self.word.ptr[0..self.size.bytes]),
+                .heap => _ = letGo(allocator, self.word.ptr[0..self.size.bytes]),
             }
         }
     };
@@ -425,14 +526,13 @@ pub const Data = struct {
                 self.word.* = .{ .ptr = shared };
                 self.head.size = .{ .bytes = @intCast(new_len), .shared = true };
             } else {
-                const block = try allocator.dupe(u8, joined[0..new_len]);
-                self.word.* = .{ .ptr = block.ptr };
+                self.word.* = .{ .ptr = try newBlock(allocator, joined[0..new_len]) };
                 self.head.size = .{ .bytes = @intCast(new_len), .shared = false };
             }
         } else {
-            const block = try allocator.alloc(u8, new_len);
-            pieces.writeJoined(block);
-            self.word.* = .{ .ptr = block.ptr };
+            const room = try newRoom(allocator, new_len);
+            pieces.writeJoined(room[0..new_len]);
+            self.word.* = .{ .ptr = room };
             self.head.size = .{ .bytes = @intCast(new_len), .shared = false };
         }
         self.head.units = length - count + data_units;

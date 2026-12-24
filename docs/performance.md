@@ -249,6 +249,8 @@ touched: both its sides run the harness of one tree.
 | `dom.text-content-used` | `dom.text-content` in that page | |
 | `dom.setter-loop-used` | `el.id = ...` in that page, of an element in the document | |
 | `dom.set-get-attribute-used` | `setAttribute` then `getAttribute` in that page, of an element in the document | |
+| `dom.insert-remove-icons`, `dom.set-get-attribute-icons` | `dom.insert-remove` and `dom.set-get-attribute` in a page that draws a hundred icons with `<svg><use href="#name"></use></svg>`, from a sheet of twenty symbols, none of which the changes touch (`workloads/icon-page.html`, GitHub #1140): the bar is the clean rows' | |
+| `dom.insert-ids-icons` | rows with an ID of their own put into a list of that page and taken out | |
 | `dom.append-node` | `append(node)` of one element, and its `remove()` (this and the eleven below: `workloads/insertion-forms.html`, GitHub #653) | |
 | `dom.before-replace` | `before(node)`, `replaceWith(node)` and `remove()` | |
 | `dom.replace-children` | `replaceChildren` with one node, with another in its place, and with none | |

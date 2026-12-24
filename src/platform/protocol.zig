@@ -2288,7 +2288,8 @@ pub const LayoutSource = extern struct {
     /// `styleChanged` compares with it from then on. Optional.
     styleNumber: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) u32 = null,
     /// The inputs of the document's revision that no report names - the
-    /// style engine's generation, its style sheets' and slots' versions, the
+    /// style engine's generation, its style sheets' and slots' versions, whether
+    /// a change made every style of the document stale (GitHub #1125), the
     /// viewport's size, the host's emulated media and screen - as one
     /// number, cheaper to read than the revision (GitHub #585). A renderer
     /// that keeps a document's layout current between reads (no report
@@ -2301,6 +2302,14 @@ pub const LayoutSource = extern struct {
     /// since. Optional: a renderer compares the revision at every read when
     /// null.
     pulledInputs: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) u64 = null,
+    /// Whether the source would tell nobody of the next change of the child
+    /// list that `children` reads for `node`, or of a Text's data, because
+    /// the renderer said that it reads it again anyway (`invalidateLayout`;
+    /// GitHub #1125): false from the read on. For a renderer's own checks:
+    /// after a layout no node may say so whose children, or whose text, have
+    /// a box. `all`: of the lists and texts of everything in it, which a select's
+    /// `text` is made of. Optional.
+    heldBack: ?*const fn (context: ?*anyopaque, node: LayoutNode, all: bool) callconv(.c) bool = null,
     /// The elements in `document`'s top layer (CSS Position 4 3), the lowest
     /// first: the count, of which the first `capacity` are written to `out`. A
     /// renderer asks for their order alone, once it has the boxes of more than
@@ -2433,7 +2442,7 @@ pub inline fn cssEnvironmentRevision(browser: *BrowserPlatform, tab: TabId) u64 
 /// what the report reaches; one that does not lays out again.
 pub const InvalidationReason = enum(u8) {
     /// The node's flat-tree children changed: one moved, a slot's
-    /// assignment, a shadow root attached, an adoption.
+    /// assignment, a shadow root attached.
     tree,
     /// The element's computed style, or its pseudo-elements', may have
     /// changed (a style invalidation reached it, or a dynamic state of its
@@ -2441,7 +2450,10 @@ pub const InvalidationReason = enum(u8) {
     style,
     /// One of the element's attributes changed, or something read of it
     /// that is not its style: an image's natural size, what an object
-    /// represents.
+    /// represents. An attribute's change is told where the renderer has read
+    /// what an attribute decides (`LayoutSource.attribute`, `naturalSize`,
+    /// the label that `text` answers) of an element of the same name in the
+    /// document: a box of any other is made from none (GitHub #1125).
     attribute,
     /// The Text node's data changed.
     text,
@@ -2458,6 +2470,12 @@ pub const InvalidationReason = enum(u8) {
     /// generation), so a renderer that keeps boxes finds the removed node's
     /// by the id it kept, never through the source.
     removed,
+    /// The element went to another document. What changes in it there is not
+    /// told here, so what a renderer keeps of it is of no use wherever it is by the
+    /// time that this is read - it may be back where it was. Told of each element
+    /// of what was taken out of the document, from the top, before any of them is
+    /// changed there: so what stood in the box of one that was told of is known.
+    adopted,
 };
 
 /// The node's box metrics; null: no layout box (offsetWidth 0, offsetParent
@@ -2585,7 +2603,20 @@ pub inline fn viewport(browser: *BrowserPlatform, tab: TabId) Viewport {
 /// for `.inserted` and `.removed`, the node inserted into or removed from
 /// `node`, `.none` when it makes no box (neither an element nor a Text
 /// node); `.none` for every other reason.
-pub inline fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: InvalidationReason, child: LayoutNode) void {
+///
+/// The answer, of a change of a child list (`.tree`, `.inserted`, `.removed`)
+/// and of a Text's data (`.text`): true when the implementation reads that
+/// list, or that text, from the source again before it answers anything from
+/// it, whatever else changes there until then. Crane then tells it of no other
+/// change of the same list or text until it has read it (GitHub #1125): a page
+/// that puts a thousand rows into one list has the list reported, not each
+/// row. Another change of the same node is still told (its style, an
+/// attribute), and so is one of a node in it, and the removal of a subtree
+/// that holds an element with a scroll position (`setScrollPosition`), which
+/// ends with it. False is always right, and an implementation that has
+/// something else to do for each change answers it. For any other reason the
+/// answer says nothing.
+pub inline fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: InvalidationReason, child: LayoutNode) bool {
     comptime gate(.layout, "invalidateLayout");
     return impl.invalidateLayout(browser, document, node, reason, child);
 }

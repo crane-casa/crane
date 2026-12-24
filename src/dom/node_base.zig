@@ -294,6 +294,10 @@ pub const NodeBase = extern struct {
             /// not below it - one that named it, or one the parser gave it
             /// (html.forms.held_elements; never cleared).
             holds_outside: bool,
+            /// On an SVG element: a `use` element was built from it, so a
+            /// change of what it holds may be one of an icon
+            /// (dom.svg_use_shadow; never cleared).
+            shown_by_use: bool,
         } = .{ .html_document = false },
         /// On an element: its style state was made (dom.style.element_style.of), so its removal
         /// has a style and transitions to end. `DocumentBits.element_styles_seen` says that some
@@ -321,7 +325,12 @@ pub const NodeBase = extern struct {
         /// children or the data of a node that no range ever did moves no
         /// boundary point, and asks none of its document's ranges.
         range_point: bool = false,
-        _unused: u1 = 0,
+        /// The layout of this node's document reads this node's child list, or this Text's data, before it answers anything from it again
+        /// (protocol 6.9 invalidateLayout), so nobody tells it of another change there. Set by what the layout answered to a report, and
+        /// ended where it reads (dom.layout_source `tell`, `readNow`). The first change of a page's parent costs the report, and the ones
+        /// after it this bit (GitHub #1125): Blink returns at the bit of a parent that is marked (LayoutObject::SetChildNeedsLayout,
+        /// Node::SetNeedsReattachLayoutTree), as Gecko (NS_FRAME_HAS_DIRTY_CHILDREN) and WebKit (childNeedsStyleRecalc, needsLayout) do.
+        layout_told: bool = false,
 
         inline fn childrenChanged(self: *ChildFacts) void {
             self.names_known = false;
@@ -415,7 +424,7 @@ pub const NodeBase = extern struct {
     /// were the `element` byte, full at eight, until lane ins653's D17 ([ruling ins653-30]).
     /// Reached only through `documentBits()`.
     pub const DocumentBits = packed struct(u64) {
-        // The first five are the facts dom.node_steps' generic steps filter on: one shift and one
+        // The first are the facts dom.node_steps' generic steps filter on: one shift and one
         // mask take them together (`StepFacts`).
 
         /// Whether the document's top-layer state was ever made - what an
@@ -450,6 +459,9 @@ pub const NodeBase = extern struct {
         /// change has an internal resource link to process (HTML 4.6.8.6). About the
         /// document's own set, so not carried on adopt (lane ins653 D19).
         expect_links_seen: bool = false,
+        /// Whether script scrolled an element of the document (dom.layout_source `markScrolled`): what leaves may have a place that ends with it.
+        /// Its layout has the places, so not carried on adopt.
+        scrolled_seen: bool = false,
 
         /// Whether the document ever had an element with a headingoffset or
         /// headingreset attribute (dom.heading_offsets; carried on adopt): until it
@@ -504,11 +516,17 @@ pub const NodeBase = extern struct {
         /// Whether one counted on a tree that was in no document when the list was made. No other is of such a tree now: what
         /// leaves the document's own tree has each list hold its nodes.
         detached_tree_lists: bool = false,
+        /// An ID that a `use` element of the document names came to a tree of it, or left one, and nobody has asked yet which element has it now
+        /// (dom.svg_use_shadow `idMoved`, whose next look ends it). About the document's own `use` elements, so not carried on adopt.
+        use_ids_moved: bool = false,
+        /// The IDs that the document's `use` elements name, each as the bit that its number chooses (dom.svg_use_shadow `bitOf`): an ID with none of
+        /// these bits is no icon's. Not carried on adopt either.
+        use_ids: u32 = 0,
 
-        _unused: u48 = 0,
+        _unused: u14 = 0,
 
-        /// The generic steps' six facts, as one number (dom.node_steps' `Facts`).
-        pub const StepFacts = u6;
+        /// The generic steps' seven facts, as one number (dom.node_steps' `Facts`).
+        pub const StepFacts = u7;
 
         pub inline fn stepFacts(self: DocumentBits) StepFacts {
             return @truncate(@as(u64, @bitCast(self)));
@@ -547,9 +565,10 @@ pub const NodeBase = extern struct {
         }
 
         comptime {
-            const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen", "expect_links_seen" };
+            const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen", "expect_links_seen", "scrolled_seen" };
+            if (step_facts.len != @bitSizeOf(StepFacts)) @compileError("NodeBase.DocumentBits: `StepFacts` has a bit for each of the generic steps' facts");
             for (step_facts, 0..) |name, bit| {
-                if (@bitOffsetOf(DocumentBits, name) != bit) @compileError("NodeBase.DocumentBits: " ++ name ++ " is one of the six bits `stepFacts` takes together");
+                if (@bitOffsetOf(DocumentBits, name) != bit) @compileError("NodeBase.DocumentBits: " ++ name ++ " is one of the bits `stepFacts` takes together");
             }
         }
     };
@@ -1004,7 +1023,7 @@ pub const NodeBase = extern struct {
     }
 
     /// The node name a node type gave its NodeBase, or "" - every node but
-    /// the HTML and SVG script, iframe, embed, object and frame elements.
+    /// the SVG script, iframe, embed, object and frame elements.
     /// Not DOM's nodeName: a brand the
     /// insertion, removing and post-connection steps dispatch on. Read only
     /// through here, so a tag of its own (Z4/R12) changes only this.

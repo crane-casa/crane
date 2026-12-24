@@ -185,6 +185,75 @@ pub const DocumentLayout = struct {
     pub fn reportLimit(self: *const DocumentLayout) usize {
         return self.report_limit orelse @max(1024, self.tree.liveCount());
     }
+
+    /// After an incremental layout, for a check: a node of which the source
+    /// would tell nobody that its children or its text change
+    /// (LayoutSource.heldBack), though boxes made from them are kept here. Null
+    /// for none, as it has to be: the next change of such a node would be lost
+    /// (GitHub #1125).
+    pub fn heldBack(self: *const DocumentLayout, src: platform.LayoutSource, document: LayoutNode) ?LayoutNode {
+        const ask = src.heldBack orelse return null;
+        for (self.tree.boxes.items, 0..) |*box, index| {
+            if (box.flags.free or box.node.id == 0) continue;
+            const is_select = box.replaced == .select;
+            const reads = switch (box.node_kind) {
+                .text => true,
+                .element => if (is_select)
+                    // Its labels, once they were measured.
+                    if (self.tree.naturals.get(@intCast(index))) |own| own.has_width else false
+                else
+                    !box.isChildless() and !box.more.waits and (!box.style.content_visibility_hidden or self.tree.lays_out_skipped),
+                else => continue,
+            };
+            if (reads and ask(src.context, box.node, is_select)) return box.node;
+            // It is in the lists of the display: contents elements around it, too.
+            var at = src.parent(src.context, box.node);
+            while (at.id != 0 and at.id != document.id and self.tree.of(at) == null) : (at = src.parent(src.context, at)) {
+                if (ask(src.context, at, false)) return at;
+            }
+        }
+        return null;
+    }
+
+    /// The element that box `index` stands in the box of, past an anonymous one.
+    fn levelNode(self: *const DocumentLayout, index: box_tree.Index) u64 {
+        var at = self.tree.boxes.items[index].parent;
+        while (at != box_tree.none and self.tree.boxes.items[at].node.id == 0) at = self.tree.boxes.items[at].parent;
+        return if (at == box_tree.none) 0 else self.tree.boxes.items[at].node.id;
+    }
+
+    /// How many of the last reports are looked through for one that says a
+    /// change already.
+    const looked_back = 4;
+
+    /// Whether one of the last few reports says that `node` changed so, or
+    /// says it from now on: a child list that one child was put into or taken
+    /// out of, and that changes again, is read whole (`.tree`), as the pass
+    /// would read each of its reports (`Pass.planChildChanges`). Not while a
+    /// pass runs, which may have read the report by now.
+    fn isSaid(self: *DocumentLayout, node: LayoutNode, reason: platform.InvalidationReason) bool {
+        if (self.in_pass) return false;
+        const of_list = switch (reason) {
+            .tree, .inserted, .removed => true,
+            .text, .style, .attribute, .inherited, .adopted => false,
+        };
+        var i = self.reports.items.len;
+        const end = i -| looked_back;
+        while (i > end) {
+            i -= 1;
+            const report = &self.reports.items[i];
+            if (report.node.id != node.id) continue;
+            switch (report.reason) {
+                .tree => if (of_list) return true,
+                .inserted, .removed => if (of_list and report.child.id != 0) {
+                    report.* = .{ .node = node, .reason = .tree };
+                    return true;
+                },
+                else => if (report.reason == reason) return true,
+            }
+        }
+        return false;
+    }
 };
 
 /// A Browser's layout: what the adapter keeps in its per-Browser state.
@@ -268,17 +337,56 @@ pub const Layout = struct {
     /// Crane reported a change (protocol 6.9 invalidateLayout): the next
     /// read lays out what it reaches. Nothing is kept for a document not
     /// laid out yet: its first read lays it all out.
-    pub fn invalidate(self: *Layout, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) void {
-        const doc = self.documents.get(document.id) orelse return;
+    ///
+    /// The answer: whether the pass that read makes reads the node's
+    /// children, or the Text's data, from the source, or drops the boxes
+    /// that were made from them, however often they change until then. That
+    /// is so of a list from its second change on, which the pass reads whole
+    /// (`Pass.childrenChanged`); its first may be laid out by itself, and only
+    /// if it is the only one (GitHub #584).
+    pub fn invalidate(self: *Layout, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) bool {
+        const doc = self.documents.get(document.id) orelse return true;
         // Every document's: a child navigable's viewport is its container's
         // box in this document's layout, which this change may move before
         // any pass of it (GitHub #585).
         self.inputsMoved();
         if (reason == .removed and doc.positions.count() != 0) self.forgetIn(doc, child);
-        if (doc.reports_overflowed) return;
-        if (doc.reading_contents and (reason == .style or reason == .inherited)) return;
-        if (doc.reports.items.len >= doc.reportLimit()) return self.overflow(doc);
+        const read_again = switch (reason) {
+            .tree, .inserted, .removed, .text => true,
+            .style, .attribute, .inherited, .adopted => false,
+        };
+        if (doc.reports_overflowed) return read_again;
+        if (reason == .adopted) {
+            const index = doc.tree.of(node) orelse {
+                // The boxes of what is in a `display: contents` one stand among
+                // others, and none says whose they are.
+                if (doc.tree.contents.get(node.id)) |entry| if (!self.standsIn(doc, node, entry.level)) self.overflow(doc);
+                return false;
+            };
+            // What stands in the box of one that went too goes with that.
+            if (self.standsIn(doc, node, doc.levelNode(index))) return false;
+        }
+        if (doc.reading_contents and (reason == .style or reason == .inherited)) return false;
+        const single = reason == .inserted or reason == .removed;
+        // A child that makes no box changes nothing, and any other report says
+        // that the tree's version moved.
+        if (single and child.id == 0 and doc.reports.items.len != 0) return false;
+        if (doc.isSaid(node, reason)) return read_again;
+        if (doc.reports.items.len >= doc.reportLimit()) {
+            self.overflow(doc);
+            return read_again;
+        }
         doc.reports.append(self.allocator, .{ .node = node, .reason = reason, .child = child }) catch self.overflow(doc);
+        return read_again and (!single or doc.reports_overflowed);
+    }
+
+    /// Whether the box of element `level` is the one that `node` has its own in
+    /// now: that of the nearest element around it that has any.
+    fn standsIn(self: *Layout, doc: *const DocumentLayout, node: LayoutNode, level: u64) bool {
+        const src = self.source orelse return false;
+        var up = src.parent(src.context, node);
+        while (up.id != 0) : (up = src.parent(src.context, up)) if (doc.tree.of(up) != null) return up.id == level;
+        return false;
     }
 
     /// `removed` has left the document: the elements in it begin again where
@@ -505,7 +613,11 @@ pub const Layout = struct {
                 whole = true;
             }
         }
-        if (self.verify_incremental and (!made_whole or rounds > 0)) self.check(doc, src, document);
+        if (self.verify_incremental and (!made_whole or rounds > 0)) {
+            // (Before the other layout, which reads everything.)
+            if (doc.heldBack(src, document)) |node| std.debug.panic("html_layout: a layout of document {d} keeps boxes of what node {d} has, and its next change would not be told", .{ document.id, node.id });
+            self.check(doc, src, document);
+        }
         if (made_whole) {
             doc.revision = laidOutAt(src, document);
             self.passed(doc, src, document, true);
@@ -1027,8 +1139,8 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
         }
 
         /// Kept for the next read, which lays out what it reaches.
-        pub fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) void {
-            layoutOf(browser).invalidate(document, node, reason, child);
+        pub fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: platform.InvalidationReason, child: LayoutNode) bool {
+            return layoutOf(browser).invalidate(document, node, reason, child);
         }
 
         pub fn forceLayout(browser: *BrowserPlatform, document: LayoutNode) void {

@@ -305,14 +305,15 @@ pub const Filter = struct {
     node_type: ?u8 = null,
     /// Only in a document whose sticky bit of this name is set (NodeBase.DocumentBits): the step
     /// acts on nothing until something set it, so a document that never had one calls no step.
-    /// The first two and `element_styles_seen` say it of some element of the document, and the
-    /// node's own word stands with them (`Facts.ownOf`).
+    /// The first two, `element_styles_seen` and `scrolled_seen` say it of some element of the document,
+    /// and the node's own word stands with them (`Facts.ownOf`).
     top_layer_seen: bool = false,
     designations_seen: bool = false,
     use_trees_seen: bool = false,
     style_resources_seen: bool = false,
     element_styles_seen: bool = false,
     expect_links_seen: bool = false,
+    scrolled_seen: bool = false,
 
     /// The facts this filter requires (`Facts`): its tests as one mask.
     fn requires(self: Filter) Facts.Set {
@@ -334,6 +335,7 @@ pub const Filter = struct {
             .style_resources_seen = self.style_resources_seen,
             .element_styles_seen = self.element_styles_seen,
             .expect_links_seen = self.expect_links_seen,
+            .scrolled_seen = self.scrolled_seen,
         });
     }
 
@@ -351,7 +353,7 @@ pub const Filter = struct {
 /// the steps it passes (`Lists`).
 const Facts = struct {
     /// A node's facts, as a set of the bits below.
-    const Set = u13;
+    const Set = u14;
     const element: Set = 1;
     const connected: Set = 2;
     const subtree_root: Set = 4;
@@ -378,12 +380,14 @@ const Facts = struct {
 
     /// Some element of the document was named by a pointer state, the focused area or a pointer capture.
     const designations: Set = fromDocument(.{ .designations_seen = true });
+    /// Some element of the document was scrolled, which is one of the designations (`child_facts.designated`).
+    const scrolls: Set = fromDocument(.{ .scrolled_seen = true });
     /// Some element of the document was in its top layer, or pressed while a popover showed.
     const top_layer: Set = fromDocument(.{ .top_layer_seen = true });
     /// Some element of the document has a style state.
     const element_styles: Set = fromDocument(.{ .element_styles_seen = true });
     /// The document's facts that are about one element or another, and not about the document.
-    const of_elements: Set = designations | top_layer | element_styles;
+    const of_elements: Set = designations | scrolls | top_layer | element_styles;
 
     /// `facts`, those of `of_elements` only where they are so of `node` too: it has a style state;
     /// one of them named it. So in a page that somebody works in, the removal of any other node
@@ -395,7 +399,7 @@ const Facts = struct {
         if (!node.child_facts.styled) not |= element_styles;
         if (!node.child_facts.designated) {
             not |= top_layer;
-            if (node.firstChild() == null and !node.is_shadow_host) not |= designations;
+            if (node.firstChild() == null and !node.is_shadow_host) not |= designations | scrolls;
         }
         return facts & ~not;
     }
@@ -929,7 +933,10 @@ pub inline fn removalTelling(node: *const NodeBase, parent: *const NodeBase, con
 /// the focused area or a pointer capture, which the steps for those look for in the whole of what goes (`Facts.ownOf`).
 pub inline fn subtreeRemovalTelling(node: *const NodeBase, parent: *const NodeBase, connected: bool, attributes: element_data.Attributes, seen: NodeBase.DocumentBits, designated: bool) Telling {
     var known = seen;
-    if (!designated) known.designations_seen = false;
+    if (!designated) {
+        known.designations_seen = false;
+        known.scrolled_seen = false;
+    }
     return tellingAlone(.removing, node, connected, true, parent, attributes, known);
 }
 
