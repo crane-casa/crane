@@ -57,6 +57,7 @@ const properties = @import("properties.zig");
 const values = @import("style_values.zig");
 const color_mod = @import("values/color.zig");
 const color_scheme = @import("color_scheme.zig");
+const owned_room = @import("owned_room.zig");
 const custom_properties = @import("custom_properties.zig");
 const custom_reads_mod = @import("custom_reads.zig");
 const registered_properties = @import("registered_properties.zig");
@@ -165,8 +166,8 @@ pub const Group = struct {
     /// A group holding a copy of `from`, each counted value retained; one
     /// reference, the caller's.
     fn copy(allocator: Allocator, from: []const Value) Allocator.Error!*Group {
-        const memory = try allocator.alignedAlloc(u8, alignment, bytes(from.len));
-        const self: *Group = @ptrCast(memory.ptr);
+        const memory = allocator.rawAlloc(bytes(from.len), alignment, @returnAddress()) orelse return error.OutOfMemory;
+        const self: *Group = @ptrCast(@alignCast(memory));
         self.* = .{ .refs = 1, .len = @intCast(from.len), .allocator = allocator };
         const slots = self.values();
         @memcpy(slots[0..from.len], from);
@@ -188,8 +189,8 @@ pub const Group = struct {
         if (self.refs != 0) return;
         const slots = self.values();
         for (slots[0..self.len]) |v| releaseValue(v);
-        const memory: [*]align(alignment.toByteUnits()) u8 = @ptrCast(@alignCast(self));
-        self.allocator.free(memory[0..bytes(self.len)]);
+        const memory: [*]u8 = @ptrCast(self);
+        owned_room.giveBack(self.allocator, memory[0..bytes(self.len)], alignment);
     }
 };
 
@@ -470,7 +471,7 @@ pub const ComputedStyle = struct {
     /// A style whose every value is its longhand's initial value, computed
     /// (the root's parent; an element no rule styles).
     pub fn initial(allocator: Allocator) Allocator.Error!*ComputedStyle {
-        const self = try allocator.create(ComputedStyle);
+        const self = try owned_room.create(ComputedStyle, allocator);
         self.* = .{ .allocator = allocator };
         return self;
     }
@@ -481,7 +482,7 @@ pub const ComputedStyle = struct {
     /// before the cascade writes any. The root's (null parent) inherited
     /// groups are the initial values too, its "inherited value".
     pub fn inheriting(allocator: Allocator, parent: ?*const ComputedStyle) Allocator.Error!*ComputedStyle {
-        const self = try allocator.create(ComputedStyle);
+        const self = try owned_room.create(ComputedStyle, allocator);
         self.* = .{ .allocator = allocator };
         const p = parent orelse return self;
         inline for (0..groups.count) |g| if (comptime groups.inherited[g]) {
@@ -498,7 +499,7 @@ pub const ComputedStyle = struct {
     /// shared: CSS Pseudo 4 §3.5 highlight inheritance (a null `parent`: the
     /// initial values).
     pub fn inheritingAll(allocator: Allocator, parent: ?*const ComputedStyle) Allocator.Error!*ComputedStyle {
-        const self = try allocator.create(ComputedStyle);
+        const self = try owned_room.create(ComputedStyle, allocator);
         self.* = .{ .allocator = allocator };
         const p = parent orelse return self;
         inline for (0..groups.count) |g| {
@@ -592,14 +593,14 @@ pub const ComputedStyle = struct {
         if (self.custom) |c| c.release();
         if (self.custom_own) |c| c.release();
         if (self.registered) |r| r.release();
-        self.allocator.destroy(self);
+        owned_room.destroy(ComputedStyle, self.allocator, self);
     }
 
     /// A copy of this style, the caller's, to write into: one more reference on
     /// every group this style holds and on its custom property records and
     /// registrations.
     pub fn clone(self: *const ComputedStyle, allocator: Allocator) Allocator.Error!*ComputedStyle {
-        const copy = try allocator.create(ComputedStyle);
+        const copy = try owned_room.create(ComputedStyle, allocator);
         copy.* = self.*;
         copy.allocator = allocator;
         copy.refs = 1;

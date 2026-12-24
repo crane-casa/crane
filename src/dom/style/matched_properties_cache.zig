@@ -329,8 +329,8 @@ pub const MatchedPropertiesCache = struct {
         }
 
         fn free(self: *const MatchedPropertiesCache, hit: *Correspondence) void {
-            const memory: [*]align(alignment.toByteUnits()) u8 = @ptrCast(@alignCast(hit));
-            self.allocator.free(memory[0..Room.of(hit.matched.len, hit.own.len).size]);
+            const memory: [*]u8 = @ptrCast(hit);
+            css.owned_room.giveBack(self.allocator, memory[0..Room.of(hit.matched.len, hit.own.len).size], alignment);
         }
     };
 
@@ -612,9 +612,10 @@ pub const MatchedPropertiesCache = struct {
         var own_count: usize = 0;
         for (lookup.matched) |*m| own_count += @intFromBool(m.source.per_element);
         const room = Room.of(lookup.matched.len, own_count);
-        const memory = try self.allocator.alignedAlloc(u8, Room.alignment, room.size);
-        errdefer self.allocator.free(memory);
-        const hit: *Correspondence = @ptrCast(@alignCast(memory.ptr));
+        const given = self.allocator.rawAlloc(room.size, Room.alignment, @returnAddress()) orelse return error.OutOfMemory;
+        const memory: []align(Room.alignment.toByteUnits()) u8 = @alignCast(given[0..room.size]);
+        errdefer css.owned_room.giveBack(self.allocator, memory, Room.alignment);
+        const hit: *Correspondence = @ptrCast(memory.ptr);
         const matched = Room.list(memory, Matched, room.matched, lookup.matched.len);
         @memcpy(matched, lookup.matched);
         const own = Room.list(memory, css.declarations.DeclarationBlock, room.own, own_count);
