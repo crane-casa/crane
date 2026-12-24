@@ -2657,6 +2657,8 @@ const global_chain: []const []const u8 = blk: {
     var names: []const []const u8 = &.{};
     for (@typeInfo(interfaces).@"struct".decl_names) |decl| {
         const T = @field(interfaces, decl);
+        // hasdecl: every interface in `interfaces` declares `pub const Meta` (src/webidl/codegen/writer.zig); `process_hooks` beside
+        // them is a struct with none.
         if (@TypeOf(T) != type or @typeInfo(T) != .@"struct" or !@hasDecl(T, "Meta") or !isGlobalInterface(T.Meta)) continue;
         var of_chain: ?type = T;
         while (of_chain) |I| : (of_chain = V8Interface(I).InheritedInterface) {

@@ -600,7 +600,7 @@ const Unchanged = struct {
     inline fn holdsWithout(self: Unchanged, box: *const Box, comptime others: u16) bool {
         const flags: u16 = @bitCast(box.flags);
         const same = flags & (flags_asked | others) == flags_of_one and @as(u64, @bitCast(box.cache.width)) == self.width and @as(u64, @bitCast(box.cache.height)) == self.height;
-        if (builtin.mode == .debug and same) std.debug.assert(box.more.asked == .first);
+        if (builtin.mode == .debug and same and box.more.asked != .first) std.debug.panic("html_layout: a box that did not change was asked for its {t} baseline", .{box.more.asked});
         return same;
     }
 };
