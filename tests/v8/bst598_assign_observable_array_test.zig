@@ -437,6 +437,73 @@ test "bst598 assign: 1,000 arrays take 1,000 handles of V8's, and what is not ke
     try page.expectOk("text(array0) === '1' && text(array999) === '2' && array999.its === array0 ? 'ok' : 'no'");
 }
 
+/// The bytes of V8's heap that objects have.
+fn used(page: Page) usize {
+    var bytes: usize = 0;
+    ffi.v8_Isolate_GetHeapUsage(@ptrCast(@alignCast(page.agent)), &bytes, null, null);
+    return bytes;
+}
+
+test "bst598 assign: the values of a short list are in its handler's own fields, and to change them makes nothing in the engine's heap" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expectOk(
+        \\globalThis.few = [[b[1], b[2], b[3], b[4]], [b[4], b[0], b[1]], [], [b[2], b[2], b[2], b[2]]];
+        \\globalThis.change = (times) => {
+        \\  for (let i = 0; i < times; i++) { assign(0, few[i & 3]); list.push(b[3]); list[0] = b[0]; if (list.pop() !== (few[i & 3].length ? b[3] : b[0])) return 'no'; }
+        \\  return 'ok';
+        \\};
+        \\change(3000)
+    );
+    protocol.requestGarbageCollection(page.agent);
+    const before = used(page);
+    try page.expectOk("change(20000)");
+    const more = used(page) -| before;
+    // (Each set made an Array of forty bytes, and each push a block with room for more of a hundred.)
+    if (more > 100_000) std.debug.print("20,000 changes of a short list left {d} bytes\n", .{more});
+    try testing.expect(more <= 100_000);
+    // What they hold lives with the array, and what they held does not.
+    try page.expectOk("few.length = 0; { const some = ['a', 'bc'].map((t) => new Blob([t])); some.forEach((s, i) => { s.mark = i; }); assign(0, some); list.push(b[4]); list.pop(); } 'ok'");
+    for (0..3) |_| protocol.requestGarbageCollection(page.agent);
+    try page.expectOk("text(list) === '12' && list[0].mark === 0 && list[1].mark === 1 && !(2 in list) && list[2] === undefined ? 'ok' : text(list)");
+    try page.expectOk("{ const gone = new Blob(['a']); globalThis.weak = new WeakRef(gone); assign(0, [b[1], gone]); } 'ok'");
+    try page.expectOk("list.length = 1; 'ok'");
+    for (0..3) |_| protocol.requestGarbageCollection(page.agent);
+    try page.expectOk("weak.deref() === undefined && text(list) === '1' ? 'ok' : 'no'");
+}
+
+test "bst598 assign: a list grows past what its handler has room for, and comes back" {
+    const page = try Page.open();
+    defer page.close();
+    // Each length on the way up and down, by a set of the whole, a push, a pop, a write to an item and to the length, against a plain Array.
+    try page.expectOk(
+        \\let plain = [], state = 7; const next = (n) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n; };
+        \\const same = () => { const own = Object.keys(list); return list.length === plain.length && own.length === plain.length && plain.every((value, i) => list[i] === value && own[i] === String(i) && Object.getOwnPropertyDescriptor(list, i).value === value) && list[plain.length] === undefined && !(plain.length in list); };
+        \\let wrong = '';
+        \\for (let step = 0; step < 3000 && !wrong; step++) {
+        \\  const kind = next(8), value = b[next(5)];
+        \\  if (kind < 3) { list.push(value); plain.push(value); }
+        \\  else if (kind < 5) { if (list.pop() !== plain.pop()) wrong = 'pop'; }
+        \\  else if (kind === 5) { plain = Array.from({ length: next(9) }, () => b[next(5)]); assign(0, plain); plain = plain.slice(); }
+        \\  else if (kind === 6 && plain.length) { const at = next(plain.length); list[at] = value; plain[at] = value; }
+        \\  else if (kind === 7) { const length = next(plain.length + 1); list.length = length; plain.length = length; }
+        \\  if (!wrong && !same()) wrong = `step ${step}, ${kind}: ${text(list)}, not ${text(plain)}`;
+        \\}
+        \\wrong || 'ok'
+    );
+    for (0..2) |_| protocol.requestGarbageCollection(page.agent);
+    try page.expectOk("same() ? 'ok' : 'after a collection'");
+    // And one of any value, small integers and holes among them.
+    try page.expectOk(
+        \\const odd = [1, 'two', undefined, null, 1.5, NaN, Symbol.iterator, -7]; let bad = '';
+        \\for (let n = 0; n <= odd.length && !bad; n++) {
+        \\  assign(1, odd.slice(0, n)); const is = (k) => any.length === k && odd.slice(0, k).every((value, i) => Object.is(any[i], value) && i in any);
+        \\  if (!is(n)) bad = 'set ' + n; if (n < odd.length) { any.push(odd[n]); if (!is(n + 1)) bad = 'push ' + n; if (!Object.is(any.pop(), odd[n]) || !is(n)) bad = 'pop ' + n; }
+        \\}
+        \\bad || 'ok'
+    );
+}
+
 test "bst598 assign: an Array's items read a word out of place are noticed" {
     if (!layout.compared) return error.SkipZigTest;
     const page = try Page.open();
