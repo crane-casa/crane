@@ -1284,7 +1284,7 @@ fn abortFetchesIn(realm: runtime.Context) void {
         i -= 1;
         if (i >= pendingIn(realm).len) continue;
         const pending = pendingIn(realm)[i];
-        if (pending.context != realm or (pending.cancelled and !pending.abort_delivery_pending)) continue;
+        if (pending.context != realm or (pending.cancelled and !pending.ending_pending)) continue;
         // Discard runs no script. A retired or engine-less realm can still
         // own a native XHR whose pending link must be cleared before free.
         if (!pending.nativeOwnerLive()) {
@@ -1443,19 +1443,18 @@ const PendingFetch = struct {
     complete: bool = false,
     fetch_holds: bool = true,
     task_queued: bool = false,
-    /// The document cancellation's networking task owns a separate hold
-    /// from any response task it superseded. open()/abort()/teardown clear
+    /// The networking task of an ending - the fetch ended here, and the
+    /// XMLHttpRequest is still to hear of it - owns a separate hold from any
+    /// response task it superseded. open()/abort()/teardown clear
     /// delivery, but its run/drop releases the hold.
-    abort_task_queued: bool = false,
-    abort_delivery_pending: bool = false,
-    /// The queued cancellation is the back/forward cache's (`failForCache`):
-    /// it delivers a network error, not an abort.
-    abort_delivers_network_error: bool = false,
+    ending_task_queued: bool = false,
+    ending_pending: bool = false,
+    ending: Ending = .abort,
     /// Timer-only hosts use an owned zero-delay timer as their task queue.
     /// Keep its own interface: a later call may enter a different realm.
     abort_timer: ?runtime.TimerInterface = null,
     abort_timer_id: runtime.TimerId = 0,
-    /// A task of this request is on the stack (`run`, `timedOut`): it frees
+    /// A task of this request is on the stack (`run`, `runEnding`): it frees
     /// this when it returns. Script it runs can end the request - abort(),
     /// open(), or removing the frame whose document owns it
     /// (`abortFetchesIn`) - and `cancel` must not free it under the task.
@@ -1478,6 +1477,17 @@ const PendingFetch = struct {
     /// The pending timeout, until the body has ended.
     timeout_timer: ?runtime.TimerInterface = null,
     timeout_id: runtime.TimerId = 0,
+
+    /// Why the fetch was ended here, which is the event its XMLHttpRequest
+    /// gets: "handle errors" steps 2 to 4.
+    const Ending = enum {
+        /// `timedOut`: this's timeout has passed.
+        timeout,
+        /// `abortForDocument`: the document's fetches were aborted.
+        abort,
+        /// `failForCache`: the back/forward cache keeps the page.
+        network_error,
+    };
 
     fn client(self: *PendingFetch) fetch_mod.algorithms.AsyncFetch.Client {
         return .{ .context = self, .done = done, .alive = alive, .gone = gone, .finished = finished };
@@ -1662,14 +1672,14 @@ const PendingFetch = struct {
     /// deinit): the fetch is terminated, and nothing more reaches the XHR.
     fn cancel(self: *PendingFetch) void {
         self.cancelled = true;
-        self.abort_delivery_pending = false;
+        self.ending_pending = false;
         if (self.abort_timer_id != 0) {
             const timer = self.abort_timer.?;
             // A failed clear leaves the callback/drop owning its hold.
             if (timer.clearTimeout(self.abort_timer_id)) {
                 self.abort_timer_id = 0;
                 self.abort_timer = null;
-                self.abort_task_queued = false;
+                self.ending_task_queued = false;
             }
         }
         self.releasePipe();
@@ -1696,8 +1706,9 @@ const PendingFetch = struct {
         // Keep pending_fetch attached: a later open()/abort() must be able
         // to suppress this request's error task, even after transport ends.
         self.cancel();
-        self.abort_delivery_pending = true;
-        self.abort_task_queued = true;
+        self.ending = .abort;
+        self.ending_pending = true;
+        self.ending_task_queued = true;
         const document = self.document.?;
         if (self.context.getOptionalEventLoop()) |loop| {
             // The aborted DOCUMENT names this task, not its Window (lane
@@ -1705,72 +1716,76 @@ const PendingFetch = struct {
             // initial about:blank replaced) must not hear an old document's
             // abort, which a global task given the Window would let it.
             loop.queueTask(.{
-                .callback = runDocumentAbort,
+                .callback = runEnding,
                 .context = self,
-                .drop = dropDocumentAbort,
+                .drop = dropEnding,
                 .document = document.instance,
                 .document_generation = document.generation,
                 .source = .networking,
             });
         } else if (self.context.getOptionalTimer()) |timer| {
             self.abort_timer = timer;
-            self.abort_timer_id = timer.setTimeoutOwned(0, runDocumentAbort, self, dropDocumentAbort);
-            if (self.abort_timer_id == 0) dropDocumentAbort(self);
+            self.abort_timer_id = timer.setTimeoutOwned(0, runEnding, self, dropEnding);
+            if (self.abort_timer_id == 0) dropEnding(self);
         } else {
             // A host that can no longer schedule cannot deliver an error.
             // Discard safely, without inline events or a synthetic timer.
-            dropDocumentAbort(self);
+            dropEnding(self);
         }
         self.running = was_running;
         self.maybeFree();
     }
 
-    fn runDocumentAbort(context: ?*anyopaque) void {
+    fn runEnding(context: ?*anyopaque) void {
         const self: *PendingFetch = @ptrCast(@alignCast(context.?));
         self.abort_timer_id = 0;
         self.abort_timer = null;
-        self.abort_task_queued = false;
-        if (!self.abort_delivery_pending or !self.instanceLive()) {
-            self.abort_delivery_pending = false;
+        self.ending_task_queued = false;
+        if (!self.ending_pending or !self.instanceLive()) {
+            self.ending_pending = false;
             self.detach();
             return self.maybeFree();
         }
         // An owned timer cannot enforce the event loop's runnable check.
-        // Both destinations retain the queued task's captured document.
-        const document = self.document.?;
-        if (!@import("dom").document_activity.fullyActive(document.instance, document.generation)) {
-            self.abort_delivery_pending = false;
+        // Both destinations retain the queued task's captured document. (A
+        // timeout's task is the Window's, as a response's is: `timedOut`.)
+        if (self.ending != .timeout and !@import("dom").document_activity.fullyActive(self.document.?.instance, self.document.?.generation)) {
+            self.ending_pending = false;
             self.detach();
             return self.maybeFree();
         }
-        self.abort_delivery_pending = false;
+        self.ending_pending = false;
         self.running = true;
         self.detach();
-        engine.runTaskInRealm(self.context, documentAbortSteps, self) catch {};
+        engine.runTaskInRealm(self.context, endingSteps, self) catch {};
         self.running = false;
         self.maybeFree();
     }
 
-    fn dropDocumentAbort(context: ?*anyopaque) void {
+    fn dropEnding(context: ?*anyopaque) void {
         const self: *PendingFetch = @ptrCast(@alignCast(context.?));
         self.abort_timer_id = 0;
         self.abort_timer = null;
-        self.abort_task_queued = false;
-        self.abort_delivery_pending = false;
+        self.ending_task_queued = false;
+        self.ending_pending = false;
         self.detach();
         self.maybeFree();
     }
 
-    fn documentAbortSteps(context: ?*anyopaque) void {
+    fn endingSteps(context: ?*anyopaque) void {
         const self: *PendingFetch = @ptrCast(@alignCast(context.?));
         const internal = getInternal(self.instance);
         // XHR "handle errors", step 1, at delivery time: the request can
-        // finish after document abort queues us, before this task runs.
+        // finish after its ending queues us, before this task runs.
         if (!internal.xhr_state.send_flag) return;
         internal.releaseResponseValue(self.instance);
         var processor = xhr.response.ResponseProcessor.init(&internal.xhr_state);
         processor.continuation = .{ .context = self, .is_live = alive };
-        if (self.abort_delivers_network_error) processor.handleNetworkError() else processor.handleAbort();
+        switch (self.ending) {
+            .timeout => processor.handleTimeout(),
+            .abort => processor.handleAbort(),
+            .network_error => processor.handleNetworkError(),
+        }
     }
 
     /// `storeInCache` for this request: it ends now, and fails as a network
@@ -1788,16 +1803,16 @@ const PendingFetch = struct {
         self.cancel();
         const document = self.document.?;
         if (self.context.getOptionalEventLoop()) |loop| {
-            self.abort_delivery_pending = true;
-            self.abort_delivers_network_error = true;
-            self.abort_task_queued = true;
+            self.ending_pending = true;
+            self.ending = .network_error;
+            self.ending_task_queued = true;
             // The cached DOCUMENT names this task, not its Window, as the abort
             // task above: it belongs to the document the back/forward cache
             // keeps, and runs at that document's restore (lane queuetask1).
             loop.queueTask(.{
-                .callback = runDocumentAbort,
+                .callback = runEnding,
                 .context = self,
-                .drop = dropDocumentAbort,
+                .drop = dropEnding,
                 .document = document.instance,
                 .document_generation = document.generation,
                 .source = .networking,
@@ -1814,9 +1829,15 @@ const PendingFetch = struct {
         pipe.consumer = null;
     }
 
-    /// Step 11.11's timer: the fetch has run for this's timeout. Set the
-    /// timed out flag and terminate the fetch; its processResponse would then
-    /// run the timeout steps, which this does instead.
+    /// Step 11.11's timer: the fetch has run for this's timeout. "Set this's
+    /// timed out flag and terminate this's fetch controller": the fetch's
+    /// processResponse, a fetch task, then runs the timeout steps. That task is
+    /// queued here, given the Window as every task of the request is
+    /// (`queueTask`), so a page that the back/forward cache keeps has its timeout
+    /// once it is shown again. The timer ran the steps itself, a task of no
+    /// document: the events of a request that the page's pagehide listener had
+    /// sent were fired at the cached page, whose listeners do not run, and the
+    /// page never heard of the request again (GitHub #144).
     fn timedOut(context: ?*anyopaque) void {
         const self: *PendingFetch = @ptrCast(@alignCast(context.?));
         self.timeout_id = 0;
@@ -1836,27 +1857,21 @@ const PendingFetch = struct {
             if (pipe.state == .closed) return;
         } else if (self.outcome != null and self.fetch == null) return;
 
-        const instance = self.instance;
+        // It stays the XMLHttpRequest's request until the task runs, so that an
+        // open() or an abort() before it ends the delivery (`cancel`).
         self.cancelled = true;
+        self.ending = .timeout;
+        self.ending_pending = true;
+        self.ending_task_queued = true;
         self.releasePipe();
-        self.detach();
         if (self.fetch) |f| {
             self.fetch = null;
             f.terminateWith(.{ .kind = .network });
             self.fetch_holds = false;
         }
-        defer self.maybeFree();
-        // The timer's task: in the XHR's realm, ended as a task there is.
-        self.running = true;
-        defer self.running = false;
-        engine.runTaskInRealm(instance.ctx, timeoutSteps, instance) catch {};
-    }
-
-    /// The timeout steps, in the XHR's realm.
-    fn timeoutSteps(context: ?*anyopaque) void {
-        const instance: *runtime.Instance = @ptrCast(@alignCast(context.?));
-        var processor = xhr.response.ResponseProcessor.init(getXHRState(instance));
-        processor.handleTimeout();
+        // A host with timers alone has no other task than this one.
+        if (self.context.getOptionalEventLoop() == null) return runEnding(self);
+        runtime.global_tasks.queueRealmGlobalTask(self.context, .networking, runEnding, self, dropEnding) catch dropEnding(self);
     }
 
     /// Arm the timeout for a fetch that began at `started_ms`, `timeout_ms`
@@ -1889,7 +1904,7 @@ const PendingFetch = struct {
     /// Free once nothing holds this: the fetch has let go, no task is
     /// queued, and there is nothing more to read.
     fn maybeFree(self: *PendingFetch) void {
-        if (self.fetch_holds or self.task_queued or self.abort_task_queued or self.running) return;
+        if (self.fetch_holds or self.task_queued or self.ending_task_queued or self.running) return;
         if (!self.cancelled and !self.complete) return;
         // Off its realm's list; the list's capacity goes with its last entry.
         self.context.forgetObject(.xhr_fetches, self);

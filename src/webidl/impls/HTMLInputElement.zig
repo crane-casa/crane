@@ -202,7 +202,7 @@ pub const InternalState = struct {
     pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
     /// An input that nobody wrote a value to, checked, edited or asked for an object is its attributes (`untouched`;
     /// dom.plain_teardown, dom.prepared_elements). `getInternal` makes the state for who writes it.
-    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .ended_by = &endState };
 
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
@@ -601,6 +601,15 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     internal.deinit();
     instance.getState(State).own._internal = null;
     Registry.remove(instance);
+}
+
+/// `deinitOwn`, where nobody but the heap hears of it: what is there is texts and truths, no object that script was given
+/// (dom.plain_teardown.Level.ended_by). False, and nothing done, otherwise.
+fn endState(instance: *runtime.Instance) bool {
+    const internal = madeState(instance) orelse return true;
+    if (internal.selected_files != null or internal.files_traced or internal.labels.list != null or internal.labels.traced or internal.validation.validity_traced or internal.image_loader != null) return false;
+    deinitOwn(instance);
+    return true;
 }
 
 /// Constructor implementation

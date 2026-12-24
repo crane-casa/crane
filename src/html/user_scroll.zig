@@ -4,19 +4,20 @@
 //! platform; HTML 6.6.2 speaks of "keyboard ... scrolling"); CSSOM View 13;
 //! GitHub #989.
 //!
-//! The page that the pointer or the focus is in, and the one around it where
-//! that one can go no further: a turn goes whole to one page, as Chrome latches
-//! it (InputHandler::FindNodeToLatch) and Firefox does (nsIFrame wheel
+//! The scroll container that the pointer or the focus is in, the next one around
+//! it where that one can go no further, and the page, then what is around the
+//! frame it is in: a turn goes whole to one of them, as Chrome latches it
+//! (InputHandler::FindNodeToLatch) and Firefox does (nsIFrame wheel
 //! transactions), and a key too (Blink's ScrollManager::BubblingScroll).
-//! (Element scroll containers do not scroll yet, GitHub #640: they come before
-//! their page when they do.)
 
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const css = @import("css");
 const dom = @import("dom");
 const focus = @import("focus.zig");
 const layout_reads = @import("layout_reads.zig");
+const scrolling = @import("scrolling.zig");
 
 const Instance = runtime.Instance;
 
@@ -26,7 +27,7 @@ const line = 40;
 /// How deep frames go here, as in `focus.topLevelDocumentOf`.
 const frame_depth = 64;
 
-/// How far, in pixels, or to an end of the page.
+/// How far, in pixels, or to an end of what there is to scroll.
 const Way = union(enum) {
     /// A turn in units of `mode` (WheelEvent.deltaMode).
     turn: struct { x: f64, y: f64, mode: u32 },
@@ -38,22 +39,23 @@ const Way = union(enum) {
 };
 
 /// Scroll what a turn by (`x`, `y`) in units of `mode` (WheelEvent.deltaMode)
-/// over a node of `document` scrolls: its `wheel` event was not cancelled.
-pub fn wheel(document: *Instance, x: f64, y: f64, mode: u32) void {
-    scroll(document, .{ .turn = .{ .x = x, .y = y, .mode = mode } });
+/// over `target`, an element of `document`, scrolls: its `wheel` event was not
+/// cancelled. No target: the page alone.
+pub fn wheel(document: *Instance, target: ?*Instance, x: f64, y: f64, mode: u32) void {
+    scroll(document, target, .{ .turn = .{ .x = x, .y = y, .mode = mode } });
 }
 
-/// Scroll what the key `key` scrolls with the focus in `document`: nobody has
-/// taken it. The keys and how far are Blink's (keyboard_event_manager.cc
+/// Scroll what the key `key` scrolls in `document`, from `from` on - the element
+/// that has the focus, or was pressed last: nobody has taken it. The keys and how far are Blink's (keyboard_event_manager.cc
 /// MapKeyCodeForScroll, DefaultSpaceEventHandler), which are the other
 /// browsers' but for a few pixels: a line for an arrow, a page for PageUp,
 /// PageDown and Space (back with Shift), the page's ends for Home and End, with
 /// Control too. With another modifier it is some other command.
-pub fn byKey(document: *Instance, key: []const u8, ctrl: bool, alt: bool, shift: bool, meta: bool) void {
+pub fn byKey(document: *Instance, from: ?*Instance, key: []const u8, ctrl: bool, alt: bool, shift: bool, meta: bool) void {
     const Named = enum { ArrowUp, ArrowDown, ArrowLeft, ArrowRight, PageUp, PageDown, Home, End, @" " };
     const named = std.meta.stringToEnum(Named, key) orelse return;
     if (alt or meta or (shift and named != .@" ") or (ctrl and named != .Home and named != .End)) return;
-    scroll(document, switch (named) {
+    scroll(document, from, switch (named) {
         .ArrowUp => .{ .lines = .{ .y = -1 } },
         .ArrowDown => .{ .lines = .{ .y = 1 } },
         .ArrowLeft => .{ .lines = .{ .x = -1 } },
@@ -66,29 +68,114 @@ pub fn byKey(document: *Instance, key: []const u8, ctrl: bool, alt: bool, shift:
     });
 }
 
-/// How much of a viewport `size` pixels long one page of it goes on by: what was
-/// at its end is at its start then (Blink's ScrollableArea: seven eighths, or
-/// all but 40 pixels where that is more).
+/// How much of a scrolling box `size` pixels long one page of it goes on by:
+/// what was at its end is at its start then (Blink's ScrollableArea: seven
+/// eighths, or all but 40 pixels where that is more, in whole pixels).
 fn pageStep(size: f64) f64 {
-    return @max(size * 0.875, size - 40, 1);
+    return @floor(@max(size * 0.875, size - 40, 1));
 }
 
-fn scroll(document: *Instance, way: Way) void {
+fn scroll(document: *Instance, from: ?*Instance, way: Way) void {
     var current = document;
+    var start = from;
     for (0..frame_depth) |_| {
-        const window = (interfaces.Document.get_defaultView(current) catch null) orelse return;
-        const before = layout_reads.viewportScrollPosition(current) orelse return;
-        const lets = userScrolls(current) orelse return;
-        const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0);
-        const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0);
-        const x: f64, const y: f64 = switch (way) {
+        if (start) |element| if (isDone(scrollElement(element, way))) return;
+        var at = start;
+        while (at) |element| {
+            const clip = layout_reads.clipAround(element, null) orelse break;
+            if (clip.scroll_container) if (isDone(scrollElement(clip.element, way))) return;
+            at = clip.element;
+        }
+        if (isDone(scrollPage(current, way))) return;
+        const container = focus.containerOf(current) orelse return;
+        const base = dom.instance_bridge.getNodeBase(container) orelse return;
+        current = (if (base.documentIsLive()) base.documentInstance() else null) orelse return;
+        start = container;
+    }
+}
+
+/// What a scroll came to in one scrolling box.
+const Outcome = enum {
+    scrolled,
+    /// It is at its end, and keeps the scroll from what is around it (CSS
+    /// Overscroll Behavior 1 3: `contain` and `none`).
+    kept,
+    /// It is not one, or at its end.
+    goes_on,
+};
+
+fn isDone(outcome: Outcome) bool {
+    return outcome != .goes_on;
+}
+
+fn scrollElement(element: *Instance, way: Way) Outcome {
+    const held = (dom.style.computedStyle(element, null) catch return .goes_on) orelse return .goes_on;
+    defer held.release();
+    // Most elements are none, and the layout is not asked.
+    if (held.style.keyword(.overflow_x) == .visible and held.style.keyword(.overflow_y) == .visible) return .goes_on;
+    const box = layout_reads.layoutBox(element) orelse return .goes_on;
+    if (!box.flags.scroll_container) return .goes_on;
+    const lets: Lets = .of(held.style, held.style.keyword(.overflow_x), held.style.keyword(.overflow_y));
+    const x, const y = lets.distance(way, box.client.width, box.client.height);
+    const before = layout_reads.scrollPosition(element);
+    if (scrolling.scrollElement(element, if (lets.x) before.x + x else null, if (lets.y) before.y + y else null)) return .scrolled;
+    return lets.atItsEnd(x, y);
+}
+
+fn scrollPage(document: *Instance, way: Way) Outcome {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .kept;
+    const before = layout_reads.viewportScrollPosition(document) orelse return .kept;
+    const lets = userScrolls(document) orelse return .kept;
+    const x, const y = lets.distance(way, @floatFromInt(interfaces.Window.get_innerWidth(window) catch 0), @floatFromInt(interfaces.Window.get_innerHeight(window) catch 0));
+    const to_x = before.x + if (lets.x) x else 0;
+    const to_y = before.y + if (lets.y) y else 0;
+    if (to_x != before.x or to_y != before.y) {
+        // Clamped to what there is to scroll.
+        dom.window_globals.performScroll(window, to_x, to_y);
+        const after = layout_reads.viewportScrollPosition(document) orelse return .kept;
+        if (after.x != before.x or after.y != before.y) return .scrolled;
+    }
+    return lets.atItsEnd(x, y);
+}
+
+/// Longer than any page.
+const far = 1e9;
+
+/// How a scrolling box may be scrolled by its user, by the axis: one with
+/// `hidden` or `clip` is scrolled by script alone.
+const Lets = struct {
+    x: bool,
+    y: bool,
+    chains_x: bool,
+    chains_y: bool,
+    /// Where its next page is: its block direction.
+    block: enum { down, right, left },
+
+    /// Those of `style`, with the overflow `across` and `down`.
+    fn of(style: *const css.computed_style.ComputedStyle, across: css.style_values.Keyword, down: css.style_values.Keyword) Lets {
+        return .{
+            .x = across != .hidden and across != .clip,
+            .y = down != .hidden and down != .clip,
+            .chains_x = style.keyword(.overscroll_behavior_x) == .auto,
+            .chains_y = style.keyword(.overscroll_behavior_y) == .auto,
+            .block = switch (style.keyword(.writing_mode)) {
+                .vertical_lr, .sideways_lr => .right,
+                .vertical_rl, .sideways_rl => .left,
+                else => .down,
+            },
+        };
+    }
+
+    /// How far `way` is in a box that shows `width` by `height`.
+    fn distance(self: Lets, way: Way, width: f64, height: f64) struct { f64, f64 } {
+        return switch (way) {
             .turn => |turn| switch (turn.mode) {
                 0 => .{ turn.x, turn.y },
                 1 => .{ turn.x * line, turn.y * line },
                 else => .{ turn.x * width, turn.y * height },
             },
             .lines => |lines| .{ lines.x * line, lines.y * line },
-            .pages => |pages| switch (lets.block) {
+            .pages => |pages| switch (self.block) {
                 .down => .{ 0, pages * pageStep(height) },
                 .right => .{ pages * pageStep(width), 0 },
                 .left => .{ -pages * pageStep(width), 0 },
@@ -96,40 +183,17 @@ fn scroll(document: *Instance, way: Way) void {
             .start => .{ 0, -far },
             .end => .{ 0, far },
         };
-        const to_x = before.x + if (lets.x) x else 0;
-        const to_y = before.y + if (lets.y) y else 0;
-        if (to_x != before.x or to_y != before.y) {
-            // Clamped to what there is to scroll.
-            dom.window_globals.performScroll(window, to_x, to_y);
-            const after = layout_reads.viewportScrollPosition(current) orelse return;
-            if (after.x != before.x or after.y != before.y) return;
-        }
-        // Its end. CSS Overscroll Behavior 1 3: `contain` and `none` keep the
-        // scroll from the page around it.
-        if ((x != 0 and !lets.chains_x) or (y != 0 and !lets.chains_y)) return;
-        const container = focus.containerOf(current) orelse return;
-        const base = dom.instance_bridge.getNodeBase(container) orelse return;
-        current = (if (base.documentIsLive()) base.documentInstance() else null) orelse return;
     }
-}
 
-/// Longer than any page.
-const far = 1e9;
-
-/// How the viewport of a document may be scrolled by its user, by the axis.
-const Lets = struct {
-    x: bool,
-    y: bool,
-    chains_x: bool,
-    chains_y: bool,
-    /// Where its next page is: the block direction of the root element.
-    block: enum { down, right, left },
+    /// What becomes of a scroll by (`x`, `y`) that it has no room for.
+    fn atItsEnd(self: Lets, x: f64, y: f64) Outcome {
+        return if ((x != 0 and !self.chains_x) or (y != 0 and !self.chains_y)) .kept else .goes_on;
+    }
 };
 
-/// Its overflow is the root element's, or the body's where that is `visible`
-/// (CSS Overflow 3 3.3), and its overscroll behavior the root element's: a
-/// viewport with `hidden` or `clip` is scrolled by script alone. Null for a
-/// document with no root element.
+/// A viewport's overflow is the root element's, or the body's where that is
+/// `visible` (CSS Overflow 3 3.3), and its overscroll behavior the root
+/// element's. Null for a document with no root element.
 fn userScrolls(document: *Instance) ?Lets {
     const root = (interfaces.Document.get_documentElement(document) catch null) orelse return null;
     const held = (dom.style.computedStyle(root, null) catch return null) orelse return null;
@@ -143,15 +207,5 @@ fn userScrolls(document: *Instance) ?Lets {
             down = of_body.style.keyword(.overflow_y);
         }
     };
-    return .{
-        .x = across != .hidden and across != .clip,
-        .y = down != .hidden and down != .clip,
-        .chains_x = held.style.keyword(.overscroll_behavior_x) == .auto,
-        .chains_y = held.style.keyword(.overscroll_behavior_y) == .auto,
-        .block = switch (held.style.keyword(.writing_mode)) {
-            .vertical_lr, .sideways_lr => .right,
-            .vertical_rl, .sideways_rl => .left,
-            else => .down,
-        },
-    };
+    return .of(held.style, across, down);
 }

@@ -48,6 +48,8 @@ pub const Implementation = struct {
     set: *const fn (document: *runtime.Instance, state: State, element: ?*runtime.Instance) void,
     /// All three, in State order, in one read (the removing steps).
     get_all: *const fn (document: *runtime.Instance) [3]?*runtime.Instance,
+    /// Not Document's: what the layout of a document hears of (`install`).
+    moved: ?*const fn (document: *runtime.Instance, state: State, was: ?*runtime.Instance, is: ?*runtime.Instance) void = null,
 };
 
 // process-wide: immutable function pointers Document installs once at process start (crane.Process); they read only the document they are given, so one serves every Browser and thread
@@ -55,7 +57,10 @@ var implementation: Hook(?Implementation) = .init(null);
 
 /// Called by Document's installHooks, once, at process start (process_start.zig).
 pub fn install(impl: Implementation) void {
-    implementation.install(impl);
+    var whole = impl;
+    // A pointer, since the tests below are linked without the style engine.
+    whole.moved = &@import("style/designations.zig").pointed;
+    implementation.install(whole);
 }
 
 /// `document`'s element for `state`, while it is still in `document`
@@ -76,8 +81,11 @@ pub fn get(document: *runtime.Instance, state: State) ?*runtime.Instance {
 pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instance) void {
     const impl = implementation.get() orelse return;
     if (element) |e| markDesignation(document, e);
+    const moved = if (impl.moved != null and @import("style/designations.zig").isHeard(document)) impl.moved else null;
+    const was = if (moved != null) get(document, state) else null;
     impl.set(document, state, element);
-    // The styles that `:hover` and `:active` choose may be others now.
+    // The boxes that `:hover` and `:active` choose, and the styles, may be others now.
+    if (moved) |tell| tell(document, state, was, element);
     @import("update_the_rendering.zig").changed(document);
 }
 
