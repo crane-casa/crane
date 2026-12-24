@@ -310,7 +310,8 @@ const Pass = struct {
     /// A list that changed more than once is one report, which names no child
     /// (`Layout.invalidate`; GitHub #1125). So a child that went from here and
     /// came to such a list is asked for where it is now: its removal read alone
-    /// would take the box that the other list's report has made for it.
+    /// would take the box that the other list's report has made for it, and
+    /// leave the one it had here.
     fn planChildChanges(self: *Pass) Error!void {
         const reports = self.doc.reports.items;
         var any = false;
@@ -343,17 +344,25 @@ const Pass = struct {
         const alone = try self.scratch.alloc(bool, reports.len);
         for (reports, levels, alone) |report, level, *one| one.* = switch (report.reason) {
             .inserted, .removed => report.child.id != 0 and (changes.get(level) orelse 0) == 1 and (named.get(report.child.id) orelse 0) == 1 and
-                (report.reason == .inserted or !self.isListed(report.child)),
+                (report.reason == .inserted or !self.isUnderBox(report.child)),
             else => false,
         };
         self.alone = alone;
     }
 
-    /// Whether `node` is in the document's flat tree now.
-    fn isListed(self: *const Pass, node: LayoutNode) bool {
+    /// Whether a report of the batch may make boxes of `node` where it is now:
+    /// one of the nodes above it has a box, or passes its children to a level
+    /// that a box has. So it is in the document, and so it is under a parent
+    /// that left the document in the batch: that one's box stands until the
+    /// report of its leaving is read, and a report of its children read before
+    /// makes theirs, from the source as it is now.
+    fn isUnderBox(self: *Pass, node: LayoutNode) bool {
+        const tree = self.tree;
         var at = self.reader.parent(node);
-        while (at.id != 0 and at.id != self.document.id) at = self.reader.parent(at);
-        return at.id != 0;
+        while (at.id != 0) : (at = self.reader.parent(at)) {
+            if (at.id == self.document.id or tree.of(at) != null or tree.contents.contains(at.id)) return true;
+        }
+        return false;
     }
 
     /// The level an inserted child's boxes go into: its flat parent's (the
