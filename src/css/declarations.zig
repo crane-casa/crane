@@ -414,12 +414,14 @@ pub const DeclarationBlock = struct {
     /// (block_text.zig): its name in any case, its value as the page wrote it. The
     /// readers of values take either text; what is kept for read-back alone is kept
     /// as its tokens are written.
-    pub fn addWritten(self: *DeclarationBlock, options: properties.ParseOptions, written: BlockText.Declaration) Allocator.Error!void {
+    ///
+    /// `seen`, where the caller has it, says which longhands the block has, and is kept so (`Seen`).
+    pub fn addWritten(self: *DeclarationBlock, options: properties.ParseOptions, written: BlockText.Declaration, seen: ?*Seen) Allocator.Error!void {
         const name = written.name;
         if (std.mem.startsWith(u8, name, "--") or self.kind.context == .function) return self.addParsed(options, name, written.value, written.important);
         if (properties.lookup(name)) |property| {
             self.contentChanged();
-            return self.addSupported(options, property, written.value, written.important);
+            return self.addSupportedTo(options, property, written.value, written.important, seen);
         }
         // (A name longer than any of theirs is none.)
         if (!isSpecDeclarationName(name)) return;
@@ -451,18 +453,22 @@ pub const DeclarationBlock = struct {
     /// `addParsed` of a supported property's declaration, the block's content
     /// said to change.
     fn addSupported(self: *DeclarationBlock, options: properties.ParseOptions, property: properties.Property, value_text: []const u8, important: bool) Allocator.Error!void {
+        return self.addSupportedTo(options, property, value_text, important, null);
+    }
+
+    fn addSupportedTo(self: *DeclarationBlock, options: properties.ParseOptions, property: properties.Property, value_text: []const u8, important: bool, seen: ?*Seen) Allocator.Error!void {
         if (self.kind.context != .style and !self.kind.context.allows(property, important)) return;
         // A longhand's is one declaration, with no list of them.
         if (property == .longhand) {
             const value = try properties.parseLonghandDeclaration(options, property.longhand, value_text) orelse return;
-            return self.putParsed(property.longhand, value, important);
+            return self.putParsed(property.longhand, value, important, seen);
         }
         if (try plain_values.readSet(self.allocator, property.shorthand, value_text)) |set| {
             defer set.release();
             for (property.shorthand.longhands(), 0..) |l, i| {
                 const value = set.valueAt(l, i);
                 if (set.counted != 0) value.retain();
-                try self.putParsed(l, .{ .value = value }, important);
+                try self.putParsed(l, .{ .value = value }, important, seen);
             }
             return;
         }
@@ -473,19 +479,36 @@ pub const DeclarationBlock = struct {
         defer for (assignments.items[consumed..]) |a| a.value.release();
         for (assignments.items) |a| {
             consumed += 1;
-            try self.putParsed(a.longhand, a.value, important);
+            try self.putParsed(a.longhand, a.value, important, seen);
         }
     }
 
     /// `addParsed` of a longhand's parsed value, consumed.
-    fn putParsed(self: *DeclarationBlock, l: Longhand, value: Assigned, important: bool) Allocator.Error!void {
+    fn putParsed(self: *DeclarationBlock, l: Longhand, value: Assigned, important: bool, seen: ?*Seen) Allocator.Error!void {
         errdefer value.release();
-        if (self.indexOf(l)) |i| {
+        const known = if (seen) |longhands| known: {
+            const has = longhands.isSet(@backingInt(l));
+            longhands.set(@backingInt(l));
+            if (builtin.mode == .debug) invariant.assert(has or self.indexOf(l) == null, @src());
+            break :known has;
+        } else true;
+        if (known) if (self.indexOf(l)) |i| {
             if (self.entries.items[i].important() and !important) return value.release();
             var old = self.entries.orderedRemove(i);
             self.freeEntry(&old);
-        }
+        };
         try self.append(.{ .typed = .{ .longhand = l, .value = value, .important = important } });
+    }
+
+    /// Which longhands a block that is being read has, or had: a longhand that is new to it needs no look through the others. A `border` has seventeen,
+    /// and each was compared with all that stood before it.
+    pub const Seen = std.StaticBitSet(Longhand.count);
+
+    /// `Seen` of the block as it stands.
+    pub fn seenIn(self: *const DeclarationBlock) Seen {
+        var longhands: Seen = .empty;
+        for (self.entries.items) |*entry| if (entry.* == .typed) longhands.set(@backingInt(entry.typed.longhand));
+        return longhands;
     }
 
     fn setUnparsed(self: *DeclarationBlock, name: []const u8, value_text: []const u8, important: bool) Allocator.Error!void {

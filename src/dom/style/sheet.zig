@@ -187,7 +187,8 @@ pub const SheetRecord = struct {
         self.title = try allocator.dupe(u8, options.title);
         self.media_text = try allocator.dupe(u8, options.media);
         self.base_url = try allocator.dupe(u8, options.base_url);
-        if (options.location) |l| self.location = try allocator.dupe(u8, l);
+        // (Most sheets' address is their base URL: one text.)
+        if (options.location) |l| self.location = if (std.mem.eql(u8, l, options.base_url)) self.base_url else try allocator.dupe(u8, l);
         self.text = try allocator.dupe(u8, text);
         return self;
     }
@@ -195,9 +196,9 @@ pub const SheetRecord = struct {
     fn freeStrings(self: *SheetRecord) void {
         self.allocator.free(self.title);
         self.allocator.free(self.media_text);
-        self.allocator.free(self.base_url);
-        if (self.location) |l| self.allocator.free(l);
+        if (self.location) |l| if (l.ptr != self.base_url.ptr) self.allocator.free(l);
         self.location = null;
+        self.allocator.free(self.base_url);
         if (self.text) |t| self.allocator.free(t);
         self.text = null;
     }
@@ -353,9 +354,8 @@ pub const SheetRecord = struct {
     /// each resulting URL keeps its own reference independently of the sheet.
     pub fn resourceSource(self: *const SheetRecord, text: []const u8) Allocator.Error!?*css.style_values.ResourceSource {
         // Of a whole sheet only its functions are asked for: what they are costs its tokens, many times what one source does (GitHub #1042).
-        if (text.len > one_look) {
-            if (std.mem.indexOfScalar(u8, text, '(') == null) return null;
-        } else if (!@import("resource_loading.zig").mayHaveResources(text)) return null;
+        if (std.mem.indexOfScalar(u8, text, '(') == null) return null;
+        if (text.len <= one_look and !@import("resource_loading.zig").mayHaveResources(text)) return null;
         return try css.style_values.ResourceSource.create(self.allocator, .{
             .base_url = self.base_url,
             .referrer = self.location,
@@ -403,7 +403,7 @@ pub const SheetRecord = struct {
             for (slots.items) |slot| if (slot) |r| r.unref();
             slots.deinit(self.allocator);
         }
-        try rules_mod.parseSheet(.{ .parse = sourced }, self.text orelse "", &list, &slots);
+        const asks = try rules_mod.readSheet(.{ .parse = sourced }, self.text orelse "", &list, &slots);
         for (list.items) |r| r.parent_sheet = self;
         self.rules = list;
         self.import_slots = slots;
@@ -414,6 +414,7 @@ pub const SheetRecord = struct {
             if (self.text) |t| self.allocator.free(t);
             self.text = null;
         }
+        self.noteAsks(asks);
         return &self.rules.?;
     }
 
@@ -431,7 +432,7 @@ pub const SheetRecord = struct {
 
     /// CSSOM "set sheet's CSS rules to rules" (replace(), replaceSync()):
     /// the old rules lose their parent sheet.
-    pub fn setRules(self: *SheetRecord, new_rules: std.ArrayList(*Rule)) void {
+    pub fn setRules(self: *SheetRecord, new_rules: std.ArrayList(*Rule), asks: rules_mod.Asks) void {
         if (self.rules) |*list| {
             for (list.items) |r| {
                 @import("font_loading.zig").disconnectRule(r);
@@ -444,7 +445,16 @@ pub const SheetRecord = struct {
         self.text = null;
         for (new_rules.items) |r| r.parent_sheet = self;
         self.rules = new_rules;
-        self.changed();
+        self.noteAsks(asks);
+        self.tellOfChange();
+    }
+
+    /// Every rule of the sheet is new, and `asks` is what they said when they were made. (While its text is kept that is asked first, and an
+    /// @import's sheet comes later: `mayLoad`.)
+    fn noteAsks(self: *SheetRecord, asks: rules_mod.Asks) void {
+        const certain = self.text == null and self.import_slots.items.len == 0;
+        self.loads_nothing = certain and !asks.loads;
+        self.animates_nothing = certain and !asks.animates;
     }
 
     fn dropCompiled(self: *SheetRecord) void {

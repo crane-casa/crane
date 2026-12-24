@@ -1804,6 +1804,25 @@ pub fn parseSheet(options: BuildOptions, text: []const u8, out: *std.ArrayList(*
     return @import("sheet_text.zig").sheet(&builder, text);
 }
 
+/// What the rules of a sheet ask of the page.
+pub const Asks = struct {
+    /// One may load a resource (resource_loading.ruleMayHaveResources).
+    loads: bool = false,
+    /// One declares a transition or an animation (engine.ruleDeclaresAnimations).
+    animates: bool = false,
+};
+
+/// `parseSheet`, and what the rules ask of the page: each is asked when it is made and at hand. Asked when all of a sheet of a thousand were made, they
+/// came back from memory for it, twice: a tenth of the time that their parse took (GitHub #1042).
+pub fn readSheet(options: BuildOptions, text: []const u8, out: *std.ArrayList(*Rule), imports: ?*std.ArrayList(?*Rule)) Allocator.Error!Asks {
+    var builder: SheetBuilder = .init(options, out, imports);
+    defer builder.deinit();
+    var asks: Asks = .{};
+    builder.asks = &asks;
+    try @import("sheet_text.zig").sheet(&builder, text);
+    return asks;
+}
+
 /// `parseSheet` with source ranges: the syntax rules each kept rule was
 /// built from, and their source, go to `options.source_sink` as the rules
 /// are built; the text's comments are returned (owned by the caller). What
@@ -1828,6 +1847,8 @@ pub const SheetBuilder = struct {
     imports: ?*std.ArrayList(?*Rule),
     position: Position = .imports_allowed,
     import_count: u16 = 0,
+    /// Where it is kept what the rules ask of the page (`readSheet`).
+    asks: ?*Asks = null,
 
     pub fn init(options: BuildOptions, out: *std.ArrayList(*Rule), imports: ?*std.ArrayList(?*Rule)) SheetBuilder {
         // A complete sheet supplies its OWN bindings, including on replaceSync.
@@ -1892,6 +1913,9 @@ pub const SheetBuilder = struct {
             rule.unref();
             return err;
         };
+        const asks = self.asks orelse return;
+        if (!asks.loads) asks.loads = @import("resource_loading.zig").ruleMayHaveResources(rule);
+        if (!asks.animates) asks.animates = @import("engine.zig").ruleDeclaresAnimations(rule);
     }
 };
 

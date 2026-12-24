@@ -296,7 +296,7 @@ pub fn replaceRules(object: *runtime.Instance, record: *SheetRecord, text: []con
         for (new_rules.items) |r| r.unref();
         new_rules.deinit(record.allocator);
     }
-    try rules_mod.parseSheet(.{ .parse = context.options() }, text, &new_rules, null);
+    const asks = try rules_mod.readSheet(.{ .parse = context.options() }, text, &new_rules, null);
     var i: usize = 0;
     while (i < new_rules.items.len) {
         if (new_rules.items[i].kind() == .import) {
@@ -309,9 +309,12 @@ pub fn replaceRules(object: *runtime.Instance, record: *SheetRecord, text: []con
     // data, with no parent).
     const old = try record.rulesOf(object);
     for (old.items) |r| objects.ruleRemoved(r);
-    record.setRules(new_rules);
+    record.setRules(new_rules, asks);
     if (inspector_probes.titlesObserved()) {
         record.text = record.allocator.dupe(u8, text) catch null;
+        // (Its text says more than its rules: one that CSS dropped may name a resource.)
+        record.loads_nothing = false;
+        record.animates_nothing = false;
     }
 }
 

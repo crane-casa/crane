@@ -56,9 +56,8 @@ pub fn call_constructor(ctx: runtime.Context, options: webidl.Opt(dictionaries.C
     const allocator = ctx.allocator;
     const init: dictionaries.CSSStyleSheetInit = if (options.wasPassed()) options.getValue() else .{};
     const document = dom.style.objects.associatedDocument(ctx) orelse return error.NotSupportedError;
-    // 2.
-    const location = try interfaces.Node.get_baseURI(document);
-    defer document.ctx.allocator.free(location);
+    // 2. (BORROWED: nothing here changes the document's base URL.)
+    const location = dom.document_internals.documentBaseURL(document) orelse return error.InvalidStateError;
     // 3.
     var base: []const u8 = location;
     var parsed_base: ?[]const u8 = null;

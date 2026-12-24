@@ -106,6 +106,8 @@ const Reader = struct {
     depth: usize,
     /// `declared`'s first memory: most rules have fewer.
     room: [12]Entry,
+    /// The longhands in `declared` while a rule's own are read.
+    seen: DeclarationBlock.Seen,
 
     const Read = union(enum) {
         rule: struct { rule: *Rule, end: usize },
@@ -121,6 +123,7 @@ const Reader = struct {
         self.tokens = .init(allocator, text);
         self.depth = 0;
         self.declared = .initIn(allocator, &self.room);
+        self.seen = .empty;
     }
 
     fn end(self: *Reader) void {
@@ -151,8 +154,9 @@ const Reader = struct {
         // What comes behind the declarations, when the tokens had to say what it is.
         var found: ?Tokens.Item = null;
         defer if (found) |*item| item.free(self.tokens.parser.allocator);
+        self.seen = .empty;
         const more = while (true) switch (inside.next()) {
-            .declaration => |written| try self.declared.addWritten(options.parse, written),
+            .declaration => |written| try self.declared.addWritten(options.parse, written, &self.seen),
             .end => {
                 inside.at += 1;
                 break false;
@@ -164,6 +168,7 @@ const Reader = struct {
                     .declaration => |declaration| {
                         defer item.free(self.tokens.parser.allocator);
                         try self.declared.appendDeclarations(options.parse, &.{declaration});
+                        self.seen = self.declared.seenIn();
                     },
                     .nothing => {},
                     .end => {
@@ -286,7 +291,7 @@ const Reader = struct {
                 .declaration => |written| {
                     // (Kept until the run ends, but for those of a run that goes on.)
                     const block = if (rules.runThatGoesOn(parent)) |rule| rule.block().? else &self.declared;
-                    try block.addWritten(options.parse, written);
+                    try block.addWritten(options.parse, written, null);
                     continue;
                 },
                 .end => {
