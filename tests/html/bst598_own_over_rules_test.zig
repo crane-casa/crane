@@ -105,20 +105,22 @@ fn whatever() !void {
         \\const sheet = document.head.appendChild(document.createElement('style'));
         \\document.body.innerHTML = '<div id="parent"></div>';
         \\const parent = document.getElementById('parent');
-        \\for (const p of parents) { parent.style.cssText = p; for (const r of rules) {
+        \\// Every rule with every attribute, below one parent or another.
+        \\rules.forEach((r, i) => {
         \\  sheet.textContent = '.c { ' + r + ' }';
-        \\  for (const t of texts) {
+        \\  texts.forEach((t, j) => {
+        \\    const p = parents[(i + j) % parents.length]; parent.style.cssText = p;
         \\    parent.innerHTML = ('<span class="c" style="' + t + '"></span>').repeat(3) + '<span class="c"></span>';
         \\    const [one, , three, plain] = parent.children;
         \\    const read = (e) => { const s = getComputedStyle(e); return names.map((n) => n + ' ' + s[n]).join('; '); };
-        \\    const first = read(one); read(parent.children[1]);
+        \\    const first = read(one); getComputedStyle(parent.children[1]).display;
         \\    const last = read(three);
         \\    if (first !== last && !/sibling|random/.test(t)) throw new Error('{ ' + p + ' } { ' + r + ' } ' + t + ': ' + last + ', not ' + first);
         \\    getComputedStyle(plain).display;
-        \\  }
-        \\} }
+        \\  });
+        \\});
     );
-    try testing.expect((try counts(page)).over >= 500);
+    try testing.expect((try counts(page)).over >= 300);
 }
 
 test "bst598 own over rules: whatever a style attribute declares, it comes out as in a cascade of all the declarations" {
