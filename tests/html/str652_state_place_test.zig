@@ -35,9 +35,10 @@ const body =
     \\<div id=outer><div id=button class=row>button</div><input id=field class=row style="top: 30px"><div id=target class=row style="top: 60px">target</div>
     \\<label id=label for=check class=row style="top: 90px">label</label><input type=checkbox id=check class=row style="top: 120px"><div id=sub>sub</div></div>
     \\<div id=under></div><div id=away class=row style="top: 200px">away</div><div id=pop popover style="inset: auto; left: 0; top: 230px">pop <i id=inner>inner</i></div>
+    \\<div id=far class=row style="top: 260px"><label id=second for=check>far</label></div>
 ;
 
-const Action = enum { hover_button, hover_label, hover_away, press_button, press_label, remove_label, let_go, focus_field, blur, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
+const Action = enum { hover_button, hover_label, hover_away, press_button, press_label, remove_label, hover_second, press_second, remove_second, let_go, focus_field, blur, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
 
 const Hand = struct {
     page: helpers.Page,
@@ -63,6 +64,12 @@ const Hand = struct {
                 user_input.pointerDown(&self.mouse, 0, .{});
             },
             .remove_label => try self.page.run("label.remove()"),
+            .hover_second => try self.over("second"),
+            .press_second => {
+                try self.over("second");
+                user_input.pointerDown(&self.mouse, 0, .{});
+            },
+            .remove_second => try self.page.run("second.remove()"),
             .press_field => {
                 try self.over("field");
                 user_input.pointerDown(&self.mouse, 0, .{});
@@ -127,6 +134,9 @@ test "the states that go with a hover show their boxes: a press's, and a label's
 test "a label that leaves the page takes the hover and the press from its control" {
     try inPages(&.{"#check:hover ~ #sub"}, &.{ .{ .hover_label, true }, .{ .remove_label, false }, .{ .hover_away, false } });
     try inPages(&.{"#check:active ~ #sub"}, &.{ .{ .press_label, true }, .{ .remove_label, false }, .{ .let_go, false } });
+    // One that is far from its control, so that nothing beside that is laid out for its removal.
+    try inPages(&.{"#check:hover ~ #sub"}, &.{ .{ .hover_second, true }, .{ .remove_second, false }, .{ .hover_away, false } });
+    try inPages(&.{"#check:active ~ #sub"}, &.{ .{ .press_second, true }, .{ .remove_second, false }, .{ .let_go, false } });
 }
 
 test "what the focus shows is at its place at once" {
