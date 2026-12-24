@@ -191,6 +191,13 @@ pub const Counts = union(enum) {
     record: struct { tool: *std.Build.Step.Compile },
 };
 
+/// The name of `target` among the counted profiles: `<architecture>-<system>`.
+/// The programs of two targets with one name have the same functions, but for
+/// what the compiler makes of them on another processor of the kind.
+pub fn countedName(b: *std.Build, target: std.Target) []const u8 {
+    return b.fmt("{t}-{t}", .{ target.cpu.arch, target.os.tag });
+}
+
 /// What `optimizeAtLink` makes.
 pub const Optimized = struct {
     /// The machine code, in `link_time_parts` objects.

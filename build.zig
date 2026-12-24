@@ -6805,8 +6805,7 @@ pub fn build(b: *std.Build) void {
         record.addPrefixedArtifactArg("--program=", recording.exe);
         record.addPrefixedFileArg("--functions=", recording.functions);
         record.addPrefixedArtifactArg("--fw-matrix=", fw_matrix_exe);
-        const name = b.fmt("{t}-{t}", .{ target.result.cpu.arch, target.result.os.tag });
-        record.addArgs(&.{ b.fmt("--target={s}", .{name}), "--pages=tests/profile", "--wpt=tests/wpt" });
+        record.addArgs(&.{ b.fmt("--target={s}", .{kit_build.countedName(b, target.result)}), "--pages=tests/profile", "--wpt=tests/wpt" });
         record.addPassthruArgs();
         b.step("record-profile", "Record a counted profile: the training pages run in the recording program (-- --commit=<this tree's> --out=<file> --work=<a directory of this run's> --frameworks-dir=<the framework matrix's> [--at-once=<n>]; docs/releasing.md, \"The counted profile\")").dependOn(&record.step);
     }
@@ -9233,7 +9232,7 @@ fn releaseCounts(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Targe
     if (!modes.counted_profile or modes.linkTimeOptimization(kit_build.linkTimeOptimization(target)) == null)
         return .{ .none, "only a program that is optimized as one at its link can have one" };
     if (!std.mem.eql(u8, said, "pinned")) return .{ .{ .profile = .{ .file = .{ .cwd_relative = said }, .tool = tool } }, "" };
-    const name = b.fmt("{t}-{t}", .{ target.cpu.arch, target.os.tag });
+    const name = kit_build.countedName(b, target);
     for (counted_targets) |counted| if (std.mem.eql(u8, counted, name)) {
         // Null once: the package is fetched, and the build configured again.
         const package = b.lazyDependency("counted_profile", .{}) orelse return .{ .none, "its package has yet to be fetched" };
@@ -9349,9 +9348,8 @@ const CountedFixture = struct {
 /// what that counted, and once more after an edit. Null where no program is
 /// optimized as one at its link, and where the target's programs run elsewhere.
 fn countedFixture(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Build.ResolvedTarget) ?CountedFixture {
-    const host = b.graph.host.result;
     if (kit_build.linkTimeOptimization(target.result) == null) return null;
-    if (target.result.cpu.arch != host.cpu.arch or target.result.os.tag != host.os.tag) return null;
+    if (!std.mem.eql(u8, kit_build.countedName(b, target.result), kit_build.countedName(b, b.graph.host.result))) return null;
 
     const Made = struct { exe: *std.Build.Step.Compile, optimized: kit_build.Optimized };
     const make = struct {
