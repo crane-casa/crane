@@ -26,10 +26,11 @@ const TestTask = struct {
 };
 
 test "evt657: the next one of a rank is the oldest of its highest priority, whatever moved, left or joined before" {
-    var tasks: ScheduledTasks = .init(testing.allocator);
-    defer tasks.deinit();
     var told: std.ArrayListUnmanaged(u32) = .empty;
     defer told.deinit(testing.allocator);
+    // (Behind what it writes down: what still waits is dropped when it ends.)
+    var tasks: ScheduledTasks = .init(testing.allocator);
+    defer tasks.deinit();
     try told.ensureTotalCapacity(testing.allocator, 4000);
     var random_state: std.Random.DefaultPrng = .init(testing.random_seed);
     const random = random_state.random();
@@ -79,10 +80,11 @@ test "evt657: the next one of a rank is the oldest of its highest priority, what
 }
 
 test "evt657: one whose document is not fully active is no next one until it is, and one of a document that goes is dropped" {
-    var tasks: ScheduledTasks = .init(testing.allocator);
-    defer tasks.deinit();
     var told: std.ArrayListUnmanaged(u32) = .empty;
     defer told.deinit(testing.allocator);
+    // (Behind what it writes down: what still waits is dropped when it ends.)
+    var tasks: ScheduledTasks = .init(testing.allocator);
+    defer tasks.deinit();
     try told.ensureTotalCapacity(testing.allocator, 100);
     var documents: [2]u8 = undefined;
     var all: [6]TestTask = undefined;
