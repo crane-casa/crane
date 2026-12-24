@@ -416,16 +416,23 @@ pub fn layoutDocument(ctx: *Context) Allocator.Error!void {
 pub fn layoutRoot(ctx: *Context) Allocator.Error!void {
     const tree = ctx.tree;
     const root = tree.root;
+    // One that is absolutely positioned is placed as any such box is (`layoutPositioned`), in the
+    // same containing block (CSS 2 10.1): by its insets, else as wide as what it holds.
+    if (tree.get(root).out_of_flow.isPositioned()) return recordStatic(ctx, root, .{ .origin_box = box_tree.none, .x = 0, .y = 0 });
     const available: Available = .{ .width = ctx.viewport.width, .height = ctx.viewport.height, .quirk_height = ctx.viewport.height };
     _ = try layoutBlockLevel(ctx, root, available, .normal);
     const box = tree.get(root);
     // The root's margins do not collapse (8.3.1).
     box.x = box.margin[left];
     box.y = box.margin[top];
-    // Whether a body's overflow is the viewport's is read from the root and
-    // its children (fragments.propagatesToViewport), and a body's extent
-    // reads that: asked again after a layout of the root.
-    var it = tree.children(root);
+    rootLaidOut(tree);
+}
+
+/// Whether a body's overflow is the viewport's is read from the root and
+/// its children (fragments.propagatesToViewport), and a body's extent
+/// reads that: asked again after a layout of the root.
+fn rootLaidOut(tree: *Tree) void {
+    var it = tree.children(tree.root);
     while (it.next()) |child| tree.invalidateOverflow(child);
 }
 
@@ -759,7 +766,8 @@ fn quirkFill(ctx: *const Context, index: Index, available: Available) ?f64 {
 /// Quirks Mode 3.6's size for the root `box`, when it applies.
 fn rootFill(ctx: *const Context, box: *const Box) ?f64 {
     if (ctx.quirks != .quirks or box.html_role != .root) return null;
-    if (box.style.height.kind != .auto or box.style.writing_mode != .horizontal_tb) return null;
+    // Nor one that is absolutely positioned (Chrome 160).
+    if (box.style.height.kind != .auto or box.style.writing_mode != .horizontal_tb or box.out_of_flow.isPositioned()) return null;
     return ctx.viewport.height - box.margin[top] - box.margin[bottom];
 }
 
@@ -1283,7 +1291,7 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     placed.x = x - frame_x;
     placed.y = y - frame_y;
     const moved = old[0] != placed.x or old[1] != placed.y or old[2] != placed.width or old[3] != placed.height;
-    if (moved or !placed.flags.overflow_valid) if (placed.parent != box_tree.none) tree.invalidateOverflow(placed.parent);
+    if (moved or !placed.flags.overflow_valid) if (placed.parent != box_tree.none) tree.invalidateOverflow(placed.parent) else rootLaidOut(tree);
 }
 
 /// The font of a box's text: text_metrics' face for its style.
