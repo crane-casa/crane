@@ -17,7 +17,7 @@ stopped the same build.
 
 **Fix**:
 1. Keep the answer only where it was asked of the rules (`SheetRecord.keepsAnswers`, src/dom/style/sheet.zig).
-2. Make the look at the text say "maybe" for what stands for more than its name: `all` (`textMentionsAnimation`; css.block_text.mayAnimate).
+2. Make the look at the text say "maybe" for what stands for more than its name: `all` (css.block_text.mayAnimate, which both are asked now).
 3. Where a rule is read late and the text has to answer for it (GitHub #1080), a Debug build reads the rule beside it and holds the text's answer to it,
    at each rule of each sheet (`Reader.checkLater`, src/dom/style/sheet_text.zig).
 4. The tests ask first and parse then: the order that a page has, and that a test which parses at once never meets.
