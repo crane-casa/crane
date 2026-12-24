@@ -5862,16 +5862,17 @@ pub fn build(b: *std.Build) void {
     const crane_release_step = b.step("crane-release", "Build Crane release CLI (ReleaseSafe, debug symbols preserved, static libs, CDP+MCP enabled; zig-out/bin/crane and crane.modes)");
     crane_release_step.dependOn(&install_crane_release.step);
     // How much of the counted profile the program still has, or that it has
-    // none: each release build says it, and the named step fails when it is too
-    // little.
+    // none: each release build says it, and that it is too little; the named
+    // step fails then.
     const check_counted_step = b.step("check-counted-profile", "Fail when too much of Crane has changed since the counted profile was recorded (docs/releasing.md, \"The counted profile\")");
     const counted_report = crane_release.counted orelse b.addWriteFiles().add("crane.counted", b.fmt("no counted profile: {s}\n", .{if (why_uncounted.len > 0) why_uncounted else "a counting console has none"}));
-    for ([_]struct { *std.Build.Step, []const u8 }{ .{ crane_release_step, "--least=0" }, .{ check_counted_step, b.fmt("--least={d}", .{least_counted_percent}) } }) |asked| {
-        const step, const least = asked;
+    for ([_]struct { *std.Build.Step, []const []const u8 }{ .{ crane_release_step, &.{"--warn=true"} }, .{ check_counted_step, &.{} } }) |asked| {
+        const step, const how = asked;
         const check = b.addRunArtifact(counted_profile_tool);
         check.addArg("check");
         check.addFileArg(counted_report);
-        check.addArg(least);
+        check.addArg(b.fmt("--least={d}", .{least_counted_percent}));
+        check.addArgs(how);
         check.has_side_effects = true;
         step.dependOn(&check.step);
     }
@@ -9230,8 +9231,9 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
 }
 
 /// A counted profile is recorded again once a program has less of its counts
-/// than this, in percent (`check-counted-profile`).
-const least_counted_percent = 90;
+/// than this, in percent (`check-counted-profile`). A day's changes take about
+/// ten, and with them an eighth of what the profile gives (GitHub #790).
+const least_counted_percent = 75;
 
 /// The targets that build.zig.zon's package `counted_profile` has a profile of:
 /// `<target>.profile`, recorded on that target.

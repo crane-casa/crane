@@ -25,8 +25,9 @@
 //!       its counter, and the names of the program's functions are written.
 //!       With --taken the program is a Mach-O one (`Unread`): the linker is
 //!       told what those libraries take from it (taken_symbols.zig)
-//!   counted_profile check <report> --least=<percent>
-//!       exit 1 when less of the profile than that still fits: record it again
+//!   counted_profile check <report> --least=<percent> [--warn=true]
+//!       says the report, and that the profile is to be recorded again when
+//!       less than that of it still fits: exit 1 then, or with --warn 0
 //!   counted_profile record --program=<recording program> --functions=<names>
 //!                          --target=<name> --commit=<sha> --out=<file> --work=<directory>
 //!                          --pages=<tests/profile> --wpt=<tests/wpt> --fw-matrix=<tool>
@@ -995,16 +996,23 @@ fn reportedPercent(report: []const u8) ?f64 {
     return std.fmt.parseFloat(f64, report[0..end]) catch null;
 }
 
+/// What a report says of the profile's age. Without a profile the build writes
+/// why there is none (build.zig).
+const Age = enum { fits, too_old, no_profile };
+
+fn ageOf(report: []const u8, least: f64) Age {
+    const percent = reportedPercent(report) orelse return .no_profile;
+    return if (percent >= least) .fits else .too_old;
+}
+
 fn runCheck(arena: Allocator, io: Io, args: []const []const u8) !u8 {
     if (args.len == 0) fail("check: name the report", .{});
     const report = read(arena, io, args[0]);
     const least = std.fmt.parseFloat(f64, need(args, "least")) catch fail("--least=: a number", .{});
     std.debug.print("counted_profile: {s}", .{report});
-    // Without a profile the build writes why there is none (build.zig).
-    const percent = reportedPercent(report) orelse return if (least == 0) 0 else 1;
-    if (percent >= least) return 0;
-    std.debug.print("counted_profile: less than {d} percent: too much of Crane has changed since the profile was recorded. Record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
-    return 1;
+    const age = ageOf(report, least);
+    if (age == .too_old) std.debug.print("counted_profile: LESS THAN {d} PERCENT: too much of Crane has changed since the profile was recorded. Record it again (docs/releasing.md, \"The counted profile\").\n", .{least});
+    return if (age == .fits or option(args, "warn") != null) 0 else 1;
 }
 
 // ----------------------------------------------------------------------------
@@ -1353,4 +1361,7 @@ test "a report says its share, and another text says none" {
     try testing.expectEqual(98.7, reportedPercent(text).?);
     try testing.expect(std.mem.endsWith(u8, text, "\nthe most of the others, in percent of all counts:\n  1.30  gone\n"));
     try testing.expectEqual(null, reportedPercent("no such report\n"));
+    try testing.expectEqual(.fits, ageOf(text, 98.7));
+    try testing.expectEqual(.too_old, ageOf(text, 99));
+    try testing.expectEqual(.no_profile, ageOf("no counted profile: -Dcounted-profile=none\n", 0));
 }
