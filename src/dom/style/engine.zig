@@ -4666,7 +4666,9 @@ const CarryCheck = if (builtin.mode == .debug) struct {
         if (self.root) |root| res.takeRootMetrics(root);
         // One that its own focus or DevTools gives other rules is resolved again.
         if (forcedStartingStyle(element) or state.cached.?.deps.was_focused != res.isFocused(element, node)) return;
-        var reads: selector_matching.StateReads = .{};
+        // Every rule is matched here, those that the update's ancestor filter
+        // rejected too: what they read, the style does not hang on.
+        var reads: selector_matching.StateReads = .{ .checks = true };
         var scratch: KeyScratch = undefined;
         collectMatchedWith(false, &scratch, &res, element, node, state, pseudo, &reads) catch return;
         // SVG's animated values are above the cascade that is run here.
