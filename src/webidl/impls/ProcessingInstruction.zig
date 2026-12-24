@@ -64,7 +64,7 @@ pub const InternalState = struct {
     pub fn deinit(self: *InternalState, instance: *runtime.Instance) void {
         style_sheet_loading.elementGone(instance, self.load);
         self.load = .none;
-        removeSheet(instance, self);
+        removeSheet(self);
         if (self.target.len > 0) self.allocator.free(self.target);
         self.target = "";
         if (self.attributes) |attributes| {
@@ -254,7 +254,7 @@ fn updateStyleSheet(instance: *runtime.Instance) void {
     const previous_load = internal.load;
     internal.load = .none;
     defer if (!previous_load.isNone()) style_sheet_loading.cancel(instance, previous_load);
-    removeSheet(instance, internal);
+    removeSheet(internal);
     if (!internal.in_prolog or !std.mem.eql(u8, internal.target, "xml-stylesheet")) return;
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
     if ((interfaces.Document.get_defaultView(document) catch null) == null) return;
@@ -298,7 +298,7 @@ fn sheetArrived(instance: *runtime.Instance, text: []const u8, url: []const u8, 
     defer attributes.deinit();
     attributes.parse(dom.character_data.dataOf(instance) orelse "") catch return;
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
-    removeSheet(instance, internal);
+    removeSheet(internal);
     const record = dom.style.SheetRecord.create(instance.ctx.allocator, text, .{
         .owner_node = instance,
         .title = attributes.get("title") orelse "",
@@ -315,7 +315,7 @@ fn sheetArrived(instance: *runtime.Instance, text: []const u8, url: []const u8, 
     if (dom.style.engine.engineOf(document)) |style_engine| style_engine.addOwner(document, record) catch {};
 }
 
-fn removeSheet(instance: *runtime.Instance, internal: *InternalState) void {
+fn removeSheet(internal: *InternalState) void {
     const record = internal.sheet orelse return;
     internal.sheet = null;
     if (internal.sheet_document) |document| {
@@ -325,7 +325,6 @@ fn removeSheet(instance: *runtime.Instance, internal: *InternalState) void {
     }
     internal.sheet_document = null;
     record.detach();
-    dom.style.objects.ownerReleased(instance);
     record.unref();
 }
 

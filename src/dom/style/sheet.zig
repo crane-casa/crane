@@ -60,6 +60,7 @@ const MediaQueryList = css.media_queries.MediaQueryList;
 const MediaValues = css.media_queries.MediaValues;
 pub const Rule = rules_mod.Rule;
 pub const ObjectLink = rules_mod.ObjectLink;
+const objects = @import("objects.zig");
 
 /// What a sheet is parsed with, captured when it is created.
 pub const ParseMode = struct {
@@ -161,6 +162,12 @@ pub const SheetRecord = struct {
     contents_version: u64 = 1,
     /// The CSSStyleSheet object made for this sheet.
     object: ObjectLink = .{},
+    /// A walk names that object's wrapper to the collector (objects.zig `View.enterSheet`).
+    object_is_named: bool = false,
+    /// The object that lists its rules, `cssRules` (objects.zig `sheetRules`).
+    list: ?*objects.View = null,
+    /// The objects of its rules, with that one, that live, in no order: each holds the sheet.
+    views: std.ArrayList(*objects.View) = .empty,
     /// The number DevTools names this sheet by (its CSS.StyleSheetId,
     /// "style-sheet-<process>-<n>": src/devtools/style_sheet_ids.zig), given
     /// the first time DevTools names it; 0 until then. Blink keeps it in a
@@ -246,6 +253,9 @@ pub const SheetRecord = struct {
         self.refs -= 1;
         if (self.refs > 0) return;
         self.dropCompiled();
+        // (Each object of the sheet's held it.)
+        invariant.assert(self.views.items.len == 0 and self.list == null, @src());
+        self.views.deinit(self.allocator);
         for (self.import_slots.items) |slot| if (slot) |r| r.unref();
         self.import_slots.deinit(self.allocator);
         if (self.rules) |*list| {

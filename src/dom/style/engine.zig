@@ -349,6 +349,10 @@ pub const StyleEngine = struct {
     /// until `orderOwners` sorts it - once, at the next read of the list.
     /// A byte of the tail padding, as the two above.
     owners_unordered: bool = false,
+    /// Script asked for the object of an owner's sheet (objects.zig
+    /// `sheetObject`): the document's walk names those that live. Never
+    /// cleared. A byte of the tail padding, as the three above.
+    names_sheet_objects: bool = false,
 
     /// What `rare` holds.
     pub const Rare = struct {
@@ -1183,6 +1187,13 @@ pub const StyleEngine = struct {
             try self.changePreferredStyleSheetSetName(document, record.title);
         const current = if (self.rare) |rare| rare.preferred_set_name orelse "" else "";
         record.disabled = record.title.len != 0 and !std.mem.eql(u8, record.title, current);
+    }
+
+    /// The collector reached the document (runtime.VTable.trace_held_nodes): the objects that script got of its elements' sheets are kept. Reads
+    /// only, in the collector's atomic pause.
+    pub fn traceSheetObjects(self: *const StyleEngine, tracer: *script_engine.Tracer) void {
+        if (!self.names_sheet_objects) return;
+        for (self.owners.items) |owner| @import("objects.zig").traceSheet(owner.record, tracer);
     }
 
     /// `record`'s owner lets it go: it is no sheet of `document`, whose

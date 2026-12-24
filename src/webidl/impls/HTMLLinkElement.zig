@@ -179,7 +179,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
         style_sheet_loading.elementGone(instance, internal.load);
-        removeSheet(instance, internal);
+        removeSheet(internal);
         // Erase borrowed render-blocking membership before this element's
         // identity can end.
         dom_module.document_rendering.unblock(instance);
@@ -218,7 +218,7 @@ fn fetchAndProcess(element: *runtime.Instance) void {
     // A link that no longer creates a stylesheet link loses its sheet; one
     // that fetches again keeps it until the new one arrives (the stylesheet
     // link type's "process the linked resource" step 3).
-    if (!createsStyleSheetLink(element)) removeSheet(element, internal);
+    if (!createsStyleSheetLink(element)) removeSheet(internal);
     // "Browsing-context connected": connected, and its document has a
     // browsing context.
     if (!(interfaces.Node.get_isConnected(element) catch false)) return;
@@ -487,7 +487,7 @@ fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     unblockExpect(instance);
     // No longer connected: the link no longer contributes to styling, and
     // its sheet goes.
-    removeSheet(instance, internal);
+    removeSheet(internal);
     if (internal.load.isNone()) return true;
     const load = internal.load;
     internal.load = .none;
@@ -520,7 +520,7 @@ fn createsStyleSheetLink(element: *runtime.Instance) bool {
 fn sheetArrived(element: *runtime.Instance, text: []const u8, url: []const u8, origin_clean: bool) void {
     const internal = getInternal(element) orelse return;
     if (!createsStyleSheetLink(element)) return;
-    removeSheet(element, internal);
+    removeSheet(internal);
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     var root = instance_bridge.getNodeBase(element);
     while (root) |r| : (root = r.parent_node) if (r.parent_node == null) break;
@@ -545,7 +545,7 @@ fn sheetArrived(element: *runtime.Instance, text: []const u8, url: []const u8, o
 }
 
 /// CSSOM "remove a CSS style sheet" of the element's sheet, if it has one.
-fn removeSheet(element: *runtime.Instance, internal: *InternalState) void {
+fn removeSheet(internal: *InternalState) void {
     const record = internal.sheet orelse return;
     internal.sheet = null;
     if (internal.sheet_document) |document| {
@@ -554,11 +554,9 @@ fn removeSheet(element: *runtime.Instance, internal: *InternalState) void {
         }
     }
     internal.sheet_document = null;
-    // CSSOM "remove a CSS style sheet" step 2: its owner node goes; the
-    // element no longer keeps the sheet's object, which script may still
-    // hold (and with it the sheet).
+    // CSSOM "remove a CSS style sheet" step 2: its owner node goes. Script
+    // may still hold the sheet's object, and that the sheet.
     record.detach();
-    dom_module.style.objects.ownerReleased(element);
     record.unref();
 }
 

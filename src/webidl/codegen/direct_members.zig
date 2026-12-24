@@ -391,6 +391,7 @@ pub const entries = [_]Entry{
     of("Performance", &.{ "now", "timeOrigin" }) ++
     of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{ "encode", "encodeInto" }) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++
     of("MediaQueryList", &.{ "media", "matches" }) ++
+    of("CSSStyleSheet", &.{ "cssRules", "rules" }) ++ of("CSSRuleList", &.{ "length", "item" }) ++ of("CSSRule", &.{ "type", "parentRule", "parentStyleSheet" }) ++ of("CSSStyleRule", &.{ "selectorText", "style" }) ++
     of("Location", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
     of("Navigator", &.{"maxTouchPoints"}) ++
     of("NavigatorCookies", &.{"cookieEnabled"}) ++
@@ -598,7 +599,7 @@ const result_types = [_][]const u8{
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
 /// The direct member of an operation that returns a union returns an object of it.
-const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
+const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "CSSRule", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -687,7 +688,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (listOf(op.idlType)) |item| for (listed_types) |name| if (std.mem.eql(u8, name, item))
         return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
-    return "its result is not a boolean, an `unsigned short`, a string, a list of strings, of targets or of records, a node, a NodeList, an HTMLCollection or nothing";
+    return "its result is not a boolean, an `unsigned short`, a string, a list of strings, of targets or of records, a node, a style rule, a NodeList, an HTMLCollection or nothing";
 }
 
 /// Whether `op` is EventTarget's `boolean dispatchEvent(Event event)` (DOM 2.7). The one direct member that runs script: it is
@@ -895,8 +896,8 @@ fn refusalOf(entry: Entry, own_attributes: []const types.Attribute, every_operat
     for (own_attributes) |attr| {
         if (attr.mixin != null or !std.mem.eql(u8, attr.name, member)) continue;
         if (entry.setter) return setterRefusal(attr);
-        // [SameObject] asks for a step where codegen caches the child. A node the object holds is cached nowhere.
-        if (same_object_children.isHeldNode(entry.definer, member)) return typeRefusal(types_of.returnType(attr));
+        // [SameObject] asks for a step where codegen caches the child. A node the object holds is cached nowhere, nor an object its model names.
+        if (same_object_children.needsNoCache(entry.definer, member)) return typeRefusal(types_of.returnType(attr));
         return if (entry.makes) "an attribute makes no node" else refusal(attr, types_of.returnType(attr));
     }
     var found: ?types.Operation = null;

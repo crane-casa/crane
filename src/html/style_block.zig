@@ -81,9 +81,7 @@ pub const StyleBlock = struct {
 /// ends with its Document sweep, which runs after every element type's, so
 /// the entry outlived the owner's exit (GH #414). Then the record is
 /// detached and released. Not `removeOwner`: its `sheetsChanged` reads the
-/// document's realm, which a Browser's end has freed; nor the CSSOM
-/// object's owner edge (`ownerReleased`), an engine edge that ends with the
-/// agent.
+/// document's realm, which a Browser's end has freed.
 pub fn releaseSweptSheet(record: *dom_module.style.SheetRecord, document: ?*runtime.Instance, generation: u64) void {
     if (document) |registered| {
         if (runtime.SlabAllocator.generationOf(registered) == generation) {
@@ -103,7 +101,7 @@ pub fn update(element: *runtime.Instance, internal: *StyleBlock) void {
     const previous_load = internal.load;
     internal.load = .none;
     defer if (!previous_load.isNone()) style_sheet_loading.abandon(element, previous_load);
-    removeSheet(element, internal);
+    removeSheet(internal);
     // SVG 2 5.5.3: a use-element shadow tree's style sheets are the
     // referenced element's document's ("the same document stylesheets will
     // apply in both the original document and the shadow tree"; "the
@@ -184,7 +182,7 @@ fn createSheet(element: *runtime.Instance, internal: *StyleBlock, document: *run
 
 /// HTML step 2, "remove the CSS style sheet in question" (CSSOM "remove a
 /// CSS style sheet"): out of the document's sheets, and freed.
-pub fn removeSheet(element: *runtime.Instance, internal: *StyleBlock) void {
+pub fn removeSheet(internal: *StyleBlock) void {
     const record = internal.sheet orelse return;
     internal.sheet = null;
     if (internal.sheet_document) |document| {
@@ -193,11 +191,9 @@ pub fn removeSheet(element: *runtime.Instance, internal: *StyleBlock) void {
         }
     }
     internal.sheet_document = null;
-    // CSSOM "remove a CSS style sheet" step 2: its owner node goes; the
-    // element no longer keeps the sheet's object, which script may still
-    // hold (and with it the sheet).
+    // CSSOM "remove a CSS style sheet" step 2: its owner node goes. Script
+    // may still hold the sheet's object, and that the sheet.
     record.detach();
-    dom_module.style.objects.ownerReleased(element);
     record.unref();
 }
 

@@ -110,7 +110,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 pub fn deinitOwn(instance: *runtime.Instance) void {
     if (getInternal(instance)) |internal| {
         style_sheet_loading.elementGone(instance, internal.load);
-        style_block.removeSheet(instance, internal);
+        style_block.removeSheet(internal);
     }
     Own.remove(instance);
 }
