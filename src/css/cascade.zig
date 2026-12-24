@@ -50,6 +50,9 @@ const custom_mod = @import("custom_properties.zig");
 const custom_reads = @import("custom_reads.zig");
 const registered_mod = @import("registered_properties.zig");
 const substitution = @import("substitution.zig");
+const pending_values = @import("pending_values.zig");
+const Pending = pending_values.Pending;
+const owned_room = @import("owned_room.zig");
 const custom_store_cache = @import("custom_store_cache.zig");
 
 const Longhand = properties.Longhand;
@@ -206,7 +209,7 @@ pub const Context = struct {
     environment: ?@import("substitution.zig").Environment = null,
     /// CSS Variables 1 §2.1: resolves a url() that substitution brought into
     /// a value against the consuming declaration's base URL.
-    url_resolver: ?@import("pending_values.zig").BaseUrlResolver = null,
+    url_resolver: ?pending_values.BaseUrlResolver = null,
     /// The document's media values, for if()'s media() test (Codex row 123);
     /// borrowed for the call. Null: the defaults.
     media_values: ?*const @import("media_queries.zig").MediaValues = null,
@@ -1038,6 +1041,9 @@ const Builder = struct {
     /// Names given no state because their strongest declaration restates
     /// the parent's value (collectCustomStates).
     custom_restated: u32 = 0,
+    /// Where the custom properties that the value being substituted asks for
+    /// are written down, if what it comes out as may be kept.
+    asking: ?*Asking = null,
 
     const Original = struct {
         content_attributes: ?@import("generated_content.zig").AttributeLookup = null,
@@ -1167,12 +1173,58 @@ const Builder = struct {
     };
 
     const PendingResult = struct {
-        value: *const @import("pending_values.zig").Pending,
+        value: *Pending,
         source: ValueSource,
-        outcome: @import("pending_values.zig").Outcome,
+        outcome: pending_values.Outcome,
+        /// Whose `outcome` is, one reference; null for this cascade's own.
+        kept: ?*pending_values.Kept = null,
+
+        fn deinit(self: *const PendingResult, builder: *const Builder) void {
+            if (self.kept) |kept| kept.unref(self.value.allocator) else self.outcome.deinit(builder.allocatorFor(self.value));
+        }
+
+        fn become(self: *PendingResult, builder: *const Builder, outcome: pending_values.Outcome) void {
+            self.deinit(builder);
+            self.kept = null;
+            self.outcome = outcome;
+        }
     };
+
+    /// The custom properties that a value which `keeps` asks for (Kept.Asked), in the order that it asks for them.
+    const Asking = struct {
+        const most = 12;
+        /// The value's own text, which its names are written in.
+        text: []const u8,
+        count: u8,
+        /// It is not to be kept: too many names, one that is not written in the text as it is asked for, one that is being resolved.
+        lost: bool,
+        asked: [most]pending_values.Kept.Asked,
+
+        fn note(self: *Asking, name: []const u8, hash: u32, text: ?*custom_mod.Text) void {
+            if (self.lost) return;
+            for (self.asked[0..self.count]) |*before| if (before.hash == hash and std.mem.eql(u8, before.name, name)) return;
+            const own = self.within(name) orelse {
+                self.lost = true;
+                return;
+            };
+            if (self.count == most) {
+                self.lost = true;
+                return;
+            }
+            self.asked[self.count] = .{ .name = own, .hash = hash, .text = text };
+            self.count += 1;
+        }
+
+        fn within(self: *const Asking, name: []const u8) ?[]const u8 {
+            const start = @intFromPtr(self.text.ptr);
+            if (@intFromPtr(name.ptr) >= start and @intFromPtr(name.ptr) + name.len <= start + self.text.len) return name;
+            const at = std.mem.indexOf(u8, self.text, name) orelse return null;
+            return self.text[at..][0..name.len];
+        }
+    };
+
     fn deinit(self: *Builder) void {
-        for (self.pending.items) |entry| entry.outcome.deinit(self.ctx.allocator);
+        for (self.pending.items) |*entry| entry.deinit(self);
         self.pending.deinit(self.ctx.allocator);
         for (self.custom_states.items) |state| if (state.value) |v| v.release();
         self.custom_states.deinit(self.ctx.allocator);
@@ -1310,7 +1362,7 @@ const Builder = struct {
     /// ConvertRegisteredPropertyVariableData; WebKit
     /// computeCustomPropertyValueForSyntax). A failed parse is invalid at
     /// computed-value time: unset. Retained.
-    fn typedCustom(self: *Builder, name: []const u8, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const @import("pending_values.zig").Pending, unavailable: *bool) Allocator.Error!?*custom_mod.Text {
+    fn typedCustom(self: *Builder, name: []const u8, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, unavailable: *bool) Allocator.Error!?*custom_mod.Text {
         // §2.5 / unit-cycles.html: font-relative units make font-size (and
         // lh line-height) a dependency. While that property is itself being
         // substituted - its var() reached here - both are in a cycle (Blink
@@ -1353,7 +1405,7 @@ const Builder = struct {
     /// `text` parsed against `reg`'s syntax and computed in this element's
     /// context, serialized (owned by `allocator`); null when the syntax
     /// does not match.
-    fn computeTyped(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const @import("pending_values.zig").Pending) Allocator.Error!?[]u8 {
+    fn computeTyped(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!?[]u8 {
         return (try self.computeTypedResult(allocator, reg, text, taint, pending)).bytes;
     }
 
@@ -1361,14 +1413,14 @@ const Builder = struct {
     // Invalid syntax defaults; unavailable input retries the next candidate.
     const TypedResult = struct { bytes: ?[]u8 = null, unavailable: bool = false };
 
-    fn computeTypedResult(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const @import("pending_values.zig").Pending) Allocator.Error!TypedResult {
+    fn computeTypedResult(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!TypedResult {
         return self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width);
     }
 
     /// `text` parsed against `definition` and computed in this element's
     /// context - `math_longhand`'s math (.width: the element's own) - its
     /// computed value serialized in `allocator`.
-    fn computeSyntaxResult(self: *Builder, allocator: Allocator, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const @import("pending_values.zig").Pending, math_longhand: Longhand) Allocator.Error!TypedResult {
+    fn computeSyntaxResult(self: *Builder, allocator: Allocator, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, math_longhand: Longhand) Allocator.Error!TypedResult {
         // A declaration's own url()s resolve against its base (the
         // pending value keeps them); a query value's are left as written.
         var value = (if (pending) |p|
@@ -1457,8 +1509,11 @@ const Builder = struct {
     /// The parent's computed value of `name` ("inherit"); the initial value
     /// at the root. Borrowed.
     fn parentCustom(self: *const Builder, name: []const u8) ?*custom_mod.Text {
+        return self.parentCustomHashed(name, custom_mod.nameHash(name));
+    }
+
+    fn parentCustomHashed(self: *const Builder, name: []const u8, hash: u32) ?*custom_mod.Text {
         const parent = self.ctx.parent orelse return self.initialCustom(name);
-        const hash = custom_mod.nameHash(name);
         self.noteParentRead(if (self.custom_depth > 0) .customs else .longhands, hash);
         // An `inherits: false` property's parent value is the parent's own
         // (custom_own): a non-inherited input (Blink HasExplicitInheritance).
@@ -1470,8 +1525,12 @@ const Builder = struct {
     /// `unset`: the parent's value for an inherited property (every
     /// unregistered one), the initial value for an `inherits: false` one.
     fn defaultCustom(self: *const Builder, name: []const u8) ?*custom_mod.Text {
+        return self.defaultCustomHashed(name, custom_mod.nameHash(name));
+    }
+
+    fn defaultCustomHashed(self: *const Builder, name: []const u8, hash: u32) ?*custom_mod.Text {
         if (self.registration(name)) |reg| if (!reg.inherits) return reg.initial;
-        return self.parentCustom(name);
+        return self.parentCustomHashed(name, hash);
     }
 
     fn retained(text: ?*custom_mod.Text) ?*custom_mod.Text {
@@ -1481,9 +1540,7 @@ const Builder = struct {
 
     /// The state of `name`, by (hash, name): the order collectCustomCandidates
     /// sorts the candidates in.
-    fn findCustom(self: *const Builder, name: []const u8) ?usize {
-        if (self.custom_states.items.len == 0) return null;
-        const hash = custom_mod.nameHash(name);
+    fn findCustom(self: *const Builder, name: []const u8, hash: u32) ?usize {
         var lo: usize = 0;
         var hi = self.custom_states.items.len;
         while (lo < hi) {
@@ -1562,6 +1619,10 @@ const Builder = struct {
         // custom properties are applied in; this makes it order-independent.
         const saved = try self.hideAttributeGuards();
         defer self.restoreGuards(saved);
+        // What this one asks for is its own.
+        const asking = self.asking;
+        self.asking = null;
+        defer self.asking = asking;
         try self.resolveCustomGuarded(i);
     }
 
@@ -1657,25 +1718,9 @@ const Builder = struct {
                     return t;
                 },
                 .pending => |pending| blk: {
-                    // Q99: control math must not choose text using an
-                    // unavailable placeholder. Restore the candidate's note
-                    // before computing the selected typed value.
-                    var control_note: @import("math_values.zig").UnavailableNote = .{};
-                    const candidate_input = self.ctx.container;
-                    defer self.ctx.container = candidate_input;
-                    if (self.ctx.container) |*input| input.note = &control_note;
-                    var host = self.substitutionHost(self.mathContext(.width));
-                    host.tree_scope = c.source.tree_scope.serial;
-                    const outcome = try pending.substituteCustom(self.ctx.allocator, host, name);
-                    self.ctx.container = candidate_input;
-                    if (unavailableContainerInput(control_note, false)) {
-                        if (outcome == .substituted) {
-                            self.ctx.allocator.free(outcome.substituted.text);
-                            self.ctx.allocator.free(outcome.substituted.taint);
-                        }
-                        continue;
-                    }
+                    const outcome = if (pending.keeps) try self.customOfVariables(pending, c, name) else try self.substitutedCustom(pending, c, name);
                     switch (outcome) {
+                        .one, .resolved => invariant.fail(@src(), "a custom property's value has no grammar"),
                         // Values 5 "Invalid Substitution": an unregistered
                         // (or universal) custom property's computed value is
                         // the guaranteed-invalid value; a registered one with
@@ -1683,32 +1728,22 @@ const Builder = struct {
                         .invalid => return if (self.typedRegistration(name) != null) retained(self.defaultCustom(name)) else null,
                         // Q83: missing random input skips the candidate.
                         .unavailable => continue,
-                        .substituted => |result| {
+                        .text => |text| {
                             // "If a property value, after property
                             // replacement, contains only a single CSS-wide
                             // keyword ..., its value is determined as if
                             // that keyword were its specified value all
                             // along."
-                            if (substitution.soleKeyword(result.text)) |keyword| {
-                                self.ctx.allocator.free(result.text);
-                                self.ctx.allocator.free(result.taint);
+                            if (substitution.soleKeyword(text.bytes)) |keyword| {
+                                text.release();
                                 break :blk values.CssWide.parse(keyword).?;
                             }
-                            if (self.typedRegistration(name)) |reg| {
-                                defer {
-                                    self.ctx.allocator.free(result.text);
-                                    self.ctx.allocator.free(result.taint);
-                                }
-                                var unavailable = false;
-                                const typed = try self.typedCustom(name, reg, result.text, result.taint, pending, &unavailable);
-                                if (unavailable) continue;
-                                return typed;
-                            }
-                            errdefer {
-                                self.ctx.allocator.free(result.text);
-                                self.ctx.allocator.free(result.taint);
-                            }
-                            return try custom_mod.Text.adopt(self.ctx.allocator, result.text, result.taint);
+                            const reg = self.typedRegistration(name) orelse return text;
+                            defer text.release();
+                            var unavailable = false;
+                            const typed = try self.typedCustom(name, reg, text.bytes, text.taint, pending, &unavailable);
+                            if (unavailable) continue;
+                            return typed;
                         },
                     }
                 },
@@ -1734,35 +1769,149 @@ const Builder = struct {
         return retained(self.defaultCustom(name));
     }
 
-    /// substitution.Host's var() lookup: this element's custom property,
-    /// resolved now if it is declared here and not yet, else the inherited
-    /// value. A reference to one being resolved is a cycle.
+    /// substitution.Host's var() lookup.
     fn customValueCallback(context: *anyopaque, name: []const u8) substitution.Error!?substitution.Computed {
         const self: *Builder = @ptrCast(@alignCast(context));
-        // A store hit: the records are the element's computed values, every
-        // custom property resolved. One with another value than the parent's is
-        // the element's own; what that one read, the store's entry says.
-        if (self.custom_stored) {
-            const hash = custom_mod.nameHash(name);
-            const value = self.style.customValueHashed(name, hash, self.ctx.registered);
-            if (self.ctx.custom_reads != null and sameText(value, self.ctx.parent.?.customValueHashed(name, hash, self.ctx.registered))) self.noteParentRead(.longhands, hash);
-            return (value orelse return null).computed();
-        }
-        if (self.findCustom(name)) |i| {
+        const text = try self.customText(name, custom_mod.nameHash(name)) orelse return null;
+        return text.computed();
+    }
+
+    /// This element's custom property, resolved now if it is declared here and
+    /// not yet, else the inherited value; null is the guaranteed-invalid value.
+    /// Borrowed: a record or a state holds it as long as the cascade runs. A
+    /// reference to one being resolved is a cycle.
+    pub fn customText(self: *Builder, name: []const u8, hash: u32) Allocator.Error!?*custom_mod.Text {
+        const value = blk: {
+            // A store hit: the records are the element's computed values, every
+            // custom property resolved. One with another value than the parent's is
+            // the element's own; what that one read, the store's entry says.
+            if (self.custom_stored) {
+                const value = self.style.customValueHashed(name, hash, self.ctx.registered);
+                if (self.ctx.custom_reads != null and sameText(value, self.ctx.parent.?.customValueHashed(name, hash, self.ctx.registered))) self.noteParentRead(.longhands, hash);
+                break :blk value;
+            }
+            // No declaration here: the default (inherited or initial).
+            const i = self.findCustom(name, hash) orelse break :blk self.defaultCustomHashed(name, hash);
             switch (self.custom_states.items[i].status) {
                 .done => {},
                 .resolving => {
                     self.markIfCyclic(.property, name);
+                    if (self.asking) |asking| asking.lost = true;
                     return null;
                 },
                 .unresolved => try self.resolveCustom(i),
             }
-            const value = self.custom_states.items[i].value orelse return null;
-            return value.computed();
+            break :blk self.custom_states.items[i].value;
+        };
+        if (self.asking) |asking| asking.note(name, hash, value);
+        return value;
+    }
+
+    /// `pending`, a custom property's value, with its functions replaced: one
+    /// reference to the text (Outcome.text).
+    fn substitutedCustom(self: *Builder, pending: *const Pending, c: CustomCandidate, name: []const u8) Allocator.Error!pending_values.Outcome {
+        // Q99: control math must not choose text using an
+        // unavailable placeholder. Restore the candidate's note
+        // before computing the selected typed value.
+        var control_note: @import("math_values.zig").UnavailableNote = .{};
+        const candidate_input = self.ctx.container;
+        defer self.ctx.container = candidate_input;
+        if (self.ctx.container) |*input| input.note = &control_note;
+        var host = self.substitutionHost(self.mathContext(.width));
+        host.tree_scope = c.source.tree_scope.serial;
+        const outcome = try pending.substituteCustom(self.allocatorFor(pending), host, name);
+        if (!unavailableContainerInput(control_note, false)) return outcome;
+        outcome.deinit(self.allocatorFor(pending));
+        return .unavailable;
+    }
+
+    /// `substitutedCustom` of a value that `keeps`: with nothing replaced where it was
+    /// asked with the same texts last (pending_values.Kept).
+    fn customOfVariables(self: *Builder, pending: *Pending, c: CustomCandidate, name: []const u8) Allocator.Error!pending_values.Outcome {
+        if (try self.stillKept(pending)) |kept| {
+            defer kept.unref(pending.allocator);
+            if (builtin.mode == .debug) try self.checkOutcome(pending, kept.outcome, .{ .custom = .{ c, name } });
+            if (kept.outcome == .text) kept.outcome.text.retain();
+            return kept.outcome;
         }
-        // No declaration here: the default (inherited or initial).
-        const value = self.defaultCustom(name) orelse return null;
-        return value.computed();
+        var asking = owned_room.unfilled(Asking);
+        const outer = self.ask(pending, &asking);
+        defer self.asking = outer;
+        var room = owned_room.unfilled([composed_room]u8);
+        const outcome: pending_values.Outcome = switch (try pending.compose(self, &room)) {
+            .same => |text| same: {
+                text.retain();
+                break :same .{ .text = text };
+            },
+            .text => |bytes| .{ .text = try .ofValue(pending.allocator, bytes) },
+            .invalid => .invalid,
+            .at_length => try self.substitutedCustom(pending, c, name),
+        };
+        errdefer outcome.deinit(pending.allocator);
+        if (builtin.mode == .debug) try self.checkOutcome(pending, outcome, .{ .custom = .{ c, name } });
+        if (try self.keepOutcome(pending, &asking, outcome)) |kept| {
+            defer kept.unref(pending.allocator);
+            if (outcome == .text) outcome.text.retain();
+        }
+        return outcome;
+    }
+
+    /// The bytes that `Pending.compose` writes a value in, on the stack.
+    const composed_room = 1024;
+
+    /// What `pending` keeps, one reference, if this element's custom properties have the texts that it was given for it.
+    fn stillKept(self: *Builder, pending: *Pending) Allocator.Error!?*pending_values.Kept {
+        const kept = pending.kept orelse return null;
+        if (kept.resolves != (self.ctx.url_resolver != null)) return null;
+        const outer = self.asking;
+        self.asking = null;
+        defer self.asking = outer;
+        // Another may take its place while these are resolved.
+        kept.refs += 1;
+        var same = false;
+        defer if (!same) kept.unref(pending.allocator);
+        // In the order that the value asks for them, to the first that has another text, after which it may ask for others.
+        for (kept.asked()) |*asked| if (!sameText(try self.customText(asked.name, asked.hash), asked.text)) return null;
+        same = true;
+        return kept;
+    }
+
+    /// Before the functions of `pending` are replaced: what it asks for is written down if what comes out will be kept. The
+    /// caller puts the one before back.
+    fn ask(self: *Builder, pending: *Pending, asking: *Asking) ?*Asking {
+        const outer = self.asking;
+        asking.text = pending.text;
+        asking.count = 0;
+        asking.lost = !pending.came_out;
+        self.asking = if (asking.lost) null else asking;
+        pending.came_out = true;
+        if (builtin.mode == .debug) pending.times += 1;
+        return outer;
+    }
+
+    /// `outcome` for the next element, and for this one: a reference to what holds it now, null where it stays the caller's.
+    fn keepOutcome(self: *Builder, pending: *Pending, asking: *const Asking, outcome: pending_values.Outcome) Allocator.Error!?*pending_values.Kept {
+        if (asking.lost or outcome == .unavailable) return null;
+        return try pending.keep(asking.asked[0..asking.count], self.ctx.url_resolver != null, outcome);
+    }
+
+    /// Debug: `outcome`, taken as it was kept or put together without a tree, is what replacing the functions of `pending` and
+    /// parsing the text gives on this element.
+    fn checkOutcome(self: *Builder, pending: *const Pending, outcome: pending_values.Outcome, of: union(enum) { property: struct { Longhand, ValueSource }, custom: struct { CustomCandidate, []const u8 } }) Allocator.Error!void {
+        // What this asks for says nothing of the other way's: it tells nobody.
+        const before = .{ self.asking, self.ctx.custom_reads, self.ctx.dependencies, self.custom_shareable, self.custom_parent_non_inherited };
+        self.asking = null;
+        self.ctx.custom_reads = null;
+        self.ctx.dependencies = null;
+        defer {
+            self.asking, self.ctx.custom_reads, self.ctx.dependencies, self.custom_shareable, self.custom_parent_non_inherited = before;
+        }
+        const full = switch (of) {
+            .property => |asked| try self.substitutedProperty(pending, asked[0], asked[1]),
+            .custom => |asked| try self.substitutedCustom(pending, asked[0], asked[1]),
+        };
+        defer full.deinit(pending.allocator);
+        if (!outcome.same(full)) std.debug.panic("`{s}` comes out in another way than with its functions replaced: {any}, not {any}", .{ pending.text, outcome, full });
     }
 
     /// inherit() (Values 5 §8.6, Codex row 123): the parent's computed value
@@ -2013,35 +2162,23 @@ const Builder = struct {
             const outer = self.ctx.container;
             defer self.ctx.container = outer;
             if (self.ctx.container) |*input| input.note = &note;
-            // Pending key math may need counts; the selected assignment's
-            // normal dependency query still runs below after substitution.
-            var context = self.mathContext(l);
-            if (!source.tree_count_allowed) context.tree_counts = .{ .index = 0, .count = 0 } else context.tree_count_provider = .{ .context = self, .get = pendingTreeCounts };
-            var host = self.substitutionHost(context);
-            host.tree_scope = source.tree_scope.serial;
-            // CSS Mixins 1 §3: the calling context's property.
-            host.calling_longhand = l;
             // Values 5 "replace substitution functions in a property": the
             // property's own ("property", name) context is guarded.
             const guarded = try self.guard(.property, l.name());
-            var outcome = pending.resolve(self.ctx.allocator, host, self.ctx.url_resolver) catch |err| {
+            var made = self.outcomeOf(pending, l, source) catch |err| {
                 _ = self.unguard(guarded);
                 return err;
             };
-            if (self.unguard(guarded)) {
-                outcome.deinit(self.ctx.allocator);
-                outcome = .invalid;
-            }
-            if (unavailableContainerInput(note, false)) {
-                outcome.deinit(self.ctx.allocator);
-                outcome = .unavailable;
-            }
-            errdefer outcome.deinit(self.ctx.allocator);
+            errdefer made.deinit(self);
+            if (self.unguard(guarded)) made.become(self, .invalid);
+            if (unavailableContainerInput(note, false)) made.become(self, .unavailable);
             const at = self.pending.items.len;
-            try self.pending.append(self.ctx.allocator, .{ .value = pending, .source = source, .outcome = outcome });
+            try self.pending.append(self.ctx.allocator, made);
             break :blk at;
         };
         return switch (self.pending.items[index].outcome) {
+            .one => |assigned| .{ .assigned = assigned },
+            .text => invariant.fail(@src(), "a longhand's value has a grammar"),
             .invalid => .{ .assigned = .{ .css_wide = .unset } },
             .unavailable => .{ .assigned = .{ .css_wide = .unset }, .unavailable = true },
             .resolved => |assignments| blk: {
@@ -2049,6 +2186,57 @@ const Builder = struct {
                 break :blk .{ .assigned = .{ .css_wide = .unset } };
             },
         };
+    }
+
+    /// What `pending`, a longhand's or a shorthand's value, comes out as for `l`.
+    fn outcomeOf(self: *Builder, pending: *Pending, l: Longhand, source: ValueSource) Allocator.Error!PendingResult {
+        var made: PendingResult = .{ .value = pending, .source = source, .outcome = .invalid };
+        errdefer made.deinit(self);
+        if (!pending.keeps) {
+            made.outcome = try self.substitutedProperty(pending, l, source);
+            return made;
+        }
+        // As the last element had it, with nothing replaced and nothing parsed.
+        if (try self.stillKept(pending)) |kept| {
+            made.kept = kept;
+            made.outcome = kept.outcome;
+            if (builtin.mode == .debug) try self.checkOutcome(pending, made.outcome, .{ .property = .{ l, source } });
+            return made;
+        }
+        var asking = owned_room.unfilled(Asking);
+        const outer = self.ask(pending, &asking);
+        defer self.asking = outer;
+        var room = owned_room.unfilled([composed_room]u8);
+        made.outcome = switch (try pending.compose(self, &room)) {
+            .same => |text| try pending.parse(pending.allocator, text.bytes, &.{}, self.ctx.url_resolver),
+            .text => |text| try pending.parse(pending.allocator, text, &.{}, self.ctx.url_resolver),
+            .invalid => .invalid,
+            .at_length => try self.substitutedProperty(pending, l, source),
+        };
+        if (builtin.mode == .debug) try self.checkOutcome(pending, made.outcome, .{ .property = .{ l, source } });
+        made.kept = try self.keepOutcome(pending, &asking, made.outcome);
+        return made;
+    }
+
+    /// Values 5 "replace substitution functions in a property", with a tree of the
+    /// tokens: any function, at any length.
+    fn substitutedProperty(self: *Builder, pending: *const Pending, l: Longhand, source: ValueSource) Allocator.Error!pending_values.Outcome {
+        // Pending key math may need counts; the selected assignment's
+        // normal dependency query still runs after substitution.
+        var context = self.mathContext(l);
+        if (!source.tree_count_allowed) context.tree_counts = .{ .index = 0, .count = 0 } else context.tree_count_provider = .{ .context = self, .get = pendingTreeCounts };
+        var host = self.substitutionHost(context);
+        host.tree_scope = source.tree_scope.serial;
+        // CSS Mixins 1 §3: the calling context's property.
+        host.calling_longhand = l;
+        return pending.resolve(self.allocatorFor(pending), host, self.ctx.url_resolver);
+    }
+
+    /// What `pending` comes out as is made by its own allocator where it may be
+    /// kept with it; a user agent sheet's value, which every thread has, by the
+    /// cascade's.
+    fn allocatorFor(self: *const Builder, pending: *const Pending) Allocator {
+        return if (pending.keeps) pending.allocator else self.ctx.allocator;
     }
 
     /// What substitution reads from this element (substitution.Host): its
