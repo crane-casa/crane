@@ -66,7 +66,7 @@ pub const Reveal = struct {
     part: ?platform.Rect = null,
     /// How much of it in view across is all, where it is brought there only if
     /// needed (Blink's kMinIntersectForReveal).
-    enough_across: f64 = 32,
+    enough_across: f64 = enough_of_one,
 };
 
 /// "Scroll a target into view" for `target`, an element, with `along` its block
@@ -95,7 +95,7 @@ pub fn intoView(target: *Instance, along: Align, across: Align, nearest_only: bo
 }
 
 /// An area of a page, in its viewport's coordinates.
-const Area = struct {
+pub const Area = struct {
     left: f64,
     top: f64,
     right: f64,
@@ -173,6 +173,29 @@ pub fn reveal(node: *Instance, how: Reveal) bool {
     }
     return true;
 }
+
+/// What `element` shows of what is in it: its client box. Null where it has no box.
+pub fn portOf(element: *Instance) ?Area {
+    const allocator = element.ctx.allocator;
+    const rects = layout_reads.clientRects(element, allocator) catch return null;
+    defer allocator.free(rects);
+    if (rects.len == 0) return null;
+    const client = (layout_reads.boxSize(element) orelse return null).client;
+    const left = rects[0].x + client.x;
+    const top = rects[0].y + client.y;
+    return .{ .left = left, .top = top, .right = left + client.width, .bottom = top + client.height };
+}
+
+/// Scroll `element` alone until `area`, of what is in it, is where `how` says. Whether
+/// it moved (`scrollElement`).
+pub fn showWithin(element: *Instance, area: Area, how: Align) bool {
+    const port = portOf(element) orelse return false;
+    const before = layout_reads.scrollPosition(element);
+    return scrollElement(element, before.x + distance(how, area.left, area.right, port.left, port.right, enough_of_one), before.y + distance(how, area.top, area.bottom, port.top, port.bottom, enough_of_one));
+}
+
+/// `Reveal.enough_across`, unless said otherwise.
+const enough_of_one = 32;
 
 /// How deep frames go here, as in `focus.topLevelDocumentOf`.
 const frame_depth = 64;

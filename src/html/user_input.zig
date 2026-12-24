@@ -52,6 +52,7 @@ const pointer_capture = dom.pointer_capture;
 const drag_and_drop = @import("drag_and_drop.zig");
 const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
+const field_caret = @import("field_caret.zig");
 const range_control = @import("forms/range_control.zig");
 const date_parts = @import("forms/date_parts.zig");
 const undo = @import("execcommand/undo.zig");
@@ -3162,14 +3163,18 @@ fn moveTextControlByCharacter(target: *Instance, forward: bool, extend: bool) vo
         (if (forward) selection.end else selection.start)
     else
         graphemeBoundary(value.asSlice(), caret, forward);
-    moveCaretTo(target, selection, next, extend);
+    moveCaretTo(target, selection, .{ .offset = next }, extend);
 }
 
 /// The user takes the end of `selection`, `target`'s, that moves to `next`: with
-/// `extend` its anchor stays, without it is a caret there.
-fn moveCaretTo(target: *Instance, selection: dom.form_controls.EditorSelection, next: u32, extend: bool) void {
-    const anchor = if (!extend) next else if (selection.backward) selection.end else selection.start;
-    selectInField(target, .{ .start = @min(anchor, next), .end = @max(anchor, next), .backward = next < anchor });
+/// `extend` its anchor stays, without it is a caret there. The field shows it, unless
+/// it was there already (Chrome 160).
+fn moveCaretTo(target: *Instance, selection: dom.form_controls.EditorSelection, next: field_caret.To, extend: bool) void {
+    const anchor = if (!extend) next.offset else if (selection.backward) selection.end else selection.start;
+    const to: dom.form_controls.EditorSelection = .{ .start = @min(anchor, next.offset), .end = @max(anchor, next.offset), .backward = next.offset < anchor };
+    dom.form_controls.setEditorSelection(target, to);
+    if (to.start != selection.start or to.end != selection.end) next.taken(target);
+    fireSelected(target, to);
 }
 
 /// The user selects `next` in the field `target`, or puts the caret there. `select`
@@ -3181,7 +3186,11 @@ fn moveCaretTo(target: *Instance, selection: dom.form_controls.EditorSelection, 
 /// OnSelectionChange.
 fn selectInField(target: *Instance, next: dom.form_controls.EditorSelection) void {
     dom.form_controls.setEditorSelection(target, next);
-    if (next.start == next.end) return;
+    fireSelected(target, next);
+}
+
+fn fireSelected(target: *Instance, selected: dom.form_controls.EditorSelection) void {
+    if (selected.start == selected.end) return;
     const event = interfaces.Event.call_constructor(target.ctx, runtime.DOMString.initInterned("select"), webidl.Opt(dictionaries.EventInit).passed(.{ .bubbles = true })) catch |err| {
         log.debug("select not fired: {}", .{err});
         return;
@@ -3277,13 +3286,19 @@ test "the keys that take the caret by lines, on each platform" {
 }
 
 /// `motion` in the field `target`: from the end of the selection that moves, as in
-/// Chrome, whichever side it is on.
+/// Chrome, whichever side it is on. The lines are those that the field shows; where
+/// nobody lays it out, those of its text.
 fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretMotion, extend: bool) void {
     const selection = dom.form_controls.editorSelection(target) orelse return;
+    const caret = if (selection.backward) selection.start else selection.end;
+    const shown: ?field_caret.Motion = switch (motion) {
+        .text_start, .text_end => null,
+        inline else => |by| @field(field_caret.Motion, @tagName(by)),
+    };
+    if (shown) |by| if (field_caret.along(target, caret, by)) |to| return moveCaretTo(target, selection, to, extend);
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     const text = value.asSlice();
-    const caret = if (selection.backward) selection.start else selection.end;
     const line: FieldLine = .around(text, caret);
     const next = switch (motion) {
         .line_start => line.start,
@@ -3300,7 +3315,7 @@ fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretM
             break :next next;
         },
     };
-    moveCaretTo(target, selection, next, extend);
+    moveCaretTo(target, selection, .{ .offset = next }, extend);
 }
 
 /// PageDown (`down`) and PageUp in the text area `target`: its caret goes on by as many lines as a page
@@ -3310,43 +3325,32 @@ fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretM
 /// False when it is there already.
 fn moveTextControlByPage(keyboard: *Keyboard, target: *Instance, down: bool, extend: bool) bool {
     const selection = dom.form_controls.editorSelection(target) orelse return false;
+    const from_end = if (extend) !selection.backward else down;
+    const caret = if (from_end) selection.end else selection.start;
+    if (field_caret.along(target, caret, if (down) .page_down else .page_up)) |to| {
+        if (to.offset == caret and (extend or selection.start == selection.end)) return false;
+        moveCaretTo(target, selection, to, extend);
+        return true;
+    }
     var value = getValue(target) orelse return false;
     defer value.deinit(target.ctx.allocator);
     const text = value.asSlice();
-    const from_end = if (extend) !selection.backward else down;
-    const caret = if (from_end) selection.end else selection.start;
     var line: FieldLine = .around(text, caret);
     const kept: ?u32 = if (keyboard.column) |column| (if (column.field.get() == target and column.caret == caret) column.at else null) else null;
     const column = kept orelse line.columnOf(caret);
-    for (0..linesOfPage(target)) |_| line = (if (down) line.after(text) else line.before(text)) orelse break;
+    // By as many as it has rows, less one that stays.
+    const rows = @max(interfaces.HTMLTextAreaElement.get_rows(target) catch 2, 2);
+    for (1..rows) |_| line = (if (down) line.after(text) else line.before(text)) orelse break;
     const is_last = (if (down) line.after(text) else line.before(text)) == null;
     const next = if (!is_last) line.atColumn(column) else if (down) line.end else line.start;
     if (next == caret and (extend or selection.start == selection.end)) return false;
     keyboard.column = .{ .field = Weak.of(target), .caret = next, .at = column };
-    moveCaretTo(target, selection, next, extend);
+    moveCaretTo(target, selection, .{ .offset = next }, extend);
     return true;
 }
 
-/// How many lines of the text area `area` a page goes on by: as many as there are in what a page
-/// scrolls by, so that one of before stays (Blink's VerticalScrollDistance).
-fn linesOfPage(area: *Instance) usize {
-    const rows: f64 = @floatFromInt(@max(interfaces.HTMLTextAreaElement.get_rows(area) catch 2, 1));
-    const metrics = @import("layout_reads.zig").layoutBox(area) orelse return @intFromFloat(@max(rows - 1, 1));
-    const held = (dom.style.engine.computedStyle(area, null) catch null) orelse return 1;
-    defer held.release();
-    const size = held.style.get(.font_size).length.value;
-    const line = switch (held.style.get(.line_height)) {
-        .length => |length| length.value,
-        .number => |number| number * size,
-        // Of the font: a text area that is as high as its rows says it. TODO(renderer): the layout
-        // knows it of any other.
-        else => if (held.style.keyword(.height) == .auto) (if (@import("layout_reads.zig").contentBox(area)) |box| box.content.height / rows else size * 1.2) else size * 1.2,
-    };
-    return @intFromFloat(std.math.clamp(@divFloor(user_scroll.pageStep(metrics.client.height), @max(line, 1)), 1, 10_000));
-}
-
-/// A line of a field's text, without its line break. TODO(renderer): a line that the
-/// text area wraps is several, whose ends only the layout knows.
+/// A line of a field's text, without its line break: what there is to go by where no
+/// layout says which lines the field shows (field_caret.zig `along`).
 const FieldLine = struct {
     text: []const u8,
     /// Where it starts and ends in the field's text, in UTF-16 code units, and where it
@@ -3575,7 +3579,7 @@ fn moveTextControlByWord(target: *Instance, forward: bool, extend: bool) void {
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
     const caret = if (selection.backward) selection.start else selection.end;
-    moveCaretTo(target, selection, @import("word_navigation.zig").move(value.asSlice(), caret, forward), extend);
+    moveCaretTo(target, selection, .{ .offset = @import("word_navigation.zig").move(value.asSlice(), caret, forward) }, extend);
 }
 
 /// setRangeText's optional selectMode argument type, as the interface's own
@@ -3688,6 +3692,7 @@ fn editField(target: *Instance, kind: TextControl, current: []const u8, range: [
             .none => invariant.fail(@src(), "a text control with no kind returned above"),
         }
     }
+    field_caret.moved(target);
     const was = before orelse return true;
     const is = dom.form_controls.editorSelection(target) orelse return true;
     var value = getValue(target) orelse return true;

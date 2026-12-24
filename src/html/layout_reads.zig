@@ -22,6 +22,7 @@ const dom = @import("dom");
 const interfaces = @import("interfaces");
 const platform_state = @import("platform_state.zig");
 const focus = @import("focus.zig");
+const field_caret = @import("field_caret.zig");
 
 pub const Rect = platform.Rect;
 pub const BoxMetrics = platform.BoxMetrics;
@@ -297,11 +298,13 @@ pub fn scrollViewportTo(document: *runtime.Instance, x: f64, y: f64) ?platform.P
 /// The scroll position of `element`'s own scrolling box (protocol 6.9
 /// scrollPosition): the origin for one that has none, and with no renderer. A
 /// page that was never laid out has nothing scrolled: it is not laid out for
-/// this.
+/// this, but for a field in which the user has moved the caret (field_caret.zig).
 pub fn scrollPosition(element: *runtime.Instance) platform.Point {
-    if (platform.capabilities.layout == .unsupported or !documentLaidOut(element)) {
+    if (platform.capabilities.layout == .unsupported) {
         return .{};
     } else {
+        field_caret.settle(element);
+        if (!documentLaidOut(element)) return .{};
         const browser, const document = laidOut(element) orelse return .{};
         return platform.scrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
     }
@@ -316,6 +319,18 @@ pub fn setScrollPosition(element: *runtime.Instance, point: platform.Point) void
     } else {
         const browser, const document = laidOut(element) orelse return;
         platform.setScrollPosition(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element), point, .instant);
+    }
+}
+
+/// Where in the text that `field` shows the place `at` is, and which line it is on
+/// (protocol 6.9 textPlace): of a text area and of a field of one line. Null where it
+/// has no box, and with no renderer.
+pub fn textPlace(field: *runtime.Instance, at: platform.TextAt) ?platform.TextPlace {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(field) orelse return null;
+        return platform.textPlace(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(field), at);
     }
 }
 

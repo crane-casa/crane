@@ -630,6 +630,7 @@ pub fn installHooks() void {
     });
     dom_module.event_listener_types.install(.{
         .has_listeners_of_type = hasListenersOfType,
+        .has_capturing_listeners_of_type = hasCapturingListenersOfType,
         .snapshot_listeners = snapshotListeners,
     });
     dom_module.event_listener_changes.install(watchListeners);
@@ -3182,6 +3183,12 @@ fn hasListeners(instance: *runtime.Instance) bool {
 fn hasListenersOfType(instance: *runtime.Instance, event_type: []const u8) bool {
     const listeners = listenersOf(instance) orelse return false;
     return listeners.current().holdsType(.of(event_type));
+}
+
+/// dom.event_listener_types: whether one of those captures.
+fn hasCapturingListenersOfType(instance: *runtime.Instance, event_type: []const u8) bool {
+    const listeners = listenersOf(instance) orelse return false;
+    return listeners.current().calls(.of(event_type), true).first != null;
 }
 
 /// dom.event_listener_types: snapshot every active listener on `instance` for
