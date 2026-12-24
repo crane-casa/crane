@@ -103,12 +103,15 @@ pub const DocumentRareData = struct {
     sequential_start_unset: bool = false,
     activated_element: ?same_object.Link = null,
 
-    /// The pointer lock element (Pointer Lock 2.0) and the
-    /// picture-in-picture element (Picture-in-Picture): Blink keeps each in
-    /// a supplement of its own, made on first use (PointerLockController,
-    /// PictureInPictureController). Neither is ever set yet. (The fullscreen
+    /// The pointer lock element (Pointer Lock 2.0), which html.pointer_lock
+    /// sets - it is connected for as long as it stands here - and whether the
+    /// document has let go of a lock by itself, exitPointerLock(). And the
+    /// picture-in-picture element (Picture-in-Picture), which is never set
+    /// yet. Blink keeps each in a supplement of its own, made on first use
+    /// (PointerLockController, PictureInPictureController). (The fullscreen
     /// element is the top layer's: dom.top_layer, html.fullscreen.)
     pointer_lock_element: ?*runtime.Instance = null,
+    pointer_lock_released: bool = false,
     picture_in_picture_element: ?*runtime.Instance = null,
 
     /// HTML 4.12.3: the inert template contents owner document this
