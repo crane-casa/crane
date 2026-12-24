@@ -393,6 +393,11 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
     // An SVG or other element named "link" is not this element.
     if (!isLink(element)) return;
     if (eqlOptional(old_value, value)) return;
+    // Explicitly enabled (HTML 4.2.4).
+    if (name == .disabled and old_value != null and value == null) (getInternal(element) orelse return).explicitly_enabled = true;
+    // One in no document fetches nothing and is no icon, and with no state it has no load and no sheet and blocks nothing: there is nothing else
+    // to do for the attributes that a page gives a link before it puts it in, and no word of theirs to look for.
+    if (Own.get(element) == null and changesQuietly(element, name)) return;
     // The expect link type: a change to href, media, rel or blocking
     // processes the link once the change is made (`expectAttributeChanged`).
     // A rel that drops "expect" unblocks first, before a stylesheet link it
@@ -400,7 +405,6 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
     defer expectAttributeChanged(element, name);
     defer notifyIconAttributeChange(element, name, old_value, value);
     if (name == .rel and !hasToken(value orelse "", "expect")) unblockExpect(element);
-    if (name == .disabled and old_value != null and value == null) (getInternal(element) orelse return).explicitly_enabled = true;
     const refetch = switch (name) {
         .href, .crossorigin, .disabled, .as => true,
         .rel => relLinkType(old_value) != relLinkType(value) or

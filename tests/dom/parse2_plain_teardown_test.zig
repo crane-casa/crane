@@ -273,10 +273,12 @@ test "one word that is not blank sends its node through its chain, and no other"
     dom.refcount.holderDeref(baseOf(below));
     try expectWords(.empty, baseOf(below));
     try expectWords(.empty, baseOf(held));
-    // FLAGS: a custom element state other than "uncustomized"; a reaction ever enqueued; a shadow
+    // FLAGS: a custom element state other than "uncustomized" and "undefined" (GitHub #1104); a reaction ever enqueued; a shadow
     // host; a state its level makes on first use.
     const custom = try page.element(root, "p");
     baseOf(custom).element.custom_element_state = @backingInt(dom.custom_elements.State.undefined);
+    try expectWords(.empty, baseOf(custom));
+    baseOf(custom).element.custom_element_state = @backingInt(dom.custom_elements.State.failed);
     try expectWords(only(.flags), baseOf(custom));
     const reacted = try page.element(root, "p");
     baseOf(reacted).element.custom_element_ever_enqueued = true;
