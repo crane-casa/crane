@@ -294,12 +294,39 @@ pub const Asked = struct {
             .height = style_mod.lineHeight(box.style, .of(box.style)),
             .empty_x = origin.x + start_of_lines,
         };
+        if (isLineBreak(made.text[0]) and keepsLineBreaks(box.style)) {
+            made.before = self.endBefore(index);
+            made.text = box_tree.textOf(self.tree, self.reader, index);
+        }
         for (rects, 0..) |rect, i| {
             const at: Rect = .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .width = rect.width, .height = rect.height };
             try made.fill(at, i == 0, i == 0 and begins_with_space);
         }
         try made.finish();
         return made.lines.items;
+    }
+
+    /// Where the line has come to that the text of box `index` goes on, as high as its letters: at the end
+    /// of what stands before it. Null: it begins a line.
+    fn endBefore(self: Asked, index: Index) ?Rect {
+        const before = self.leafBefore(index) orelse return null;
+        const box = self.tree.get(before);
+        switch (box.kind) {
+            .text => {
+                const text = box_tree.textOf(self.tree, self.reader, before);
+                if (keepsLineBreaks(box.style) and isLineBreak(text[text.len - 1])) return null;
+                const origin = self.originOf(before);
+                const rects = self.tree.fragmentsOf(box);
+                const last = rects[rects.len - 1];
+                return .{ .x = origin.x + last.x + last.width, .y = origin.y + last.y, .height = last.height };
+            },
+            .atomic_inline => {
+                const rect = self.rectOf(before);
+                const font: Font = .of(self.tree.get(index).style);
+                return .{ .x = rect.x + rect.width, .y = rect.y + rect.height - font.ascent(), .height = font.ascent() + font.descent() };
+            },
+            else => return null,
+        }
     }
 
     /// Whether the text of box `index`, which begins at `rect`, goes on in a line after a
@@ -385,6 +412,9 @@ const Made = struct {
     height: f64,
     /// Where an empty line has its caret.
     empty_x: f64,
+    /// Where the text goes on in the line of what stands before it (`Asked.endBefore`): a line break that it
+    /// begins with ends that one.
+    before: ?Rect = null,
     /// What is before it is in the lines, or on none.
     at: usize = 0,
     lines: std.ArrayList(Line) = .empty,
@@ -400,7 +430,8 @@ const Made = struct {
         for (self.text[from..shown], from..) |byte, i| {
             if (!isLineBreak(byte) or !keepsLineBreaks(self.style)) continue;
             defer seen += 1;
-            if (seen > 0 or is_first) try self.empty(i, rect, -@as(f64, @floatFromInt(breaks - seen)));
+            if (seen > 0 or (is_first and self.before == null)) try self.empty(i, rect, -@as(f64, @floatFromInt(breaks - seen)));
+            if (seen == 0 and is_first) if (self.before) |end| try self.lineAt(i, end.x, end.y, end.height);
         }
         var letters: Letters = .of(self.style, self.text, shown, self.text.len, rect.x);
         letters.after_space = !begins_with_space;
@@ -432,8 +463,13 @@ const Made = struct {
 
     /// The empty line that the line break at `at` ends, so many lines below that of `rect`.
     fn empty(self: *Made, at: usize, rect: Rect, below: f64) Allocator.Error!void {
+        try self.lineAt(at, self.empty_x, rect.y + below * self.height, rect.height);
+    }
+
+    /// The part of a line, with no letter on it, that the line break at `at` ends.
+    fn lineAt(self: *Made, at: usize, x: f64, top: f64, height: f64) Allocator.Error!void {
         const offset: u32 = @intCast(at);
-        try self.lines.append(self.allocator, .{ .first = offset, .last = offset, .left = self.empty_x, .right = self.empty_x, .top = rect.y + below * self.height, .height = rect.height, .baseline = Font.of(self.style).ascent() });
+        try self.lines.append(self.allocator, .{ .first = offset, .last = offset, .left = x, .right = x, .top = top, .height = height, .baseline = Font.of(self.style).ascent() });
     }
 
     /// The first letter from `from` on that stands on a line which begins there.

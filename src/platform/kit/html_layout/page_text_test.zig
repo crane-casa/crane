@@ -255,6 +255,30 @@ test "a caret is beside an image and before a line break, and in what an inline 
     _ = first_break;
 }
 
+test "a line break that a text begins with ends the line of what stands before it" {
+    var f = try open();
+    defer f.deinit();
+    var style = blockOf(300);
+    style.white_space_collapse = .preserve;
+    const box = try f.tree.element(3, "div", style);
+    const before = try f.tree.text(box, "ab");
+    const behind = try f.tree.text(try f.tree.element(box, "b", spanOf(style)), "\ncd\n");
+    const image = try f.tree.element(box, "img", spanOf(style));
+    f.tree.setNatural(image, .{ .has_width = true, .width = 40, .has_height = true, .height = 20 });
+    const last = try f.tree.text(box, "\n\nef");
+    try f.start();
+    const first_line = (try of(&f, before, 0)).caret.y;
+    for ([_]struct { u64, usize, f64, f64 }{
+        // The text, the offset, how far across the caret is, and how many lines down.
+        .{ before, 2, 20, 0 }, .{ behind, 0, 20, 0 }, .{ behind, 1, 0, 1 }, .{ behind, 3, 20, 1 },
+        .{ last, 0, 40, 2 },   .{ last, 1, 0, 3 },    .{ last, 2, 0, 4 },   .{ last, 4, 20, 4 },
+    }) |row| {
+        errdefer std.debug.print("{d} of {d}\n", .{ row[1], row[0] });
+        const caret = (try of(&f, row[0], row[1])).caret;
+        try testing.expectEqual([2]f64{ row[2], first_line + 20 * row[3] }, [2]f64{ caret.x, caret.y });
+    }
+}
+
 test "a page that is scrolled has its letters where they are seen" {
     var f = try open();
     defer f.deinit();
