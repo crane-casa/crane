@@ -27,23 +27,42 @@ pub fn installHooks() void {
 pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = args;
     instance.getState(StateType).own._internal = null;
-    // Q16: worker realms share BrowserScope but not its window thread.
-    // Their font loading is deferred; never even read that registry there.
-    if (!instance.ctx.isWindow()) return;
+    // Q16: the BrowserScope registry is window-thread-only. A worker's face is
+    // the object's own, made and freed on the worker's thread, as its
+    // FontFaceSet is (GitHub #977). A realm with no engine (a test's bare
+    // context) has no promise to make: no state, as before.
+    if (!instance.ctx.isWindow()) {
+        if (!instance.ctx.hasEngine()) return;
+        const internal = try instance.ctx.allocator.create(InternalState);
+        internal.* = fonts.Face.init(instance);
+        instance.getState(StateType).own._internal = internal;
+        return;
+    }
     const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
     internal.* = fonts.Face.init(instance);
     instance.getState(StateType).own._internal = internal;
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    if (!instance.ctx.isWindow()) return;
+    if (!instance.ctx.isWindow()) {
+        const state = instance.stateAs(State) orelse return;
+        const internal = state.own._internal orelse return;
+        state.own._internal = null;
+        const allocator = internal.allocator;
+        internal.deinit();
+        allocator.destroy(internal);
+        return;
+    }
     if (Registry.get(instance)) |internal| internal.deinit();
     if (instance.stateAs(State)) |state| state.own._internal = null;
     Registry.remove(instance);
 }
 
 fn fontFaceOf(instance: *runtime.Instance) ?*fonts.Face {
-    if (!instance.ctx.isWindow()) return null;
+    if (!instance.ctx.isWindow()) {
+        const state = instance.stateAs(State) orelse return null;
+        return state.own._internal;
+    }
     return Registry.get(instance);
 }
 
@@ -57,7 +76,6 @@ pub fn call_constructor(instance: *runtime.Instance, family: typedefs.CSSOMStrin
     // The generated constructor made `instance` (WebIDL 3.7.1 step 1.8)
     // and frees it whole when a step fails (lane ctor1).
     const ctx = instance.ctx;
-    if (!ctx.isWindow()) return;
     const face = try faceOf(instance);
     // §2.1 makes [[FontStatusPromise]] here and rejects it for a syntax
     // error; Chrome, Firefox and Safari make the promise object only when

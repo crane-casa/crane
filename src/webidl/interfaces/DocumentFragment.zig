@@ -310,6 +310,7 @@ pub const DocumentFragment = struct {
     pub const direct_append = mixins.ParentNode.direct_append;
     pub const direct_replaceChildren = mixins.ParentNode.direct_replaceChildren;
     pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
+    pub const direct_querySelectorAll = mixins.ParentNode.direct_querySelectorAll;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

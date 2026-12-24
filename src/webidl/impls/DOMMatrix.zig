@@ -6,10 +6,10 @@
 //! DOMMatrixReadOnly's: this impl reads them through DOMMatrixReadOnly's
 //! getters and sets them through dom.geometry_storage, which
 //! DOMMatrixReadOnly installs. Its constructor and static methods convert
-//! their arguments as DOMMatrixReadOnly's do - by making a DOMMatrixReadOnly
-//! through that interface and taking its matrix - so each conversion is
-//! written once. DOMMatrix's own State slots (codegen gives each `inherit
-//! attribute` one) are not used.
+//! their arguments as DOMMatrixReadOnly's do: by geometry_storage's and
+//! css.geometry's steps, and those of a typed array by making a
+//! DOMMatrixReadOnly through that interface and taking its matrix - so each
+//! conversion is written once.
 //!
 //! The mutable transform methods (6.6) apply css.geometry's algorithms to
 //! the current matrix and return the same object. setMatrixValue parses
@@ -34,7 +34,16 @@ pub const ImplError = error{
 };
 
 /// Implementation-specific data: none - the matrix is DOMMatrixReadOnly's.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// runtime.VTable.ends_plainly: nothing of its own.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{});
+        }
+        return true;
+    }
+};
 
 /// Initialize instance: a DOMMatrixReadOnly's state first, through its
 /// interface (the identity matrix, 2D).
@@ -107,15 +116,13 @@ fn matrixFromDictionary(other: webidl.Opt(dictionaries.DOMMatrixInit)) !geometry
 /// Geometry 6.3, the DOMMatrix(init) constructor: as DOMMatrixReadOnly's,
 /// of type DOMMatrix.
 pub fn call_constructor(instance: *runtime.Instance, init_data: webidl.Opt(typedefs.DOMStringOrSequenceOfUnrestrictedDouble)) !void {
-    const made = try interfaces.DOMMatrixReadOnly.call_constructor(instance.ctx, init_data);
-    defer runtime.gc.releaseOwned(made);
-    try geometry_storage.setMatrix(instance, try matrixOf(made));
+    try geometry_storage.setMatrix(instance, try geometry_storage.matrixFromInit(instance.ctx, init_data));
 }
 
 /// Geometry 6.3, DOMMatrix.fromMatrix(other): create a DOMMatrix from the
 /// dictionary other.
 pub fn call_static_fromMatrix(instance: *runtime.Instance, other: webidl.Opt(dictionaries.DOMMatrixInit)) anyerror!*runtime.Instance {
-    return createFrom(instance.ctx, try interfaces.DOMMatrixReadOnly.call_static_fromMatrix(instance, other));
+    return create(instance.ctx, try matrixFromDictionary(other));
 }
 
 /// Geometry 6.3, DOMMatrix.fromFloat32Array(array32).

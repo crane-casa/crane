@@ -333,12 +333,14 @@ pub fn call_go(instance: *runtime.Instance, delta: webidl.Opt(i32)) anyerror!voi
     // HTML "reload" step 4 appends "apply the reload history step" behind
     // whatever is queued, and "traverse the history by a delta" step 4
     // appends behind the reload, so the queue would load the page again
-    // after a pending traversal, and load it before a later one. Chrome and
-    // Firefox, for a TOP-LEVEL traversable's own History:
-    // - (a) history.go(0) while an earlier delta traversal that takes it to
-    //   another document is pending is ignored (go0_middle, go0_last);
-    // - (b) a delta traversal appended while a history.go(0) reload of it is
-    //   queued or running cancels the reload (go0_first);
+    // after a pending traversal, and load it before a later one. In Chrome and
+    // Firefox:
+    // - (a) a reload while a traversal takes its navigable to another document
+    //   is ignored (go0_middle, go0_last), unless the user has acted on the page
+    //   since (`reloadNavigableWithNavigationApiState`);
+    // - (b) for a TOP-LEVEL traversable's own History, a delta traversal
+    //   appended while a history.go(0) reload of it is queued or running cancels
+    //   the reload (go0_first);
     // - (c) a reload of a navigable, a top-level one or a child, ends the
     //   earlier one of it that has not shown its page, whatever has asked for
     //   either (apply_history_step.reload states the deviation, GitHub #955):
@@ -349,7 +351,6 @@ pub fn call_go(instance: *runtime.Instance, delta: webidl.Opt(i32)) anyerror!voi
     //   4786307730243584, 4877168468033536, 6479119966273536; a new
     //   navigation replaces the one in flight).
     if (delta_val == 0) {
-        if (bc == top and apply_history_step.pendingCrossDocumentDelta(top, null) != null) return;
         // Step 3: "reload document's node navigable". Reload step 1: not
         // while unloading.
         const window = internal.window orelse return;
@@ -381,7 +382,9 @@ pub fn call_go(instance: *runtime.Instance, delta: webidl.Opt(i32)) anyerror!voi
     // traversal that takes a document elsewhere is pending (queued, or its
     // population in flight):
     // - of a TOP-LEVEL traversable: ignore further delta traversals - the
-    //   first call's target wins (lane nav2's probes
+    //   first call's target wins, unless the user has acted on the page since:
+    //   a press on the page's own Back counts on from it, as in Chrome 160 and
+    //   Firefox 162 (GitHub #975) - (lane nav2's probes
     //   tmp/probes/nav2-tth-probe.html, tth2 -3,-2,+1 -> page 3 ... tth5, and
     //   nav2-axes-probe.html a/b: back(),back() -> p2, p1#2, one load; WPT
     //   html/browsers/history/the-history-interface/traverse_the_history_2..5);
@@ -400,8 +403,10 @@ pub fn call_go(instance: *runtime.Instance, delta: webidl.Opt(i32)) anyerror!voi
     // The navigation API's traversals, same-document delta traversals and
     // traversals of other navigables keep the queue. Integrator's rulings of
     // 2026-10-27 and 2026-10-28.
+    const asker = pageAsks(internal.window);
+    if (isHeld(bc, asker, .anyones)) return;
     if (apply_history_step.pendingCrossDocumentDelta(top, if (bc == top) null else bc.id)) |pending| {
-        if (bc == top) return;
+        if (bc == top and !asker.askedSince(pending.asked_at)) return;
         apply_history_step.coalesceDelta(top, pending, delta_val);
         return;
     }
@@ -426,6 +431,25 @@ pub fn call_go(instance: *runtime.Instance, delta: webidl.Opt(i32)) anyerror!voi
     });
 }
 
+/// Whether a traversal that `asker` asks for in `bc`'s document is ignored: `whose`
+/// request has the tab on its way, or the user's has the frame, and the user has
+/// asked for nothing since (apply_history_step.Asker). Chrome asks it of the main
+/// frame alone (content/browser/renderer_host/render_frame_host_impl.cc,
+/// GoToEntryAtOffset, whose TODO names the frames); there a frame's page ends the
+/// address that a tool has given the frame.
+fn isHeld(bc: *BrowsingContext, asker: apply_history_step.Asker, whose: apply_history_step.Whose) bool {
+    const navigables = @import("dom").navigables;
+    const top = bc.getTop();
+    if (navigables.staysOnItsWay(@ptrCast(top), asker, whose)) return true;
+    return bc != top and navigables.staysOnItsWay(@ptrCast(bc), asker, .the_users);
+}
+
+/// Who asks for something of a navigable by a call of `window`'s page: the page on
+/// its own, or for an act of the user's.
+fn pageAsks(window: ?*runtime.Instance) apply_history_step.Asker {
+    return .{ .page = if (window) |own| @import("html").user_activation.transientActivationTime(own) else null };
+}
+
 /// HTML "reload" `bc`'s navigable: its current entry, repopulated by "apply
 /// the reload history step" on the traversable's queue. Not while its
 /// document is unloading (reload step 1). `cause`: script, history.go(0)
@@ -437,14 +461,15 @@ fn reloadNavigable(window: *runtime.Instance, bc: *BrowsingContext, cause: apply
 fn reloadNavigableWithNavigationApiState(window: *runtime.Instance, bc: *BrowsingContext, navigation_api_state: ?joint_history.SerializedState, user_involvement: UserInvolvement, cause: apply_history_step.ReloadCause) void {
     const document = interfaces.Window.get_document(window) catch return;
     if (@import("dom").document_lifecycle.isUnloading(document)) return;
-    // An address that the browser's own side gave, and whose page is on its way,
-    // comes before a reload that the page asks for on its own ([rulings
-    // str652-61, str652-63]; docs/deviations.md): the reload would end it
-    // (apply_history_step.reload). Chrome drops what a page asks for then
-    // (content/browser/renderer_host/navigator.cc, Navigator::
-    // ShouldIgnoreIncomingRendererRequest), unless the user has just acted on
-    // the page. Before the navigate event, which has nothing to announce.
-    if (user_involvement == .none and @import("dom").navigables.browserAddressOnItsWay(@ptrCast(bc)) and !@import("html").user_activation.hasTransientActivation(window)) return;
+    // A page's reload is ignored while its navigable is on its way, by a Back that
+    // has not shown its page or an address of the user's, and the user has asked
+    // for nothing since (apply_history_step.Asker states the deviation): the queue
+    // would load the Back's page a second time. Before the navigate event, which
+    // has nothing to announce. Else the Back ends, and the history reads the page
+    // that is shown.
+    const asker: apply_history_step.Asker = if (user_involvement == .browser_ui) .user else pageAsks(window);
+    if (@import("dom").navigables.staysOnItsWay(@ptrCast(bc), asker, .anyones)) return;
+    apply_history_step.giveWay(bc, asker);
     const history = ensureEntries(bc) catch return;
     const entry = history.currentEntry(bc.id) orelse return;
     // "Reload" step 1: "If userInvolvement is not "browser UI"": "Let
@@ -577,6 +602,9 @@ fn traverseWindowToStep(window: *runtime.Instance, step: u32, api: ?@import("dom
     const bc = @import("dom").browser_state.browsingContextOf(window) orelse return drop(api);
     const history_instance = interfaces.Window.get_history(window) catch return drop(api);
     const internal = getInternal(history_instance) orelse return drop(api);
+    // As history.go() (`call_go`), but that a page's own traversals keep the queue:
+    // the promises stay as they are, for a page that is being left.
+    if (isHeld(bc, pageAsks(window), .the_users)) return drop(api);
     apply_history_step.traverse(bc.getTop(), internal.allocator, .{ .step = step }, .{
         .initiator = initiatorOf(window, bc),
         .api = api,

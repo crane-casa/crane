@@ -172,6 +172,7 @@ fn makeWrapperIn(isolate: *ffi.Isolate, realm: engine.Context, instance: *engine
     const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
     // A cache being torn down takes no more (`relevantWrapperIn`).
     if (cache.is_tearing_down) return null;
+    if (conversions.plainWrapper(isolate, instance)) |wrapper| return wrapper;
     const wrapper = conversions.instanceToV8InWorld(isolate, instance, engine.main_world) catch return null;
     if (!ffi.v8_Value_IsUndefined(wrapper)) return wrapper;
     // No template for its interface: undefined, this call's to let go of.

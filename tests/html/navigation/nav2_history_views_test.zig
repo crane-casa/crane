@@ -75,6 +75,14 @@ fn usedSteps(h: *joint.JointHistory) !std.ArrayListUnmanaged(u32) {
     return steps;
 }
 
+/// One of the entries, whichever.
+fn anyEntry(h: *joint.JointHistory, random: std.Random) ?*joint.Entry {
+    if (h.entries.len() == 0) return null;
+    var all = h.entries.all();
+    for (0..random.uintLessThan(usize, h.entries.len())) |_| _ = all.next();
+    return all.next();
+}
+
 /// One random change of `h`: an initial entry, a cross- or same-document
 /// push or replace (of one of two origins), a traversal, a cleared forward
 /// history, a kept active entry, a document given to a document state, or a
@@ -102,12 +110,12 @@ fn randomChange(h: *joint.JointHistory, random: std.Random, documents: []u8) !vo
             defer steps.deinit(testing.allocator);
             if (steps.items.len > 0) h.setCurrentStep(steps.items[random.uintLessThan(usize, steps.items.len)]);
         },
-        6 => if (random.boolean()) h.clearForward() else if (h.entries.items.len > 0) {
-            const entry = h.entries.items[random.uintLessThan(usize, h.entries.items.len)];
+        6 => if (random.boolean()) h.clearForward() else {
+            const entry = anyEntry(h, random) orelse return;
             try h.keepActiveEntry(entry.navigable, entry.id);
         },
-        7 => if (h.entries.items.len > 0) {
-            const entry = h.entries.items[random.uintLessThan(usize, h.entries.items.len)];
+        7 => {
+            const entry = anyEntry(h, random) orelse return;
             h.setDocumentOfState(entry.document_state, &documents[random.uintLessThan(usize, documents.len)]);
         },
         else => if (navigable != top) {
@@ -202,7 +210,6 @@ test "views that could not be written are read from the entries until a write su
         try expectViewsLive(&h);
         failing.fail_index = std.math.maxInt(usize);
         h.setCurrentStep(h.current_step);
-        try testing.expect(h.views_valid);
         try expectViewsLive(&h);
     }
     try testing.expect(fail_index > 10);

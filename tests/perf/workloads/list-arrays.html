@@ -1,11 +1,11 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>A list gone over: an Array of it, for-of, and where an element is in it</title>
+<title>A list made and gone over: an Array of it, for-of, where an element is in it, each element taken out</title>
 <script src="../harness.js"></script>
 <body>
 <ul id="list"></ul>
 <script>
-// A list of 1,000 elements gone over the ways a page's script does (lane sel667, GitHub #864). `[...list]` and
+// A list of 1,000 elements made and gone over the ways a page's script does (lane sel667, GitHub #864, #934). `[...list]` and
 // `Array.from(list)` are one engine operation, so one row is both; an operation is one pass over the list, or one look-up in it.
 const list = document.getElementById('list');
 list.innerHTML = '<li class="item"><a href="#">x</a></li>'.repeat(1000);
@@ -23,5 +23,24 @@ perf.add('dom.list-for-of', {
 perf.add('dom.list-index-of', {
   ops: 10000,
   run(n) { let k = 0; for (let i = 0; i < n; i++) k += Array.prototype.indexOf.call(list.childNodes, array[(i * 37) % 1000]); this.sink = k; },
+});
+// A search that finds every element, which is how one for a text starts: 2,000 of them.
+perf.add('dom.find-all', {
+  ops: 2000,
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += list.querySelectorAll('*').length; this.sink = k; },
+});
+// Every element that a search finds is taken out of the page, 1,000 of them, and then put back for the next round.
+perf.add('dom.find-remove-each', {
+  ops: 40,
+  run(n) {
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const found = list.querySelectorAll('.item');
+      found.forEach((item) => item.remove());
+      for (let j = 0; j < found.length; j++) list.appendChild(found[j]);
+      k += found.length;
+    }
+    this.sink = k;
+  },
 });
 </script>

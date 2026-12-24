@@ -7439,11 +7439,27 @@ pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
 /// Transitions 1 section 3; dom/nodes/moveBefore/continue-css-transition-*,
 /// css/css-transitions/properties-value-*). A document that declares no
 /// transition or animation skips it: there a resolution is unobservable
-/// until something reads a style, and that read resolves it.
+/// until something reads a style, and that read resolves it. An element that is
+/// in no document has no box, and its read brings nothing up to date (Blink's
+/// Document::UpdateStyleAndLayoutForNode asks InActiveDocument first; Gecko
+/// flushes the composed document, of which it has none).
 pub fn updateStyleForRead(element: *runtime.Instance) void {
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    const document = connectedDocument(@import("../node_base.zig").ofState(element.state)) orelse return;
     if (!declaresAnimations(document)) return;
     @import("engine").runInRealm(document.ctx, recalculateForRead, document) catch {};
+}
+
+/// Whether `updateStyleForRead` has something to do for `node`: what a direct
+/// member that reads a box asks first (html.layout_reads.measured). An update
+/// starts transitions and animations, which are objects of the document's
+/// realm: a read that needs one is the generic callback's.
+pub fn waitsForStyle(node: *const NodeBase) bool {
+    return updateWaits(connectedDocument(node) orelse return false);
+}
+
+/// The document that `node` is in; null when it is in none.
+fn connectedDocument(node: *const NodeBase) ?*runtime.Instance {
+    return if (node.is_connected) node.documentInstance() else null;
 }
 
 fn recalculateForRead(context: ?*anyopaque) void {
@@ -8932,7 +8948,10 @@ pub const SlotChange = struct {
 
     /// Every node is told.
     pub fn end(self: *const SlotChange) void {
-        if (self.whole) self.engine.moveSlotVersion() else self.engine.stateChangeHandled(self.document.instance());
+        const document = self.document.instance();
+        if (!self.whole) return self.engine.stateChangeHandled(document);
+        self.engine.moveSlotVersion();
+        self.engine.askForUpdate(document);
     }
 };
 

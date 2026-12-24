@@ -21,9 +21,21 @@ const platform = @import("platform");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
 const platform_state = @import("platform_state.zig");
+const focus = @import("focus.zig");
 
 pub const Rect = platform.Rect;
 pub const BoxMetrics = platform.BoxMetrics;
+
+/// `element`'s object, for a direct member that reads its box
+/// (codegen/direct_members.zig): a box read runs no script and makes no
+/// object, so a member that asks nothing else is one. But CSSOM View's reads
+/// are of an up-to-date style, and an update starts the transitions and the
+/// animations the document declares, which does both: that read is the generic
+/// callback's (dom.style.engine.updateStyleForRead).
+pub fn measured(element: *const dom.NodeBase) error{AskGeneric}!*runtime.Instance {
+    if (dom.style.engine.waitsForStyle(element)) return error.AskGeneric;
+    return @constCast(element).instance();
+}
 
 /// The element's client rects in content order - CSSOM View's getClientRects()
 /// steps 2-3, a border-area rect per box fragment, or the SVG layout box's
@@ -93,6 +105,18 @@ pub fn contentBox(element: *runtime.Instance) ?platform.ContentBox {
     }
 }
 
+/// The used values of the element's box, or of its pseudo-element's: its size,
+/// margins, borders, paddings and insets in px (protocol 6.9 usedBox; GitHub
+/// #710). Null when it has none, as `layoutBox`.
+pub fn usedBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) ?platform.UsedBox {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element) orelse return null;
+        return platform.usedBox(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo));
+    }
+}
+
 /// `layoutBox`, saying why there is none (`readLayoutBox`).
 pub const BoxRead = union(enum) {
     box: BoxMetrics,
@@ -151,8 +175,12 @@ fn laidOut(node: *runtime.Instance) ?struct { *platform.BrowserPlatform, *runtim
 /// browsing context is laid out by no renderer). A read about it lays it
 /// out: from here on its mutations are reported to the layout as they
 /// happen (dom.refcount's layout watch; GitHub #547), so the next read lays
-/// out what they reach.
+/// out what they reach. One that was destroyed (HTML 7.4.2: its frame was
+/// removed, or shows another) has no browsing context any more, though its
+/// Window still has it: Blink's Document::Shutdown detaches its layout tree,
+/// and Gecko's presentation shell goes with the frame.
 fn shownDocument(document: *runtime.Instance) ?*platform.BrowserPlatform {
+    if ((dom.document_state.ofBase(dom.node_base.ofState(document.state)) orelse return null).destroyed) return null;
     const browser = platform_state.of(document.ctx) orelse return null;
     const window = dom.global_settings.liveGlobalOf(document.ctx) orelse return null;
     if (window.stateAs(interfaces.Window.State) == null) return null;
@@ -273,15 +301,50 @@ pub fn scrollViewportTo(document: *runtime.Instance, x: f64, y: f64) ?platform.P
 /// Empty with no renderer, for a document no Window shows, and for a point
 /// outside the viewport.
 pub fn hitTest(document: *runtime.Instance, x: f64, y: f64, allocator: std.mem.Allocator) ![]*runtime.Instance {
+    return hitTestOf(document, x, y, .pointer, allocator);
+}
+
+/// `hitTest` of `targets`: those with `pointer-events: none` too, and the inert
+/// ones, for a debugger that asks for them.
+pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, allocator: std.mem.Allocator) ![]*runtime.Instance {
     if (platform.capabilities.layout == .unsupported) {
         return allocator.alloc(*runtime.Instance, 0);
     } else {
         const browser = shownDocument(document) orelse return allocator.alloc(*runtime.Instance, 0);
-        const nodes = try platform.hitTest(browser, dom.layout_source.nodeId(document), .{ .x = x, .y = y }, allocator);
+        const nodes = try platform.hitTest(browser, dom.layout_source.nodeId(document), .{ .x = x, .y = y }, targets, allocator);
         defer allocator.free(nodes);
         var out: std.ArrayList(*runtime.Instance) = .empty;
         errdefer out.deinit(allocator);
-        for (nodes) |id| if (dom.layout_source.nodeOf(document, id)) |node| try out.append(allocator, node);
+        // HTML 6.3: an inert element is not hit, "as if the 'pointer-events' CSS
+        // property were set to 'none'". The last one is the root, which is
+        // there whatever it is (CSSOM View 5, elementsFromPoint() step 4).
+        // Asked here and not of the layout: a dialog that opens makes the whole
+        // page inert and moves no box.
+        var inert: focus.InertWalk = .{};
+        for (nodes, 1..) |id, count| {
+            const node = dom.layout_source.nodeOf(document, id) orelse continue;
+            if (targets == .pointer) if (count != nodes.len) {
+                if (inert.isInert(node)) continue;
+            } else if (backdropOf(document)) |dialog| {
+                if (std.mem.indexOfScalar(*runtime.Instance, out.items, dialog) == null) try out.append(allocator, dialog);
+            };
+            try out.append(allocator, node);
+        }
         return out.toOwnedSlice(allocator);
     }
+}
+
+/// The topmost modal dialog of `document`, if a pointer hits its ::backdrop (CSS
+/// Position 4 3.2: `position: fixed; inset: 0`), which stands below the dialog
+/// over everything around it: all of that is inert. A backdrop is no box of the
+/// layout, which has no top layer; one that the page gives another place is
+/// taken for the whole viewport too.
+fn backdropOf(document: *runtime.Instance) ?*runtime.Instance {
+    const layer = (dom.top_layer.ofDocument(document, false) catch null) orelse return null;
+    const dialog = layer.lastModal() orelse return null;
+    if (!dom.style.engine.generatedPseudos(dialog).backdrop) return null;
+    const held = (dom.style.engine.computedStyle(dialog, "backdrop") catch null) orelse return null;
+    defer held.release();
+    if (held.style.keyword(.visibility) != .visible or held.style.keyword(.pointer_events) == .none) return null;
+    return if (focus.isInertNode(dialog)) null else dialog;
 }

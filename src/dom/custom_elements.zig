@@ -23,7 +23,7 @@ fn realmIsLive(realm: runtime.Context) bool {
     return realm.hasEngine();
 }
 const Returns = core.custom_element_returns.PendingReturns(runtime.Context, engine.Owned);
-pub const AgentState = core.custom_element_agent.AgentState(*runtime.Instance, runtime.Context, Reaction, engine.Owned, QueuedElement, Waiting, Returns, realmIsLive);
+pub const AgentState = core.custom_element_agent.AgentState(*runtime.Instance, runtime.Context, Reaction, *Definition, QueuedElement, Waiting, Returns, realmIsLive);
 
 /// What a custom element reaction record holds of its element: one counted
 /// reference (node_holds.CountedRef), which keeps the node. Its wrapper - a
@@ -194,31 +194,43 @@ pub fn stateOfScopes(scopes: *infra.ReactionScopes) *AgentState {
 
 /// An element an upgrade constructs, held for script across the construction:
 /// refcount design 2.4's GCReachableRef in shadow mode (lane refcount5, step
-/// 5e). A strong root on the element's wrapper - made by engine.retainValue,
-/// which wraps an element script never saw - and one counted reference
-/// (node_holds.CountedRef), as WebKit's JSCustomElementInterface keeps the
-/// element: `Vector<RefPtr<Element>, 1> m_constructionStack`.
+/// 5e). One counted reference (node_holds.CountedRef), as WebKit's
+/// JSCustomElementInterface keeps the element: `Vector<RefPtr<Element>, 1>
+/// m_constructionStack`. And a stack root for its wrapper and its trees', as a
+/// queued element's record has one (`Waiting`), which an upgrade nobody queued
+/// has not. An element script never saw has no wrapper, and gets none for it:
+/// the object that its class makes is its first (GitHub #951).
 ///
-/// Chainless and copied by value: the upgrade lets go at its own return.
+/// In the upgrade's frame, from `take` to `release`.
 pub const ElementHold = struct {
-    root: engine.Owned,
+    root: runtime.gc.StackRoot = .{ .trace = trace },
+    queue: ?*runtime.gc.DeferredTeardown = null,
     counted: node_holds.CountedRef = .{},
     element: *runtime.Instance,
 
-    /// Root `element`'s wrapper and take a counted reference. Runs no
-    /// script.
-    pub fn take(element: *runtime.Instance) !ElementHold {
-        const root = try engine.retainValue(element.ctx, .{ .instance = element });
-        var held: ElementHold = .{ .root = root, .element = element };
-        held.counted.take(element, instance_bridge.getNodeBase(@ptrCast(element)));
-        return held;
+    /// Runs no script.
+    pub fn take(self: *ElementHold, element: *runtime.Instance) void {
+        self.* = .{ .element = element };
+        self.counted.take(element, instance_bridge.getNodeBase(@ptrCast(element)));
+        // An agent with no queue (an engine-less test's) has no collector to ask.
+        const queue = @import("refcount_teardown.zig").queueOf(element) orelse return;
+        queue.pushStackRoot(&self.root);
+        self.queue = queue;
     }
 
-    /// Let go, exactly once: the counted reference first, then the root.
-    pub fn release(self: ElementHold) void {
-        var counted = self.counted;
-        counted.release(self.element);
-        self.root.release();
+    /// Let go, exactly once: the wrapper first, then the counted reference.
+    pub fn release(self: *ElementHold) void {
+        if (self.queue) |queue| queue.removeStackRoot(&self.root);
+        self.counted.release(self.element);
+    }
+
+    /// In a collection's atomic pause: read-only, no allocation, no lock.
+    fn trace(root: *runtime.gc.StackRoot, tracer: *engine.Tracer) void {
+        const self: *ElementHold = @fieldParentPtr("root", root);
+        const node = self.counted.base orelse return;
+        // Its realm ended under the construction, and took it.
+        if (runtime.SlabAllocator.generationOf(self.element) != self.counted.generation or runtime.instance_lifecycle.isCleanupStarted(self.element)) return;
+        @import("wrapper_tracing.zig").traceHeld(node, tracer);
     }
 };
 
@@ -435,6 +447,8 @@ pub const OwnerSteps = struct {
     lookup: *const fn (?*runtime.Instance, ?[]const u8, []const u8, ?[]const u8) ?*Definition,
     definition_for_constructor: *const fn (*runtime.Instance, runtime.Context, runtime.JSValue) ?*Definition,
     create: *const fn (Creation) anyerror!*runtime.Instance,
+    /// `create` for `document.createElement(name)` with a name the document has made a custom element of.
+    construct: *const fn (*NodeBase, *Definition) anyerror!*runtime.Instance,
     try_upgrade: *const fn (*runtime.Instance) void,
     enqueue_callback: *const fn (*runtime.Instance, CallbackType, CallbackArgs) void,
     cancel_element: *const fn (*runtime.Instance) void,
@@ -652,6 +666,12 @@ pub fn copyMakers() ?*const @import("node_copy.zig").Interfaces {
 }
 pub fn create(options: Creation) !*runtime.Instance {
     return (implementation.read().owner orelse return error.InvalidStateError).create(options);
+}
+/// DOM "create an element" of `definition`, an autonomous custom element's that `document`'s registry has, with nothing else
+/// asked for and synchronously: `document.createElement(name)`, for the binding call that this is all there is to. The class runs.
+/// What is answered has a wrapper, which stays until that call returns, or is the element that a class that failed leaves.
+pub fn construct(document: *NodeBase, definition: *Definition) !*runtime.Instance {
+    return (implementation.read().owner orelse return error.InvalidStateError).construct(document, definition);
 }
 pub fn tryUpgrade(element: *runtime.Instance) void {
     (implementation.read().owner orelse return).try_upgrade(element);

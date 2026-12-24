@@ -1831,7 +1831,7 @@ pub fn get_head(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 fn documentCollection(instance: *runtime.Instance, filter: live_collections.DocumentFilter) !*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const collection = try interfaces.HTMLCollection.init(internal.allocator, instance.ctx);
-    errdefer interfaces.HTMLCollection.deinit(collection);
+    errdefer runtime.gc.releaseOwned(collection);
     try live_collections.documentElements(collection, instance, filter);
     return collection;
 }
@@ -3802,10 +3802,20 @@ const legacy_event_table = [_]struct { []const u8, LegacyEventInterface }{
 /// The interface `name` names in createEvent()'s table - an ASCII
 /// case-insensitive match - or null.
 fn legacyEventInterface(name: []const u8) ?LegacyEventInterface {
-    for (legacy_event_table) |row| {
-        if (std.ascii.eqlIgnoreCase(name, row[0])) return row[1];
+    // By its length first, which no more than four rows share.
+    switch (name.len) {
+        inline 5...22 => |length| {
+            inline for (legacy_event_table) |row| if (comptime row[0].len == length) {
+                if (std.ascii.eqlIgnoreCase(name, row[0])) return row[1];
+            };
+        },
+        else => {},
     }
     return null;
+}
+
+comptime {
+    for (legacy_event_table) |row| std.debug.assert(row[0].len >= 5 and row[0].len <= 22);
 }
 
 /// DOM "create an event" given `interface`, in `realm`, less its step 4
@@ -3874,16 +3884,15 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
 }
 
 /// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
-/// while it lives. A new one is call_getElementsByTagName's to make.
+/// while it lives, or a new one.
 pub fn direct_getElementsByTagName(document: *const NodeBase, qualifiedName: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = live_collections.knownCollection(document, .qualified_name, qualifiedName) orelse return error.AskGeneric;
-    return kept;
+    return live_collections.collectionBy(document, .qualified_name, qualifiedName) orelse error.AskGeneric;
 }
 
-/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+/// `getElementsByClassName`, likewise. No class at all is the generic callback's: its collection is empty for good.
 pub fn direct_getElementsByClassName(document: *const NodeBase, classNames: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = live_collections.knownCollection(document, .class_names, classNames) orelse return error.AskGeneric;
-    return kept;
+    if (!live_collections.namesClass(classNames)) return error.AskGeneric;
+    return live_collections.collectionBy(document, .class_names, classNames) orelse error.AskGeneric;
 }
 
 /// Operation: hasStorageAccess
@@ -4016,11 +4025,11 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
     // Step 1: Create a new Range
     // Use interface instead of impl (per Golden Rule #13)
     const range = try interfaces.Range.init(internal.allocator, instance.ctx);
-    errdefer interfaces.Range.deinit(range);
+    errdefer runtime.gc.releaseOwned(range);
 
     // Step 2: Set range's start and end to (this, 0), as a live range of this
     // document - the Range's own step, reached through dom.range_boundaries.
-    try range_boundaries.collapseLive(range, instance, 0);
+    try range_boundaries.startLive(range, @import("dom").node_base.ofState(instance.state), 0);
 
     // Step 3: Return range
     return range;
@@ -4031,21 +4040,36 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
 // document (dom.node_copy.newIn) where nobody is told of each new one, and else made by the member's own steps.
 
 pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.Instance {
-    return call_createRange(@constCast(document.instance())) catch error.AskGeneric;
+    const instance = document.instance();
+    const range = interfaces.Range.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
+    range_boundaries.startLive(range, @constCast(document), 0) catch {
+        runtime.gc.releaseOwned(range);
+        return error.AskGeneric;
+    };
+    return range;
 }
 
 // `createTreeWalker(root, whatToShow)` and `createNodeIterator(root, whatToShow)`, of a call that gives no filter.
 
-pub fn direct_createTreeWalker(document: *const NodeBase, root: *NodeBase, what_to_show: ?u32, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
-    return call_createTreeWalker(@constCast(document.instance()), root.instance(), shownBy(what_to_show), .notPassed()) catch error.AskGeneric;
+pub fn direct_createTreeWalker(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
+    const instance = document.instance();
+    const walker = interfaces.TreeWalker.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
+    traversal.setUpTreeWalker(walker, root, what_to_show.value(), null) catch {
+        runtime.gc.releaseOwned(walker);
+        return error.AskGeneric;
+    };
+    return walker;
 }
 
-pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, what_to_show: ?u32, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
-    return call_createNodeIterator(@constCast(document.instance()), root.instance(), shownBy(what_to_show), .notPassed()) catch error.AskGeneric;
-}
-
-inline fn shownBy(what_to_show: ?u32) webidl.Opt(u32) {
-    return if (what_to_show) |given| .passed(given) else .notPassed();
+pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
+    const instance = document.instance();
+    const root_document = (root.getNodeDocument() orelse return error.AskGeneric).instance();
+    const iterator = interfaces.NodeIterator.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
+    traversal.setUpNodeIterator(iterator, root, what_to_show.value(), null, root_document) catch {
+        runtime.gc.releaseOwned(iterator);
+        return error.AskGeneric;
+    };
+    return iterator;
 }
 
 pub fn direct_createEvent(document: *const NodeBase, interface: *@import("dom").CallText) error{AskGeneric}!*runtime.Instance {
@@ -4192,11 +4216,11 @@ pub fn call_createTreeWalker(instance: *runtime.Instance, root: *runtime.Instanc
     // Step 1: Create TreeWalker
     // Use interface instead of impl (per Golden Rule #13)
     const walker = try interfaces.TreeWalker.init(internal.allocator, instance.ctx);
-    errdefer interfaces.TreeWalker.deinit(walker);
+    errdefer runtime.gc.releaseOwned(walker);
 
     // Steps 2-5: the walker's own state, set through dom.traversal.
     const what_to_show: u32 = if (whatToShow.was_passed) whatToShow.value else 0xFFFFFFFF;
-    try traversal.setUpTreeWalker(walker, root, what_to_show, filter_value);
+    try traversal.setUpTreeWalker(walker, @import("dom").node_base.ofState(root.state), what_to_show, filter_value);
 
     // Step 6: Return walker
     return walker;
@@ -4213,14 +4237,13 @@ pub fn call_createTreeWalker(instance: *runtime.Instance, root: *runtime.Instanc
 /// returned by the earlier call").
 pub fn call_getElementsByName(instance: *runtime.Instance, elementName: runtime.DOMString) anyerror!*runtime.Instance {
     _ = getInternal(instance) orelse return error.InvalidStateError;
-    return @import("dom").node_lists.elementsByNameFor(instance, elementName.asSlice());
+    return @import("dom").node_lists.elementsByNameFor(@import("dom").node_base.ofState(instance.state), .of(elementName.asSlice()));
 }
 
 /// `getElementsByName` as a direct member (codegen/direct_members.zig): the list the same argument gave before, while it
-/// lives. A new one is call_getElementsByName's to make.
+/// lives, or a new one.
 pub fn direct_getElementsByName(document: *const NodeBase, elementName: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = @import("dom").node_lists.knownByName(document.instance(), elementName) orelse return error.AskGeneric;
-    return kept;
+    return @import("dom").node_lists.elementsByNameFor(document, .ofText(elementName)) catch error.AskGeneric;
 }
 
 /// Operation: writeln
@@ -6014,6 +6037,14 @@ fn refreshComesDue(data: ?*anyopaque) void {
     const refresh: *DeclarativeRefresh = @ptrCast(@alignCast(data.?));
     const document = refresh.document;
     if (!isShownByItsWindow(document)) return;
+    // STATED DEVIATION from step 13 ([ruling str652-64]; docs/deviations.md;
+    // GitHub #962): a refresh that comes due while its navigable is on its way
+    // to another page does nothing. HTML navigates, which ends that navigation:
+    // the page that a click had asked for was lost to a refresh of the page that
+    // the user was leaving. Chrome 160, Firefox 162 and Safari 27.3 go to the
+    // click's page: a navigation that starts cancels what the page's scheduler
+    // holds.
+    if (@import("dom").navigables.isOnItsWay(document)) return;
     const window = (get_defaultView(document) catch null) orelse return;
     const internal = getInternal(document) orelse return;
     const own_url = document.ctx.allocator.dupe(u8, @import("dom").document_internals.documentURL(document) orelse return) catch return;
@@ -6729,12 +6760,12 @@ pub fn call_createNodeIterator(instance: *runtime.Instance, root: *runtime.Insta
     // Step 1: Create NodeIterator
     // Use interface instead of impl (per Golden Rule #13)
     const iterator = try interfaces.NodeIterator.init(internal.allocator, instance.ctx);
-    errdefer interfaces.NodeIterator.deinit(iterator);
+    errdefer runtime.gc.releaseOwned(iterator);
 
     // Steps 2-6: the iterator's own state, set through dom.traversal, and its
     // place among the document's iterators.
     const what_to_show: u32 = if (whatToShow.was_passed) whatToShow.value else 0xFFFFFFFF;
-    try traversal.setUpNodeIterator(iterator, root, what_to_show, filter_value, root_document);
+    try traversal.setUpNodeIterator(iterator, root_node, what_to_show, filter_value, root_document);
 
     // Step 7: Return iterator
     return iterator;

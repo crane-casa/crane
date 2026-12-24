@@ -173,27 +173,44 @@ fn traceHolderNode(node: *NodeBase, tracer: *engine.Tracer) void {
     trace(instance, tracer);
 }
 
-/// `node` keeps values for script from here (refcount step 8): its event
+/// The node whose NodeBase is `base` keeps values for script from here (refcount step 8): its event
 /// listener list was made, or an observer registered on it. The walk visits
-/// it for them from here (`traces_held.values`, never cleared), and its
-/// wrapper stays through young-generation collections from here
-/// (engine.keepWrapperInYoungCollections): the walk enters held subtrees
-/// only, a wrapped node is held by its wrapper, and V8 drops an unmodified
-/// wrapper nothing reaches in a scavenge - the node would then not be
-/// visited, and what it keeps would go with the next full collection while
-/// script could still reach the node through its tree.
+/// it for them from here (`traces_held.values`, never cleared), and once it is
+/// below another node its wrapper stays through young-generation collections
+/// (`stay`).
 ///
-/// A node with no wrapper costs nothing here: the engine's wrap asks the
-/// same question when it makes the wrapper (runtime.lifetime's
-/// `keeps_values` hook, dom.refcount.wrapperKeepsValues) - a node removed
-/// under a subtree MutationObserver gets a transient registered observer
-/// without script ever seeing it. (The first build marked the wrapper with a
+/// A node with no wrapper costs nothing: the engine's wrap asks the same
+/// question when it makes the wrapper (runtime.lifetime's `keeps_values`
+/// hook, dom.refcount.wrapperKeepsValues) - a node removed under a subtree
+/// MutationObserver gets a transient registered observer without script ever
+/// seeing it. (The first build marked the wrapper with a
 /// private property, and an unwrapped node's mark waited in a strong handle:
 /// 32 bytes of the engine's handles, a map entry and a key per removed node.)
-pub fn noteNodeHoldsValues(node: *runtime.Instance, base: *NodeBase) void {
+pub fn noteNodeHoldsValues(base: *NodeBase) void {
     if (base.traces_held.values) return;
     base.traces_held.values = true;
-    engine.keepWrapperInYoungCollections(node, true);
+    if (base.parent_node != null or base.rc_flags.hosted) stay(base);
+}
+
+/// The wrapper of `base`, a node that keeps values, stays through
+/// young-generation collections from here, now or whenever it gets one
+/// (engine.keepWrapperInYoungCollections): the walk enters held subtrees only, a
+/// wrapped node is held by its wrapper, and V8 drops an unmodified wrapper
+/// nothing reaches in a scavenge - the node would then not be visited, and what
+/// it keeps would go with the next full collection while script could still
+/// reach the node through its tree.
+///
+/// Of a tree's root none of that is so: the walk of a tree begins at its root,
+/// whoever brings it there, held or not (`walkTree`). So a root's wrapper is
+/// dropped as any node's is, and the root with it when it is all that holds the
+/// tree: most elements that a page listens to and drops never were in a tree
+/// (GitHub #947). It is called where a node that keeps values gets a parent or a
+/// host (NodeBase.setParent, refcount.hostAttached), and allocates nothing on the
+/// collector's heap, as nothing between a tree's links may.
+pub noinline fn stay(base: *NodeBase) void {
+    if (base.traces_held.stays) return;
+    base.traces_held.stays = true;
+    refcount.wrapperStays(base.registeredInstance() orelse return);
 }
 
 /// Something waits for the wrapper of the node whose NodeBase is `base`: the
@@ -206,7 +223,7 @@ pub fn noteWrapWaits(base: *NodeBase) void {
 }
 
 /// The node whose NodeBase is `base` keeps an object for script that the engine
-/// alone has, by a hold in its rare data (`kept_objects`): the walk traces it
+/// alone has, by a hold in its rare data (node_rare_data's `object_holds`): the walk traces it
 /// from the node from here (`traces_held.objects`, never cleared). Unlike a
 /// listener's callback it asks nothing for the node's wrapper: the object
 /// itself keeps that, so while one lives that script could tell from the next,
@@ -215,11 +232,8 @@ pub fn keepsObject(base: *NodeBase) void {
     base.traces_held.objects = true;
 }
 
-/// The fields of a node's rare data whose slot is the hold of such an object.
-const kept_objects = [_]rare_data.Field{.style_object};
-
 fn traceKeptObjects(node: *NodeBase, tracer: *engine.Tracer) void {
-    inline for (kept_objects) |field| if (rare_data.get(node.rare, field)) |hold| engine.traceHeld(tracer, .{ .handle = hold });
+    inline for (rare_data.object_holds) |field| if (rare_data.get(node.rare, field)) |hold| engine.traceHeld(tracer, .{ .handle = hold });
 }
 
 /// Refcount step 8 (decision D7; the trace-time design of 2026-11-23): what

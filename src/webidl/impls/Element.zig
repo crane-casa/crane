@@ -22,6 +22,7 @@ const webidl = @import("webidl");
 const infra = @import("infra");
 const dom = @import("dom");
 const same_object = @import("dom").same_object;
+const measured = @import("html").layout_reads.measured;
 const Element = interfaces.Element;
 
 // Import related impls
@@ -986,26 +987,37 @@ inline fn storeDirectly(comptime named: Named, element: *dom.NodeBase, attribute
     if (named == .reflected) {
         if (@import("builtin").mode == .debug) invariant.assert(name != style_attribute, @src());
     } else if (name == style_attribute) if (index) |at| if (attributes.data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
-    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first| return storeObserved(element, first, attributes, index, document, name, record, new_value, writer);
-    return storeNow(element, attributes, index, document, name, record, new_value, writer, null);
+    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first|
+        return storeTold(element, attributes, index, document, name, record, new_value, writer, &.{ .first = first, .itself = try observerOf(element, record, writer) });
+    if (try observerOf(element, record, writer)) |itself| return storeTold(element, attributes, index, document, name, record, new_value, writer, &.{ .itself = itself });
+    return storeNow(element, attributes, index, document, name, record, new_value, writer, null, null);
 }
 
-/// `storeDirectly` for a change that a MutationObserver registered on `first`, or above it, wants to hear of: "handle attribute
-/// changes" step 1 is a record for each that does. No script runs for it, the observers hear of it in a microtask; the records,
-/// their room and that microtask are there before the first store.
-noinline fn storeObserved(element: *dom.NodeBase, first: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
-    var records: Records = .{};
+/// Who hears of a change, asked before the first store. Of most changes nobody does, and their write has no such thing.
+const HeardBy = struct {
+    /// A MutationObserver registered on this node, or above it: "handle attribute changes" step 1 is a record for each that
+    /// wants one. No script runs for it, the observers hear of it in a microtask; the records, their room and that microtask are
+    /// there before the first store.
+    first: ?*dom.NodeBase = null,
+    /// The element, by its definition: step 2.
+    itself: ?Observer,
+};
+
+/// `storeDirectly` for a change that somebody hears of.
+noinline fn storeTold(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, hearers: *const HeardBy) error{AskGeneric}!void {
+    const first = hearers.first orelse return storeNow(element, attributes, index, document, name, record, new_value, writer, hearers.itself, null);
+    var records: Records = undefined;
+    records.begin();
     defer records.deinit();
     const old_value = if (index) |at| attributes.data.storedAt(at).?.value else null;
     records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
-    return storeNow(element, attributes, index, document, name, record, new_value, writer, &records);
+    return storeNow(element, attributes, index, document, name, record, new_value, writer, hearers.itself, &records);
 }
 
-/// Each of the two list writes allocates before it changes anything, and who hears of the change is asked before that.
-inline fn storeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, records: ?*Records) error{AskGeneric}!void {
+/// Each of the two list writes allocates before it changes anything.
+inline fn storeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, observer: ?Observer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
-    const observer = try observerOf(element, record, writer);
     if (index) |at| {
         const old_value = data.setValueAt(scope, at, new_value) catch return error.AskGeneric;
         changedDirectly(element, data, scope, document, name, record, old_value, new_value, writer, observer, records);
@@ -1059,23 +1071,26 @@ inline fn takeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View
     const document = element.documentBase() orelse return error.AskGeneric;
     if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
     if (name == style_attribute and attributes.data.storedAt(index).?.value == .unwritten) return error.AskGeneric;
-    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first| return takeObserved(element, first, attributes, index, document, name, record, writer);
-    return takeNow(element, attributes, index, document, name, record, writer, null);
+    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first|
+        return takeTold(element, attributes, index, document, name, record, writer, &.{ .first = first, .itself = try observerOf(element, record, writer) });
+    if (try observerOf(element, record, writer)) |itself| return takeTold(element, attributes, index, document, name, record, writer, &.{ .itself = itself });
+    return takeNow(element, attributes, index, document, name, record, writer, null, null);
 }
 
-/// `takeDirectly` for a change that a MutationObserver hears of (`storeObserved`).
-noinline fn takeObserved(element: *dom.NodeBase, first: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!void {
-    var records: Records = .{};
+/// `takeDirectly` for a change that somebody hears of (`storeTold`).
+noinline fn takeTold(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, hearers: *const HeardBy) error{AskGeneric}!void {
+    const first = hearers.first orelse return takeNow(element, attributes, index, document, name, record, writer, hearers.itself, null);
+    var records: Records = undefined;
+    records.begin();
     defer records.deinit();
     const old_value = attributes.data.storedAt(index).?.value;
     records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
-    return takeNow(element, attributes, index, document, name, record, writer, &records);
+    return takeNow(element, attributes, index, document, name, record, writer, hearers.itself, &records);
 }
 
-inline fn takeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, records: ?*Records) error{AskGeneric}!void {
+inline fn takeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, observer: ?Observer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
-    const observer = try observerOf(element, record, writer);
     // A shared list is copied first, or nothing is removed.
     const entry = data.takeAttributeAt(scope, index) catch return error.AskGeneric;
     changedDirectly(element, data, scope, document, name, record, entry.value, no_value, writer, observer, records);
@@ -1398,16 +1413,14 @@ pub fn get_scrollLeft(instance: *runtime.Instance) anyerror!f64 {
 pub fn get_scrollWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = clientBox(instance) orelse return 0;
-    return roundedLength(box.scroll_width);
+    return scrollLength(instance, .width);
 }
 
 /// Getter for scrollHeight (CSSOM View 6): as scrollWidth, for the height.
 pub fn get_scrollHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const box = clientBox(instance) orelse return 0;
-    return roundedLength(box.scroll_height);
+    return scrollLength(instance, .height);
 }
 
 /// Getter for clientTop (CSSOM View 6): the top border's width (and a
@@ -1416,18 +1429,14 @@ pub fn get_scrollHeight(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientTop(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.y);
+    return clientLength(instance, .y);
 }
 
 /// Getter for clientLeft (CSSOM View 6): as clientTop, for the left border.
 pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.x);
+    return clientLength(instance, .x);
 }
 
 /// Getter for clientWidth
@@ -1440,9 +1449,7 @@ pub fn get_clientLeft(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.width);
+    return clientLength(instance, .width);
 }
 
 /// Getter for clientHeight
@@ -1450,15 +1457,46 @@ pub fn get_clientWidth(instance: *runtime.Instance) anyerror!i32 {
 pub fn get_clientHeight(instance: *runtime.Instance) anyerror!i32 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    // Its sizes alone: no position or scroll extent (GitHub #585).
-    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
-    return roundedLength(size.client.height);
+    return clientLength(instance, .height);
 }
 
-/// The element's layout box, if the platform lays out and gives it one: the
-/// renderer's read (html.layout_reads), shared with ResizeObserver.
-fn clientBox(instance: *runtime.Instance) ?@import("platform").BoxMetrics {
-    return @import("html").layout_reads.layoutBox(instance);
+/// A length of the element's client box, the renderer's; 0 with no box. Its
+/// sizes alone: no position or scroll extent (GitHub #585).
+fn clientLength(instance: *runtime.Instance, comptime length: enum { x, y, width, height }) i32 {
+    const size = @import("html").layout_reads.boxSize(instance) orelse return 0;
+    return roundedLength(@field(size.client, @tagName(length)));
+}
+
+/// A length of the element's scrolling area, the renderer's; 0 with no box.
+fn scrollLength(instance: *runtime.Instance, comptime length: enum { width, height }) i32 {
+    const box = @import("html").layout_reads.layoutBox(instance) orelse return 0;
+    return roundedLength(@field(box, "scroll_" ++ @tagName(length)));
+}
+
+// The same as direct members (codegen/direct_members.zig).
+
+pub fn direct_scrollWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return scrollLength(try measured(element), .width);
+}
+
+pub fn direct_scrollHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return scrollLength(try measured(element), .height);
+}
+
+pub fn direct_clientTop(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .y);
+}
+
+pub fn direct_clientLeft(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .x);
+}
+
+pub fn direct_clientWidth(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .width);
+}
+
+pub fn direct_clientHeight(element: *const dom.NodeBase) error{AskGeneric}!i32 {
+    return clientLength(try measured(element), .height);
 }
 
 fn roundedLength(value: f64) i32 {
@@ -2746,30 +2784,34 @@ pub fn call_getClientRects(instance: *runtime.Instance) anyerror!*runtime.Instan
     _ = getInternal(instance) orelse return error.InvalidStateError;
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const allocator = instance.ctx.allocator;
-    const rects = try clientRectsOf(instance, allocator);
-    defer allocator.free(rects);
+    return clientRectList(instance);
+}
+
+/// `getClientRects()`, a direct member that makes its object (codegen/direct_members.zig).
+pub fn direct_getClientRects(element: *const dom.NodeBase) error{AskGeneric}!*runtime.Instance {
+    return clientRectList(try measured(element)) catch error.AskGeneric;
+}
+
+/// The list of steps 1-3, of an element whose style is up to date.
+fn clientRectList(instance: *runtime.Instance) !*runtime.Instance {
+    // Nearly every element has a rect or two.
+    var room: [4]dom.client_rects.Rect = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
+    const rects = try clientRectsOf(instance, few.allocator());
+    defer few.allocator().free(rects);
     // Step 1: no associated box.
     if (rects.len == 0) return interfaces.DOMRectList.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
     // Steps 2-3: a DOMRect per rect the renderer gave, in content order,
-    // the list keeping each (dom.rect_lists: traced entries, GitHub #309).
+    // which the list makes when it is asked for (dom.rect_lists).
     if (@import("platform").capabilities.layout == .unsupported) {
         invariant.fail(@src(), "an element has client rects only with a renderer");
     } else {
         const list = interfaces.DOMRectList.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
-        for (rects) |r| {
-            const rect = interfaces.DOMRect.call_constructor(
-                instance.ctx,
-                webidl.Opt(f64).passed(r.x),
-                webidl.Opt(f64).passed(r.y),
-                webidl.Opt(f64).passed(r.width),
-                webidl.Opt(f64).passed(r.height),
-            ) catch return error.OutOfMemory;
-            dom.rect_lists.append(list, rect) catch |err| return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                else => error.InvalidStateError,
-            };
-        }
+        errdefer runtime.gc.releaseOwned(list);
+        dom.rect_lists.fill(list, rects) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidStateError,
+        };
         return list;
     }
 }
@@ -3130,16 +3172,15 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
 }
 
 /// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
-/// while it lives. A new one is call_getElementsByTagName's to make.
+/// while it lives, or a new one. A page asks it of each row that it makes or comes to, as jQuery's `$(row).find('td')`.
 pub fn direct_getElementsByTagName(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = dom.live_collections.knownCollection(element, .qualified_name, qualifiedName) orelse return error.AskGeneric;
-    return kept;
+    return dom.live_collections.collectionBy(element, .qualified_name, qualifiedName) orelse error.AskGeneric;
 }
 
-/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+/// `getElementsByClassName`, likewise. No class at all is the generic callback's: its collection is empty for good.
 pub fn direct_getElementsByClassName(element: *const dom.NodeBase, classNames: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = dom.live_collections.knownCollection(element, .class_names, classNames) orelse return error.AskGeneric;
-    return kept;
+    if (!dom.live_collections.namesClass(classNames)) return error.AskGeneric;
+    return dom.live_collections.collectionBy(element, .class_names, classNames) orelse error.AskGeneric;
 }
 
 /// Operation: closest
@@ -4242,10 +4283,21 @@ pub fn call_getBoundingClientRect(instance: *runtime.Instance) anyerror!*runtime
     _ = getInternal(instance) orelse return error.InvalidStateError;
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
+    return boundingClientRect(instance);
+}
+
+/// `getBoundingClientRect()`, a direct member that makes its object (codegen/direct_members.zig).
+pub fn direct_getBoundingClientRect(element: *const dom.NodeBase) error{AskGeneric}!*runtime.Instance {
+    return boundingClientRect(try measured(element)) catch error.AskGeneric;
+}
+
+/// The rect of steps 1-4, of an element whose style is up to date.
+fn boundingClientRect(instance: *runtime.Instance) !*runtime.Instance {
     // Step 1: the list's rects, the DOMRectList object itself never made.
-    const allocator = instance.ctx.allocator;
-    const list = try clientRectsOf(instance, allocator);
-    defer allocator.free(list);
+    var room: [4]dom.client_rects.Rect = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
+    const list = try clientRectsOf(instance, few.allocator());
+    defer few.allocator().free(list);
     // Steps 2-4.
     const rect = dom.client_rects.boundingRect(list);
     return interfaces.DOMRect.call_constructor(

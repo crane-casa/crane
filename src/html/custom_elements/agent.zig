@@ -3,32 +3,38 @@
 //! dereferences an element after its realm has ended or its address is reused.
 const std = @import("std");
 const invariant = @import("invariant");
-const infra = @import("infra");
 const reactions = @import("reactions.zig");
 const Reactions = reactions.Reactions;
 pub const FormIdObservers = @import("form_observers.zig").FormIdObservers;
 
-/// `Root` is what an active constructor entry holds (its constructor and its
-/// registry); `ElementRoot` what a queued element's record holds of its
-/// element until the record goes (dom.custom_elements.QueuedElement). Both are
-/// released with `release()`. `Waiting` keeps, while there is any record, what
-/// the queued work will hand to script and only a collector can lose: `begin`
-/// with the first record's element, `end` when the records go
-/// (dom.custom_elements.Waiting).
-pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload: type, comptime Root: type, comptime ElementRoot: type, comptime Waiting: type, comptime Returns: type, comptime realmIsLive: fn (Realm) bool) type {
+/// `Definition` is a pointer to what an active constructor entry names, the
+/// definition whose class it constructs; `ElementRoot` what a queued element's
+/// record holds of its element until the record goes
+/// (dom.custom_elements.QueuedElement), released with `release()`. `Waiting`
+/// keeps, while there is any record, what the queued work will hand to script
+/// and only a collector can lose: `begin` with the first record's element,
+/// `end` when the records go (dom.custom_elements.Waiting).
+pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload: type, comptime Definition: type, comptime ElementRoot: type, comptime Waiting: type, comptime Returns: type, comptime realmIsLive: fn (Realm) bool) type {
     return struct {
         const Self = @This();
+        /// An entry of the agent's active custom element constructor map (DOM
+        /// 4.9 "create an element" step 5.1.1, HTML 4.13.5 "upgrade an
+        /// element" step 10.1): the class of `definition` is constructed for
+        /// `registry`. In the frame of the construction, which holds what it
+        /// names (html custom_elements/construction.zig): a construction is
+        /// over when its caller returns, so the map is a list of frames, the
+        /// innermost first, and an entry is found by the class's identity, the
+        /// newest of a class first - which saves and restores the one below it,
+        /// as "set" and "restore" of the map do.
         pub const ActiveConstructor = struct {
-            constructor: ?Root,
+            /// Null, both, once `realm` ended under the construction.
+            definition: ?Definition,
             registry: ?Element,
-            registry_root: ?Root,
             realm: Realm,
+            outer: ?*ActiveConstructor = null,
 
-            fn release(self: *@This()) void {
-                if (self.constructor) |root| root.release();
-                if (self.registry_root) |root| root.release();
-                self.constructor = null;
-                self.registry_root = null;
+            fn end(self: *ActiveConstructor) void {
+                self.definition = null;
                 self.registry = null;
             }
         };
@@ -68,7 +74,8 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
         /// Form-associated custom elements with a form attribute, by the ID
         /// it names (form_observers.zig; reset by custom_elements/form_owner.zig).
         form_id_observers: FormIdObservers(Element, Realm) = .{},
-        active_constructors: infra.List(ActiveConstructor),
+        /// The innermost entry (`ActiveConstructor`).
+        active_constructors: ?*ActiveConstructor = null,
         returns: Returns,
 
         /// The most records that are looked through one by one.
@@ -80,7 +87,6 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
             return .{
                 .allocator = allocator,
                 .queues = Reactions(*Record, Payload).init(allocator),
-                .active_constructors = infra.List(ActiveConstructor).init(allocator),
                 .returns = Returns.init(allocator),
             };
         }
@@ -94,7 +100,6 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
                 self.destroyRecord(record);
             }
             self.form_id_observers.deinit(self.allocator);
-            self.active_constructors.deinit();
             self.returns.deinit();
             self.* = undefined;
         }
@@ -107,8 +112,8 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
             self.queues.deinit();
             self.queues = Reactions(*Record, Payload).init(self.allocator);
             self.releaseRecords();
-            for (self.active_constructors.toSliceMut()) |*entry| entry.release();
-            self.active_constructors.clear();
+            var constructing = self.active_constructors;
+            while (constructing) |entry| : (constructing = entry.outer) entry.end();
             self.returns.releaseAll();
         }
 
@@ -124,7 +129,7 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
             return self.invoking == 0 and self.queues.scopes.depth == 0 and !self.queues.processing_backup and
                 self.queues.backup.items.len == 0 and self.queues.frames.items.len == 0 and self.records == null and
                 self.definition_count == 0 and self.form_definition_count == 0 and
-                self.active_constructors.len == 0 and !self.returns.scheduled and self.form_id_observers.count() == 0;
+                self.active_constructors == null and !self.returns.scheduled and self.form_id_observers.count() == 0;
         }
 
         pub fn begin(self: *Self) void {
@@ -275,10 +280,11 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
         pub fn clearRealm(self: *Self, realm: Realm) void {
             self.returns.clearRealm(realm);
             self.form_id_observers.removeRealm(self.allocator, realm);
-            // Keep the scope slots until their callers pop them, including a
+            // The entries stay until their callers pop them, including a
             // caller whose script destroys its own realm during construction.
-            for (self.active_constructors.toSliceMut()) |*entry| {
-                if (entry.realm == realm) entry.release();
+            var constructing = self.active_constructors;
+            while (constructing) |entry| : (constructing = entry.outer) {
+                if (entry.realm == realm) entry.end();
             }
             var current = self.records;
             while (current) |record| : (current = record.next) {
@@ -296,15 +302,17 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
             record.release();
         }
 
-        /// A stack of map overrides implements save/set/restore even when the
-        /// same constructor recursively constructs another element.
-        pub fn pushConstructor(self: *Self, entry: ActiveConstructor) !void {
-            try self.active_constructors.append(entry);
+        /// `entry`, in its caller's frame, is the innermost one until
+        /// `popConstructor`, even when the same constructor recursively
+        /// constructs another element.
+        pub fn pushConstructor(self: *Self, entry: *ActiveConstructor) void {
+            entry.outer = self.active_constructors;
+            self.active_constructors = entry;
         }
 
-        pub fn popConstructor(self: *Self) void {
-            var entry = self.active_constructors.remove(self.active_constructors.len - 1) catch |err| invariant.unexpected(err, @src());
-            entry.release();
+        pub fn popConstructor(self: *Self, entry: *ActiveConstructor) void {
+            invariant.assert(self.active_constructors == entry, @src());
+            self.active_constructors = entry.outer;
         }
 
         fn Dispatcher(comptime Context: type, comptime callback: anytype) type {

@@ -27,6 +27,9 @@ pub const Counts = struct {
     xpath_compiles: u64 = 0,
     /// Items that a NodeList or an HTMLCollection was asked for one by one (their `direct_item`).
     list_items: u64 = 0,
+    /// Children that a `childNodes` or a `children` list came to on its way to what it was asked for, or that a place among the siblings
+    /// was counted by (child_index.zig, NodeBase.index).
+    children_walked: u64 = 0,
 };
 
 const test_build = if (builtin.is_test) struct {

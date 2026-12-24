@@ -37,7 +37,9 @@ const std = @import("std");
 const invariant = @import("invariant");
 const url_record = @import("url_record");
 const URLRecord = url_record.URLRecord;
+const Memory = url_record.Memory;
 const path = @import("path");
+const Segments = path.Segments;
 const EncodeSet = @import("encode_sets").EncodeSet;
 const shouldEncode = @import("encode_sets").shouldEncode;
 
@@ -91,25 +93,25 @@ fn encodes(comptime place: url_record.Place, byte: u8) bool {
 /// A path of more segments is the state machine's.
 const most_segments = 32;
 
-/// The record of `given`, parsed against `base` if it names no scheme, to `out`. False, and nothing is there, when it is the state machine's to
-/// answer. `utf8`: a query is encoded in UTF-8, as each is but one of a page in another encoding.
-pub fn parseInto(out: *URLRecord, allocator: std.mem.Allocator, given: []const u8, base: ?*const URLRecord, utf8: bool) error{OutOfMemory}!bool {
+/// The record of `given`, parsed against `base` if it names no scheme, to `out`, its text in `memory`. False, and nothing is there, when it is
+/// the state machine's to answer. `utf8`: a query is encoded in UTF-8, as each is but one of a page in another encoding.
+pub fn parseInto(out: *URLRecord, memory: Memory, given: []const u8, base: ?*const URLRecord, utf8: bool) error{OutOfMemory}!bool {
     // ReleaseSafe writes 0xAA over an `undefined` buffer where it is declared, 100 instructions for this one: runtime safety is off for the
     // declaration only (the user's approval, 2026-11-06, as at engines/v8/interface.zig `supportedByList`). What uses it keeps every check.
     @setRuntimeSafety(false);
     var reading: Reading = undefined;
-    return parseIn(&reading, out, allocator, given, base, utf8);
+    return parseIn(&reading, out, memory, given, base, utf8);
 }
 
 /// `parseInto`, its record by value; null where that is false.
 pub fn parse(allocator: std.mem.Allocator, given: []const u8, base: ?*const URLRecord, utf8: bool) error{OutOfMemory}!?URLRecord {
     var record: URLRecord = undefined;
-    return if (try parseInto(&record, allocator, given, base, utf8)) record else null;
+    return if (try parseInto(&record, .{ .allocator = allocator }, given, base, utf8)) record else null;
 }
 
-fn parseIn(reading: *Reading, out: *URLRecord, allocator: std.mem.Allocator, given: []const u8, base: ?*const URLRecord, utf8: bool) error{OutOfMemory}!bool {
+fn parseIn(reading: *Reading, out: *URLRecord, memory: Memory, given: []const u8, base: ?*const URLRecord, utf8: bool) error{OutOfMemory}!bool {
     const of = reading.read(given, base, utf8) orelse return false;
-    if (reading.written) try out.copy(allocator, reading.asWritten(of, base)) else try reading.join(of, out, allocator, base);
+    if (reading.written) try out.copy(memory, reading.asWritten(of, base)) else try reading.join(of, out, memory, base);
     return true;
 }
 
@@ -125,7 +127,7 @@ fn textIn(reading: *Reading, allocator: std.mem.Allocator, given: []const u8, ba
     const of = reading.read(given, base, utf8) orelse return null;
     if (reading.written) return try reading.asWritten(of, base).text(allocator);
     var record: URLRecord = undefined;
-    try reading.join(of, &record, allocator, base);
+    try reading.join(of, &record, .{ .allocator = allocator }, base);
     defer record.deinit();
     return try allocator.dupe(u8, record.text);
 }
@@ -150,7 +152,7 @@ pub fn replaceInto(out: *URLRecord, record: *const URLRecord, comptime part: Par
     var at = record.at;
     // As long as its places can say, or `copy` refuses it.
     at.fragment = std.math.lossyCast(u32, if (part == .query) from + 1 + given.len else from);
-    try out.copy(record.allocator, .{
+    try out.copy(.{ .allocator = record.allocator }, .{
         .head = record.text[0..from],
         .mark = mark,
         .tail = given,
@@ -158,7 +160,7 @@ pub fn replaceInto(out: *URLRecord, record: *const URLRecord, comptime part: Par
         .at = at,
         .host = record.host,
         .port = record.port,
-        .path = if (record.path == .opaque_path) .opaque_path else .{ .segments = .{ .before = record.path.segments.items, .after = &.{} } },
+        .has_opaque_path = record.has_opaque_path,
         .has_query = part == .query or record.has_query,
         .has_fragment = part == .fragment or record.has_fragment,
     });
@@ -170,13 +172,13 @@ fn replacePathIn(reading: *Reading, out: *URLRecord, record: *const URLRecord, g
     // "Path start state": a "/" before the first segment is none of its own.
     const first: usize = if (given.len != 0 and (given[0] == '/' or given[0] == '\\')) 1 else 0;
     reading.input = given;
-    reading.before = &.{};
+    reading.before = "";
     // A "?" and a "#" end no path here: they are encoded.
     if (!reading.readPath(first, true) or reading.query != given.len or !reading.written) return false;
     var at = record.at;
     at.query = std.math.lossyCast(u32, at.path + 1 + (given.len - reading.tail));
     at.fragment = at.query +| (record.at.fragment - record.at.query);
-    try out.copy(record.allocator, .{
+    try out.copy(.{ .allocator = record.allocator }, .{
         .head = record.text[0..record.at.path],
         .mark = '/',
         .tail = given[reading.tail..],
@@ -184,7 +186,7 @@ fn replacePathIn(reading: *Reading, out: *URLRecord, record: *const URLRecord, g
         .at = at,
         .host = record.host,
         .port = record.port,
-        .path = .{ .segments = .{ .after = reading.list[0..reading.count] } },
+        .has_opaque_path = false,
         .has_query = record.has_query,
         .has_fragment = record.has_fragment,
     });
@@ -215,11 +217,11 @@ pub fn needsNoBase(given: []const u8) bool {
 
 /// A URL read off its own text: what a base URL is for the one call it is parsed for.
 pub const Borrowed = struct {
-    /// The URL: its text is the one it was read off, and the list of its segments is in `reading`.
+    /// The URL: its text is the one it was read off.
     record: URLRecord,
     reading: Reading,
 
-    /// Whether `text` is a URL as the serializer writes it. `record` is it then, for as long as `text` and this are there.
+    /// Whether `text` is a URL as the serializer writes it. `record` is it then, for as long as `text` is there.
     pub fn read(self: *Borrowed, text: []const u8) bool {
         const of = self.reading.read(text, null, true) orelse return false;
         if (of == .authority or !self.reading.written) return false;
@@ -303,10 +305,10 @@ const Reading = struct {
     authority_end: usize,
     port: ?u16,
 
-    /// Whether the input has a path. Its segments are `before`, which are the base URL's, and then the first `count` of `list`: bit i of
-    /// `encoded` is set where the `i`th of those has a byte to percent-encode.
+    /// Whether the input has a path. Its segments are `before`, what the base URL's path begins with as it is written, and then the first
+    /// `count` of `list`: bit i of `encoded` is set where the `i`th of those has a byte to percent-encode.
     has_path: bool,
-    before: []const []const u8,
+    before: []const u8,
     count: usize,
     encoded: u32,
     /// Where the "?" is, or the path's end; and the "#", or the input's end.
@@ -345,8 +347,8 @@ const Reading = struct {
             .none => {},
         }
         const from = base orelse return null;
-        if (from.host == null or from.path == .opaque_path) return null;
-        const of_base = from.path.segments.items;
+        if (from.host == null or from.has_opaque_path) return null;
+        const of_base = from.path();
         const starts = if (input.len != 0) input[0] else 0;
         // "Relative slash state": "if url is special and c is U+002F (/) or U+005C (\)", an authority follows. ("file" has no default port.)
         const port = defaultPort(from.scheme()) orelse return null;
@@ -355,14 +357,14 @@ const Reading = struct {
                 self.scheme = from.scheme();
                 return self.readAuthority("//".len, port, utf8, .scheme);
             }
-            self.before = &.{};
+            self.before = "";
             break :slash self.readPath(1, utf8);
         } else if (starts == '?' or starts == '#' or input.len == 0) none: {
             self.before = of_base;
             break :none self.readNoPath(0, utf8);
         } else segment: {
             // "Shorten url's path": the reference takes the last segment's place.
-            self.before = of_base[0..of_base.len -| 1];
+            self.before = Segments.withoutLast(of_base);
             break :segment self.readPath(0, utf8);
         };
         return if (read_it) .base else null;
@@ -440,12 +442,12 @@ const Reading = struct {
         self.authority_end = end;
         // "Path start state": of a special URL a path that is not there is « "" ».
         if (end == input.len or input[end] == '?' or input[end] == '#') {
-            self.before = &.{""};
+            self.before = "/";
             if (!self.readNoPath(end, utf8)) return null;
             self.written = false;
             return .authority;
         }
-        self.before = &.{};
+        self.before = "";
         switch (input[end]) {
             '/' => {},
             '\\' => written = false,
@@ -487,7 +489,7 @@ const Reading = struct {
             if (dots != .none) {
                 // "If buffer is a double-dot URL path segment, then: shorten url's path." A single-dot one shortens nothing.
                 if (dots == .two) {
-                    if (count != 0) count -= 1 else self.before = self.before[0..self.before.len -| 1];
+                    if (count != 0) count -= 1 else self.before = Segments.withoutLast(self.before);
                 }
                 // It is in the input still, behind one that stays.
                 if (count != 0) written = false;
@@ -568,7 +570,7 @@ const Reading = struct {
                 .at = at,
                 .host = from.host,
                 .port = from.port,
-                .path = .{ .segments = .{ .before = self.before, .after = self.list[0..self.count] } },
+                .has_opaque_path = false,
                 .has_query = self.has_query or !self.has_path and from.has_query,
                 .has_fragment = self.has_fragment,
             };
@@ -593,7 +595,7 @@ const Reading = struct {
             },
             .host = if (of == .opaque_path) null else .{ .domain = "" },
             .port = self.port,
-            .path = if (of == .opaque_path) .opaque_path else .{ .segments = .{ .after = self.list[0..self.count] } },
+            .has_opaque_path = of == .opaque_path,
             .has_query = self.has_query,
             .has_fragment = self.has_fragment,
         };
@@ -603,13 +605,11 @@ const Reading = struct {
     inline fn keptOf(self: *const Reading, base: *const URLRecord) usize {
         // "Otherwise, if c is U+0023 (#)": the base URL's query stays.
         if (!self.has_path) return if (self.has_query) base.at.query else base.at.fragment;
-        if (self.before.len == 0) return base.at.path;
-        const last = self.before[self.before.len - 1];
-        return @intFromPtr(last.ptr) + last.len - @intFromPtr(base.text.ptr);
+        return base.at.path + self.before.len;
     }
 
     /// The URL's record, put together of its parts, to `out`.
-    fn join(self: *const Reading, of: Of, out: *URLRecord, allocator: std.mem.Allocator, base: ?*const URLRecord) error{OutOfMemory}!void {
+    fn join(self: *const Reading, of: Of, out: *URLRecord, memory: Memory, base: ?*const URLRecord) error{OutOfMemory}!void {
         const rest: url_record.Rest = .{
             .before = self.before,
             .after = self.list[0..self.count],
@@ -619,7 +619,7 @@ const Reading = struct {
             .fragment = if (self.has_fragment) self.input[self.fragment + 1 ..] else null,
             .encodes_fragment = self.encodes_fragment,
         };
-        return out.join(allocator, if (of == .base) .{ .url = base.? } else .{ .authority = .{
+        return out.join(memory, if (of == .base) .{ .url = base.? } else .{ .authority = .{
             .scheme = self.scheme,
             .domain = self.input[self.domain..self.domain_end],
             .port = self.port,

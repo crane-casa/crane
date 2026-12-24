@@ -63,9 +63,7 @@ const document_internals = @import("document_internals.zig");
 /// allocation leaves no capture, the answer a revoked URL gives.
 pub fn setTheUrl(element: *runtime.Instance, href: ?[]const u8) void {
     const access = rare_data.access(element) orelse return;
-    // 1. Set this element's url to null - the parsed record a getter kept
-    // too (dom.hyperlink_url).
-    @import("hyperlink_url.zig").forget(element);
+    // 1. Set this element's url to null.
     if (rare_data.get(access.holder.*, .hyperlink_url_origin)) |old| {
         rare_data.clear(access.holder, .hyperlink_url_origin);
         old.release();

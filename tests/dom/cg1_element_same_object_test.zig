@@ -75,9 +75,9 @@ test "a node's lists of its children are in no State: Node's childNodes (lane nm
     try testing.expect(@hasField(@FieldType(interfaces.HTMLAnchorElement.State, "own"), "cached_relList"));
 }
 
-test "the rare fields: classList at bit 0 and style_object at bit 1, every cache a pointer slot" {
+test "the rare fields: classList's object at bit 0 and style's at bit 1, every cache a pointer slot" {
     if (comptime !n1) return error.NoN1Fields;
-    try testing.expectEqual(@as(u5, 0), @backingInt(rare_data.Field.class_list));
+    try testing.expectEqual(@as(u5, 0), @backingInt(rare_data.Field.class_list_object));
     try testing.expectEqual(@as(u5, 1), @backingInt(rare_data.Field.style_object));
     inline for (.{ .class_list, .dataset, .children, .part, .attribute_style_map, .inline_style, .svg_class_name }) |field| {
         try testing.expect(rare_data.Value(field) == *runtime.Instance);

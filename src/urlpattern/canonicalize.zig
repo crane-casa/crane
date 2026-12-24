@@ -97,7 +97,7 @@ pub fn canonicalizePathname(allocator: Allocator, value: []const u8) Canonicaliz
     const modified = if (leading_slash) value else try std.mem.concat(temporary, u8, &.{ "/-", value });
     var record = try createDummyURL(temporary);
     // Steps 5-7: clear the dummy path and use path-start state.
-    try record.setPath(.{ .segments = .{} });
+    try record.setPath(.{ .segments = &.{} });
     _ = basic_parser.parseWithStateOverride(temporary, modified, null, .path_start, &record) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidPathname;
     const result = try serializePath(allocator, &record);
     if (leading_slash) return result;

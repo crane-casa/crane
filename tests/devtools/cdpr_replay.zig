@@ -99,7 +99,17 @@ pub const Recorder = struct {
     fn readOne(self: *Recorder) !void {
         const text = (try self.client.receive()) orelse return error.ConnectionClosed;
         defer self.allocator.free(text);
-        const parsed = try std.json.parseFromSlice(std.json.Value, self.allocator, text, .{});
+        const parsed = std.json.parseFromSlice(std.json.Value, self.allocator, text, .{}) catch |err| other: {
+            if (err == error.OutOfMemory) return err;
+            // One with a lone surrogate, which a client in JavaScript reads.
+            const arena = try self.allocator.create(std.heap.ArenaAllocator);
+            arena.* = .init(self.allocator);
+            errdefer {
+                arena.deinit();
+                self.allocator.destroy(arena);
+            }
+            break :other std.json.Parsed(std.json.Value){ .arena = arena, .value = try devtools.json_rpc.parseValue(arena.allocator(), text) };
+        };
         errdefer parsed.deinit();
         try self.log.append(self.allocator, parsed);
     }

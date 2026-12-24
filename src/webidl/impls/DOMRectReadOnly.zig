@@ -29,7 +29,16 @@ pub const ImplError = error{
 };
 
 /// Internal state for implementation-specific data
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// runtime.VTable.ends_plainly: its numbers alone.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "x", "y", "width", "height" });
+            runtime.endKnowsFields(InternalState, &.{});
+        }
+        return true;
+    }
+};
 
 /// The hooks this type owns (src/dom), installed once, at process start.
 pub fn installHooks() void {

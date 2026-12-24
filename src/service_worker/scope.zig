@@ -216,12 +216,8 @@ fn isHttpScheme(scheme: []const u8) bool {
 }
 
 fn pathHasEscapedSlash(record: *const URLRecord) bool {
-    return switch (record.path) {
-        .opaque_path => |path| hasEscapedSlash(path),
-        .segments => |segments| for (segments.toSlice()) |segment| {
-            if (hasEscapedSlash(segment)) break true;
-        } else false,
-    };
+    // Of its segments: neither has a "/" of its own.
+    return hasEscapedSlash(record.path());
 }
 
 fn hasEscapedSlash(segment: []const u8) bool {
@@ -231,17 +227,9 @@ fn hasEscapedSlash(segment: []const u8) bool {
 /// "/" followed by the strings in `record`'s path (including empty strings),
 /// separated from each other by "/". OWNED.
 fn pathString(allocator: Allocator, record: *const URLRecord) error{OutOfMemory}![]u8 {
-    var out: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer out.deinit(allocator);
-    try out.append(allocator, '/');
-    switch (record.path) {
-        .opaque_path => |path| try out.appendSlice(allocator, path),
-        .segments => |segments| for (segments.toSlice(), 0..) |segment, i| {
-            if (i > 0) try out.append(allocator, '/');
-            try out.appendSlice(allocator, segment);
-        },
-    }
-    return out.toOwnedSlice(allocator);
+    // A list of segments is written so already, but for an empty one.
+    const path = record.path();
+    return std.mem.concat(allocator, u8, &.{ if (record.has_opaque_path or path.len == 0) "/" else "", path });
 }
 
 fn sameOrigin(allocator: Allocator, a: *const URLRecord, b: *const URLRecord) error{OutOfMemory}!bool {

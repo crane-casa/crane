@@ -18,6 +18,8 @@ const css_syntax = @import("css");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
 const selector = @import("selector");
+const CallCharacters = @import("dom").CallCharacters;
+const CallText = @import("dom").CallText;
 
 /// CSSOM: "The escape(ident) operation must return the result of invoking
 /// serialize an identifier of ident."
@@ -25,6 +27,11 @@ const selector = @import("selector");
 pub fn call_escape(ctx: runtime.Context, ident: runtime.DOMString) anyerror!runtime.DOMString {
     const escaped = try css_syntax.serialize.serializeIdentifier(ctx.getAllocator(), ident.asSlice());
     return runtime.DOMString.initOwned(escaped);
+}
+
+/// `escape()` of a String whose characters are each one byte, in the binding (codegen direct_members.zig `of_namespaces`; GitHub #971).
+pub fn direct_escape(ident: CallCharacters) error{AskGeneric}!css_syntax.serialize.Escaped {
+    return .{ .characters = ident.characters };
 }
 
 /// CSS Conditional 3: supports(property, value) - "If property is an ASCII
@@ -35,6 +42,14 @@ pub fn call_escape(ctx: runtime.Context, ident: runtime.DOMString) anyerror!runt
 /// https://drafts.csswg.org/css-conditional-3/#dom-css-supports
 pub fn call_supports(ctx: runtime.Context, property: runtime.DOMString, value: runtime.DOMString) anyerror!bool {
     return css_syntax.supports.supportsDeclaration(ctx.getAllocator(), property.asSlice(), value.asSlice());
+}
+
+/// `supports(property, value)` of two Strings, in the binding (codegen direct_members.zig `of_namespaces`; GitHub #971): the texts are read
+/// where they are, and the parse asks for the few hundred bytes that most values need of the call's own frame. One that needs more is the
+/// generic callback's.
+pub fn direct_supports(property: *CallText, value: *CallText) error{AskGeneric}!bool {
+    var room: [1024]u8 align(16) = undefined;
+    return css_syntax.supports.supportsDeclarationIn(&room, property.bytes(), value.bytes()) orelse error.AskGeneric;
 }
 
 /// CSS Conditional 3: supports(conditionText) - the text parsed and

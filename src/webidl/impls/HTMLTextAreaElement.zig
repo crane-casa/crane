@@ -27,92 +27,25 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-/// Per-instance state, stored BY VALUE in a map of this module's own rather than
-/// through `utils.InstanceRegistry`.
-///
-/// `InstanceRegistry.createIn` takes a block out of the process-wide
-/// `ArenaAllocator` and hands it back on `remove`, so the block lands on a shared
-/// size-class free list and is reissued to the next caller of that size. Adding
-/// that alloc/free pair to an element the PARSER creates destabilised the DOM:
-/// measured on the 5-file shard of html/semantics/forms/the-textarea-element/
-/// containing textarea-minlength.html, 8 runs each, same tree, one file differing
-///
-///     textarea stubs (no state at all)          0 / 8 runs aborted
-///     state via InstanceRegistry.createIn     1-7 / 8 runs aborted
-///     state in this map (no arena block)        0 / 8 runs aborted
-///
-/// The abort was a SIGABRT from a SEGV in `Node.getFirstChild`, reading a
-/// corrupted `node_base` under `Document.getElementsByTagName` in a LATER test
-/// file - a block that had moved on being read or written through something's
-/// stale view of it.
-///
-/// Storing the state inline in the map removes the arena from the picture
-/// entirely: the map owns its own memory, so a stale entry can only ever give a
-/// wrong answer, never corrupt a neighbour. The map is keyed on the instance
-/// address and is its Browser's (a side table of its runtime.BrowserScope).
-///
-/// TODO: the same alloc/free pair is in HTMLInputElement.zig, HTMLFormElement.zig
-/// and ~17 other impls. This is a local workaround, not the fix; the fix is in
-/// whatever holds a block past `ArenaAllocator.destroy`.
-const StateMap = struct {
-    /// One Browser's table - a side table of its runtime.BrowserScope, so
-    /// its entries are its own and end with it (instances B1) - with its
-    /// tombstones kept in check: every textarea script writes to enters it at
-    /// an address it has usually never seen and leaves it at its teardown
-    /// (dom.InstanceStateMap; src/infra/tombstones.zig).
-    const Table = dom.InstanceStateMap(InternalState);
+/// The states of a Browser's textareas: a block of its arena each, made with the first thing written to the control
+/// (`ownState`), handed back by the control's teardown, and swept at the Browser's end for one that no teardown reached
+/// (dom.orphan_states).
+const States = dom.orphan_states.Swept(.textarea_states, InternalState);
 
-    /// `instance`'s Browser's table, made on first use.
-    fn ensure(instance: *runtime.Instance) !*Table {
-        return runtime.BrowserScope.ofInstance(instance).table(.textarea_states, Table);
-    }
+/// The state of `instance`, or null while nothing was written to it: it is its attributes and its child text content.
+fn madeState(instance: *runtime.Instance) ?*InternalState {
+    return (instance.stateAs(State) orelse return null).own._internal;
+}
 
-    /// `instance`'s Browser's table, if it has one.
-    fn existing(instance: *runtime.Instance) ?*Table {
-        return runtime.BrowserScope.ofInstance(instance).existingTable(.textarea_states, Table);
-    }
-
-    fn put(instance: *runtime.Instance, value: InternalState) !void {
-        try (try ensure(instance)).put(instance, value);
-    }
-
-    /// BORROWED until the next `put` or `getOrPut`, which may move every
-    /// entry (a growth or a rehash).
-    fn get(instance: *runtime.Instance) ?*InternalState {
-        return (existing(instance) orelse return null).get(instance);
-    }
-
-    /// The entry for `instance`, creating a default one if this is the first
-    /// write. Nothing is stored until something assigns, so a parser-created
-    /// element that script never touches costs nothing at all. BORROWED as
-    /// `get`'s is.
-    fn getOrPut(instance: *runtime.Instance) !*InternalState {
-        const map = try ensure(instance);
-        if (map.get(instance)) |state| return state;
-        // Style may predate this lazy state. Read its presence only on
-        // creation; later writes use the bit already held in this entry.
-        try map.put(instance, .{ .has_style_state = dom.style.element_style.existingOf(instance) != null });
-        return map.get(instance).?;
-    }
-
-    fn remove(instance: *runtime.Instance) ?InternalState {
-        return (existing(instance) orelse return null).remove(instance);
-    }
-
-    /// Forget every one of `scope`'s entries, each state deinit'd first.
-    fn sweep(scope: *runtime.BrowserScope) void {
-        const table = scope.existingTable(.textarea_states, Table) orelse return;
-        table.clear();
-    }
-};
-
-/// dom.teardown_sweeps: no entry outlives its browser. A textarea in its
-/// document is deinit'd by its tree; what is left at the end is an orphan's
-/// (none, over 2,881 files at leaks3's tip), and init frees an entry it finds
-/// at a new textarea's address - which must never be one whose raw value
-/// came from an allocator that has gone with an earlier browser.
-pub fn cleanupAllRemainingInternal(scope: *runtime.BrowserScope) void {
-    StateMap.sweep(scope);
+/// The state of `instance` for a writer, made now where it has none.
+fn ownState(instance: *runtime.Instance) !*InternalState {
+    const state = instance.getState(State);
+    if (state.own._internal) |internal| return internal;
+    // Style may predate this lazy state. Read its presence only on
+    // creation; later writes use the bit already held in this entry.
+    const internal = try States.create(instance, .{ .has_style_state = dom.style.element_style.existingOf(instance) != null });
+    state.own._internal = internal;
+    return internal;
 }
 
 fn isTextArea(instance: *runtime.Instance) bool {
@@ -120,12 +53,12 @@ fn isTextArea(instance: *runtime.Instance) bool {
 }
 
 fn userValidity(instance: *runtime.Instance) bool {
-    return if (StateMap.get(instance)) |internal| internal.user_validity else false;
+    return if (madeState(instance)) |internal| internal.user_validity else false;
 }
 
 fn setUserValidity(instance: *runtime.Instance, value: bool) !void {
     // A reset of an untouched control creates no sparse entry.
-    const internal = if (value) try StateMap.getOrPut(instance) else StateMap.get(instance) orelse return;
+    const internal = if (value) try ownState(instance) else madeState(instance) orelse return;
     if (internal.user_validity != value) {
         internal.user_validity = value;
         dom.style.dynamicStateChanged(instance);
@@ -136,7 +69,7 @@ fn setUserValidity(instance: *runtime.Instance, value: bool) !void {
 /// the user validity and dirty value flag back to false, and set the raw
 /// value of element to its child text content."
 fn resetAlgorithm(instance: *runtime.Instance) void {
-    const internal = StateMap.get(instance) orelse return;
+    const internal = madeState(instance) orelse return;
     internal.user_validity = false;
     // HTML 4.10.11 reset: custom validity and its object are not reset.
     if (internal.raw_value) |value| if (internal.allocator) |allocator| allocator.free(value);
@@ -170,6 +103,8 @@ pub const InternalState = struct {
     /// The textarea's children changed and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
     pub const node_steps: dom.node_steps.Steps = .{ .children_changed = &childrenChangedSteps, .children_changed_in_clone = .once, .cloning = &cloningSteps };
+    /// A textarea that nothing was written to, by script or by a user, has nothing to end (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
     validation: forms.Validation = .{},
     user_validity: bool = false,
@@ -221,13 +156,13 @@ pub const InternalState = struct {
 };
 
 fn validationState(instance: *runtime.Instance) !*forms.Validation {
-    const internal = try StateMap.getOrPut(instance);
+    const internal = try ownState(instance);
     if (internal.allocator == null) internal.allocator = instance.ctx.allocator;
     return &internal.validation;
 }
 
 fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
-    const internal = StateMap.get(instance);
+    const internal = madeState(instance);
     var flags = forms.ValidityFlags{ .customError = if (internal) |state| !state.validation.custom_error.isEmpty() else false };
     const value = currentApiValue(instance) catch return flags;
     defer instance.ctx.allocator.free(value);
@@ -253,7 +188,7 @@ fn editorText(instance: *runtime.Instance) !runtime.DOMString {
 }
 
 fn userEdit(instance: *runtime.Instance, edit: dom.form_controls.UserEdit) !void {
-    const internal = try StateMap.getOrPut(instance);
+    const internal = try ownState(instance);
     try internal.setRawValue(instance.ctx.allocator, edit.text);
     dom.style.dynamicStateChanged(instance);
     dom.style.engine.resource_loading.font_loading.controlValueChanged(instance, internal.has_style_state);
@@ -272,7 +207,7 @@ fn userEdit(instance: *runtime.Instance, edit: dom.form_controls.UserEdit) !void
 /// first state creation records an already-existing ElementStyle itself.
 fn styleStateCreated(instance: *runtime.Instance) void {
     if (!isTextArea(instance)) return;
-    const internal = StateMap.get(instance) orelse return;
+    const internal = madeState(instance) orelse return;
     internal.has_style_state = true;
 }
 
@@ -282,7 +217,7 @@ pub fn installHooks() void {
     dom.style.hooks.install(.{ .textarea_style_state_created = &styleStateCreated });
     // The steps other code runs on textareas (each idempotent).
     dom.form_controls.install(.{ .is = &isTextArea, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection });
-    dom.teardown_sweeps.install(.element_types, &cleanupAllRemainingInternal);
+    States.installSweep();
 }
 
 /// HTML 4.10.11 updates a clean raw value from child text on each mutation.
@@ -293,7 +228,7 @@ fn childrenChangedSteps(parent: *dom.NodeBase, _: dom.mutation.ChildrenChange) b
     const instance_ptr = dom.instance_bridge.getInstance(parent) orelse return false;
     const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
     if (!isTextArea(instance)) return false;
-    const internal = StateMap.get(instance) orelse return false;
+    const internal = madeState(instance) orelse return false;
     if (internal.raw_value != null or (internal.selection.start == 0 and internal.selection.end == 0)) return false;
     const value = currentApiValue(instance) catch return false;
     defer instance.ctx.allocator.free(value);
@@ -316,58 +251,23 @@ fn childrenChangedSteps(parent: *dom.NodeBase, _: dom.mutation.ChildrenChange) b
 /// invalid-after-clone.html, PASS in all three at wpt.fyi cc74d2669f).
 fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
     _ = subtree;
-    const source = StateMap.get(node) orelse return false;
+    const source = madeState(node) orelse return false;
     const raw = source.raw_value orelse return false;
     if (!isTextArea(copy)) return false;
     const last_user_edit = source.last_user_edit;
-    const target = try StateMap.getOrPut(copy);
+    const target = try ownState(copy);
     try target.setRawValue(copy.ctx.allocator, raw);
     target.last_user_edit = last_user_edit;
     return true;
 }
 
-/// Initialize instance (creates the instance)
-/// Chains to parent class: HTMLElement -> Element -> Node -> EventTarget
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-
-    // Chain to parent class (HTMLElement)
-    const instance = try interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-    errdefer interfaces.HTMLElement.deinit(instance);
-
-    // A new textarea at this address: an entry already under it is a dead
-    // textarea's that a teardown missed. `StateMap` fills lazily, so left in
-    // place it would be taken for this one's - a raw value nobody gave it
-    // (docs/lessons/architecture-an-address-keyed-entry-a-teardown-misses-is-inherited.md).
-    if (StateMap.remove(instance)) |stale| {
-        var dead = stale;
-        dead.deinit();
-        log.err("stale HTMLTextAreaElement state at a reissued address: a teardown missed it", .{});
-    }
-
-    // No state is recorded here on purpose: `StateMap` fills in lazily on the
-    // first assignment, so an element the parser created and script never
-    // touched allocates nothing and leaves nothing to clean up.
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // Take the entry out first, then free what it owned: the freeing happens
-    // against a copy, so nothing is written back through a map slot that has
-    // already been reused.
-    if (StateMap.remove(instance)) |taken| {
-        var state = taken;
-        state.labels.deinit(instance);
-        if (state.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
-        state.deinit();
-    }
-
-    interfaces.HTMLElement.deinit(instance);
+/// HTMLTextAreaElement's own teardown: the generated chain runs HTMLElement's after it.
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const internal = madeState(instance) orelse return;
+    internal.labels.deinit(instance);
+    if (internal.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
+    instance.getState(State).own._internal = null;
+    States.destroy(instance);
 }
 
 /// Constructor implementation
@@ -432,7 +332,7 @@ fn apiValue(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
 fn currentApiValue(instance: *runtime.Instance) ![]u8 {
     const allocator = instance.ctx.allocator;
 
-    if (StateMap.get(instance)) |internal| {
+    if (madeState(instance)) |internal| {
         if (internal.raw_value) |raw| {
             // Dirty: the element's own value wins over the children.
             return apiValue(allocator, raw);
@@ -490,7 +390,7 @@ pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// `value`, a direct member (codegen direct_members.zig), where it is a text that is kept: the element's own once it has one,
 /// else its one Text child's. The newlines of one with a CR are the getter's to normalize.
 pub fn direct_value(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
-    const own: ?[]const u8 = if (StateMap.get(element.instance())) |internal| internal.raw_value else null;
+    const own: ?[]const u8 = if (madeState(element.instance())) |internal| internal.raw_value else null;
     const text = own orelse clean: {
         const child = element.firstChild() orelse break :clean "";
         if (child.node_type != dom.NodeBase.TEXT_NODE or child.next_sibling != null) return error.AskGeneric;
@@ -540,7 +440,7 @@ pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMSt
 
 /// Getter for labels
 pub fn get_labels(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return (try StateMap.getOrPut(instance)).labels.get(instance);
+    return (try ownState(instance)).labels.get(instance);
 }
 
 /// The API value's length in UTF-16 code units, for clamping the cursor.
@@ -555,13 +455,13 @@ fn apiValueLength(instance: *runtime.Instance) u32 {
 
 /// The selection as it reads now.
 fn currentSelection(instance: *runtime.Instance) form_associated.TextSelection {
-    const internal = StateMap.get(instance) orelse return .{};
+    const internal = madeState(instance) orelse return .{};
     return internal.selection.clamped(apiValueLength(instance));
 }
 
 /// `currentSelection` for a direct member (codegen direct_members.zig): of an element whose text it can read in place (`direct_value`).
 fn selectionOf(element: *const dom.NodeBase) error{AskGeneric}!form_associated.TextSelection {
-    const internal = StateMap.get(element.instance()) orelse return .{};
+    const internal = madeState(element.instance()) orelse return .{};
     return internal.selection.clamped(form_associated.utf16Length(try direct_value(element)));
 }
 
@@ -578,12 +478,12 @@ pub fn direct_textLength(element: *const dom.NodeBase) error{AskGeneric}!u32 {
 }
 
 fn pendingSelectTasks(instance: *runtime.Instance) ?*u32 {
-    const internal = StateMap.get(instance) orelse return null;
+    const internal = madeState(instance) orelse return null;
     return &internal.pending_select_tasks;
 }
 
 fn selectionchangeScheduled(instance: *runtime.Instance) ?*bool {
-    const internal = StateMap.get(instance) orelse return null;
+    const internal = madeState(instance) orelse return null;
     return &internal.selectionchange_scheduled;
 }
 
@@ -599,7 +499,7 @@ fn editorSelection(instance: *runtime.Instance) ?dom.form_controls.EditorSelecti
 /// no select event, which is "set the selection range" step 6, script's
 /// setSelectionRange() alone (an input's caret moves the same way).
 fn setEditorSelection(instance: *runtime.Instance, selection: dom.form_controls.EditorSelection) void {
-    const internal = StateMap.getOrPut(instance) catch return;
+    const internal = ownState(instance) catch return;
     const length = apiValueLength(instance);
     const start = @min(selection.start, length);
     const end = @min(@max(selection.end, start), length);
@@ -611,7 +511,7 @@ fn setEditorSelection(instance: *runtime.Instance, selection: dom.form_controls.
 
 /// "Set the selection range": changes queue selectionchange and select.
 fn setSelectionRange(instance: *runtime.Instance, start: ?u32, end: ?u32, direction: ?[]const u8) !void {
-    const internal = try StateMap.getOrPut(instance);
+    const internal = try ownState(instance);
     if (internal.selection.setRange(start, end, direction, apiValueLength(instance))) {
         dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
         form_associated.queueSelectEvent(instance, &pendingSelectTasks);
@@ -655,7 +555,7 @@ pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror
     const allocator = instance.ctx.allocator;
     const old = try currentApiValue(instance);
     defer allocator.free(old);
-    const internal = try StateMap.getOrPut(instance);
+    const internal = try ownState(instance);
     try internal.setRawValue(allocator, value.asSlice());
     const now = try currentApiValue(instance);
     defer allocator.free(now);
@@ -713,7 +613,7 @@ fn setRangeText(instance: *runtime.Instance, replacement: []const u8, range: ?[2
     const result = try form_associated.setRangeText(allocator, current, currentSelection(instance), replacement, range, mode);
     defer allocator.free(result.value);
     // 2. Set the dirty value flag; 9-10 the relevant value changed.
-    const internal = try StateMap.getOrPut(instance);
+    const internal = try ownState(instance);
     try internal.setRawValue(allocator, result.value);
     dom.style.dynamicStateChanged(instance);
     dom.style.engine.resource_loading.font_loading.controlValueChanged(instance, internal.has_style_state);
