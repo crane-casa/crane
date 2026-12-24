@@ -29,8 +29,10 @@ fn evaluated(asked: []const u8) !bool {
     const wrapped = try std.fmt.allocPrint(testing.allocator, "({s})", .{asked});
     defer testing.allocator.free(wrapped);
     // (`evaluateTest` takes a declaration with no parentheses too, which begins with a name, as no condition does but `not`.)
-    const start = std.mem.trimStart(u8, asked, " \n");
-    const declares = start.len != 0 and start[0] != '(' and !std.mem.startsWith(u8, start, "not");
+    var tokens = css.Tokenizer.init(asked);
+    var first = tokens.next();
+    while (first.token_type == .whitespace) first = tokens.next();
+    const declares = first.token_type == .ident and !first.isIdent("not");
     const alone = if (declares) false else supports.evaluateTest(testing.allocator, asked, false, null, null) catch false;
     return alone or supports.evaluateTest(testing.allocator, wrapped, false, null, null) catch false;
 }
