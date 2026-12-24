@@ -2091,18 +2091,12 @@ pub fn get_applets(instance: *runtime.Instance) anyerror!*runtime.Instance {
 pub fn get_all(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
 
-    // One HTMLAllCollection for the document's whole life ([SameObject]),
-    // made on first use: "an HTMLAllCollection rooted at the Document node,
-    // whose filter matches all elements" (HTML 16.3.3). The HTMLAllCollection
+    // "An HTMLAllCollection rooted at the Document node, whose filter matches
+    // all elements" (HTML 16.3.3), made on first use; the generated
+    // [SameObject] cache keeps it. The HTMLAllCollection
     // template is marked undetectable by the V8Interface binding code (see
     // interface.zig HTMLAllCollection handling).
-    const all = internal.all_collection_kept.get() orelse blk: {
-        const made = try interfaces.HTMLAllCollection.initWith(internal.allocator, instance.ctx, .{ .all_root = instance });
-        internal.all_collection_kept.made(made);
-        break :blk made;
-    };
-    try internal.all_collection_kept.handOut(instance, all, .{ .name = "all" });
-    return all;
+    return interfaces.HTMLAllCollection.initWith(internal.allocator, instance.ctx, .{ .all_root = instance });
 }
 
 /// CSSOM View 4.1: the scrollingElement attribute's getter steps.

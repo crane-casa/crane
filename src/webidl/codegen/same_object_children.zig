@@ -88,6 +88,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .attribute = "images", .holds_owner = true, .made_by = "impls/Document.zig get_images: documentCollection, a new HTMLCollection live over the document" },
     .{ .definer = "Document", .attribute = "links", .holds_owner = true, .made_by = "impls/Document.zig get_links: documentCollection, a new HTMLCollection live over the document" },
     .{ .definer = "Document", .attribute = "scripts", .holds_owner = true, .made_by = "impls/Document.zig get_scripts: documentCollection, a new HTMLCollection live over the document" },
+    .{ .definer = "Document", .attribute = "all", .holds_owner = true, .made_by = "impls/Document.zig get_all: a new HTMLAllCollection that holds the document (interfaces.HTMLAllCollection.initWith)" },
     .{ .definer = "HTMLMapElement", .attribute = "areas", .holds_owner = true, .made_by = "impls/HTMLMapElement.zig get_areas: dom.live_collections.newCollection, a new HTMLCollection live over the map" },
     .{ .definer = "HTMLDataListElement", .attribute = "options", .holds_owner = true, .made_by = "impls/HTMLDataListElement.zig get_options: dom.live_collections.newCollection, a new HTMLCollection live over the datalist" },
     // Second caches dropped (lane keptchild1): each impl kept a copy only its

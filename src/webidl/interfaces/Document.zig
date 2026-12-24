@@ -1771,7 +1771,7 @@ pub const Document = struct {
         // [SameObject] - Return cached instance
         if (kept_all(state)) |cached| return cached;
         const value = try DocumentImpl.get_all(instance);
-        try @import("dom").same_object_cache.made(instance, value, "all", .impl_keeps);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "all", .per_miss);
         state.own.cached_all = value;
         state.own.cached_all_generation = runtime.SlabAllocator.generationOf(value);
         return value;

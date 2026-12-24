@@ -590,12 +590,6 @@ pub const InternalState = struct {
     /// Spec: https://drafts.csswg.org/css-font-loading/#dom-fontfacesource-fonts
     fonts_kept: KeptChild = .{},
 
-    /// The HTMLAllCollection ([SameObject]; its [[IsHTMLDDA]] slot makes it
-    /// undetectable) and its wrapper, for as long as this document lives:
-    /// see `KeptChild`, the one pointer to it (`get()`).
-    /// Spec: https://html.spec.whatwg.org/multipage/dom.html#dom-document-all
-    all_collection_kept: KeptChild = .{},
-
     /// The default view (window) associated with this document.
     /// This is the Window whose document is this Document.
     /// Set via setDefaultView() when the document is associated with a window.
@@ -828,7 +822,6 @@ pub const InternalState = struct {
 
         // The objects this document handed out as the same object for its
         // whole life: each is severed from it here (see `KeptChild`).
-        if (self.all_collection_kept.get()) |all| self.all_collection_kept.releaseOwned(all);
         if (self.fonts_kept.get()) |fonts_inst| self.fonts_kept.releaseOwned(fonts_inst);
         if (self.selection_kept.get()) |sel| self.selection_kept.releaseOwned(sel);
         if (self.style_sheets_kept.get()) |ss| self.style_sheets_kept.releaseOwned(ss);
