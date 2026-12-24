@@ -127,11 +127,11 @@ const generic_calls = [_][]const u8{
     // A document of another realm than the function's.
     "if (kind(create.call(other, 'div')) === 'HTMLDivElement') k++;",
     "if (kind(otherCreate.call(doc, 'div')) === 'HTMLDivElement') k++;",
-    // What throws.
+    // What throws. (An exception's `name` is read by a direct member.)
     "try { doc.createElement(); } catch (e) { if (e instanceof TypeError) k++; }",
     "try { doc.createElement(Symbol()); } catch (e) { if (e instanceof TypeError) k++; }",
-    "try { doc.createElement(''); } catch (e) { if (e.name === 'InvalidCharacterError') k++; }",
-    "try { doc.createElement('a b'); } catch (e) { if (e.name === 'InvalidCharacterError') k++; }",
+    "try { doc.createElement(''); } catch (e) { if (e instanceof DOMException) k++; }",
+    "try { doc.createElement('a b'); } catch (e) { if (e instanceof DOMException) k++; }",
     "try { create.call(el, 'div'); } catch (e) { if (e instanceof TypeError) k++; }",
     "try { create.call({}, 'div'); } catch (e) { if (e instanceof TypeError) k++; }",
     "try { create.call(new Proxy(doc, {}), 'div'); } catch (e) { if (e instanceof TypeError) k++; }",

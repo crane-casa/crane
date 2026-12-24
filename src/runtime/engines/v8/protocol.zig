@@ -891,11 +891,11 @@ pub fn releaseValue(value: Owned) void {
 pub fn throwValue(realm: Context, value: JSValue) Error!void {
     const entered = try enter(realm);
     defer entered.leave();
-    // An exception that the browser made and no script has seen has its stack from here (conversions.newDOMExceptionFromContext).
+    // An exception that the browser made and no script has seen has its stack from here (conversions.makeException).
     const is_new_exception = value == .instance and support.lentWrapper(value.instance) == null and value.instance.implements(@import("interfaces").DOMException.State);
     const relevant = try support.Relevant.of(entered.isolate, value);
     defer relevant.release();
-    if (is_new_exception) @import("interface.zig").captureDOMExceptionStack(@ptrCast(relevant.held.?), entered.isolate, entered.context());
+    if (is_new_exception) ffi.v8_PlatformWrapper_CaptureStack(entered.isolate, entered.context(), relevant.held.?);
     return value_operations.throwValue(realm, relevant.value) catch |err| protocolError(err);
 }
 
@@ -1125,7 +1125,20 @@ pub fn createSimpleException(realm: Context, kind: engine.SimpleExceptionKind, m
 }
 
 pub fn createDOMException(realm: Context, exception_name: []const u8, message: []const u8) Error!Owned {
+    // An exception of a realm of the agent the thread is in is made with no realm entered (conversions.makeException).
+    if (support.inItsAgent(realm) and realm.world == engine.main_world) {
+        const made = @import("conversions.zig").makeException(ffi.v8_Isolate_GetCurrent().?, realm, exception_name, message) orelse return error.OperationFailed;
+        return support.owned(ffi.v8_Global_Clone(made.wrapper) orelse return error.OperationFailed);
+    }
     return owned(v8_engine.v8CreateDOMException(realm, exception_name, message) catch |err| return protocolError(err));
+}
+
+/// engine.newDOMException on V8: `makeException`'s, in its realm's agent.
+pub fn newDOMException(realm: Context, exception_name: []const u8, message: []const u8) Error!*Instance {
+    const entered = if (support.inItsAgent(realm)) null else try enter(realm);
+    defer if (entered) |each| each.leave();
+    const made = @import("conversions.zig").makeException(ffi.v8_Isolate_GetCurrent() orelse return error.OperationFailed, realm, exception_name, message) orelse return error.OperationFailed;
+    return made.instance;
 }
 
 // ============================================================================
@@ -1731,6 +1744,7 @@ pub const traceEachOther = protocol_tracing.traceEachOther;
 pub const traceChildFromWrappers = protocol_tracing.traceChildFromWrappers;
 pub const forgetTracedChild = protocol_tracing.forgetTracedChild;
 pub const traceValueChecked = protocol_tracing.traceValueChecked;
+pub const valueInPlace = protocol_tracing.valueInPlace;
 pub const tracedValue = protocol_tracing.tracedValue;
 pub const joinOpaqueRoot = @import("wrapper_cache.zig").joinOpaqueRoot;
 pub const leaveOpaqueRoot = @import("wrapper_cache.zig").leaveOpaqueRoot;

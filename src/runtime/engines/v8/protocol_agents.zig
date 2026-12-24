@@ -190,9 +190,10 @@ pub const ReadPathCounts = struct {
     /// call of the getter itself, never for a property read.
     window_cached_getter_calls: u64 = 0,
     /// GitHub #659, #948: the sequence conversions
-    /// (protocol_conversions.createSequence) that read an Array by index
-    /// because its iteration is the default one, and the ones that walked the
-    /// iterator protocol. Tests read them (tests/v8/style2_sequence_test.zig,
+    /// (protocol_conversions.createSequence; direct_members.answerOfList)
+    /// that read an Array by index because its iteration is the default one,
+    /// and the ones that walked the iterator protocol. Tests read them
+    /// (tests/v8/style2_sequence_test.zig,
     /// tests/html/evt657_r39_sequence_by_index_test.zig).
     sequence_array_fast_reads: u64 = 0,
     sequence_protocol_walks: u64 = 0,
