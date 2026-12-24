@@ -823,8 +823,14 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 const pseudo = (style_engine.computedStyle(element, pseudo_name) catch return true) orelse return true;
                 defer pseudo.release();
             };
-            if (state.layout.anyChanged()) return true;
-            return source.stateOf(id, element, held.style).bits() != state.layout.state;
+            // The mark of a pseudo-element that no rule makes a box says nothing: a
+            // field's stay as they were made, because its box has no children that a
+            // layout would ask for. (One that a rule made until now is `own`.)
+            const marks = state.layout;
+            const may = (state.cached orelse return true).generated;
+            if (marks.own or marks.before and may.before or marks.after and may.after or
+                marks.marker and (may.marker or held.style.display().list_item)) return true;
+            return source.stateOf(id, element, held.style).bits() != marks.state;
         },
         else => |pseudo| {
             const pseudo_name = @tagName(pseudo);
@@ -889,14 +895,16 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
 /// element with no contenteditable attribute is an editing host only as a
 /// child of a Document in design mode; otherwise it is editable only through
 /// its parent element (HTML 6.8.1: the attribute missing is the inherit
-/// state), so the two :read-write answers are one and it is no root. A text
-/// control on either side (input and textarea have a :read-write rule of their
-/// own) and a parent that is a Document or a shadow root take the full test.
+/// state), so the two :read-write answers are one and it is no root. A child of
+/// a text control (input and textarea have a :read-write rule of their own),
+/// and one of a Document or a shadow root, takes the full test.
 /// Debug builds take it anyway where the shortcut answered, and panic if the
 /// two differ. Every element whose style a layout reads is asked, so the
 /// shortcut reads its node and its parent's, no hook and no string but the two
 /// local names (GitHub #847).
 fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, data: element_data.View) bool {
+    // Its box is a field's, with the lines that its value has.
+    if (data.name.namespace == .html and isTextControl(data)) return false;
     if (cannotBeEditingRoot(node, data)) {
         if (builtin.mode == .debug and editingRoot(element)) std.debug.panic("layout_source: an element with no contenteditable attribute is the root of an editable region", .{});
         return false;
