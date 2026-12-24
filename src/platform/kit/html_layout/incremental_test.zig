@@ -51,7 +51,9 @@ pub const Fixture = struct {
         if (n.kind == .text) {
             std.debug.print(" \"{s}\"\n", .{n.text});
         } else if (n.has_style) {
-            std.debug.print(" {s}/{s}/{s} pos={s} float={s} w={s}:{d} h={s}:{d} ws={s} fs={d}\n", .{ @tagName(st.display.box), @tagName(st.display.outer), @tagName(st.display.inner), @tagName(st.position), @tagName(st.float), @tagName(st.width.kind), st.width.px, @tagName(st.height.kind), st.height.px, @tagName(st.white_space_collapse), st.font_size });
+            std.debug.print(" {s}/{s}/{s} pos={s} float={s} w={s}:{d} h={s}:{d} ws={s} fs={d}{s}", .{ @tagName(st.display.box), @tagName(st.display.outer), @tagName(st.display.inner), @tagName(st.position), @tagName(st.float), @tagName(st.width.kind), st.width.px, @tagName(st.height.kind), st.height.px, @tagName(st.white_space_collapse), st.font_size, if (st.size_container) " (a size container)" else "" });
+            if (n.of_container) |percent| std.debug.print(" ({d}% of its container)", .{percent});
+            std.debug.print("\n", .{});
         } else std.debug.print("\n", .{});
         for (n.children.items) |child| self.dump(child, depth + 1);
     }
@@ -2642,7 +2644,8 @@ fn fuzzRoundModel(seed: u64, version: u8, inserted_style: bool) !void {
         try fuzz.read();
         f.note("read | ", .{});
         if (f.tree.asked_early != 0) {
-            std.debug.print("after: {s}\na style was read before the size of its container was told\n", .{f.log.items});
+            f.dump(TestTree.document.id, 0);
+            std.debug.print("after: {s}\nthe style of {d} was read before it was told how large {d} is, which it is in\nfuzz round seed 0x{x}, version {d}\n", .{ f.log.items, f.tree.first_early[0], f.tree.first_early[1], seed, version });
             return error.TestUnexpectedResult;
         }
         if (version >= 17) {

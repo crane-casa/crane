@@ -71,8 +71,9 @@ pub const TestTree = struct {
     told: std.AutoArrayHashMapUnmanaged(u64, platform.Size) = .empty,
     times_told: u64 = 0,
     /// How often a style was asked for that a container decides whose size had
-    /// not been told.
+    /// not been told, and of which node, for which one, the first time.
     asked_early: u64 = 0,
+    first_early: [2]u64 = .{ 0, 0 },
     /// Where the source reports what it finds changed by itself: a style that a
     /// container's new size decides, and that the pseudo-elements of a container
     /// may be others.
@@ -245,6 +246,7 @@ pub const TestTree = struct {
         const percent = n.of_container orelse return out;
         const around = self.containerOf(n) orelse return out;
         const size = self.told.get(around) orelse {
+            if (self.asked_early == 0) self.first_early = .{ self.idOf(n), around };
             self.asked_early += 1;
             return out;
         };
@@ -271,6 +273,10 @@ pub const TestTree = struct {
         const n = &self.nodes.items[node.id - 1];
         if (n.freed) return null;
         return n;
+    }
+
+    fn idOf(self: *const TestTree, n: *const Node) u64 {
+        return (@intFromPtr(n) - @intFromPtr(self.nodes.items.ptr)) / @sizeOf(Node) + 1;
     }
 
     fn childrenOf(context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
