@@ -717,9 +717,14 @@ const with_counts = [_][]const u8{
     // ("extended TSP", Newell and Pupyrev, 2020).
     "-mllvm",
     "-enable-ext-tsp-block-placement=1",
-    // What never ran of a function that did stands apart from it.
+    // What never ran of a function that did stands apart from it. Without the
+    // second LLVM also moves what ran seldom beside all the rest of the program,
+    // which is most of what a page uses that is not in a loop: the parts of one
+    // short function would lie in two places.
     "-mllvm",
     "-enable-split-machine-functions",
+    "-mllvm",
+    "-mfs-psi-cutoff=0",
 };
 const for_recording = [_][]const u8{ "--lto-newpm-passes=pgo-instr-gen,instrprof,lto<O3>", "-mllvm", "-disable-vp=true" };
 
