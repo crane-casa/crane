@@ -4463,6 +4463,8 @@ struct ScriptTraces {
     };
     static constexpr size_t kKnown = 8;
     std::unique_ptr<Known[]> known;
+    /// The one of them that an exception was last made by.
+    Known* last = nullptr;
     /// Every one that lives, whose handle goes with the isolate.
     Trace* first = nullptr;
     /// Where the interpreter's own code goes on after each call that a function's
@@ -31071,26 +31073,35 @@ struct FrameFacts {
     } frames[StackWords::kMost];
 };
 
+/// What readStack does with the words of the frames: writes them, writes what each frame is
+/// as well, or holds them to the ones that a known stack has.
+enum class Reading { kWords, kFacts, kCompared };
+
 /// The words that say what each frame of `isolate`'s stack is, from the call of C++ that
-/// JavaScript has just made down to the bottom, in `read`, and with `facts` what each is.
-/// False, and nothing said, for a stack that is not to be known by them.
-template <bool kWithFacts>
-V8_INLINE bool readStack(Isolate* isolate, uintptr_t interpreter, StackWords* read, FrameFacts* facts) {
+/// JavaScript has just made down to the bottom: written to `words`, which has room for
+/// StackWords::kMost frames, and their `count`. False for a stack that is not to be known
+/// by them. Compared, nothing is written: whether the stack is the one of these words.
+template <Reading kReading>
+V8_INLINE bool readStack(Isolate* isolate, uintptr_t interpreter, uintptr_t* words, uint32_t* count, FrameFacts* facts) {
     const uintptr_t top = reinterpret_cast<uintptr_t>(isolate);
     uintptr_t frame = wordAt(top, internal::Internals::kIsolateThreadLocalTopOffset);
     if (frame == 0 || wordAt(top, internal::Internals::kIsolateFastCCallCallerFpOffset) != 0) return false;
     uintptr_t place = 0;
-    uintptr_t* next = read->words;
+    uintptr_t* next = words;
+    const auto is = [&next](int at, uintptr_t word) {
+        if constexpr (kReading == Reading::kCompared) return next[at] == word;
+        next[at] = word;
+        return true;
+    };
     for (uint32_t i = 0; i < StackWords::kMost; i++) {
         const uintptr_t kind = wordAt(frame, kKindOrContext);
-        if constexpr (kWithFacts) facts->frames[facts->count++] = {frame, place, kind & 1 ? 0 : static_cast<uint32_t>(kind >> 1)};
-        next[0] = place;
+        if constexpr (kReading == Reading::kFacts) facts->frames[facts->count++] = {frame, place, kind & 1 ? 0 : static_cast<uint32_t>(kind >> 1)};
+        if (!is(0, place)) return false;
         if (kind & 1) {
             // A tagged pointer: a JavaScript function's.
-            next[1] = wordAt(frame, kFunction);
+            if (!is(1, wordAt(frame, kFunction))) return false;
             if (place == interpreter) {
-                next[2] = wordAt(frame, kBytecode);
-                next[3] = wordAt(frame, kBytecodeOffset);
+                if (!is(2, wordAt(frame, kBytecode)) || !is(3, wordAt(frame, kBytecodeOffset))) return false;
                 next += 4;
             } else next += 2;
         } else {
@@ -31100,7 +31111,9 @@ V8_INLINE bool readStack(Isolate* isolate, uintptr_t interpreter, StackWords* re
                 if (wordAt(frame, kLeftByFastCall) != 0) return false;
                 frame = wordAt(frame, kLeftBy);
                 if (frame == 0) {
-                    read->count = static_cast<uint32_t>(next - read->words);
+                    const uint32_t read = static_cast<uint32_t>(next - words);
+                    if constexpr (kReading == Reading::kCompared) return read == *count;
+                    *count = read;
                     return true;
                 }
                 place = 0;
@@ -31120,7 +31133,7 @@ V8_INLINE bool readStack(Isolate* isolate, uintptr_t interpreter, StackWords* re
 V8_NOINLINE bool agreesWithV8(Isolate* isolate, uintptr_t* interpreter) {
     StackWords again;
     FrameFacts facts;
-    if (!readStack<true>(isolate, *interpreter, &again, &facts)) return false;
+    if (!readStack<Reading::kFacts>(isolate, *interpreter, again.words, &again.count, &facts)) return false;
     void* said[StackWords::kMost + 1];
     SampleInfo info;
     RegisterState state;
@@ -31182,6 +31195,7 @@ static void endScriptTraces(IsolateData* record) {
     ScriptTraces& traces = record->script_traces;
     if (traces.known) for (size_t i = 0; i < ScriptTraces::kKnown; i++) letGoOf(&traces.known[i]);
     traces.known.reset();
+    traces.last = nullptr;
     while (ScriptTraces::Trace* trace = traces.first) {
         traces.first = trace->next;
         trace->calls.Reset();
@@ -31245,6 +31259,7 @@ static void considerStack(Isolate* isolate, IsolateData* record, const StackWord
     known->limit = limit;
     known->trace = trace;
     trace->holders++;
+    traces.last = known;
 }
 
 /// A trace of the calls that are under way, made by V8. Null for one with none.
@@ -31276,17 +31291,21 @@ extern "C" CraneScriptTrace* v8_FunctionCallbackInfo_TakeTrace(const FunctionCal
     IsolateData* record = isolateData(isolate);
     if (!record) return nullptr;
     ScriptTraces& traces = record->script_traces;
+    const uintptr_t context = contextNow(isolate);
+    const auto still = [&](const ScriptTraces::Known& known) { return known.trace && known.collection == record->collection_serial && known.context == context && keptStill(context, known.limit); };
+    const auto share = [&](ScriptTraces::Known* known) {
+        COUNT_FOR_TESTS(traces.shared, 1);
+        traces.last = known;
+        known->trace->holders++;
+        return known->trace;
+    };
+    // Most of the time it is the stack that was met last: it is held to that one's words as it is read.
+    if (ScriptTraces::Known* last = traces.last; last && still(*last) && readStack<Reading::kCompared>(isolate, traces.interpreter, last->words.get(), &last->count, nullptr)) [[likely]] return share(last);
     StackWords now;
-    const bool read = kFramesRead && readStack<false>(isolate, traces.interpreter, &now, nullptr);
-    if (read && traces.known) [[likely]] {
-        const ScriptTraces::Known* known = knownAt(&traces, now);
-        const uintptr_t context = contextNow(isolate);
-        if (known->trace && known->collection == record->collection_serial && known->count == now.count && known->context == context &&
-            memcmp(known->words.get(), now.words, now.count * sizeof now.words[0]) == 0 && keptStill(context, known->limit)) [[likely]] {
-            COUNT_FOR_TESTS(traces.shared, 1);
-            known->trace->holders++;
-            return known->trace;
-        }
+    const bool read = kFramesRead && readStack<Reading::kWords>(isolate, traces.interpreter, now.words, &now.count, nullptr);
+    if (read && traces.known) {
+        ScriptTraces::Known* known = knownAt(&traces, now);
+        if (still(*known) && known->count == now.count && std::equal(now.words, now.words + now.count, known->words.get())) return share(known);
     }
     return makeTrace(isolate, record, read ? &now : nullptr);
 }
