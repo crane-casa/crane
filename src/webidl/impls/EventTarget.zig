@@ -614,6 +614,7 @@ pub fn installHooks() void {
     // No event can be fired before a target exists.
     @import("dom").fire_event.install(.{
         .dispatch_trusted = dispatchTrusted,
+        .dispatch_trusted_at_kept = dispatchTrustedAtKept,
         .dispatch_trusted_legacy_target_override = dispatchTrustedLegacyTargetOverride,
         .dispatch_trusted_with_throws = dispatchTrustedWithThrows,
         .dispatch_trusted_in_world = dispatchTrustedInWorld,
@@ -1938,6 +1939,12 @@ fn dispatchTrusted(target: *runtime.Instance, event: *runtime.Instance) anyerror
     return dispatchEventWithTrust(target, event, true, null, null, dom_module.event_dispatch.DispatchPath.any_world, .no);
 }
 
+/// The same, at a target whose wrapper stays to the end of the dispatch: its
+/// caller knows what keeps it (ActiveDispatch.event_kept).
+fn dispatchTrustedAtKept(target: *runtime.Instance, event: *runtime.Instance) anyerror!bool {
+    return dispatchEventWithTrust(target, event, true, null, null, dom_module.event_dispatch.DispatchPath.any_world, .target_alone);
+}
+
 /// dom.fire_event.dispatchTrustedInWorld: a trusted dispatch whose listeners
 /// are isolated world `world`'s only - an error report's (Blink's
 /// ErrorEvent::CanBeDispatchedInWorld).
@@ -2468,7 +2475,13 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
     // An event that the browser made: the engine keeps it for the algorithm
     // that did, from its first listener on. Said once, every listener's call is
     // the short one, as for an event script passed.
-    if (active.event_kept == .no and engine.keepInNativeFrame(event)) active.event_kept = .in_frame;
+    switch (active.event_kept) {
+        .no => if (engine.keepInNativeFrame(event)) {
+            active.event_kept = .in_frame;
+        },
+        .target_alone => active.event_kept = if (engine.keepInNativeFrame(event)) .in_frame_with_target else .no,
+        .unasked, .yes, .in_frame, .in_frame_with_target => {},
+    }
     // Step 8 of "invoke": "Let listeners be a clone of event's currentTarget
     // attribute value's event listener list." The clone copies nothing: it
     // is the listeners in the list now, walked by id, and every step below
@@ -2711,7 +2724,7 @@ noinline fn callListener(comptime kind: listener_list.Kind, active: *const Activ
     // an event the browser made, are kept as that event is.
     const arguments_rooted = active.event_kept != .no;
     const this_rooted = node != null or windowOfRealm(realm) == current_target or
-        (active.event_kept == .yes and item == &active.path.constItems()[0]) or
+        ((active.event_kept == .yes or active.event_kept == .in_frame_with_target) and item == &active.path.constItems()[0]) or
         (arguments_rooted and engine.keepInNativeFrame(current_target));
     if (comptime kind == .handler) return processEventHandler(current_target, event, &.{
         .function = .{ .value = object },

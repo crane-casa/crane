@@ -604,7 +604,7 @@ fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue, kept: abo
     defer if (held) |hold| hold.give();
     setReason(signal, internal, reason);
     // Its listeners alone: step 5's last one.
-    if (!listed) return fireAbort(signal);
+    if (!listed) return fireAbort(signal, kept);
 
     // Step 3: Let dependentSignalsToAbort be a new list. Held as the signal is:
     // the steps of one may let go of the next, whose own are still to come.
@@ -666,13 +666,16 @@ fn runAbortSteps(signal: *runtime.Instance) void {
 
     // Step 3: Fire an event named abort at signal. With nobody to hear it
     // there is no event to make.
-    if (isHeard(signal)) fireAbort(signal);
+    if (isHeard(signal)) fireAbort(signal, .unasked);
 }
 
 /// "Fire an event named abort at signal", which has a listener for it: trusted
 /// (DOM 2.10).
-fn fireAbort(signal: *runtime.Instance) void {
-    _ = @import("dom").fire_event.fireHeard(signal, "abort", .{}) catch {};
+fn fireAbort(signal: *runtime.Instance, kept: abort_algorithms.Kept) void {
+    _ = @import("dom").fire_event.fireHeard(signal, "abort", .{}, switch (kept) {
+        .by_caller => .by_caller,
+        .unasked => .unasked,
+    }) catch {};
 }
 
 /// DOM § 3.3 "create a dependent abort signal" from `signals`, using

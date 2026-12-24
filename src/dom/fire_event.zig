@@ -27,6 +27,8 @@ const any_world = @import("event_dispatch.zig").DispatchPath.any_world;
 pub const Implementation = struct {
     dispatch_trusted_with_throws: *const fn (*runtime.Instance, *runtime.Instance, *bool) anyerror!bool,
     dispatch_trusted: *const fn (target: *runtime.Instance, event: *runtime.Instance) anyerror!bool,
+    /// `dispatch_trusted` at a target whose wrapper stays to the end.
+    dispatch_trusted_at_kept: *const fn (target: *runtime.Instance, event: *runtime.Instance) anyerror!bool,
     /// `dispatch_trusted` with DOM dispatch's "legacy target override flag"
     /// set: `window` is a Window, and its associated Document is the event's
     /// target while the Window's listeners run (DOM dispatch steps 5, 6.3).
@@ -64,16 +66,24 @@ pub fn fire(target: *runtime.Instance, comptime event_type: []const u8, init: di
         event_timing.considerUnheard(target, event_type);
         return true;
     }
-    return fireHeard(target, event_type, init);
+    return fireHeard(target, event_type, init, .unasked);
 }
 
+/// Whether the caller of "fire an event" says that the target's wrapper stays to the end of the dispatch, whatever its listeners
+/// let go of: `by_caller` where what the caller itself keeps names it. The engine makes no handle for it then.
+pub const TargetKept = enum { by_caller, unasked };
+
 /// `fire`, for a caller that knows that somebody hears the event.
-pub fn fireHeard(target: *runtime.Instance, comptime event_type: []const u8, init: dictionaries.EventInit) !bool {
+pub fn fireHeard(target: *runtime.Instance, comptime event_type: []const u8, init: dictionaries.EventInit, target_kept: TargetKept) !bool {
     const event = try event_construction.newEvent(target.ctx, event_type, event_construction.eventInitFrom(init));
     // A listener can keep the event; only one nothing wrapped is freed here.
     const generation = runtime.SlabAllocator.generationOf(event);
     defer event.releaseIfUnwrapped(generation);
-    return dispatchTrusted(target, event);
+    const impl = implementation.get() orelse return error.NotSupported;
+    return switch (target_kept) {
+        .by_caller => impl.dispatch_trusted_at_kept(target, event),
+        .unasked => impl.dispatch_trusted(target, event),
+    };
 }
 
 /// Every trusted dispatch goes to `other` until the answer is restored: for a test that counts them.

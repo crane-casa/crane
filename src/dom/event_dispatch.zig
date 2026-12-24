@@ -490,7 +490,11 @@ pub const ActiveDispatch = struct {
     /// keeps what it hands over (V8: dom_algorithm.keepHandedOff). Script's
     /// dispatchEvent leaves it `.unasked`, for inner invoke to answer before
     /// the dispatch's first listener: a dispatch no listener hears - most of a
-    /// component library's own events - asks nothing.
+    /// component library's own events - asks nothing. `.target_alone` where the
+    /// algorithm that fires it knows that the target's wrapper stays to the end
+    /// - a controller that a page's script calls `abort()` of is in that
+    /// script's frame, and names its signal's - and `.in_frame_with_target` from
+    /// the first listener on.
     event_kept: EventKept = .no,
     /// The callback of the `once` listener being called (DOM inner invoke
     /// steps 2.5 to 2.15); empty for none. Step 2.5 took the listener out of
@@ -513,7 +517,7 @@ pub const ActiveDispatch = struct {
     /// The queue the root is on, while it is: `begin` to `end`.
     queue: ?*runtime.gc.DeferredTeardown = null,
 
-    pub const EventKept = enum { no, unasked, yes, in_frame };
+    pub const EventKept = enum { no, unasked, yes, in_frame, target_alone, in_frame_with_target };
 
     /// The dispatch at `target` begins: on its agent's stack roots. An
     /// agent with no queue (an engine-less test's) has no collector to ask.
