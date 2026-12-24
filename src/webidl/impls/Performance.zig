@@ -172,7 +172,8 @@ fn nowOfRealm(realm: runtime.Context) ?f64 {
     // Every event's timeStamp is this: the realm names what says it, until
     // this Performance ends (`deinitOwn`). A realm has one global, and the
     // global one Performance.
-    realm.relative_clock = .{ .origin = &internal.time_origin, .now = &relativeNow, .since_origin = &sinceOrigin, .isolated = internal.time_origin.cross_origin_isolated };
+    const origin = &internal.time_origin;
+    realm.relative_clock = .{ .origin = origin, .now = &relativeNow, .since_origin = &sinceOrigin, .on_process_clock = if (origin.source.isProcess()) &origin.origin_moment else null, .isolated = origin.cross_origin_isolated };
     return relativeNow(&internal.time_origin);
 }
 

@@ -565,14 +565,14 @@ pub fn readPlain(text: []const u8, room: *PlainStops) ?Gradient {
 }
 
 /// The parts of a text between spaces and commas that stand in no brackets.
-const Parts = struct {
+pub const Parts = struct {
     text: []const u8,
     at: usize = 0,
     /// What stands behind the last part, spaces aside.
     ends: enum { space, comma, last } = .last,
 
     /// Null at the end, and where a comma has no part before it.
-    fn next(self: *Parts) ?[]const u8 {
+    pub fn next(self: *Parts) ?[]const u8 {
         const text = self.text;
         var i = self.at;
         while (i < text.len and text[i] == ' ') i += 1;

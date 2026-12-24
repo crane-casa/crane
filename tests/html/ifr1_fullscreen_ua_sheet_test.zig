@@ -9,14 +9,15 @@
 //! - the decision is each document's own: a fullscreen element in a frame's
 //!   document turns on that document's sheet and not its parent's.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 const html = @import("html");
 const dom = @import("dom");
 const runtime = @import("runtime");
 
-fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: helpers.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -61,7 +62,7 @@ fn fullscreenStyles() !void {
     try std.testing.expect(!dom.style.engine.matchesFullscreenSheet(document(page)));
     html.user_activation.notifyActivation(document(page));
     try page.run("frame.requestFullscreen()");
-    try pumpUntil(page, "changed === 1 && document.fullscreenElement === frame", 400);
+    try pumpUntil(page, "changed === 1 && document.fullscreenElement === frame");
     // Fullscreen 5.2's values, every !important one (100% of the viewport wide
     // and high, used values), the object-fit default,
     // and iframe:fullscreen's border and padding.
@@ -76,7 +77,7 @@ fn fullscreenStyles() !void {
     );
     try expectValue(page, "[getComputedStyle(frame).position, getComputedStyle(frame).objectFit, getComputedStyle(frame).borderTopStyle].join()", "fixed,cover,none");
     try page.run("document.exitFullscreen()");
-    try pumpUntil(page, "changed === 2 && document.fullscreenElement === null", 400);
+    try pumpUntil(page, "changed === 2 && document.fullscreenElement === null");
     try expectValue(page, "getComputedStyle(frame).position", "absolute");
     try std.testing.expect(!dom.style.engine.matchesFullscreenSheet(document(page)));
 }
@@ -116,7 +117,7 @@ fn eachDocumentItsOwn() !void {
         \\globalThis.loaded = false;
         \\frame.onload = () => { loaded = true; };
     );
-    try pumpUntil(page, "loaded && frame.contentDocument.getElementById('inner') !== null", 400);
+    try pumpUntil(page, "loaded && frame.contentDocument.getElementById('inner') !== null");
     const parent = document(page);
     const child = try childDocument(page);
     const inner = (try dom.selector_matching.querySelector(child, "#inner")).?;

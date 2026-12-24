@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const dom = @import("dom");
 const engine = @import("engine");
@@ -49,9 +50,9 @@ fn expect(realm: runtime.Context, source: []const u8, expected: []const u8) !voi
 }
 
 /// Pump the Browser's loop until `condition` evaluates to "true" in `realm`.
-fn pumpUntil(browser: *browser_mod.Browser, realm: runtime.Context, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(browser: *browser_mod.Browser, realm: runtime.Context, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try browser.runEventLoopBlocking(5);
         const value = try evaluate(realm, condition);
         defer testing.allocator.free(value);
@@ -88,7 +89,7 @@ test "an IntersectionObserver made in an isolated world hands its callback the w
     const page = try loadPage(browser, "<!doctype html><body><div id=t>x</div></body>");
     const world = try isolated_worlds.createIsolatedWorld(page, navigable, "__fw2_io__", false);
     try expect(world, "globalThis.seen = ''; globalThis.io = new IntersectionObserver(" ++ comptime describeArgument("IntersectionObserverEntry", target_is_t) ++ "); io.observe(document.getElementById('t')); 'ok'", "ok");
-    try pumpUntil(browser, world, "seen !== ''", 400);
+    try pumpUntil(browser, world, "seen !== ''");
     try expect(world, "seen", "true:true:true:true:true");
     try expect(world, "io.disconnect(); 'ok'", "ok");
 }
@@ -101,7 +102,7 @@ test "a MutationObserver made in an isolated world hands its callback the world'
     try expect(world, "globalThis.seen = ''; globalThis.mo = new MutationObserver(" ++ comptime describeArgument("MutationRecord", target_is_t) ++ "); mo.observe(document.body, { childList: true, subtree: true }); 'ok'", "ok");
     // The page mutates; the world's observer sees the record in its world.
     try expect(page, "document.getElementById('t').append(document.createElement('span')); 'ok'", "ok");
-    try pumpUntil(browser, world, "seen !== ''", 400);
+    try pumpUntil(browser, world, "seen !== ''");
     try expect(world, "seen", "true:true:true:true:true");
     try expect(world, "mo.disconnect(); 'ok'", "ok");
 }
@@ -112,7 +113,7 @@ test "a ResizeObserver made in an isolated world hands its callback the world's 
     const page = try loadPage(browser, "<!doctype html><body><div id=t>x</div></body>");
     const world = try isolated_worlds.createIsolatedWorld(page, navigable, "__fw2_ro__", false);
     try expect(world, "globalThis.seen = ''; globalThis.ro = new ResizeObserver(" ++ comptime describeArgument("ResizeObserverEntry", target_is_t) ++ "); ro.observe(document.getElementById('t')); 'ok'", "ok");
-    try pumpUntil(browser, world, "seen !== ''", 400);
+    try pumpUntil(browser, world, "seen !== ''");
     try expect(world, "seen", "true:true:true:true:true");
     try expect(world, "ro.disconnect(); 'ok'", "ok");
 }
@@ -125,7 +126,7 @@ test "a ReportingObserver made in an isolated world hands its callback the world
     try expect(world, "globalThis.seen = ''; globalThis.rep = new ReportingObserver(" ++ comptime describeArgument("Object", "Object.getPrototypeOf(e) === Object.prototype && e.type === 'csp-violation'") ++ ", { types: ['csp-violation'] }); rep.observe(); 'ok'", "ok");
     const global = dom.reporting.globalOf(page) orelse return error.NoGlobal;
     try dom.reporting.generate(global, "csp-violation", "absent-endpoint", "https://example.test/", "{\"effectiveDirective\":\"script-src\"}");
-    try pumpUntil(browser, world, "seen !== ''", 400);
+    try pumpUntil(browser, world, "seen !== ''");
     try expect(world, "seen", "true:true:true:true:true");
     try expect(world, "rep.disconnect(); 'ok'", "ok");
 }
@@ -139,7 +140,7 @@ test "a ReportingObserver made in an isolated world hands its callback the world
 /// A page with one same-origin frame, its realm, once the frame has a body.
 fn loadFramedPage(browser: *browser_mod.Browser) !runtime.Context {
     const page = try loadPage(browser, "<!doctype html><body><div id=t>x</div><iframe srcdoc='<body>frame</body>'></iframe></body>");
-    try pumpUntil(browser, page, "!!(frames[0] && frames[0].document && frames[0].document.body)", 400);
+    try pumpUntil(browser, page, "!!(frames[0] && frames[0].document && frames[0].document.body)");
     return page;
 }
 
@@ -155,7 +156,7 @@ test "a MutationObserver whose callback is the frame's hands it an Array of the 
         \\document.getElementById('t').append(document.createElement('span'));
         \\'ok'
     , "ok");
-    try pumpUntil(browser, page, "seen !== ''", 400);
+    try pumpUntil(browser, page, "seen !== ''");
     try expect(page, "seen", "true:false:true");
     try expect(page, "mo.disconnect(); 'ok'", "ok");
 }
@@ -173,7 +174,7 @@ test "a ReportingObserver whose callback is the frame's hands it reports of the 
     , "ok");
     const global = dom.reporting.globalOf(page) orelse return error.NoGlobal;
     try dom.reporting.generate(global, "csp-violation", "absent-endpoint", "https://example.test/", "{\"effectiveDirective\":\"script-src\"}");
-    try pumpUntil(browser, page, "seen !== ''", 400);
+    try pumpUntil(browser, page, "seen !== ''");
     try expect(page, "seen", "true:true:csp-violation");
     try expect(page, "rep.disconnect(); 'ok'", "ok");
 }
@@ -190,7 +191,7 @@ test "a PerformanceObserver whose callback is the frame's hands it callback opti
         \\performance.mark('fw2');
         \\'ok'
     , "ok");
-    try pumpUntil(browser, page, "seen !== ''", 400);
+    try pumpUntil(browser, page, "seen !== ''");
     try expect(page, "seen", "true:true:1");
     try expect(page, "po.disconnect(); 'ok'", "ok");
 }

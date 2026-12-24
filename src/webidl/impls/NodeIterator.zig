@@ -122,24 +122,22 @@ pub const InternalState = struct {
     reference_hold: NodeMemberHold = .{},
     candidate_hold: NodeMemberHold = .{},
 
-    /// runtime.VTable.ends_plainly: it has no filter, and lets go of no node
-    /// that something else does not hold: `deinit` would find its holds and
-    /// its place in its document's list and nothing else (`letGo`).
+    /// runtime.VTable.ends_plainly: it has no filter: `deinit` would find its
+    /// holds and its place in its document's list and nothing else (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
             runtime.endKnowsFields(InternalState, &.{ "what_to_show", "pointer_before_reference", "pointer_before_candidate", "active_flag", "filter", "document", "document_generation", "link", "root_hold", "reference_hold", "candidate_hold" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.filter == null and NodeMemberHold.endPlainly(&.{ &self.root_hold, &self.reference_hold, &self.candidate_hold });
+        // (A candidate is there while a step runs.)
+        return self.filter == null and self.candidate_hold.hold.node == null and NodeMemberHold.may_end_plainly;
     }
 
-    pub fn letGo(state: anytype) void {
+    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
         const self: *InternalState = &state._embedded;
         self.leaveDocument();
-        self.root_hold.letGo();
-        self.reference_hold.letGo();
-        self.candidate_hold.letGo();
+        self.root_hold.letBothGo(&self.reference_hold, queue);
     }
 
     /// Out of its document's list, unless the document has gone.
@@ -147,7 +145,7 @@ pub const InternalState = struct {
         const document = self.document orelse return;
         self.document = null;
         if (self.document_generation != 0 and runtime.SlabAllocator.generationOf(document) == self.document_generation)
-            document_internals.unregisterNodeIterator(document, &self.link);
+            document_internals.LiveObjects.leave(&self.link);
     }
 
     /// VTable.trace_held_nodes: what the iterator's wrapper keeps - its root,
@@ -227,24 +225,20 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// the document whose iterator list this iterator is joining.
 fn setUp(
     instance: *runtime.Instance,
-    root: *runtime.Instance,
+    root: *NodeBase,
     what_to_show: u32,
     filter: ?runtime.BorrowedCallbackInterface,
     document: *runtime.Instance,
 ) anyerror!void {
     const internal = getInternal(instance);
-    // Step 2: Set iterator's root and iterator's reference to root.
-    internal.root_hold.set(instance, root, root_slot);
-    setReference(instance, internal, root);
-    // Step 3: Set iterator's pointer before reference to true.
+    // Step 2: "Set iterator's root and iterator's reference to root."
+    internal.root_hold.takeBoth(&internal.reference_hold, instance, root, root_slot, reference_slot);
+    // Step 3: "Set iterator's pointer before reference to true."
     internal.pointer_before_reference = true;
-    // Step 4: Set iterator's whatToShow to whatToShow.
+    // Step 4: "Set iterator's whatToShow to whatToShow."
     internal.what_to_show = what_to_show;
-    // Step 5: Set iterator's filter to filter.
-    node_filter.release(internal.filter);
-    internal.filter = null;
-    internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
-    internal.active_flag = false;
+    // Step 5: "Set iterator's filter to filter."
+    if (filter != null) internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
     // The document lists it, and is recorded so that the iterator can leave
     // the list when it is freed.
     try document_internals.registerNodeIterator(document, instance, &internal.link);

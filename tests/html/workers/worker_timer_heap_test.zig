@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const html = @import("html");
 const WorkerLink = html.WorkerLink;
@@ -120,12 +121,12 @@ const Owner = struct {
 };
 
 /// The owner's loop, as a test spins it: run what `sink` receives until
-/// `done` holds or `ms` pass.
-fn spinUntil(sink: *TaskSink, done: *const std.atomic.Value(bool), ms: u64) bool {
+/// `done` holds.
+fn spinUntil(sink: *TaskSink, done: *const std.atomic.Value(bool)) bool {
     var taken: std.ArrayListUnmanaged(runtime.CrossThreadTask) = .empty;
     defer taken.deinit(allocator);
-    var waited: u64 = 0;
-    while (!done.load(.acquire) and waited < ms) : (waited += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (!done.load(.acquire) and waiting.on("the worker to be done")) {
         sink.takeAll(&taken, allocator) catch {};
         for (taken.items) |task| task.run(task.data);
         taken.clearRetainingCapacity();
@@ -144,7 +145,7 @@ test "a worker loop's turn reads as little after 5,000 timers were armed and cle
     var chain: ChainHost = .{};
     var owner: Owner = .{};
     try WorkerThread.spawn(allocator, link, chain.host(), owner.owner(), null);
-    try testing.expect(spinUntil(owner_sink, &owner.ended, 60_000));
+    try testing.expect(spinUntil(owner_sink, &owner.ended));
     try testing.expect(!chain.failed);
     try testing.expectEqual(@as(usize, before_count + after_count), chain.ran);
 
@@ -214,7 +215,7 @@ test "a worker's loop waits through a timer's last sub-millisecond: it does not 
     var chain: WaitHost = .{};
     var owner: Owner = .{};
     try WorkerThread.spawn(allocator, link, chain.host(), owner.owner(), null);
-    try testing.expect(spinUntil(owner_sink, &owner.ended, 60_000));
+    try testing.expect(spinUntil(owner_sink, &owner.ended));
     try testing.expect(!chain.failed);
     try testing.expectEqual(@as(usize, wait_count), chain.ran);
 

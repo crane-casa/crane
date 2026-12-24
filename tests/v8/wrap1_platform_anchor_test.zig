@@ -223,11 +223,12 @@ const objects =
     \\  url: new URL("https://wrap1.test/?a=1"),   // a constructor's `this`
     \\  event: new Event("x"),                     // a constructor's `this`
     \\  disguised: Reflect.construct(URL, ["https://wrap1.test/"], Event),  // NewTarget's prototype
-    \\  tokens: div.classList,                     // DOMTokenList: indexed properties, no proxy
+    \\  relations: Object.assign(doc.createElement("output"), { htmlFor: "a b" }).htmlFor,  // DOMTokenList: indexed properties, no proxy
+    \\  tokens: div.classList,                     // a DOMTokenList with no instance (GitHub #945), as are the next two:
     \\  list: doc.querySelectorAll("p"),           // a static NodeList: a holder of nodes, no proxy
     \\  children: div.children,                    // HTMLCollection: a holder behind a proxy
-    \\  attrs: div.attributes,                     // NamedNodeMap: behind a proxy
-    \\  dataset: div.dataset,                      // DOMStringMap: behind a proxy
+    \\  attrs: div.attributes,                     // a NamedNodeMap
+    \\  dataset: div.dataset,                      // a DOMStringMap
     \\};
     \\o.params = o.url.searchParams;               // wrapped by Crane ([SameObject])
     \\"made"
@@ -243,7 +244,8 @@ const checks =
     \\const get = (I, n) => Object.getOwnPropertyDescriptor(I.prototype, n).get;
 ;
 
-const non_node_names = [_][]const u8{ "made", "url", "event", "disguised", "tokens", "list", "children", "attrs", "dataset", "params" };
+/// Those with an instance: what an element keeps of its attributes has none (tests/v8/node650_kept_children_test.zig).
+const non_node_names = [_][]const u8{ "made", "url", "event", "disguised", "relations", "list", "children", "params" };
 
 /// True since lane wrap1's batch 3 (the file's header says why the link waited for it): each test that reads it
 /// holds the link's value.
@@ -257,10 +259,13 @@ test "a non-node platform object's wrapper has no internal field but for an edge
     var wrong: usize = 0;
     for ([_][]const u8{ "doc", "div" } ++ non_node_names, 0..) |name, index| {
         // A node's wrapper has had no field since the wrapper redesign's P4; every other wrapper since the link. An Event's
-        // has one again, for the wrapper of a target that is no node (dom.event_dispatch `target_slot`; GitHub #873).
+        // has one again, for the wrapper of a target that is no node (dom.event_dispatch `target_slot`; GitHub #873), and a URL's and
+        // its query object's have one each for the other's (GitHub #950).
         const is_node = index < 2;
-        const is_event = std.mem.eql(u8, name, "made") or std.mem.eql(u8, name, "event");
-        const expected: c_int = if (is_event) 1 else if (is_node or non_node_wrappers_use_object_wrap) 0 else 1;
+        const has_edge = for ([_][]const u8{ "made", "event", "url", "disguised", "params" }) |tied| {
+            if (std.mem.eql(u8, name, tied)) break true;
+        } else false;
+        const expected: c_int = if (has_edge) 1 else if (is_node or non_node_wrappers_use_object_wrap) 0 else 1;
         var source: [64]u8 = undefined;
         const got = try page.evalOwned(try std.fmt.bufPrint(&source, "o.{s}", .{name}));
         defer got.release();
@@ -288,8 +293,10 @@ test "members still reach their receivers' and arguments' instances, a proxy's t
         \\check("URLSearchParams get", o.params.get("a"), "1");
         \\check("a disguised URL's href", get(URL, "href").call(o.disguised), "https://wrap1.test/");
         \\throwsTypeError("Event type on a URL with Event.prototype", () => o.disguised.type);
-        \\check("DOMTokenList length", o.tokens.length, 2);
-        \\check("DOMTokenList[1]", o.tokens[1], "b");
+        \\check("DOMTokenList length", o.relations.length, 2);
+        \\check("DOMTokenList[1]", o.relations[1], "b");
+        \\check("a class list's length", o.tokens.length, 2);
+        \\check("a class list's [1]", o.tokens[1], "b");
         \\check("NodeList length", o.list.length, 1);
         \\check("NodeList[0]", o.list[0], o.div.firstChild);
         \\check("HTMLCollection length, through its proxy", o.children.length, 1);
@@ -316,7 +323,7 @@ test "members still reach their receivers' and arguments' instances, a proxy's t
         \\throwsTypeError("URL href on URL.prototype", () => URL.prototype.href);
         \\// structuredClone refuses a platform object that is not serializable (HTML StructuredSerializeInternal
         \\// step 21: a DataCloneError), whatever its wrapper's shape.
-        \\for (const name of ["event", "url", "params", "tokens", "list", "children", "attrs", "dataset", "div"]) {
+        \\for (const name of ["event", "url", "params", "relations", "tokens", "list", "children", "attrs", "dataset", "div"]) {
         \\  let thrown = "nothing";
         \\  try { structuredClone(o[name]); } catch (e) { thrown = e.name; }
         \\  check("structuredClone(o." + name + ")", thrown, "DataCloneError");
@@ -361,13 +368,14 @@ test "a kept holder of nodes costs one cppgc object, as a plain platform object 
 
 test "a kept non-node wrapper is a 16-byte object on V8's heap, and an Event's one of 24" {
     // 12 B of header and the 4 B CppHeap pointer handle (Blink's wrapper: design 1.1); an internal field is 8
-    // more, which an Event has for its target (above). Kept in an array made at its full length before the first
+    // more, which an Event has for its target and a URLSearchParams for its URL (above). Kept in an array made at its full length before the first
     // reading, so the difference between the readings is the wrappers alone.
     const page = try Page.open();
     defer page.close();
     const n = 20000;
     const kinds = [_]struct { make: []const u8, bytes: f64 }{
-        .{ .make = "new URLSearchParams('a=b')", .bytes = if (non_node_wrappers_use_object_wrap) 16 else 24 },
+        .{ .make = "new DOMRect()", .bytes = if (non_node_wrappers_use_object_wrap) 16 else 24 },
+        .{ .make = "new URLSearchParams('a=b')", .bytes = 24 },
         .{ .make = "new Event('x')", .bytes = 24 },
     };
     var wrong: usize = 0;
@@ -401,7 +409,7 @@ test "a wrapper whose realm ended answers a TypeError, through a proxy too" {
     defer if (!there_ended) protocol.destroyWindowRealm(there, .global_detached);
     {
         const theirs = try evalIn(there, objects ++
-            \\; ({ event: o.event, made: o.made, params: o.params, tokens: o.tokens, list: o.list, children: o.children, attrs: o.attrs, dataset: o.dataset })
+            \\; ({ event: o.event, made: o.made, params: o.params, relations: o.relations, tokens: o.tokens, list: o.list, children: o.children, attrs: o.attrs, dataset: o.dataset })
         );
         defer theirs.release();
         const global = try evalIn(here, "globalThis");
@@ -425,10 +433,12 @@ test "a wrapper whose realm ended answers a TypeError, through a proxy too" {
         \\throwsTypeError("their Event's type", () => get(Event, "type").call(theirs.event));
         \\throwsTypeError("their createEvent Event's type", () => get(Event, "type").call(theirs.made));
         \\throwsTypeError("their URLSearchParams' get", () => URLSearchParams.prototype.get.call(theirs.params, "a"));
-        \\throwsTypeError("their DOMTokenList's length", () => get(DOMTokenList, "length").call(theirs.tokens));
+        \\throwsTypeError("their DOMTokenList's length", () => get(DOMTokenList, "length").call(theirs.relations));
         \\throwsTypeError("their NodeList's length", () => get(NodeList, "length").call(theirs.list));
         \\throwsTypeError("their HTMLCollection's length", () => get(HTMLCollection, "length").call(theirs.children));
-        \\throwsTypeError("their NamedNodeMap's length", () => get(NamedNodeMap, "length").call(theirs.attrs));
+        \\// A view of an element is of no realm but its element's wrapper, which goes on, as in a browser.
+        \\check("their class list's length", get(DOMTokenList, "length").call(theirs.tokens), 2);
+        \\check("their NamedNodeMap's length", get(NamedNodeMap, "length").call(theirs.attrs), 2);
         \\throwsTypeError("their DOMStringMap as an Event", () => get(Event, "type").call(theirs.dataset));
         \\throwsTypeError("dispatchEvent(their Event)", () => new EventTarget().dispatchEvent(theirs.event));
         \\failures.join("; ") || "ok"
@@ -478,19 +488,23 @@ const KeptShape = struct {
     /// would not drop in a young collection (an Event, a legacy platform object's proxy, a wrapper the binding
     /// drew a [SameObject] edge on). Until lane wrap1 b3 every record's handle was a Global in a box.
     handles_most: f64,
+    /// The entries of the wrapper cache: one, or none for an object that no cache knows of.
+    entries: f64 = 1,
 };
 
 /// Every wrapper shape the binding makes for a non-node platform object (lesson
 /// testing-measure-a-kept-object-of-every-wrapper-shape-not-one-representative.md): a constructor's receiver, an
 /// object Crane wrapped, one with indexed properties, a holder of nodes, and one behind a legacy platform
-/// object's proxy. The DOMTokenList and the HTMLCollection each come with the div they hang from (its node
-/// anchor: 32 B).
+/// object's proxy. The DOMTokenList and the HTMLCollection each come with the element they hang from (its node
+/// anchor: 32 B). An element's class list is no such object: it has no anchor (GitHub #945), so the element's is
+/// all there is, and the hold it is kept by is one more traced reference.
 const kept_shapes = [_]KeptShape{
     .{ .name = "Event (a constructor's receiver; born with an own property: a weak handle)", .make = "o.keep.push(new Event('x'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 32.5 },
     .{ .name = "URLSearchParams (a constructor's receiver)", .make = "o.keep.push(new URLSearchParams('a=b'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
     .{ .name = "Headers (a constructor's receiver)", .make = "o.keep.push(new Headers())", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
     .{ .name = "createEvent's Event (wrapped by Crane; a weak handle)", .make = "o.keep.push(doc2.createEvent('Event'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 32.5 },
-    .{ .name = "a div's DOMTokenList (indexed properties; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').classList)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
+    .{ .name = "an output's DOMTokenList (indexed properties; a [SameObject] edge: a weak handle; with its output)", .make = "o.keep.push(doc2.createElement('output').htmlFor)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
+    .{ .name = "a div's class list (no instance; with its div)", .make = "o.keep.push(doc2.createElement('div').classList)", .cpp_least = 16.0, .cpp_most = 36.0, .handles_most = 32.5, .entries = 0 },
     .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
     .{ .name = "a div's HTMLCollection (a holder; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').children)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
     // The two other holders lane wrap1's brief named (lane wrap2; figures of 2026-11-16, chat2.local: each 16.0 B
@@ -621,8 +635,8 @@ test "a kept non-node wrapper of every shape costs one handle in the cache's own
         const handles = @as(f64, @floatFromInt(handles_after - handles_before)) / @as(f64, n);
         const entries = @as(f64, @floatFromInt(entries_after - entries_before)) / @as(f64, n);
         std.debug.print("{s}: {d:.1} B of V8 handles, {d:.1} B of CppHeap, {d:.2} cache entries per kept object\n", .{ shape.name, handles, cpp, entries });
-        // The cache still knows each one (identity), by one entry.
-        if (entries < 0.99 or entries > 1.01) wrong += 1;
+        // The cache still knows each one (identity), by one entry - and an element its class list, by no cache's.
+        if (@abs(entries - shape.entries) > 0.01) wrong += 1;
         if (handles > shape.handles_most) wrong += 1;
         if (cpp < shape.cpp_least or cpp > shape.cpp_most) wrong += 1;
     }
@@ -1266,9 +1280,9 @@ test "what the instances behind live non-node wrappers hold is in the figure V8 
         const shapes = [_]struct { name: []const u8, make: []const u8, at_least: usize }{
             .{ .name = "an Event", .make = "new Event('x')", .at_least = 64 + @sizeOf(dom.event_dispatch.EventState) },
             .{ .name = "a URLSearchParams", .make = "new URLSearchParams('a=b')", .at_least = 64 },
-            .{ .name = "a div's attributes collection (the NamedNodeMap alone: a div is counted by the host)", .make = "doc2.createElement('div').attributes", .at_least = 64 },
+            .{ .name = "an output's list of names (the DOMTokenList alone: an output is counted by the host)", .make = "doc2.createElement('output').htmlFor", .at_least = 64 },
         };
-        try page.run("globalThis.doc2 = new Document(); 0");
+        try page.run("globalThis.doc2 = new Document().implementation.createHTMLDocument(''); 0");
         for (shapes) |shape| {
             var one_source: [160]u8 = undefined;
             const one = try page.evalOwned(try std.fmt.bufPrint(&one_source, "globalThis.one = {s}; one", .{shape.make}));

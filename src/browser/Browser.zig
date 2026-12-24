@@ -844,6 +844,7 @@ pub const Browser = struct {
                 .runMessageLoopOnPause = inspectorRunMessageLoopOnPause,
                 .quitMessageLoopOnPause = inspectorQuitMessageLoopOnPause,
                 .valueSubtype = @import("inspector_values.zig").valueSubtype,
+                .interfaceSubtype = @import("inspector_values.zig").interfaceSubtype,
                 .descriptionForValueSubtype = @import("inspector_values.zig").description,
             };
             engine.installInspectorClient(agent, &browser.inspector_client);
@@ -1754,17 +1755,35 @@ pub const Browser = struct {
     /// is not a document), its steps appended to the traversable's session
     /// history traversal queue (step 4). False when there is no entry `delta`
     /// steps away (step 4.4 would return): nothing is queued. The traversal
-    /// runs as tasks of the loop.
+    /// runs as tasks of the loop. While a traversal is on its way, `delta` counts
+    /// from the entry that it goes to, and takes its place
+    /// (apply_history_step.goToStep; GitHub #984).
     pub fn traverseHistoryByDelta(self: *Browser, id: u64, delta: i32) !bool {
         const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
         const history = try bc.ensureHistoryEntries(&historyDocumentInfo);
         const apply_history_step = html_mod.navigation.apply_history_step;
-        const predicted = history.predictedStepByDelta(delta) orelse return false;
-        const cross_document = switch (predicted) {
-            .listed => |target| apply_history_step.changesDocument(bc, history, target),
-            .pushed => false,
-        };
-        apply_history_step.traverse(bc, self.allocator, .{ .delta = delta }, .{ .cross_document_delta = cross_document, .delta_navigable = bc.id, .browser_ui = true });
+        const predicted: html_mod.navigation.joint_history.JointHistory.PredictedStep = if (apply_history_step.stepOnItsWay(bc)) |step|
+            .{ .listed = history.stepFrom(step, delta) orelse return false }
+        else
+            history.predictedStepByDelta(delta) orelse return false;
+        switch (predicted) {
+            .listed => |step| apply_history_step.goToStep(bc, self.allocator, step),
+            // The step of a pushState() that the queue has not listed yet.
+            .pushed => apply_history_step.traverse(bc, self.allocator, .{ .delta = delta }, .{ .delta_navigable = bc.id, .browser_ui = true }),
+        }
+        return true;
+    }
+
+    /// Goes to the step of traversable `id`'s history that `navigationHistory`
+    /// lists with the id `entry`, as a browser does when an entry is picked from
+    /// the list: what is on its way ends (apply_history_step.goToStep), unless it is
+    /// that step. False when there is no such entry.
+    pub fn traverseHistoryToEntry(self: *Browser, id: u64, entry: u64) !bool {
+        const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
+        const history = try bc.ensureHistoryEntries(&historyDocumentInfo);
+        const apply_history_step = html_mod.navigation.apply_history_step;
+        const step = history.stepOfRecord(entry) orelse return false;
+        if (apply_history_step.stepOnItsWay(bc) != step) apply_history_step.goToStep(bc, self.allocator, step);
         return true;
     }
 

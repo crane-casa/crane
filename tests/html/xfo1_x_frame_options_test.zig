@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -155,7 +156,8 @@ fn onFreshThread(comptime body: fn () anyerror!void) !void {
 }
 
 fn waitForDone(browser: *browser_mod.Browser, ctx: *browser_mod.Context) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("Boolean(globalThis.xfoDone)")) {
         const done = try ctx.evaluateScriptToString("Boolean(globalThis.xfoDone)", testing.allocator);
         defer testing.allocator.free(done);
         if (std.mem.eql(u8, done, "true")) return;

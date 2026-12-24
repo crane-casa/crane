@@ -1577,8 +1577,10 @@ pub const MathMLElement = struct {
     /// [SameObject] attributes whose object has no native half and is kept
     /// by the engine for the node (codegen held_results.zig): the getter, the
     /// object's interface, the word of the node's rare data that keeps it,
-    /// and where the getter itself keeps the object it makes.
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
     pub const kept_objects = .{
-        .{ "get_style", "CSSStyleProperties", "style_object", "inline_style" },
+        .{ "get_style", "CSSStyleProperties", "style_object", "inline_style", 1 },
+        .{ "get_dataset", "DOMStringMap", "dataset_object", "dataset", 4 },
     };
 };

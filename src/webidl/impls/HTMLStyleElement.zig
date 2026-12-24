@@ -66,8 +66,10 @@ pub const InternalState = struct {
     block: style_block.StyleBlock = .{},
 
     /// Kept by value in the element's own State (runtime.OwnState), as the
-    /// style block it holds was.
+    /// style block it holds was: made when the element comes to a document,
+    /// or when the parser makes it (`blockOf`).
     pub const embedded_in_state = true;
+    pub const plain_teardown: dom_module.plain_teardown.Level = .nothing_until_made;
 
     /// Its HTML element insertion, removing and children changed steps, this
     /// kind's own (dom.node_steps; lane ins653, [ruling ins653-8]): the block
@@ -91,8 +93,17 @@ pub const InternalState = struct {
 /// for an element no deinit reached (`sweepRemaining`, GH #411).
 const Own = runtime.OwnState(State, InternalState);
 
+/// The element's style block, or null while it has none: it has no sheet, and no parser is at it.
 fn getInternal(instance: *runtime.Instance) ?*style_block.StyleBlock {
     const own = Own.get(instance) orelse return null;
+    return &own.block;
+}
+
+/// The element's style block, made now where it has none.
+fn blockOf(instance: *runtime.Instance) ?*style_block.StyleBlock {
+    if (getInternal(instance)) |block| return block;
+    const own = Own.create(instance) catch return null;
+    own.* = .{};
     return &own.block;
 }
 
@@ -114,30 +125,13 @@ pub fn installHooks() void {
     dom_module.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
-/// Initialize instance: the chain to HTMLElement.
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try interfaces.HTMLElement.initWithState(allocator, StateType, vtable, ctx);
-    errdefer interfaces.HTMLElement.deinit(instance);
-    // In the element's own State: teardown does not always run `deinit`,
-    // and the final sweep releases what the block owns then.
-    const internal = try Own.create(instance);
-    internal.* = .{};
-    return instance;
-}
-
-/// Deinitialize instance: its style sheets' loads end with it.
-pub fn deinit(instance: *runtime.Instance) void {
+/// HTMLStyleElement's own teardown: its style sheets' loads end with it. The generated chain runs HTMLElement's after it.
+pub fn deinitOwn(instance: *runtime.Instance) void {
     if (getInternal(instance)) |internal| {
         style_sheet_loading.elementGone(instance);
         style_block.removeSheet(instance, internal);
     }
     Own.remove(instance);
-    interfaces.HTMLElement.deinit(instance);
 }
 
 /// Constructor implementation
@@ -161,8 +155,7 @@ fn sheetOf(element: *runtime.Instance) ?*dom_module.style.SheetRecord {
 fn styleOf(node: *NodeBase) ?*runtime.Instance {
     const ptr = instance_bridge.getInstance(node) orelse return null;
     const instance: *runtime.Instance = @ptrCast(@alignCast(ptr));
-    if (getInternal(instance) == null) return null;
-    return instance;
+    return if (instance.stateAs(State) != null) instance else null;
 }
 
 /// "The element is not on the stack of open elements of an HTML parser or
@@ -170,7 +163,7 @@ fn styleOf(node: *NodeBase) ?*runtime.Instance {
 fn insertionSteps(node: *NodeBase) bool {
     if (node.node_type != 1 or !node.is_connected) return false;
     const instance = styleOf(node) orelse return false;
-    const internal = getInternal(instance) orelse return false;
+    const internal = blockOf(instance) orelse return false;
     if (internal.parser_inserting) return false;
     style_block.update(instance, internal);
     return true;
@@ -188,11 +181,11 @@ fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
 }
 
 /// "The element's children changed steps run." Called for every parent
-/// whose children change.
+/// whose children change. In no document it has no sheet, and gets none.
 fn childrenChangedSteps(parent: *NodeBase, _: dom_module.mutation.ChildrenChange) bool {
     if (parent.node_type != 1) return false;
     const instance = styleOf(parent) orelse return false;
-    const internal = getInternal(instance) orelse return false;
+    const internal = (if (parent.is_connected) blockOf(instance) else getInternal(instance)) orelse return false;
     if (internal.parser_inserting) return false;
     style_block.update(instance, internal);
     return true;
@@ -201,7 +194,8 @@ fn childrenChangedSteps(parent: *NodeBase, _: dom_module.mutation.ChildrenChange
 /// dom.style_sheet_owners: the HTML parser made `element`, whose text starts
 /// at `start` in its document.
 fn createdByParser(element: *runtime.Instance, start: ?dom_module.style_sheet_owners.Position) void {
-    const internal = getInternal(element) orelse return;
+    if (element.stateAs(State) == null) return;
+    const internal = blockOf(element) orelse return;
     internal.parser_inserting = true;
     internal.start = start;
     internal.parser_document = interfaces.Node.get_ownerDocument(element) catch null;
@@ -220,7 +214,9 @@ fn poppedByParser(element: *runtime.Instance) void {
 const Stepped = enum { blocking, type, media };
 
 fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u8, value: ?[]const u8) void {
-    const internal = getInternal(element) orelse return;
+    if (element.stateAs(State) == null) return;
+    const none: style_block.StyleBlock = .{};
+    const internal: *const style_block.StyleBlock = getInternal(element) orelse &none;
     // HTML 3.1.6: a render-blocking element whose blocking attribute no
     // longer makes it potentially render-blocking is unblocked.
     if (name == .blocking) {
@@ -236,7 +232,7 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u
     // (html/semantics/document-metadata/the-style-element/style_type_change
     // .html; Chrome 157, Firefox 160 and Safari 27.2 pass). Golden rule 2.
     if (name == .type) {
-        if (!internal.parser_inserting) style_block.update(element, internal);
+        if (getInternal(element)) |block| if (!block.parser_inserting) style_block.update(element, block);
         return;
     }
     // The associated CSS style sheet's media follows the attribute.

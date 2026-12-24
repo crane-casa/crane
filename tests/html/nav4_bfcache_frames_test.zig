@@ -16,6 +16,7 @@
 //! started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -108,8 +109,8 @@ const Fixture = struct {
     fn openTop(self: *Fixture) !*html.BrowsingContext {
         const opened = try self.browser.evaluateScript("window.open('http://nav4f.test/top.html', '_blank', 'noopener')");
         opened.release();
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the page of the frames")) {
             if (self.popup()) |bc| {
                 if (try shows(bc, "/top.html")) {
                     if (frameRealm(bc)) |frame| {
@@ -139,8 +140,8 @@ const Fixture = struct {
         const realm = activeRealm(bc) orelse return error.NoRealm;
         const ran = try evaluateIn(realm, source);
         testing.allocator.free(ran);
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             try self.turn(10);
             if (try shows(bc, path)) {
                 try self.turn(20);
@@ -220,14 +221,13 @@ test "a page with a frame is kept with its frame, and a traversal back shows bot
     try expectIn(frame_a, "loads + ':' + log.join()", "1:pageshow:false,pagehide:true,pageshow:true");
     // The frame's parent is its page's Window again, and its timers run again.
     try expectIn(frame_a, "String(parent === top && parent.document.title === 'top')", "true");
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the frame's timer to tick again")) {
         const ran = try evaluateIn(frame_a, "String(ticks)");
         defer testing.allocator.free(ran);
         if (!std.mem.eql(u8, ran, ticks_kept)) break;
         try fixture.turn(10);
-    }
-    try testing.expect(turns < 200);
+    } else return error.TimedOut;
 }
 
 test "evt657 r4: a kept answer about a page and its frame ends as the cache takes the page, gives it back and evicts it" {

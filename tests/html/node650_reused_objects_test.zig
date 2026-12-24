@@ -198,6 +198,74 @@ test "node650: an event's storage that waits is no object in any count" {
     try h.onFreshThread(isFreeMemory);
 }
 
+fn goes() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const objects = try objectsOf(page);
+    const loop = page.browser.event_loop orelse return error.NoEventLoop;
+    var hold: memory_release.HoldOff = .{};
+    // A release of memory is held off throughout: the storage does not wait for one.
+    hold.not_before_ns.store(std.math.maxInt(i64) / 2, .release);
+    loop.memory_gate = .{ .hold = &hold };
+
+    // The next safe point that ends dead events, with as many as were made since.
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    try page.run("for (let i = 0; i < 10; i++) new Event('x'); TestUtils.gc();");
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+
+    // The safe point after the next collection, a full one or a young one, that finds no dead object of these kinds, though the
+    // last one's may have ended a slice at a time, after the safe point that followed it.
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    try page.run("TestUtils.gc();");
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    try page.run(young_collections);
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+    // One safe point after several collections, of which the first alone found some: they wait like any other's. How many of
+    // them end there is a matter of time; some do. The young generation is empty when the round begins: where the collections
+    // before it left that nearly full, the first came near the round's end, and the few events after it were too few to leave
+    // anything (DeadObjectStorage.open).
+    try page.run("TestUtils.gc();");
+    try page.run(comptime round(event) ++ young_collections);
+    try testing.expect(objects.resting() != 0);
+    try page.run(young_collections);
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+
+    // An idle event loop. What was made before it leaves none after it either, whenever a collection finds it dead.
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    try page.run(round(event));
+    const deadline: give_up.Deadline = .default();
+    while (objects.resting() != 0) {
+        deadline.check("the idle loop to give the storage back") catch return error.NeverGivenBack;
+        _ = loop.runOnceBlocking(5);
+    }
+    try page.run("TestUtils.gc();");
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+
+    // A critical memory-pressure event.
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const notice: platform.PlatformEvent = .{ .kind = .memory_pressure, .memory_pressure = .critical };
+    platform.adapter.postEvent(html.platform_state.of(realm) orelse return error.NoBrowserPlatform, &notice);
+    _ = try page.browser.runEventLoopUntilIdle(give_up.hostCall(60_000));
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+
+    // One that comes while the last round's events are dead and no collection has found them: its own does.
+    try twice(page, event);
+    try page.run(round(event));
+    h.engine.notifyMemoryPressure(realm.agent orelse return error.NoAgent, .critical);
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+}
+
+test "node650: an event's storage nobody took goes at the next safe point, on an idle turn and at a critical memory-pressure event" {
+    try h.onFreshThread(goes);
+}
+
 fn goesWhateverDied() !void {
     const page = try h.Page.open();
     defer page.close();

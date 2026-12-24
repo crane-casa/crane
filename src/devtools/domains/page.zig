@@ -795,29 +795,19 @@ pub fn getNavigationHistory(session: *PageSession, params: P.getNavigationHistor
 }
 
 /// Chrome's PageHandler::NavigateToHistoryEntry: the entry with that id,
-/// gone to as NavigationController::GoToIndex goes - the browser's own
-/// back/forward, HTML "traverse the history by a delta" by the difference
-/// of the two indexes (Browser.traverseHistoryByDelta); InvalidParams "No
-/// entry with passed id" when the tab has none.
+/// gone to as NavigationController::GoToIndex goes, in place of whatever is
+/// on its way (Browser.traverseHistoryToEntry); the page that is shown stays,
+/// and stops loading (NavigateToExistingPendingEntry drops a navigation to the
+/// last committed entry). InvalidParams "No entry with passed id" when the tab
+/// has none.
 pub fn navigateToHistoryEntry(session: *PageSession, params: P.navigateToHistoryEntry.Params) !P.navigateToHistoryEntry.Result {
     const browser = session.browser orelse return session.fail("Not attached to an active page");
-    const arena = session.arena.?;
-    const history = browser.navigationHistory(session.tab, arena) catch |err| switch (err) {
+    const entry = std.math.cast(u64, params.entryId) orelse return session.failWithCode(.invalid_params, "No entry with passed id");
+    const known = browser.traverseHistoryToEntry(session.tab, entry) catch |err| switch (err) {
         error.OutOfMemory => return err,
         else => return session.fail("Not attached to an active page"),
     };
-    for (history.entries, 0..) |e, index| {
-        if (@as(i64, @intCast(e.id)) != params.entryId) continue;
-        const delta: i32 = @intCast(@as(i64, @intCast(index)) - @as(i64, @intCast(history.current)));
-        // The current entry: Chrome's NavigateToExistingPendingEntry drops
-        // a back/forward navigation to the last committed entry (and stops
-        // loading - Crane has no browser-UI stop yet: TODO(mcp1) when one
-        // lands); the answer is success.
-        if (delta == 0) return .{};
-        _ = browser.traverseHistoryByDelta(session.tab, delta) catch return session.fail("Not attached to an active page");
-        return .{};
-    }
-    return session.failWithCode(.invalid_params, "No entry with passed id");
+    return if (known) .{} else session.failWithCode(.invalid_params, "No entry with passed id");
 }
 
 /// Chrome's PageHandler::ResetNavigationHistory: every entry but the

@@ -16,6 +16,7 @@
 //!   gives the attributes' values (HTML 4.8.4.3, the dimension attributes).
 
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const platform = @import("platform");
 
@@ -33,12 +34,12 @@ test "an img with a natural size and width and height attributes has a box of th
     setup.release();
 
     // Its image is available: the natural size is the GIF's.
-    var turns: usize = 0;
-    while (true) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (true) {
         const loaded = try page.evaluateScriptToString("String(picture.complete && picture.naturalWidth === 1)", allocator);
         defer allocator.free(loaded);
         if (std.mem.eql(u8, loaded, "true")) break;
-        if (turns == 300) return error.ImageNeverLoaded;
+        if (!waiting.on("the image")) return error.ImageNeverLoaded;
         _ = try browser.runEventLoopBlocking(10);
     }
 

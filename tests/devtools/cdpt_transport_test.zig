@@ -12,6 +12,7 @@ const std = @import("std");
 // Browser.getVersion's product: Crane and build.zig.zon's version, whole.
 const product = "Crane/" ++ @import("build_options").crane_version;
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
 const cdp = @import("cdp_client.zig");
@@ -68,10 +69,10 @@ test "/json/list lists the page targets with their WebSocket URLs; /json/protoco
 
     // The first tab reaches the registry through the Browser's host events.
     var list: cdp.HttpResponse = undefined;
-    var tries: usize = 0;
-    while (true) : (tries += 1) {
+    const listing: give_up.Deadline = .default();
+    while (true) {
         list = try cdp.httpGet(allocator, fixture.server.port, "/json/list", &.{"Host: localhost"});
-        if (std.mem.indexOf(u8, list.body, "\"type\": \"page\"") != null or tries == 50) break;
+        if (std.mem.indexOf(u8, list.body, "\"type\": \"page\"") != null or !listing.on("a page in /json/list")) break;
         list.deinit();
         @import("platform").sleepThread(20 * std.time.ns_per_ms);
     }
@@ -281,8 +282,8 @@ test "Server.stop ends a pipe connection whose client keeps its descriptors open
     // The embedder stops the server while the client still holds its ends.
     var stop: StopInThread = .{};
     const thread = try std.Thread.spawn(.{}, StopInThread.run, .{ &stop, server });
-    var waited_ms: u32 = 0;
-    while (!stop.done.load(.acquire) and waited_ms < 5_000) : (waited_ms += 20) {
+    const waiting: give_up.Deadline = .default();
+    while (!stop.done.load(.acquire) and waiting.on("stop.done")) {
         @import("platform").sleepThread(20 * std.time.ns_per_ms);
     }
     const stopped_in_time = stop.done.load(.acquire);

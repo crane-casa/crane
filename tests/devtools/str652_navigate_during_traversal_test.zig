@@ -5,8 +5,9 @@
 //! traversing (step 19). Chrome 160, Firefox 162 and, by its code, Safari let
 //! the user's win: the traversal is given up, the history stays where it was,
 //! and the address makes an entry after the one that is shown. So does Crane
-//! ([ruling str652-61], docs/deviations.md); a page's own navigation stays as
-//! HTML has it (tests/html/nav2_apply_history_step_browser_test.zig).
+//! ([ruling str652-61], docs/deviations.md). What a page asks for meanwhile is in
+//! tests/html/str652_traversal_gives_way_test.zig; what a client hears of the
+//! user's press on it is here (GitHub #975).
 //!
 //! The first list is Chrome for Testing 160.0.8195.19's, headless, from one raw
 //! CDP session (wpt-results/lanes/str652/919-evidence/
@@ -21,7 +22,7 @@ const markup = events.markup;
 
 const pages = [_]events.Page{
     .{ "/a", markup("a", ""), "" },
-    .{ "/b", markup("b", ""), "" },
+    .{ "/b", markup("b", "<a id=link href=/c>go on</a> <button id=again onclick=\"location.reload()\">again</button>"), "" },
     .{ "/c", markup("c", ""), "" },
     .{ "/framed", markup("framed", "<iframe src=/f1></iframe>"), "" },
     .{ "/f1", "<!doctype html><title>f1</title>f1", "" },
@@ -75,7 +76,7 @@ test "an address that is given while Back waits for its page: the Back is told a
         \\frameStartedLoading F1
         \\frameNavigated Navigation F1 L4 /c
         \\frameStoppedLoading F1
-    , .{ .methods = &.{ "frame", "loadingFailed" } });
+    , .{ .methods = &.{ "frame", "loadingFailed Document" } });
     try testing.expectEqualStrings("/a a, /b b, */c c", try f.history());
     // The Back's page comes late, and changes nothing.
     f.site.letGo();
@@ -162,4 +163,58 @@ test "an address for a frame, given while the frame goes back" {
     // The step before it is the frame's page that was shown.
     try f.run("history.back()");
     try testing.expectEqualStrings("/f2", try f.evaluate("frames[0].location.pathname"));
+}
+
+/// The middle of `#id`, as Input.dispatchMouseEvent takes it.
+fn middleOf(f: *Fixture, id: []const u8) ![]const u8 {
+    return f.evaluate(try std.fmt.allocPrint(f.arena_state.allocator(), "(r => (r.x + r.width / 2) + ',\"y\":' + (r.y + r.height / 2))(document.getElementById('{s}').getBoundingClientRect())", .{id}));
+}
+
+test "a mouse press on a link, and on a button that reloads, while Back waits for its page: the client hears that the Back is cancelled, as in Chrome" {
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{
+            "link",
+            \\frameStartedNavigating historyDifferentDocument F1 L3 /a
+            \\frameStartedLoading F1
+            \\loadingFailed Document net::ERR_ABORTED canceled
+            \\frameStartedNavigating differentDocument F1 L4 /c
+            \\frameStartedLoading F1
+            \\frameNavigated Navigation F1 L4 /c
+            \\frameStoppedLoading F1
+            ,
+            "/a a, /b b, */c c",
+        },
+        .{
+            "again",
+            \\frameStartedNavigating historyDifferentDocument F1 L3 /a
+            \\frameStartedLoading F1
+            \\loadingFailed Document net::ERR_ABORTED canceled
+            \\frameStartedNavigating reload F1 L4 /b
+            \\frameStartedLoading F1
+            \\frameNavigated Navigation F1 L4 /b
+            \\frameStoppedLoading F1
+            ,
+            "/a a, */b b",
+        },
+    }) |case| {
+        const id, const hears, const history = case;
+        var f: Fixture = .{};
+        try start(&f);
+        defer f.stop();
+        errdefer std.debug.print("{s}\n", .{id});
+        // Before the Back, for what the page answers waits then.
+        const at = try middleOf(&f, id);
+        f.site.hold("/a");
+        _ = try f.evaluate("history.back(), ''");
+        try testing.expect(f.site.awaitHeld());
+        for ([_][]const u8{ "mousePressed", "mouseReleased" }) |kind| {
+            _ = try f.rec.result(try send(&f, "Input.dispatchMouseEvent", "{{\"type\":\"{s}\",\"x\":{s},\"button\":\"left\",\"clickCount\":1}}", .{ kind, at }));
+        }
+        try f.settle();
+        try f.expectHeard(hears, .{ .methods = &.{ "frameStarted", "frameNavigated", "frameStopped", "loadingFailed Document" } });
+        try testing.expectEqualStrings(history, try f.history());
+        f.site.letGo();
+        try f.settle();
+        try testing.expectEqualStrings(history, try f.history());
+    }
 }

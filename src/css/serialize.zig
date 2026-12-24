@@ -91,6 +91,65 @@ pub fn appendIdentifier(out: *std.ArrayList(u8), allocator: std.mem.Allocator, i
     }
 }
 
+/// `serializeIdentifier` of a text whose characters are each below U+0100, one byte here: the serialized identifier writes itself, in the
+/// same characters, where its reader has room (CSS.escape() in the binding, dom.CallCharacters; GitHub #971).
+pub const Escaped = struct {
+    characters: []const u8,
+
+    /// What the steps do with a character that is neither the first one nor the second.
+    const Step = enum { itself, escaped, code_point, null };
+
+    const steps: [256]Step = table: {
+        var table: [256]Step = undefined;
+        for (&table, 0..) |*step, c| step.* = switch (c) {
+            0 => .null,
+            0x01...0x1F, 0x7F => .code_point,
+            0x80...0xFF, '-', '_', '0'...'9', 'A'...'Z', 'a'...'z' => .itself,
+            else => .escaped,
+        };
+        break :table table;
+    };
+
+    /// The longest that one character becomes: a "\", two digits and a space.
+    pub fn most(self: Escaped) usize {
+        return 4 * self.characters.len;
+    }
+
+    /// The characters it wrote; null where there is a NULL, which becomes U+FFFD, no character of theirs.
+    pub fn write(self: Escaped, room: []u8) ?[]const u8 {
+        const ident = self.characters;
+        var to: usize = 0;
+        for (ident, 0..) |c, i| {
+            const first_digit = isDigit(c) and (i == 0 or (i == 1 and ident[0] == '-'));
+            const step: Step = if (first_digit) .code_point else if (c == '-' and ident.len == 1) .escaped else steps[c];
+            switch (step) {
+                .itself => {
+                    room[to] = c;
+                    to += 1;
+                },
+                .escaped => {
+                    room[to..][0..2].* = .{ '\\', c };
+                    to += 2;
+                },
+                .code_point => {
+                    room[to] = '\\';
+                    to += 1;
+                    if (c >= 0x10) {
+                        room[to] = hex[c >> 4];
+                        to += 1;
+                    }
+                    room[to..][0..2].* = .{ hex[c & 0xF], ' ' };
+                    to += 2;
+                },
+                .null => return null,
+            }
+        }
+        return room[0..to];
+    }
+
+    const hex = "0123456789abcdef";
+};
+
 fn isDigit(c: u21) bool {
     return c >= '0' and c <= '9';
 }
@@ -194,4 +253,40 @@ test "every other character is escaped as itself" {
 
 test "the empty string serializes to the empty string" {
     try expectSerialized("", "");
+}
+
+/// `characters` escaped a byte a character, beside the same text's in UTF-8.
+fn expectAsSerialized(characters: []const u8) !void {
+    const allocator = std.testing.allocator;
+    const escaped: Escaped = .{ .characters = characters };
+    const room = try allocator.alloc(u8, escaped.most());
+    defer allocator.free(room);
+    var utf8: std.ArrayList(u8) = .empty;
+    defer utf8.deinit(allocator);
+    for (characters) |c| try appendCodePoint(allocator, &utf8, c);
+    const expected = try serializeIdentifier(allocator, utf8.items);
+    defer allocator.free(expected);
+    const got = escaped.write(room) orelse return std.testing.expect(std.mem.indexOfScalar(u8, characters, 0) != null);
+    var got_utf8: std.ArrayList(u8) = .empty;
+    defer got_utf8.deinit(allocator);
+    for (got) |c| try appendCodePoint(allocator, &got_utf8, c);
+    try std.testing.expectEqualStrings(expected, got_utf8.items);
+}
+
+test "a text of one byte a character is escaped as its UTF-8 is: each character by itself, first, second after a dash and later, and texts drawn at random" {
+    for (0..256) |c| {
+        const byte: u8 = @intCast(c);
+        for ([_][]const u8{ &.{byte}, &.{ '-', byte }, &.{ 'a', byte }, &.{ byte, '1' }, &.{ '-', '-', byte }, &.{ byte, byte, byte } }) |text| try expectAsSerialized(text);
+    }
+    var draw: std.Random.DefaultPrng = .init(std.testing.random_seed);
+    for (0..2000) |_| {
+        var text: [40]u8 = undefined;
+        const length = draw.random().uintLessThan(usize, text.len);
+        draw.random().bytes(text[0..length]);
+        // Most of a page's are ASCII.
+        if (draw.random().boolean()) for (text[0..length]) |*c| {
+            c.* &= 0x7F;
+        };
+        try expectAsSerialized(text[0..length]);
+    }
 }

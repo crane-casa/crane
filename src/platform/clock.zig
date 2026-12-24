@@ -49,6 +49,14 @@ pub fn monotonicNanos() i128 {
     return @as(i128, ts.sec) * std.time.ns_per_s + @as(i128, ts.nsec);
 }
 
+/// `monotonicNanos` in 64 bits, which hold 292 years of them: for who reads the clock at every event that a page makes.
+pub inline fn monotonicNow() i64 {
+    if (builtin.os.tag == .windows) return @intCast(monotonicNanos());
+    var ts: std.c.timespec = undefined;
+    _ = std.c.clock_gettime(std.c.CLOCK.MONOTONIC, &ts);
+    return @as(i64, ts.sec) *% std.time.ns_per_s +% @as(i64, ts.nsec);
+}
+
 /// Milliseconds from the monotonic clock. Use for durations and ages, and for any
 /// stored instant that will later be subtracted from another reading - mixing a
 /// stored wall instant with a monotonic `now` (or vice versa) yields garbage the

@@ -7,6 +7,7 @@
 //!
 //! Each test runs on a thread of its own (a Browser per thread).
 const std = @import("std");
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
@@ -19,9 +20,9 @@ fn documentOf(page: helpers.Page) *runtime.Instance {
 }
 
 /// Pump the page's loop until `condition` evaluates to "true".
-fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: helpers.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -77,7 +78,7 @@ fn animationEventsFollowThePhases() !void {
     try page.run(listen);
     const document = documentOf(page);
     _ = try makeCssAnimation(document, try ownerOf(document), .animation, "spin", 150, 2);
-    try pumpUntil(page, "log.length >= 3", 800);
+    try pumpUntil(page, "log.length >= 3");
     const result = try page.evaluate("log.join(' | ')");
     defer std.testing.allocator.free(result);
     // CSS Animations 2 5.1: start (interval start), one iteration (the
@@ -100,7 +101,7 @@ fn transitionEventsAndCancel() !void {
     const document = documentOf(page);
     const owner = try ownerOf(document);
     _ = try makeCssAnimation(document, owner, .transition, "width", 50, 1);
-    try pumpUntil(page, "log.length >= 3", 800);
+    try pumpUntil(page, "log.length >= 3");
     {
         const result = try page.evaluate("log.join(' | ')");
         defer std.testing.allocator.free(result);
@@ -113,10 +114,10 @@ fn transitionEventsAndCancel() !void {
     // time when canceled.
     try page.run("log.length = 0");
     const running = try makeCssAnimation(document, owner, .animation, "long", 100000, 1);
-    try pumpUntil(page, "log.length >= 1", 800);
+    try pumpUntil(page, "log.length >= 1");
     const model = animations.hooks.animationOf(running) orelse return error.NoAnimationModel;
     model.cancel();
-    try pumpUntil(page, "log.length >= 2", 800);
+    try pumpUntil(page, "log.length >= 2");
     const result = try page.evaluate("log.map(e => e.split(':')[0]).join(' | ')");
     defer std.testing.allocator.free(result);
     try std.testing.expectEqualStrings("animationstart | animationcancel", result);
@@ -137,7 +138,7 @@ fn noOwnerNoCssEvents() !void {
     // events, but the playback events still come.
     animations.css_events.detach(model);
     try page.run("globalThis.playbackFinished = false; document.getAnimations()[0].onfinish = () => { playbackFinished = true; };");
-    try pumpUntil(page, "playbackFinished", 800);
+    try pumpUntil(page, "playbackFinished");
     const result = try page.evaluate("String(log.length)");
     defer std.testing.allocator.free(result);
     try std.testing.expectEqualStrings("0", result);

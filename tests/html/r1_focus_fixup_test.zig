@@ -6,11 +6,12 @@
 //! fixup's own half (html.focus.focusedAreaOf, Codex row 129): these cases
 //! read only the designation (document.activeElement), never a blur.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
-fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: helpers.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -26,8 +27,8 @@ fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
 /// load asked for (its reveal) have run, so a later fixup frame is the
 /// focus's own.
 fn settle(page: helpers.Page) !void {
-    var turns: usize = 0;
-    while (turns < 100) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("!page.browser.event_loop.?.renderingArmed()")) {
         _ = try page.browser.runEventLoopBlocking(5);
         if (!page.browser.event_loop.?.renderingArmed()) return;
     }
@@ -54,7 +55,7 @@ fn focusRuleHidesTheFocusedElement() !void {
     defer std.testing.allocator.free(at_once);
     try std.testing.expectEqualStrings("true", at_once);
     // No animation frame was asked for: the fixup's frame comes anyway.
-    try pumpUntil(page, "document.activeElement === document.body", 100);
+    try pumpUntil(page, "document.activeElement === document.body");
 }
 
 test "a :focus rule that hides the focused element gets the fixup's frame without rAF" {
@@ -72,11 +73,11 @@ fn disablingTheFocusedElement() !void {
         \\requestAnimationFrame(() => requestAnimationFrame(() => { framed = true; }));
     );
     // The frames the focus asked for have run and found it focusable.
-    try pumpUntil(page, "framed && document.activeElement === button", 100);
+    try pumpUntil(page, "framed && document.activeElement === button");
     // A later mutation makes it unfocusable, with no frame requested by
     // script: the watched document asks for the fixup's frame.
     try page.run("button.disabled = true;");
-    try pumpUntil(page, "document.activeElement === document.body", 100);
+    try pumpUntil(page, "document.activeElement === document.body");
 }
 
 test "disabling the focused element later gets the fixup's frame without rAF" {
@@ -128,21 +129,38 @@ fn watchArmsFiresOnceAndRestsUnarmed() !void {
     try settle(page);
     try std.testing.expect(counts.version.rendering_watch);
     try std.testing.expectEqual(@as(usize, 0), frames.requests.items.len);
-    // The next mutation fires it exactly once: a frame is requested and the
-    // bit is spent; further mutations before that frame ask for nothing more.
+    // The next mutation fires it exactly once: it is noted and the bit is
+    // spent; further mutations of the task note nothing more. Whether a frame
+    // is needed for them is looked at when the task is over (GitHub #59;
+    // before, the first asked for one itself).
     const version = dom.refcount.treeVersion(document).?;
+    const updates = frames.frame_number;
     try page.run("document.body.appendChild(document.createElement('p'));");
     try std.testing.expect(!counts.version.rendering_watch);
-    try std.testing.expect(frames.timer_id != null);
-    try std.testing.expectEqual(@as(usize, 1), frames.requests.items.len);
+    try std.testing.expectEqual(@as(usize, 1), frames.changed.items.len);
     try page.run("for (let i = 0; i < 10; i++) document.body.appendChild(document.createElement('p'));");
-    try std.testing.expectEqual(@as(usize, 1), frames.requests.items.len);
+    try std.testing.expectEqual(@as(usize, 1), frames.changed.items.len);
     try std.testing.expect(dom.refcount.treeVersion(document).? > version);
-    // Blurred: the viewport is focused, and the watch rests.
+    try std.testing.expect(frames.timer_id == null);
+    // They leave the input focusable: no frame, and it is watched on.
+    try settle(page);
+    try std.testing.expectEqual(@as(usize, 0), frames.changed.items.len);
+    try std.testing.expectEqual(updates, frames.frame_number);
+    try std.testing.expect(counts.version.rendering_watch);
+    // One that does not brings one frame, whatever else changes with it; its
+    // fixup focuses the viewport, and the watch rests.
+    try page.run("input.disabled = true; for (let i = 0; i < 10; i++) document.body.appendChild(document.createElement('p'));");
+    try settle(page);
+    try std.testing.expectEqual(updates + 1, frames.frame_number);
+    try std.testing.expect(!counts.version.rendering_watch);
+    // Blurred: the same.
+    try page.run("input.disabled = false; input.focus();");
+    try settle(page);
+    try std.testing.expect(counts.version.rendering_watch);
     try page.run("input.blur();");
     try std.testing.expect(!counts.version.rendering_watch);
 }
 
-test "the rendering watch arms on a focused element, fires once per frame, and rests unarmed" {
+test "the rendering watch arms on a focused element, fires once per task, and rests unarmed" {
     try helpers.onFreshThread(watchArmsFiresOnceAndRestsUnarmed);
 }

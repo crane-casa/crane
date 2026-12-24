@@ -48,6 +48,9 @@ const protocol_agents = @import("protocol_agents.zig");
 const realm_entry = @import("realm_entry.zig");
 const template_registry = @import("template_registry.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
+const mainRecordOf = @import("wrapper_cache.zig").mainRecordOf;
+const plain_node_wrap = @import("plain_node_wrap.zig");
+const plain_object_wrap = @import("plain_object_wrap.zig");
 
 const Instance = engine.Instance;
 const Context = engine.Context;
@@ -106,13 +109,23 @@ fn soleCacheOf(isolate: *ffi.Isolate, instance: *Instance) ?*WrapperCache {
 /// `child`'s edge drawn in `owner`'s `field`, for an owner that has its
 /// wrapper: true once drawn. False with nothing done: `traceChildChecked`
 /// draws it the way that asks more.
-fn drawInField(owner: *Instance, field: u8, child: *Instance) engine.Error!bool {
+///
+/// A [SameObject] attribute's (`TracedSlot.same_object`) ties the two as
+/// v8_Object_LinkSameObject does, which the child's record remembers, but for
+/// the edge back: the slot says that its child has no need of its owner. The
+/// record may outlive that owner then and name its address; the only object
+/// whose read compares it is the one the child was made for.
+fn drawInField(owner: *Instance, slot: TracedSlot, field: u8, child: *Instance) engine.Error!bool {
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return false;
     const owner_cache = soleCacheOf(isolate, owner) orelse return false;
     const child_cache = soleCacheOf(isolate, child) orelse return false;
     const wrapper = owner_cache.get(owner) orelse return false;
     const made = child_cache.get(child) orelse try makeWrapper(isolate, child, wrapper) orelse return false;
-    return ffi.v8_Object_SetTracedField(isolate, wrapper, field, @ptrCast(made));
+    if (!ffi.v8_Object_SetTracedField(isolate, wrapper, field, @ptrCast(made))) return false;
+    if (slot.same_object) if (mainRecordOf(child)) |record| {
+        record.same_object_owner = owner;
+    };
+    return true;
 }
 
 /// `instance`'s wrapper, for a link the caller draws at once: BORROWED from its
@@ -141,11 +154,15 @@ pub fn wrapperForLink(isolate: *ffi.Isolate, instance: *Instance) engine.Error!L
 /// (`soleCacheOf`): BORROWED from the realm's cache, which holds it weakly, so
 /// good until the engine next allocates. Making it may collect `other`, a
 /// wrapper its caller has the same way: kept meanwhile. Null when there is
-/// nothing to make it from - an interface with no template.
+/// nothing to make it from - an interface with no template. A copy of the
+/// realm's prepared object where that is all there is to it, as a conversion
+/// makes it (conversions.instanceToV8InWorld).
 fn makeWrapper(isolate: *ffi.Isolate, instance: *Instance, other: ?*ffi.Object) engine.Error!?*ffi.Object {
     var keep: ffi.WrapperKeep = .{};
     if (other) |wrapper| keep.enter(isolate, wrapper);
     defer if (other != null) keep.leave();
+    const plain = if (instance.vtable.counted != null) plain_node_wrap.wrap(isolate, instance, .anywhere) else plain_object_wrap.wrap(isolate, instance);
+    if (plain) |wrapper| return wrapper;
     const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx.?));
     return template_registry.wrapInstanceAsV8Object(instance, template_registry.getInstanceInterfaceName(instance), isolate, context) catch |err| {
         return if (err == error.OutOfMemory) error.OutOfMemory else null;
@@ -156,7 +173,7 @@ fn makeWrapper(isolate: *ffi.Isolate, instance: *Instance, other: ?*ffi.Object) 
 /// a field for its own; the two calls otherwise.
 pub fn traceEachOther(a: *Instance, to_b: TracedSlot, b: *Instance, to_a: TracedSlot) engine.Error!void {
     if (fieldOf(a, to_b)) |a_field| if (fieldOf(b, to_a)) |b_field| {
-        if (try drawInFields(a, a_field, b, b_field)) return;
+        if (try drawInFields(a, a_field, b, b_field, to_b.same_object)) return;
     };
     try traceChildChecked(a, b, to_b);
     try traceChildChecked(b, a, to_a);
@@ -164,14 +181,14 @@ pub fn traceEachOther(a: *Instance, to_b: TracedSlot, b: *Instance, to_a: Traced
     if (!protocol.hasWrapper(a) or !protocol.hasWrapper(b)) return error.OutOfMemory;
 }
 
-fn drawInFields(a: *Instance, a_field: u8, b: *Instance, b_field: u8) engine.Error!bool {
+fn drawInFields(a: *Instance, a_field: u8, b: *Instance, b_field: u8, same_object: bool) engine.Error!bool {
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return false;
     const a_cache = soleCacheOf(isolate, a) orelse return false;
     const b_cache = soleCacheOf(isolate, b) orelse return false;
     const b_found = b_cache.get(b);
     const a_wrapper = a_cache.get(a) orelse try makeWrapper(isolate, a, b_found) orelse return false;
     const b_wrapper = b_found orelse try makeWrapper(isolate, b, a_wrapper) orelse return false;
-    return ffi.v8_Object_TraceEachOther(isolate, a_wrapper, a_field, b_wrapper, b_field);
+    return ffi.v8_Object_TraceEachOther(isolate, a_wrapper, a_field, b_wrapper, b_field, if (same_object) a else null);
 }
 
 /// What an owner's edges hang from.
@@ -273,7 +290,7 @@ fn holderForEdge(isolate: *ffi.Isolate, owner: *Instance) engine.Error!Holder {
 /// wrap that succeeds is always kept.
 pub fn traceChildChecked(owner: *Instance, child: *Instance, slot: TracedSlot) engine.Error!void {
     const field = fieldOf(owner, slot);
-    if (field) |f| if (try drawInField(owner, f, child)) return;
+    if (field) |f| if (try drawInField(owner, slot, f, child)) return;
     var buffer: [128]u8 = undefined;
     // A slot name too long for a key is a caller's bug, never memory: no
     // edge rather than one two slots could share.

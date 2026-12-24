@@ -91,6 +91,12 @@ pub const Fixture = struct {
         return read.value;
     }
 
+    /// How many reads and calls the binding has answered at once: a direct member's, or the read of an object that its node
+    /// keeps with no native half (GitHub #945: el.classList, el.attributes).
+    pub fn answeredAtOnce(self: *Fixture) !i64 {
+        return try self.counter("direct_member_calls") + try self.counter("kept_reads");
+    }
+
     /// The agent's binding entries so far (runtime.gc.TeardownProbe, a test
     /// build's count of `enterAlgorithm`: one per bracketed binding call).
     pub fn bindingEntries(self: *Fixture) !u64 {

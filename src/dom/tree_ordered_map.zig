@@ -89,11 +89,11 @@ const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const element_data = @import("element_data.zig");
 const attribute_values = @import("attribute_values.zig");
-const map_probe = @import("map_probe.zig");
 const PlaceTable = @import("place_table.zig").PlaceTable;
 const ValueId = attribute_values.ValueId;
 const instance_bridge = @import("instance_bridge.zig");
 const live_collections = @import("live_collections.zig");
+const kept_lists = @import("kept_lists.zig");
 const query_index = @import("query_index.zig");
 const image_maps = @import("image_maps.zig");
 const document_state = @import("document_state.zig");
@@ -1429,7 +1429,7 @@ pub fn namedCollection(document: *runtime.Instance, kind: NamedKind, name: []con
     const interfaces = @import("interfaces");
     const allocator = if (documentMaps(document)) |maps| maps.allocator else document.ctx.allocator;
     const collection = try interfaces.HTMLCollection.init(allocator, document.ctx);
-    errdefer interfaces.HTMLCollection.deinit(collection);
+    errdefer runtime.gc.releaseOwned(collection);
     try live_collections.namedItems(collection, document, kind, name);
     rememberCollection(document, kind, name, collection);
     return collection;
@@ -1445,101 +1445,10 @@ pub fn cachedCollectionNames(document: *runtime.Instance) usize {
 // The getElementsBy* lists and the parsed selectors a document keeps (lane perf2)
 // =============================================================================
 
-/// Which of DOM's and HTML's lists by argument a kept list is: Blink's
-/// CollectionType / NodeListType in NodeListsNodeData's key.
-///
-/// A word of its own: a byte beside `ListKey.has_namespace` was written alone and hashed with it, four bytes at once, which
-/// waits for the store (lane sel667).
-pub const ListKind = enum(u64) {
-    /// getElementsByClassName (Blink kClassCollectionType).
-    class_names,
-    /// getElementsByTagName (kTagCollectionType).
-    qualified_name,
-    /// getElementsByTagNameNS (kTagCollectionNSType).
-    namespace_local_name,
-    /// getElementsByName (kNameNodeListType): a NodeList.
-    elements_by_name,
-};
-
-/// A kept list's key: its kind, its root (by link: an address reissued to
-/// another node is another key) and its argument. Blink's
-/// NodeListsNodeData keys (type, name) on the root node itself; a document
-/// keeps every root's here, under its current node document (so a root
-/// adopted elsewhere starts over there, as DOM's "as long as root's node
-/// document's type has not changed" allows).
-pub const ListKey = struct {
-    kind: ListKind,
-    root: *runtime.Instance,
-    root_generation: u64,
-    /// getElementsByTagNameNS's namespace after DOM 4.2.6 step 1 ("" is
-    /// null): `namespace` is meaningful only with `has_namespace`.
-    has_namespace: bool = false,
-    namespace: []const u8 = "",
-    name: []const u8,
-};
-
-const ListKeyContext = struct {
-    /// The name's hash as a value's is worked out - a multiplication, for a
-    /// short one - with the fixed-size fields folded in, and the namespace's
-    /// the same way when there is one. Every getElementsBy* call hashes its
-    /// key (`cachedList`, `knownList`): the streaming hasher first used here
-    /// was about 450 of the 6,200 instructions of a getElementsByName
-    /// iteration (Linux, main e23fab0d3; lane gebn1, GitHub #595). Each
-    /// string's hash takes its length and each fold multiplies, so ("ab",
-    /// "c") and ("a", "bc") stay apart; `eql` decides.
-    pub fn hash(_: ListKeyContext, key: ListKey) u64 {
-        const of_name = hashOf(key.kind, key.root, key.root_generation, key.has_namespace, attribute_values.hashOf(key.name));
-        return if (key.namespace.len == 0) of_name else fold(of_name, attribute_values.hashOf(key.namespace));
-    }
-
-    /// The hash of a key with no namespace's text, whose name's hash is `of_name`.
-    inline fn hashOf(kind: ListKind, root: *const runtime.Instance, generation: u64, has_namespace: bool, of_name: u64) u64 {
-        const fixed: u64 = @intFromPtr(root) ^ (generation *% 0x9E3779B97F4A7C15) ^
-            (@as(u64, @backingInt(kind)) << 56) ^ (@as(u64, @intFromBool(has_namespace)) << 48);
-        return fold(fixed, of_name);
-    }
-
-    /// `a` and `b` in one word, every bit of both in its high and its low
-    /// bits: the map reads both ends.
-    inline fn fold(a: u64, b: u64) u64 {
-        const mixed = (a ^ std.math.rotl(u64, b, 32)) *% 0x9E3779B97F4A7C15;
-        return mixed ^ (mixed >> 32);
-    }
-
-    pub fn eql(_: ListKeyContext, a: ListKey, b: ListKey) bool {
-        return a.kind == b.kind and a.root == b.root and a.root_generation == b.root_generation and
-            a.has_namespace == b.has_namespace and attribute_values.sameText(a.name, b.name) and
-            attribute_values.sameText(a.namespace, b.namespace);
-    }
-};
-
 /// A document's query caches (`Maps.query_caches`).
 pub const QueryCaches = struct {
-    /// The getElementsBy* lists by root and argument, each by link: a WEAK
-    /// cache, as WebKit's NodeListsNodeData (m_atomNameCaches, raw pointers
-    /// each list's destructor removes: NameNodeList::~NameNodeList ->
-    /// removeCacheWithAtomName, Source/WebCore/dom/NodeRareData.h) and
-    /// Gecko's nsContentList hashtables (raw pointers removed at the list's
-    /// last release: RemoveFromFuncStringHashtable, dom/base/nsContentList.cpp)
-    /// are. The wrapper cache owns a list; a link that no longer reads its
-    /// list answers nothing and is dropped - its slot freed, its teardown
-    /// done, or its wrapper taken by the collector, from that collection's
-    /// pause on (live_collections.Link.get; lane nl687, GitHub #687): the next
-    /// call makes a new list, never the dropped one wrapped again without
-    /// its expandos. Blink's cache is STRONG - NodeListsNodeData's
-    /// HeapHashMap<NamedNodeListKey, Member<LiveNodeListBase>>, traced from
-    /// the root's rare data (core/dom/node_lists_node_data.h), so a list and
-    /// its wrapper live as long as their root - and Oilpan frees root and
-    /// lists together. Here the cache is the document's, keyed by root, and
-    /// a list holds its root by count: a strong keep would hold a detached
-    /// root and its tree for the document's life, a cycle no count sees.
-    /// Keys own their strings.
-    lists: std.HashMapUnmanaged(ListKey, Link, ListKeyContext, std.hash_map.default_max_load_percentage) = .empty,
-    /// The size at which keeping a list first sweeps out the gone ones.
-    lists_sweep_at: u32 = 16,
-    /// Gives the places of the gone ones back. A sweep makes them empty and not free, and a look-up that finds nothing ends at a
-    /// free place: after 800,000 lists had come and gone, one call was 332,500 instructions for 13,000 (GitHub #953).
-    lists_guard: tombstones.TombstoneGuard = .{},
+    /// The getElementsBy* lists by root and argument (dom.kept_lists).
+    lists: kept_lists.Table = .{},
     /// The document's named-property collections, by name (owned): here, and not in every scope's maps, since a page has one only once
     /// it read a name that several elements have.
     collections: std.StringHashMapUnmanaged(Collections) = .empty,
@@ -1560,12 +1469,12 @@ pub const QueryCaches = struct {
     has_results: ?*HasCache = null,
     /// The XPath expressions, compiled, by their text: made by the first that is asked.
     expressions: ?*KeptExpressions = null,
+    /// The static lists whose nodes a tree of the document keeps.
+    tree_lists: TreeLists,
     /// Debug builds: what the document's DOM queries did (`queryStats`).
     stats: if (builtin.mode == .debug) QueryStats else void = if (builtin.mode == .debug) .{} else {},
 
     fn deinit(self: *QueryCaches, allocator: std.mem.Allocator) void {
-        var keys = self.lists.keyIterator();
-        while (keys.next()) |key| freeKeyStrings(allocator, key.*);
         self.lists.deinit(allocator);
         var names = self.collections.keyIterator();
         while (names.next()) |name| allocator.free(name.*);
@@ -1573,6 +1482,7 @@ pub const QueryCaches = struct {
         self.selectors.deinit();
         self.index.deinit();
         self.image_maps.deinit();
+        self.tree_lists.deinit();
         if (self.has_results) |cache| {
             cache.deinit();
             allocator.destroy(cache);
@@ -1588,12 +1498,8 @@ pub const QueryCaches = struct {
 
 const HasCache = @import("selector_matching.zig").HasCache;
 const KeptExpressions = @import("xpath/kept_expressions.zig").KeptExpressions;
+const TreeLists = @import("node_holds.zig").TreeLists;
 const SelectorQueryCache = @import("selector").SelectorQueryCache;
-
-fn freeKeyStrings(allocator: std.mem.Allocator, key: ListKey) void {
-    allocator.free(key.name);
-    if (key.namespace.len != 0) allocator.free(key.namespace);
-}
 
 /// `document`'s query caches, made on first use; null for no live document
 /// (or one whose teardown began), or out of memory: the caller does without.
@@ -1609,7 +1515,7 @@ inline fn queryCachesIn(document: *runtime.Instance, maps: *Maps) ?*QueryCaches 
 noinline fn makeQueryCaches(document: *runtime.Instance, maps: *Maps) ?*QueryCaches {
     const stamps = @import("agent_hosts.zig").stampsOf(document.ctx);
     const caches = maps.allocator.create(QueryCaches) catch return null;
-    caches.* = .{ .selectors = .initStamped(maps.allocator, stamps) };
+    caches.* = .{ .selectors = .initStamped(maps.allocator, stamps), .tree_lists = .{ .allocator = maps.allocator } };
     maps.query_caches = caches;
     return caches;
 }
@@ -1626,6 +1532,11 @@ pub fn queryHasResults(document: *runtime.Instance) ?*HasCache {
     cache.* = .{ .allocator = maps.allocator };
     caches.has_results = cache;
     return cache;
+}
+
+/// The static lists that count on a tree of `document` (node_holds.TreeLists), or null where it has none to give.
+pub fn treeLists(document: *runtime.Instance) ?*TreeLists {
+    return &(queryCaches(document) orelse return null).tree_lists;
 }
 
 /// The XPath expressions that `document` keeps compiled, with the allocator they are kept with; null when it has none to give (the caller
@@ -1647,103 +1558,30 @@ pub fn keptQueryHasResults(document: *runtime.Instance) ?*HasCache {
     return caches.has_results;
 }
 
-/// The list `document` keeps for `key`, while it lives; null for none (a
-/// gone one's entry is dropped). `document` is the root's node document.
-pub fn cachedList(document: *runtime.Instance, key: ListKey) ?*runtime.Instance {
-    const maps = documentMaps(document) orelse return null;
-    const caches = maps.query_caches orelse return null;
-    const entry = caches.lists.getEntry(key) orelse return null;
-    if (entry.value_ptr.get()) |list| return list;
-    const owned = entry.key_ptr.*;
-    caches.lists.removeByPtr(entry.key_ptr);
-    caches.lists_guard.noteRemoval(&caches.lists);
-    freeKeyStrings(maps.allocator, owned);
-    return null;
+/// The table of the lists that `document`, which is alive, remembers by their argument; null before it had one.
+pub inline fn keptLists(document: *runtime.Instance) ?*const kept_lists.Table {
+    return &((mapsOfDocument(document) orelse return null).query_caches orelse return null).lists;
 }
 
-/// The list of `kind` that `document` keeps for `root` and `text`, for a direct member (`cachedList`): looked up in line, by
-/// the hash of the text's words. A gone list's entry stays for the generic call to drop.
-///
-/// `document.getElementsByName('row')` in a loop asks for the same few lists with a new String each time. A key of nine words
-/// was made for each ask, written and read back, and the map's own look-up was 230 instructions (lane sel667, GitHub #595).
-pub fn knownList(document: *runtime.Instance, kind: ListKind, root: *runtime.Instance, text: *const CallText) ?*runtime.Instance {
-    const caches = (mapsOfDocument(document) orelse return null).query_caches orelse return null;
-    const generation = runtime.SlabAllocator.generationOf(root);
-    const hash = ListKeyContext.hashOf(kind, root, generation, false, text.hash());
-    const place = map_probe.placeOf(&caches.lists, hash, IsList{ .kind = kind, .root = root, .generation = generation, .text = text }) orelse return null;
-    return map_probe.valueAt(&caches.lists, place).get();
-}
-
-/// What `knownList` asks of a key in its probe (map_probe.zig).
-const IsList = struct {
-    kind: ListKind,
-    root: *runtime.Instance,
-    generation: u64,
-    text: *const CallText,
-
-    pub inline fn is(self: IsList, key: *const ListKey) bool {
-        return key.root == self.root and key.kind == self.kind and key.root_generation == self.generation and !key.has_namespace and
-            self.text.is(key.name);
-    }
-};
-
-/// Keep `list` as `document`'s list for `key`. When the cache has grown to
-/// its sweep size, the gone lists (and those of gone roots) go first, and
-/// the next sweep waits for twice what stays (never under 16). Out of
-/// memory, it is not kept: the next call makes another.
-pub fn rememberList(document: *runtime.Instance, key: ListKey, list: *runtime.Instance) void {
-    const caches = queryCaches(document) orelse return;
-    const allocator = documentMaps(document).?.allocator;
-    if (caches.lists.count() >= caches.lists_sweep_at) sweepLists(caches, allocator);
-    caches.lists_guard.beforeInsert(&caches.lists);
-    const gop = caches.lists.getOrPut(allocator, key) catch return;
-    if (!gop.found_existing) {
-        const name = allocator.dupe(u8, key.name) catch {
-            caches.lists.removeByPtr(gop.key_ptr);
-            caches.lists_guard.noteRemoval(&caches.lists);
-            return;
-        };
-        const namespace: []const u8 = if (key.namespace.len == 0) "" else allocator.dupe(u8, key.namespace) catch {
-            allocator.free(name);
-            caches.lists.removeByPtr(gop.key_ptr);
-            caches.lists_guard.noteRemoval(&caches.lists);
-            return;
-        };
-        gop.key_ptr.* = key;
-        gop.key_ptr.name = name;
-        gop.key_ptr.namespace = namespace;
-    }
-    gop.value_ptr.* = Link.to(list);
-}
-
-fn sweepLists(caches: *QueryCaches, allocator: std.mem.Allocator) void {
-    var gone: std.ArrayList(ListKey) = .empty;
-    defer gone.deinit(allocator);
-    var it = caches.lists.iterator();
-    while (it.next()) |kv| {
-        const root_live = runtime.SlabAllocator.generationOf(kv.key_ptr.root) == kv.key_ptr.root_generation;
-        if (!root_live or kv.value_ptr.get() == null) gone.append(allocator, kv.key_ptr.*) catch break;
-    }
-    for (gone.items) |key| {
-        _ = caches.lists.remove(key);
-        caches.lists_guard.noteRemoval(&caches.lists);
-        freeKeyStrings(allocator, key);
-    }
-    caches.lists_sweep_at = @max(16, 2 * caches.lists.count());
+/// Remember `list`, just made, as the one of what was `asked` of `document` (kept_lists.Table.put).
+pub fn keepList(document: *runtime.Instance, asked: *const kept_lists.Asked, list: *runtime.Instance) void {
+    const maps = documentMaps(document) orelse return;
+    const caches = queryCachesIn(document, maps) orelse return;
+    caches.lists.put(maps.allocator, asked, list);
 }
 
 /// How many getElementsBy* lists `document` keeps (tests).
 pub fn cachedLiveCollections(document: *runtime.Instance) usize {
     const maps = documentMaps(document) orelse return 0;
     const caches = maps.query_caches orelse return 0;
-    return caches.lists.count();
+    return caches.lists.standing();
 }
 
 /// The places of the table of `document`'s getElementsBy* lists (tests).
 pub fn listPlaces(document: *runtime.Instance) tombstones.SlotCounts {
     const maps = documentMaps(document) orelse return .{};
-    const caches = maps.query_caches orelse return .{};
-    return tombstones.slotCounts(&caches.lists);
+    const table = (maps.query_caches orelse return .{}).lists.places;
+    return .{ .capacity = table.len, .live = table.count, .free = table.len - table.count };
 }
 
 /// The places of the table of `document`'s named collections (tests).
@@ -2115,32 +1953,4 @@ test "a run of IDs is spread over the map's places by its texts' hashes" {
         taken[place] = true;
     }
     try std.testing.expect(used > 1000);
-}
-
-test "a kept list's key hashes each of its parts: kind, root, generation, namespace and name" {
-    const context: ListKeyContext = .{};
-    // Two roots by address only: a key's root is never read through.
-    const a: *runtime.Instance = @ptrFromInt(0x10000);
-    const b: *runtime.Instance = @ptrFromInt(0x20000);
-    const base: ListKey = .{ .kind = .elements_by_name, .root = a, .root_generation = 7, .name = "f1" };
-    const same: ListKey = .{ .kind = .elements_by_name, .root = a, .root_generation = 7, .name = "f1" };
-    try std.testing.expectEqual(context.hash(base), context.hash(same));
-    try std.testing.expect(context.eql(base, same));
-    const others = [_]ListKey{
-        .{ .kind = .class_names, .root = a, .root_generation = 7, .name = "f1" },
-        .{ .kind = .elements_by_name, .root = b, .root_generation = 7, .name = "f1" },
-        .{ .kind = .elements_by_name, .root = a, .root_generation = 8, .name = "f1" },
-        .{ .kind = .elements_by_name, .root = a, .root_generation = 7, .name = "f2" },
-        .{ .kind = .elements_by_name, .root = a, .root_generation = 7, .name = "f1", .has_namespace = true },
-        .{ .kind = .namespace_local_name, .root = a, .root_generation = 7, .name = "f1", .has_namespace = true, .namespace = "urn:x" },
-    };
-    for (others) |other| {
-        try std.testing.expect(context.hash(other) != context.hash(base));
-        try std.testing.expect(!context.eql(other, base));
-    }
-    // A split moved between the namespace and the name is another key.
-    const ab_c: ListKey = .{ .kind = .namespace_local_name, .root = a, .root_generation = 7, .has_namespace = true, .namespace = "ab", .name = "c" };
-    const a_bc: ListKey = .{ .kind = .namespace_local_name, .root = a, .root_generation = 7, .has_namespace = true, .namespace = "a", .name = "bc" };
-    try std.testing.expect(context.hash(ab_c) != context.hash(a_bc));
-    try std.testing.expect(!context.eql(ab_c, a_bc));
 }

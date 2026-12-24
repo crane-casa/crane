@@ -19,6 +19,9 @@ pub fn Definition(comptime runtime: type, comptime engine: type) type {
         /// The callbacks that are functions a script wrote, whose callback context is the realm each was made in: nothing about
         /// one can change, so what calls it asks it nothing (engine.CallbackFunction.script_function).
         script_functions: std.EnumSet(CallbackType) = .empty,
+        /// The constructor is a class that a script wrote in the registry's realm: what constructs it asks it nothing
+        /// (engine.constructsPlainly).
+        constructs_plainly: bool = false,
         form_associated: bool,
         disable_internals: bool,
         disable_shadow: bool,
@@ -34,6 +37,10 @@ pub fn Definition(comptime runtime: type, comptime engine: type) type {
         registry_realm: ?*anyopaque = null,
         agent_definition_count: ?*usize = null,
         agent_form_definition_count: ?*usize = null,
+        /// Where a document keeps what it makes the definition's elements from (dom.prepared_elements): its place there, for as
+        /// long as this is that document's stamp. No document has 0.
+        prepared_stamp: u64 = 0,
+        prepared_place: usize = 0,
 
         pub const ConstructionStackEntry = union(enum) {
             element: *runtime.Instance,
@@ -90,6 +97,11 @@ pub fn Definition(comptime runtime: type, comptime engine: type) type {
                 .allocator = allocator,
             };
             return definition;
+        }
+
+        /// HTML 4.13.3: an autonomous custom element's definition, not a customized built-in element's.
+        pub fn isAutonomous(self: *const Self) bool {
+            return std.mem.eql(u8, self.name, self.local_name);
         }
 
         /// Whether a change of the attribute whose local name is `local_name`

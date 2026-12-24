@@ -2816,49 +2816,44 @@ pub const Engine = struct {
         return allZero(block);
     }
 
-    /// Whether every byte of `block` is 0: 4x16B SIMD `orr` unroll with zero
-    /// XOR instructions, halving verify instructions on `style.html` (M8-1).
+    /// `allBytes` of 0: with the byte known when it is compiled nothing is left of the differences (M8-1).
     inline fn allZero(block: []const u8) bool {
-        const V = @Vector(16, u8);
-        var acc0: V = @splat(0);
-        var acc1: V = @splat(0);
-        var i: usize = 0;
-        while (i + 64 <= block.len) : (i += 64) {
-            const v0: V = block[i..][0..16].*;
-            const v1: V = block[i + 16 ..][0..16].*;
-            const v2: V = block[i + 32 ..][0..16].*;
-            const v3: V = block[i + 48 ..][0..16].*;
-            acc0 |= v0 | v1;
-            acc1 |= v2 | v3;
-        }
-        var acc: V = acc0 | acc1;
-        while (i + 16 <= block.len) : (i += 16) acc |= @as(V, block[i..][0..16].*);
-        var rest: u64 = 0;
-        if (i + 8 <= block.len) {
-            rest |= std.mem.readInt(u64, block[i..][0..8], .little);
-            i += 8;
-        }
-        while (i < block.len) : (i += 1) rest |= block[i];
-        return (@as(u64, @reduce(.Or, acc)) | rest) == 0;
+        return allBytes(block, 0);
     }
 
     /// Whether every byte of `block` is `byte`: one OR of the differences
     /// over the whole block, then one comparison - no branch per word (lane
     /// hard1's P1: the branch per word was most of verify's 5 ns a pair).
-    fn allBytes(block: []const u8, byte: u8) bool {
+    /// Its length says once how many 16 bytes there are, and they are read
+    /// through its pointer: read as slices of it, a release build asked for
+    /// the bounds of each 16, two thirds of the 160 instructions that a block
+    /// of 300 bytes took (GitHub #918).
+    inline fn allBytes(block: []const u8, byte: u8) bool {
         const V = @Vector(16, u8);
-        const pattern: V = @splat(byte);
-        var differ: V = @splat(0);
-        var i: usize = 0;
-        while (i + 16 <= block.len) : (i += 16) differ |= @as(V, block[i..][0..16].*) ^ pattern;
-        const word = @as(u64, byte) * 0x0101_0101_0101_0101;
-        var rest: u64 = 0;
-        if (i + 8 <= block.len) {
-            rest |= std.mem.readInt(u64, block[i..][0..8], .little) ^ word;
-            i += 8;
+        const start = block.ptr;
+        if (block.len < 16) {
+            const word = @as(u64, byte) * 0x0101_0101_0101_0101;
+            if (block.len < 8) {
+                var differ: u8 = 0;
+                for (block) |one| differ |= one ^ byte;
+                return differ == 0;
+            }
+            return (std.mem.readInt(u64, start[0..8], .little) ^ word) | (std.mem.readInt(u64, (start + (block.len - 8))[0..8], .little) ^ word) == 0;
         }
-        while (i < block.len) : (i += 1) rest |= block[i] ^ byte;
-        return (@as(u64, @reduce(.Or, differ)) | rest) == 0;
+        const pattern: V = @splat(byte);
+        const pieces: [*]align(1) const V = @ptrCast(start);
+        const whole = block.len / 16;
+        var one: V = @splat(0);
+        var other: V = @splat(0);
+        var i: usize = 0;
+        while (i != whole & ~@as(usize, 3)) : (i +%= 4) {
+            one |= (pieces[i] ^ pattern) | (pieces[i +% 1] ^ pattern);
+            other |= (pieces[i +% 2] ^ pattern) | (pieces[i +% 3] ^ pattern);
+        }
+        while (i != whole) : (i +%= 1) one |= pieces[i] ^ pattern;
+        // The bytes past the last 16, with some of those again.
+        const last: *align(1) const V = @ptrCast(start + (block.len - 16));
+        return @as(u128, @bitCast(one | other | (last.* ^ pattern))) == 0;
     }
 
     // ------------------------------------------------------------------
@@ -4517,8 +4512,17 @@ pub const Engine = struct {
                 invariant.assert(len == words * 8, @src());
                 @memset(block[0 .. words * 8], byte);
             },
-            else => @memset(block[0..len], byte),
+            else => if (len >= 128 and len <= 256) fillTwice(block, len, byte) else @memset(block[0..len], byte),
         }
+    }
+
+    /// `fillHeld` of 128 to 256 bytes, as the State of an event, a URL or an
+    /// observer is: the first 128 and the last 128, whatever is between them
+    /// twice. A call to memset was 71 instructions of each event's end.
+    inline fn fillTwice(block: [*]u8, len: usize, byte: u8) void {
+        invariant.assert(len >= 128, @src());
+        block[0..128].* = @splat(byte);
+        block[len - 128 ..][0..128].* = @splat(byte);
     }
 
     /// Read what the frees of the span at `key` need of it into `g`; false,

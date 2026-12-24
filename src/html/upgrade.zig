@@ -3,10 +3,10 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
-const callbacks = @import("callbacks");
 const dom = @import("dom");
 const ce = dom.custom_elements;
 const driver = @import("custom_elements/driver.zig");
+const Construction = @import("custom_elements/construction.zig").Construction;
 const html_namespace = "http://www.w3.org/1999/xhtml";
 
 pub const CustomElementState = ce.State;
@@ -53,11 +53,12 @@ pub fn upgradeElement(element: *runtime.Instance, definition: *ce.Definition) !?
     defer held_definition.deinit();
     // The element is held across its construction, while the definition's
     // construction stack names it (steps 6-10, constructForUpgrade): refcount
-    // step 5e's GCReachableRef in shadow mode - its wrapper rooted, as it
-    // always was here, and one counted reference, as WebKit's
+    // step 5e's GCReachableRef in shadow mode - its wrapper kept, if it has
+    // one, and one counted reference, as WebKit's
     // JSCustomElementInterface keeps the stack as `Vector<RefPtr<Element>, 1>
     // m_constructionStack` (bindings/js/JSCustomElementInterface.h).
-    const held = try ce.ElementHold.take(element);
+    var held: ce.ElementHold = undefined;
+    held.take(element);
     defer held.release();
     ce.setDefinition(element, definition);
     ce.setState(element, .failed);
@@ -110,28 +111,20 @@ fn constructForUpgrade(element: *runtime.Instance, definition: *ce.Definition, a
     // after an exception, including a nested construction of the same class.
     try definition.construction_stack.append(definition.allocator, .{ .element = element });
     defer _ = definition.construction_stack.pop();
-    const state = try driver.pushConstructor(element.ctx, definition);
-    defer state.popConstructor();
+    var construction: Construction = undefined;
+    try construction.begin(element.ctx, definition);
+    defer construction.end();
     if (definition.disable_shadow and ce.shadowRootOf(element) != null) return .{
         .throw = try engine.createDOMException(element.ctx, "NotSupportedError", "Custom element definition disables shadow roots"),
     };
     // Step 10.2–10.4: Construct, not Call; the binding's HTMLConstructor uses
     // this definition's construction stack and installs the custom prototype.
     ce.setState(element, .precustomized);
-    const ctor = definition.constructorCallback();
-    const result = callbacks.call.CustomElementConstructor.construct(element.ctx, &ctor, .{}, element.ctx.allocator) catch |err| {
-        if (state.active_constructors.get(state.active_constructors.len - 1).?.registry == null) alive.* = false;
-        return err;
-    };
-    if (state.active_constructors.get(state.active_constructors.len - 1).?.registry == null) {
+    defer if (construction.realmEnded()) {
         alive.* = false;
-        switch (result) {
-            .normal => |held| held.release(element.ctx.allocator),
-            .throw => |exception| exception.release(),
-        }
-        return error.InvalidStateError;
-    }
-    switch (result) {
+    };
+    // The caller holds the element, which is the one that the construction gives.
+    switch (try construction.run(.caller)) {
         .throw => |exception| return .{ .throw = exception },
         .normal => |held| {
             // `held.value` is already converted to HTMLElement by WebIDL
@@ -208,7 +201,7 @@ const HtmlName = struct {
 /// counted reference, as WebKit's walks hold `RefPtr document` and a
 /// `RefPtr element` per step (CustomElementRegistry::addElementDefinition,
 /// enqueueUpgradeInShadowIncludingTreeOrder). Each candidate it queues is
-/// then held by its reaction record (dom.custom_elements.ElementHold). The
+/// then held by its reaction record (dom.custom_elements.QueuedElement). The
 /// cost is two counter changes and a teardown-hold counter per walk.
 const WalkHold = struct {
     teardowns: engine.TeardownHold,

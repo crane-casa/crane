@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -192,9 +193,9 @@ fn openBrowser(server: *Server, script: []const u8) !*Browser {
 /// 10 ms, a net no host comes near - and fail by `point`'s name if it never
 /// does.
 fn turnUntil(browser: *Browser, comptime point: []const u8, context: anytype, comptime reached: fn (@TypeOf(context)) bool) !void {
-    var turns: usize = 0;
-    while (!reached(context)) : (turns += 1) {
-        if (turns == 1000) {
+    const waiting: give_up.Deadline = .default();
+    while (!reached(context)) {
+        if (!waiting.on(point)) {
             std.debug.print("netthread1: point {s} was not reached\n", .{point});
             return error.PointNotReached;
         }
@@ -205,9 +206,9 @@ fn turnUntil(browser: *Browser, comptime point: []const u8, context: anytype, co
 /// Wait, turning nothing, until `reached` holds (at most 10 s); fail by
 /// name otherwise.
 fn waitUntil(comptime point: []const u8, context: anytype, comptime reached: fn (@TypeOf(context)) bool) !void {
-    var waited: usize = 0;
-    while (!reached(context)) : (waited += 1) {
-        if (waited == 10_000) {
+    const waiting: give_up.Deadline = .default();
+    while (!reached(context)) {
+        if (!waiting.on(point)) {
             std.debug.print("netthread1: point {s} was not reached\n", .{point});
             return error.PointNotReached;
         }

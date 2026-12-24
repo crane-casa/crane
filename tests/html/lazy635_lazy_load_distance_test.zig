@@ -20,6 +20,7 @@
 //! it: no wall-clock race decides any assertion.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const platform = @import("platform");
 const html = @import("html");
 const browser_mod = @import("browser");
@@ -100,10 +101,10 @@ const Fixture = struct {
         try testing.expectEqualStrings(expected, got);
     }
 
-    /// Turn the loop until `condition` (a script) is true; bounded by turns.
+    /// Turn the loop until `condition` (a script) is true.
     fn until(self: *Fixture, condition: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(condition)) {
             const got = try (try self.page()).evaluateScriptToString(condition, testing.allocator);
             defer testing.allocator.free(got);
             if (std.mem.eql(u8, got, "true")) return;
@@ -125,8 +126,8 @@ const Fixture = struct {
 
     /// Turn the loop until the server has answered `path` `n` times.
     fn requested(self: *Fixture, path: []const u8, n: u32) !void {
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (self.server.count(path) >= n) return;
             _ = try self.browser.runEventLoopBlocking(10);
         }

@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const engine = @import("engine");
 const browser_mod = @import("browser");
 const loop_settle = @import("loop_settle.zig");
@@ -87,9 +88,9 @@ fn after(browser: *browser_mod.Browser, comptime lives: []const u8, expected: []
     try loop_settle.settle(browser);
     // A worker's thread ends its agent after the page let the worker go: a
     // net for one that never does, not a time anything is held to.
-    var turns: usize = 0;
-    while (try counter("live_agents") != 1) : (turns += 1) {
-        if (turns == 24_000) return error.AWorkerNeverEnded;
+    const waiting: give_up.Deadline = .default();
+    while (try counter("live_agents") != 1) {
+        if (!waiting.on("the workers to end")) return error.AWorkerNeverEnded;
         _ = try browser.runEventLoopBlocking(5);
     }
     const got = try page.evaluateScriptToString("log.splice(0).join('; ')", testing.allocator);

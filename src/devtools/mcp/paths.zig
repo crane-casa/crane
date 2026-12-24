@@ -396,21 +396,14 @@ fn fileUrlPath(arena: Allocator, file_url: []const u8) Allocator.Error!FileUrl {
         // Node's ("darwin", "linux").
         if (name.len != 0) return .{ .invalid = try std.fmt.allocPrint(arena, "File URL host must be \"localhost\" or empty on {s}", .{platform.name}) };
     }
-    var path: std.ArrayList(u8) = .empty;
-    switch (parsed.path) {
-        .opaque_path => |p| try path.appendSlice(arena, p),
-        .segments => |*segments| for (segments.toSlice()) |segment| {
-            try path.append(arena, '/');
-            try path.appendSlice(arena, segment);
-        },
-    }
+    const path = parsed.path();
     var i: usize = 0;
-    while (i + 2 < path.items.len) : (i += 1) {
-        if (path.items[i] == '%' and path.items[i + 1] == '2' and (path.items[i + 2] == 'f' or path.items[i + 2] == 'F')) {
+    while (i + 2 < path.len) : (i += 1) {
+        if (path[i] == '%' and path[i + 1] == '2' and (path[i + 2] == 'f' or path[i + 2] == 'F')) {
             return .{ .invalid = "File URL path must not include encoded / characters" };
         }
     }
-    return .{ .path = try percentDecode(arena, path.items) };
+    return .{ .path = try percentDecode(arena, path) };
 }
 
 fn percentDecode(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {

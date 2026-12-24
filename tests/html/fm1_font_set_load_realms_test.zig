@@ -1,6 +1,7 @@
 //! Font Loading3 §3.2 and WebIDL current-realm results (row131 Q45–Q50).
 //! Engine-source observations belong in native tests until browser probing.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -39,7 +40,8 @@ fn expectScript(browser: *Browser, source: []const u8, expected: []const u8) !vo
 }
 
 fn waitFor(browser: *Browser, predicate: []const u8) !void {
-    for (0..200) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(predicate)) {
         const actual = try text(browser, predicate);
         const ready = std.mem.eql(u8, actual, "true");
         a.free(actual);

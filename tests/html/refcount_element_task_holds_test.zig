@@ -16,6 +16,7 @@
 //! node's born reference, lane refcount7) + the task's.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const h = @import("refcount_holders_helpers.zig");
 const dom = h.dom;
 const onFreshThread = h.onFreshThread;
@@ -28,8 +29,8 @@ const gif = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABA
 /// counted until it is freed (refcount step 5g), which says nothing of the
 /// task's hold.
 fn runUntil(page: h.Page, comptime done: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(done)) {
         page.run("if (!(" ++ done ++ ")) throw new Error('not yet');") catch {
             _ = try page.browser.runEventLoopBlocking(10);
             continue;

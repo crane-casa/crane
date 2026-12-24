@@ -9,11 +9,10 @@
 //!   "traversal" from the apply's start until its document unloads; navigate
 //!   step 18 ignores navigations of it meanwhile - one from its own traverse
 //!   navigate handler fires no navigate event and loads nothing.
-//! - Reload is "apply the reload history step" on the queue: a child's
-//!   location.reload() behind a pending traversal reloads the entry the
-//!   traversal went to. A top-level page's history.go(0) follows the stated
-//!   exceptions (integrator's ruling from lane nav2's probe): ignored while a
-//!   cross-document delta traversal is pending, and cancelled by a later one.
+//! - A page's reload is ignored while a traversal takes its navigable to
+//!   another document ([ruling str652-65]), and a top-level page's
+//!   history.go(0) is cancelled by a later delta traversal (integrator's
+//!   ruling from lane nav2's probe).
 //! - "Destroy a child navigable": the other documents' History length drops at
 //!   once - main's behaviour, a stated deviation from its queued update's step
 //!   18 (JointHistory.removeNavigable: the browsers split three ways, and both
@@ -26,6 +25,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 
 fn onFreshThread(comptime body: fn () anyerror!void) !void {
@@ -58,8 +58,8 @@ fn expectEval(page: *browser_mod.Context, source: []const u8, expected: []const 
 }
 
 fn runUntil(browser: *browser_mod.Browser, page: *browser_mod.Context, condition: []const u8) !void {
-    var waited: usize = 0;
-    while (waited < 5_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const value = try page.evaluateScriptToString(condition, testing.allocator);
         defer testing.allocator.free(value);
         if (std.mem.eql(u8, value, "true")) return;
@@ -153,15 +153,14 @@ fn childReloadBehindTraversal() !void {
     const browser = try startBrowser();
     defer browser.deinit();
     const page = try frameOnSecond(browser);
-    // Queued in order: the traversal, then the reload of the entry it goes to.
     try page.runScript("frames[0].history.back(); frames[0].location.reload();");
-    try runUntil(browser, page, "String(loads.length === 2)");
+    try runUntil(browser, page, "String(loads.length === 1)");
     try settle(browser, 200);
-    try expectEval(page, "loads.join()", "about:blank?1,about:blank?1");
-    try expectEval(page, "frames[0].navigation.activation.navigationType", "reload");
+    try expectEval(page, "loads.join()", "about:blank?1");
+    try expectEval(page, "frames[0].navigation.activation.navigationType", "traverse");
 }
 
-test "a child's location.reload() behind its pending traversal reloads the entry the traversal went to (apply the reload history step)" {
+test "a child's location.reload() while a traversal takes it elsewhere is ignored, as Chrome has it ([ruling str652-65], GitHub #975)" {
     try onFreshThread(childReloadBehindTraversal);
 }
 

@@ -33,6 +33,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const posix = std.posix;
 const fetch = @import("fetch");
 const network = fetch.network;
@@ -109,8 +110,8 @@ test "curl as Crane builds it leaves SIGPIPE's disposition alone in a transfer o
     const multi = kit.multi.Multi.create() orelse return error.OutOfMemory;
     defer multi.destroy();
     try testing.expect(multi.add(handle));
-    var rounds: usize = 0;
-    while (multi.perform() > 0 and rounds < 500) : (rounds += 1) multi.poll(10);
+    const waiting: give_up.Deadline = .default();
+    while (multi.perform() > 0 and waiting.on("the transfers to end")) multi.poll(10);
     const done = multi.nextDone() orelse return error.TransferDidNotEnd;
     multi.remove(handle);
 

@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -48,7 +49,8 @@ fn collect(browser: *browser_mod.Browser) !void {
 /// The page's string `expression`, once it is `want`, or as it stays.
 fn expectSoon(browser: *browser_mod.Browser, expression: []const u8, want: []const u8) !void {
     const page = browser.current_context orelse return error.NoPage;
-    for (0..200) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(expression)) {
         const answer = try page.evaluateScriptToString(expression, testing.allocator);
         defer testing.allocator.free(answer);
         if (std.mem.eql(u8, answer, want)) return;

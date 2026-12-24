@@ -291,13 +291,29 @@ pub const Response = struct {
         return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_headers_generation)) cached else null;
     }
 
+    pub const first_headers = struct {
+        pub const owner_field = 0;
+        pub const object_field: ?u8 = 0;
+        pub const how: @import("dom").same_object_cache.Made = .per_miss;
+
+        pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {
+            return ResponseImpl.get_headers(instance);
+        }
+
+        pub inline fn name(instance: *runtime.Instance, object: *runtime.Instance) void {
+            const state = instance.getState(State);
+            state.own.cached_headers = object;
+            state.own.cached_headers_generation = runtime.SlabAllocator.generationOf(object);
+        }
+    };
+
     pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_headers) @compileError("ResponseImpl declares no get_headers: Response.headers is not implemented");
         const state = instance.getState(State);
         // [SameObject] - Return cached instance
         if (kept_headers(state)) |cached| return cached;
         const value = try ResponseImpl.get_headers(instance);
-        try @import("dom").same_object_cache.made(instance, value, "headers", .per_miss);
+        try @import("dom").same_object_cache.madeInFields(instance, value, "headers", 0, 0, .per_miss);
         state.own.cached_headers = value;
         state.own.cached_headers_generation = runtime.SlabAllocator.generationOf(value);
         return value;

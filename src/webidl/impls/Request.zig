@@ -88,6 +88,9 @@ fn toInternalRedirect(redirect: enums.RequestRedirect) fetch.internal.RedirectMo
 
 /// Internal state wraps Fetch InternalRequest
 pub const InternalState = struct {
+    /// Its wrapper's places for its Headers' (codegen same_object_children.zig, `in_fields`) and its signal's (`signal_pin`).
+    pub const traced_fields: u8 = 2;
+
     allocator: std.mem.Allocator,
     request: *InternalRequest,
     /// Keeps `this.body`'s stream alive for as long as this object's wrapper
@@ -100,8 +103,9 @@ pub const InternalState = struct {
     /// and `state.own.signal` is a pointer V8 cannot see (Blink's Request
     /// traces its signal_; so does this, an edge). When this object goes, the
     /// signal is the wrapper cache's - a fetch() still using it holds its own
-    /// pin.
-    signal_pin: same_object.Traced = .{ .slot = .{ .name = "signal" } },
+    /// pin. No edge back: a signal asks nothing of its request, as nothing of
+    /// a controller.
+    signal_pin: same_object.Traced = .{ .slot = .{ .name = "signal", .field = 1 } },
     /// Whether `state.own.signal` is made. One that depends on no other signal is made when script reads it (`get_signal`): nothing can
     /// abort it, so until then nobody can tell. Gecko does the same (dom/fetch/Request.cpp Request::GetOrCreateSignal).
     has_signal: bool = false,

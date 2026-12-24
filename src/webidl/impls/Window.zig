@@ -253,6 +253,8 @@ pub const InternalState = struct {
     /// CSSOM View "run the resize steps": the viewport size the last run saw
     /// for this window's document, null before its first.
     resize_seen: ?[2]i32 = null,
+    /// A frame's: its Window has a listener of `resize` (`listenersChanged`).
+    resize_heard: bool = false,
     outer_width: i32 = 1024,
     outer_height: i32 = 768,
     screen_x: i32 = 0,
@@ -403,6 +405,8 @@ pub fn installHooks() void {
     // HTML update the rendering step 8: CSSOM View's resize steps, the
     // window's (it keeps the size they last saw).
     @import("dom").update_the_rendering.installStep(.resize, &resizeStep);
+    // Who listens for a frame's `resize` (replaceBrowsingContext asks to hear).
+    @import("dom").event_listener_changes.installStep(&listenersChanged);
     // "Destroy a document" and "unload a document" end the window's idle
     // callbacks and their timeouts (an unloading document cleanup step).
     @import("dom").unloading_cleanup.install(&endIdleCallbacks);
@@ -1326,6 +1330,26 @@ pub fn replaceBrowsingContext(instance: *runtime.Instance, bc_ptr: *anyopaque) v
     // The window's position and viewport size window.open() set up for the
     // browsing context: every Window it shows reports them.
     applyRequestedWindow(internal);
+
+    // A frame's viewport is a box of the page around it: from the first
+    // listener of `resize` on, a change of that page is looked at for it. Out
+    // of memory, a listener hears of the size with the next update that
+    // something else asks for.
+    if (existing_bc.parent != null) @import("dom").event_listener_changes.watch(instance) catch {};
+}
+
+/// dom.event_listener_changes: the listeners of a frame's Window are others
+/// now. While one is of `resize`, the page around the frame is watched
+/// (dom.update_the_rendering, `watchAround`): the update asked for here takes
+/// the size that the frame has now, which the resize steps compare with
+/// (`resizeStep`), and starts the watch.
+fn listenersChanged(target: *runtime.Instance) void {
+    if (!isWindow(target)) return;
+    const internal = getInternal(target) orelse return;
+    const heard = @import("dom").event_listener_types.hasListenersOfType(target, "resize");
+    if (heard == internal.resize_heard) return;
+    internal.resize_heard = heard;
+    if (heard) if (internal.document) |document| @import("dom").update_the_rendering.requestFrame(document);
 }
 
 /// dom.window_globals: the Window stops owning the top-level browsing
@@ -2303,11 +2327,17 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
     _ = frame;
     const window = (interfaces.Document.get_defaultView(document) catch null) orelse return;
     const internal = getInternal(window) orelse return;
-    const size = resizeViewport(window, internal) orelse return;
+    const heard = internal.browsing_context.parent != null and @import("dom").update_the_rendering.viewportIsHeard(document);
+    const read = resizeViewport(window, internal, heard);
+    if (heard) @import("html").layout_reads.askedForViewport(document);
+    const size = read orelse return;
     const seen = internal.resize_seen;
     internal.resize_seen = size;
     const last = seen orelse return;
     if (last[0] == size[0] and last[1] == size[1]) return;
+    // Its rules may be others for it: this update's style step finds them,
+    // and starts the transitions they bring.
+    if (@import("dom").style.engine.engineOf(document)) |engine_of| engine_of.viewportMoved();
     // "Fire an event named resize": an Event, not bubbling, not cancelable.
     @import("dom").navigables.fireSimpleEvent(window, "resize");
 }
@@ -2319,10 +2349,13 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
 /// which only a layout of the parent knows. The steps read it only where
 /// geometry is in play already ([ruling lazy635-22]): the parent is laid out
 /// (a geometry read laid it out - any read of the child's viewport among
-/// them, as that reads the container's box), or the child's Window has a
-/// resize listener (interest in exactly this geometry). A page that reads no
+/// them, as that reads the container's box), or something in the child hears
+/// of its size (interest in exactly this geometry): a resize listener, a
+/// MediaQueryList, a transition under a rule for the size (dom.
+/// update_the_rendering.viewportIsHeard). A page that reads no
 /// geometry pays for no boxes ([ruling geo2-28]); Blink, Gecko and WebKit
-/// lay every frame out and compare the child's size then. The one place that
+/// lay every frame out and compare the child's size then. `heard`: whether
+/// something in the child does. The one place that
 /// differs (docs/deviations.md): a listener added and the iframe resized in
 /// one task, with no geometry read on the page before, fires nothing.
 ///
@@ -2330,12 +2363,11 @@ fn resizeStep(document: *runtime.Instance, frame: @import("dom").update_the_rend
 /// what was seen: the viewport did not change, its read failed ([ruling
 /// lazy635-20]). Taken as "no box", the default size would fire a resize,
 /// and the next read a second one back.
-fn resizeViewport(window: *runtime.Instance, internal: *InternalState) ?[2]i32 {
+fn resizeViewport(window: *runtime.Instance, internal: *InternalState, heard: bool) ?[2]i32 {
     if (topLevelViewport(internal)) |viewport| return .{ viewport.width, viewport.height };
     const default: [2]i32 = .{ internal.inner_width, internal.inner_height };
     const container = containerOf(window) orelse return default;
-    if (!@import("html").layout_reads.documentLaidOut(container) and
-        !@import("dom").event_listener_types.hasListenersOfType(window, "resize")) return null;
+    if (!heard and !@import("html").layout_reads.documentLaidOut(container)) return null;
     return switch (containerRead(container)) {
         .size => |size| size,
         .none => default,

@@ -17,6 +17,7 @@
 //! thread that made it (tests/html is one executable).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 
 /// Load an empty page, run each of `steps` (letting tasks run between
@@ -43,13 +44,13 @@ fn runSteps(steps: []const []const u8) !void {
                     std.debug.print("step threw: {s}\n", .{step});
                     return err;
                 };
-                var waits: usize = 0;
-                while (true) : (waits += 1) {
+                const waiting: give_up.Deadline = .default();
+                while (true) {
                     _ = try browser.runEventLoopBlocking(20);
                     const pending = try page.evaluateScriptToString("String(globalThis.pending === true)", testing.allocator);
                     defer testing.allocator.free(pending);
                     if (!std.mem.eql(u8, pending, "true")) break;
-                    if (waits == 250) {
+                    if (!waiting.on("the step to settle")) {
                         std.debug.print("step never settled: {s}\n", .{step});
                         return error.TestUnexpectedResult;
                     }
@@ -262,13 +263,13 @@ const Page = struct {
             std.debug.print("step threw: {s}\n", .{script});
             return err;
         };
-        var waits: usize = 0;
-        while (true) : (waits += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
             _ = try self.browser.runEventLoopBlocking(20);
             const pending = try self.page.evaluateScriptToString("String(globalThis.pending === true)", testing.allocator);
             defer testing.allocator.free(pending);
             if (!std.mem.eql(u8, pending, "true")) break;
-            if (waits == 250) return error.TestUnexpectedResult;
+            if (!waiting.on("the step to settle")) return error.TestUnexpectedResult;
         }
         const failed = try self.page.evaluateScriptToString("String(globalThis.failed || '')", testing.allocator);
         defer testing.allocator.free(failed);

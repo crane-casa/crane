@@ -263,9 +263,13 @@ pub const CallNodes = call_lists.CallNodes;
 pub const CallTexts = call_lists.CallTexts;
 pub const CallObjects = call_lists.CallObjects;
 pub const Omitted = @import("call_text.zig").Omitted;
+pub const NumberOr = @import("call_text.zig").NumberOr;
 pub const CallCharacters = @import("call_text.zig").CallCharacters;
 pub const CallBytes = @import("call_text.zig").CallBytes;
-pub const NewBytes = @import("call_text.zig").NewBytes;
+pub const CallString = @import("call_text.zig").CallString;
+pub const CallArray = @import("call_text.zig").CallArray;
+pub const Utf8 = @import("call_text.zig").Utf8;
+pub const Utf8Into = @import("call_text.zig").Utf8Into;
 pub const WithState = @import("call_text.zig").WithState;
 pub const ToWrite = @import("call_text.zig").ToWrite;
 pub const TextList = @import("call_text.zig").TextList;
@@ -329,7 +333,7 @@ pub const selector_matching = @import("selector_matching.zig");
 /// one tree version (lane qperf1).
 pub const query_index = @import("query_index.zig");
 /// A std hash map's look-up, in line (lane sel667).
-pub const map_probe = @import("map_probe.zig");
+pub const kept_lists = @import("kept_lists.zig");
 pub const place_table = @import("place_table.zig");
 /// The elements below a node, for a live collection's list (lane sel667).
 pub const descendant_elements = @import("descendant_elements.zig");

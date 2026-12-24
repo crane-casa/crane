@@ -20,6 +20,7 @@ const std = h.std;
 const testing = h.testing;
 const dom = h.dom;
 const runtime = h.runtime;
+const interfaces = @import("interfaces");
 
 fn firstChild(node: *dom.NodeBase) !*dom.NodeBase {
     return node.firstChild() orelse error.NoChild;
@@ -177,10 +178,12 @@ fn aNavigatedDocumentKeepsItsCreatorsReference() !void {
     try testing.expect(!document.rc_flags.creator);
     // Its creator's (step 5i), and its wrapper's when the wrapper counts.
     try testing.expect(dom.refcount.count(document) >= 1);
-    // A template's contents: made with the template and hosted by it, so
+    // A template's contents: made when they are asked for, and hosted by it, so
     // its insertion under its host ended its creator's reference.
     const template: *runtime.Instance = @ptrCast(@alignCast(dom.instance_bridge.getInstance(try page.node("tp")) orelse return error.NotANode));
-    const content = dom.template_contents.contentOf(template) orelse return error.NoContent;
+    try testing.expectEqual(@as(?*runtime.Instance, null), dom.template_contents.contentOf(template));
+    const content = try interfaces.HTMLTemplateElement.get_content(template);
+    try testing.expectEqual(@as(?*runtime.Instance, content), dom.template_contents.contentOf(template));
     const content_base = dom.instance_bridge.getNodeBase(@ptrCast(content)) orelse return error.NotANode;
     // Its wrapper's, if it has one (the template's wrapper can wrap it).
     const wrapped: u32 = if (h.engine.hasWrapper(content)) 1 else 0;
