@@ -36,10 +36,8 @@
 
 const std = @import("std");
 const dom = @import("dom");
-const runtime = @import("runtime");
 
 const RefHold = dom.node_holds.RefHold;
-const Instance = runtime.Instance;
 const Tracer = dom.editor_states.Tracer;
 
 /// Blink's kMaximumUndoStackDepth (undo_stack.cc): the oldest step goes
@@ -395,19 +393,21 @@ test "a step of a field owns what it replaced and what it put there" {
     var stack = UndoStack.init(std.testing.allocator);
     defer stack.deinit();
     const allocator = std.testing.allocator;
-    var field: Instance = undefined;
     const step = try stack.createStep();
     const caret: FieldText = .of("hello", .{ .start = 1, .end = 3 });
     try std.testing.expect(caret.is("hello"));
     try std.testing.expect(!caret.is("hellO") and !caret.is(""));
-    try step.records.append(allocator, .{ .field = .{
-        .field = .{ .instance = &field, .generation = 1 },
-        .start = 1,
-        .removed = try allocator.dupe(u8, "el"),
-        .inserted = try allocator.dupe(u8, "XY"),
-        .before = caret,
-        .after = .of("hXYlo", .{ .start = 3, .end = 3 }),
-    } });
+    try step.records.append(allocator, .{
+        .field = .{
+            // Only named here, never read.
+            .field = .{ .instance = @ptrFromInt(0x1000), .generation = 1 },
+            .start = 1,
+            .removed = try allocator.dupe(u8, "el"),
+            .inserted = try allocator.dupe(u8, "XY"),
+            .before = caret,
+            .after = .of("hXYlo", .{ .start = 3, .end = 3 }),
+        },
+    });
     try std.testing.expectEqualStrings("XY", step.fieldChange().?.inserted);
     try stack.registerUndoStep(step);
     try std.testing.expectEqual(step, stack.nextUndo().?);
