@@ -35,7 +35,8 @@ const markup =
     \\  <style>a:hover, a:active { color: rgb(1, 2, 3) } .painted:active { color: rgb(4, 5, 6) } .painted:hover { color: rgb(7, 8, 9) }
     \\    .tall { height: 20px } .tall:active { height: 40px } .row:hover > .menu { height: 30px } .menu { height: 0; overflow: hidden }</style>
     \\  <button id=plain>plain</button><button id=other>other</button><button id=painted class=painted>painted</button><button id=tall class=tall>tall</button>
-    \\  <div class=row id=row><span id=label>row</span><div class=menu id=menu>menu</div></div><a id=link href="#x">link</a><p id=text>text</p>`;
+    \\  <div class=row id=row><span id=label>row</span><div class=menu id=menu>menu</div></div><a id=link href="#x">link</a><p id=text>text</p><div id=component></div>`;
+    \\component.attachShadow({ mode: 'open' }).innerHTML = '<style>:host(:hover) { color: rgb(1, 2, 3) } :host(:active) .in { color: rgb(4, 5, 6) }</style><i class=in>in</i>';
     \\globalThis.heard = [];
 ;
 

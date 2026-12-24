@@ -465,6 +465,9 @@ const Designated = struct {
     /// matches: ComputedStyle::AffectedByHover and Element::
     /// ChildrenOrSiblingsAffectedByHover.)
     readers: Subjects = .{},
+    /// A compound without one reads it of a shadow host: `:host(:hover)`, which many
+    /// components have.
+    hosts: bool = false,
     /// The subjects of the rules that read it in an ancestor position, as in
     /// `Features.descendant_sets`.
     subjects: Subjects = .{},
@@ -581,9 +584,13 @@ pub const Features = struct {
     /// What the sheets reach for each state that something designates an element
     /// to (`Designation`).
     designated: [@typeInfo(Designation).@"enum".field_names.len]Designated = @splat(.{}),
-    /// The keys of the compound around the one being read, which is on the same
-    /// element: `.menu:not(:hover)` reads the state of a `.menu` alone.
-    around: Subject = .whole,
+    /// What is known of the element of the compound being read by the one around it,
+    /// which is on the same: `.menu:not(:hover)` reads the state of a `.menu` alone,
+    /// and `:host(:hover)` that of a shadow host.
+    around: union(enum) { whole, host, keys: SubjectKeys } = .whole,
+    /// How the `:host` relates to the rule's subject whose argument is being read;
+    /// null outside of one.
+    host: ?Outer = null,
     /// `names` by their numbers, made at the first change that asks
     /// (`numbersIn`).
     numbers: ?Numbers = null,
@@ -884,17 +891,22 @@ pub const Features = struct {
         self.pseudo[@backingInt(group)] = self.pseudo[@backingInt(group)].merge(add);
     }
 
-    /// `compound`, of relation `outer`, reads `state` of the element that it matches.
-    fn noteDesignated(self: *Features, state: Designation, compound: *const selector.CompoundSelector, outer: Outer, ctx: Context) Allocator.Error!void {
+    /// `compound`, of relation `within`, reads `state` of the element that it matches.
+    fn noteDesignated(self: *Features, state: Designation, compound: *const selector.CompoundSelector, within: Outer, ctx: Context) Allocator.Error!void {
         const place = &self.designated[@backingInt(state)];
         place.read = true;
+        const outer = self.host orelse within;
         place.relation = place.relation.merge(switch (ctx) {
             .plain => relationFor(outer),
             .has => .{ .in_has = true },
             .scope => .{ .document = true },
         });
         const own = try self.subjectOf(compound);
-        try self.addSubjectTo(&place.readers, if (own == .whole) self.around else own);
+        if (own != .whole) try self.addSubjectTo(&place.readers, own) else switch (self.around) {
+            .whole => try self.addSubjectTo(&place.readers, .whole),
+            .host => place.hosts = true,
+            .keys => |keys| try self.addSubjectTo(&place.readers, .{ .keys = keys }),
+        }
         if (ctx == .plain and outer == .ancestor) try self.addSubject(&place.subjects);
     }
 
@@ -902,13 +914,18 @@ pub const Features = struct {
     /// `list`, whose compounds know the keys of the one around them.
     fn addListInside(self: *Features, compound: *const selector.CompoundSelector, list: *const selector.SelectorList, relation: Outer, ctx: Context) Allocator.Error!void {
         const around = self.around;
-        defer self.around = around;
+        const host = self.host;
+        defer {
+            self.around = around;
+            self.host = host;
+        }
         // One with a combinator has compounds of other elements.
         if (hasComplex(list)) {
             self.around = .whole;
-        } else {
-            const own = try self.subjectOf(compound);
-            if (own != .whole) self.around = own;
+            self.host = null;
+        } else switch (try self.subjectOf(compound)) {
+            .whole => {},
+            .keys => |keys| self.around = .{ .keys = keys },
         }
         try self.addList(list, relation, ctx);
     }
@@ -1036,7 +1053,17 @@ pub const Features = struct {
                     }
                 },
                 // A :host() argument: the host's shadow tree matches on it.
-                .Host => |maybe| if (maybe) |list| try self.addList(list, .ancestor, ctx),
+                .Host => |maybe| if (maybe) |list| {
+                    const around = self.around;
+                    const host = self.host;
+                    defer {
+                        self.around = around;
+                        self.host = host;
+                    }
+                    self.around = .host;
+                    self.host = relation;
+                    try self.addList(list, .ancestor, ctx);
+                },
                 else => {},
             },
             .PseudoElement => |pseudo| {
@@ -2314,7 +2341,7 @@ pub const StateReads = struct {
     /// Whether some selector may ask for the state of `node`.
     pub fn mayAsk(self: StateReads, node: *NodeBase) bool {
         const known = self.known orelse return true;
-        if (known.place.readers.whole) return true;
+        if (known.place.readers.whole or (known.place.hosts and node.is_shadow_host)) return true;
         const probe: Probe = .of(&.{&known.place.readers});
         return probe.carriedBy(node);
     }
