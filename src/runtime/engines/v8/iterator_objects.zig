@@ -150,7 +150,11 @@ pub fn IteratorObjects(comptime name: []const u8, comptime parent: ffi.IteratorI
                 return ffi.v8_FunctionCallbackInfo_SetReturnEnd(info);
             };
             const key, const value = pair.items(place.kind);
-            if (!ffi.v8_FunctionCallbackInfo_SetReturnStep(info, key, value, (Place{ .at = at, .kind = place.kind }).toNumber())) throwNoString(isolate);
+            const next_place = (Place{ .at = at, .kind = place.kind }).toNumber();
+            // A small integer is written into the field, with no handle of it.
+            const small = layout.smallInteger(next_place);
+            if (!ffi.v8_FunctionCallbackInfo_SetReturnStep(info, key, value, if (small == null) next_place else -1)) return throwNoString(isolate);
+            if (small) |number| layout.setReceiverField(info, layout.iterator_place_field, number);
         }
 
         /// forEach (3.7.9 step 2.4, 3.7.11.3, 3.7.12.6) of `this`, which `receiver` gives as long as it is an object of the interface:

@@ -18376,8 +18376,8 @@ void v8_FunctionCallbackInfo_SetReturnEnd(const FunctionCallbackInfo<Value>* inf
 }
 
 /// The result of a step of `this`, an iterator object, as the call's: `key`, or
-/// `value`, or a new Array of both, and the iterator is at `place` from here on.
-/// The two are one value when they are one item. False, and nothing set, when V8
+/// `value`, or a new Array of both, and the iterator is at `place` from here on -
+/// below zero, its caller writes that. The two are one value when they are one item. False, and nothing set, when V8
 /// makes no String of a text.
 bool v8_FunctionCallbackInfo_SetReturnStep(const FunctionCallbackInfo<Value>* info, const ListItem* key, const ListItem* value, double place) {
     Isolate* isolate = info->GetIsolate();
@@ -18391,7 +18391,7 @@ bool v8_FunctionCallbackInfo_SetReturnStep(const FunctionCallbackInfo<Value>* in
     Local<Value> stepped = key && value ? Array::New(isolate, pair, 2).As<Value>() : key ? pair[0] : pair[1];
     Local<Object> result = iteratorResult(isolate, record, stepped, false);
     if (result.IsEmpty()) return false;
-    info->This()->SetInternalField(kIteratorPlace, Number::New(isolate, place));
+    if (place >= 0) info->This()->SetInternalField(kIteratorPlace, Number::New(isolate, place));
     info->GetReturnValue().Set(result);
     return true;
 }

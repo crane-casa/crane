@@ -2519,8 +2519,8 @@ pub extern fn v8_FunctionCallbackInfo_ReadIterator(info: *const FunctionCallback
 pub extern fn v8_FunctionCallbackInfo_EndIterator(info: *const FunctionCallbackInfo) void;
 /// `{ value, done: false }` as the call's result, a step of `this`: `key`,
 /// `value`, or an Array of both - one value twice when they are one item - and
-/// `this` is at `place` from here on. False, and nothing set, for a text V8
-/// makes no String of.
+/// `this` is at `place` from here on; below zero, that is the caller's to
+/// write. False, and nothing set, for a text V8 makes no String of.
 pub extern fn v8_FunctionCallbackInfo_SetReturnStep(info: *const FunctionCallbackInfo, key: ?*const ListItem, value: ?*const ListItem, place: f64) bool;
 /// `{ value: undefined, done: true }` as the call's result, the end of a walk:
 /// a new object, a copy of the one the current realm prepared.
