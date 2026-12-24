@@ -58,7 +58,8 @@ test "evt657 r51: a Debug build refuses a frame's hold that is left before the o
 }
 
 /// Two listeners of one event, the page's and a worker's: the first marks the event, keeps it or not, and lets go of it; the second
-/// has to be given the same one. Both collect. `read`: what one that was kept is when the dispatch is long over.
+/// has to be given the same one. Both collect. `read`: what one that was kept is when the dispatch is long over. (A slot's, whose
+/// tree is a shadow tree, has no target then: DOM dispatch's "clear targets".)
 const hearing =
     \\const log = globalThis.log = [], kept = globalThis.kept = new Map(), gone = globalThis.gone = [], held = globalThis.held = [];
     \\const collect = () => TestUtils.gc();
@@ -96,7 +97,12 @@ const send =
     \\  hearOn(self, 'message', 'global', KEEP, (e) => e.data.n === 7);
     \\  addEventListener('message', () => setTimeout(async () => {
     \\    if (KEEP) log.push(read('global', 'message', self, (e) => e.data.n === 7));
-    \\    else { for (let i = 0; i < 50 && gone.some((one) => one.deref()); i++) { collect(); await new Promise((done) => setTimeout(done)); } if (gone.some((one) => one.deref())) log.push('an event of the worker stays'); }
+    \\    else {
+    \\      // What deref() gives stays to the end of the job: each look is in a job of its own, behind a collection.
+    \\      let stays = true;
+    \\      for (let i = 0; i < 50 && stays; i++) { await new Promise((done) => setTimeout(done)); collect(); stays = gone.some((one) => one.deref()); }
+    \\      if (stays) log.push('an event of the worker stays');
+    \\    }
     \\    postMessage(log.join());
     \\  }, 0));
     \\`);
@@ -142,7 +148,7 @@ fn keptByAListener() !void {
     try page.run(
         \\const seven = (e) => e.data.n === 7;
         \\log.push(read('port', 'message', held.find((one) => one instanceof MessagePort), seven), read('window', 'message', window, seven), read('worker', 'message', held[0], seven));
-        \\log.push(read('channel', 'message', held.filter((one) => one instanceof BroadcastChannel)[1], seven), read('slot', 'slotchange', held.find((one) => one instanceof Element).shadowRoot.firstChild));
+        \\log.push(read('channel', 'message', held.filter((one) => one instanceof BroadcastChannel)[1], seven), read('slot', 'slotchange', null));
         \\const want = ['channel read true', 'channel true', 'global read true', 'global true', 'port read true', 'port true', 'slot read true', 'slot true', 'window read true', 'window true', 'worker read true', 'worker true'];
         \\if (log.sort().join() !== want.join()) throw new Error(log.join());
     );
