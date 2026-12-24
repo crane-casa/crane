@@ -4408,9 +4408,12 @@ const Matcher = struct {
             const pair = &pairs[index];
             switch (pair.combinator) {
                 .Descendant => {
+                    // A style rule's class is looked up by its name: once for the walk, and not for each element that it comes to.
+                    const named: ?AskedClass = if (self.class_ids) null else .of(self, &pair.compound);
                     var ancestor = element;
                     while (true) {
                         ancestor = elementParent(ancestor) orelse return false;
+                        if (named) |*class| if (!class.mayBeOf(self, ancestor)) continue;
                         if (self.matchesEasyCompound(ancestor, &pair.compound)) break;
                     }
                     restart_index = index;
@@ -4432,6 +4435,36 @@ const Matcher = struct {
         }
         return true;
     }
+
+    /// The first class of a compound that a walk asks each element for, by
+    /// the number of its name (attribute_values.Table).
+    const AskedClass = struct {
+        table: *attribute_values.Table,
+        token: attribute_values.ValueId,
+
+        /// Null where there is no class, or its name has no record: a list of
+        /// several classes that nobody has read has none for its names yet.
+        fn of(matcher: *const Matcher, compound: *const CompoundSelector) ?AskedClass {
+            if (!matcher.reader.exists()) return null;
+            const name = for (compound.simple_selectors) |*simple| {
+                if (simple.* == .Class) break simple.Class.class_name;
+            } else return null;
+            const table = attribute_values.classTable(matcher.reader.scope) orelse return null;
+            if (!matcher.quirks) return .{ .table = table, .token = table.findForStyle(name) orelse return null };
+            var buffer: [256]u8 = undefined;
+            if (name.len > buffer.len) return null;
+            return .{ .table = table, .token = table.find(std.ascii.lowerString(buffer[0..name.len], name)) orelse return null };
+        }
+
+        /// Whether `node` has it: true too where its classes cannot be read.
+        inline fn mayBeOf(self: *const AskedClass, matcher: *const Matcher, node: *const NodeBase) bool {
+            const id = matcher.reader.classIdOf(node);
+            if (id == .empty) return false;
+            if (matcher.quirks) return self.table.hasFoldedToken(id, self.token) catch true;
+            if (id.isOneToken()) return id == self.token;
+            return self.table.hasToken(id, self.token) catch true;
+        }
+    };
 
     /// An easy compound (parser's `easyCompound`: type, `*`, class and ID
     /// selectors) against the element `node`.
