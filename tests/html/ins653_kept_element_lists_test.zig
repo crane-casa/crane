@@ -267,4 +267,9 @@ test "an element whose list was read ends as one whose list was not" {
         try testing.expectEqual(unread.nodes, read.nodes);
         try testing.expect(read.plain + 10 >= unread.plain);
     }
+    // What observes it is no list: the block that has both stays with the element, which takes its whole chain, and that ends the registration.
+    const observed = try dropped(page, "document.createElement('table')", "n.rows.length; globalThis.o ??= new MutationObserver(() => {}); o.observe(n, { childList: true })");
+    errdefer std.debug.print("observed: {d} nodes, {d} of them the plain way\n", .{ observed.nodes, observed.plain });
+    try testing.expect(observed.nodes >= 290 and observed.plain <= 10);
+    try page.expectText("(() => { const t = document.createElement('table'); t.rows.length; o.observe(t, { childList: true }); t.insertRow(-1); return [o.takeRecords().length, t.rows.length].join(); })()", "1,1");
 }
