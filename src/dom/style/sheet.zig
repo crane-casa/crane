@@ -230,7 +230,7 @@ pub const SheetRecord = struct {
             else => return self.dropEdits(),
         }
         const edits = self.edits orelse made: {
-            @import("engine.zig").sheetAboutToChange(self);
+            @import("hooks.zig").sheetAboutToChange(self);
             const made = self.allocator.create(Edits) catch return;
             made.* = .{ .from = version, .to = version };
             self.edits = made;
