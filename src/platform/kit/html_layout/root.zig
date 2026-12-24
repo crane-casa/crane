@@ -215,6 +215,13 @@ pub const DocumentLayout = struct {
         return null;
     }
 
+    /// The element that box `index` stands in the box of, past an anonymous one.
+    fn levelNode(self: *const DocumentLayout, index: box_tree.Index) u64 {
+        var at = self.tree.boxes.items[index].parent;
+        while (at != box_tree.none and self.tree.boxes.items[at].node.id == 0) at = self.tree.boxes.items[at].parent;
+        return if (at == box_tree.none) 0 else self.tree.boxes.items[at].node.id;
+    }
+
     /// How many of the last reports are looked through for one that says a
     /// change already.
     const looked_back = 4;
@@ -353,11 +360,11 @@ pub const Layout = struct {
             const index = doc.tree.of(node) orelse {
                 // The boxes of what is in a `display: contents` one stand among
                 // others, and none says whose they are.
-                if (doc.tree.contents.contains(node.id)) self.overflow(doc);
+                if (doc.tree.contents.get(node.id)) |entry| if (!self.standsIn(doc, node, entry.level)) self.overflow(doc);
                 return false;
             };
-            // (A text's box is made anew each time.)
-            if (doc.tree.get(index).node_kind != .element) return false;
+            // What stands in the box of one that went too goes with that.
+            if (self.standsIn(doc, node, doc.levelNode(index))) return false;
         }
         if (doc.reading_contents and (reason == .style or reason == .inherited)) return false;
         const single = reason == .inserted or reason == .removed;
@@ -371,6 +378,15 @@ pub const Layout = struct {
         }
         doc.reports.append(self.allocator, .{ .node = node, .reason = reason, .child = child }) catch self.overflow(doc);
         return read_again and (!single or doc.reports_overflowed);
+    }
+
+    /// Whether the box of element `level` is the one that `node` has its own in
+    /// now: that of the nearest element around it that has any.
+    fn standsIn(self: *Layout, doc: *const DocumentLayout, node: LayoutNode, level: u64) bool {
+        const src = self.source orelse return false;
+        var up = src.parent(src.context, node);
+        while (up.id != 0) : (up = src.parent(src.context, up)) if (doc.tree.of(up) != null) return up.id == level;
+        return false;
     }
 
     /// `removed` has left the document: the elements in it begin again where

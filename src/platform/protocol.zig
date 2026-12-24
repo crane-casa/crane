@@ -2465,10 +2465,11 @@ pub const InvalidationReason = enum(u8) {
     /// generation), so a renderer that keeps boxes finds the removed node's
     /// by the id it kept, never through the source.
     removed,
-    /// The node, which was taken out of the document before, went to another
-    /// one with everything in it. What changes in it there is not told here, so
-    /// what a renderer keeps of it, and of what is in it, is of no use wherever it
-    /// is by the time that this is read - it may be back where it was.
+    /// The element went to another document. What changes in it there is not
+    /// told here, so what a renderer keeps of it is of no use wherever it is by the
+    /// time that this is read - it may be back where it was. Told of each element
+    /// of what was taken out of the document, from the top, before any of them is
+    /// changed there: so what stood in the box of one that was told of is known.
     adopted,
 };
 

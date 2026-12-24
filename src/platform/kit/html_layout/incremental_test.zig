@@ -139,11 +139,18 @@ pub const Fixture = struct {
         return self.doc().tree.visits;
     }
 
-    /// `node`, which was taken out, went to another document (DOM adopt): it says
-    /// so, and nothing of what changes there while `elsewhere` is set.
+    /// `node`, which was taken out, went to another document (DOM adopt): each
+    /// element in it says so, and nothing says what changes there while
+    /// `elsewhere` is set.
     fn adopted(self: *Fixture, node: u64) void {
         self.note("adopted {d}; ", .{node});
+        self.tellAdopted(node);
+    }
+
+    fn tellAdopted(self: *Fixture, node: u64) void {
+        if (self.tree.at(node).kind != .element) return;
         _ = self.layout.invalidate(TestTree.document, .{ .id = node }, .adopted, .none);
+        for (self.tree.at(node).children.items) |child| self.tellAdopted(child);
     }
 
     /// A style change narrowed to an element: its report alone.
@@ -818,6 +825,31 @@ test "a node that went to another document and came back has the boxes of what i
         f.adopted(other);
         try testing.expectEqual(0, f.doc().reports.items.len);
     };
+}
+
+test "a row that came into what went to another document, got a child there and came back alone, in one batch, has the box of that child" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const row = try f.tree.element(body, "div", test_tree.block());
+    const away = try f.tree.element(body, "div", test_tree.block());
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    try f.start();
+    f.tree.remove(row);
+    f.removed(body, row);
+    try f.tree.insertBefore(away, row, 0);
+    f.inserted(away, row);
+    f.tree.remove(away);
+    f.removed(body, away);
+    f.adopted(away);
+    f.elsewhere = true;
+    try addRow(&f, row, 4);
+    f.elsewhere = false;
+    f.tree.remove(row);
+    try f.tree.insertBefore(body, row, after);
+    f.inserted(body, row);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 4), (try f.rect(after)).y);
 }
 
 test "insertions and removals read together: a box whose node a later report moves is never an insertion's anchor" {

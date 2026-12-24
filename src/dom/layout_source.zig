@@ -691,11 +691,15 @@ fn holdsDesignated(root: *NodeBase) bool {
     return false;
 }
 
-/// `node`, a root, went from `document_base`, which is laid out, to another document, with everything in it (`.adopted`).
-pub fn wentElsewhere(document_base: *NodeBase, node: *NodeBase) void {
+/// `root`, which is in no tree but its own, goes from `document_base`, which is laid out, to another document, with everything in it (`.adopted`).
+pub fn wentElsewhere(document_base: *NodeBase, root: *NodeBase) void {
     const document = document_base.registeredInstance() orelse return;
     const send = style_hooks.layoutChanged() orelse return;
-    _ = send(document, node.registeredInstance() orelse return, .adopted, null);
+    var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| {
+        // One that had a box has a style state (`style`). (A Text's box is no fact of this bit's.)
+        if (node.child_facts.styled) _ = send(document, node.registeredInstance() orelse continue, .adopted, null);
+    }
 }
 
 /// `changed` for a node the caller has as a NodeBase.
