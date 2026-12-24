@@ -672,8 +672,9 @@ pub fn makeConstruct(index: i32, isolate: *v8.Isolate, context: *v8.Context) ?*v
 /// instance of Window's, which inherits from EventTarget's. Blink attaches
 /// those and the document's chain (V8ContextSnapshotImpl's type_info_table);
 /// Crane's snapshot holds no document wrapper, and every other template is
-/// made on first use.
-pub const snapshot_templates = [_][:0]const u8{ "EventTarget", "Window" };
+/// made on first use. The one of a window's named properties object is between
+/// them (window_properties.zig).
+pub const snapshot_templates = [_][:0]const u8{ "EventTarget", "Window", @import("window_properties.zig").template_name };
 
 /// A restored isolate's snapshot templates (`snapshot_templates`), taken
 /// back once into its registry: the same templates its restored contexts
@@ -764,11 +765,6 @@ pub fn initializeBindings(
     // about them during snapshot creation for interface method callbacks that
     // might reference namespace types.
 
-    // Step 6: WindowProperties insertion is deferred.
-    // WindowProperties must be inserted AFTER the Window instance is created and bound
-    // to the global's internal field. This is done in context_manager.zig after Window.init().
-    // See createChildContext() for the call to window_properties.insertIntoPrototypeChain().
-
     // NOTE: Window properties as own properties on the global are registered
     // in createChildContext AFTER the Window instance is bound to the global.
     // This is necessary because the property getter/setter callbacks require
@@ -816,8 +812,6 @@ pub fn initializeBindingsWithGlobalTemplate(
 
     // Step 5: SKIP namespace registration - done at runtime via registerNamespacesGeneric()
     // (See comment in initializeBindings for explanation)
-
-    // Step 6: WindowProperties insertion is deferred (same as initializeBindings)
 }
 
 /// Initialize bindings for a specific scope context (used by snapshot generator)
@@ -858,8 +852,6 @@ pub fn initializeBindingsForScope(
 
     // Step 5: SKIP namespace registration - done at runtime via registerNamespacesGeneric()
     // (See comment in initializeBindings for explanation)
-
-    // Step 6: WindowProperties insertion is deferred (same as initializeBindings)
 }
 
 /// Initialize only core DOM interface bindings for a scope.
@@ -1221,8 +1213,6 @@ pub fn registerNamespacesGeneric(
 ///   (so `Object.getPrototypeOf(DOMException) === Function.prototype`)
 ///
 /// Only the prototype-side inherits from Error, not the class-side.
-///
-/// After setting up inheritance, we make the prototype immutable per WebIDL §3.7.1.
 fn setupDOMExceptionInheritance(
     isolate: *v8.Isolate,
     context: *v8.Context,
@@ -1256,12 +1246,6 @@ fn setupDOMExceptionInheritance(
     // Per WebIDL spec and WPT tests, the class-side inheritance should remain Function.prototype
     // See: DOMException-custom-bindings.any.js "does not inherit from Error: class-side"
     // The test expects: Object.getPrototypeOf(DOMException) === Function.prototype
-
-    // NOTE: Unlike other interfaces, we cannot make DOMException.prototype immutable after
-    // setting up Error inheritance because V8's SetImmutableProto is only available on
-    // ObjectTemplate, not Object. The prototype template was created without SetImmutableProto
-    // specifically to allow this Error inheritance setup. This is acceptable per WebIDL spec
-    // which only requires the prototype chain to be correct, not necessarily immutable.
 }
 
 /// Set up constructor inheritance chain after all constructors are registered

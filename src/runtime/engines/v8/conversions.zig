@@ -1187,6 +1187,128 @@ fn byteStringSequenceFrom(allocator: std.mem.Allocator, isolate: *v8.Isolate, co
     return sequenceFromIterable(runtime.ByteString, allocator, isolate, context, value, iteration, fromV8ByteString);
 }
 
+/// An agent's room for what `plainPairs` reads: one read's, until the next.
+pub const PairsRoom = struct {
+    reads: [most]v8.PairRead,
+    text: [2048]u8,
+    /// A sequence's pairs, or a record's: as entries of whichever record type was asked for.
+    pairs: [most]Pair,
+    /// The sequence of them.
+    items: [most][]const []const u8,
+
+    /// More of them, or more text, is read one by one.
+    const most = 32;
+    const Pair = [2][]const u8;
+
+    inline fn textAt(self: *const PairsRoom, at: u32, length: u32) []const u8 {
+        return self.text[at..][0..length];
+    }
+};
+
+/// What `plainPairs` reads: a call's argument, or a value.
+const PairsSource = union(enum) {
+    argument: struct { info: *const v8.FunctionCallbackInfo, index: c_int },
+    value: *v8.Value,
+};
+
+/// What the union type `Union` (`pairsMembers`) is of a plain object, its record, or of a plain array of pairs, its sequence (WebIDL 3.2.25 step 11):
+/// read in one go, with no step that a page can see (v8_wrapper.cpp "PAIRS OF TEXTS"). Each text is of ASCII, so it is a ByteString's bytes and a
+/// USVString's alike. LENT: the agent's room's, until its next such read. Null for any other value, whose steps are the caller's to take.
+fn plainPairs(comptime Union: type, isolate: *v8.Isolate, source: PairsSource) ?Union {
+    const members = comptime pairsMembers(Union).?;
+    const storage = @import("isolate_templates.zig").getTemplateStorage(isolate) orelse return null;
+    const room = storage.pairs orelse firstPairs(storage) orelse return null;
+    var listed: bool = undefined;
+    const count = switch (source) {
+        .argument => |argument| v8.v8_FunctionCallbackInfo_ReadPairs(argument.info, argument.index, &room.text, room.text.len, &room.reads, room.reads.len, &listed),
+        .value => |value| v8.v8_Value_ReadPairs(isolate, value, &room.text, room.text.len, &room.reads, room.reads.len, &listed),
+    };
+    if (count < 0) return null;
+    const reads = room.reads[0..@intCast(count)];
+    const pairs = room.pairs[0..reads.len];
+    if (listed) {
+        const items = room.items[0..reads.len];
+        for (items, pairs, reads) |*item, *pair, read| {
+            pair.* = .{ room.textAt(read.name, read.name_length), room.textAt(read.value, read.value_length) };
+            item.* = pair;
+        }
+        return @unionInit(Union, members.sequence, items);
+    }
+    const Entry = std.meta.Elem(@FieldType(Union, members.record));
+    comptime std.debug.assert(@sizeOf(Entry) == @sizeOf(PairsRoom.Pair) and @alignOf(Entry) == @alignOf(PairsRoom.Pair));
+    const entries = @as([*]Entry, @ptrCast(pairs.ptr))[0..reads.len];
+    for (entries, reads) |*entry, read| entry.* = .{ .key = room.textAt(read.name, read.name_length), .value = room.textAt(read.value, read.value_length) };
+    return @unionInit(Union, members.record, entries);
+}
+
+noinline fn firstPairs(storage: *@import("isolate_templates.zig").IsolateTemplates) ?*PairsRoom {
+    storage.pairs = storage.allocator.create(PairsRoom) catch null;
+    return storage.pairs;
+}
+
+/// The members of the union type `Union` that an Object can be, by their names, when they are a sequence of sequences of texts and a record of texts:
+/// HeadersInit's, and those of what URLSearchParams takes. Null for any other type.
+fn pairsMembers(comptime Union: type) ?struct { sequence: []const u8, record: []const u8 } {
+    comptime {
+        if (@typeInfo(Union) != .@"union") return null;
+        var sequence: ?[]const u8 = null;
+        var record: ?[]const u8 = null;
+        for (@typeInfo(Union).@"union".field_names) |name| {
+            const Field = @FieldType(Union, name);
+            if (Field == []const []const []const u8) {
+                sequence = name;
+            } else if (@typeInfo(Field) == .pointer and @typeInfo(Field).pointer.size == .slice and interface_mod.isRecordEntryType(@typeInfo(Field).pointer.child)) {
+                const Entry = @typeInfo(Field).pointer.child;
+                if (@FieldType(Entry, "key") != []const u8 or @FieldType(Entry, "value") != []const u8) return null;
+                record = name;
+            } else if (Field != []const u8) return null;
+        }
+        return .{ .sequence = sequence orelse return null, .record = record orelse return null };
+    }
+}
+
+/// Whether the parameter type `Union` takes pairs of texts (`pairsMembers`).
+pub fn takesPairs(comptime Union: type) bool {
+    return comptime pairsMembers(Union) != null;
+}
+
+/// Argument `index` of the call `info` for the parameter type `Union`, which `takesPairs`: its pairs, LENT (`plainPairs`), or null.
+pub fn pairsArgument(comptime Union: type, info: *const v8.FunctionCallbackInfo, index: c_int) ?Union {
+    return plainPairs(Union, v8.v8_layout.isolateOf(info), .{ .argument = .{ .info = info, .index = index } });
+}
+
+/// `lent`, what `plainPairs` read or a part of it, as the conversion's caller frees it (`interface.freeConvertedArg`). OWNED.
+fn ownedPairs(comptime T: type, allocator: std.mem.Allocator, lent: T) error{OutOfMemory}!T {
+    if (T == []const u8) return allocator.dupe(u8, lent);
+    switch (@typeInfo(T)) {
+        // The union, by the member that it is.
+        .@"union" => switch (lent) {
+            inline else => |of, member| return @unionInit(T, @tagName(member), try ownedPairs(@TypeOf(of), allocator, of)),
+        },
+        // An entry of the record.
+        .@"struct" => {
+            const key = try allocator.dupe(u8, lent.key);
+            errdefer allocator.free(key);
+            return .{ .key = key, .value = try allocator.dupe(u8, lent.value) };
+        },
+        // The entries, the pairs, or the two texts of one.
+        else => {
+            const Item = std.meta.Elem(T);
+            const items = try allocator.alloc(Item, lent.len);
+            var made: usize = 0;
+            errdefer {
+                for (items[0..made]) |item| interface_mod.freeConvertedArg(Item, allocator, item);
+                allocator.free(items);
+            }
+            for (items, lent) |*item, of| {
+                item.* = try ownedPairs(Item, allocator, of);
+                made += 1;
+            }
+            return items;
+        },
+    }
+}
+
 /// The record arm's entry type, as codegen emits HeadersInit.
 const HeadersRecordEntry = std.meta.Elem(@FieldType(typedefs.HeadersInit, "byte_string_byte_string_record"));
 
@@ -1379,6 +1501,8 @@ fn convertHeadersInit(
 ) ConversionError!typedefs.HeadersInit {
     // Steps 11 and 19: only an Object can be either member.
     if (!v8.v8_Value_IsObject(value)) return ConversionError.TypeError;
+    // All of it at once, where no step can be told from outside.
+    if (plainPairs(typedefs.HeadersInit, isolate, .{ .value = value })) |lent| return ownedPairs(typedefs.HeadersInit, allocator, lent);
     // 11.2. If types includes a sequence type, then
     //    1. Let method be ? GetMethod(V, %Symbol.iterator%).
     //    2. If method is not undefined, return the result of creating a

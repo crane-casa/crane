@@ -297,8 +297,9 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: the iterator objects whose fields a step asked the C++ API
     /// for (iterator_objects.zig).
     iterator_api_reads: DebugCount = debug_zero,
-    /// GitHub #621: callback arguments read where the call's frame keeps them
-    /// (interface.zig frameCallback), and the callbacks kept as a script
+    /// GitHub #621: callback arguments, and the objects that a setter of `any`
+    /// is given, read where the call's frame keeps them (interface.zig
+    /// frameCallback, frameObject), and the callbacks kept as a script
     /// function of their own realm, with no walk of the stack for the
     /// incumbent (protocol_callbacks.callbackContext).
     callback_frame_reads: DebugCount = debug_zero,
@@ -478,12 +479,6 @@ pub const AgentRecord = struct {
     /// it, before the isolate is disposed (lane wr1 batch 2, the integrator's
     /// decision (A)).
     own_deferred_teardown: ?*runtime.gc.DeferredTeardown = null,
-    /// The WindowProperties named properties object's template
-    /// (window_properties.zig): this isolate's, made by its first window
-    /// realm and reused by every later one, as Blink keeps its templates in
-    /// V8PerIsolateData; disposed by the agent's end. Read and written on
-    /// the agent's own thread only.
-    window_properties_template: ?*ffi.FunctionTemplate = null,
     /// The agent's live ObservableArray states (observable_array.Registry):
     /// made by its first array, on the agent's thread; freed by its end.
     observable_arrays: ?*observable_array.Registry = null,
@@ -1490,7 +1485,6 @@ pub fn endAgent(agent: *Agent) void {
     const allocator = if (record) |r| r.allocator else allocatorOf(isolate);
     const shadow_realms = if (record) |r| r.shadow_realms else null;
     const pattern_matcher = if (record) |r| r.pattern_matcher else null;
-    const window_properties = if (record) |r| r.window_properties_template else null;
     const deferred_teardown = if (record) |r| r.deferred_teardown else null;
     const own_deferred_teardown = if (record) |r| r.own_deferred_teardown else null;
     const observable_arrays = if (record) |r| r.observable_arrays else null;
@@ -1558,8 +1552,6 @@ pub fn endAgent(agent: *Agent) void {
     // Its utility context and compiled patterns: handles of this isolate,
     // released before it is disposed.
     ffi.v8_PatternMatcher_Delete(pattern_matcher);
-    // Its WindowProperties template: a handle of this isolate too.
-    if (window_properties) |template| ffi.v8_FunctionTemplate_Dispose(template);
     // The deferred teardown queue: each realm's end drained its own (they end
     // before their agent), and what the counts queued after - a holder a
     // realm's coordinated teardown released (refcount step 7) - goes now, so

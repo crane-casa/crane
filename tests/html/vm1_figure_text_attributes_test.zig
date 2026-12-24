@@ -72,12 +72,13 @@ fn textIsCounted() !void {
     try expectBytes("1,000 comments of 100 bytes over 1,000 of 8", count * 112, comments - short_comments);
 
     // Every change of the data moves the figure by the blocks' difference:
-    // 300 bytes are a block of 304, 320 one of 320, 5 none.
+    // 300 bytes, and the count of those that have them, are a block of
+    // 304, 320 one of 336, 5 none.
     const at_long = live(page);
     try page.run("for (const t of b) t.data = 'y'.repeat(300); 0;");
     try expectBytes("the texts set to 300 bytes", at_long + count * (304 - 112), live(page));
     try page.run("for (const t of b) t.appendData('z'.repeat(20)); 0;");
-    try expectBytes("20 bytes appended", at_long + count * (320 - 112), live(page));
+    try expectBytes("20 bytes appended", at_long + count * (336 - 112), live(page));
     try page.run("for (const t of b) t.deleteData(0, 315); 0;");
     try expectBytes("the texts cut to 5 bytes", at_long - count * 112, live(page));
     try page.run("for (const t of b) t.data = 'x'.repeat(100); 0;");

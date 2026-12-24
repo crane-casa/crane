@@ -877,8 +877,11 @@ test "every built-in platform lays out through the source it is handed: the HTML
     had[0] = first;
     var layouts: usize = 1;
     inline for (.{ .style, .text, .tree, .attribute }) |reason| {
-        // A text's data is reported of the text: one with no box here.
-        platform.adapter.invalidateLayout(browser, document, if (reason == .text) .{ .id = 3 } else root, reason, .none);
+        // A text's data is reported of the text: one with no box here. A
+        // child list, or a text, that is read again anyway need be reported no
+        // more until it is (GitHub #1125).
+        const read_again = platform.adapter.invalidateLayout(browser, document, if (reason == .text) .{ .id = 3 } else root, reason, .none);
+        if (reason == .text or reason == .tree) try testing.expect(read_again);
         try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
         try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
         try testing.expect(platform.adapter.layoutBox(browser, document, root) != null);
@@ -887,7 +890,15 @@ test "every built-in platform lays out through the source it is handed: the HTML
         had[layouts] = number;
         layouts += 1;
     }
-    platform.adapter.invalidateLayout(browser, document, root, .attribute, .none);
+    // A list's one change is laid out by itself, and from its second on the
+    // list is read whole; after a read it is another list's first again.
+    for (0..2) |_| {
+        try testing.expect(!platform.adapter.invalidateLayout(browser, document, root, .inserted, .{ .id = 3 }));
+        try testing.expect(platform.adapter.invalidateLayout(browser, document, root, .removed, .{ .id = 3 }));
+        try testing.expect(platform.adapter.invalidateLayout(browser, document, root, .inserted, .{ .id = 3 }));
+        try testing.expect(platform.adapter.layoutBox(browser, document, root) != null);
+    }
+    _ = platform.adapter.invalidateLayout(browser, document, root, .attribute, .none);
     // The document's end: its layout goes; a later read lays out afresh.
     platform.adapter.discardLayout(browser, document);
     try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));

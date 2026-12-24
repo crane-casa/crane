@@ -1810,7 +1810,7 @@ fn generateInterfaceFile(
     try writer.writeDirectConstructor(w, impl_name, interface.name, own_constructors.items, &@import("direct_members.zig").constructors);
     try writer.writeConstructsPlainly(w, interface.name, own_constructors.items, &@import("direct_members.zig").plain_constructors);
     try writer.writeStateless(w, interface.name, own_constructors.items, own_attrs.items, interface.inheritance != null, &@import("direct_members.zig").stateless);
-    try writer.writeNumbers(w, interface.name, own_constructors.items, &@import("direct_members.zig").of_numbers);
+    try writer.writeNumbers(w, impl_name, interface.name, own_constructors.items, own_ops.items, &@import("direct_members.zig").of_numbers, &@import("direct_members.zig").number_operations);
 
     // Generate State struct from OWN attributes only (preserving WebIDL casing and types)
     // State includes only this interface's own attributes
@@ -4112,6 +4112,7 @@ pub fn generateNamespace(
         }
         any_direct = true;
         try w.print("    pub const direct_{s} = {s}_impl.direct_{s};\n", .{ entry.member, namespace.name, entry.member });
+        if (entry.second_overload) try w.print("    pub const direct_{s}__1 = {s}_impl.direct_{s}__1;\n", .{ entry.member, namespace.name, entry.member });
     }
 
     try w.writeAll("};\n");

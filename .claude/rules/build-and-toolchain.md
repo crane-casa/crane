@@ -113,22 +113,27 @@ Switch to 0.17.1 when it ships.
   an `xcrun` shim on PATH: Zig asks `xcrun --sdk macosx --show-sdk-path`, and
   `/tmp/sdkshim` broke the build twice by answering it with the wrong SDK.
 
-### A lane's plain debug builds run on x86-64 Linux
+### A lane's tests run where there is room, without debug information
 
 The compiler's fast back end is for x86-64 Linux; on arm64 Linux and on macOS a
-debug program goes through LLVM. The hosts' own records of 2026-12-23, for the
-one program `tests-html`:
+debug program goes through LLVM, which spends nine tenths of its time on the
+debug information. So a test program is built without it there
+(`-Dstrip-tests`, which the hosts' own `zig` adds by itself since 2026-12-24).
+The hosts' records of December 23 and 24, for the one program `tests-html`:
 
-| Where | Time | Memory |
+| Where | With debug information | Without |
 |---|---|---|
-| x86-64 Linux | 77 seconds | 6 GB |
-| a Mac | 15 minutes | 18 GB |
-| arm64 Linux | 22 minutes | 24 GB |
+| x86-64 Linux | 77 seconds, 6 GB | the same time, 3 GB |
+| a Mac | 11 to 19 minutes, 18 GB | 83 to 154 seconds, 4 to 9 GB |
+| arm64 Linux | 21 to 26 minutes, 23 GB | 141 to 154 seconds, 12 GB |
 
-- `crane-remote.sh` refuses a lane's plain debug build (`zig build test`,
-  `test-launch`, `test-verify`, `crane-check`, `lints`) on macOS and arm64
-  Linux. `CRANE_OWN_OS=1` before the command is for what only that system can
-  show: its own code changed, or a failure was seen there.
+- `crane-remote.sh` sends a lane's test job to x86-64 Linux where a slot is free
+  and the load allows it, then to arm64 Linux, then to a Mac. What counts for a
+  hand-in is still one run on x86-64 Linux, or the batch's own whole run.
+- A failing test still says its name, its seed and its message. For its line
+  numbers build its one file: `zig build test-launch -Dtest-file=<file>`, on
+  x86-64 Linux only. `CRANE_OWN_OS=1` before a command holds it on the system
+  that it names: its own code changed, or a failure was seen there.
 - A batch runs everything on macOS, and under the thread checks, once for all
   its members. A lane needs neither for its hand-in.
 - Release programs, thread-checked builds and measurements cost LLVM's price

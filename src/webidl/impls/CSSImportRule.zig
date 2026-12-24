@@ -4,7 +4,6 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
-const engine = @import("engine");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const webidl = @import("webidl");
@@ -47,25 +46,11 @@ pub fn get_media(instance: *runtime.Instance) anyerror!*runtime.Instance {
 }
 
 /// Getter for styleSheet: "the associated CSS style sheet, if any, or null
-/// otherwise" - the sheet the loader fetched for the rule, which this rule's
-/// object keeps.
+/// otherwise" - the sheet the loader fetched for the rule, whose object lives
+/// together with this one (dom.style.objects.traceSheet).
 pub fn get_styleSheet(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     const import = importOf(instance) orelse return null;
-    const child = import.child orelse return null;
-    const made_now = child.object.get() == null;
-    const sheet = try dom.style.objects.sheetObject(child, instance.ctx);
-    engine.traceChildChecked(instance, sheet, dom.style.objects.slots.style_sheet) catch |err| {
-        // The rule's edge to the sheet's object could not be drawn (its wrap
-        // ran out of memory; engine.traceChildChecked leaves it unwrapped). A
-        // sheet object made in this call goes whole: its record names it only
-        // weakly (dom.style.objects' ObjectLink) and an imported sheet has no
-        // owner node to keep it, so nothing else would free it (lane
-        // keptchild1, queue 116). gc.releaseFreshResult leaves one a wrapper
-        // reaches.
-        if (made_now) runtime.gc.releaseFreshResult(sheet);
-        return err;
-    };
-    return sheet;
+    return try dom.style.objects.sheetObject(import.child orelse return null, instance.ctx);
 }
 
 /// Getter for layerName: "the layer name declared in the at-rule itself,

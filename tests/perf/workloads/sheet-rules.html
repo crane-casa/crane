@@ -51,4 +51,10 @@ perf.add('style.rule-insert-read', {
   run(n) { const s = lane.sheet, e = lane.host; let k = 0; for (let i = 0; i < n; i++) { s.insertRule(rules[i & 7], 1000); k += getComputedStyle(e).display.length; s.deleteRule(1000); } this.sink = k; },
   teardown() { lane.host.className = ''; },
 });
+// What a tool does that copies a page's styles or looks for the rules that an element uses: it goes over all of them.
+perf.add('style.rules-read', {
+  ops: 10,
+  setup() { sheet(); },
+  run(n) { let k = 0; for (let i = 0; i < n; i++) for (const rule of lane.sheet.cssRules) k += rule.selectorText.length + rule.style.length; this.sink = k; },
+});
 </script>

@@ -41,9 +41,9 @@ test "node650: the names a document prepares elements of are those whose State a
     }
     // Every element with nothing of its own, and those with a [SameObject] child not made yet (an anchor's relList) or a
     // state made on first use, in the State (a table's rows) or a block of its own (a button's validity). Of a control, an
-    // image, a style element and a template that is what was done to it: none has a value, a load, a sheet or contents before
-    // (GitHub #963).
-    inline for (.{ "input", "textarea", "option", "optgroup", "form", "fieldset", "output", "meter", "progress", "img", "source", "canvas", "template", "style", "meta", "base", "details", "dialog", "area" }) |name| {
+    // image, a style element, a link, a script and a template that is what was done to it: none has a value, a load, a sheet or contents
+    // before (GitHub #963). A slot has its state from the start, with nothing in it: the same words for each.
+    inline for (.{ "slot", "link", "script", "frameset", "input", "textarea", "option", "optgroup", "form", "fieldset", "output", "meter", "progress", "img", "source", "canvas", "template", "style", "meta", "base", "details", "dialog", "area" }) |name| {
         errdefer std.debug.print("not prepared: {s}\n", .{name});
         try testing.expect(comptime plainInterface(name) != null);
     }
@@ -51,7 +51,7 @@ test "node650: the names a document prepares elements of are those whose State a
         try testing.expect(comptime plainInterface(name) != null);
     }
     // And none with an arena, a navigable or a state of its own from the start, nor one a document has one of.
-    inline for (.{ "html", "head", "body", "title", "script", "link", "iframe", "video", "audio", "object", "embed", "track" }) |name| {
+    inline for (.{ "html", "head", "body", "title", "iframe", "frame", "video", "audio", "object", "embed", "track" }) |name| {
         try testing.expect(comptime plainInterface(name) == null);
     }
     try testing.expect(prepared >= 100);

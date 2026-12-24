@@ -104,7 +104,9 @@ Each workload is a fixed number of operations (`ops`) timed in the page with
 the harness keeps running them until both are met, and the end mark says how many ran and for
 how long). The journal keeps every sample; the report compares the median sample divided by `ops`
 (time per operation). The operations are the same in every engine. Where a gc_bench row runs the
-same statement, the workload says so: that is its browser equivalent.
+same statement, the workload says so: that is its browser equivalent. A new workload takes a line in
+`tests/perf/suite.json`, one in a table below, and one in `tools/perf_bench/words.zig`: what it does in
+plain words, by which /performance/ names it (`perf_bench check-suite` asks for them).
 
 **Why the warm-up has a floor in time** (GitHub #76; lane netthread1's probe, 2026-12-02,
 `wpt-results/lanes/netthread1-q115/probe/analysis.txt`; [ruling netthread1-10]). Each timed
@@ -253,6 +255,8 @@ touched: both its sides run the harness of one tree.
 | `dom.text-content-used` | `dom.text-content` in that page | |
 | `dom.setter-loop-used` | `el.id = ...` in that page, of an element in the document | |
 | `dom.set-get-attribute-used` | `setAttribute` then `getAttribute` in that page, of an element in the document | |
+| `dom.insert-remove-icons`, `dom.set-get-attribute-icons` | `dom.insert-remove` and `dom.set-get-attribute` in a page that draws a hundred icons with `<svg><use href="#name"></use></svg>`, from a sheet of twenty symbols, none of which the changes touch (`workloads/icon-page.html`, GitHub #1140): the bar is the clean rows' | |
+| `dom.insert-ids-icons` | rows with an ID of their own put into a list of that page and taken out | |
 | `dom.append-node` | `append(node)` of one element, and its `remove()` (this and the eleven below: `workloads/insertion-forms.html`, GitHub #653) | |
 | `dom.before-replace` | `before(node)`, `replaceWith(node)` and `remove()` | |
 | `dom.replace-children` | `replaceChildren` with one node, with another in its place, and with none | |
@@ -271,6 +275,10 @@ touched: both its sides run the harness of one tree.
 | `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
 | `dom.find-all` | `querySelectorAll('*')` below an element that has 2,000 | |
 | `dom.find-remove-each` | `querySelectorAll()` that finds 1,000 elements, `remove()` of each, and `appendChild()` to put them back | |
+| `dom.live-class-each` | `className =` of each element of a `getElementsByClassName()` of 200, in a page of 2,200, with the list's `length` read before each: another class than the list's comes and goes (this and the three below: `workloads/live-lists.html`, GitHub #1112) | |
+| `dom.live-tag-each` | the same for a `getElementsByTagName('a')`, and `href =` | |
+| `dom.live-name-each` | the same for a `getElementsByName()`, and `title =` | |
+| `dom.live-first` | an element put in that page or taken out, and `document.getElementsByTagName('a')[0]` | |
 | `query.few-none`, `query.few-two`, `query.few-mixed` | `querySelectorAll()` on an element with ten below it that finds none, two and three (this and the two below: `workloads/query-few.html`) | |
 | `query.few-by-id` | `document.querySelectorAll('#last')` in the same page | |
 | `query.few-read` | the same search with three finds, and `list[i].nodeType` of each | |
@@ -402,6 +410,10 @@ touched: both its sides run the harness of one tree.
 | `style.geometry-read-defined-3000` | a custom element appended and then defined (its upgrade makes it `:defined`, which `:not(:defined)` reads), then `clientHeight`, over 3,000 elements: a dynamic state change reaches its readers, not the document (lane stylerecalc1 batch 7, cause C) | |
 | `style.geometry-read-has-ancestor-toggle-3000` | `.flag` toggled on a byline span under `.section:has(.flag) .title`, then `clientHeight`, over 3,000 elements: the restyle of `-ancestor-toggle-3000`, with every title's match asking the section's `:has(.flag)` - one walk of its argument per style update, not one per title (lane has1, 2026-12-18, GitHub #622; last on the page) | |
 | `style.computed-read-toggle` | the same class change, then `getComputedStyle(card).display` of another card over 3,000 elements: one lineage resolved | |
+| `style.site-first` | the first style of each of the 2,328 elements of a page made after eight public pages and their sheets (`workloads/style-site.html`, which has their counts and its own; GitHub #731, #1086): the page is put in anew, then the color of every rendered element is read | |
+| `style.site-theme` | the same page's other theme: a class of the root on which every color hangs is toggled, then the color of every rendered element is read | |
+| `style.site-menu` | a menu of that page opens or closes: a class of one element is toggled, then the style of its link, of what it holds and of the next menu's link is read | |
+| `style.site-insert` | an item of seven elements with eight generated classes each comes into that page's list and goes, and its elements' colors are read: the sheet has a third of those classes again for four widths of the window, two of which do not match (GitHub #327) | |
 | `style.custom-shared-3000` | a custom property on the root changed, then `clientHeight`, over 3,000 elements that each run the cascade (a style attribute of their own) under a `*` rule of 50 custom properties, 20 through `var()`: the custom-property store cache's hit row (lane cprop1, 2026-12-13, GitHub #426) | |
 | `style.custom-unique-3000` | the same change over 1,500 parents that each declare a custom property of their own, each with a child whose custom properties read it: every child's lookup misses and enters, past the cache's 512-entry cap - its all-miss row | |
 | `style.custom-one` | one parent's custom property changed, then its child's `clientHeight`: one miss and one entry per op, the cache's smallest unit | |
@@ -411,6 +423,7 @@ touched: both its sides run the harness of one tree.
 | `style.rule-insert-nested` | the same with four rules that have rules in them | |
 | `style.rule-change` | `rule.style.color =` of one of the 1,000, two values in turn | |
 | `style.rule-insert-read` | the rule of `style.rule-insert`, an element's `getComputedStyle().display`, and the rule's end: the sheet's index is made again at each | |
+| `style.rules-read` | `selectorText` and `style.length` of each of the 1,000 rules, as a tool reads a page's styles (GitHub #621) | |
 | `style.sheet-text` | `new CSSStyleSheet()`, `replaceSync()` of a text of three rules and `cssRules.length`: the parser of every `<style>` and `<link>` (GitHub #1042) | |
 | `style.sheet-text-1000` | the same with 1,000 rules as three widely used sheets have them, two of five in an `@media`: the parse of 62 KB | |
 | `style.adopted-set` | `document.adoptedStyleSheets =` one of two 4-sheet arrays, in turn: the observable array attribute's setter (the sequence conversion, then set the length to 0 and the set steps per sheet; lanes hleakcss1 and oarray2, 2026-11-29) | |
@@ -2702,24 +2715,32 @@ important things people will give a fuck about"): one line over each chart, whic
    - **where Crane is behind Chrome**: how many tests of how many, and the eight widest gaps, the numbers of one call in
      one unit for both sides;
    - **every test**: a row each in one unit, a bar in each cell, and in words why a browser has no figure ("not run",
-     "timed out"). The tests that all of them finished come first. The page's script finds a test by its name, and shows
-     only those where Crane is behind Chrome.
+     "timed out"). The tests that all of them finished come first. A pointer on a test's name reads its plain words; the
+     page's script finds a test by either, and shows only those where Crane is behind Chrome.
 3. **What changed since the build before** (`biggestChanges`): up to four tests each way, one call's instructions before
    and now. Only tests whose two sides ran the same ops, whose runs spread under 10% (`report.noisy_spread`), whose run
    retires 15 M instructions or more (`change_floor_instructions`: the harness's own mark-to-mark is about 1.44 M,
    overhead.empty) and that moved 1% or more. The numbers before are of the build that ran beside Crane, so they carry a
    round's name only where a round timed that build: round 26L's ran beside a build made two days after 25L's.
 4. **Safari's latest week**, on a Mac beside that day's Crane: the four totals over the tests both finished.
-5. **How it is measured**: the runs, the machine (its CPU, cores, OS, never its name), what each figure is; behind
-   summaries, what each browser did not finish, and the engines with version, build and flags.
+5. **How it is measured**: how often each test ran, the machine (its CPU, cores, OS, never its name), what each figure
+   is; behind summaries, what each browser did not finish, and the engines with version, build and flags. Crane's runs
+   and the others' are two numbers where they differ (`runsText`): a daily round of Crane alone takes five runs, one
+   that times the other browsers too takes three, and their rows stand from there.
 
 **A browser's rows stand until it is timed again.** A daily round times only Crane while a browser's version and the
 tests stay what they were ("The daily Linux report", below), so each browser's figures come from the latest round it ran
 in (`Rows.standing`, `report.zig` `Model.standing`), and the page says from when they are. A browser that finished
 nothing is left out of the charts, so that it does not empty them for the others, and is named behind the summary.
 
-**The words for single tests** in 2 and 3 are `tools/perf_bench/words.zig`; a test without any stands under its name.
-`check-suite` holds the table to the suite, so a test cannot be renamed and leave its words behind.
+**Every test has plain words**, `tools/perf_bench/words.zig`: they head it in the lists of 2 and 3 and stand behind its
+name in the table. The lists change with each round, so words for the tests of one day's lists are no answer: on the
+page's first day six of its eight changes stood under bare names (GitHub #1161). `check-suite` names a test or a page
+that has none, and words whose test is gone. A test that is another's work in another page (`-small`, `-large`, `-used`)
+has the other's words and the page's, and needs no line.
+
+**A figure above zero never reads as zero** (`num`): one below one has the places that its first digit needs. Reading
+`document` takes a quarter of a nanosecond a call, and the page's first table said 0 ns.
 
 **The head and the picture** say the first two charts in numbers: the description (the daily job sends it as the round's
 line), the texts of the picture, and the picture itself (1200x630, `card.zig` `renderBars`, `card/README.md`), whose

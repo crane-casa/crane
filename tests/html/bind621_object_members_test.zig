@@ -45,6 +45,9 @@ const objects =
     \\  observer.disconnect();
     \\  el.removeAttribute('data-seen');
     \\}
+    \\globalThis.sheet = new CSSStyleSheet(); sheet.replaceSync('.a { color: red } @media all { .b { top: 0 } .c { left: 0 } }');
+    \\globalThis.rules = sheet.cssRules; globalThis.rule = rules[0]; globalThis.group = rules[1]; globalThis.inGroup = group.cssRules[0]; globalThis.ruleStyle = rule.style;
+    \\rule.selectorText + rule.selectorText;
     \\// A collection's first read after a change of its document fills it.
     \\globalThis.made = coll.length + tags.length;
     \\// The text an event's or a record's type is given back as is kept the second time it is asked for.
@@ -114,6 +117,17 @@ const direct_members = [_][]const u8{
     "if (iterator.root === el) k++;",
     "if (iterator.referenceNode === el) k++;",
     "if (iterator.pointerBeforeReferenceNode) k++;",
+    // A style sheet's rules, and the objects that are there of them.
+    "if (rules.length === 2) k++;",
+    "if (rules.item(0) === rule) k++;",
+    "if (rules.item(2) === null) k++;",
+    "if (rules[1] === group) k++;",
+    "if (rule.type === 1) k++;",
+    "if (rule.parentRule === null) k++;",
+    "if (inGroup.parentRule === group) k++;",
+    "if (inGroup.parentStyleSheet === sheet) k++;",
+    "if (rule.selectorText === '.a') k++;",
+    "if (rule.style === ruleStyle) k++;",
     // [SameObject], kept by a node, an element and an object that is neither.
     "if (el.childNodes === kids) k++;",
     "if (el.classList === classes) k++;",
@@ -154,6 +168,9 @@ const generic_calls = [_][]const u8{
     "try { get(MutationRecord.prototype, 'target').call(event); } catch (e) { k++; }",
     "try { get(TreeWalker.prototype, 'root').call(iterator); } catch (e) { k++; }",
     "try { get(NodeIterator.prototype, 'root').call(el); } catch (e) { k++; }",
+    "try { get(CSSRule.prototype, 'type').call(sheet); } catch (e) { k++; }",
+    "try { get(CSSStyleRule.prototype, 'style').call(group); } catch (e) { k++; }",
+    "if (rules[2] === undefined) k++;",
     "try { kids.item(); } catch (e) { k++; }",
     "if (kids.item('0') === span) k++;",
     "if (kids.item(4294967296) === span) k++;",
@@ -175,6 +192,22 @@ test "a call an object's direct member does not know never counts" {
         errdefer std.debug.print("call: {s}\n", .{body});
         try fixture.expectOk(comptime loopOf(body));
         try testing.expectEqual(before, try fixture.counter("direct_member_calls"));
+    }
+}
+
+test "a rule's object and that of its declarations are made for the read that asks for them" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(objects);
+    const read = comptime loopOf("if (rules[i].style.length === 1) k++;");
+    for (0..2) |_| {
+        try fixture.expectOk("sheet = new CSSStyleSheet(); sheet.replaceSync('.x { top: 0 }'.repeat(100)); rules = sheet.cssRules; rules.length === 100 ? 'ok' : 'rules'");
+        const direct = try fixture.answeredAtOnce();
+        const wraps = try fixture.counter("plain_object_wraps");
+        try fixture.expectOk(read);
+        try testing.expect(try fixture.answeredAtOnce() - direct >= 200);
+        try testing.expect(try fixture.counter("plain_object_wraps") - wraps >= 200);
     }
 }
 

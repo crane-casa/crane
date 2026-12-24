@@ -51,6 +51,7 @@ const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const value_operations = @import("value_operations.zig");
 const dom = @import("dom");
+const runtime = @import("runtime");
 const CallText = dom.CallText;
 const Short = CallText.Short;
 
@@ -77,14 +78,19 @@ comptime {
 pub const StringCaches = struct {
     arguments: Arguments = .{},
     results: Results,
+    /// What the texts of `arguments` hold their blocks by (dom.CallText `block`): the agent's heap and its Browser's figure.
+    keeper: CallText.Keeper,
 
-    fn create(isolate: *Isolate, allocator: std.mem.Allocator) ?*StringCaches {
+    /// `memory`: the figure of the agent's Browser; null for an agent that has none, whose texts hold nothing.
+    fn create(isolate: *Isolate, allocator: std.mem.Allocator, memory: ?*runtime.gc.ExternalMemory) ?*StringCaches {
         const caches = allocator.create(StringCaches) catch return null;
         const kept = ffi.v8_ResultStrings_New() orelse {
             allocator.destroy(caches);
             return null;
         };
-        caches.* = .{ .results = .{ .strings = kept } };
+        caches.* = .{ .results = .{ .strings = kept }, .keeper = .{ .allocator = allocator, .memory = memory orelse undefined } };
+        for (&caches.arguments.short) |*one| one.text.block = null;
+        if (memory != null) caches.arguments.keeper = &caches.keeper;
         if (ffi.v8_Isolate_SetArgumentKeys(isolate, &caches.arguments.keys)) return caches;
         ffi.v8_ResultStrings_Delete(kept);
         allocator.destroy(caches);
@@ -99,8 +105,23 @@ pub const StringCaches = struct {
             ffi.v8_ResultStrings_Delete(long.strings);
             allocator.destroy(long);
         }
-        if (self.arguments.long) |long| allocator.destroy(long);
+        for (&self.arguments.short) |*one| dom.character_data.letGoOfBlock(&one.text);
+        if (self.arguments.long) |long| {
+            for (&long.texts) |*one| dom.character_data.letGoOfBlock(&one.text);
+            allocator.destroy(long);
+        }
         allocator.destroy(self);
+    }
+
+    /// A collection is over, at a safe point after it (external_memory.zig `collectionOver`): no String finds the texts it emptied the
+    /// table of any more, and none holds the bytes of a page's nodes from here on.
+    pub fn letGoOfForgotten(self: *StringCaches) void {
+        if (self.keeper.held == 0) return;
+        const arguments = &self.arguments;
+        for (&arguments.short, 0..) |*one, slot| if (!arguments.names(@intCast(slot), &one.text)) dom.character_data.letGoOfBlock(&one.text);
+        if (arguments.long) |long| for (&long.texts, long.slots) |*one, slot| {
+            if (slot == null or !arguments.names(slot.?, &one.text)) dom.character_data.letGoOfBlock(&one.text);
+        };
     }
 
     /// Memory pressure: let go of the Strings.
@@ -127,7 +148,7 @@ inline fn existing(isolate: *Isolate) ?*StringCaches {
 noinline fn make(isolate: *Isolate) ?*StringCaches {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
     if (storage.agent_record == null) return null;
-    storage.strings = StringCaches.create(isolate, storage.allocator);
+    storage.strings = StringCaches.create(isolate, storage.allocator, storage.external_memory);
     return storage.strings;
 }
 
@@ -143,6 +164,9 @@ pub const Arguments = struct {
     short: [entry_count]ShortText = undefined,
     /// The texts longer than `longest`: none before the first.
     long: ?*LongTexts = null,
+    /// A text with a place of its own holds the block of the nodes made of it by this; null where none does. The block goes when the
+    /// place is written over, or once a collection has emptied it (`letGoOfForgotten`).
+    keeper: ?*CallText.Keeper = null,
     /// Where a short String's text is read the first time it is asked for, for each of a call's first two arguments. It gets a
     /// place of its own the second time: a String made for one call - `getElementById('row-' + i)` - then takes no other's
     /// place, and its text is written where the last one's was, in memory the processor has at hand, where the table's
@@ -170,9 +194,17 @@ pub const Arguments = struct {
     fn keepAs(self: *Arguments, key: u32, text: *const [longest]u8, length: usize) *CallText {
         const slot = slotOf(key);
         const kept = &self.short[slot];
+        dom.character_data.letGoOfBlock(&kept.text);
         kept.room = text.*;
         kept.text = .about(kept.room[0..length]);
+        kept.text.keeper = self.keeper;
         return self.name(slot, key, &kept.text);
+    }
+
+    /// Whether a String finds `text` in `slot`.
+    fn names(self: *const Arguments, slot: Index, text: *const CallText) bool {
+        const key = self.keys.keys[slot];
+        return key != 0 and key & asked_once == 0 and self.texts[slot] == text;
     }
 
     /// `text` is the String `key`'s from here on, in its slot.
@@ -206,8 +238,10 @@ pub const Arguments = struct {
         const key: u32 = @truncate(object);
         const again = use == .property_name or self.keys.keys[slot] == key | asked_once;
         const kept = if (again) &self.short[slot] else &self.once[use.argument];
+        if (again) dom.character_data.letGoOfBlock(&kept.text);
         const length = copyPieces(object, &kept.room) orelse return null;
         kept.text = .about(kept.room[0..length]);
+        if (again) kept.text.keeper = self.keeper;
         if (again) self.texts[slot] = &kept.text;
         self.keys.keys[slot] = if (again) key else key | asked_once;
         self.keys.used = 1;
@@ -222,13 +256,14 @@ pub const Arguments = struct {
         const key: u32 = @truncate(object);
         const again = use == .property_name or self.keys.keys[slot] == key | asked_once;
         const kept = if (again) &self.short[slot] else &self.once[use.argument];
+        if (again) dom.character_data.letGoOfBlock(&kept.text);
         const characters = layout.flatCharacters(object);
         var words: Short = .{};
         if (length <= Short.most) {
             words = .copy(&kept.room, characters, length);
             if (!words.isAscii()) return null;
         } else if (!copyAscii(&kept.room, characters[0..length])) return null;
-        kept.text = .{ .len = @intCast(length), .words = words };
+        kept.text = .{ .len = @intCast(length), .words = words, .keeper = if (again) self.keeper else null };
         if (again) self.texts[slot] = &kept.text;
         self.keys.keys[slot] = if (again) key else key | asked_once;
         self.keys.used = 1;
@@ -474,6 +509,7 @@ noinline fn readLongText(isolate: *Isolate, info: *const FunctionCallbackInfo, i
     // No String's while it is written: the read may flatten the String, and so collect.
     long.leave(arguments, place);
     const kept = &long.texts[place];
+    dom.character_data.letGoOfBlock(&kept.text);
     var read: ffi.ArgumentRead = undefined;
     if (!readInPlace(info, index, &read, &kept.room)) {
         protocol_agents.countReadPath(isolate, "argument_api_reads");
@@ -484,6 +520,7 @@ noinline fn readLongText(isolate: *Isolate, info: *const FunctionCallbackInfo, i
     // Its address now, as `Arguments.keep` reads it.
     const key: u32 = @truncate(layout.heapObjectArgument(info, index) orelse return null);
     kept.text = .about(kept.room[0..@intCast(read.length)]);
+    kept.text.keeper = arguments.keeper;
     const slot = Arguments.slotOf(key);
     long.slots[place] = slot;
     long.next = (place + 1) % long_count;
@@ -494,6 +531,7 @@ noinline fn makeLong(isolate: *Isolate, arguments: *Arguments) ?*LongTexts {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
     const long = storage.allocator.create(LongTexts) catch return null;
     long.* = .{};
+    for (&long.texts) |*one| one.text.block = null;
     arguments.long = long;
     return long;
 }

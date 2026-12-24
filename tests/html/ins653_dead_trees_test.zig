@@ -28,6 +28,14 @@ fn settle(fixture: *Fixture) !void {
     }
 }
 
+/// The page's document has each attribute list that a parser made for it for ten seconds from the first of them (dom.attribute_block_cache),
+/// which pass in the middle on a slow host: they are over.
+fn endSharedLists(fixture: *Fixture) !void {
+    const state = dom.document_state.Registry.get(fixture.browser.current_context.?.document_instance.?) orelse return error.NoDocument;
+    const shared = state.interaction_state orelse return;
+    if (shared.attribute_blocks) |lists| lists.end();
+}
+
 const page_start =
     \\globalThis.row = doc.createElement('li'); row.innerHTML = '<a href=#x>Item</a> text'; row.id = 'row';
     \\globalThis.kept = []; globalThis.hosts = Array.from({ length: 20 }, () => { const h = el.appendChild(doc.createElement('p')); h.attachShadow({ mode: 'open' }).innerHTML = '<b>shadow</b>'; return h; });
@@ -89,11 +97,13 @@ test "a small tree that dead wrappers held is freed with the last of them, and n
         // The first round makes what stays: a name's record, the style engine's.
         try fixture.expectOk(script);
         try settle(&fixture);
+        try endSharedLists(&fixture);
         const live = dom.instance_bridge.entryCount(scope);
         const held = scope.dom_memory.held();
         const before = queueOf(&fixture).books;
         try fixture.expectOk(script);
         try settle(&fixture);
+        try endSharedLists(&fixture);
         const after = queueOf(&fixture).books;
         errdefer std.debug.print("{s}\n  freed {d}, alone {d}, queued {d}\n", .{ case.make, after.freed_nodes - before.freed_nodes, after.freed_lone - before.freed_lone, after.queued - before.queued });
         try testing.expectEqual(live, dom.instance_bridge.entryCount(scope));

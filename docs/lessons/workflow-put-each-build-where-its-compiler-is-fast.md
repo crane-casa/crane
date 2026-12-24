@@ -1,6 +1,7 @@
 # Workflow: Put each build where its compiler is fast
 
 **Date**: 2026-12-23
+**Status** (2026-12-24, lane nightly1): true for a program with debug information. Without it (`-Dstrip-tests`, which the pool's `zig` gives a whole run of the tests on those hosts) the same program takes 141 seconds and 12 GB on arm64 Linux and 110 seconds and 8 GB on a Mac, so a lane's test job goes there when x86-64 Linux has no room; a run of one file (`-Dtest-file`) and a plain debug console stay on x86-64 Linux ([what the debug information costs](workflow-ask-of-every-compile-who-reads-its-debug-information.md)).
 **Lesson**: The same test program costs seventeen times the time and four times the memory where the compiler has no fast back end for that processor. A host that looks free is not the right host until the build's price there is known.
 
 **Why**: Zig's own back end makes debug programs for x86-64 Linux. On arm64 Linux and on macOS a debug program goes through LLVM, as a release program does everywhere. A free arm64 host therefore takes release programs at the usual price and debug programs at the worst one.

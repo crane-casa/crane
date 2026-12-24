@@ -118,8 +118,7 @@ pub const DocumentOrShadowRoot = struct {
     }
 
     pub fn get_adoptedStyleSheets(instance: *runtime.Instance) anyerror!runtime.JSValue {
-        if (comptime !implemented.get_adoptedStyleSheets) @compileError("DocumentOrShadowRootImpl declares no get_adoptedStyleSheets: DocumentOrShadowRoot.adoptedStyleSheets is not implemented");
-        return try DocumentOrShadowRootImpl.get_adoptedStyleSheets(instance);
+        return if (comptime @hasDecl(DocumentOrShadowRootImpl, "get_adoptedStyleSheets")) try DocumentOrShadowRootImpl.get_adoptedStyleSheets(instance) else try @import("dom").direct_getter.value(runtime.JSValue, instance, direct_adoptedStyleSheets);
     }
 
     pub fn set_adoptedStyleSheets(instance: *runtime.Instance, value: runtime.JSValue) anyerror!void {
@@ -162,6 +161,7 @@ pub const DocumentOrShadowRoot = struct {
 
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
+    pub const direct_adoptedStyleSheets = DocumentOrShadowRootImpl.direct_adoptedStyleSheets;
     pub const direct_activeElement = DocumentOrShadowRootImpl.direct_activeElement;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
@@ -171,7 +171,7 @@ pub const DocumentOrShadowRoot = struct {
     pub const implemented = .{
         .get_customElementRegistry = @hasDecl(DocumentOrShadowRootImpl, "get_customElementRegistry"),
         .get_styleSheets = @hasDecl(DocumentOrShadowRootImpl, "get_styleSheets"),
-        .get_adoptedStyleSheets = @hasDecl(DocumentOrShadowRootImpl, "get_adoptedStyleSheets"),
+        .get_adoptedStyleSheets = true,
         .set_adoptedStyleSheets = @hasDecl(DocumentOrShadowRootImpl, "set_adoptedStyleSheets"),
         .get_fullscreenElement = @hasDecl(DocumentOrShadowRootImpl, "get_fullscreenElement"),
         .set_fullscreenElement = @hasDecl(DocumentOrShadowRootImpl, "get_fullscreenElement"),

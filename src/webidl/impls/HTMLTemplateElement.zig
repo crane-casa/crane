@@ -47,27 +47,33 @@ fn madeContents(instance: *runtime.Instance) ?*runtime.Instance {
     return (Registry.get(instance) orelse return null).content;
 }
 
-/// Make the contents of `instance`, which has none. HTML 4.12.3 makes them "when a template element is created". Here they are
+/// The contents of `template`, a template that stands, made where it has none.
+inline fn contentsOf(template: *dom.NodeBase) !*dom.NodeBase {
+    const state: *State = @ptrFromInt(@intFromPtr(template) - dom.node_base.offset_in_state);
+    const internal = Registry.ofState(state) orelse return establishContents(template, state);
+    const content = internal.content orelse return establishContents(template, state);
+    // Never a fragment freed, or its slot reissued, under the template: the
+    // template owns it, so this holds unless that ownership is broken - and
+    // then this answers InvalidStateError rather than another object.
+    if (runtime.SlabAllocator.generationOf(content) != internal.content_generation) return error.InvalidStateError;
+    return dom.node_base.ofState(content.state);
+}
+
+/// Make the contents of `template`, whose State is `state` and which has none. HTML 4.12.3 makes them "when a template element is created". Here they are
 /// made when they are first asked for: by script, by the parser that has a node for them, or by the clone of a template that
 /// has something in its own. Until then nobody can tell: they are empty, and are found through the template alone. Blink and WebKit do the same (HTMLTemplateElement::content in both);
 /// Gecko makes them with the element. Most templates that script makes are filled by innerHTML or never looked into, and
 /// contents are a second node, in a second document.
-fn establishContents(instance: *runtime.Instance) !*runtime.Instance {
+noinline fn establishContents(template: *dom.NodeBase, state: *State) !*dom.NodeBase {
     // HTML 4.12.3, establishing template contents, steps 1–3.
-    const template = dom.node_base.ofState(instance.state);
-    const document = if (template.documentIsLive()) template.documentBase() else null;
-    const contents = (if (document) |node| dom.prepared_elements.makeContents(node) else null) orelse
+    const instance = template.instance();
+    const contents = (if (template.documentBase()) |document| dom.prepared_elements.makeContents(document) else null) orelse
         try firstContents((try interfaces.Node.get_ownerDocument(instance)) orelse return error.InvalidStateError);
     const content = contents.instance();
     errdefer dom.node_creation.destroyUninserted(content);
-    const internal = Registry.get(instance) orelse made: {
-        const own = try Registry.create(instance);
-        own.* = .{};
-        break :made own;
-    };
+    const internal = if (Registry.ofState(state)) |own| @constCast(own) else Registry.createFor(State, instance);
     try dom.template_contents.setHost(contents, template);
-    internal.content = content;
-    internal.content_generation = runtime.SlabAllocator.generationOf(content);
+    internal.* = .{ .content = content, .content_generation = runtime.SlabAllocator.generationOf(content) };
     // The fragment is this template's natively: while the template lives,
     // its content is never the collector's to free
     // (dom.template_contents.ownedByLiveTemplate), and deinit below frees it
@@ -79,7 +85,7 @@ fn establishContents(instance: *runtime.Instance) !*runtime.Instance {
     // edge waited as a strong hold on the content, which counts in the
     // template's own tree - parsed, untouched and dropped, it held itself
     // until its page ended (lane parse2).
-    return content;
+    return contents;
 }
 
 /// A fragment in the inert document that `document` has for templates' contents, made by the steps, as that one's first is, and each one
@@ -101,10 +107,7 @@ noinline fn firstContents(document: *runtime.Instance) !*dom.NodeBase {
 fn contentsToClone(node: *dom.NodeBase, copy: *dom.NodeBase) anyerror!?dom.node_steps.Contents {
     const source = dom.node_base.ofLiveNode(madeContents(node.instance()) orelse return null) orelse return error.InvalidStateError;
     if (source.firstChild() == null) return null;
-    return .{
-        .source = source,
-        .copy = dom.node_base.ofLiveNode(try get_content(copy.instance())) orelse return error.InvalidStateError,
-    };
+    return .{ .source = source, .copy = try contentsOf(copy) };
 }
 
 /// HTMLTemplateElement's own teardown: the generated chain runs HTMLElement's after it.
@@ -144,18 +147,13 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 
 /// Getter for content, which makes them where nobody asked before (`establishContents`)
 pub fn get_content(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const content = madeContents(instance) orelse return establishContents(instance);
-    // Never a fragment freed, or its slot reissued, under the template: the
-    // template owns it, so this holds unless that ownership is broken - and
-    // then this answers InvalidStateError rather than another object.
-    if (runtime.SlabAllocator.generationOf(content) != Registry.get(instance).?.content_generation) return error.InvalidStateError;
-    return content;
+    if (instance.stateAs(State) == null) return error.InvalidStateError;
+    return (try contentsOf(dom.node_base.ofLiveNode(instance) orelse return error.InvalidStateError)).instance();
 }
 
 /// `content`, a direct member (codegen direct_members.zig).
 pub fn direct_content(template: *const dom.NodeBase) error{AskGeneric}!?*const dom.NodeBase {
-    const content = get_content(template.instance()) catch return error.AskGeneric;
-    return dom.node_base.ofState(content.state);
+    return contentsOf(@constCast(template)) catch error.AskGeneric;
 }
 
 /// Getter for shadowRootMode: "The shadowRootMode IDL attribute must reflect

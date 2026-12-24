@@ -97,10 +97,11 @@ pub fn get_caches(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return settings.objects.caches(instance);
 }
 
-/// Getter for scheduler
+/// Getter for scheduler (Prioritized Task Scheduling 4.1.1): "return this's
+/// scheduler."
 pub fn get_scheduler(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    const settings = global_settings.of(instance) orelse return error.InvalidStateError;
+    return settings.objects.scheduler(instance);
 }
 
 /// Getter for crypto

@@ -234,6 +234,7 @@ fn lessPadding(element: *Instance, port: Area) Area {
 /// The px of an element's `scroll-margin` or `scroll-padding`, percentages of
 /// `basis`; null where it has none.
 fn sidesOf(element: *Instance, which: enum { margin, padding }, basis: Point) ?Area {
+    if (!dom.style.engine.maySetScrollSides(element)) return null;
     const held = (dom.style.computedStyle(element, null) catch return null) orelse return null;
     defer held.release();
     const names: [4]css.properties.Longhand = switch (which) {
@@ -243,8 +244,7 @@ fn sidesOf(element: *Instance, which: enum { margin, padding }, basis: Point) ?A
     var sides: [4]f64 = undefined;
     var any = false;
     for (&sides, names, 0..) |*side, name, i| {
-        const length = dom.layout_source.size(held.style.get(name));
-        side.* = if (length.kind == .length) length.px + length.percent / 100 * (if (i % 2 == 0) basis.x else basis.y) else 0;
+        side.* = dom.layout_source.usedLength(element.ctx.allocator, held.style.get(name), if (i % 2 == 0) basis.x else basis.y);
         any = any or side.* != 0;
     }
     return if (any) .{ .left = sides[0], .top = sides[1], .right = sides[2], .bottom = sides[3] } else null;

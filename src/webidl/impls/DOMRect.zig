@@ -120,6 +120,9 @@ pub fn set_height(instance: *runtime.Instance, value: f64) anyerror!void {
     try geometry_storage.setRect(instance, rect);
 }
 
+/// `fromRect`, as DOMRectReadOnly's.
+pub const numbers_static_fromRect = interfaces.DOMRectReadOnly.numbers_static_fromRect;
+
 /// Operation: fromRect (static)
 /// Spec: https://drafts.fxtf.org/geometry/#dom-domrect-fromrect
 /// Creates a new DOMRect from a DOMRectInit dictionary

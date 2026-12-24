@@ -18,6 +18,7 @@
 //! where a script does.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const test_process = @import("test_process.zig");
 const testing = std.testing;
 const v8 = @import("v8");
@@ -64,6 +65,10 @@ noinline fn callFromScript(context: *ffi.Context, isolate: *ffi.Isolate) !usize 
 }
 
 test "a trace taken in a native function reaches the Zig below the engine, called by a host and by a script" {
+    if (builtin.strip_debug_info) {
+        std.debug.print("SKIPPED: this program has no debug information (-Dstrip-tests), and Zig's walker takes no trace in such a program\n", .{});
+        return error.SkipZigTest;
+    }
     const isolate = try test_agent.open(.{});
     defer test_agent.close();
     const context = test_agent.context.?;

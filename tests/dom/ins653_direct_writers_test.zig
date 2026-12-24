@@ -83,9 +83,11 @@ test "on every element, each attribute is written by the direct writer as the ge
     defer page.close();
     var trusted: usize = 0;
     var direct: usize = 0;
-    for ([_]struct { []const u8, []const []const u8 }{ .{ html_namespace, &html_names }, .{ svg_namespace, &svg_names } }) |of| {
+    // In the document's tree and in none: the steps that an element's type has for an attribute may be there only for one of them.
+    for ([_]struct { []const u8, []const []const u8, bool }{ .{ html_namespace, &html_names, true }, .{ svg_namespace, &svg_names, true }, .{ html_namespace, &html_names, false }, .{ svg_namespace, &svg_names, false } }) |of| {
         for (of[1]) |tag| {
             const element = try page.add(page.html, of[0], tag);
+            if (!of[2]) _ = try interfaces.Node.call_removeChild(page.html, element);
             for (dom.attribute_names.names) |name| {
                 const count = dom.element_attributes.count(element);
                 const before = page.version();
@@ -120,12 +122,12 @@ test "on every element, each attribute is written by the direct writer as the ge
                 try testing.expectEqual(count, dom.element_attributes.count(element));
                 try testing.expectEqual(before + 3, page.version());
             }
-            _ = try interfaces.Node.call_removeChild(page.html, element);
+            if (of[2]) _ = try interfaces.Node.call_removeChild(page.html, element);
         }
     }
     // Every element has the event handlers', and three have one more: an iframe's srcdoc, a script's src, an SVG script's href.
-    try testing.expect(trusted > (html_names.len + svg_names.len) * 50);
-    try testing.expect(direct > (html_names.len + svg_names.len) * 50);
+    try testing.expect(trusted > 2 * (html_names.len + svg_names.len) * 50);
+    try testing.expect(direct > 2 * (html_names.len + svg_names.len) * 50);
 }
 
 /// Every event handler IDL attribute's name of the interfaces an element can have, as dom.trusted_types collects them for

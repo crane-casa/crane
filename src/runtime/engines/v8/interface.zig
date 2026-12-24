@@ -53,6 +53,7 @@ const named_members = @import("named_members.zig");
 const stateless_objects = @import("stateless_objects.zig");
 const number_objects = @import("number_objects.zig");
 const young_objects = @import("young_objects.zig");
+const number_operations = @import("number_operations.zig");
 const list_arrays = @import("list_arrays.zig");
 const string_caches = @import("string_caches.zig");
 const iterator_objects = @import("iterator_objects.zig");
@@ -1385,6 +1386,21 @@ fn frameCallback(
     return .{ .object = value, .owner = .frame };
 }
 
+/// The `any` value of the call's argument `index` when it is an object, lent
+/// from the call's frame as a callback is (`frameCallback`): WebIDL 3.2.1 step
+/// 9, "return a reference to that object". Null for any other value, whose
+/// conversion makes a value of its own.
+///
+/// For a setter, which keeps what it keeps by a hold of its own
+/// (`setterValueIsBorrowed`). It had a Global of the value, and one of the
+/// current context to convert it in, 600 instructions of
+/// `document.adoptedStyleSheets = [...]` (GitHub #678).
+fn frameObject(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, index: c_int, word: *usize) ?runtime.JSValue {
+    if (info.length() <= index or !v8.v8_FunctionCallbackInfo_ArgumentIsObject(info, index)) return null;
+    protocol_agents.countReadPath(isolate, "callback_frame_reads");
+    return .{ .handle = .{ .ptr = @ptrCast(v8.v8_layout.argumentHandle(info, index, word)) } };
+}
+
 /// The checks codegen's tables add to an argument's conversion
 /// (`convertArgChecked`): a restricted float's finiteness, a ByteString's
 /// code units, an `object`'s type. What the conversion made is freed when one
@@ -2647,6 +2663,43 @@ fn isGlobalInterface(comptime Meta: type) bool {
         if (@hasField(@TypeOf(attr), "name") and std.mem.eql(u8, attr.name, "Global")) return true;
     }
     return false;
+}
+
+/// The names of the interfaces whose prototype objects are on the prototype chain
+/// of a global object: each that is declared [Global], and those that it inherits from.
+const global_chain: []const []const u8 = blk: {
+    @setEvalBranchQuota(100_000_000);
+    const interfaces = @import("interfaces");
+    var names: []const []const u8 = &.{};
+    for (@typeInfo(interfaces).@"struct".decl_names) |decl| {
+        const T = @field(interfaces, decl);
+        // hasdecl: every interface in `interfaces` declares `pub const Meta` (src/webidl/codegen/writer.zig); `process_hooks` beside
+        // them is a struct with none.
+        if (@TypeOf(T) != type or @typeInfo(T) != .@"struct" or !@hasDecl(T, "Meta") or !isGlobalInterface(T.Meta)) continue;
+        var of_chain: ?type = T;
+        while (of_chain) |I| : (of_chain = V8Interface(I).InheritedInterface) {
+            for (names) |name| {
+                if (std.mem.eql(u8, name, I.Meta.name)) break;
+            } else names = names ++ .{I.Meta.name};
+        }
+    }
+    break :blk names;
+};
+
+/// Whether the prototype object of the interface `name` is an immutable prototype
+/// exotic object (WebIDL 3.7.3, step 9): one of an interface that "is declared with
+/// the [Global] extended attribute", or that "is in the set of inherited interfaces
+/// of" such an interface. Any other is an ordinary object (step 10), so that a page
+/// can put an object between two of them - as in Chrome, Firefox and Safari, but
+/// that Chrome has Location's refuse too (GitHub #1099). V8 makes the objects of an
+/// isolate's one template, so those of a ShadowRealm refuse as well, where step 8
+/// has them take one (no browser has a ShadowRealm yet).
+pub fn isOnGlobalChain(comptime name: []const u8) bool {
+    comptime {
+        @setEvalBranchQuota(10_000);
+        for (global_chain) |each| if (std.mem.eql(u8, each, name)) return true;
+        return false;
+    }
 }
 
 pub fn V8Interface(comptime Interface: type) type {
@@ -3945,13 +3998,6 @@ pub fn V8Interface(comptime Interface: type) type {
                 null,
             ).?;
 
-            // NOTE: Window's prototype chain is set up manually in interface_bindings.zig
-            // via window_properties.insertIntoPrototypeChain() AFTER the context is created.
-            // This is necessary because we need to insert a WindowProperties INSTANCE
-            // (not WindowProperties.prototype) into the chain.
-            // SetPrototypeProviderTemplate is NOT used because it uses the provider's
-            // .prototype property, not an instance.
-
             // Set class name. The template keeps the name itself
             // (FunctionTemplate::SetClassName takes a Local), so this handle
             // is released once it is set: it is made for every interface in
@@ -4017,7 +4063,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // them there (number_objects.zig). Any other one that is no node
             // has one more, behind those of its edges: where its record is
             // before a collection has seen it (young_objects.zig).
-            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else if (of_numbers) number_objects.fields else runtime.lifetime.tracedFieldsOf(Interface.State) + young_objects.fieldsFor(Interface));
+            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else if (of_numbers) number_objects.fieldsOf(Interface) else runtime.lifetime.tracedFieldsOf(Interface.State) + young_objects.fieldsFor(Interface));
             // hasdecl: codegen writes `held_views` and `kept_views` into the interfaces its held_results.zig lists
             if (comptime (@hasDecl(Interface, "held_views") or @hasDecl(Interface, "kept_views")) and runtime.lifetime.tracedFieldsOf(Interface.State) != 0) @compileError(Interface.Meta.name ++ " has held objects, which a member of it knows by the fields: v8_layout_reads.zig signedHeldOf takes the edge in its first field for a node's wrapper");
 
@@ -4080,9 +4126,8 @@ pub fn V8Interface(comptime Interface: type) type {
             // Use ParentInterface (the actual interface type) for prototype chain setup
             // ParentInterface is set when BaseType is an embedded state struct
             //
-            // Window goes through normal inheritance (→ EventTarget).
-            // WindowProperties is inserted into the chain manually in interface_bindings.zig
-            // AFTER the context is created.
+            // Between Window's template and EventTarget's is that of the named
+            // properties object (WebIDL 3.7.4, window_properties.zig).
             if (@hasDecl(Meta, "ParentInterface")) {
                 const ParentType = Meta.ParentInterface;
                 if (@hasDecl(ParentType, "Meta")) {
@@ -4099,7 +4144,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     };
 
                     // Set up prototype chain - BEFORE registering methods
-                    v8.v8_FunctionTemplate_Inherit(template, parent_template);
+                    v8.v8_FunctionTemplate_Inherit(template, if (comptime std.mem.eql(u8, interface_name, "Window")) @import("window_properties.zig").templateFor(isolate, parent_template) else parent_template);
                 }
             } else if (comptime @typeInfo(@TypeOf(Meta.BaseType)) == .optional) {
                 // BaseType is ?type - check if it's non-null
@@ -4125,19 +4170,8 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
             }
 
-            // Per WebIDL spec §3.8, all objects in the global prototype chain must have
-            // immutable [[Prototype]]. Object.setPrototypeOf(globalThis, {}) must throw TypeError.
-            // Most interfaces get immutable prototypes.
-            // Exception: DOMException (special case per WebIDL spec)
-            // Exception: Window - we need to modify Window.prototype's [[Prototype]] after creation
-            //   to insert WindowProperties into the chain. Immutability is set in window_properties.zig
-            //   AFTER the chain is set up.
-            const has_immutable_proto = comptime !(std.mem.eql(u8, interface_name, "DOMException") or
-                std.mem.eql(u8, interface_name, "Window"));
-
-            if (has_immutable_proto) {
-                v8.v8_ObjectTemplate_SetImmutableProto(proto_tmpl);
-            }
+            // WebIDL 3.7.3, steps 9 and 10.
+            if (comptime isOnGlobalChain(interface_name)) v8.v8_ObjectTemplate_SetImmutableProto(proto_tmpl);
 
             // HTML "Location object setup" adds valueOf and @@toPrimitive.
             // Member placement itself follows WebIDL metadata below.
@@ -4635,7 +4669,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// [LegacyLenientThis], not promise-typed, not [ByteString],
                 /// FrozenArray or a fresh result per read - with a result
                 /// type the lean path converts (`leanGetterResult`).
-                const lean = node_interface and plain and !returnsByteString(Interface, getter_name) and binding_plumbing.leanGetterResult(LeanPayload);
+                const lean = node_interface and plain and !frozenArrayAttribute(prop_name) and !returnsByteString(Interface, getter_name) and binding_plumbing.leanGetterResult(LeanPayload);
 
                 /// An instance attribute with none of the generic callback's
                 /// own steps, of any interface.
@@ -4650,7 +4684,12 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// `stepless`, but that its reads may be reported.
                 const unreported = kind == .instance and !returns_promise and
                     !plumbing.answers_window and !plumbing.returns_global_this and !plumbing.lenient_this and
-                    !frozenArrayAttribute(prop_name) and !freshResultAttribute(prop_name);
+                    (!frozenArrayAttribute(prop_name) or answers_array) and !freshResultAttribute(prop_name);
+
+                /// A frozen array's attribute whose object keeps the array, which a direct member gives. The one step the generic callback
+                /// has for such an attribute is another world's array, and a direct member that gives a value asks the generic callback
+                /// wherever there may be another world (direct_members.answer).
+                const answers_array = LeanPayload == runtime.JSValue and direct_members.declares(Interface, prop_name);
 
                 /// The getter's result type, its error union unwrapped.
                 const LeanPayload = if (@typeInfo(ReturnType) == .error_union) @typeInfo(ReturnType).error_union.payload else ReturnType;
@@ -4955,6 +4994,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         inline for (kept_views, 0..) |View, at| if (held.kind == View.kept_number) return @call(viewCall(at), View.MethodCallback(zig_name).ofKept, .{ info, held.of });
                     };
                     if (comptime runs_default_to_json and of_numbers) if (number_objects.toJson(Interface, info)) return;
+                    if (comptime of_number_operation) if (number_operations.answer(Interface, @field(Interface, number_operations.declarationName(zig_name)), returnsNewObject(Interface, zig_name), info)) return;
                     if (comptime direct) {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
@@ -5038,10 +5078,17 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// CallFunctionTemplate_CheckCompatibleReceiver). That is 71
                 /// instructions of `collection.item(0)`; the member's own
                 /// question is 33.
-                pub const signed = signs_receivers and direct and !isUnforgeableMember(operation_name) and (!has_named_getter or shadows_as_own_properties);
+                pub const signed = signs_receivers and (direct or of_number_operation) and !isUnforgeableMember(operation_name) and (!has_named_getter or shadows_as_own_properties);
+
+                /// The operation is a function of its object's numbers too (number_operations.zig).
+                const of_number_operation = blk: {
+                    if (!number_operations.has(Interface, zig_name)) break :blk false;
+                    if (!stepless or is_global_interface or !signs_receivers) @compileError(interface_name ++ "." ++ operation_name ++ ": an operation of numbers must have no step of the generic callback's");
+                    break :blk true;
+                };
 
                 /// The operation's fast call (direct_members.fastOf), if it has one.
-                pub const fast: ?direct_members.FastCall = if (signed) direct_members.fastOf(Interface, direct_members.declarationName(operation_name)) else null;
+                pub const fast: ?direct_members.FastCall = if (signed and direct) direct_members.fastOf(Interface, direct_members.declarationName(operation_name)) else null;
 
                 /// Whether the operation takes the lean member path (lane
                 /// lean1): an instance operation of a node interface, none of
@@ -6004,6 +6051,8 @@ pub fn V8Interface(comptime Interface: type) type {
             null
         else if (direct_item_of) |Definer| if (direct_members.givesText(@field(Definer, direct_members.declarationOf(indexed_getter_name.?))))
             list_arrays.Texts(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)))
+        else if (direct_members.givesObject(@field(Definer, direct_members.declarationOf(indexed_getter_name.?))))
+            list_arrays.Items(Interface, is_held_view)
         else
             list_arrays.Nodes(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?)) else list_arrays.Items(Interface, is_held_view);
 
@@ -9300,6 +9349,8 @@ pub fn V8Interface(comptime Interface: type) type {
                     const converted_value = converted: {
                         if (comptime isCallbackValueShape(ValueType)) if (info.length() > 0)
                             break :converted frameCallback(ValueType, if (legacy_callback) .legacy_null else .strict, isolate_inner, info, 0, &callback_word);
+                        // An `any` value that is an object likewise (`frameObject`).
+                        if (comptime ValueType == runtime.JSValue or ValueType == ?runtime.JSValue) if (frameObject(isolate_inner, info, 0, &callback_word)) |lent| break :converted @as(conv.ConversionError!ValueType, lent);
                         if (comptime legacy_callback) break :converted conv.fromV8LegacyCallbackAttribute(ValueType, value.get());
                         // A value whose type copies out of it and converts
                         // without script for this value - a String, a Number,
@@ -9354,7 +9405,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // handle is released by binding_plumbing).
                     defer if (comptime value_is_borrowed and anyHandleIsKeptOnlyAsHandle(ValueType)) {
                         if (anyArgumentHandle(ValueType, zig_value)) |kept| {
-                            if (kept != @as(*anyopaque, @ptrCast(value.get()))) {
+                            if (kept != @as(*anyopaque, @ptrCast(&callback_word)) and kept != @as(*anyopaque, @ptrCast(value.get()))) {
                                 v8.v8_Value_Dispose(@ptrCast(@alignCast(kept)));
                             }
                         }
@@ -9637,6 +9688,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn StaticMethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime number_operations.has(Interface, zig_name)) if (number_operations.answerStatic(Interface, @field(Interface, number_operations.declarationName(zig_name)), info)) return;
                     // One that makes an object of a list of its like (codegen's direct_members.zig, `statics`).
                     if (comptime @hasDecl(Interface, declared)) {
                         if (direct_members.answerOfList(argumentInterface(Interface, zig_name, 0).?, @field(Interface, declared), info)) return;

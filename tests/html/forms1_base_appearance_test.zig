@@ -98,7 +98,7 @@ fn nativeUnchanged() !void {
         \\eq(cs(select).display, 'inline-block', 'native select display');
         \\eq(cs(select).letterSpacing, 'normal', 'native select letter-spacing (initial)');
         \\eq(cs(select).textShadow, 'none', 'native select text-shadow (15.3.10)');
-        \\eq(cs(select).borderTopStyle, 'none', 'native select border');
+        \\eq(cs(select).borderTopStyle + ' ' + cs(select).borderTopColor, 'solid rgb(118, 118, 118)', 'native select border (GitHub #1051)');
         \\eq(cs(select).userSelect, 'auto', 'native select user-select');
         \\eq(cs(select).alignContent, 'center', 'native drop-down align-content');
         \\eq(cs(select.options[0]).display, 'block', 'native option display');

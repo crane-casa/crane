@@ -51,7 +51,7 @@ pub const InternalState = struct {
         .insertion = &insertionSteps,
         .removing = &removingSteps,
         .post_connection = &postConnectionSteps,
-        .attribute_changed = .of(Stepped, optionAttributeChanged),
+        .attribute_changed = .ofQuiet(Stepped, optionAttributeChanged, inNoSelect),
     };
     /// Nothing to end, and nothing to copy, while its attribute says all; and three truths otherwise (dom.plain_teardown).
     pub const plain_teardown: dom.plain_teardown.Level = .{ .ended_by = &endState };
@@ -360,6 +360,11 @@ fn optionAttributeChanged(option: *runtime.Instance, name: Stepped, old: ?[]cons
     if (changed and value != null and !hasAttr(select, "multiple")) deselectOthers(options.items, option) catch return;
     changed = (setSelectednessForList(select, options.items) catch return) or changed;
     if (changed) selected_content.updateAll(select) catch {};
+}
+
+/// An option that no select has is selected, or disabled, for itself alone (dom.attribute_change_steps TypeSteps.quiet).
+fn inNoSelect(option: *runtime.Instance, _: Stepped) bool {
+    return ownerSelect(option) == null;
 }
 
 fn resetAfterDisabledChange(node: *runtime.Instance) void {

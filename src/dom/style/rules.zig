@@ -49,6 +49,7 @@ const sheet_text = @import("sheet_text.zig");
 const SheetSource = sheet_text.SheetSource;
 const DeclarationBlock = css.declarations.DeclarationBlock;
 const MediaQueryList = css.media_queries.MediaQueryList;
+const View = @import("objects.zig").View;
 
 /// A generation-checked link to a CSSOM object (a platform object the
 /// collector may free without telling its model): the model's identity for
@@ -61,11 +62,11 @@ pub const ObjectLink = struct {
         self.* = .{ .instance = instance, .generation = runtime.SlabAllocator.generationOf(instance) };
     }
 
-    /// The object, while it is still the one the link was taken on.
+    /// The object, while it is still the one the link was taken on, and the
+    /// collector left it its wrapper.
     pub fn get(self: *const ObjectLink) ?*runtime.Instance {
         const instance = self.instance orelse return null;
-        if (runtime.SlabAllocator.generationOf(instance) != self.generation) return null;
-        return instance;
+        return if (runtime.instance_lifecycle.isStillOffered(instance, self.generation)) instance else null;
     }
 
     /// The object `instance` is going: forget it, if it is this link's.
@@ -270,8 +271,9 @@ pub const Rule = struct {
     parent_rule: ?*Rule = null,
     /// CSSOM "parent CSS style sheet": a raw back link; null once removed.
     parent_sheet: ?*SheetRecord = null,
-    /// The CSSRule object made for this rule.
-    object: ObjectLink = .{},
+    /// The CSSRule object made for this rule, and that of its declarations, while they live.
+    object: ?*View = null,
+    style_object: ?*View = null,
 
     /// What few rules have, or all have one after the other, stands behind them and not in them.
     pub const Behind = packed struct(u32) {
@@ -906,7 +908,7 @@ pub fn replaceStyleSelector(rule: *Rule, parsed: selector.CssomSelector) Allocat
     rule.freePrelude();
     rule.prelude = parsed.text;
     rule.data.style.selectors = parsed.selectors;
-    if (rule.sheet()) |record| record.ruleChanged(rule);
+    if (rule.sheet()) |record| record.selectorChanged(rule);
 }
 
 /// Cascade 6 sections 3.5.2 and 4.1: an @scope rule, its boundaries kept

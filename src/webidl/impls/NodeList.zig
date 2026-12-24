@@ -132,6 +132,8 @@ pub fn deinitOwn(list: *runtime.Instance) void {
         },
         .labels => |*of| of.release(list, live_collections.root_slot),
         .elements_by_name => |named| {
+            // Before the document, whose last hold this may be.
+            named.cache.endList();
             named.document.release(list, live_collections.root_slot);
             named.items.deinit(allocator);
             named.name.deinit(allocator);
@@ -297,7 +299,7 @@ inline fn countedItems(internal: *const InternalState) ?[]const live_collections
     if (internal.items != .elements_by_name) return null;
     const named = internal.items.elements_by_name;
     const document = named.document.treeNode() orelse return null;
-    return if (named.items.complete and named.cache.fresh(document)) named.items.items.items else null;
+    return if (named.items.complete and named.cache.freshList(document)) named.items.items.items else null;
 }
 
 /// `childNodes` as the page has it: a list with no instance (codegen held_results.zig, "Kept objects"), each of whose members is a function
@@ -371,7 +373,7 @@ pub const kept_labels = struct {
     inline fn labelsOf(node: *const dom.NodeBase) []const live_collections.Link {
         // One that a page has just made is in no label, and has none in it.
         if (node.parent_node == null and node.firstChild() == null) return &.{};
-        if (dom.node_rare_data.get(node.rare, .found_list)) |found| if (found.seen.isStill(.tree, node)) {
+        if (dom.node_rare_data.get(node.rare, .found_list)) |found| if (found.stands(node)) {
             if (comptime debug_checks) if (found.isChecked()) check(node, found.elements.slice());
             return found.elements.slice();
         };
@@ -384,7 +386,7 @@ pub const kept_labels = struct {
         // With no memory for what it finds a list has nothing to say.
         const found = dom.node_rare_data.ensureOwn(context, &node.rare, .found_list) catch return &.{};
         found.clear();
-        const lasts = found.seen.begin(.tree, node);
+        const lasts = found.begin(.tree, node, .{});
         const kept = found.outsideBytes();
         const filled = if (form_associated.findLabels(context.allocator, &found.elements, node.instance())) |_| true else |_| false;
         if (context.memory) |memory| memory.add(found.outsideBytes() - kept);
@@ -505,20 +507,18 @@ fn isWanted(element: *runtime.Instance, name: []const u8, wanted: ?u32, count: *
 }
 
 /// The document of `named` while it stands, with the cache one that may be read: begun again, and the items that were counted under it
-/// dropped, when the version of the document's tree moved.
+/// dropped, when an element came or went, or the name of one is another (dom.list_watch).
 fn prepareCache(named: *ElementsByName) ?*runtime.Instance {
     const document = named.document.get() orelse {
-        named.cache = .{};
+        named.cache.endList();
         named.items.drop();
         return null;
     };
     const base = dom.node_base.ofState(document.state);
-    // Nothing changed since the last full check.
-    if (named.cache.fresh(base)) return document;
-    const of = live_collections.nodeDocument(document);
-    const version = if (of) |one| live_collections.treeVersion(one) else null;
-    if (!named.cache.begin(.to(document), of, version)) named.items.drop();
-    named.cache.keyDocument(base);
+    if (named.cache.freshList(base)) return document;
+    dom.work_counts.add(.lists_filled);
+    named.items.drop();
+    named.cache.beginList(base, .{ .of = .{ .name = true } });
     return document;
 }
 

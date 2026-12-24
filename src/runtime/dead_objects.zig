@@ -47,7 +47,7 @@ const small = [_][]const u8{
     "EventTarget",   "TextDecoder",       "FormData",   "FileReader",          "DataTransfer",              "StaticRange",
     "DOMMatrix",     "DOMMatrixReadOnly", "Path2D",     "PerformanceObserver", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
     "UIEvent",       "FocusEvent",        "WheelEvent", "KeyboardEvent",       "InputEvent",                "CompositionEvent",
-    "ProgressEvent",
+    "ProgressEvent", "URLSearchParams",
 };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
@@ -72,8 +72,13 @@ pub fn placeOf(comptime name: []const u8, comptime State: type) u8 {
 /// other lists are not: the list says it itself (the engine adapter's `StateBlock.outside`).
 ///
 /// What it saves is two lines of memory and 50 instructions for each that a page drops (an XPathResult 4,290 to 4,235, a URL 3,237 to
-/// 3,188, the list of a small search 2,316 to 2,264, linux): the collection writes in the engine's record of the wrapper alone.
-pub const lone = [_][]const u8{ "Event", "CustomEvent", "MouseEvent", "PointerEvent", "URL", "TreeWalker", "NodeIterator", "Range", "XPathResult" };
+/// 3,188, the list of a small search 2,316 to 2,264, a controller 1,959 and 787 cycles to 1,915 and 732, linux): the collection writes
+/// in the engine's record of the wrapper alone.
+pub const lone = [_][]const u8{
+    "Event",           "CustomEvent",      "MouseEvent",    "PointerEvent", "UIEvent",    "FocusEvent",   "WheelEvent", "KeyboardEvent",
+    "InputEvent",      "CompositionEvent", "ProgressEvent", "URL",          "TreeWalker", "NodeIterator", "Range",      "XPathResult",
+    "AbortController",
+};
 
 pub fn isLone(comptime name: []const u8) bool {
     comptime {

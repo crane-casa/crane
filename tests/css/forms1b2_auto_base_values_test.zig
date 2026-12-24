@@ -122,14 +122,17 @@ const Case = struct {
 };
 
 const cases = [_]Case{
-    .{ .name = "a native select", .support = .select, .author = "appearance: auto", .parent_select = "", .base = false },
-    .{ .name = "a base-select select", .support = .select, .author = "appearance: base-select", .parent_select = "", .base = true },
+    .{ .name = "a native drop-down select", .support = .drop_down, .author = "appearance: auto", .parent_select = "", .base = false },
+    .{ .name = "a native list box", .support = .list_box, .author = "appearance: auto", .parent_select = "", .base = false },
+    .{ .name = "a base-select drop-down select", .support = .drop_down, .author = "appearance: base-select", .parent_select = "", .base = true },
+    .{ .name = "a base-select list box", .support = .list_box, .author = "appearance: base-select", .parent_select = "", .base = true },
     .{ .name = "an option of a native select", .support = .none, .author = "", .parent_select = "appearance: auto", .base = false },
     .{ .name = "an option of a base-select select", .support = .none, .author = "", .parent_select = "appearance: base-select", .base = true },
     .{ .name = "a base-select picker of a native select", .support = .picker, .author = "appearance: base-select", .parent_select = "appearance: auto", .base = false },
     .{ .name = "a base-select picker of a base-select select", .support = .picker, .author = "appearance: base-select", .parent_select = "appearance: base-select", .base = true },
     .{ .name = "an auto picker of a base-select select", .support = .picker, .author = "appearance: auto", .parent_select = "appearance: base-select", .base = false },
-    .{ .name = "a root select with base-select", .support = .select, .author = "appearance: base-select", .parent_select = null, .base = true },
+    .{ .name = "a root drop-down select with base-select", .support = .drop_down, .author = "appearance: base-select", .parent_select = null, .base = true },
+    .{ .name = "a root list box with base-select", .support = .list_box, .author = "appearance: base-select", .parent_select = null, .base = true },
 };
 
 /// The parent of a case's element: a styled grandparent (inherited values
@@ -148,7 +151,7 @@ const Lineage = struct {
         errdefer grandparent.destroy();
         var author = try Block.parse(.{ .allocator = allocator }, select_author);
         defer author.deinit();
-        const select = try css.cascade.cascade(.{ .allocator = allocator, .parent = grandparent, .appearance_support = .select }, &.{
+        const select = try css.cascade.cascade(.{ .allocator = allocator, .parent = grandparent, .appearance_support = .drop_down }, &.{
             .{ .block = &author, .source = .{ .origin = .author, .order = 1 } },
         });
         return .{ .grandparent = grandparent, .select = select };
@@ -215,7 +218,7 @@ test "each -internal-auto-base() of the UA sheet gives its chosen argument's val
         const lineage: ?Lineage = if (case.parent_select) |author| try Lineage.init(allocator, author) else null;
         defer if (lineage) |l| l.deinit();
         const parent: ?*const ComputedStyle = if (lineage) |l|
-            (if (case.support == .select) l.grandparent else l.select)
+            (if (case.support == .drop_down or case.support == .list_box) l.grandparent else l.select)
         else
             null;
         for (declarations) |declaration| try checkDeclaration(allocator, case, parent, declaration);
@@ -230,8 +233,8 @@ test "an argument the grammar rejects is invalid at computed-value time, in eith
     const lineage = try Lineage.init(allocator, "appearance: base-select");
     defer lineage.deinit();
     for ([_]struct { []const u8, Support, ?*const ComputedStyle }{
-        .{ "appearance: auto", .select, lineage.grandparent },
-        .{ "appearance: base-select", .select, lineage.grandparent },
+        .{ "appearance: auto", .drop_down, lineage.grandparent },
+        .{ "appearance: base-select", .drop_down, lineage.grandparent },
         .{ "", .none, lineage.select },
     }) |entry| {
         const author, const support, const parent = entry;
@@ -250,7 +253,7 @@ test "revert-rule as the chosen argument rolls back past the whole UA rule" {
     const allocator = testing.allocator;
     const lineage = try Lineage.init(allocator, "appearance: auto");
     defer lineage.deinit();
-    const style = try styleOf(allocator, "border: -internal-auto-base(revert-rule, 1px solid); gap: -internal-auto-base(revert-rule, 1px)", "appearance: auto", .select, lineage.grandparent);
+    const style = try styleOf(allocator, "border: -internal-auto-base(revert-rule, 1px solid); gap: -internal-auto-base(revert-rule, 1px)", "appearance: auto", .drop_down, lineage.grandparent);
     defer style.destroy();
     for ([_]struct { css.properties.Longhand, []const u8 }{
         .{ .border_top_width, "2px" },

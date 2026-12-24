@@ -131,24 +131,6 @@ pub fn get_attributionSourceId(instance: *runtime.Instance) anyerror!u32 {
     return error.NotImplemented;
 }
 
-/// Setter for download: sets the download content attribute.
-pub fn set_download(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    return reflectSet(instance, "download", value);
-}
-
-/// Setter for ping: sets the ping content attribute.
-pub fn set_ping(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    return reflectSet(instance, "ping", runtime.DOMString.initInterned(value));
-}
-
-/// Setter for rel
-/// Spec: https://html.spec.whatwg.org/multipage/text-level-semantics.html#dom-a-rel
-/// Sets the rel attribute.
-pub fn set_rel(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    // Use Element's setAttribute through the interface
-    try interfaces.Element.call_setAttribute(instance, runtime.DOMString.initInterned("rel"), .{ .domstring = value });
-}
-
 /// Setter for text: the textContent setter.
 pub fn set_text(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     return interfaces.Node.set_textContent(instance, value);
@@ -164,31 +146,6 @@ pub fn set_attributionSourceId(instance: *runtime.Instance, value: u32) anyerror
     _ = instance;
     _ = value;
     return error.NotImplemented;
-}
-
-/// Setter for coords: sets the coords content attribute.
-pub fn set_coords(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    return reflectSet(instance, "coords", value);
-}
-
-/// Setter for charset: sets the charset content attribute.
-pub fn set_charset(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    return reflectSet(instance, "charset", value);
-}
-
-/// Setter for name: sets the name content attribute.
-pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    return reflectSet(instance, "name", value);
-}
-
-/// Setter for rev: sets the rev content attribute.
-pub fn set_rev(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    return reflectSet(instance, "rev", value);
-}
-
-/// Setter for shape: sets the shape content attribute.
-pub fn set_shape(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
-    return reflectSet(instance, "shape", value);
 }
 
 // =============================================================================
@@ -208,19 +165,6 @@ fn reflectGetUsv(instance: *runtime.Instance, comptime name: []const u8) ![]cons
 /// whose scope would run reactions inside this setter's own.
 fn reflectSet(instance: *runtime.Instance, comptime name: []const u8, value: runtime.DOMString) !void {
     try dom.element_attributes.set(instance, name, value.asSlice(), .{});
-}
-
-/// A boolean attribute's setter (HTML 2.6.1): "If the given value is false,
-/// then run this's delete the content attribute" - DOM "remove an attribute
-/// by namespace and local name" given null and `name` - and "if the given
-/// value is true, then run this's set the content attribute with the empty
-/// string."
-fn reflectSetBool(instance: *runtime.Instance, comptime name: []const u8, value: bool) !void {
-    if (value) {
-        try dom.element_attributes.set(instance, name, "", .{});
-    } else {
-        dom.element_attributes.remove(instance, null, name);
-    }
 }
 
 /// referrerPolicy: an enumerated attribute limited to the referrer policy

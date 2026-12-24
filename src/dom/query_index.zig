@@ -72,6 +72,11 @@
 //! compound named (`.menu a`). So a name's queries never cost more than
 //! twice what they would without its list.
 //!
+//! IN QUIRKS MODE a class matches whatever the case of its letters
+//! (Selectors 4 6.6), and a list is of a class in lower case: of the elements
+//! whose classes in lower case have it (`Index.folded`; GitHub #1113). IDs do
+//! too, and are no list's.
+//!
 //! WHAT IT DOES NOT COVER. A selector whose subject names none of them
 //! (`:where(...)`, `*`) walks as before. The other design, per-element bloom
 //! filters kept by the insertion and attribute-change steps (Blink's), cost
@@ -217,9 +222,9 @@ const Wanted = union(enum) {
     /// A local name.
     tag: []const u8,
 
-    inline fn isOne(self: Wanted, data: element_data.View, table: ?*attribute_values.Table) error{OutOfMemory}!bool {
+    inline fn isOne(self: Wanted, data: element_data.View, table: ?*attribute_values.Table, folded: bool) error{OutOfMemory}!bool {
         return switch (self) {
-            .key => |key| has(key, data, table),
+            .key => |key| has(key, data, table, folded),
             .tag => |name| sameBytes(data.localName(), name),
         };
     }
@@ -378,6 +383,10 @@ pub const Index = struct {
     root: *NodeBase,
     /// The class table's `operand_frees` when the index was made.
     operand_frees: u64,
+    /// The document is in quirks mode: a class's key is its name in lower
+    /// case. One whose mode changes drops its index
+    /// (document_internals.setMode).
+    folded: bool,
     /// The nodes of the document when a query last asked: no fewer than the
     /// elements a list's making visits.
     nodes: usize,
@@ -508,7 +517,7 @@ pub const Index = struct {
             const data = reader.viewOf(current);
             var it = self.entries.iterator();
             while (it.next()) |entry| {
-                if (entry.value_ptr.list != null and (has(entry.key_ptr.*, data, table) catch return false)) self.noteOn(entry.value_ptr, current, came);
+                if (entry.value_ptr.list != null and (has(entry.key_ptr.*, data, table, self.folded) catch return false)) self.noteOn(entry.value_ptr, current, came);
             }
             if (self.tags_made) for (self.tags.items) |*tag| {
                 const list = if (tag.list) |*made| made else continue;
@@ -550,8 +559,8 @@ pub const Index = struct {
                 .class => {
                     if (!is_class or entry.list == null) continue;
                     const token: ValueId = @fromBackingInt(key.first);
-                    const had = hasToken(table, attribute.old, token) catch return false;
-                    const now = hasToken(table, new, token) catch return false;
+                    const had = hasToken(table, attribute.old, token, self.folded) catch return false;
+                    const now = hasToken(table, new, token, self.folded) catch return false;
                     if (had != now) self.noteOn(entry, attribute.element, now);
                 },
             }
@@ -559,10 +568,10 @@ pub const Index = struct {
         return true;
     }
 
-    fn hasToken(table: ?*attribute_values.Table, value: ?ValueId, token: ValueId) error{OutOfMemory}!bool {
+    fn hasToken(table: ?*attribute_values.Table, value: ?ValueId, token: ValueId, folded: bool) error{OutOfMemory}!bool {
         const id = value orelse return false;
         // A value means its Browser made the table.
-        return id != .empty and try table.?.hasToken(id, token);
+        return id != .empty and try table.?.hasClass(id, token, folded);
     }
 
     fn noteOn(self: *Index, entry: *Entry, element: *NodeBase, came: bool) void {
@@ -679,7 +688,7 @@ pub const Index = struct {
     fn placeIn(self: *Index, list: *const List, wanted: Wanted, node: *NodeBase, unplaced: []const Note) union(enum) { at: usize, none, unknown } {
         if (node.node_type != NodeBase.ELEMENT_NODE) return .none;
         const reader = element_data.NodeReader.of(self.scope) orelse return .unknown;
-        if (!(wanted.isOne(reader.viewOf(node), attribute_values.classTable(self.scope)) catch return .unknown)) return .none;
+        if (!(wanted.isOne(reader.viewOf(node), attribute_values.classTable(self.scope), self.folded) catch return .unknown)) return .none;
         for (unplaced) |other| if (other.address() == @intFromPtr(node)) return .none;
         // Not one of them, the list would not be exact.
         return .{ .at = list.find(@intFromPtr(node)) orelse {
@@ -949,7 +958,7 @@ pub const Index = struct {
             const data = (reader orelse break).viewOf(current);
             visited += 1;
             for (wanted, 0..) |of, i| {
-                if (try of.isOne(data, table)) try lists[i].append(a, current);
+                if (try of.isOne(data, table, self.folded)) try lists[i].append(a, current);
             }
         }
         return visited;
@@ -1028,14 +1037,14 @@ pub const Index = struct {
     }
 };
 
-/// Whether `data`'s element has `key`'s requirement.
-inline fn has(key: Key, data: element_data.View, table: ?*attribute_values.Table) error{OutOfMemory}!bool {
+/// Whether `data`'s element has `key`'s requirement. `folded`: `Index.folded`.
+inline fn has(key: Key, data: element_data.View, table: ?*attribute_values.Table, folded: bool) error{OutOfMemory}!bool {
     switch (key.kind()) {
         .class => {
             const id = data.classId();
             if (id == .empty) return false;
             // A class value means its Browser made the table.
-            return table.?.hasToken(id, @fromBackingInt(key.first));
+            return table.?.hasClass(id, @fromBackingInt(key.first), folded);
         },
         .name => {
             if (data.indexOfNameId(@fromBackingInt(key.first)) != null) return true;
@@ -1136,7 +1145,8 @@ pub const Slot = struct {
         const scope = runtime.BrowserScope.ofInstance(document);
         const kept = scope.table(.query_indexes, Kept) catch return null;
         const index = allocator.create(Index) catch return null;
-        index.* = .{ .allocator = allocator, .scope = scope, .root = root, .operand_frees = operandFrees(scope), .nodes = nodes, .slot = self };
+        const folded = @import("document_internals.zig").getMode(document) == .quirks;
+        index.* = .{ .allocator = allocator, .scope = scope, .root = root, .operand_frees = operandFrees(scope), .folded = folded, .nodes = nodes, .slot = self };
         kept.add(index);
         self.index = index;
         return index;

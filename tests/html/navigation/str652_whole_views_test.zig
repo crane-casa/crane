@@ -98,17 +98,15 @@ const Whole = struct {
             view.at = 0;
             view.current = null;
 
-            // The current entry: the latest pending one; the one that a
-            // traversal left standing; the target of the apply that runs; the
-            // one of the step.
-            var current: ?*Entry = null;
+            // The current entry: the latest pending one; the target of the apply
+            // that runs, or the one of the step, or what a traversal left standing
+            // in the place of that.
+            var pending: ?*Entry = null;
             for (entries.items) |entry| if (entry.pending and entry.navigable == navigable) {
-                current = entry;
+                pending = entry;
             };
-            if (current == null) if (h.update_only.get(navigable)) |kept| if (kept.step == last) {
-                current = h.entryById(kept.entry);
-            };
-            if (current == null) if (h.apply) |apply| if (apply.current.get(navigable)) |id| {
+            var current: ?*Entry = null;
+            if (h.apply) |apply| if (apply.current.get(navigable)) |id| {
                 current = h.entryById(id);
             };
             if (current == null) for (own.items) |placed| {
@@ -116,6 +114,10 @@ const Whole = struct {
                 if (placed.entry.until) |until| if (base > until) continue;
                 current = placed.entry;
             };
+            if (h.update_only.get(navigable)) |kept| if (kept.current == if (current) |entry| entry.id else 0) {
+                current = h.entryById(kept.entry) orelse current;
+            };
+            current = pending orelse current;
             const active = current orelse continue;
             view.current = active.id;
             const place = for (own.items, 0..) |placed, i| {

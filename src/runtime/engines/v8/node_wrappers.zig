@@ -595,8 +595,11 @@ pub const Registry = struct {
         const items = self.released.items;
         var fresh = items.len;
         self.judged_old = @min(self.judged_old, fresh);
-        // As a rule that is all a collection found inside a callback: they are asked, and stay where they are.
-        while (fresh != self.judged_old and queue.madeInCallback(items[fresh - 1].instance, items[fresh - 1].generation)) fresh -= 1;
+        // As a rule that is all a collection found inside a callback: they are asked, and stay where they are. They are one Browser's, so
+        // since when its objects are the callback's is asked once.
+        if (fresh != self.judged_old) if (queue.madeSince(items[fresh - 1].instance)) |since| {
+            while (fresh != self.judged_old and items[fresh - 1].generation >= since) fresh -= 1;
+        };
         var waiting: u32 = 0;
         var at = self.judged_old;
         while (at < fresh) {
