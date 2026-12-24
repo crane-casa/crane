@@ -1,7 +1,7 @@
 //! A finger that moves over the page scrolls it (GitHub #1028): the touches of a client that
 //! drives a phone's page, Input.dispatchTouchEvent. What the page hears and how far it goes is
 //! Chrome 160's, asked with the same commands (wpt-results/lanes/str652/720-evidence/
-//! touchpan.txt to touchpan4.txt), but where a test says that it is not.
+//! touchpan.txt to touchpan5.txt), but where a test says that it is not.
 
 const std = @import("std");
 const testing = std.testing;
@@ -53,8 +53,8 @@ fn follow(f: *Fixture, swipe: Swipe) !void {
     try f.navigate("/swipe");
     _ = try f.evaluate(swipe.before);
     try touch(f, "touchStart", swipe.points[0..1]);
-    for (swipe.points[1..], swipe.at) |*point, at| {
-        try touch(f, "touchMove", point[0..1]);
+    for (swipe.points[1..], swipe.at) |point, at| {
+        try touch(f, "touchMove", &.{point});
         try testing.expectEqualStrings(at, try f.evaluate("at()"));
     }
     try touch(f, "touchEnd", &.{});
@@ -111,9 +111,30 @@ test "touch-action keeps the ways that it does not name, up to the box that scro
         .{ .points = &.{ .{ 190, 390 }, .{ 170, 360 }, .{ 150, 330 } }, .at = &.{ "0,18", "0,48" } },
         .{ .points = &.{ .{ 50, 490 }, .{ 50, 460 } }, .at = &.{"0,0"} },
         .{ .before = "document.body.style.touchAction = 'none'", .points = &.{ .{ 350, 75 }, .{ 350, 55 } }, .at = &.{"0,0 list 5"} },
-        // It is no property of a line's words, and one of a picture's.
-        .{ .before = "a.innerHTML = '<span style=\"touch-action: none; font-size: 60px\">wide words</span>'", .points = &.{ .{ 20, 50 }, .{ 20, 30 } }, .at = &.{"0,5"} },
-        .{ .before = "a.innerHTML = '<img style=\"touch-action: none; width: 90px; height: 90px\">'", .points = &.{ .{ 20, 50 }, .{ 20, 30 } }, .at = &.{"0,0"} },
+        // It counts as it was when the finger came down.
+        .{ .before = "a.addEventListener('pointerdown', () => a.style.touchAction = 'none')", .points = &.{ .{ 50, 50 }, .{ 50, 30 } }, .at = &.{"0,5"} },
+        .{ .before = "none.addEventListener('pointerdown', () => none.style.touchAction = 'auto')", .points = &.{ .{ 50, 190 }, .{ 50, 170 } }, .at = &.{"0,0"} },
+        // The way is the finger's, whatever turns the box.
+        .{ .before = "a.innerHTML = '<div style=\"width: 90px; height: 90px; touch-action: pan-x; transform: rotate(90deg)\">turned</div>'", .points = &.{ .{ 40, 80 }, .{ 40, 60 } }, .at = &.{"0,0"} },
+        .{ .before = "a.innerHTML = '<div style=\"width: 90px; height: 90px; touch-action: pan-x; transform: rotate(90deg)\">turned</div>'", .points = &.{ .{ 80, 40 }, .{ 60, 40 } }, .at = &.{"5,0"} },
+    });
+}
+
+test "touch-action is a property of boxes: no words in a line, no row of a table and no part of a drawing has one" {
+    const upward: []const Point = &.{ .{ 20, 50 }, .{ 20, 30 } };
+    const scrolls: []const []const u8 = &.{"0,5"};
+    const stays: []const []const u8 = &.{"0,0"};
+    try followAll(&.{
+        .{ .before = "a.innerHTML = '<span style=\"touch-action: none; font-size: 60px\">wide words</span>'", .points = upward, .at = scrolls },
+        .{ .before = "a.innerHTML = '<img style=\"touch-action: none; width: 90px; height: 90px\">'", .points = upward, .at = stays },
+        .{ .before = "a.innerHTML = '<table><tr style=\"touch-action: none\"><td style=\"width: 90px; height: 90px\">cell</table>'", .points = upward, .at = scrolls },
+        .{ .before = "a.innerHTML = '<table><tr><td style=\"width: 90px; height: 90px; touch-action: none\">cell</table>'", .points = upward, .at = stays },
+        .{ .before = "a.innerHTML = '<svg width=90 height=90><rect width=90 height=90 style=\"touch-action: none\"/></svg>'", .points = upward, .at = scrolls },
+        .{ .before = "a.innerHTML = '<svg width=90 height=90 style=\"touch-action: none\"><rect width=90 height=90 /></svg>'", .points = upward, .at = stays },
+        .{ .before = "a.innerHTML = '<div style=\"display: contents; touch-action: none\"><p style=\"height: 90px\">in it</p></div>'", .points = upward, .at = scrolls },
+        // And it goes by the tree that is shown.
+        .{ .before = "a.innerHTML = '<div id=host><p style=\"height: 90px\">in it</p></div>', host.attachShadow({ mode: 'open' }).innerHTML = '<div style=\"touch-action: none\"><slot></slot></div>'", .points = upward, .at = stays },
+        .{ .before = "a.innerHTML = '<input style=\"width: 180px; height: 60px\" value=words>'", .points = upward, .at = scrolls },
     });
 }
 
