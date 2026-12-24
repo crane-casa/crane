@@ -23,7 +23,9 @@
 //! rules with their media and layer, and the sheets the loader attached to
 //! them. It is made again whenever `contents_version` moves (every CSSOM
 //! edit, every import arriving), and points into the tree only while it is
-//! current.
+//! current. The rules that hold for the media values of the document are
+//! filed in buckets (`Contents.fileFor`), which are filled again when
+//! another set of them does.
 //!
 //! @starting-style's style rules are indexed with the rest, marked: they
 //! apply only to the starting style (CSS Transitions 2 3.3), never to an
@@ -675,6 +677,10 @@ pub const Condition = struct {
     /// sheet is (OWNED: Contents.destroy frees it); null for an @media rule.
     container: ?*css.container_queries.Compiled = null,
     parent: ?u32,
+    /// Whether it is an @container rule or stands in one: what it comes to depends on the element.
+    asks_container: bool = false,
+    /// Whether it and every @media rule around it held for the values the buckets were filed for (`Contents.fileFor`).
+    held: bool = true,
 };
 
 /// The element whose style is being resolved, as an @container condition
@@ -772,10 +778,14 @@ pub const Contents = struct {
     /// @page: a change of this sheet reaches every style
     /// (StyleEngine.scopedRebuild, [ruling load119-26]).
     other_global_rules: bool = false,
+    /// The rules that can match, by a key of the element. Which of `rules` are in them `filed` says.
     buckets: Buckets,
+    filed: Filed = .not_yet,
+    /// The media values that `rules_that_hold` were filed for.
+    filed_for: MediaValues = .{},
     /// Whether the buckets have IDs and classes in ASCII lower case, as a
-    /// document in quirks mode compares them (Selectors 4 6.6, 6.7): the
-    /// sheet was made for one. The names of the elements of such a document
+    /// document in quirks mode compares them (Selectors 4 6.6, 6.7): they
+    /// were filed for one. The names of the elements of such a document
     /// are looked up in lower case too (`ElementKeys`), so a rule is a
     /// candidate of the elements that have its class, in any case of its
     /// letters, and of no other: every rule with a class or an ID was one of
@@ -791,6 +801,16 @@ pub const Contents = struct {
     folds: bool = false,
     /// A sheet parsed on its own (`parse`: the UA sheet) owns its tree.
     owned_tree: ?std.ArrayList(*Rule) = null,
+
+    pub const Filed = enum {
+        /// None: the sheet has just been compiled, or there was no memory for its buckets.
+        not_yet,
+        /// All of them: of a sheet that every document of the process shares (the user agent's), and of one that styles another
+        /// document's tree. Who looks at a candidate asks what is around it (`candidateHolds`).
+        every_rule,
+        /// Those whose @media rules hold for one document's values: `Condition.held`.
+        rules_that_hold,
+    };
 
     pub const Buckets = struct {
         id: std.StringHashMapUnmanaged(std.ArrayList(u32)) = .empty,
@@ -927,21 +947,87 @@ pub const Contents = struct {
         };
         try rules_mod.parseSheet(.{ .parse = .{ .allocator = allocator, .quirks = options.quirks, .url_resolver = options.url_resolver, .user_agent = options.user_agent } }, text, &tree, null);
         const self = try compile(allocator, tree.items, .{ .quirks = options.quirks });
+        errdefer self.destroy();
+        try self.fileAll();
         self.owned_tree = tree;
         tree_owned = false;
         return self;
     }
 
-    /// The index of the rule tree `items` (the top-level rules of a sheet that was made with `mode`).
+    /// The index of the rule tree `items` (the top-level rules of a sheet that was made with `mode`). No rule is filed yet (`fileFor`,
+    /// `fileAll`).
     pub fn compile(allocator: Allocator, items: []const *Rule, mode: ParseMode) Allocator.Error!*Contents {
         const self = try allocator.create(Contents);
         self.* = .{ .allocator = allocator, .buckets = .{}, .folds = mode.quirks };
         errdefer self.destroy();
         var compiler: Compiler = .{ .contents = self };
         try compiler.ruleList(items, null, null);
+        return self;
+    }
+
+    /// Have the buckets hold the rules that hold for `values`, one document's: those with no @media rule around them, or with ones that
+    /// all match. The others are no element's candidates (GitHub #327): an atomic style sheet repeats a class for each width of the
+    /// window, and every copy was looked at, and its query asked, for every element that has the class. An @container rule's stay, whose
+    /// condition the element answers.
+    ///
+    /// `quirks`: that document is in quirks mode (`folds`).
+    ///
+    /// Asked whenever the active sheets are built, which another size of the window or another preference of the user brings about
+    /// (StyleEngine.ensureActive). Nothing is filed anew where every answer is the one it was.
+    ///
+    /// Blink files the rules of an @media that matches, and drops a sheet's RuleSet when the result of one of its queries is another
+    /// (rule_set.cc MatchMediaForAddRules); Gecko's CascadeData the same (stylist.rs media_feature_affected_matches). WebKit files what
+    /// a query about the window decides too, and turns each of those rules on and off (RuleSet::evaluateDynamicMediaQueryRules,
+    /// RuleData::isEnabled), which its loop over candidates asks. To file them anew costs no more than the sheet's first time, and a
+    /// window changes its size seldom; a rule that is left out costs no element anything.
+    pub fn fileFor(self: *Contents, values: *const MediaValues, quirks: bool) Allocator.Error!void {
+        // The active sheets are built again for one sheet that comes too, beside others with thousands of queries.
+        if (self.filed == .rules_that_hold and self.folds == quirks and self.filed_for.eql(values.*)) return;
+        var moved = self.filed != .rules_that_hold or self.folds != quirks;
+        self.folds = quirks;
+        for (self.conditions.items) |*condition| {
+            const around = if (condition.parent) |parent| self.conditions.items[parent].held else true;
+            const held = around and if (condition.media) |media| media.matches(values) else true;
+            if (held != condition.held) moved = true;
+            condition.held = held;
+        }
+        if (moved) try self.file(.rules_that_hold);
+        self.filed_for = values.*;
+    }
+
+    /// Have the buckets hold every rule.
+    pub fn fileAll(self: *Contents) Allocator.Error!void {
+        if (self.filed != .every_rule) try self.file(.every_rule);
+    }
+
+    fn file(self: *Contents, which: Filed) Allocator.Error!void {
+        self.buckets.deinit(self.allocator);
+        self.buckets = .{};
+        // Without memory for all of them none is.
+        self.filed = .not_yet;
+        for (self.rules.items, 0..) |*rule, index| {
+            if (which == .rules_that_hold) if (rule.condition) |condition| if (!self.conditions.items[condition].held) continue;
+            try Filing.bucket(self, @intCast(index), rule);
+        }
         self.buckets.filters = .of(&self.buckets);
         self.buckets.generated.filters = .of(&self.buckets.generated);
-        return self;
+        self.filed = which;
+    }
+
+    /// Whether the @media rules around `rule` hold, as far as the buckets were filed by them: false for a rule that is no element's
+    /// candidate, until the media values are others.
+    pub fn mayApply(self: *const Contents, rule: *const RuleData) bool {
+        if (self.filed != .rules_that_hold) return true;
+        return self.conditions.items[rule.condition orelse return true].held;
+    }
+
+    /// Whether the conditions around a candidate, `condition` the innermost, hold for the element `queries` answers for
+    /// (`conditionHoldsFor`). Of a sheet that is filed by its media queries there is none to ask but of an @container.
+    pub fn candidateHolds(self: *const Contents, condition: u32, values: *const MediaValues, queries: ?ContainerQueries) bool {
+        if (self.filed != .rules_that_hold) return self.conditionHoldsFor(condition, values, queries);
+        const innermost = &self.conditions.items[condition];
+        if (builtin.mode == .debug) invariant.assert(innermost.held and self.conditionHolds(condition, values), @src());
+        return !innermost.asks_container or self.conditionHoldsFor(condition, values, queries);
     }
 
     pub fn destroy(self: *Contents) void {
@@ -1037,8 +1123,8 @@ pub const Contents = struct {
     /// Whether the rules filed under an ID or a class are those that the
     /// names of `element`, in a document that is in quirks mode or not, are
     /// looked up for. Otherwise each of them is a candidate: of a sheet that
-    /// the document made in its other mode (a constructed one stays when
-    /// document.open() begins another page), and where the element's names
+    /// is filed for a document in the other mode (the user agent's, and one
+    /// that styles another document's tree), and where the element's names
     /// could not be read (`ElementKeys.names_unread`).
     pub inline fn findsByName(self: *const Contents, element: *const ElementKeys, quirks: bool) bool {
         return self.folds == quirks and !element.names_unread;
@@ -1383,7 +1469,7 @@ const Compiler = struct {
                     made.* = try css.container_queries.compile(a, &c.conditions);
                     break :held made;
                 };
-                self.contents.conditions.appendAssumeCapacity(.{ .container = compiled, .parent = condition });
+                self.contents.conditions.appendAssumeCapacity(.{ .container = compiled, .parent = condition, .asks_container = true });
                 try self.ruleList(c.children.items, index, layer);
             },
             // Cascade 6 3.5: the style rules inside are scoped style rules
@@ -1416,7 +1502,8 @@ const Compiler = struct {
             },
             .media => |*m| {
                 const index: u32 = @intCast(self.contents.conditions.items.len);
-                try self.contents.conditions.append(self.contents.allocator, .{ .media = &m.list, .parent = condition });
+                const within = if (condition) |around| self.contents.conditions.items[around].asks_container else false;
+                try self.contents.conditions.append(self.contents.allocator, .{ .media = &m.list, .parent = condition, .asks_container = within });
                 try self.ruleList(m.children.items, index, layer);
             },
             // CSS Conditional 3 6.1: decided once, when parsed.
@@ -1567,18 +1654,21 @@ const Compiler = struct {
                 try self.contents.naming.append(a, index);
                 if (namesStyleAttribute(complex)) self.contents.names_style = true;
             }
-            try self.bucket(index, complex);
         }
     }
+};
 
+/// The steps that file a rule in its bucket (`Contents.file`).
+const Filing = struct {
     /// File rule `index` under its subject compound's most selective simple
     /// selector: dedicated pseudo-class buckets (:autofill, :focus/:focus-visible,
     /// :root) first (at most one element per document matches them, matching
     /// Blink's RuleSet::AddRule and WebKit's RuleSet::addRule), else ID, class,
     /// attribute name, type, :link/:visited/:any-link, or universal.
-    fn bucket(self: *Compiler, index: u32, complex: *const selector.ComplexSelector) Allocator.Error!void {
-        const a = self.contents.allocator;
-        const b = &self.contents.buckets;
+    fn bucket(contents: *Contents, index: u32, rule: *RuleData) Allocator.Error!void {
+        const a = contents.allocator;
+        const b = &contents.buckets;
+        const complex = rule.complex;
         if (pseudoElementOf(&complex.compound)) |name| {
             if (std.mem.eql(u8, name, "slotted")) return b.slotted.append(a, index);
             if (std.mem.eql(u8, name, "part")) return b.part.append(a, index);
@@ -1602,10 +1692,10 @@ const Compiler = struct {
             const g = &b.generated;
             g.filed += 1;
             const key: ?struct { map: *std.StringHashMapUnmanaged(std.ArrayList(u32)), value: []const u8 } =
-                if (id) |k| .{ .map = &g.id, .value = try self.contents.nameKey(k) } else if (class) |k| .{ .map = &g.class, .value = try self.contents.nameKey(k) } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
+                if (id) |k| .{ .map = &g.id, .value = try contents.nameKey(k) } else if (class) |k| .{ .map = &g.class, .value = try contents.nameKey(k) } else if (attribute) |k| .{ .map = &g.attribute, .value = k } else if (tag) |k| .{ .map = &g.tag, .value = k } else null;
             const found = key orelse {
                 const shared = sharedArgumentKey(&complex.compound) orelse return g.universal.append(a, index);
-                return self.fileByArgumentKey(index, shared, true);
+                return fileByArgumentKey(contents, index, shared, true);
             };
             const slot = try found.map.getOrPut(a, found.value);
             if (!slot.found_existing) slot.value_ptr.* = .empty;
@@ -1642,12 +1732,11 @@ const Compiler = struct {
             if (id) |k| .{ .map = &b.id, .key = k, .kind = .id } else if (class) |k| .{ .map = &b.class, .key = k, .kind = .class } else if (attribute) |k| .{ .map = &b.attribute, .key = k, .kind = .attribute } else if (tag) |k| .{ .map = &b.tag, .key = k, .kind = .tag } else null;
         // Bucket coverage (`Cover`): never for a scoped rule, whose match
         // needs its scoping roots.
-        const rule = &self.contents.rules.items[index];
         const t = target orelse {
             // A key every argument of a top-level :is() or :where() names
             // is as selective as one of the compound's own, and more than
             // :link's bucket.
-            if (sharedArgumentKey(&complex.compound)) |shared| return self.fileByArgumentKey(index, shared, false);
+            if (sharedArgumentKey(&complex.compound)) |shared| return fileByArgumentKey(contents, index, shared, false);
             if (has_link) return b.link.append(a, index);
             if (has_heading) return b.heading.append(a, index);
             if (rule.scope == null) rule.cover = Cover.needsOf(&complex.compound, null, "");
@@ -1655,7 +1744,7 @@ const Compiler = struct {
         };
         if (rule.scope == null and t.kind != .attribute) rule.cover = Cover.needsOf(&complex.compound, t.kind, t.key);
         const slot = try t.map.getOrPut(a, switch (t.kind) {
-            .id, .class => try self.contents.nameKey(t.key),
+            .id, .class => try contents.nameKey(t.key),
             .attribute, .tag => t.key,
         });
         if (!slot.found_existing) slot.value_ptr.* = .empty;
@@ -1665,9 +1754,9 @@ const Compiler = struct {
     /// File rule `index` under `key`, a key its subject compound's :is() or
     /// :where() arguments share: with the element rules, or with the
     /// ::before, ::after and ::marker rules (`generated`).
-    fn fileByArgumentKey(self: *Compiler, index: u32, key: BucketKey, generated: bool) Allocator.Error!void {
-        const a = self.contents.allocator;
-        const b = &self.contents.buckets;
+    fn fileByArgumentKey(contents: *Contents, index: u32, key: BucketKey, generated: bool) Allocator.Error!void {
+        const a = contents.allocator;
+        const b = &contents.buckets;
         if (generated) b.generated.filed += 1;
         const map = if (generated) switch (key.kind) {
             .id => &b.generated.id,
@@ -1681,7 +1770,7 @@ const Compiler = struct {
             .tag => &b.tag,
         };
         const value = switch (key.kind) {
-            .id, .class => try self.contents.nameKey(key.value),
+            .id, .class => try contents.nameKey(key.value),
             .attribute, .tag => key.value,
         };
         if (builtin.mode == .debug) try b.argument_keyed.append(a, .{ .index = index, .key = .{ .kind = key.kind, .value = value }, .generated = generated });

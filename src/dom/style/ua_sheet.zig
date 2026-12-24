@@ -116,6 +116,8 @@ fn parseRules(a: std.mem.Allocator) std.mem.Allocator.Error!*Contents {
         part.clearRetainingCapacity();
     }
     const contents = try Contents.compile(a, tree.items, .{});
+    errdefer contents.destroy();
+    try contents.fileAll();
     contents.owned_tree = tree;
     tree_owned = false;
     return contents;

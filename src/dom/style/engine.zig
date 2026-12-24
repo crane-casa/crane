@@ -1922,6 +1922,7 @@ pub const StyleEngine = struct {
         if (depth > 16) return;
         var url_context = record.urlContext(document);
         const contents = try record.contentsOf(record.parseOptions(&url_context));
+        try contents.fileFor(media, isQuirks(document));
         // The sheet's layer declarations, in order, under `parent_layer`.
         const layer_nodes = try self.allocator.alloc(usize, contents.layers.items.len);
         var layer_nodes_owned = true;
@@ -6693,7 +6694,7 @@ noinline fn replayMatched(res: *Resolution, sharing: Sharing, element: *runtime.
         try res.matched.appendSlice(res.allocator, answers.matched[from..again.at]);
         from = again.at + 1;
         const rule = again.rule;
-        if (rule.condition != null and !again.contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
+        if (rule.condition) |condition| if (!again.contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
         if (made == null) made = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
         if (matchesUnscoped(&made.?, node, rule, again.covered)) try res.matched.append(res.allocator, answers.matched[again.at]);
     }
@@ -7136,7 +7137,8 @@ fn appendStyleAttribute(res: *Resolution, element: *runtime.Instance, data: elem
 /// during the element's own matching (ElementRuleCollector::DidMatchRule ->
 /// SetHasPseudoElementStyle; Element::CanGeneratePseudoElement then makes
 /// only those): the rules its keys select (sheet.Buckets.generated), matched
-/// with the pseudo-element (ignoring @media and @container conditions and
+/// with the pseudo-element (ignoring @container conditions, and the @media
+/// ones of a sheet that is not filed by them, and
 /// taking a scoped rule as matching - a superset, which only costs a
 /// resolution). A shadow host's, a slotted element's, a part's and a use
 /// element's instance's are reached by other trees' rules (:host::before,
@@ -7231,6 +7233,8 @@ fn otherDocumentSheets(res: *Resolution, other: *runtime.Instance) Error![]const
     const engine = hooks.engineOf(other) orelse return &.{};
     if (engine == res.engine) return &.{};
     const active = try engine.ensureActive(other);
+    // They are filed for that document's media values, and asked here for this one's.
+    if (!active.media.eql(res.active.media)) for (active.sheets.items) |*sheet| try sheet.contents.fileAll();
     return active.sheets.items;
 }
 
@@ -7256,7 +7260,7 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
         // apply to after-change style."
         if (rule.starting and !res.starting) continue;
         if (res.container_probe) |probe| probe.pending = false;
-        if (!contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
+        if (rule.condition) |condition| if (!contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             const Args = struct { host: *runtime.Instance, complex: ComplexRef, pseudo: ?[]const u8 };
@@ -7313,7 +7317,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
         // apply to after-change style."
         if (rule.starting and !res.starting) continue;
         if (res.container_probe) |probe| probe.pending = false;
-        if (!contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
+        if (rule.condition) |condition| if (!contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             const args: Args = .{ .kind = kind, .element = element, .outer = outer, .complex = rule.complex, .pseudo = pseudo, .exposed = exposed };
@@ -7433,7 +7437,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
         if (res.container_probe) |probe| probe.pending = false;
         // A rule with no @media or @container around it - most - holds with
         // no call (lane sel667, GitHub #667, [ruling sel667-1] B1b).
-        if (rule.condition != null and !contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) continue;
+        if (rule.condition) |condition| if (!contents.candidateHolds(condition, &res.active.media, res.containerQueries())) continue;
         var proximity = css.cascade.no_scope;
         if (rule.scope) |scope_index| {
             proximity = (try scopedProximity(res, matcher, subject, contents, scope_index, Args{ .element = element, .complex = rule.complex, .pseudo = pseudo }, Run.run)) orelse continue;
@@ -7496,7 +7500,7 @@ fn recordRule(res: *Resolution, matcher: *selector_matching.StyleMatcher, node: 
     reads.beyond_path = false;
     res.container_read = false;
     const covered = sheet_mod.Cover.covers(rule.cover, cover_allows);
-    const holds = (rule.condition == null or contents.conditionHoldsFor(rule.condition, &res.active.media, res.containerQueries())) and
+    const holds = (if (rule.condition) |condition| contents.candidateHolds(condition, &res.active.media, res.containerQueries()) else true) and
         matchesUnscoped(matcher, node, rule, covered);
     const retest = reads.beyond_path or res.container_read;
     if (!holds and !retest) return;

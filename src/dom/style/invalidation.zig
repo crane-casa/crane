@@ -734,9 +734,11 @@ pub const Features = struct {
         self.subject_keys.deinit(self.allocator);
     }
 
-    /// Every rule of `contents`, and its @scope boundaries.
+    /// Every rule of `contents` that may apply, and its @scope boundaries. One under an @media that does not match now is no style's
+    /// (`Contents.mayApply`): when it comes into use every style is resolved again, and the features are read again too.
     pub fn addContents(self: *Features, contents: *const sheet_mod.Contents) Allocator.Error!void {
         for (contents.rules.items) |*rule| {
+            if (!contents.mayApply(rule)) continue;
             self.subject = try self.subjectOf(&rule.complex.compound);
             if (self.collect_rule_subjects) try self.addSubject(&self.rule_subjects);
             try self.addComplex(rule.complex, .self, .plain);
