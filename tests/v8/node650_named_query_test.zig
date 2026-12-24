@@ -109,6 +109,27 @@ test "what copies the properties of an object with a named setter makes no objec
     try expectFewHandles(&page, &.{ "Object.keys({ ...data })", "Object.entries(data)", "Object.values(Object.assign({}, data))", "Object.keys(Object.getOwnPropertyDescriptors(data))" });
 }
 
+test "the names of a data set are made in one block each, whatever hyphens they had" {
+    var page = try Page.make();
+    defer page.end();
+    try page_mod.ok(page.realm, objects);
+    const names = [_][2][]const u8{ .{ "data-", "" }, .{ "data--", "-" }, .{ "data-a", "a" }, .{ "data-a-b", "aB" }, .{ "data--a", "A" }, .{ "data---a-", "-A-" }, .{ "data-a--b-c", "a-BC" }, .{ "data-1-2", "1-2" }, .{ "data-a.b-c", "a.bC" }, .{ "data-one-more-than-most-names-have-of-letters-and-hyphens", "oneMoreThanMostNamesHaveOfLettersAndHyphens" } };
+    inline for (names) |name| {
+        try page_mod.ok(page.realm, "(() => { const e = document.createElement('p'); e.setAttribute('" ++ name[0] ++ "', 1); return Object.keys(e.dataset).join('|') === '" ++ name[1] ++ "' && Object.keys(e.dataset).length === 1 && e.dataset['" ++ name[1] ++ "'] === '1' ? 'ok' : Object.keys(e.dataset).join('|'); })()");
+    }
+    // How often the list asks its allocator: once a name, and for itself.
+    const element = try page_mod.platformObject(page.realm, "el");
+    var asked: testing.FailingAllocator = .init(testing.allocator, .{});
+    const map = @import("interfaces").DOMStringMap.kept;
+    const listed = try map.getSupportedPropertyNames(element, asked.allocator());
+    defer {
+        for (listed) |*name| name.deinit(testing.allocator);
+        testing.allocator.free(listed);
+    }
+    try testing.expectEqual(3, listed.len);
+    try testing.expect(asked.allocations <= 3 + 2);
+}
+
 test "a named property's descriptor is a data property's, writable where there is a named setter" {
     var page = try Page.make();
     defer page.end();

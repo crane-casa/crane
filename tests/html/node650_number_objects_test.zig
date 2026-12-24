@@ -157,6 +157,35 @@ test "node650: an object of numbers is a platform object wherever one is asked f
     );
 }
 
+test "node650: the JSON of an object of numbers is made at once, of the numbers that are its own" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("new DOMRect(); new DOMPoint(); new DOMRectReadOnly(); new DOMPointReadOnly(); globalThis.instance = new (class extends DOMRect {})(1, 2.5, -3, 4); 'ok'");
+    // With no instance made for it, and of one that has an instance with no handle for each of its eight members.
+    const bound = try fixture.counter("number_objects_bound");
+    inline for (.{ "if (JSON.stringify(new DOMRect(i, 2, 3, 4)) === `{\"x\":${i},\"y\":2,\"width\":3,\"height\":4,\"top\":2,\"right\":${i + 3},\"bottom\":6,\"left\":${i}}`) k++;", "if (Object.values(new DOMPoint(i, 0.5).toJSON()).join() === i + ',0.5,0,1') k++;", "if (instance.toJSON().left === -2) k++;" }) |body| {
+        const handles = try fixture.counter("globals_created");
+        try fixture.expectOk(comptime loopOf(body));
+        const made = try fixture.counter("globals_created") - handles;
+        errdefer std.debug.print("{s}: {d} handles for a hundred\n", .{ body, made });
+        try testing.expect(made < 500);
+    }
+    try testing.expectEqual(bound, try fixture.counter("number_objects_bound"));
+    // The object is an ordinary one, of the realm whose function it is, with its keys in the attributes' order; and toJSON() asks its receiver.
+    try fixture.expectOk(
+        \\(() => {
+        \\  const frame = document.body.appendChild(document.createElement('iframe')), W = frame.contentWindow, there = W.DOMRectReadOnly.prototype.toJSON.call(new DOMRect(1, -0, NaN, Infinity)), here = new DOMRect(1).toJSON();
+        \\  const descriptors = Object.values(Object.getOwnPropertyDescriptors(here)).every((d) => d.writable && d.enumerable && d.configurable && typeof d.value === 'number');
+        \\  here.x = 'mine'; here.more = 1; const next = new DOMRect(1).toJSON();
+        \\  const refused = [{}, document, new DOMPoint(1), new DOMMatrix(), DOMRect.prototype].map((o) => { try { DOMRectReadOnly.prototype.toJSON.call(o); return 'took it'; } catch (e) { return e.constructor.name; } }).join();
+        \\  const said = [Object.getPrototypeOf(there) === W.Object.prototype, Object.getPrototypeOf(here) === Object.prototype, Object.keys(there).join(), descriptors, next.x, 'more' in next, Object.is(there.y, -0), there.width !== there.width, there.right !== there.right, there.bottom, refused].join(' ');
+        \\  frame.remove();
+        \\  return said === 'true true x,y,width,height,top,right,bottom,left true 1 false true true true Infinity TypeError,TypeError,TypeError,TypeError,TypeError' ? 'ok' : said;
+        \\})()
+    );
+}
+
 test "node650: objects of numbers live and die as any object does, and keep their numbers" {
     var fixture = try Fixture.start();
     defer fixture.stop();
