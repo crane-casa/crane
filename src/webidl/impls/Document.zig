@@ -991,11 +991,12 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         //
         // Where the counts cannot free it - no deferred teardown queue (an
         // engine-less realm), or a closed one - it goes with this document as
-        // before: now when nothing else can reach it - no engine realm, no
-        // wrapper (the cache is never asked during a coordinated teardown),
-        // or, there, no wrapper any more ([wrap_tracking]: its last one
-        // finalized, so the realm's sweep has no entry left to free it; lane
-        // pageretention1). Else its wrapper frees it.
+        // before: now when nothing else can reach it - there never was an
+        // engine, it has no wrapper (the cache is never asked during a
+        // coordinated teardown), or, there, no wrapper any more
+        // ([wrap_tracking]: its last one finalized, so the realm's sweep has
+        // no entry left to free it; lane pageretention1). Else its wrapper
+        // frees it.
         if (madeTemplateOwner(internal)) |owner| {
             // This document's counted reference on it ends first
             // (refcount step 5i), unless its teardown began.
@@ -1008,7 +1009,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
             }
             if (counts_free) {
                 // The counts free it: queued, or held.
-            } else if (!instance.ctx.hasEngine() or
+            } else if (!instance.ctx.everHadEngine() or
                 (!runtime.cleanup_coordinator.isContextTearingDown() and !engine.hasWrapper(owner)))
             {
                 runtime.Instance.deinit(owner);

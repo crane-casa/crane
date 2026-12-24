@@ -77,25 +77,32 @@ pub const InternalState = struct {
     /// or a drag-and-drop operation's, which made this object for one event
     /// (`makeForStore`).
     owns_store: bool = true,
-    /// The DataTransferItemList and the FileList, once asked for. With an
-    /// engine, the edges from this object own them (their wrappers do);
-    /// without one (engine-free tests), this object frees them.
+    /// The DataTransferItemList and the FileList, once asked for, and of each
+    /// whether this object has an edge to it (`keepList`). One with an edge
+    /// has a wrapper, which ends it; one that was made where no engine was to
+    /// wrap it is this object's to free. It is noted as the list is made: at
+    /// this object's end its realm cannot tell - a realm that the collector
+    /// took has no engine either, and has the lists' records still to end,
+    /// or has ended them.
     items: ?*runtime.Instance = null,
     files: ?*runtime.Instance = null,
+    traces_items: bool = false,
+    traces_files: bool = false,
     /// Static strings: an entry of drop_effects / allowed_effects.
     drop_effect: []const u8 = "none",
     effect_allowed: []const u8 = "none",
 
-    /// runtime.VTable.ends_plainly: it has made no store. Its lists were
-    /// edges of its wrapper, and went with it; an operation's store is that
-    /// operation's.
+    /// runtime.VTable.ends_plainly: it has made no store, and no list that is
+    /// its own to free. The others were edges of its wrapper, and went with
+    /// it; an operation's store is that operation's.
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{ "cached_items", "cached_items_generation", "cached_files", "cached_files_generation" });
-            runtime.endKnowsFields(InternalState, &.{ "store", "owns_store", "items", "files", "drop_effect", "effect_allowed" });
+            runtime.endKnowsFields(InternalState, &.{ "store", "owns_store", "items", "files", "traces_items", "traces_files", "drop_effect", "effect_allowed" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.store == null or !self.owns_store;
+        if (self.store != null and self.owns_store) return false;
+        return (self.items == null or self.traces_items) and (self.files == null or self.traces_files);
     }
 };
 
@@ -116,16 +123,16 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     Own.createFor(StateType, instance).* = .{};
 }
 
-/// Its end: the store, and - engine-free - the lists this object made. With an
-/// engine the lists are their wrappers', and the edges to them went with this
-/// object's wrapper (or, for one freed unwrapped, are let go here).
+/// Its end: the store, and the lists that no wrapper ends. The edges to the
+/// others went with this object's wrapper, or, for one freed unwrapped, are
+/// let go here.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     if (internal.owns_store) if (internal.store) |store| store.destroy();
     internal.store = null;
-    for ([_]?*runtime.Instance{ internal.items, internal.files }, [_][]const u8{ "items", "files" }) |made, name| {
+    for ([_]?*runtime.Instance{ internal.items, internal.files }, [_]bool{ internal.traces_items, internal.traces_files }, [_][]const u8{ "items", "files" }) |made, traced, name| {
         const list = made orelse continue;
-        if (instance.ctx.hasEngine()) engine.forgetTracedChild(instance, .{ .name = name }) else runtime.Instance.deinit(list);
+        if (traced) engine.forgetTracedChild(instance, .{ .name = name }) else runtime.Instance.deinit(list);
     }
     Own.remove(instance);
 }
@@ -144,11 +151,12 @@ fn storeFor(instance: *runtime.Instance, internal: *InternalState) error{OutOfMe
     return store;
 }
 
-/// `list`, just made, is this object's from here: with an engine by an edge, whose failure frees it (lane traceerr1).
-fn keepList(instance: *runtime.Instance, list: *runtime.Instance, name: []const u8) engine.Error!void {
-    if (!instance.ctx.hasEngine()) return;
+/// `list`, just made, is this object's from here: with an engine by an edge, whose failure frees it (lane traceerr1). Whether there is one.
+fn keepList(instance: *runtime.Instance, list: *runtime.Instance, name: []const u8) engine.Error!bool {
+    if (!instance.ctx.hasEngine()) return false;
     errdefer runtime.gc.releaseOwned(list);
     try engine.traceChildChecked(instance, list, .{ .name = name });
+    return true;
 }
 
 /// Getter for dropEffect: "On getting, it must return its current value."
@@ -195,7 +203,7 @@ pub fn get_items(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (internal.items) |items| return items;
     const items = try drag_data_store.makeItemList(instance, try storeFor(instance, internal));
-    try keepList(instance, items, "items");
+    internal.traces_items = try keepList(instance, items, "items");
     internal.items = items;
     return items;
 }
@@ -210,7 +218,7 @@ pub fn get_files(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (internal.files) |files| return files;
     const files = try interfaces.FileList.init(instance.ctx.allocator, instance.ctx);
-    try keepList(instance, files, "files");
+    internal.traces_files = try keepList(instance, files, "files");
     internal.files = files;
     if (internal.store) |store| store.setFiles(files);
     return files;
