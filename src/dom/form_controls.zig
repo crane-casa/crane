@@ -19,7 +19,26 @@ pub const ValidityFlags = @import("dictionaries").ValidityStateFlags;
 
 /// The whole raw editor text after a genuine user edit, borrowed for the
 /// call, and its resulting selection in UTF-16 code units.
-pub const UserEdit = struct { text: []const u8, selection_start: u32, selection_end: u32 };
+pub const UserEdit = struct {
+    text: []const u8,
+    selection_start: u32,
+    selection_end: u32,
+    /// The value that it makes, where that is not the sanitized text: a date and time control's, whose
+    /// text are the parts that the user has filled (html/forms/date_parts.zig). It has no selection.
+    value: ?[]const u8 = null,
+};
+
+/// Where the user is in a date and time control (html/forms/date_parts.zig).
+pub const PartsCaret = packed struct(u32) {
+    /// Among the parts that it shows.
+    part: u8 = 0,
+    /// How many digits he has typed into that one, or letters of a month's name.
+    digits: u8 = 0,
+    letters: u8 = 0,
+    /// The hour before it was typed as one of 20 to 23.
+    from_two: bool = false,
+    _: u7 = 0,
+};
 
 /// One element type's reset algorithm.
 pub const Control = struct {
@@ -33,6 +52,8 @@ pub const Control = struct {
     user_validity: ?*const fn (element: *runtime.Instance) bool = null,
     set_user_validity: ?*const fn (element: *runtime.Instance, value: bool) anyerror!void = null,
     user_edit: ?*const fn (element: *runtime.Instance, edit: UserEdit) anyerror!void = null,
+    /// For an input, to read and to write; null for want of memory.
+    parts_caret: ?*const fn (element: *runtime.Instance) ?*PartsCaret = null,
     /// Owned with element.ctx.allocator; the caller must deinit the result.
     editor_text: ?*const fn (element: *runtime.Instance) anyerror!runtime.DOMString = null,
     /// The text control selection over the editor text, in UTF-16 code
@@ -166,6 +187,14 @@ pub fn userEdit(element: *runtime.Instance, edit: UserEdit) anyerror!bool {
         };
     }
     return false;
+}
+
+/// `element`'s own, for as long as it lives: null for what is no input.
+pub fn partsCaret(element: *runtime.Instance) ?*PartsCaret {
+    for (controls.read().slice()) |control| {
+        if (control.parts_caret) |caret| if (control.is(element)) return caret(element);
+    }
+    return null;
 }
 
 /// An owned snapshot: a beforeinput listener or the following edit can

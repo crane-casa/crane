@@ -236,3 +236,29 @@ fn scripts() !void {
 test "a page writes the value while the user types, and the focus begins at the first part" {
     try helpers.onFreshThread(scripts);
 }
+
+fn languages() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // The engine's language data say it as well: what Chrome lays its control out by.
+    try page.run(
+        \\globalThis.of = tag => { const f = new Intl.DateTimeFormat(tag, { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC', calendar: 'gregory' }), parts = f.formatToParts(0).map(p => p.type);
+        \\  return parts.map(t => ({ year: 'y', month: 'm', day: 'd' })[t] ?? '').join('') + (f.resolvedOptions().hour12 ? ' 12' : ' 24') + (parts.includes('dayPeriod') && parts.indexOf('dayPeriod') < parts.indexOf('hour') ? ' first' : ''); };
+    );
+    const date_parts = html.forms.date_parts;
+    for ([_][]const u8{ "en-US", "en-GB", "en-CA", "en-AU", "en-IE", "en-ZA", "de-DE", "fr-FR", "fr-CA", "es-ES", "es-MX", "it-IT", "pt-BR", "pt-PT", "nl-NL", "sv-SE", "nb-NO", "da-DK", "fi-FI", "pl-PL", "cs-CZ", "hu-HU", "ro-RO", "ru-RU", "uk-UA", "tr-TR", "el-GR", "he-IL", "ar-EG", "ar-SA", "hi-IN", "bn-BD", "th-TH", "vi-VN", "id-ID", "ja-JP", "ko-KR", "zh-CN", "zh-TW", "zh-HK", "zh-Hant", "lt-LT" }) |tag| {
+        errdefer std.debug.print("{s}\n", .{tag});
+        const source = try std.fmt.allocPrint(testing.allocator, "of('{s}')", .{tag});
+        defer testing.allocator.free(source);
+        const said = try page.evaluate(source);
+        defer testing.allocator.free(said);
+        const format = date_parts.formatOf(tag);
+        const mine = try std.fmt.allocPrint(testing.allocator, "{t} {s}{s}", .{ format.order, if (format.halves) "12" else "24", if (format.half_first) " first" else "" });
+        defer testing.allocator.free(mine);
+        try testing.expectEqualStrings(said, mine);
+    }
+}
+
+test "the parts have the order that the engine's data have for each language" {
+    try helpers.onFreshThread(languages);
+}

@@ -53,6 +53,7 @@ const drag_and_drop = @import("drag_and_drop.zig");
 const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
 const range_control = @import("forms/range_control.zig");
+const date_parts = @import("forms/date_parts.zig");
 const touch_pan = @import("touch_pan.zig");
 
 const Instance = runtime.Instance;
@@ -2692,6 +2693,8 @@ fn isMutable(element: *Instance) bool {
 
 fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifiers: Modifiers) void {
     if (keyAsksForMenu(@import("platform").identity.navigator_platform.slice(), key, modifiers)) return askForMenuByKey(target);
+    // A date and time control has parts, which Tab goes through (GitHub #1077).
+    if (date_parts.keyDown(target, key, modifiers)) return;
     // Tab and Shift+Tab: sequential focus navigation (HTML 6.6.5).
     if (isKey(key, "Tab")) {
         const document = nodeDocument(target) orelse return;
@@ -2706,6 +2709,7 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         dom.pointer_states.set(document, .pointed, null);
         keyboard.space_armed = null;
         focus.navigateSequentially(document, if (modifiers.shift) .backward else .forward);
+        if (modifiers.shift) date_parts.enterFromEnd(focus.designatedFocusedArea(document));
         return;
     }
     if (isKey(key, "Enter") and !modifiers.ctrl and !modifiers.alt and !modifiers.meta) {

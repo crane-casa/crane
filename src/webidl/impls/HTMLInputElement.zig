@@ -226,6 +226,8 @@ pub const InternalState = struct {
     /// write/reset/type change; also records last-user-edit provenance.
     editor_text: ?[]u8 = null,
     bad_input: bool = false,
+    /// Where the user is in a date and time control.
+    parts_caret: dom.form_controls.PartsCaret = .{},
     /// Monotonic for this control; the style-created hook sets it once.
     has_style_state: bool = false,
     selected_files: ?*runtime.Instance = null,
@@ -397,7 +399,8 @@ fn constraintFlags(instance: *runtime.Instance) forms.ValidityFlags {
                 !isIntegral((number - stepBase(instance, input_type)) / step);
         }
     };
-    flags.badInput = input_type == .number and internal.bad_input;
+    // The value attribute may have given a control a value since whose dirty value flag is false.
+    flags.badInput = internal.bad_input and value.len == 0;
     return flags;
 }
 
@@ -506,19 +509,28 @@ fn userEdit(instance: *runtime.Instance, edit: dom.form_controls.UserEdit) !void
     // HTML Number state: the UI's text and the sanitized value are separate.
     // Blink NumberInputType::ConvertFromVisibleValue/HasBadInput retain the
     // inner editor and accept a trailing decimal separator while editing.
-    const visible = if (input_type == .number and raw.len > 1 and raw[raw.len - 1] == '.' and parseValidFloat(raw[0 .. raw.len - 1]) != null)
+    const visible = edit.value orelse if (input_type == .number and raw.len > 1 and raw[raw.len - 1] == '.' and parseValidFloat(raw[0 .. raw.len - 1]) != null)
         raw[0 .. raw.len - 1]
     else
         raw;
     var sanitized = try sanitize(internal.allocator, instance, input_type, visible);
     defer sanitized.deinit(internal.allocator);
     const empty = sanitized.isEmpty();
-    try internal.setValue(sanitized.asSlice());
+    const is_same = edit.value != null and same: {
+        const old = try valueIn(instance, input_type);
+        defer internal.allocator.free(old);
+        break :same std.mem.eql(u8, old, sanitized.asSlice());
+    };
+    // Parts that make no other value leave the dirty value flag as it is, as in Chrome.
+    if (is_same) internal.clearEditor() else try internal.setValue(sanitized.asSlice());
     dom.style.dynamicStateChanged(instance);
     dom.style.engine.resource_loading.font_loading.controlValueChanged(instance, internal.has_style_state);
     if (dom.inspector_probes.active()) dom.inspector_probes.controlValueChanged(instance);
     internal.editor_text = raw;
-    internal.bad_input = input_type == .number and raw.len != 0 and empty;
+    // The text of a number that is none, and the parts of a date that is none: "suffering from bad
+    // input" (HTML 4.10.21.1, 4.10.5.1.7 to 4.10.5.1.12).
+    internal.bad_input = (input_type == .number or edit.value != null) and raw.len != 0 and empty;
+    if (edit.value != null) return;
     // HTML 4.10.19.3–4: only this non-IDL path records a user edit.
     const previous_selection = internal.selection;
     internal.selection = .{ .start = edit.selection_start, .end = edit.selection_end, .direction = .none };
@@ -526,6 +538,10 @@ fn userEdit(instance: *runtime.Instance, edit: dom.form_controls.UserEdit) !void
     // direction change, coalescing through this control's existing flag.
     if (!std.meta.eql(previous_selection, internal.selection))
         dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
+}
+
+fn partsCaret(instance: *runtime.Instance) ?*dom.form_controls.PartsCaret {
+    return &(getInternal(instance) orelse return null).parts_caret;
 }
 
 /// ElementStyle notifies once, on creation, so value writes can use the
@@ -548,7 +564,7 @@ pub fn installHooks() void {
         .legacy_pre_activation = &legacyPreActivation,
         .legacy_canceled_activation = &legacyCanceledActivation,
     });
-    dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations, .selected_coordinate = &selectedCoordinate });
+    dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .parts_caret = &partsCaret, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations, .selected_coordinate = &selectedCoordinate });
     // An input removed from its tree while script held no wrapper of it is
     // an orphan nothing deinits: the states no deinit reached free their
     // value, editor text and custom validity at their Browser's end
