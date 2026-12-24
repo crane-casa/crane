@@ -8,6 +8,8 @@ A release ships its debug information apart (`crane-<tag>-<target>-symbols.tar.g
 
 `crane --smoke-crash` makes a deliberate crash, so you can see the banner and the log entry.
 
+A failed check inside V8, the JavaScript engine, says nothing: the process ends with SIGTRAP, and the trace ends in one of V8's functions. The symbols package names the check too: [building.md, "A crash of a release"](building.md#a-crash-of-a-release) has the command that reads an entry.
+
 ## The crash log
 
 | | release (`crane`) | nightly (`crane-nightly`) |
