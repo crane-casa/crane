@@ -1,9 +1,10 @@
 //! The styles in a frame as the focus leaves the frame and comes back to it.
 //!
-//! What was focused in the frame stays its document's focused area, and activeElement there names it;
-//! but no element in the frame is :focus or :focus-within while the page around it has the focus (HTML
-//! 4.16.3, "the current focus chain of the top-level traversable"). A style is kept by what is
-//! designated in its own document, which did not move, so nothing said that it is another.
+//! An element of a frame is :focus, and what is above it :focus-within, while it is in "the current
+//! focus chain of the top-level traversable" (HTML 4.16.3): while the frame has the focus too. Where
+//! the page around it takes the focus from the frame itself - it is inert, or hidden - what was
+//! focused in it stays its document's focused area. A style is kept by what is designated in its own
+//! document, which did not move, so nothing said that it is another.
 
 const std = @import("std");
 const testing = std.testing;
@@ -39,20 +40,27 @@ fn walk(comptime laid_out: bool) !void {
         .{ "D.getElementById('inside').focus()", inside, "6,7" },
         .{ "outside.focus()", "", "5,5" },
         .{ "D.getElementById('inside').focus()", inside, "6,7" },
-        // What the frame had is what it has again.
-        .{ "outside.focus()", "", "5,5" },
-        .{ "frame.focus()", inside, "6,7" },
-        .{ "outside.focus()", "", "5,5" },
+        // The frame itself loses it, and gets it again with what was focused in it.
+        .{ "frame.inert = true", "", "5,5" },
+        .{ "frame.inert = false", "", "5,5" },
+        .{ "D.getElementById('inside').focus()", inside, "6,7" },
+        // What boxes a frame has that is not shown is not asked.
+        .{ "frame.hidden = true", "", "" },
+        .{ "frame.hidden = false", "", "5,5" },
         .{ "own.getElementById('deep').focus()", "host", "5,5" },
-        .{ "outside.focus()", "", "5,5" },
+        .{ "frame.inert = true", "", "5,5" },
+        .{ "frame.inert = false", "", "5,5" },
         .{ "D.getElementById('inside').focus()", inside, "6,7" },
         .{ "D.activeElement.blur()", "", "5,5" },
     }) |step| {
         errdefer std.debug.print("{s}{s}\n", .{ step[0], if (laid_out) ", with a layout" else "" });
         try page.run(step[0]);
-        if (laid_out) try expect(page, "boxes()", step[2]);
+        // The update whose last part takes the focus from what cannot have it (HTML "focus fixup").
+        try page.settle();
+        const boxes = laid_out and step[2].len != 0;
+        if (boxes) try expect(page, "boxes()", step[2]);
         try expect(page, "focused()", step[1]);
-        if (laid_out) try expect(page, "boxes()", step[2]);
+        if (boxes) try expect(page, "boxes()", step[2]);
     }
 }
 
