@@ -19,6 +19,7 @@ const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
+const interfaces = @import("interfaces");
 const fixture = @import("evt657_page.zig");
 const v8 = @import("v8");
 const ffi = v8.ffi;
@@ -66,9 +67,9 @@ test "GH784: V8 is told what a static list keeps for each of its nodes" {
     try fixture.ok(page.realm, "document.body.appendChild(document.createElement('u')).remove(); 'ok'");
     try testing.expectEqual(none + nodes * hold_bytes, wrapper_cache.instanceHeldBytes(kept));
 
-    // A live list keeps its root alone.
-    const live = wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, "globalThis.kept = document.body.childNodes"));
-    try testing.expectEqual(none, live);
+    // A live list keeps its root alone. (The childNodes that script reads has no instance: native code's has.)
+    const live = try interfaces.Node.get_childNodes(try keptInstance(page.realm, "globalThis.kept = document.body"));
+    try testing.expectEqual(none, wrapper_cache.instanceHeldBytes(live));
 }
 
 test "GH784: a record's byte keeps a large share to within an eighth, never more than the share" {

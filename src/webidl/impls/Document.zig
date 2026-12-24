@@ -2474,8 +2474,13 @@ pub fn set_designMode(instance: *runtime.Instance, value: runtime.DOMString) any
     const is_on = std.mem.eql(u8, internal.design_mode.asSlice(), "on");
     // A switch makes the document an editing host or not, which
     // :focus-visible (a focused element that takes text input) and
-    // :read-write read with no tree mutation: cached styles are stale.
-    if (was_on != is_on) @import("html").focus.focusVisibleInputsChanged(instance);
+    // :read-write read with no tree mutation: cached styles are stale. The
+    // second is every element's, and the layout keeps an empty editing host
+    // a line, so it reads them all again.
+    if (was_on != is_on) {
+        @import("html").focus.focusVisibleInputsChanged(instance);
+        internal.style_engine.notifyDynamicStateChanged(instance);
+    }
     if (!was_on and is_on) placeInitialCaret(instance);
 }
 
@@ -4041,39 +4046,37 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
 
 pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
-    const range = interfaces.Range.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    range_boundaries.startLive(range, @constCast(document), 0) catch {
-        runtime.gc.releaseOwned(range);
-        return error.AskGeneric;
-    };
-    return range;
+    return interfaces.Range.initWith(runtime.allocatorOf(instance), instance.ctx, .{ .within = @constCast(document) }) catch error.AskGeneric;
 }
 
 // `createTreeWalker(root, whatToShow)` and `createNodeIterator(root, whatToShow)`, of a call that gives no filter.
 
 pub fn direct_createTreeWalker(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
-    const walker = interfaces.TreeWalker.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    traversal.setUpTreeWalker(walker, root, what_to_show.value(), null) catch {
-        runtime.gc.releaseOwned(walker);
-        return error.AskGeneric;
-    };
-    return walker;
+    return interfaces.TreeWalker.initWith(runtime.allocatorOf(instance), instance.ctx, .{
+        .walk = traversal.Walk{ .root = root, .what_to_show = what_to_show.value() },
+    }) catch error.AskGeneric;
 }
 
 pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
     const root_document = (root.getNodeDocument() orelse return error.AskGeneric).instance();
-    const iterator = interfaces.NodeIterator.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    traversal.setUpNodeIterator(iterator, root, what_to_show.value(), null, root_document) catch {
-        runtime.gc.releaseOwned(iterator);
-        return error.AskGeneric;
-    };
-    return iterator;
+    return interfaces.NodeIterator.initWith(runtime.allocatorOf(instance), instance.ctx, .{
+        .walk = traversal.Walk{ .root = root, .what_to_show = what_to_show.value() },
+        .document = root_document,
+    }) catch error.AskGeneric;
 }
 
+/// `call_createEvent`, a direct member (codegen direct_members.zig). An Event itself is begun where its State is: its
+/// constructor's steps would be given an empty type to look up and to keep.
 pub fn direct_createEvent(document: *const NodeBase, interface: *@import("dom").CallText) error{AskGeneric}!*runtime.Instance {
-    return call_createEvent(@constCast(document.instance()), .initInterned(interface.bytes())) catch error.AskGeneric;
+    const instance = @constCast(document.instance());
+    if (legacyEventInterface(interface.bytes()) == .Event) {
+        const event = interfaces.Event.init(instance.ctx.allocator, instance.ctx) catch return error.AskGeneric;
+        @import("dom").event_construction.startUninitialized(interfaces.Event.State, interfaces.Event.State, instance.ctx, event);
+        return event;
+    }
+    return call_createEvent(instance, .initInterned(interface.bytes())) catch error.AskGeneric;
 }
 
 pub fn direct_createTextNode(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
@@ -4089,7 +4092,12 @@ pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").Cal
 }
 
 pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric}!*NodeBase {
-    if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| return fragment;
+    const prepared_elements = @import("dom").prepared_elements;
+    if (prepared_elements.makeFragment(document)) |fragment| return fragment;
+    if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| {
+        prepared_elements.learnFragment(document, fragment);
+        return fragment;
+    }
     return madeNode(call_createDocumentFragment(@constCast(document.instance())));
 }
 
@@ -6109,7 +6117,10 @@ fn updateVisibilityState(document: *runtime.Instance, state: enums.DocumentVisib
     // (html.screen_orientation: a document that is visible again hears the
     // orientation it missed).
     @import("html").screen_orientation.changeSteps(document);
-    // W3C Geolocation §6.5 step 5: resume position requests suspended while
+    // Step 5: "Run the view transition page visibility change steps with
+    // document."
+    @import("dom").view_transitions.pageVisibilityChanged(document);
+    // Step 6, W3C Geolocation §6.5 step 5: resume position requests suspended while
     // document's visibility state was "hidden".
     @import("html").geolocation.visibilityChanged(document);
     // Step 7: "Fire an event named visibilitychange at document, with its

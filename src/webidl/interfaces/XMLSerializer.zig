@@ -55,6 +55,14 @@ pub const XMLSerializer = struct {
         pub const has_constructor = implemented.call_constructor;
     };
 
+    /// Its constructor's steps make an object and write it, no more: the binding runs them outside its
+    /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).
+    pub const constructs_plainly = true;
+
+    /// Its objects have no state: an object of the engine's is all there is to one, and one instance in
+    /// each realm stands for all of them (codegen direct_members.zig `stateless`).
+    pub const stateless = true;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,

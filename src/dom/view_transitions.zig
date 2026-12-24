@@ -435,7 +435,7 @@ fn setup(transition: *Transition) !void {
     try queueTask(transition, .after_capture);
 }
 
-const TaskKind = enum { after_capture, flush_queue };
+const TaskKind = enum { after_capture, flush_queue, page_hidden };
 
 const Task = struct {
     allocator: Allocator,
@@ -466,6 +466,8 @@ const Task = struct {
                 flushUpdateCallbackQueue(document);
             },
             .flush_queue => flushUpdateCallbackQueue(document),
+            // §7.6 (`pageVisibilityChanged`).
+            .page_hidden => skipWithException(transition, "InvalidStateError", "The document became hidden.") catch {},
         }
     }
 
@@ -975,12 +977,27 @@ pub fn skip(transition: *Transition, reason: runtime.JSValue) !void {
     }
 }
 
-/// §7.6: the document became hidden.
+/// §7.6 "view transition page-visibility change steps", HTML's "update the
+/// visibility state" step 5 for `document`: one that became hidden skips its
+/// active view transition, in a task of the DOM manipulation task source. It is
+/// not rendered any more, so nothing else would end the transition.
+///
+/// The spec's task asks for the visibility state itself, and asserts that a
+/// visible document has no active view transition. That of a page which the
+/// back/forward cache keeps runs when the page is shown again, and is visible,
+/// with the transition that it was left with. So the state is asked here, and the
+/// task skips the transition that it was queued for.
+///
+/// The browsers skip it too, each at its own moment: Gecko in the task
+/// (Document::UpdateVisibilityState), and at once behind pagehide "so that the
+/// skip happens before the document goes into the BFCache"; Blink behind the
+/// visibilitychange event (Document::DidChangeVisibilityState); WebKit before it
+/// (ViewTransition::visibilityStateChanged).
 pub fn pageVisibilityChanged(document: *runtime.Instance) void {
-    const instance = activeOf(document) orelse return;
-    const transition = transitionOf(instance) orelse return;
+    const transition = transitionOf(activeOf(document) orelse return) orelse return;
     if (transition.phase == .done) return;
-    skipWithException(transition, "InvalidStateError", "The document became hidden.") catch {};
+    if ((interfaces.Document.get_visibilityState(document) catch ._hidden_) == ._visible_) return;
+    queueTask(transition, .page_hidden) catch {};
 }
 
 /// `document` is destroyed - an unloading document cleanup step

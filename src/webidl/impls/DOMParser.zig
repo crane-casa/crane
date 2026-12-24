@@ -30,7 +30,6 @@ const dom_parser = @import("html").dom_parser;
 
 // Import DOM internals for document state access (Golden Rule #12 compliant)
 const dom = @import("dom");
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 const document_internals = dom.document_internals;
 
 pub const State = DOMParser.State;
@@ -41,64 +40,11 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-/// Internal state for DOMParser implementation
-/// DOMParser is stateless - all operations are independent
+/// A DOMParser keeps nothing: each parseFromString() is its own.
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-
-    pub fn init(allocator: std.mem.Allocator) InternalState {
-        return .{
-            .allocator = allocator,
-        };
-    }
-
-    pub fn deinit(self: *InternalState) void {
-        _ = self;
-    }
+    /// Nothing to end (runtime.VTable.ends_plainly).
+    pub const endsPlainly = runtime.HoldsNothing(&.{}).endsPlainly;
 };
-
-/// Get internal state from instance using shared accessor
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
-
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Accessor.get(instance);
-}
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-
-    // Initialize internal state
-    const state = instance.getState(StateType);
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = InternalState.init(allocator);
-    state.own._internal = internal;
-
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.deinit();
-
-        // Return the block itself, not just what it points to.
-        // `internal.deinit()` releases the strings and lists the state
-        // OWNS; without this the state struct stays allocated for the
-        // life of the process - measured at 208 bytes per discarded
-        // element across the impls still doing it this way.
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
-    }
-    // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
-}
 
 /// Constructor implementation
 /// Creates a new DOMParser instance
@@ -129,19 +75,19 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 ///
 /// 3. Return document.
 pub fn call_parseFromString(instance: *runtime.Instance, string: typedefs.TrustedHTMLOrDOMString, @"type": enums.DOMParserSupportedType) anyerror!*runtime.Instance {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    const allocator = instance.ctx.allocator;
     // Step 1: "Let compliantString be the result of invoking the get trusted
     // type compliant string algorithm with TrustedHTML, this's relevant
     // global object, string, "DOMParser parseFromString", and "script"."
-    const compliant = try dom.trusted_types.compliantStringFor(internal.allocator, .html, instance, string, "DOMParser parseFromString");
-    defer internal.allocator.free(compliant);
+    const compliant = try dom.trusted_types.compliantStringFor(allocator, .html, instance, string, "DOMParser parseFromString");
+    defer allocator.free(compliant);
     const html_string: []const u8 = compliant;
 
     // Get the DOMParser's relevant global object's document URL
     // Per spec: "URL is this's relevant global object's associated Document's URL"
     // Track whether we allocated the URL so we can free it later
     var allocated_url: ?[]const u8 = null;
-    defer if (allocated_url) |url| internal.allocator.free(url);
+    defer if (allocated_url) |url| allocator.free(url);
     // Step 2: relevantDocument, this's relevant global object's associated
     // Document - null with no Window (a test's bare context).
     var relevant_document: ?*runtime.Instance = null;
@@ -170,7 +116,7 @@ pub fn call_parseFromString(instance: *runtime.Instance, string: typedefs.Truste
         ._text_html_ => {
             // Parse as HTML
             const document = dom_parser.parseHTML(
-                internal.allocator,
+                allocator,
                 instance.ctx,
                 html_string,
                 .{},
@@ -206,7 +152,7 @@ pub fn call_parseFromString(instance: *runtime.Instance, string: typedefs.Truste
             if (std.mem.indexOfScalar(u8, compliant, 0xED)) |first| {
                 @import("infra").string.replaceLoneSurrogatesWtf8(compliant[first..]);
             }
-            return parseXml(internal.allocator, instance.ctx, html_string, @"type", realm_url, relevant_document);
+            return parseXml(allocator, instance.ctx, html_string, @"type", realm_url, relevant_document);
         },
     };
 }

@@ -24,7 +24,6 @@ const file = @import("file");
 const FileReader = interfaces.FileReader;
 const same_object = @import("dom").same_object;
 const blob_bytes = @import("dom").blob_bytes;
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 pub const State = FileReader.State;
 
@@ -41,7 +40,8 @@ const ReadyState = enum(u16) { empty = 0, loading = 1, done = 2 };
 const ReadType = enum { array_buffer, binary_string, text, data_url };
 
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
+    /// Kept by value in this interface's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
 
     /// fr's state: "empty", "loading" or "done".
     state: ReadyState = .empty,
@@ -69,19 +69,22 @@ pub const InternalState = struct {
     /// blob.filereader-memory instructions 1.145).
     listed: bool = false,
 
-    pub fn init(allocator: std.mem.Allocator) !*InternalState {
-        const self = try allocator.create(InternalState);
-        self.* = .{ .allocator = allocator };
-        return self;
+    /// runtime.VTable.ends_plainly: no read is in flight. Its result and its
+    /// error were edges of its wrapper, and went with it.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "state", "reader", "has_result", "error_instance", "operation", "listed" });
+        }
+        return state._embedded.operation == null and !state._embedded.listed;
     }
 
-    pub fn deinit(self: *InternalState) void {
+    fn dropAll(self: *InternalState) void {
         // A read in flight when the reader goes: its tasks do nothing.
         if (self.operation) |op| op.terminate();
         self.operation = null;
         self.setResult(null);
         self.setError(null, null);
-        self.allocator.destroy(self);
     }
 
     /// Set fr's result, taking `value`: the reader's wrapper keeps it from
@@ -183,20 +186,25 @@ fn readEnded(reader: *runtime.Instance, internal: *InternalState) void {
     reader.ctx.forgetObject(.file_reader_reads, reader);
 }
 
-/// Get internal state from instance using shared accessor
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
+const Own = runtime.OwnState(State, InternalState);
 
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Accessor.get(instance);
+    return Own.get(instance);
+}
+
+/// FileReader's own construction (the generated chain made the EventTarget): its state "empty", its result and error null.
+pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = allocator;
+    _ = args;
+    Own.createFor(StateType, instance).* = .{ .reader = instance };
 }
 
 /// FileReader's own teardown: the generated chain runs EventTarget's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        state.own._internal = null;
+    if (getInternal(instance)) |internal| {
         if (internal.listed) instance.ctx.forgetObject(.file_reader_reads, instance);
-        internal.deinit();
+        internal.dropAll();
+        Own.remove(instance);
     }
     // The event handlers and listeners go with EventTarget's state. GC layer
     // handles slab freeing - do NOT call runtime.Instance.deinit().
@@ -207,12 +215,9 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// Spec: https://w3c.github.io/FileAPI/#dom-filereader-filereader
 ///
 /// "The FileReader() constructor, when invoked, must return a new FileReader
-/// object" - its state "empty", its result and error null.
+/// object" - its state "empty", its result and error null (`initOwn`).
 pub fn call_constructor(instance: *runtime.Instance) !void {
-    const ctx = instance.ctx;
-    const internal = try InternalState.init(ctx.allocator);
-    internal.reader = instance;
-    instance.getState(State).own._internal = internal;
+    _ = instance;
 }
 
 /// The readyState getter steps: 0 for "empty", 1 for "loading", 2 for

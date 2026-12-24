@@ -896,7 +896,7 @@ pub const PropertyMap = struct {
 
         fn end(self: *const Edit) !void {
             switch (self.of) {
-                .rule => |rule| if (rule.sheet()) |sheet| sheet.changed(),
+                .rule => |rule| if (rule.sheet()) |sheet| sheet.ruleChanged(rule),
                 .element => |*edit| try edit.end(),
             }
         }

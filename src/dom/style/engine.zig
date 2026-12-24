@@ -362,6 +362,9 @@ pub const StyleEngine = struct {
         /// The last observed revision of :focus-visible's inputs
         /// (`observeFocusVisible`).
         focus_visible_revision: u64 = 0,
+        /// The moves of the generation of which the layout hears element by element
+        /// (`layoutGeneration`).
+        generations_told: @FieldType(StyleEngine, "generation") = 0,
         /// Whether this document has a fullscreen element, as of the
         /// top-layer revision `fullscreen_revision`: Fullscreen 5.2's
         /// user-agent sheet is matched only then (`observeFullscreen`).
@@ -1273,8 +1276,16 @@ pub const StyleEngine = struct {
     fn moveGeneration(self: *StyleEngine, cause: update_counts.GenerationCause) void {
         self.generation +%= 1;
         const rare = self.rare orelse return;
+        // The layout has heard of each element that these reach (designations.zig).
+        if (cause == .top_layer or cause == .focus_visible) rare.generations_told +%= 1;
         rare.animations.generation_causes.insert(cause);
         if (rare.animations.trace) update_counts.traceGeneration(@intFromPtr(self), cause);
+    }
+
+    /// How often the generation has moved for what the layout is not told of element
+    /// by element: what it reads every style again for (dom.layout_source `pulledFrom`).
+    pub fn layoutGeneration(self: *const StyleEngine) @TypeOf(self.generation) {
+        return self.generation -% if (self.rare) |rare| rare.generations_told else 0;
     }
 
     /// env() values are PULLED like media values: each style read compares
@@ -4655,7 +4666,9 @@ const CarryCheck = if (builtin.mode == .debug) struct {
         if (self.root) |root| res.takeRootMetrics(root);
         // One that its own focus or DevTools gives other rules is resolved again.
         if (forcedStartingStyle(element) or state.cached.?.deps.was_focused != res.isFocused(element, node)) return;
-        var reads: selector_matching.StateReads = .{};
+        // Every rule is matched here, those that the update's ancestor filter
+        // rejected too: what they read, the style does not hang on.
+        var reads: selector_matching.StateReads = .{ .checks = true };
         var scratch: KeyScratch = undefined;
         collectMatchedWith(false, &scratch, &res, element, node, state, pseudo, &reads) catch return;
         // SVG's animated values are above the cascade that is run here.
@@ -7685,22 +7698,31 @@ fn viewportRules(active: *Active) bool {
     return found;
 }
 
-/// Whether CSS text mentions a transition or an animation: one scan, ASCII
-/// case-insensitive. A mention in a URL or a string opens the gate too,
-/// which costs only the update.
+/// Whether CSS text mentions a transition or an animation, or declares `all`,
+/// which stands for their properties too: one scan, ASCII case-insensitive. A
+/// mention in a URL or a string opens the gate too, which costs only the update.
 fn textMentionsAnimation(text: []const u8) bool {
     const transition = "transition";
     const animation = "animation";
-    if (text.len < animation.len) return false;
     var i: usize = 0;
+    // (The shortest there is: `all:unset`, as long as the shorter word.)
     while (i + animation.len <= text.len) : (i += 1) {
         switch (text[i] | 0x20) {
             't' => if (i + transition.len <= text.len and std.ascii.eqlIgnoreCase(text[i..][0..transition.len], transition)) return true,
-            'a' => if (std.ascii.eqlIgnoreCase(text[i..][0..animation.len], animation)) return true,
+            'a' => if (std.ascii.eqlIgnoreCase(text[i..][0..animation.len], animation) or declaresAll(text, i)) return true,
             else => {},
         }
     }
     return false;
+}
+
+/// Whether the declaration of `all` begins at `start` of `text`.
+fn declaresAll(text: []const u8, start: usize) bool {
+    if (!std.ascii.startsWithIgnoreCase(text[start..], "all")) return false;
+    // (`x-all:` and `.all:hover` are other names.)
+    if (start != 0 and (std.ascii.isAlphanumeric(text[start - 1]) or std.mem.indexOfScalar(u8, "-_.#:\\", text[start - 1]) != null)) return false;
+    const behind = std.mem.trimStart(u8, text[start + "all".len ..], " \t\n\r\x0c");
+    return behind.len != 0 and behind[0] == ':';
 }
 
 /// Whether `block` has a declaration of transition-* or animation-*.
@@ -7709,7 +7731,7 @@ fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool
     return false;
 }
 
-fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
+pub fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
     if (rule.block()) |block| if (blockDeclaresAnimations(block)) return true;
     if (rule.data == .import) if (rule.data.import.child) |child| {
         if (sheetDeclaresAnimations(child)) return true;
@@ -7720,7 +7742,8 @@ fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
     return false;
 }
 
-fn sheetDeclaresAnimations(record: *SheetRecord) bool {
+/// Every rule asked: `SheetRecord.mayAnimate` keeps the answer.
+pub fn sheetDeclaresAnimations(record: *SheetRecord) bool {
     if (record.rules) |rules| {
         for (rules.items) |rule| {
             if (ruleDeclaresAnimations(rule)) return true;
@@ -7732,9 +7755,9 @@ fn sheetDeclaresAnimations(record: *SheetRecord) bool {
 }
 
 fn activeDeclaresAnimations(active: *const Active) bool {
-    for (active.sheets.items) |sheet| if (sheetDeclaresAnimations(sheet.record)) return true;
+    for (active.sheets.items) |sheet| if (sheet.record.mayAnimate()) return true;
     for (active.scopes.items) |scope| for (scope.sheets.items) |sheet| {
-        if (sheetDeclaresAnimations(sheet.record)) return true;
+        if (sheet.record.mayAnimate()) return true;
     };
     return false;
 }
@@ -7774,7 +7797,7 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
     // (StyleEngine.contentsFresh, GitHub #436).
     engine.sheets_version +%= 1;
     engine.askForUpdate(document);
-    if (!engine.declaresAnimations() and sheetDeclaresAnimations(record)) engine.noteAnimationDeclaration(document);
+    if (!engine.declaresAnimations() and record.mayAnimate()) engine.noteAnimationDeclaration(document);
 }
 
 /// DOM "handle attribute changes" (the Element interface's owner calls it
@@ -9196,6 +9219,14 @@ pub fn visitFontRules(document: *runtime.Instance, callback: anytype) !void {
         const root = instanceOf(scope.root) orelse continue;
         try visitFontSheets(engine, document, active, scope.sheets.items, root, callback);
     }
+}
+
+/// What `visitFontRules` visits is the same for as long as this is: every build of the active sheets, which are built here if
+/// they are not, moves it (`StyleEngine.rulesEpoch`).
+pub fn fontRulesVersion(document: *runtime.Instance) Error!u64 {
+    const engine = hooks.engineOf(document) orelse return 0;
+    _ = try engine.ensureActive(document);
+    return engine.rulesEpoch();
 }
 
 fn visitFontSheets(engine: *StyleEngine, document: *runtime.Instance, active: *Active, sheets: []const ActiveSheet, root: *runtime.Instance, callback: anytype) !void {
