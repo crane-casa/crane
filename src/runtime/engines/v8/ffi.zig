@@ -3377,7 +3377,6 @@ pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
 pub extern fn v8_Debug_ArraysOnHeap(isolate: ?*Isolate) u64;
 
 pub extern fn v8_FunctionTemplate_Inherit(tpl: *FunctionTemplate, parent: *FunctionTemplate) void;
-pub extern fn v8_FunctionTemplate_SetPrototypeProviderTemplate(self: *FunctionTemplate, provider: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetLength(tpl: *FunctionTemplate, length: c_int) void;
 
 /// Check if an object is an instance of this FunctionTemplate.

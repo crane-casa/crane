@@ -386,8 +386,8 @@ test "[[Set]] on a legacy platform object reaches a Proxy on its prototype chain
         \\const log = [];
         \\const subject = collection();
         \\const heir = saved.create(subject);
-        \\// The Proxy goes between the collection and its interface prototype object (whose own prototype
-        \\// Crane makes immutable): its target inherits from that prototype, so members still resolve.
+        \\// The Proxy goes between the collection and its interface prototype object: its target inherits
+        \\// from that prototype, so members still resolve.
         \\const interfacePrototype = saved.getPrototypeOf(subject);
         \\const backing = saved.create(interfacePrototype);
         \\saved.defineProperty(backing, "viaSetter", descriptor({ set(v) { log.push("setter " + v + " on " + (this === subject ? "the collection" : "another object")); }, configurable: true }));

@@ -624,13 +624,16 @@ pub fn constructsDigest(comptime table: anytype) u64 {
 /// The digest of the templates attached to the isolate snapshot, named in
 /// AddData order: each name and its interface's generated member tables
 /// (`Meta`, folded by `foldValue`) and the fields its wrappers have for
-/// their traced edges, then the global's internal field count.
+/// their traced edges, then the global's internal field count. The one of a
+/// window's named properties object is no interface's: its name alone.
 pub fn templatesDigest(comptime names: anytype) u64 {
     comptime {
         @setEvalBranchQuota(50_000_000);
         var h = foldInt(Fnv.init(), names.len);
         for (names) |name| {
             h = foldBytes(h, name);
+            // hasdecl: a name of interface_bindings.snapshot_templates is a generated interface or window_properties.template_name.
+            if (!@hasDecl(interfaces, name)) continue;
             const Meta = @field(interfaces, name).Meta;
             for (@typeInfo(Meta).@"struct".decl_names) |decl| h = foldValue(foldBytes(h, decl), @field(Meta, decl));
             h = foldInt(h, lifetime.tracedFieldsOf(@field(interfaces, name).State));

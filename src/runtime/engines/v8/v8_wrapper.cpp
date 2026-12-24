@@ -24101,13 +24101,6 @@ int v8_ObservableArray_DefineProperty(const FunctionCallbackInfo<Value>* info, i
 
 } // extern "C"
 
-extern "C" void v8_FunctionTemplate_SetPrototypeProviderTemplate(Global<FunctionTemplate>* tpl, Global<FunctionTemplate>* provider) {
-    if (!tpl || !provider) return;
-    Isolate* isolate = Isolate::GetCurrent();
-    HandleScope handle_scope(isolate);
-    tpl->Get(isolate)->SetPrototypeProviderTemplate(provider->Get(isolate));
-}
-
 // ============================================================================
 // ShadowRealm Support
 // ============================================================================
@@ -31449,9 +31442,7 @@ public:
     /// is asked, for V8 caches an instance of one whose objects a page only
     /// ever constructed too, and the realm has no prepared object of that; and
     /// by HasInstance, since IsLeafTemplateForApiObject is false for every
-    /// object whose template has an interceptor (GitHub #822). With them the
-    /// template of a window's named properties object (window_properties.zig),
-    /// whose cached instance inherits EventTarget.prototype. Few objects get
+    /// object whose template has an interceptor (GitHub #822). Few objects get
     /// here: two an interface that the page uses, and what V8 or Crane made of
     /// a template that is neither.
     bool isInspectableHeapObject(Local<Object> object) override {
