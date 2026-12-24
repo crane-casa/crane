@@ -274,6 +274,8 @@ test "a name that is a number is listed once, and not at all where it is an inde
         \\  const kinds = {
         \\    attributes: [box.firstChild.attributes, 7, ['id', '7', 'a', '07', '4294967294', '4294967295']],
         \\    children: [paragraphs(['7', 'a', '0', '07', '2']), 5, ['7', 'a', '07']],
+        \\    // A text with half a surrogate pair sends the names the other way.
+        \\    'half a pair': [paragraphs(['7', '\ud800', '0', '2']), 4, ['7', '\ud800']],
         \\    'one index alone': [paragraphs(['0']), 1, []],
         \\    'one name alone': [paragraphs(['1']), 1, ['1']],
         \\    elements: [make('form', {}, make('input', { name: '9' }), make('input', { id: '1' })).elements, 2, ['9']],

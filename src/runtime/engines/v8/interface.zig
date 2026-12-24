@@ -7733,6 +7733,24 @@ pub fn V8Interface(comptime Interface: type) type {
             return namedDelete(info, key.of(index));
         }
 
+        /// `isListed`'s `indices` for the named enumerator. A name that is an
+        /// array index is the indexed enumerator's to list, or nobody's: V8
+        /// has it as a number then, and a string here would be another key
+        /// (GitHub #966). One past the indices is no property of O's
+        /// (LegacyPlatformObjectGetOwnProperty step 1.3), so nothing is
+        /// missing where V8 asks here alone: it wants enumerable keys then.
+        const indices_of_the_other: u32 = if (lists_names_behind_indices) std.math.maxInt(u32) else 0;
+
+        /// Whether O's own keys have the supported property name `text`: "each P of O's supported property names that is visible
+        /// according to the named property visibility algorithm" (3.9.6 step 3), for both enumerators, in both ways to list. An
+        /// array index below `indices` is no name of O's: the indexed property is its own, and hides it (3.9.7 step 2).
+        inline fn isListed(instance: *runtime.Instance, info: *const anyopaque, text: []const u8, indices: u32) bool {
+            if (indices > 0) if (IndexName.parse(text)) |index| if (index < indices) return false;
+            if (comptime hides_no_name) return true;
+            const state = NameState.of(instance, info, text);
+            return !state.own and (named_properties_mask or !state.in_prototype_chain);
+        }
+
         /// [[OwnPropertyKeys]] (3.9.6) step 3 for the named interceptor: the
         /// supported property names that are visible, in their order - and
         /// only names. Step 2's indices are the indexed interceptor's
@@ -7765,12 +7783,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // Array::Set copy what they are given.
             const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
             defer v8.v8_Context_Dispose(v8_context);
-            // A name that is an array index is listed there or nowhere: V8 has
-            // it as a number then, and a string here would be another key
-            // (GitHub #966). One past the indices is no property of O's
-            // (LegacyPlatformObjectGetOwnProperty step 1.3), so nothing is
-            // missing where V8 asks here alone: it wants enumerable keys then.
-            var names = VisibleNames.of(instance, info, isolate, if (comptime lists_names_behind_indices) std.math.maxInt(u32) else 0);
+            var names = VisibleNames.of(instance, info, isolate, indices_of_the_other);
             defer names.deinit();
             const result_arr = v8.v8_Array_New(isolate, @intCast(names.keys.items.len));
             defer v8.v8_Array_Dispose(result_arr);
@@ -7801,12 +7814,7 @@ pub fn V8Interface(comptime Interface: type) type {
             var visible: usize = 0;
             for (names) |given| {
                 const text = given.asSlice();
-                // An array index's name is the indexed interceptor's to list (GitHub #966, `namedPropertyEnumerator`).
-                if (comptime lists_names_behind_indices) if (IndexName.parse(text) != null) continue;
-                if (comptime !hides_no_name) {
-                    const state = NameState.of(instance, info, text);
-                    if (state.own or !named_properties_mask and state.in_prototype_chain) continue;
-                }
+                if (!isListed(instance, info, text, indices_of_the_other)) continue;
                 items[visible] = webidl_conversions.textItem(text) orelse return false;
                 visible += 1;
             }
@@ -7817,10 +7825,8 @@ pub fn V8Interface(comptime Interface: type) type {
         /// [LegacyOverrideBuiltIns], and one that has a named setter besides has no String property of its own (named_members.zig).
         const hides_no_name = named_properties_mask and has_named_setter;
 
-        /// O's visible supported property names (WebIDL 3.9.6 step 3), in
-        /// order, as V8 strings: none when the list could not be made. Not
-        /// the name of an array index below `indices`: the indexed property
-        /// is O's own, and hides it (3.9.7 "visible" step 2).
+        /// O's supported property names that its own keys have (`isListed`),
+        /// in order, as V8 strings: none when the list could not be made.
         const VisibleNames = struct {
             keys: std.ArrayListUnmanaged(*v8.Value) = .empty,
             allocator: std.mem.Allocator = undefined,
@@ -7835,10 +7841,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
                 for (names) |prop_name| {
                     const text = prop_name.asSlice();
-                    if (IndexName.parse(text)) |index| if (index < indices) continue;
-                    const state = NameState.of(instance, info, text);
-                    if (state.own) continue;
-                    if (!named_properties_mask and state.in_prototype_chain) continue;
+                    if (!isListed(instance, info, text, indices)) continue;
                     const v8_str = conv.newStringFromWtf8(isolate, text) orelse continue;
                     found.keys.append(alloc, v8_str) catch v8.v8_Value_Dispose(v8_str);
                 }
