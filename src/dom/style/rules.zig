@@ -194,12 +194,6 @@ pub const Data = union(Kind) {
         /// ordinary flat leaves keep only their authored AST.
         resolved: ?*selector.SelectorList = null,
         children: std.ArrayList(*Rule) = .empty,
-        /// While nobody asked for the declarations: the text that they are in, held, and from where to where they stand there (`Rule.block`).
-        source: ?*SheetSource = null,
-        from: u32 = 0,
-        to: u32 = 0,
-        /// How many bytes behind the selector's text, in the same block of the heap, are the names in it that are written with an escape.
-        names: u32 = 0,
     },
     nested_declarations: struct { selectors: selector.SelectorList, block: DeclarationBlock },
     container: struct { conditions: css.container_queries.List, children: std.ArrayList(*Rule) = .empty },
@@ -265,8 +259,7 @@ pub const Data = union(Kind) {
 pub const Rule = struct {
     allocator: Allocator,
     refs: u32 = 1,
-    /// How many bytes behind this one, in the same block of the heap, are its selectors and its first declarations (sheet_text.zig).
-    behind: u32 = 0,
+    behind: Behind = .{},
     /// A style rule's selector text, or an at-rule's prelude, its component
     /// values serialized (css.rules). A style rule's parsed selectors
     /// borrow it: it lives as long as they do.
@@ -279,6 +272,26 @@ pub const Rule = struct {
     parent_sheet: ?*SheetRecord = null,
     /// The CSSRule object made for this rule.
     object: ObjectLink = .{},
+
+    /// What few rules have, or all have one after the other, stands behind them and not in them.
+    pub const Behind = packed struct(u32) {
+        /// How many bytes behind the rule, in the same block of the heap, are its selectors and its first declarations, and at their end its `Unread`
+        /// (sheet_text.zig).
+        bytes: u31 = 0,
+        /// Behind the selector's text, in the same block of the heap, are the names in it that are written with an escape: how many bytes, as a u32, and
+        /// they.
+        has_names: bool = false,
+    };
+
+    /// Where a style rule's declarations are while nobody asked for them (`block`): the text, held, and from where to where they stand in it.
+    pub const Unread = struct { source: *SheetSource, from: u32, to: u32 };
+
+    /// Null for a rule whose declarations are read.
+    pub fn unread(self: *Rule) ?*Unread {
+        if (self.data != .style or !self.data.style.block.kind.unread) return null;
+        const bytes: [*]align(@alignOf(Rule)) u8 = @ptrCast(self);
+        return @ptrCast(@alignCast(bytes + @sizeOf(Rule) + self.behind.bytes - @sizeOf(Unread)));
+    }
 
     pub fn kind(self: *const Rule) Kind {
         return std.meta.activeTag(self.data);
@@ -294,11 +307,11 @@ pub const Rule = struct {
         const a = self.allocator;
         switch (self.data) {
             .style => |*s| {
+                if (self.unread()) |its| its.source.unref();
                 s.selectors.deinit();
                 s.block.deinit();
                 freeResolved(a, s.resolved);
                 releaseChildren(a, &s.children);
-                if (s.source) |source| source.unref();
             },
             .nested_declarations => |*n| {
                 n.selectors.deinit();
@@ -389,13 +402,15 @@ pub const Rule = struct {
         self.freePrelude();
         const bytes: [*]align(@alignOf(Rule)) u8 = @ptrCast(self);
         // (Allocator.free writes over it first. The heap clears what it gets back.)
-        a.rawFree(bytes[0 .. @sizeOf(Rule) + self.behind], .of(Rule), @returnAddress());
+        a.rawFree(bytes[0 .. @sizeOf(Rule) + self.behind.bytes], .of(Rule), @returnAddress());
     }
 
     /// The prelude's memory, and what is behind it.
     fn freePrelude(self: *Rule) void {
-        const behind: usize = if (self.data == .style) self.data.style.names else 0;
-        self.allocator.free(self.prelude.ptr[0 .. self.prelude.len + behind]);
+        const text = self.prelude;
+        const names = if (self.behind.has_names) 4 + std.mem.readInt(u32, text.ptr[text.len..][0..4], .little) else 0;
+        self.allocator.free(text.ptr[0 .. text.len + names]);
+        self.behind.has_names = false;
     }
 
     /// A group rule's child CSS rules; null for every other kind.
@@ -417,14 +432,14 @@ pub const Rule = struct {
 
     /// The declaration block of a style, @font-face or @page rule. A style rule's may be in the text of its sheet still, and is read from there now.
     pub fn block(self: *Rule) Allocator.Error!?*DeclarationBlock {
-        if (self.data == .style and self.data.style.block.kind.unread) try sheet_text.readBlock(self);
+        if (self.unread()) |its| try sheet_text.readBlock(self, its);
         return self.blockPlace();
     }
 
     /// The text of a style rule's declarations that nobody asked for yet, between the braces.
-    pub fn unreadText(self: *const Rule) []const u8 {
-        const style = &self.data.style;
-        return style.source.?.text[style.from..style.to];
+    pub fn unreadText(self: *Rule) []const u8 {
+        const its = self.unread().?;
+        return its.source.text[its.from..its.to];
     }
 
     /// Where `block` is, read or not: the same place for as long as the rule is.
@@ -889,7 +904,6 @@ pub fn replaceStyleSelector(rule: *Rule, parsed: selector.CssomSelector) Allocat
     plan.apply();
     rule.data.style.selectors.deinit();
     rule.freePrelude();
-    rule.data.style.names = 0;
     rule.prelude = parsed.text;
     rule.data.style.selectors = parsed.selectors;
     if (rule.sheet()) |record| record.ruleChanged(rule);

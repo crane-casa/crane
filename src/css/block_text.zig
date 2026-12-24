@@ -415,7 +415,6 @@ pub fn namesResource(text: []const u8) ?bool {
             const behind = switch (text[i]) {
                 '(' => {
                     const start = nameBefore(text, i);
-                    if (start == i) continue;
                     if (start != 0) {
                         // (`<!--url(`)
                         if (start <= escaped or text[start - 1] >= 0x80 or text[start - 1] == 0 or text[start - 1] == '!') return null;
@@ -423,8 +422,9 @@ pub fn namesResource(text: []const u8) ?bool {
                         if (text[start - 1] == '#' or text[start - 1] == '@') continue;
                     }
                     const name = text[start..i];
-                    if (tokenizer.startsPlainIdent(name) and value_text.mayNameResource(name)) return true;
-                    continue;
+                    if (name.len == 0 or !tokenizer.startsPlainIdent(name) or !value_text.mayNameResource(name)) continue;
+                    // (`url(a b)` is no url, and takes what comes up to its `)` with it.)
+                    return if (std.ascii.eqlIgnoreCase(name, "url") and urlAt(text, i) == .unknown) null else true;
                 },
                 '@' => {
                     const word = "font-face";

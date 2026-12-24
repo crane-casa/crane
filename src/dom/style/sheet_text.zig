@@ -191,18 +191,16 @@ pub const Later = struct {
     }
 };
 
-/// The declarations of the style rule `rule`, which nobody asked for yet.
-pub fn readBlock(rule: *Rule) Allocator.Error!void {
-    const style = &rule.data.style;
-    const source = style.source.?;
+/// The declarations of the style rule `rule`, which nobody asked for yet: `unread` says where they are.
+pub fn readBlock(rule: *Rule, unread: *const Rule.Unread) Allocator.Error!void {
+    const source = unread.source;
     var reader: Reader = undefined;
     reader.start(source.allocator, source.text);
     defer reader.end();
     const options = source.parseOptions();
-    const end_of_it = try reader.declarationsAt(&options, style.from);
-    invariant.assert(end_of_it == style.to, @src());
-    style.block = try reader.declared.moveOut();
-    style.source = null;
+    const end_of_it = try reader.declarationsAt(&options, unread.from);
+    invariant.assert(end_of_it == unread.to, @src());
+    rule.data.style.block = try reader.declared.moveOut();
     source.unref();
 }
 
@@ -306,7 +304,7 @@ const Reader = struct {
             },
         };
 
-        const rule = try self.make(&options, prelude, counts, &parsed, more) orelse {
+        const rule = try self.make(&options, prelude, counts, &parsed, if (more) .more else .whole) orelse {
             self.declared.clear();
             return if (more) .tokens else .{ .dropped = inside.at };
         };
@@ -322,12 +320,9 @@ const Reader = struct {
 
     /// `make` of a rule whose declarations stay in the text, `source`'s, from `from` to `to`. The hold of it is the rule's then.
     fn makeLater(self: *Reader, options: *const BuildOptions, prelude: []const u8, counts: ?selector.plain.Counts, parsed: *?selector.CssomSelector, source: *SheetSource, from: usize, to: usize) Allocator.Error!?*Rule {
-        const rule = try self.make(options, prelude, counts, parsed, false) orelse return null;
-        const style = &rule.data.style;
-        style.source = source;
-        style.from = @intCast(from);
-        style.to = @intCast(to);
-        style.block.kind.unread = true;
+        const rule = try self.make(options, prelude, counts, parsed, .later) orelse return null;
+        rule.data.style.block.kind.unread = true;
+        rule.unread().?.* = .{ .source = source, .from = @intCast(from), .to = @intCast(to) };
         return rule;
     }
 
@@ -368,37 +363,39 @@ const Reader = struct {
     }
 
     /// The record of a style rule: of the selector `prelude`, `counts` of it or `parsed`, which is taken, and of the declarations that were read.
-    /// `more`: rules come into it next. Null for a selector that is invalid.
-    fn make(self: *Reader, options: *const BuildOptions, prelude: []const u8, counts: ?selector.plain.Counts, parsed: *?selector.CssomSelector, more: bool) Allocator.Error!?*Rule {
+    /// Null for a selector that is invalid.
+    fn make(self: *Reader, options: *const BuildOptions, prelude: []const u8, counts: ?selector.plain.Counts, parsed: *?selector.CssomSelector, what: What) Allocator.Error!?*Rule {
         if (counts) |known| {
-            if (try self.makePlain(options, prelude, known, more)) |rule| return rule;
+            if (try self.makePlain(options, prelude, known, what)) |rule| return rule;
             parsed.* = try selectorOf(options, prelude) orelse return null;
         }
         // (Where this fails the caller frees what is parsed.)
         const a = options.parse.allocator;
         const list = &parsed.*.?;
-        const behind: Behind = .of(.{}, self.declared.length());
+        const behind: Behind = .of(.{}, self.declared.length(), what);
         const bytes = try behind.block(a);
         errdefer a.free(bytes);
-        const resolved = try rules.resolveIfNeeded(a, &list.selectors, options.nesting, more);
+        const resolved = try rules.resolveIfNeeded(a, &list.selectors, options.nesting, what == .more);
         const taken = list.*;
         parsed.* = null;
         return self.write(a, bytes, &behind, taken.text, taken.selectors, resolved);
     }
 
     /// `make` of a selector of names and marks, in the rule's own block. Null where a pseudo-class in it is none that is a word alone, or the parser's.
-    fn makePlain(self: *Reader, options: *const BuildOptions, prelude: []const u8, counts: selector.plain.Counts, more: bool) Allocator.Error!?*Rule {
+    fn makePlain(self: *Reader, options: *const BuildOptions, prelude: []const u8, counts: selector.plain.Counts, what: What) Allocator.Error!?*Rule {
         const a = options.parse.allocator;
         const nested = options.nesting != null;
-        const behind: Behind = .of(counts, self.declared.length());
+        const behind: Behind = .of(counts, self.declared.length(), what);
         const bytes = try behind.block(a);
         errdefer a.free(bytes);
-        const block = try a.alloc(u8, counts.text + counts.names);
+        // (`Rule.Behind.has_names`)
+        const block = try a.alloc(u8, counts.text + if (counts.names == 0) 0 else 4 + counts.names);
         errdefer a.free(block);
         const text = block[0..counts.text];
+        if (counts.names != 0) std.mem.writeInt(u32, block[counts.text..][0..4], counts.names, .little);
         const list = selector.plain.write(prelude, nested, .{
             .text = text,
-            .names = block[counts.text..],
+            .names = if (counts.names == 0) &.{} else block[counts.text + 4 ..],
             .complexes = behind.slice(selector.ComplexSelector, bytes, behind.complexes, counts.complexes),
             .pairs = behind.slice(selector.parser.CombinatorPair, bytes, behind.pairs, counts.pairs),
             .simples = behind.slice(selector.SimpleSelector, bytes, behind.simples, counts.simples),
@@ -410,15 +407,15 @@ const Reader = struct {
             return null;
         };
         if (comptime builtin.mode == .debug) selector.plain.check(a, prelude, nested, &list, text);
-        const resolved = if (nested or more) try rules.resolveIfNeeded(a, &list, options.nesting, more) else null;
+        const resolved = if (nested or what == .more) try rules.resolveIfNeeded(a, &list, options.nesting, what == .more) else null;
         const rule = self.write(a, bytes, &behind, text, list, resolved);
-        rule.data.style.names = counts.names;
+        rule.behind.has_names = counts.names != 0;
         return rule;
     }
 
     fn write(self: *Reader, a: Allocator, bytes: []align(@alignOf(Rule)) u8, behind: *const Behind, text: []u8, selectors: selector.SelectorList, resolved: ?*selector.SelectorList) *Rule {
         const rule: *Rule = @ptrCast(bytes.ptr);
-        rule.* = .{ .allocator = a, .behind = @intCast(behind.end - @sizeOf(Rule)), .prelude = text, .data = .{ .style = .{
+        rule.* = .{ .allocator = a, .behind = .{ .bytes = @intCast(behind.end - @sizeOf(Rule)) }, .prelude = text, .data = .{ .style = .{
             .selectors = selectors,
             .block = self.declared.moveTo(behind.slice(Entry, bytes, behind.entries, self.declared.length())),
             .resolved = resolved,
@@ -453,16 +450,17 @@ const Reader = struct {
         defer style.block = unread;
         var room: [8 * 1024]u8 = undefined;
         var first: std.heap.BufferFirstAllocator = .init(&room, options.parse.allocator);
-        var own = style.source.?.parseOptions();
+        const its = rule.unread().?.*;
+        var own = its.source.parseOptions();
         own.allocator = first.allocator();
         var other: Reader = undefined;
         other.start(own.allocator, self.text);
         defer other.end();
-        const close = other.declarationsAt(&own, style.from) catch return;
-        invariant.assert(close == style.to, @src());
+        const close = other.declarationsAt(&own, its.from) catch return;
+        invariant.assert(close == its.to, @src());
         style.block = other.declared;
         invariant.assert(!@import("resource_loading.zig").ruleMayHaveResources(rule), @src());
-        invariant.assert(!other.declared.kind.animated or css.block_text.mayAnimate(self.text[style.from..style.to]), @src());
+        invariant.assert(!other.declared.kind.animated or css.block_text.mayAnimate(self.text[its.from..its.to]), @src());
         self.check(options, text, rule);
     }
 
@@ -535,14 +533,14 @@ const Reader = struct {
         // (No declaration stands in a group that no style rule is around.)
         if (options.nesting == null) return self.declared.clear();
         const a = options.parse.allocator;
-        const behind: Behind = .of(.{}, count);
+        const behind: Behind = .of(.{}, count, .whole);
         const bytes = try behind.block(a);
         const selectors = rules.declarationSelectors(a, options.nesting) catch |err| {
             a.free(bytes);
             return err;
         };
         const rule: *Rule = @ptrCast(bytes.ptr);
-        rule.* = .{ .allocator = a, .behind = @intCast(behind.end - @sizeOf(Rule)), .prelude = &.{}, .data = .{ .nested_declarations = .{
+        rule.* = .{ .allocator = a, .behind = .{ .bytes = @intCast(behind.end - @sizeOf(Rule)) }, .prelude = &.{}, .data = .{ .nested_declarations = .{
             .selectors = selectors,
             .block = self.declared.moveTo(behind.slice(Entry, bytes, behind.entries, count)),
         } } };
@@ -581,6 +579,9 @@ fn selectorOf(options: *const BuildOptions, prelude: []const u8) Allocator.Error
     };
 }
 
+/// What is known of a style rule's block when its record is made: all of it, that rules come into it next, or that it is read `later`.
+const What = enum { whole, more, later };
+
 /// Where a rule's selectors and declarations stand in its block, in bytes from its start.
 const Behind = struct {
     complexes: usize,
@@ -591,7 +592,7 @@ const Behind = struct {
     entries: usize,
     end: usize,
 
-    fn of(counts: selector.plain.Counts, entries: usize) Behind {
+    fn of(counts: selector.plain.Counts, entries: usize, what: What) Behind {
         var self: Behind = undefined;
         self.end = @sizeOf(Rule);
         self.complexes = self.room(selector.ComplexSelector, counts.complexes);
@@ -600,6 +601,7 @@ const Behind = struct {
         self.attributes = self.room(selector.AttributeSelector, counts.attributes);
         self.elements = self.room(selector.parser.PseudoElementSelector, counts.elements);
         self.entries = self.room(Entry, entries);
+        if (what == .later) _ = self.room(Rule.Unread, 1);
         return self;
     }
 

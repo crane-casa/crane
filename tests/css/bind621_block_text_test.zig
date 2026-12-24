@@ -124,3 +124,38 @@ test "whatever is put together, the marks of a block say what its tokens do" {
     // Most of it is said with no token made.
     try testing.expect(said > 20_000 and ended > 5_000);
 }
+
+/// What the style engine asks of a value's tokens (dom/style/resource_loading.zig `tokensMayHaveResources`).
+fn tokensNameResource(text: []const u8) bool {
+    var tokens = css.Tokenizer.init(text);
+    while (true) {
+        const token = tokens.next();
+        switch (token.token_type) {
+            .eof => return false,
+            .url => return true,
+            .function => for ([_][]const u8{ "url", "src", "image-set", "-webkit-image-set" }) |name| {
+                if (css.tokenizer.nameEql(token.value, name)) return true;
+            } else if (css.substitution.functionId(token.value) != null) return true,
+            .at_keyword => if (css.tokenizer.nameEql(token.value, "font-face")) return true,
+            else => {},
+        }
+    }
+}
+
+test "whatever is put together, a sheet's text says of the resources in it what its tokens do" {
+    const pieces = [_][]const u8{ "url", "src", "image-set", "-webkit-", "var", "VAR", "env", "font-face", "a", "x-", "--", "-", "(", "(", "(", ")", "@", "@", "#", ".", ":", ";", "{", "}", " ", "\n", "'", "\"", "\\", "\\76 ar", "\\72 l", "\\66", "/", "/*", "*/", "<!--", "-->", "!", "1", "2e3", "\u{e9}", "\x00", "a long name of letters", "                " };
+    var random = std.Random.DefaultPrng.init(testing.random_seed);
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    var said: usize = 0;
+    for (0..20_000) |_| {
+        text.clearRetainingCapacity();
+        for (0..random.random().uintLessThan(usize, 14)) |_| try text.appendSlice(testing.allocator, pieces[random.random().uintLessThan(usize, pieces.len)]);
+        errdefer std.debug.print("{f}\n", .{std.json.fmt(text.items, .{})});
+        const known = css.block_text.namesResource(text.items) orelse continue;
+        said += 1;
+        try testing.expectEqual(tokensNameResource(text.items), known);
+    }
+    // Most of them are said with no token made.
+    try testing.expect(said > 5_000);
+}

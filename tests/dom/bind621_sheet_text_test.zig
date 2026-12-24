@@ -355,7 +355,10 @@ test "a sheet's text says of the resources in it what its tokens do" {
         .{ false, true, "a{content:'url(b.png)'}/* url(b.png) @font-face */b{content:\"var(--x) \\\" url(1)\"}" },
         .{ false, true, ".md\\:w-1\\/2{top:0}.\\@font-face{left:0}.a\\(b{width:calc(1px)}" },
         // The tokens' to say.
+        .{ true, true, "a{background:url( b.png )}" },
         .{ true, false, "a{background:u\\72l(b.png)}" },
+        .{ false, false, "a{background:url(b c)}" },
+        .{ false, false, "a{background:url(b 'c')}" },
         .{ true, false, "a{color:\\76 ar(--x)}" },
         .{ true, false, "@f\\6fnt-face{}" },
         .{ true, false, "@font-f\\61 ce{}" },
@@ -379,23 +382,19 @@ test "a sheet's text says of the resources in it what its tokens do" {
     };
 }
 
-test "whatever is put together, a sheet's text says of the resources in it what its tokens do" {
-    const loading = dom.style.engine.resource_loading;
-    const pieces = [_][]const u8{ "url", "src", "image-set", "-webkit-", "var", "VAR", "env", "font-face", "a", "x-", "--", "-", "(", "(", "(", ")", "@", "@", "#", ".", ":", ";", "{", "}", " ", "\n", "'", "\"", "\\", "\\76 ar", "\\72 l", "\\66", "/", "/*", "*/", "<!--", "-->", "!", "1", "2e3", "\u{e9}", "\x00", "a long name of letters", "                " };
-    var random = std.Random.DefaultPrng.init(testing.random_seed);
-    var text: std.ArrayList(u8) = .empty;
-    defer text.deinit(testing.allocator);
-    var said: usize = 0;
-    for (0..20_000) |_| {
-        text.clearRetainingCapacity();
-        for (0..random.random().uintLessThan(usize, 14)) |_| try text.appendSlice(testing.allocator, pieces[random.random().uintLessThan(usize, pieces.len)]);
-        errdefer std.debug.print("{f}\n", .{std.json.fmt(text.items, .{})});
-        const known = css.block_text.namesResource(text.items) orelse continue;
-        said += 1;
-        try testing.expectEqual(loading.mayHaveResources(text.items), known);
+test "a rule whose selector has an escape gives its names back with its text, when the selector is set as well" {
+    var made: std.ArrayList(*Rule) = .empty;
+    defer free(testing.allocator, &made);
+    try rules.parseSheet(.{ .parse = .{ .allocator = testing.allocator } }, ".md\\:a .\\32 xl{top:0}.b\\/c{left:0}.d{top:0}", &made, null);
+    try testing.expect(made.items[0].behind.has_names and made.items[1].behind.has_names and !made.items[2].behind.has_names);
+    try testing.expectEqualStrings("md:a", made.items[0].data.style.selectors.selectors[0].combinators[0].compound.simple_selectors[0].Class.class_name);
+    try testing.expectEqualStrings("2xl", made.items[0].data.style.selectors.selectors[0].compound.simple_selectors[0].Class.class_name);
+    for ([_][]const u8{ ".e\\:f", ".g" }) |text| {
+        const parsed = try rules.parseCssomSelector(testing.allocator, try testing.allocator.dupe(u8, text), null);
+        try rules.replaceStyleSelector(made.items[1], parsed);
+        try testing.expect(!made.items[1].behind.has_names);
     }
-    // Most of them are said with no token made.
-    try testing.expect(said > 5_000);
+    try testing.expectEqualStrings(".g", made.items[1].prelude);
 }
 
 test "a sheet gives its text to its rules, and the last that is read gives it back" {
@@ -407,17 +406,17 @@ test "a sheet gives its text to its rules, and the last that is read gives it ba
     const list = try sheet.rulesWith(.{ .allocator = testing.allocator });
     try testing.expect(sheet.text == null);
     const first, const second, const third = .{ list.items[0], list.items[1], list.items[2].children().?.items[0] };
-    try testing.expect(first.data.style.source.?.text.ptr == text and first.data.style.source.?.refs == 3);
-    try testing.expect(list.items[3].data.style.source == null);
+    try testing.expect(first.unread().?.source.text.ptr == text and first.unread().?.source.refs == 3);
+    try testing.expect(list.items[3].unread() == null);
     // What it loads and animates is known with nothing read.
     try testing.expect(sheet.mayLoad() and !sheet.mayAnimate());
     _ = try first.block();
     _ = try first.block();
-    try testing.expect(first.data.style.source == null and second.data.style.source.?.refs == 2);
+    try testing.expect(first.unread() == null and second.unread().?.source.refs == 2);
     // One that is held stays when the sheet goes, and the text with it.
     third.ref();
     defer third.unref();
     sheet.unref();
-    try testing.expect(third.data.style.source.?.refs == 1);
+    try testing.expect(third.unread().?.source.refs == 1);
     try testing.expectEqual(@as(usize, 1), (try third.block()).?.length());
 }
