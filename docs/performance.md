@@ -263,6 +263,10 @@ touched: both its sides run the harness of one tree.
 | `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
 | `dom.find-all` | `querySelectorAll('*')` below an element that has 2,000 | |
 | `dom.find-remove-each` | `querySelectorAll()` that finds 1,000 elements, `remove()` of each, and `appendChild()` to put them back | |
+| `dom.live-class-each` | `className =` of each element of a `getElementsByClassName()` of 200, in a page of 2,200, with the list's `length` read before each: another class than the list's comes and goes (this and the three below: `workloads/live-lists.html`, GitHub #1112) | |
+| `dom.live-tag-each` | the same for a `getElementsByTagName('a')`, and `href =` | |
+| `dom.live-name-each` | the same for a `getElementsByName()`, and `title =` | |
+| `dom.live-first` | an element put in that page or taken out, and `document.getElementsByTagName('a')[0]` | |
 | `query.few-none`, `query.few-two`, `query.few-mixed` | `querySelectorAll()` on an element with ten below it that finds none, two and three (this and the two below: `workloads/query-few.html`) | |
 | `query.few-by-id` | `document.querySelectorAll('#last')` in the same page | |
 | `query.few-read` | the same search with three finds, and `list[i].nodeType` of each | |
