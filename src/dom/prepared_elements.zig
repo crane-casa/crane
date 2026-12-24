@@ -180,8 +180,9 @@ pub const Prepared = struct {
     /// An Instance of the interface in storage of the heap's, its State zero; null without memory.
     fresh: *const fn (slab: *runtime.SlabAllocator) ?*runtime.Instance,
     destroy: *const fn (allocator: std.mem.Allocator, prepared: *const Prepared) void,
-    /// Where dead ones of its interface leave their storage: the document's (PreparedElements.storage).
-    storage: *runtime.DeadStorage,
+    /// Where dead ones of its interface leave their storage: the document's (PreparedElements.storage). Null for an inert document's
+    /// fragments, which the document that keeps its nodes' has (`keeperOf`, asked each time: it may be gone).
+    storage: ?*runtime.DeadStorage,
     /// What one's block is in its Browser's figure of the DOM's bytes (instance_bridge.registerMade).
     bytes: usize,
 };
@@ -303,13 +304,16 @@ fn Like(comptime Interface: type) type {
         };
 
         fn keep(elements: *PreparedElements, element: *const runtime.Instance) ?*const Prepared {
-            const storage = elements.makeStorage(&Interface.vtable) orelse return null;
+            return keepWith(elements, elements.makeStorage(&Interface.vtable) orelse return null, element);
+        }
+
+        fn keepWith(elements: *PreparedElements, storage: ?*runtime.DeadStorage, element: *const runtime.Instance) ?*const Prepared {
             const image = elements.allocator.create(Image) catch return null;
             fill(image, storage, element);
             return &image.prepared;
         }
 
-        fn fill(image: *Image, storage: *runtime.DeadStorage, element: *const runtime.Instance) void {
+        fn fill(image: *Image, storage: ?*runtime.DeadStorage, element: *const runtime.Instance) void {
             image.* = .{
                 .prepared = .{
                     .state = &image.state,
@@ -345,7 +349,8 @@ fn Like(comptime Interface: type) type {
 /// figure yet, which is the caller's to do, once for as many as it makes (`make`). Null without memory. `State` is the
 /// interface's, or another of its size: it is copied as bytes, and a node's NodeBase is at one place in every State.
 inline fn another(comptime State: type, prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase) ?*NodeBase {
-    const instance = prepared.storage.take(State) orelse prepared.fresh(prepared.storage.slab) orelse return null;
+    const storage = prepared.storage orelse storageForCopies(keeperOf(document), &interfaces.DocumentFragment.vtable) orelse return null;
+    const instance = storage.take(State) orelse prepared.fresh(storage.slab) orelse return null;
     instance.ctx = elements.realm;
     const Bytes = [@sizeOf(State)]u8;
     @as(*Bytes, @ptrCast(instance.state)).* = @as(*const Bytes, @ptrCast(prepared.state)).*;
@@ -527,7 +532,9 @@ pub fn learnFragment(document: *const NodeBase, fragment: *const NodeBase) void 
     if (!allNull(instance.state, comptime nullsOf(State, 0).?) or !plain_teardown.isNewFragment(fragment)) return;
     const field = fieldOf(document);
     const elements = field.* orelse PreparedElements.create(document.instance(), field) orelse return;
-    if (elements.fragment == null) elements.fragment = Like(interfaces.DocumentFragment).keep(elements, instance);
+    if (elements.fragment != null) return;
+    const Fragment = Like(interfaces.DocumentFragment);
+    elements.fragment = if (keeperOf(document) == document) Fragment.keep(elements, instance) else Fragment.keepWith(elements, null, instance);
 }
 
 // ============================================================================
