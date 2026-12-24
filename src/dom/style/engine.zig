@@ -6533,9 +6533,9 @@ const ContainerEvaluation = struct {
         pub fn range(self: *const Sized, horizontal: bool) ?*css.container_sizes.Range {
             return self.record.range(horizontal);
         }
-        /// "Relative length units (including container query length units) in
-        /// container query conditions are evaluated based on the computed values
-        /// of the query container" (5.3).
+        /// "Relative length units (including container query length units) and
+        /// custom properties in container query conditions are evaluated based on
+        /// the computed values of the query container" (6.1).
         pub fn resolve(self: *Sized, value: css.math_values.Numeric) ?f64 {
             var units = self.evaluation.units();
             const out = self.evaluation.mathContextWith(&units).resolve(value);
@@ -6566,9 +6566,13 @@ const ContainerEvaluation = struct {
         return .{ .context = .{ .res = self.res, .node = instance_bridge.getNodeBase(self.container.element).?, .inclusive = false } };
     }
 
+    /// `mathContext` with the containers around it, and its place among its
+    /// siblings: "Tree counting functions are evaluated against the container
+    /// element" (6.1).
     fn mathContextWith(self: *const ContainerEvaluation, of: *Units) css.math_values.Context {
         var context = self.mathContext();
         context.container = .{ .context = &of.context, .get = containerEligibility, .note = &of.note };
+        context.tree_count_provider = .{ .context = of.context.node, .get = treeCounts };
         return context;
     }
 
