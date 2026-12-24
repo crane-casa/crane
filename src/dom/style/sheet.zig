@@ -455,9 +455,9 @@ pub const SheetRecord = struct {
         return @import("sheet_text.zig").one(.{ .parse = .{ .allocator = self.allocator, .quirks = self.mode.quirks } }, text) catch null;
     }
 
-    /// Whether script has the object of `rule`, or of one in it.
+    /// Whether script has the object of `rule`, or that of its style, which leads to the rule's (`parentRule`), or one of a rule in it.
     fn mayBeWritten(rule: *Rule) bool {
-        if (rule.object.get() != null) return true;
+        if (rule.object != null or rule.style_object != null) return true;
         if (rule.children()) |children| for (children.items) |child| if (mayBeWritten(child)) return true;
         return false;
     }

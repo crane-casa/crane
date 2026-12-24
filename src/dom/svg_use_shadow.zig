@@ -210,8 +210,8 @@ pub fn invalidate(use: *Instance, reason: Reason) void {
 /// `invalidate` for the use element of `entry`.
 fn tell(entry: *Entry, reason: Reason) void {
     if (!entry.use.isLive()) return;
-    if (entry.waits) |waits| {
-        if (waits == .check) entry.waits = reason;
+    if (entry.waits) |before| {
+        if (before == .check) entry.waits = reason;
         return;
     }
     if (RebuildTask.queue(.{entry.use.instance}, .{})) entry.waits = reason else log.debug("a use shadow tree rebuild was not queued", .{});
@@ -576,9 +576,9 @@ fn externalSource(use: *Instance) ?same_object.Link {
 pub fn instanceRootOf(use: *NodeBase) ?*NodeBase {
     const element = use.registeredInstance() orelse return null;
     if (RebuildTask.pending(element)) |task| {
-        const reason = task.payload.reason;
         task.cancel();
-        rebuild(element, reason) catch |err| log.debug("use shadow tree not built: {}", .{err});
+        // (What it waits for is in its entry.)
+        rebuild(element) catch |err| log.debug("use shadow tree not built: {}", .{err});
     }
     return presentRootOf(use);
 }
