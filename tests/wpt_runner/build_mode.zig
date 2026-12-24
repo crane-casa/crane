@@ -944,6 +944,7 @@ test "a counting console is the release crane's code, not optimized at link time
         var same = counting;
         same.counting_console = false;
         same.link_time_optimized = crane.link_time_optimized;
+        same.counted_profile = crane.counted_profile;
         try testing.expectEqual(crane, same);
     }
     var buf: [160]u8 = undefined;
@@ -957,6 +958,19 @@ test "a counting console is the release crane's code, not optimized at link time
     try testing.expect(!runnerBuild(.production, null, null, .Debug, false).modes.counting_console);
     try testing.expect(!runnerBuild(.bug_finding, null, null, .Debug, false).modes.counting_console);
     try testing.expect(!releaseLibrary(releaseCrane(.safe).modes).counting_console);
+}
+
+test "what ships is optimized with a counted profile, and nothing that is measured beside it or tests it is (#790)" {
+    const crane = releaseCrane(.safe).modes;
+    try testing.expect(crane.counted_profile);
+    try testing.expect(runnerBuild(.production, null, null, .Debug, false).modes.counted_profile);
+    // The counts are of ReleaseSafe's code.
+    try testing.expect(!releaseCrane(.fast).modes.counted_profile);
+    try testing.expect(!runnerBuild(.bug_finding, null, null, .Debug, false).modes.counted_profile);
+    // gc_bench's, the counting console's and the library's.
+    try testing.expect(!releaseRunner(.safe).counted_profile);
+    try testing.expect(!countingConsole(crane).counted_profile);
+    try testing.expect(!releaseLibrary(crane).counted_profile);
 }
 
 test "a build whose Crane modules are not in the mode its modes say is named, with how many and the first (GitHub #940)" {
