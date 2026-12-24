@@ -275,10 +275,41 @@ pub const EventLoop = struct {
     /// task: it waits behind the page's, as the spec and Gecko have it.
     /// The page's tasks keep their order among themselves.
     between_tasks: std.ArrayListUnmanaged(Task) = .empty,
-    /// The tasks of the pages' own schedulers (GitHub #58).
+
+    /// The tasks of the pages' own schedulers - `scheduler.postTask()`,
+    /// `scheduler.yield()` (Prioritized Task Scheduling; GitHub #58) - in
+    /// queues of their own, by priority. Which of them and of the loop's other
+    /// tasks goes first is implementation-defined (4.1.3, "Event loop:
+    /// processing model"); a page that has none of them sees the order that
+    /// it always saw (tests/html/evt657_s1_page_order_test.zig).
+    ///
+    /// - "user-blocking" tasks and their continuations, and the continuations
+    ///   of "user-visible" ones, in front of every other task of the page -
+    ///   its timers, its messages, what the network brings - but behind input,
+    ///   a frame that is due (`drainTasks`, `turnGoesOn`), and what the
+    ///   browser itself runs between tasks: "lower than input, rendering, and
+    ///   other urgent work, but higher than most other task sources" (4.1.3).
+    ///   A page breaks up its work with them to stay responsive to input and
+    ///   rendering (2.1).
+    /// - "user-visible" tasks, the default, among the page's others, where
+    ///   each was queued.
+    /// - "background" tasks and their continuations when nothing else is
+    ///   runnable, in front of an idle period (`runBehind`).
+    ///
+    /// Blink's main thread and Gecko's rank them so (runtime.ScheduledTasks
+    /// cites both): in Blink a task of kHighPriority goes in front of a frame
+    /// at its kNormalPriority, until the frame has starved for 100 ms, where
+    /// Gecko's vsync task goes in front of its MediumHigh ones. Crane does as
+    /// Gecko: a chain of tasks that a page makes to stay responsive must not
+    /// hold back what it wants to show.
     scheduled: runtime.ScheduledTasks,
+    /// How many more of them may run in this turn (`turnGoesOn`), since when
+    /// they run, and for how long they may.
     turn_left: u32 = turn_most,
-    turn_longest_ns: i64 = 0,
+    turn_since_ns: i64 = 0,
+    turn_longest_ns: i64 = 4 * std.time.ns_per_ms,
+    /// The turn ends at its next step: what is raised goes on in the next one,
+    /// in front of all that this one would still have run.
     turn_over: bool = false,
     /// The input tasks that run ahead of a queued rendering task, and until
     /// when (Gecko's InputTaskManager::InputPriorityController: the input
@@ -550,13 +581,6 @@ pub const EventLoop = struct {
         return &self.scheduled;
     }
 
-    const turn_most = 1_000;
-
-    /// Nothing runs them yet.
-    fn runBehind(_: *Self, _: Classify, _: AfterTask) bool {
-        return false;
-    }
-
     fn noteDiscreteInputOf(ptr: *anyopaque) void {
         const self: *Self = @ptrCast(@alignCast(ptr));
         self.noteDiscreteInput();
@@ -586,6 +610,7 @@ pub const EventLoop = struct {
     /// alone.
     pub fn discardDocumentTasks(self: *Self, document: *anyopaque, generation: u64) void {
         self.discardDocument(document, generation);
+        self.scheduled.discard(document, generation);
         const len = self.tasks.items.len;
         var at: usize = 0;
         while (at < len) : (at += 1) {
@@ -906,6 +931,9 @@ pub const EventLoop = struct {
         runtime.native_holds.assertNone(self.agent, "an event-loop turn");
 
         var did_work = false;
+        self.turn_over = false;
+        self.turn_left = turn_most;
+        self.turn_since_ns = 0;
 
         // The heap's quarantine holds what this turn's tasks free until
         // each task ends (allocator-hardening design 3.5; Chrome purges its
@@ -959,6 +987,22 @@ pub const EventLoop = struct {
         self.noteWork(work_start, now);
         // The turn's latest reading of the Browser's clock, for step 6.
         var turn_now = now;
+
+        // Step 2c': what the page's scheduler raised, and this turn did not
+        // get to, goes in front of the timers and of what other threads
+        // posted: the next turn has it, behind the input and the frame that
+        // came meanwhile (`turnGoesOn`).
+        if (self.turn_over or self.scheduled.any(.raised)) {
+            @branchHint(.unlikely);
+            return true;
+        }
+        // Step 2c'': nothing else is runnable, and the page's scheduler has
+        // tasks in the background.
+        if (self.scheduled.any(.behind)) {
+            @branchHint(.unlikely);
+            if (self.runBehind(classifyTask, checkpointAfterTask)) did_work = true;
+            if (self.agentKilled()) return true;
+        }
 
         // Step 2d (HTML 8.1.7.3 step 5): no runnable task, so an idle period
         // for the same-loop windows that asked for one. Each queues its
@@ -1421,6 +1465,16 @@ pub const EventLoop = struct {
         self.documents_are_real = classify == classifyTask;
         defer self.documents_are_real = real;
         for (posted.items, 0..) |item, i| {
+            // What the page's scheduler raised meanwhile goes first; the turn
+            // may be over with it, and the next one's drain has the rest.
+            if (self.scheduled.any(.raised)) {
+                @branchHint(.unlikely);
+                self.runRaised(classify, after);
+                if (self.turn_over) {
+                    for (posted.items[i..]) |rest| queueTask(self, taskOfPosted(rest));
+                    break;
+                }
+            }
             // The agent was killed by a task before this one: this task and
             // the rest are dropped here, each freeing what it carries, as
             // the loop's end drops what is still queued - taken from the
@@ -1581,15 +1635,144 @@ pub const EventLoop = struct {
             @branchHint(.unlikely);
             _ = self.runBetweenTasks(after);
         }
+        // What the callback had the page's scheduler raise goes in front of
+        // the next timer.
+        if (self.scheduled.any(.raised)) {
+            @branchHint(.unlikely);
+            self.runRaised(classifyTask, after);
+        }
     }
 
     /// After a timer's task and its boundary: whether the poll stops, the
     /// task's script having killed the agent - what `afterTimerTask`'s check
     /// of the flag found, read again from no atomic (NativeTimerManager.
-    /// AfterEach.stop).
+    /// AfterEach.stop) - or raised more than this turn runs (`turnGoesOn`).
     fn killedAfterTimer(context: *anyopaque) bool {
         const self: *Self = @ptrCast(@alignCast(context));
-        return self.timer_poll_stopped;
+        return self.timer_poll_stopped or self.turn_over;
+    }
+
+    /// `task` as the drain sees it.
+    fn taskOfScheduled(entry: *runtime.ScheduledTask) Task {
+        return .{ .callback = runEntry, .context = entry, .drop = dropEntry, .document = entry.document, .document_generation = entry.document_generation, .source = .posted_task };
+    }
+
+    fn runEntry(context: ?*anyopaque) void {
+        const entry: *runtime.ScheduledTask = @ptrCast(@alignCast(context.?));
+        entry.run(entry);
+    }
+
+    fn dropEntry(context: ?*anyopaque) void {
+        const entry: *runtime.ScheduledTask = @ptrCast(@alignCast(context.?));
+        entry.drop(entry);
+    }
+
+    fn askScheduled(classify: Classify, entry: *const runtime.ScheduledTask) runtime.ScheduledTasks.Answer {
+        return switch (classify(taskOfScheduled(@constCast(entry)))) {
+            .fully_active => .runs,
+            .inactive => .waits,
+            .gone => .gone,
+        };
+    }
+
+    /// Whether `entry`, the next one of its rank, may run. One that may not is
+    /// the next no more.
+    fn mayRunScheduled(self: *Self, entry: *runtime.ScheduledTask, classify: Classify) bool {
+        switch (askScheduled(classify, entry)) {
+            .runs => return true,
+            .waits => self.scheduled.park(entry),
+            .gone => {
+                self.scheduled.remove(entry);
+                entry.drop(entry);
+            },
+        }
+        return false;
+    }
+
+    fn runScheduled(self: *Self, entry: *runtime.ScheduledTask, after: AfterTask) void {
+        self.scheduled.remove(entry);
+        self.runTask(taskOfScheduled(entry), after);
+    }
+
+    /// The task of the page's own scheduler that is next at this boundary, or
+    /// null where another task is (`scheduled`). `before`: the enqueue order
+    /// when the drain began. A user-visible one that was queued since waits
+    /// for the next turn, as every other task does; a raised one, which goes
+    /// in front of all of them, does not (`turnGoesOn`).
+    fn nextScheduled(self: *Self, before: u64, classify: Classify) ?*runtime.ScheduledTask {
+        while (true) {
+            const entry = self.scheduled.first(.raised) orelse visible: {
+                const entry = self.scheduled.first(.visible) orelse return null;
+                const unread = self.tasks.items.len - self.drain_read;
+                if (entry.order >= before or entry.place > self.scheduled.others - unread) return null;
+                break :visible entry;
+            };
+            if (!self.mayRunScheduled(entry, classify)) continue;
+            return if (entry.priority.rank() == .raised and !self.turnGoesOn()) null else entry;
+        }
+    }
+
+    /// Raised tasks go on in a turn, one after the other - a page that breaks
+    /// up its work has many of them, or a chain, each of which schedules the
+    /// next - until there is somebody whom they have to let by: another thread
+    /// posted something, which may be input; the frame that the page waits for
+    /// is due; or whoever turns the loop has waited for this many of them, or
+    /// for so long. Then the turn is over at once, and the next one goes on
+    /// with them, behind input and the frame. So do those of the background.
+    /// (The first of a turn runs: the turn began with a look at all of that.)
+    const turn_most = 1_000;
+
+    fn turnGoesOn(self: *Self) bool {
+        if (self.turn_left != turn_most) {
+            self.turn_over = self.turn_left == 0 or self.sink.hasPosted() or self.framePassed() or self.turnIsLong();
+            if (self.turn_over) return false;
+        } else self.turn_since_ns = realMonotonicNs();
+        self.turn_left -= 1;
+        return true;
+    }
+
+    /// Whether the refresh moment of a frame that is asked for has passed.
+    fn framePassed(self: *Self) bool {
+        if (self.frame_clocks.items.len == 0) return false;
+        const due = rendering.nextRenderDeadlineOf(self) orelse return false;
+        return self.nowNs() >= due;
+    }
+
+    /// Real time, as a work budget is (`deferred_teardown_turn_ns`).
+    fn turnIsLong(self: *const Self) bool {
+        return realMonotonicNs() - self.turn_since_ns >= self.turn_longest_ns;
+    }
+
+    /// A task outside the drain is over: what the page's scheduler has raised
+    /// goes in front of the next one.
+    fn runRaised(self: *Self, classify: Classify, after: AfterTask) void {
+        while (self.scheduled.any(.raised) and !self.agentKilled()) {
+            // (`before` 0: no other is asked for.)
+            const entry = self.nextScheduled(0, classify) orelse return;
+            self.runScheduled(entry, after);
+        }
+    }
+
+    /// The background tasks of the page's scheduler, while nothing else is
+    /// runnable, as far as the turn goes: the network, the engine's own tasks
+    /// and the idle steps are looked at between two turns. Whether any ran.
+    fn runBehind(self: *Self, classify: Classify, after: AfterTask) bool {
+        // As in a drain: a test's documents are no real ones.
+        const real = self.documents_are_real;
+        self.documents_are_real = classify == classifyTask;
+        defer self.documents_are_real = real;
+        var ran = false;
+        while (self.scheduled.first(.behind)) |entry| {
+            if (self.agentKilled() or self.othersRunnable() or self.sink.hasPosted() or self.scheduled.anyInFront()) break;
+            if (self.timer_manager) |mgr| if (mgr.getNextTimerDeadline() == 0 and untilNextTimerNs(mgr) == 0) break;
+            if (!self.mayRunScheduled(entry, classify)) continue;
+            if (!self.turnGoesOn()) break;
+            self.runScheduled(entry, after);
+            ran = true;
+        }
+        // Not over for the timers' sake: they go in front of these.
+        self.turn_over = false;
+        return ran;
     }
 
     /// Run the tasks queued so far, each followed by a microtask checkpoint
@@ -1677,6 +1860,9 @@ pub const EventLoop = struct {
         }
         // Whether `[drain_read, end)` may still hold a rendering task.
         var rendering_in_drain = self.rendering_queued != 0;
+        // Those of the page's own scheduler that waited when the drain began.
+        const scheduled_before = self.scheduled.next_order;
+        if (self.scheduled.parked.items.len != 0) self.scheduled.unpark(classify, askScheduled);
         // The input events queued before the drain began, `input_read` the
         // ones taken (`input_tasks` is compacted once, at the end).
         const input_end = self.input_tasks.items.len;
@@ -1691,7 +1877,7 @@ pub const EventLoop = struct {
             self.input_read = 0;
         }
         var progressed = false;
-        while (self.drain_read < end or self.input_read < input_end) {
+        while (self.drain_read < end or self.input_read < input_end or self.scheduled.anyInFront()) {
             // A task's script reached the agent's memory limit: the drain
             // ends at this boundary, and what it has not read stays queued -
             // moved down below with what was queued meanwhile - for the
@@ -1725,6 +1911,34 @@ pub const EventLoop = struct {
                     continue;
                 }
                 rendering_in_drain = false;
+            }
+            // The page's own scheduler: what it raised, behind input and a
+            // frame that is queued, and a user-visible task in its place
+            // (`scheduled`).
+            if (self.scheduled.anyInFront()) {
+                @branchHint(.unlikely);
+                // The input that waits for the page's tasks while a frame is
+                // armed (Gecko's InputLow, below) does not wait for these.
+                if (self.input_read < input_end and self.scheduled.any(.raised)) {
+                    self.runInputTask(after);
+                    progressed = true;
+                    continue;
+                }
+                if (self.nextScheduled(scheduled_before, classify)) |entry| {
+                    if (rendering_in_drain and entry.priority.rank() == .raised) {
+                        if (self.takeRenderingTask(end)) |task| {
+                            self.runTask(task, after);
+                            progressed = true;
+                            rendering_in_drain = self.rendering_queued != 0;
+                            continue;
+                        }
+                        rendering_in_drain = false;
+                    }
+                    self.runScheduled(entry, after);
+                    progressed = true;
+                    continue;
+                }
+                if (self.turn_over or (self.drain_read == end and self.input_read == input_end)) break;
             }
             // Gecko's InputLow: an input event while a frame is armed waits
             // for the page's tasks.
@@ -2076,6 +2290,11 @@ pub const EventLoop = struct {
     /// not leave waiting, or any while a drain runs - or a resumed document's
     /// group, which the next drain puts back. A suspended group is not.
     fn runnableQueued(self: *const Self) bool {
+        return self.othersRunnable() or self.scheduled.count() != 0;
+    }
+
+    /// `runnableQueued` but for the tasks of the page's own scheduler.
+    fn othersRunnable(self: *const Self) bool {
         return self.tasks.items.len > self.waiting or self.input_tasks.items.len != 0 or self.between_tasks.items.len != 0 or (self.suspended.items.len != 0 and self.resumedPending());
     }
 
@@ -2495,7 +2714,9 @@ pub const EventLoop = struct {
             // a client counting its outstanding tasks hears of this one too.
             if (task.drop) |drop| drop(task.context);
             std.log.debug("event loop: out of memory queueing a task; dropped", .{});
+            return;
         };
+        self.scheduled.others += 1;
     }
 
     /// HTML 8.1.7.3, the window event loop's in-parallel steps, step 3: at
@@ -2523,6 +2744,7 @@ pub const EventLoop = struct {
             if (task.drop) |drop| drop(task.context);
             return;
         };
+        self.scheduled.insertedAt(self.scheduled.others - (self.tasks.items.len - 1 - at));
         // The marked place now follows this task.
         if (self.render_mark) |mark| {
             if (mark >= at) self.render_mark = mark + 1;
