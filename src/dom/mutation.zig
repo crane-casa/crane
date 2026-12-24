@@ -4716,7 +4716,9 @@ inline fn customElementStepsDueConnected(node: *const NodeBase) bool {
 /// Whether a definition may be for `node`, an element in the "undefined" state: by its name, or by the is value that one of a static name has.
 inline fn mayBeDefined(node: *const NodeBase) bool {
     const name = element_data.ofElement(node).name;
-    return name.is_static or name.defined;
+    if (name.is_static or name.defined) return true;
+    if (builtin.mode == .debug) invariant.assert(custom_elements.lookup(interfaces.Element.get_customElementRegistry(node.instance()) catch null, name.namespace_uri, name.local_name, null) == null, @src());
+    return false;
 }
 
 fn connectCustomElement(node: *NodeBase) void {

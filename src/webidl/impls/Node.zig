@@ -1907,6 +1907,9 @@ const Clone = struct {
             registry = try self.scope.globalRegistryOf(owner);
         };
         invariant.assert(try interfaces.Element.get_customElementRegistry(copy.instance()) == registry, @src());
+        // Step 2.4 creates it: no definition is for it.
+        const names = dom_module.node_creation.elementNames(source.instance()) orelse return error.InvalidStateError;
+        invariant.assert(dom_module.custom_elements.lookup(registry, names.namespace, names.local_name, null) == null, @src());
     }
 
     /// Debug: the links of the whole copy, read back once, against the source's - only where no step ran that could have
