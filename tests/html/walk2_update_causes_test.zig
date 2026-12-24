@@ -169,27 +169,34 @@ test "the rendering update's step 16 counts its full update as the rendering cal
     try helpers.onFreshThread(renderingUpdateCountsAsRendering);
 }
 
-fn sheetContentsChangeIsOneFullUpdate() !void {
+fn sheetContentsChangeIsOneUpdate() !void {
     const page = try openPage();
     defer page.close();
     try page.run("document.getElementById('probe').clientHeight;");
-    // A rule inserted into the document's sheet: its contents change, and
-    // the next read brings the active sheets up to date before it reads the
-    // inputs - one full update, its cause the sheet - rather than a marked
-    // update whose first resolution rebuilt them and moved the generation
-    // under the walk (the nytimes.com census: census3-4134da95e).
+    const generation = try generationOf(page);
+    // A rule inserted into the document's sheet names whom it reaches: one
+    // marked update, and no other style is stale (GitHub #1136).
     const inserted = try readAfter(page, "document.styleSheets[0].insertRule('#probe { color: rgb(2, 2, 2) }', 1);");
-    try testing.expectEqual(@as(u32, 1), inserted.full);
-    try testing.expectEqual(@as(u32, 0), inserted.marked);
-    try testing.expectEqual(@as(u32, 1), inserted.cause(.sheets_rebuilt));
+    try testing.expectEqual(@as(u32, 0), inserted.full);
+    try testing.expectEqual(@as(u32, 1), inserted.marked);
+    try testing.expectEqual(generation, try generationOf(page));
+    // Another selector, whose old one is gone, may reach any: the next read
+    // brings the active sheets up to date before it reads the inputs - one full
+    // update, its cause the sheet - rather than a marked update whose first
+    // resolution rebuilt them and moved the generation under the walk (the
+    // nytimes.com census: census3-4134da95e).
+    const renamed = try readAfter(page, "document.styleSheets[0].cssRules[1].selectorText = 'body #probe';");
+    try testing.expectEqual(@as(u32, 1), renamed.full);
+    try testing.expectEqual(@as(u32, 0), renamed.marked);
+    try testing.expectEqual(@as(u32, 1), renamed.cause(.sheets_rebuilt));
     // Nothing is left for the next read.
     const after = try readAfter(page, "if (getComputedStyle(document.getElementById('probe')).color !== 'rgb(2, 2, 2)') throw new Error('probe: ' + getComputedStyle(document.getElementById('probe')).color);");
     try testing.expectEqual(@as(u32, 0), after.full);
     try testing.expectEqual(@as(u32, 0), after.marked);
 }
 
-test "a change to a document sheet's rules makes the next read one full update, not a marked one the rebuild turns full" {
-    try helpers.onFreshThread(sheetContentsChangeIsOneFullUpdate);
+test "a change to a document sheet's rules makes the next read one update: a marked one where the rule says whom it reaches, else a full one, not a marked one the rebuild turns full" {
+    try helpers.onFreshThread(sheetContentsChangeIsOneUpdate);
 }
 
 fn generationOf(page: helpers.Page) !u64 {
@@ -225,11 +232,16 @@ fn manyRuleChangesOneRebuild() !void {
     defer page.close();
     try page.run("document.getElementById('probe').clientHeight;");
     const generation = try generationOf(page);
-    // Fifty rules inserted in one task, then one read: one rebuild, one full
-    // update.
+    // Fifty rules inserted in one task, then one read: one update at most, of
+    // whom they name, which is nobody.
     const step = try readAfter(page, "for (let i = 0; i < 50; i++) document.styleSheets[0].insertRule('.walk2r' + i + ' { color: rgb(' + i + ', 0, 0) }', 0);");
-    try testing.expectEqual(@as(u32, 1), step.full);
-    try testing.expectEqual(@as(u32, 0), step.marked);
+    try testing.expectEqual(@as(u32, 0), step.full);
+    try testing.expect(step.marked <= 1);
+    try testing.expectEqual(generation, try generationOf(page));
+    // Fifty that change the order of the layers: one rebuild, one full update.
+    const layers = try readAfter(page, "for (let i = 0; i < 50; i++) document.styleSheets[0].insertRule('@layer walk2l' + i + ' { .walk2r' + i + ' { color: rgb(' + i + ', 0, 1) } }', 0);");
+    try testing.expectEqual(@as(u32, 1), layers.full);
+    try testing.expectEqual(@as(u32, 0), layers.marked);
     try testing.expectEqual(generation + 1, try generationOf(page));
 }
 

@@ -292,9 +292,9 @@ test "a write to a sheet moves the stamp: rules, their declarations, selectors a
     defer p.close();
     try p.run("window.sheet = document.styleSheets[0]; window.adopted = new CSSStyleSheet(); window.rule = (s) => [...sheet.cssRules].find((r) => r.selectorText == s || r.conditionText == s)");
     try p.expectRows(&.{
-        .{ .id = "r1", .before = red, .write = "sheet.insertRule('#r1 { color: rgb(2, 2, 2) }', sheet.cssRules.length)", .after = blue, .moves = "generation" },
-        .{ .id = "r2", .before = blue, .write = "sheet.deleteRule(1)", .after = red, .moves = "generation" },
-        .{ .id = "r3", .before = red, .write = "rule('#r3').style.color = 'rgb(2, 2, 2)'", .after = blue, .moves = "generation" },
+        .{ .id = "r1", .before = red, .write = "sheet.insertRule('#r1 { color: rgb(2, 2, 2) }', sheet.cssRules.length)", .after = blue, .moves = "rules_epoch" },
+        .{ .id = "r2", .before = blue, .write = "sheet.deleteRule(1)", .after = red, .moves = "rules_epoch" },
+        .{ .id = "r3", .before = red, .write = "rule('#r3').style.color = 'rgb(2, 2, 2)'", .after = blue, .moves = "rules_epoch" },
         .{ .id = "r4", .before = red, .write = "rule('.r4').selectorText = '#r4'", .after = blue, .moves = "generation" },
         .{ .id = "r5", .before = red, .write = "rule('print').media.mediaText = 'all'", .after = blue, .moves = "generation" },
         .{ .id = "r6", .before = blue, .write = "$('s6').sheet.disabled = true", .after = red, .moves = "generation" },
@@ -329,7 +329,7 @@ test "a write to a shadow tree moves the stamp: its sheet, its adopted sheets, a
     );
     try p.expectRows(&.{
         .{ .id = "in2", .before = red, .write = "s2.querySelector('style').textContent = 'span { color: rgb(2, 2, 2) }'", .after = blue, .moves = "dom_version rules_epoch" },
-        .{ .id = "in2", .before = blue, .write = "s2.querySelector('style').sheet.cssRules[0].style.color = 'rgb(1, 1, 1)'", .after = red, .moves = "generation" },
+        .{ .id = "in2", .before = blue, .write = "s2.querySelector('style').sheet.cssRules[0].style.color = 'rgb(1, 1, 1)'", .after = red, .moves = "rules_epoch" },
         .{ .id = "in2", .before = red, .write = "adopted.replaceSync('span { color: rgb(2, 2, 2) !important }'); s2.adoptedStyleSheets = [adopted]", .after = blue, .moves = "rules_epoch" },
         .{ .id = "in2", .before = blue, .write = "s2.adoptedStyleSheets = []", .after = red, .moves = "rules_epoch" },
         .{ .id = "h2", .before = red, .write = "s2.querySelector('style').textContent = ':host { color: rgb(2, 2, 2) !important }'", .after = blue, .moves = "dom_version rules_epoch" },
