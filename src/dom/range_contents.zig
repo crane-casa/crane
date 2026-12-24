@@ -177,6 +177,19 @@ pub fn clonePlain(part: Part, document: *runtime.Instance) error{AskGeneric}!*No
     return fragment;
 }
 
+/// A clone of `node`, a text or a comment, whose data is `count` code units of its own from `offset` on (DOM 5.5, "extract" steps 4, 16 and
+/// 19). Null for any other node, where a pair of surrogates is cut, and with no memory: the caller takes the steps, which clone the
+/// node with all its data first.
+pub fn clonePartOf(node: *NodeBase, offset: u32, count: u32) ?*NodeBase {
+    if (node.node_type != NodeBase.TEXT_NODE and node.node_type != NodeBase.COMMENT_NODE) return null;
+    const document = node.documentBase() orelse return null;
+    const data = Data.ofLeaf(node).between(offset, offset +| count) orelse return null;
+    return if (node.node_type == NodeBase.TEXT_NODE)
+        node_copy.newIn(interfaces.Text, document, .{ .data = data })
+    else
+        node_copy.newIn(interfaces.Comment, document, .{ .data = data });
+}
+
 /// The copies of `clonePlain`, on their way from the start to the end.
 const Copies = struct {
     part: *const Part,

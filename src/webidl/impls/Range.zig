@@ -939,9 +939,37 @@ fn deleteData(node: *runtime.Instance, offset: u32, count: u32) !void {
     try interfaces.CharacterData.call_replaceData(node, offset, count, runtime.DOMString.initEmpty());
 }
 
+/// "Pre-insert node into parent before child", at once where nobody is told of it (dom.mutation insertDirectly), else by the steps.
+fn insertInto(parent: *runtime.Instance, node: *runtime.Instance, child: ?*runtime.Instance) !void {
+    if (dom.node_steps.directWritesNow()) {
+        const moved = baseOf(node);
+        // A node that goes from one parent to another is garbage in between where nobody holds it. A direct member's node is an
+        // argument, which its wrapper holds; one that a range moves may never have had a wrapper.
+        const nobodys = moved.subtree_holds == 0;
+        if (nobodys) dom.refcount.holderRef(moved);
+        defer if (nobodys) dom.refcount.holderDeref(moved);
+        if (dom.mutation.insertDirectly(moved, baseOf(parent), if (child) |before| baseOf(before) else null)) |_| return else |_| {}
+    }
+    _ = try interfaces.Node.call_insertBefore(parent, node, child);
+}
+
+/// "Append node to parent", the same way.
+fn appendTo(parent: *runtime.Instance, node: *runtime.Instance) !void {
+    return insertInto(parent, node, null);
+}
+
+/// "Remove node", `parent`'s child, the same way (dom.mutation removeDirectly).
+fn removeFrom(parent: *runtime.Instance, node: *runtime.Instance) !void {
+    if (dom.node_steps.directWritesNow()) {
+        if (dom.mutation.removeDirectly(baseOf(node), baseOf(parent))) |_| return else |_| {}
+    }
+    _ = try interfaces.Node.call_removeChild(parent, node);
+}
+
 /// A clone of the CharacterData node `node` whose data is "the result of
 /// substringing data of node with offset and count".
 fn cloneWithSubstring(node: *runtime.Instance, offset: u32, count: u32) !*runtime.Instance {
+    if (dom.range_contents.clonePartOf(baseOf(node), offset, count)) |clone| return clone.instance();
     const clone = try interfaces.Node.call_cloneNode(node, webidl.Opt(bool).passed(false));
     errdefer dom.node_creation.releaseIfUnwrapped(clone, runtime.SlabAllocator.generationOf(clone));
     var substring = try interfaces.CharacterData.call_substringData(node, offset, count);
@@ -1145,7 +1173,7 @@ pub fn call_deleteContents(instance: *runtime.Instance) anyerror!void {
     // Step 10: "For each node of nodesToRemove, in tree order: remove node."
     for (nodes_to_remove.items) |node| {
         const parent = DomTree.parent(node) orelse continue;
-        _ = try interfaces.Node.call_removeChild(parent, node);
+        try removeFrom(parent, node);
     }
 
     // Step 11: "If originalEndNode is a CharacterData node, then replace data
@@ -1246,14 +1274,14 @@ fn processContents(comptime action: ContentsAction, allocator: std.mem.Allocator
                     // then throws IndexSizeError, as the steps would.
                     const count = getNodeLength(start_node) -| start_offset;
                     const clone = try cloneWithSubstring(start_node, start_offset, count);
-                    _ = try interfaces.Node.call_appendChild(level.fragment.node, clone);
+                    try appendTo(level.fragment.node, clone);
                     if (action == .extract) try deleteData(start_node, start_offset, count);
                     continue;
                 }
                 // Steps 17.1-17.2 / 14.1-14.2: "Let clone be a clone of
                 // firstPartiallyContainedChild. Append clone to fragment."
                 const clone = try interfaces.Node.call_cloneNode(first, webidl.Opt(bool).passed(false));
-                _ = try interfaces.Node.call_appendChild(level.fragment.node, clone);
+                try appendTo(level.fragment.node, clone);
                 level.clone = clone;
                 // Steps 17.3-17.4 / 14.3: the subrange from
                 // (originalStartNode, originalStartOffset) to
@@ -1274,7 +1302,7 @@ fn processContents(comptime action: ContentsAction, allocator: std.mem.Allocator
                 // with subtree set to true; append clone to fragment."
                 for (level.split.contained_children.items) |child| {
                     const node = if (action == .extract) child else try interfaces.Node.call_cloneNode(child, webidl.Opt(bool).passed(true));
-                    _ = try interfaces.Node.call_appendChild(fragment, node);
+                    try appendTo(fragment, node);
                 }
                 const last = level.split.last_partially_contained orelse continue;
                 const end_node = level.bounds.end_node;
@@ -1285,13 +1313,13 @@ fn processContents(comptime action: ContentsAction, allocator: std.mem.Allocator
                     // originalEndOffset, appended to fragment (and, extracting,
                     // that data replaced with the empty string).
                     const clone = try cloneWithSubstring(end_node, 0, end_offset);
-                    _ = try interfaces.Node.call_appendChild(fragment, clone);
+                    try appendTo(fragment, clone);
                     if (action == .extract) try deleteData(end_node, 0, end_offset);
                     continue;
                 }
                 // Steps 20.1-20.2 / 17.1-17.2.
                 const clone = try interfaces.Node.call_cloneNode(last, webidl.Opt(bool).passed(false));
-                _ = try interfaces.Node.call_appendChild(fragment, clone);
+                try appendTo(fragment, clone);
                 level.clone = clone;
                 // Steps 20.3-20.4 / 17.3: the subrange from
                 // (lastPartiallyContainedChild, 0) to (originalEndNode,
@@ -1330,7 +1358,7 @@ fn processContents(comptime action: ContentsAction, allocator: std.mem.Allocator
 /// its wrapper's (dom.mutation.OwnFragment).
 fn appendSubfragment(clone: *runtime.Instance, subfragment: OwnFragment) !void {
     defer subfragment.drop();
-    _ = try interfaces.Node.call_appendChild(clone, subfragment.node);
+    try appendTo(clone, subfragment.node);
 }
 
 /// Steps 1-15 of "extract" (1-11 of "clone the contents") for one level.
@@ -1362,7 +1390,7 @@ fn enterContentsLevel(
         const count = bounds.end_offset - bounds.start_offset;
         // Steps 4.1-4.3: a clone holding the substring, appended to fragment.
         const clone = try cloneWithSubstring(bounds.start_node, bounds.start_offset, count);
-        _ = try interfaces.Node.call_appendChild(fragment.node, clone);
+        try appendTo(fragment.node, clone);
         // Extract step 4.4: "Replace data of originalStartNode with
         // originalStartOffset, originalEndOffset - originalStartOffset, and
         // the empty string." Its live-range steps collapse range.
@@ -1495,7 +1523,7 @@ pub fn call_insertNode(instance: *runtime.Instance, node: *runtime.Instance) any
     if (reference == node) reference = interfaces.Node.get_nextSibling(node) catch null;
 
     // Step 9: "If node's parent is non-null, then remove node."
-    if (DomTree.parent(node)) |old_parent| _ = try interfaces.Node.call_removeChild(old_parent, node);
+    if (DomTree.parent(node)) |old_parent| try removeFrom(old_parent, node);
 
     // Step 10: "Let newOffset be parent's length if referenceNode is null;
     // otherwise referenceNode's index."
@@ -1506,7 +1534,7 @@ pub fn call_insertNode(instance: *runtime.Instance, node: *runtime.Instance) any
     new_offset += if ((try interfaces.Node.get_nodeType(node)) == interfaces.Node.get_DOCUMENT_FRAGMENT_NODE()) getNodeLength(node) else 1;
 
     // Step 12: "Pre-insert node into parent before referenceNode."
-    _ = try interfaces.Node.call_insertBefore(parent, node, reference);
+    try insertInto(parent, node, reference);
 
     // Step 13: "If range is collapsed, then set range's end to (parent,
     // newOffset)."
@@ -1570,7 +1598,7 @@ pub fn call_surroundContents(instance: *runtime.Instance, newParent: *runtime.In
     try call_insertNode(instance, newParent);
 
     // Step 6: "Append fragment to newParent."
-    _ = try interfaces.Node.call_appendChild(newParent, fragment.node);
+    try appendTo(newParent, fragment.node);
 
     // Step 7: "Select newParent within this."
     try call_selectNode(instance, newParent);

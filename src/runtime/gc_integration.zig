@@ -1004,6 +1004,11 @@ pub const DeferredTeardown = struct {
         return true;
     }
 
+    /// Whether a member that opened a bracket (`enterAlgorithm`) runs now, and not script that it called.
+    pub inline fn inBracket(self: *const DeferredTeardown) bool {
+        return self.algorithm_depth > self.callback.depth;
+    }
+
     /// What `leaveOwing` would do, asked.
     noinline fn runsHere(self: *DeferredTeardown) bool {
         const owed = self.owed;

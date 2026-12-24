@@ -711,10 +711,13 @@ pub inline fn oweReaction(change: OwedChange) void {
 /// `enqueueCallback` for a change of the tree that a direct writer made: a [CEReactions] scope is opened for its first reaction
 /// here, and the writer's exit pops it (runtime.gc.DeferredTeardown.Owing). What else the call owes goes into the same one:
 /// several elements come or go in one call, and one that leaves its place for another is told of both.
+///
+/// A change that an algorithm makes the same way within the bracket of its own member (a range's, impls/Range.zig) has no such exit: its
+/// reaction goes where the algorithm's others go, to the scope that the member opened or, with none, to the backup element queue.
 pub fn oweCallback(element: *runtime.Instance, kind: CallbackType, args: CallbackArgs) void {
     // Asked for by the writer, before its first store.
     const queue = @import("refcount_teardown.zig").queueOf(element) orelse invariant.fail(@src(), "a direct writer's agent has its teardown queue");
-    if (queue.owed.reaction) return enqueueCallback(element, kind, args);
+    if (queue.owed.reaction or queue.inBracket()) return enqueueCallback(element, kind, args);
     const scope = runtime.CEReactions.begin(element);
     enqueueCallback(element, kind, args);
     queue.oweReaction(.{ .scope = scope });
