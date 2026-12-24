@@ -164,6 +164,42 @@ continuous, c2 is the way to add it. (Warming up to the floor and then idling fo
 before the begin mark would keep one pass, but it leaves the clock where it started: the floor
 has to end right before the samples.)
 
+**What stands between the marks** (GitHub #762). The runner reads the counters (CPU time,
+instructions, cycles) when the page says `begin` and when it says `end`. What a run drops is freed
+after its task, in slices, so what falls between the two marks depends on where the page gives its
+event loop a turn. The harness therefore makes each run - of the warm-up and of the samples - a
+task of its own, and before both marks it takes turns, eight at a time, until eight came within
+half a millisecond (`emptied`): what the warm-up dropped is freed before the first mark, and what
+the last sample dropped before the second. A sample's wall time still ends with the sample. Both
+waits are needed.
+The yardstick is a whole launch, which no mark can cut: the instructions of a launch with 100
+samples less those of one with 20, over 80. Measured on six rows (`dom.build-tree`,
+`dom.clone-node`, `dom.insert-adjacent-html`, `parser.document-write`, `parser.dom-parser`,
+`parser.inner-html-large`), two builds of Crane, five launches each, the instructions between the
+marks were this share of it:
+
+| Harness | 10 samples | 20 samples | 100 samples |
+|---|---|---|---|
+| all samples in one task, no wait (until 2026-12-23) | 0.988 to 1.248 | 0.929 to 1.060 | 0.986 to 1.002 |
+| the loop emptied before each mark | 0.978 to 1.198 | 0.924 to 1.015 | 0.986 to 1.001 |
+| each run a task of its own | 0.930 to 1.385 | 0.999 to 1.041 | 0.992 to 1.008 |
+| both (the harness as it is) | 0.991 to 1.016 | 0.988 to 1.022 | 0.995 to 1.003 |
+
+Two rows cost more this way over whole launches too, `parser.dom-parser` and
+`parser.inner-html-large`, 1.20x to 1.29x the instructions a sample; the other four stay within
+1.06x. A page whose work comes in tasks pays that as well: V8's collector gets a turn after each
+(which of its work makes the difference was not measured apart). Over the whole suite, one build
+under both harnesses, three launches each, the median row of 308 reads 1.001x the instructions it
+read before, 62 rows differ by more than 3% and 25 by more than 10%: from 0.72x
+(`query.qsa-attr-presence-large`) to 1.89x (`style.adopted-array-construct`). Three launches of a
+row agree better with it: 51 rows spread by more than 3% where 64 did, 21 by more than 10% where
+31 did. Some rows' launches still differ (`dom.template-mount` 671 M, 676 M, 919 M), and not by
+the wait, which is eight turns in almost every row; the process's other threads work inside those
+marks in one launch and not in the next, and what they did was not traced. A journal's row says
+`own_tasks` where it was taken this way, and the report names the round where that begins
+(`ownTasksFrom`); a row from before is not compared with one from after. A cost pair is not
+touched: both its sides run the harness of one tree.
+
 | Workload | What it does | gc_bench row |
 |---|---|---|
 | `overhead.empty` | nothing: the harness's own cost per sample, the floor under every row | |
@@ -1003,7 +1039,7 @@ its tests byte for byte; `perf_bench validate` reads journals the same way. The 
 | `ops`, `wall_ms` | operations per sample and each sample's time (a chain: each step's load) |
 | `warmup` | a timed row's warm-up: the floor the run asked for (`min_runs`, `min_ms`) and what the page ran (`runs`, `ms`); absent from rows written before 2026-12-02 ("What each workload measures") |
 | `cpu_ms`, `instructions`, `cycles` | the process set's between the workload's marks; instructions and cycles where the host counts them (macOS per process, kernel work included; Linux per launch, user space only, since 2026-12-10 and where `kernel.perf_event_paranoid` is 2 or less - "perf_bench on Linux"; absent elsewhere, and `cycles` from rows written before 2026-12-02) |
-| `memory` | footprint at start and end, peak, steady (`footprint_settled`), resident at end, processes |
+| `memory` | footprint at start and end, peak, steady (`footprint_settled`), resident at end, processes; on macOS `held`, the same with the pages the footprint leaves out ("A lane's cost pair", "What the footprint leaves out") |
 | `series` | a chain's footprint per step; instances' total with 1..k running |
 | `counters` | figures beyond the common ones: gc_bench rows' (Crane only), retained rows' collection, idle time and JS heap; on Linux a timed row's `main_thread_instructions` (the launched process's main thread alone; the rest of `instructions` is its other threads' and processes') |
 | `launch_ms` | launch to the page's load mark |
@@ -1151,6 +1187,11 @@ toolchain. Where the bytes were timed made no difference. A copy is the same byt
   the V8 archive root's tree digest, and on macOS the SDK and ld64 versions. `pairProblem` takes two
   consoles from two hosts when both name the same `toolchain=`, and refuses two toolchains on one host
   or two; a console without `toolchain=` pairs only with its own host's, as before;
+- **one V8 and one target, whichever host made the console** (GitHub #805): an arm64 host makes the
+  same x86-64 Linux program byte for byte (stripped, without its build ID), so who made a console is no
+  condition; BUILD_INFO's `made_on=<host>:<machine>` says it and the window prints it. `v8_lib=` (the
+  sum of the V8 library) and `built_for=` (the target) must be the same on both sides; a console that
+  names no `v8_lib=` is taken as before, and the window says that it was not compared;
 - **a copy is timed where it was copied**: `consoleHostProblem` takes a console built on X on host Y
   when its BUILD_INFO names `copied_to=Y` and a `toolchain=`, and `checkConsole` hashes every file
   against SHA256SUMS on Y before anything runs; a copy without `toolchain=` (a freeze from before) is
@@ -1636,6 +1677,24 @@ bytes on each.
   read. No published round is run with `--collected`: without `collect=1` in its URL the harness
   does what it always did. Rule (b) reads this figure from the pressure pass (below), after the
   critical memory-pressure notice as well.
+- **What the footprint leaves out** (macOS, `memory.held`, [#901](https://github.com/crane-casa/crane/issues/901)).
+  A page given back with `MADV_FREE_REUSABLE` leaves the footprint at once, and it does not come
+  back into it when it is written again: only `MADV_FREE_REUSE` does that. Crane's own heap makes
+  the call. macOS's malloc does not, and with the memory pass's settings it gives freed blocks
+  back that way, so memory it hands out a second time is mostly not counted, and a build can read
+  megabytes lower than another that holds the same. (Measured on macOS 27.3, 78 MB in blocks of
+  20 KB: 102.7 MB written, 17.7 freed, 17.75 with all of them allocated and written again.)
+  - The kernel counts those pages under the name `reusable`, beside the footprint. `held` is the
+    two together. The footprint is the least a process holds and `held` is the most, because it
+    also counts pages that are free and that the system has not taken yet. What the process holds
+    lies between them, and nothing tells where.
+  - `perf_bench cost` prints `held` under each memory figure above the bar and says whether both
+    readings are over it or the footprint alone. A section of its own names the rows that only
+    `held` puts over the bar: memory added on pages that are not counted.
+  - It clears nothing and fails nothing. The bar reads the footprint, and so does every published
+    figure: the history is of one kind.
+  - Its peak is the sampler's, where the footprint's is the kernel's own mark: the kernel keeps
+    none for the sum. Page chains and the instances row have no `held`.
 
 **What the figures are worth, measured** (macos-1.local, 2026-11-17, main 4aa01442561: ONE console
 as both sides of the pair, so every row's true ratio is 1.000; the attributes and streams pages,
@@ -2228,8 +2287,9 @@ drained Mac: it runs as a `job` beside the builds.
   with 79% of the gap on the worker threads (lesson
   testing-a-bimodal-instruction-row-is-a-gc-landing-in-the-timed-loop.md). Since lane train2 ([ruling
   train2-3], 2026-12-21) the label also reads a collection ON the main thread, which the off-main share
-  cannot see: on exactly one level's launches, the footprint fell inside the marks (`footprint_end` below
-  `footprint_start` in every launch of that level and none of the other's), or the page faults jumped
+  cannot see: on exactly one level's launches, the footprint fell inside the marks (`footprint_end` under
+  `footprint_start` by a tenth of it and 4 MB, in every launch of that level and none of the other's: a
+  launch's footprint moves by a megabyte with no collection, [#783](https://github.com/crane-casa/crane/issues/783)), or the page faults jumped
   (every launch of that level at least twice, and 100 more than, every launch of the other's). That reads
   `OVER - SEPARATE LEVELS WITH THE GC PLACEMENT SIGNATURE, ON THE MAIN THREAD`, naming which shows it. In
   lane sel667's round 1, `style.geometry-read-atomic-insert`'s high launches took 1,405-1,495 page faults
@@ -2237,7 +2297,10 @@ drained Mac: it runs as a `job` beside the builds.
   no low one (lesson
   testing-a-level-against-level-clearance-compares-only-the-launches-that-share-a-level.md). It applies too
   to a row that is over because its tip median is on a level no base launch reached. Like the off-main
-  label, it is evidence and never a clearing;
+  label, it is evidence and never a clearing. Under each label stands `the page's whole launch`: what the
+  launches retired from their start to the page's end, on both sides (the counter `launch_instructions` of
+  the page's own row). A collection that some launches have inside the row's marks and others between two
+  rows leaves that count where it was, and a change that costs more moves it;
 - every cost report now ends with a `SPREAD` line: the mean and median |tip / base - 1| of each figure over
   the headline's rows, an A/A's reading.
 

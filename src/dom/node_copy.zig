@@ -110,7 +110,8 @@ pub const ScannedBirth = struct {
 };
 
 /// What a Text, a Comment, a fragment or a shadow root is born with that script asks for: its document, as the document's nodes
-/// name it, the storage of a dead node of its kind there (dom.prepared_elements), and what counts the document's nodes and its Browser's.
+/// name it, the storage of a dead node of its kind there (dom.prepared_elements.keeperOf), and what counts the document's nodes and
+/// its Browser's.
 /// One made by itself asks the heap for its storage, finds its Browser's tables, and then its document, each through a type
 /// check and a look-up.
 pub const NewNode = struct {
@@ -133,7 +134,7 @@ pub const NewNode = struct {
             .counts = counts,
             .word = @intFromPtr(instance),
             .generation = runtime.SlabAllocator.generationOf(instance),
-            .dead = prepared_elements.storageForCopies(document, vtable),
+            .dead = prepared_elements.storageForCopies(prepared_elements.keeperOf(document), vtable),
         };
     }
 

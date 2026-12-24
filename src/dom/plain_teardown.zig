@@ -43,7 +43,7 @@
 //!     a pending-activity keep's root goes: the keep holds the wrapper, so again `counts`;
 //!     intersection and resize observers are told their target went (dom.intersection_targets):
 //!       they hold it weakly, and only script gives them one - `flags`, a mark its own
-//!       (NodeBase.TracesHeld.observed), never cleared;
+//!       (NodeBase.TracesHeld.observed), a count of those that observe it;
 //!     mutation observers registered on it, and transient ones: in the rare block - `rare`;
 //!     its event listeners and event handlers: `rare`, or its content (`releaseContent`);
 //!     its custom element reactions are cancelled: its flags say one was ever enqueued - `flags`. A custom element that none was
@@ -232,8 +232,8 @@ pub const Plain = struct {
     /// level's state made on first use in a block of its own, or the word a level says by that it
     /// owns something, in bytes from the NodeBase; 0 for a type that keeps none of them.
     object: usize,
-    /// As `object`, of a type that has two: a shadow root's, and an SVG element's that keeps several (`Level.compose`). 0 for any other, every
-    /// HTML element's among them.
+    /// As `object`, of a type that has two: a shadow root's, a form's (its relList and its own state), and an SVG element's that keeps
+    /// several (`Level.compose`). 0 for any other.
     second: usize,
     /// As `object`, those beyond the first two, of an SVG element's; none where `second` is 0.
     more: []const u32,
@@ -310,7 +310,7 @@ const a_leaf: u8 = @bitCast(NodeBase.ChildFacts{ .leaf = true });
 /// that it can have any, or which of the two unremarkable places an element's registry is in.
 const flags_mask: u64 = @bitCast(Flags{
     .live = 0xff,
-    .traces_held = @bitCast(NodeBase.TracesHeld{ .observed = true }),
+    .traces_held = @bitCast(NodeBase.TracesHeld{ .observed = std.math.maxInt(@FieldType(NodeBase.TracesHeld, "observed")) }),
     .is_shadow_host = 0xff,
     .rc_flags = 0xff,
     .element = ~@as(u8, @bitCast(NodeBase.ElementBits{ .registry_place = .node_document })),
@@ -744,6 +744,8 @@ pub const Slice = struct {
                 .element => |fields| fields,
                 .text, .fragment, .shadow_root => return null,
             };
+            // The loop reads one word.
+            if (plain.second != 0) return null;
             return .{
                 .state_bytes = state_bytes,
                 .style = fields.style,

@@ -609,6 +609,16 @@ pub inline fn staticRecord(id: NameId) *const QualifiedName {
     return &static_records[@backingInt(id)];
 }
 
+/// Whether an attribute named `name`, whose id is `id`, says something to selectors and to attr() and to nothing else that a style
+/// or a box is made from: no presentational hint, no state of its element, no box reads it. `class`, `id`, a page's own names
+/// (data-*) and those that say something to who reads the page out (aria-*). Every other name may be read.
+pub inline fn isReadByRulesAlone(id: NameId, name: *const QualifiedName) bool {
+    const class = comptime comptimeLocalId("class");
+    const element_id = comptime comptimeLocalId("id");
+    if (id == class or id == element_id) return true;
+    return name.namespace_uri == null and (std.mem.startsWith(u8, name.local_name, "data-") or std.mem.startsWith(u8, name.local_name, "aria-"));
+}
+
 /// A set of static names, one bit a name: whether an attribute's name is one of a few is one load
 /// and one shift, with no name decoded (lane ins653 D19). Only static ids are in one: a name made
 /// at run time that spells a static one carries the static id ([ruling ins653-27]), so a name with

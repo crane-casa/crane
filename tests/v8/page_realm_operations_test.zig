@@ -739,29 +739,35 @@ test "converting a sequence leaves no handle of its own behind" {
     const array = try scriptValue("['a', 'bb', 'ccc', 'dddd', 1, true, null, 'eeeee']");
     defer ffi.v8_Value_Dispose(array);
 
-    // sequence<DOMString>: every element copied out.
-    var start = ffi.v8_Isolate_GetGlobalHandleBytes(isolate);
-    for (0..32) |_| {
-        const strings = try v8.conversions.fromV8Value([]const runtime.DOMString, std.testing.allocator, isolate, context, array);
-        for (strings) |s| switch (s) {
-            .owned => |bytes| std.testing.allocator.free(bytes),
-            else => {},
-        };
-        std.testing.allocator.free(strings);
-    }
-    const strings_left = ffi.v8_Isolate_GetGlobalHandleBytes(isolate) -| start;
+    var strings_left: usize = 0;
+    var anys_left: usize = 0;
+    // The first round makes what every later conversion finds: V8's Strings of the three names that an iterator is asked by, each kept from
+    // its second use on, once for the isolate (v8_wrapper.cpp propertyKey). What the second leaves, each one would.
+    for (0..2) |_| {
+        // sequence<DOMString>: every element copied out.
+        var start = ffi.v8_Isolate_GetGlobalHandleBytes(isolate);
+        for (0..32) |_| {
+            const strings = try v8.conversions.fromV8Value([]const runtime.DOMString, std.testing.allocator, isolate, context, array);
+            for (strings) |s| switch (s) {
+                .owned => |bytes| std.testing.allocator.free(bytes),
+                else => {},
+            };
+            std.testing.allocator.free(strings);
+        }
+        strings_left = ffi.v8_Isolate_GetGlobalHandleBytes(isolate) -| start;
 
-    // sequence<any> of primitives: each converts to a value of its own.
-    start = ffi.v8_Isolate_GetGlobalHandleBytes(isolate);
-    for (0..32) |_| {
-        const values = try v8.conversions.fromV8Value([]const runtime.JSValue, std.testing.allocator, isolate, context, array);
-        for (values) |value| switch (value) {
-            .string => |s| if (s.owned) std.testing.allocator.free(s.data),
-            else => {},
-        };
-        std.testing.allocator.free(values);
+        // sequence<any> of primitives: each converts to a value of its own.
+        start = ffi.v8_Isolate_GetGlobalHandleBytes(isolate);
+        for (0..32) |_| {
+            const values = try v8.conversions.fromV8Value([]const runtime.JSValue, std.testing.allocator, isolate, context, array);
+            for (values) |value| switch (value) {
+                .string => |s| if (s.owned) std.testing.allocator.free(s.data),
+                else => {},
+            };
+            std.testing.allocator.free(values);
+        }
+        anys_left = ffi.v8_Isolate_GetGlobalHandleBytes(isolate) -| start;
     }
-    const anys_left = ffi.v8_Isolate_GetGlobalHandleBytes(isolate) -| start;
 
     if (strings_left > 0 or anys_left > 0) {
         std.debug.print("32 conversions of an 8-element array: {d} bytes of global handles left as sequence<DOMString>, {d} as sequence<any>\n", .{ strings_left, anys_left });

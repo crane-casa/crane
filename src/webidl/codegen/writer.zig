@@ -3498,7 +3498,7 @@ pub fn writeHTMLConstructor(writer: anytype, constructors: []const types.Constru
 
 /// An interface in codegen's list of direct constructors (direct_members.zig
 /// `constructors`): the impl's `direct_constructor`, which the binding makes an
-/// object of `new Interface(string)` with. A listed interface whose
+/// object of `new Interface(string)` or `new Interface(callback)` with. A listed interface whose
 /// constructor's IDL does not allow it fails the generation; a generation over
 /// part of the IDL may list one it does not have.
 pub fn writeDirectConstructor(writer: anytype, impl_name: []const u8, interface: []const u8, own: []const types.Constructor, list: []const []const u8) !void {
@@ -3507,7 +3507,8 @@ pub fn writeDirectConstructor(writer: anytype, impl_name: []const u8, interface:
         std.debug.print("codegen: direct_members.zig: {s}'s constructor cannot be direct: {s}\n", .{ interface, why });
         return error.DirectMember;
     }
-    try writer.writeAll("    /// The object the constructor steps make for one string argument (codegen\n");
+    const given = if (std.mem.eql(u8, own[0].arguments[0].idlType.type, "DOMString")) "string argument" else "callback";
+    try writer.print("    /// The object the constructor steps make for one {s} (codegen\n", .{given});
     try writer.writeAll("    /// direct_members.zig `constructors`).\n");
     try writer.print("    pub const direct_constructor = {s}.direct_constructor;\n\n", .{impl_name});
 }

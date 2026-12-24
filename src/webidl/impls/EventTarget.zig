@@ -85,22 +85,23 @@ pub const InternalState = struct {
     // nsGlobalWindowInner::mEvent), and inner invoke swaps it through
     // dom.window_globals.
 
-    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what a
-    /// chained, non-node target's holder anchor keeps when a collection
-    /// reaches its wrapper - its listeners' traced values (`traceOwnListeners`;
-    /// refcount step 8). In the atomic pause: read-only.
-    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        traceOwnListeners(instance, tracer);
-    }
-
-    /// runtime.VTable.ends_plainly, for an object that is no node: it has no
-    /// listener, and no block that had one.
+    /// runtime.VTable.ends_plainly: it never had a listener or an event handler,
+    /// for which its list has its block. (One that its owner watches names what
+    /// says so, which is nobody's: AbortSignal.timeout()'s.)
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
             runtime.endKnowsFields(InternalState, &.{"listeners"});
         }
         return state._embedded.listeners.allocatedBytes() == 0;
+    }
+
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what a
+    /// chained, non-node target's holder anchor keeps when a collection
+    /// reaches its wrapper - its listeners' traced values (`traceOwnListeners`;
+    /// refcount step 8). In the atomic pause: read-only.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        traceOwnListeners(instance, tracer);
     }
 
     /// Deinitialize, releasing the engine values held - the listeners'

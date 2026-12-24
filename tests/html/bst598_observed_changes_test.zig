@@ -165,10 +165,14 @@ fn oneFrameForOneTask() !void {
     try testing.expectEqual(before + 1, try updates(page));
     try page.settle();
     try testing.expectEqual(before + 1, try updates(page));
-    // A change that moves no box is looked at once and tells nobody.
-    try page.run("heard.length = 0; document.body.dataset.a = 'b';");
+    // A change that may move a box and moves none is looked at once and tells nobody.
+    try page.run("heard.length = 0; box.style.color = 'red';");
     try page.settle();
     try expect(page, "String(heard.length)", "0");
+    try testing.expectEqual(before + 2, try updates(page));
+    // One that no box reads brings no update (GitHub #59).
+    try page.run("document.body.dataset.a = 'b';");
+    try page.settle();
     try testing.expectEqual(before + 2, try updates(page));
 }
 
@@ -220,6 +224,33 @@ fn changesInCallbacks() !void {
 test "bst598 observed: a change that a callback makes is heard of too" {
     if (platform.capabilities.layout == .unsupported) return error.SkipZigTest;
     try helpers.onFreshThread(changesInCallbacks);
+}
+
+fn slottedNodes() !void {
+    const page = try Page.open();
+    defer page.close();
+    // The direction of the slot is its text's, which every style below it hears of: the change of one element does not say whom it
+    // reaches. No rule names the attributes that change here.
+    try page.run(
+        \\document.body.innerHTML = '<div id=box><p id=child slot=a style="margin: 0">one</p></div>';
+        \\box.attachShadow({ mode: 'open' }).innerHTML = '<slot name=a dir=auto></slot>';
+        \\globalThis.slot = box.shadowRoot.firstChild;
+        \\globalThis.line = box.getBoundingClientRect().height;
+    );
+    try page.run(observe);
+    try page.settle();
+    try expect(page, "line > 0 && heard.length === 1 && heard[0][1] === line ? 'heard' : JSON.stringify(heard)", "heard");
+    inline for (.{ .{ "child.slot = 'b'", "0" }, .{ "child.slot = 'a'", "line" }, .{ "slot.name = 'c'", "0" }, .{ "slot.name = 'a'", "line" } }) |change| {
+        errdefer std.debug.print("after: {s}\n", .{change[0]});
+        try page.run("heard.length = 0; " ++ change[0] ++ ";");
+        try page.settle();
+        try expect(page, "heard.length === 1 && heard[0][1] === " ++ change[1] ++ " ? 'heard' : JSON.stringify(heard)", "heard");
+    }
+}
+
+test "bst598 observed: an observer hears of a node that goes to another slot, where the slot's direction is its text's" {
+    if (platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(slottedNodes);
 }
 
 fn framesAndTheirObservers() !void {

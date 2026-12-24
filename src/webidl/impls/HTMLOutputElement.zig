@@ -22,6 +22,9 @@ pub const ImplError = error{
 /// nothing deinits, and a block of its own had no exit then (lane
 /// orphanleak).
 pub const InternalState = struct {
+    /// (dom.plain_teardown.)
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing_until_made;
+
     /// The allocator the custom validity message and the default value
     /// override came from: the context's.
     allocator: std.mem.Allocator,

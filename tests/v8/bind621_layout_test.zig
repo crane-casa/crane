@@ -154,14 +154,15 @@ var noticed: [moved_constants.len]bool = @splat(false);
 /// The constants a reader can be given wrong and still read memory it owns. A wrong handle offset, or a wrong table,
 /// names memory nobody mapped: the read itself is the fault.
 const moved_constants = [_][]const u8{
-    "argc_index",              "isolate_index",                "return_value_index",   "receiver_index",
-    "first_argument_index",    "isolate_embedder_data_offset", "isolate_roots_offset", "map_instance_type_offset",
-    "node_anchor_slot_offset", "platform_anchor_link_offset",  "true_root_index",      "context_index",
-    "string_length_offset",    "string_characters_offset",
+    "argc_index",              "isolate_index",                "return_value_index",       "receiver_index",
+    "first_argument_index",    "isolate_embedder_data_offset", "isolate_roots_offset",     "map_instance_type_offset",
+    "node_anchor_slot_offset", "platform_anchor_link_offset",  "true_root_index",          "context_index",
+    "string_length_offset",    "string_characters_offset",     "string_pair_first_offset", "string_pair_second_offset",
 };
 
-/// Called as `movedReads.call(node, {}, 1, text)` and as `movedReads.call(object, {}, 1, text)`, `object` a [SameObject] child
-/// and `text` a flat String: each reader on a layout with one constant a word out of place.
+/// Called as `movedReads.call(node, {}, 1, text, pair)` and as `movedReads.call(object, {}, 1, text, pair)`, `object` a [SameObject]
+/// child, `text` a flat String and `pair` one that V8 has not put together: each reader on a layout with one constant a word out of
+/// place.
 fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     const isolate = layout.isolateOf(info);
     const frame: [*]usize = @ptrCast(@alignCast(@constCast(info)));
@@ -181,6 +182,10 @@ fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
         _ = Moved.nullishArgument(isolate, info, 0);
         _ = Moved.booleanArgument(isolate, info, 0);
         _ = Moved.oneByteArgument(info, 2);
+        if (comptime std.mem.startsWith(u8, name, "string_pair_")) {
+            var room: [layout.most_pieces]layout.Tagged = undefined;
+            _ = Moved.flatPieces(Moved.heapObjectArgument(info, 3).?, &room);
+        }
         // A result written a word out of place would be somebody else's word: put it back.
         const kept = frame[0..11].*;
         Moved.returnBool(isolate, info, true);
@@ -369,8 +374,8 @@ test "a constant a word out of place is noticed by the comparison with the C++ A
     // Of every kind of node: a type read from the wrong word of a map is part of a pointer, and is an API object's by
     // chance once in some sixty maps. Each kind of node has a map of its own.
     try page.expectOk(objects ++
-        \\for (const k in nodes) movedReads.call(nodes[k], {}, 1, 'sixteen letters.');
-        \\movedReads.call(others.tokens, {}, 1, 'sixteen letters.');
+        \\for (const k in nodes) movedReads.call(nodes[k], {}, 1, 'sixteen letters.', 'the kind of a node: ' + k);
+        \\movedReads.call(others.tokens, {}, 1, 'sixteen letters.', 'the kind of an object: ' + others.tokens.length);
         \\"ok"
     );
     for (noticed, moved_constants) |was, name| {

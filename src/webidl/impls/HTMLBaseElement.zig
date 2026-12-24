@@ -24,6 +24,9 @@ pub const InternalState = struct {
     /// The base element's insertion, removing and moving steps, dispatched by
     /// kind (dom.node_steps; GitHub #653/#676).
     pub const node_steps: dom.node_steps.Steps = .{ .insertion = &inserted, .removing = &removed, .moving = &moved, .attribute_changed = .of(Stepped, attributeChanged) };
+
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
 };
 
 /// Installed at process start through this type's generated interface.

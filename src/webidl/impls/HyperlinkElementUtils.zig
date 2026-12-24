@@ -8,8 +8,8 @@
 //! A hyperlink element's "url" is its href content attribute parsed relative
 //! to its node document ("set the url"), which every getter's "reinitialize
 //! url" re-runs (but for a blob: URL with an opaque path). The getters read
-//! that url record, kept parsed on the element while the href, the document
-//! base URL and the encoding are unchanged (dom.hyperlink_url, GitHub #656) -
+//! that url record, which the Browser keeps parsed for the same href, document
+//! base URL and encoding (dom.hyperlink_url, GitHub #656, #963) -
 //! no URL object: a.search cost two parses and a URL platform object per
 //! read before. The setters change a component through a URL object (the URL
 //! interface's setters run the same basic URL parser state overrides these
@@ -40,8 +40,8 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// Internal state for implementation-specific data. None: the url is kept in
-/// the element's rare block (dom.hyperlink_url).
+/// Internal state for implementation-specific data. None: the url is kept by
+/// the Browser (dom.hyperlink_url).
 pub const InternalState = struct {};
 
 // =============================================================================
@@ -81,21 +81,19 @@ fn elementUrl(element: *runtime.Instance) ?*runtime.Instance {
     return interfaces.URL.call_static_parse(element, serialized, webidl.Opt(runtime.USVString).notPassed()) catch null;
 }
 
-/// `part`'s getter: "Reinitialize url", "Let url be this's url", and the part of it - the url "set the url" makes from the href, kept
-/// parsed and serialized on the element while the href, the document base URL and the encoding are the ones it came from
+/// `part`'s getter: "Reinitialize url", "Let url be this's url", and the part of it - the url "set the url" makes from the href,
+/// parsed and serialized, which the Browser keeps for the same href, document base URL and encoding
 /// (dom.hyperlink_url, GitHub #656), never a URL object - or `none` for a url that is null: no href, or one that does not parse.
 fn read(element: *runtime.Instance, comptime part: Part, none: []const u8) !runtime.USVString {
     const href = hrefAttribute(element) orelse return element.ctx.allocator.dupe(u8, none);
-    const url = (try dom.hyperlink_url.textOf(element, href)) orelse return element.ctx.allocator.dupe(u8, none);
-    return element.ctx.allocator.dupe(u8, url.get(part).?);
+    return element.ctx.allocator.dupe(u8, (try dom.hyperlink_url.partOf(element, href, part)) orelse none);
 }
 
 /// `part`'s direct member (codegen direct_members.zig): BORROWED, for the binding to hand over.
 fn readDirect(element: *const dom.NodeBase, comptime part: Part, none: []const u8) error{AskGeneric}![]const u8 {
     const instance = element.instance();
     const href = hrefAttribute(instance) orelse return none;
-    const url = (dom.hyperlink_url.textOf(instance, href) catch return error.AskGeneric) orelse return none;
-    return url.get(part) orelse error.AskGeneric;
+    return (dom.hyperlink_url.partOf(instance, href, part) catch return error.AskGeneric) orelse none;
 }
 
 /// Change a component of the element's url with `setter`, then "update

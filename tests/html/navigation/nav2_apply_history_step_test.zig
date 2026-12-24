@@ -72,9 +72,9 @@ test "an apply that is given up leaves the step, the current entries and what th
     const f0 = h.entryAt(frame, 0).?.id;
     const f1 = h.entryAt(frame, 1).?.id;
 
+    h.holdAllViews();
     h.beginApply(7, 0);
     h.setCurrentEntry(frame, f0);
-    h.holdAllViews();
     // Another apply's end changes nothing.
     h.abandonApply(8);
     try testing.expect(h.isApplying(7));
@@ -101,9 +101,9 @@ test "views written while an apply runs are computed given its target step, and 
     const f0 = h.entryAt(frame, 0).?.id;
     const f1 = h.entryAt(frame, 1).?.id;
 
+    h.holdAllViews();
     h.beginApply(1, 0);
     h.setCurrentEntry(frame, f0);
-    h.holdAllViews();
     // Held: every document still reads index 1, the frame f1.
     try testing.expectEqual(@as(u32, 1), h.historyView(top).index);
     try testing.expectEqual(f1, h.apiCurrentView(frame).?.id);
@@ -211,9 +211,9 @@ test "a cross-document finalize lists its entry after the running apply ends, an
     const f0 = h.entryAt(frame, 0).?.id;
 
     // A traversal of the frame back to f0 runs (target step 0).
+    h.holdAllViews();
     h.beginApply(5, 0);
     h.setCurrentEntry(frame, f0);
-    h.holdAllViews();
     // The other frame's response arrives meanwhile: its finalize is queued
     // behind the traversal - nothing is listed, nothing settled.
     try testing.expect(h.isApplying(5));
@@ -231,9 +231,9 @@ test "a cross-document finalize lists its entry after the running apply ends, an
     try testing.expect(listed.removed);
     try testing.expectEqual(@as(usize, 1), h.entryCount(frame));
     try testing.expectEqual(@as(u32, 0), h.current_step);
+    h.holdAllViews();
     h.beginApply(6, listed.step);
     h.setCurrentEntry(other, listed.entry);
-    h.holdAllViews();
     // The navigating frame's current entry is its new one from step 8.2;
     // every document keeps the view it had until the spec writes it.
     try testing.expectEqualStrings("http://x.test/o1", h.currentEntry(other).?.url);
@@ -286,9 +286,9 @@ test "STATED DEVIATION (inline commits): a commit made inline while an apply run
     try twoFrames(&h);
     const f0 = h.entryAt(frame, 0).?.id;
 
+    h.holdAllViews();
     h.beginApply(5, 0);
     h.setCurrentEntry(frame, f0);
-    h.holdAllViews();
     // The other frame commits a cross-document push meanwhile.
     try h.commitDocument(other, "http://x.test/o1", null, "http://x.test", .push);
     // The apply was settled: step 0 (its target), then the push at step 1 -
