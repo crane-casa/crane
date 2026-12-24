@@ -213,7 +213,7 @@ pub fn installHooks() void {
         .value = &environmentValue,
         .revision = &environmentRevision,
     });
-    dom.style.hooks.install(.{ .layout_changed = &layoutChanged });
+    dom.style.hooks.install(.{ .layout_changed = &layoutChanged, .layout_of = &@import("layout_reads.zig").forStyles });
 }
 
 /// Protocol 6.9 invalidateLayout for a laid-out document's change

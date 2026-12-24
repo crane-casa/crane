@@ -68,7 +68,10 @@ pub const SingletonDeps = packed struct(u8) {
     any_active: bool = false,
     /// Matching evaluated :target.
     any_target: bool = false,
-    _pad: u3 = 0,
+    /// It asked how large a query container is, in a query or in a unit
+    /// (container_sizes.zig): another size of one around it may make it another.
+    container_size: bool = false,
+    _pad: u2 = 0,
 };
 
 pub const Cached = struct {
