@@ -3,54 +3,65 @@ const std = @import("std");
 const testing = std.testing;
 const css = @import("css");
 const properties = css.properties;
-const NameTable = css.name_table.NameTable;
 
-/// What `lookup` said before it had a table: the name in lower case, letter by letter.
-fn plainly(names: []const []const u8, text: []const u8) ?usize {
-    for (names, 0..) |name, i| if (std.ascii.eqlIgnoreCase(name, text)) return i;
+const Named = struct { name: []const u8, property: properties.Property };
+
+/// Every property by its name. (A legacy name's is held to the others by properties.zig's own test.)
+const all = names: {
+    @setEvalBranchQuota(100_000);
+    const longhands = std.enums.values(properties.Longhand);
+    const shorthands = std.enums.values(properties.Shorthand);
+    const legacy = properties.legacy_alias_names;
+    var out: [longhands.len + shorthands.len + legacy.len]Named = undefined;
+    for (longhands, 0..) |longhand, i| out[i] = .{ .name = longhand.name(), .property = .{ .longhand = longhand } };
+    for (shorthands, longhands.len..) |shorthand, i| out[i] = .{ .name = shorthand.name(), .property = .{ .shorthand = shorthand } };
+    for (legacy, longhands.len + shorthands.len..) |name, i| out[i] = .{ .name = name, .property = properties.lookup(name).? };
+    break :names out;
+};
+
+/// What `lookup` said before it had a table: each name after the other, letter by letter.
+fn plainly(text: []const u8) ?properties.Property {
+    for (&all) |*one| if (one.name.len == text.len and std.ascii.eqlIgnoreCase(one.name, text)) return one.property;
     return null;
 }
 
-test "a name is found in any case, and one letter off it is not" {
-    const names = [_][]const u8{ "a", "to", "top", "left", "color", "bottom", "z-index", "position", "font-size", "margin-top", "-webkit-box-shadow", "border-bottom-right-radius", "scroll-margin-inline-start-and-more-now" };
-    const table: NameTable(usize, 40) = comptime table: {
-        var list: [names.len]struct { []const u8, usize } = undefined;
-        for (names, 0..) |name, i| list[i] = .{ name, i };
-        break :table .of(list);
-    };
-    for (names, 0..) |name, i| {
+test "a name with any byte in each letter's place is the property of that name, or none" {
+    // One name of each length that a property's has: its first eight and last eight letters are read at once, and what is between them.
+    var length: usize = 1;
+    var seen: usize = 0;
+    while (length <= 40) : (length += 1) {
+        const name = nameOfLength(length) orelse continue;
+        seen += 1;
         var text: [48]u8 = undefined;
-        try testing.expectEqual(@as(?usize, i), table.get(name));
-        try testing.expectEqual(@as(?usize, i), table.get(std.ascii.upperString(&text, name)));
-        // Every byte in each letter's place, and one letter more and one less.
-        for (0..name.len) |at| for (0..256) |c| {
-            @memcpy(text[0..name.len], name);
+        for (0..length) |at| for (0..256) |c| {
+            @memcpy(text[0..length], name);
             text[at] = @intCast(c);
-            try testing.expectEqual(plainly(&names, text[0..name.len]), table.get(text[0..name.len]));
+            try testing.expectEqual(plainly(text[0..length]), properties.lookup(text[0..length]));
         };
-        for (0..name.len) |len| try testing.expectEqual(plainly(&names, name[0..len]), table.get(name[0..len]));
+        for (0..length) |shorter| try testing.expectEqual(plainly(name[0..shorter]), properties.lookup(name[0..shorter]));
         for (0..256) |c| {
-            @memcpy(text[0..name.len], name);
-            text[name.len] = @intCast(c);
-            try testing.expectEqual(plainly(&names, text[0 .. name.len + 1]), table.get(text[0 .. name.len + 1]));
+            @memcpy(text[0..length], name);
+            text[length] = @intCast(c);
+            try testing.expectEqual(plainly(text[0 .. length + 1]), properties.lookup(text[0 .. length + 1]));
         }
     }
-    try testing.expectEqual(@as(?usize, null), table.get(""));
-    try testing.expectEqual(@as(?usize, null), table.get(&@as([200]u8, @splat('a'))));
+    try testing.expect(seen > 20);
+    try testing.expectEqual(@as(?properties.Property, null), properties.lookup(&@as([200]u8, @splat('a'))));
+}
+
+fn nameOfLength(length: usize) ?[]const u8 {
+    for (&all) |*one| if (one.name.len == length) return one.name;
+    return null;
 }
 
 test "every property is found by its name, in lower case and in upper case" {
-    for (std.enums.values(properties.Longhand)) |longhand| try found(longhand.name(), .{ .longhand = longhand });
-    for (std.enums.values(properties.Shorthand)) |shorthand| try found(shorthand.name(), .{ .shorthand = shorthand });
-    for (properties.legacy_alias_names) |name| try testing.expect(properties.lookup(name) != null);
+    for (&all) |*one| {
+        var upper: [64]u8 = undefined;
+        try testing.expectEqual(one.property, properties.lookup(one.name).?);
+        try testing.expectEqual(one.property, properties.lookup(std.ascii.upperString(&upper, one.name)).?);
+        try testing.expectEqualStrings(one.name, properties.nameOf(one.name).?);
+        try testing.expect(properties.nameOf(upper[0..one.name.len]) == null);
+    }
     for ([_][]const u8{ "", "-", "--", "--color", "colour", "margin top", "margin\rtop", "margin_top", "color ", " color", "\x03olor", "c\u{f6}lor" }) |name|
         try testing.expectEqual(@as(?properties.Property, null), properties.lookup(name));
-}
-
-fn found(name: []const u8, property: properties.Property) !void {
-    var upper: [64]u8 = undefined;
-    // (A legacy name may stand for another.)
-    const by_name = properties.lookup(name) orelse return error.NoSuchProperty;
-    try testing.expectEqual(property, by_name);
-    try testing.expectEqual(by_name, properties.lookup(std.ascii.upperString(&upper, name)).?);
 }

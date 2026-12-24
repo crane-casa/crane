@@ -1898,68 +1898,89 @@ const named_properties = blk: {
     const longhand_values = @typeInfo(Longhand).@"enum".field_values;
     const shorthand_names = @typeInfo(Shorthand).@"enum".field_names;
     const shorthand_values = @typeInfo(Shorthand).@"enum".field_values;
-    const count = longhand_names.len + shorthand_names.len + legacy_aliases.len;
-    var names: [count][]const u8 = undefined;
-    var properties: [count]Property = undefined;
-    for (longhand_names, longhand_values, 0..) |name, value, i| {
-        names[i] = dashedName(name);
-        properties[i] = .{ .longhand = @fromBackingInt(@intCast(value)) };
-    }
-    for (shorthand_names, shorthand_values, longhand_names.len..) |name, value, i| {
-        names[i] = dashedName(name);
-        properties[i] = .{ .shorthand = @fromBackingInt(@intCast(value)) };
-    }
-    for (legacy_aliases, longhand_names.len + shorthand_names.len..) |alias, i| {
-        names[i] = alias[0];
-        properties[i] = alias[1];
-    }
-    break :blk .{ .names = names, .properties = properties };
+    var all: [longhand_names.len + shorthand_names.len + legacy_aliases.len]NamedProperty = undefined;
+    for (longhand_names, longhand_values, 0..) |name, value, i| all[i] = .of(dashedName(name), .{ .longhand = @fromBackingInt(@intCast(value)) });
+    for (shorthand_names, shorthand_values, longhand_names.len..) |name, value, i| all[i] = .of(dashedName(name), .{ .shorthand = @fromBackingInt(@intCast(value)) });
+    for (legacy_aliases, longhand_names.len + shorthand_names.len..) |alias, i| all[i] = .of(alias[0], alias[1]);
+    break :blk all;
 };
 
-/// Where a name is in `named_properties`, found by what it begins and ends with and how long it is: a sheet asks it for every
-/// declaration, and a search among the names of the same length was a quarter of what `style="color: red"` takes to read (GitHub #918).
+const NamedProperty = struct {
+    ends: NameEnds,
+    name: []const u8,
+    property: Property,
+
+    fn of(name: []const u8, property: Property) NamedProperty {
+        return .{ .ends = .of(name), .name = name, .property = property };
+    }
+};
+
+/// The first eight letters of a name and the last eight, of a shorter one all of it: up to sixteen letters there is nothing else in it.
+const NameEnds = struct {
+    first: u64,
+    last: u64,
+
+    inline fn of(name: []const u8) NameEnds {
+        if (name.len >= 8) return .{ .first = std.mem.readInt(u64, name[0..8], .little), .last = std.mem.readInt(u64, name[name.len - 8 ..][0..8], .little) };
+        if (name.len >= 4) return .{ .first = std.mem.readInt(u32, name[0..4], .little), .last = std.mem.readInt(u32, name[name.len - 4 ..][0..4], .little) };
+        return .{ .first = name[0], .last = @as(u64, name[name.len / 2]) << 8 | name[name.len - 1] };
+    }
+};
+
+/// Where a name is in `named_properties`, found by what it begins and ends with and how long it is, and held to that in one test: a sheet asks it for
+/// every declaration, and a search among the names of the same length was a quarter of what `style="color: red"` takes to read (GitHub #918, #1042).
 /// Blink hashes a name too (css_property_names.gperf), Gecko and WebKit likewise.
 const name_places = struct {
     const none = std.math.maxInt(u16);
     const bits = 11;
     const longest = blk: {
         var most: usize = 0;
-        for (named_properties.names) |name| most = @max(most, name.len);
+        for (named_properties) |known| most = @max(most, known.name.len);
         break :blk most;
     };
 
     const table: [1 << bits]u16 = blk: {
         @setEvalBranchQuota(1_000_000);
         var out: [1 << bits]u16 = @splat(none);
-        for (named_properties.names, 0..) |name, i| {
-            var place = placeOf(name);
+        for (named_properties, 0..) |known, i| {
+            var place = placeOf(known.ends, known.name.len);
             while (out[place] != none) place = (place + 1) % out.len;
             out[place] = i;
         }
         break :blk out;
     };
 
-    /// The same for a name in any case. A letter's bit 0x20 is its case, and `-` and a digit have it set.
-    inline fn placeOf(name: []const u8) usize {
+    /// The same for a name in any case. A letter's bit 0x20 is its case, and `-` and a digit have it set. (The two factors are those of some hundred
+    /// tried that leave the fewest names in another's place: of the declarations of six public sheets three in a hundred look twice.)
+    inline fn placeOf(ends: NameEnds, len: usize) usize {
         const lower = 0x2020_2020_2020_2020;
-        const first: u64, const last: u64 = if (name.len >= 8)
-            .{ std.mem.readInt(u64, name[0..8], .little), std.mem.readInt(u64, name[name.len - 8 ..][0..8], .little) }
-        else if (name.len >= 4)
-            .{ std.mem.readInt(u32, name[0..4], .little), std.mem.readInt(u32, name[name.len - 4 ..][0..4], .little) }
-        else
-            .{ name[0], @as(u64, name[name.len / 2]) << 8 | name[name.len - 1] };
-        const mixed = ((first | lower) *% 0x9E37_79B9_7F4A_7C15) ^ ((last | lower) *% 0xC2B2_AE3D_27D4_EB4F) ^ name.len;
-        return @intCast((mixed *% 0x9FB2_1C65_1E98_DF25) >> (64 - bits));
+        const mixed = (ends.first | lower) *% 0xd308_9014_a54f_0c37 +% ((ends.last | lower) +% len) *% 0x1c74_b6bf_f3c6_544d;
+        return @intCast(mixed >> (64 - bits));
     }
 
-    fn indexOf(name: []const u8) ?usize {
+    fn of(name: []const u8) ?*const NamedProperty {
         if (name.len == 0 or name.len > longest) return null;
-        var place = placeOf(name);
+        const ends: NameEnds = .of(name);
+        var place = placeOf(ends, name.len);
         while (table[place] != none) : (place = (place + 1) % table.len) {
-            const known = named_properties.names[table[place]];
-            if (known.len == name.len and (std.mem.eql(u8, known, name) or std.ascii.eqlIgnoreCase(known, name))) return table[place];
+            const known = &named_properties[table[place]];
+            if ((known.ends.first ^ ends.first) | (known.ends.last ^ ends.last) | (known.name.len ^ name.len) == 0 and
+                (name.len <= 16 or sameBetweenEnds(known.name, name))) return known;
+            if (sameInOtherCase(known.name, name)) return known;
         }
         return null;
+    }
+
+    /// Two names of one length, of more than sixteen letters: whether what is between their ends is the same.
+    inline fn sameBetweenEnds(known: []const u8, name: []const u8) bool {
+        var at: usize = 8;
+        while (at + 8 < name.len) : (at += 8)
+            if (std.mem.readInt(u64, known[at..][0..8], .little) != std.mem.readInt(u64, name[at..][0..8], .little)) return false;
+        return true;
+    }
+
+    noinline fn sameInOtherCase(known: []const u8, name: []const u8) bool {
+        return std.ascii.eqlIgnoreCase(known, name);
     }
 };
 
@@ -1974,19 +1995,21 @@ test "a legacy name alias is the property it names" {
 /// The supported property named `property_name`, ASCII case-insensitively;
 /// null for an unsupported one (and for a custom property).
 pub fn lookup(property_name: []const u8) ?Property {
-    return named_properties.properties[name_places.indexOf(property_name) orelse return null];
+    return (name_places.of(property_name) orelse return null).property;
 }
 
 /// The name of a supported property that `text` is, in lower case: the same text, which
 /// lives as long as the process does. A legacy alias's is its own.
 pub fn nameOf(text: []const u8) ?[]const u8 {
-    const name = named_properties.names[name_places.indexOf(text) orelse return null];
+    const name = (name_places.of(text) orelse return null).name;
     return if (std.mem.eql(u8, name, text)) name else null;
 }
 
 test "every name is found, in any case, and nothing near it" {
     @setEvalBranchQuota(100_000);
-    for (named_properties.names, named_properties.properties) |name, property| {
+    for (named_properties) |known| {
+        const name = known.name;
+        const property = known.property;
         var room: [64]u8 = undefined;
         try std.testing.expectEqual(property, lookup(name).?);
         try std.testing.expectEqual(property, lookup(std.ascii.upperString(&room, name)).?);
@@ -1998,14 +2021,14 @@ test "every name is found, in any case, and nothing near it" {
             @memcpy(text, name);
             text[at] ^= bit;
             const found = lookup(text) orelse continue;
-            const same = for (named_properties.names, named_properties.properties) |other, its| {
-                if (std.ascii.eqlIgnoreCase(other, text)) break std.meta.eql(its, found);
+            const same = for (named_properties) |other| {
+                if (std.ascii.eqlIgnoreCase(other.name, text)) break std.meta.eql(other.property, found);
             } else false;
             try std.testing.expect(same);
         };
         const longer = try std.fmt.bufPrint(&room, "{s}s", .{name});
-        if (lookup(longer)) |_| try std.testing.expect(for (named_properties.names) |other| {
-            if (std.mem.eql(u8, other, longer)) break true;
+        if (lookup(longer)) |_| try std.testing.expect(for (named_properties) |other| {
+            if (std.mem.eql(u8, other.name, longer)) break true;
         } else false);
     }
     try std.testing.expectEqual(null, lookup(""));

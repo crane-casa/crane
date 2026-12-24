@@ -127,7 +127,6 @@ pub const properties = @import("properties.zig");
 pub const plain_values = @import("plain_values.zig");
 pub const value_text = @import("value_text.zig");
 pub const block_text = @import("block_text.zig");
-pub const name_table = @import("name_table.zig");
 pub const owned_room = @import("owned_room.zig");
 pub const declarations = @import("declarations.zig");
 pub const media_queries = @import("media_queries.zig");
