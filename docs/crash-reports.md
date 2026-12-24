@@ -8,7 +8,7 @@ A release ships its debug information apart (`crane-<tag>-<target>-symbols.tar.g
 
 `crane --smoke-crash` makes a deliberate crash, so you can see the banner and the log entry.
 
-A failed check inside V8, the JavaScript engine, says nothing itself: the process ends with SIGTRAP, and the trace ends in one of V8's functions. With the symbols package beside the program the banner says what it was, `A check of the JavaScript engine's failed: src/objects/js-array-buffer.cc:107: CHECK_LE(...)`. An entry of the log has the place alone, and one command reads it: [building.md, "A crash of a release"](building.md#a-crash-of-a-release).
+A failed check inside V8, the JavaScript engine, says nothing itself: the process ends with SIGTRAP, and the trace ends in one of V8's functions. With the symbols package beside the program the banner says above the trace what it was, `A check of the JavaScript engine's failed: src/objects/js-array-buffer.cc:107: CHECK_LE(...)`. An entry of the log has the place alone, and one command reads it: [building.md, "A crash of a release"](building.md#a-crash-of-a-release).
 
 ## The crash log
 
