@@ -16,8 +16,8 @@ const script =
     \\}).join(' ');
     \\globalThis.chain = () => { const names = []; for (let o = Object.getPrototypeOf(globalThis); o; o = Object.getPrototypeOf(o)) names.push(Object.hasOwn(o, 'constructor') ? o.constructor.name : o[Symbol.toStringTag]); return names.join(' '); };`;
     \\(0, eval)(source); document.body.innerHTML = '<p id=outer>a</p><iframe></iframe>'; globalThis.frame = document.querySelector('iframe').contentWindow; frame.eval(source); frame.document.body.innerHTML = '<b id=inner>b</b>';
-    \\globalThis.inWorker = {}; const worker = new Worker(URL.createObjectURL(new Blob([source + 'onmessage = e => postMessage([e.data, e.data ? takes(e.data) : chain()])'], { type: 'text/javascript' })));
-    \\worker.onmessage = e => inWorker[e.data[0]] = e.data[1]; for (const names of ['', 'global DedicatedWorkerGlobalScope WorkerGlobalScope EventTarget Object', 'Event Blob Headers URL DOMException WorkerLocation MessagePort']) worker.postMessage(names);
+    \\globalThis.inWorker = {}; let answers = 0; const worker = new Worker(URL.createObjectURL(new Blob([source + 'onmessage = e => postMessage([e.data, e.data ? takes(e.data) : chain()])'], { type: 'text/javascript' })));
+    \\worker.onmessage = e => { inWorker[e.data[0]] = e.data[1]; if (++answers === 3) worker.terminate(); }; for (const names of ['', 'global DedicatedWorkerGlobalScope WorkerGlobalScope EventTarget Object', 'Event Blob Headers URL DOMException WorkerLocation MessagePort']) worker.postMessage(names);
     \\globalThis.between = (type, parent, run) => { const own = Object.getPrototypeOf(type), put = Object.create(own, { note: { get() { return `${this.localName}!`; }, configurable: true } }); Object.setPrototypeOf(type, put); const during = run(); Object.setPrototypeOf(type, own); return [...during, '|', ...run()].join(' '); };
     \\globalThis.names = Object.getPrototypeOf(Window.prototype); globalThis.innerNames = frame.Object.getPrototypeOf(frame.Window.prototype);
 ;
