@@ -213,7 +213,7 @@ fn closeBoth(fx: Fixture, opened: Opened) !void {
     try testing.expect(!opened.fresh.alive());
 }
 
-test "inside a callback, a binding's return releases a fresh node wrapper's recorded reference and leaves an old one's for depth zero" {
+test "inside a callback, a binding's return releases a fresh node wrapper's recorded reference, and its tree with it, and leaves an old one's for depth zero" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     const fx = try Fixture.open(&queue);
@@ -221,11 +221,10 @@ test "inside a callback, a binding's return releases a fresh node wrapper's reco
 
     const opened = try openWithBoth(fx);
     try run(fx.page, binding_return);
-    // The fresh tree's last reference went: queued, not freed (the queue is
-    // under its bounds).
-    try testing.expect(!opened.fresh.held());
-    try testing.expect(opened.fresh.node.rc_flags.garbage);
-    try testing.expect(opened.fresh.alive());
+    // The fresh tree's last reference went, and the tree with it: each of its
+    // nodes was made inside the callback (GitHub #758).
+    try testing.expect(!opened.fresh.alive());
+    try testing.expect(queue.isEmpty());
     // The old one's release waits for depth zero.
     try testing.expect(opened.old.held());
     try testing.expect(!opened.old.node.rc_flags.garbage);
@@ -245,7 +244,7 @@ test "a release recorded while a collection's marking window is open waits, and 
     registry.marking_from = null;
     try testing.expect(opened.fresh.held());
     try run(fx.page, binding_return);
-    try testing.expect(!opened.fresh.held());
+    try testing.expect(!opened.fresh.alive());
     try testing.expect(opened.old.held());
     try closeBoth(fx, opened);
 }
@@ -304,7 +303,7 @@ test "a fresh release already on the stack makes a nested binding return release
     try testing.expect(opened.fresh.held());
     // Still owed: the next return releases it.
     try run(fx.page, binding_return);
-    try testing.expect(!opened.fresh.held());
+    try testing.expect(!opened.fresh.alive());
     try testing.expect(opened.old.held());
     try closeBoth(fx, opened);
 }
@@ -322,7 +321,7 @@ test "a binding that returns with its exception pending releases nothing; the ne
     try run(fx.page, "try { d.createElement('1 not a name'); } catch (e) {}");
     try testing.expect(opened.fresh.held());
     try run(fx.page, binding_return);
-    try testing.expect(!opened.fresh.held());
+    try testing.expect(!opened.fresh.alive());
     try testing.expect(opened.old.held());
     try closeBoth(fx, opened);
 }

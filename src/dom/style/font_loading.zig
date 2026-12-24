@@ -1692,30 +1692,20 @@ pub fn disconnectRule(rule: *Rule) void {
 /// Font Loading 3 §2.3: removing a sheet from its document disconnects
 /// its existing faces immediately, even if it is re-adopted in this task.
 /// Shadow adoption is separate from the document font source (Q37).
-pub fn adoptedSheetsChanged(owner: *runtime.Instance, previous: []const *@import("sheet.zig").SheetRecord, values_: []const *runtime.Instance) void {
+pub fn adoptedSheetsChanged(owner: *runtime.Instance, previous: []const *@import("sheet.zig").SheetRecord, now: []const *@import("sheet.zig").SheetRecord) void {
     const node = @import("../instance_bridge.zig").getNodeBase(owner) orelse return;
     if (node.node_type != @import("../node_base.zig").NodeBase.DOCUMENT_NODE) return;
     // The teardown hold the walk needs, taken at the first sheet that left
-    // with rules (GitHub #659: every set paid it).
+    // with a face (GitHub #659: every set paid it).
     var hold: ?engine.TeardownHold = null;
     defer if (hold) |h| h.release();
-    // The new list's records, each looked up once (a short list, on the
-    // stack): each previous sheet is compared with them all.
-    var few: [16]?*@import("sheet.zig").SheetRecord = undefined;
-    const known = values_.len <= few.len;
-    if (known) for (values_, 0..) |value, i| {
-        few[i] = hooks.sheetRecordOf(value);
-    };
     for (previous) |sheet| {
-        const retained = if (known) for (few[0..values_.len]) |record| {
-            if (record == sheet) break true;
-        } else false else for (values_) |value| {
-            if (hooks.sheetRecordOf(value) == sheet) break true;
-        } else false;
-        if (retained) continue;
+        if (std.mem.indexOfScalar(*@import("sheet.zig").SheetRecord, now, sheet) != null) continue;
         // This path neither parses a lazy sheet nor creates a FontFace.
         const rules = sheet.rules orelse continue;
-        if (rules.items.len == 0) continue;
+        // A sheet with no @font-face keeps that answer (GitHub #678: each rule
+        // of each sheet that left was asked, 130 instructions).
+        if (rules.items.len == 0 or !sheet.mayLoad()) continue;
         if (hold == null) hold = engine.holdTeardowns(owner.ctx);
         for (rules.items) |rule| disconnectRule(rule);
     }

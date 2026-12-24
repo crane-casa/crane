@@ -17,8 +17,9 @@ const tokens = @import("tokenizer.zig");
 const properties = @import("properties.zig");
 const resources = @import("resource_values.zig");
 const substitution = @import("substitution.zig");
-const value_text = @import("value_text.zig");
-const Room = @import("owned_room.zig").Room;
+const custom_mod = @import("custom_properties.zig");
+const owned_room = @import("owned_room.zig");
+const Room = owned_room.Room;
 const Allocator = std.mem.Allocator;
 const Node = substitution.Node;
 const NamespaceMap = @import("namespace_map.zig").NamespaceMap;
@@ -45,7 +46,24 @@ pub const Pending = struct {
     property: ?properties.Property,
     /// The original text (rules.zig keeps the source segment).
     text: []const u8 = "",
+    /// The tree of `text`; empty for a `reference`, whose tree `tree` makes.
     nodes: []const Node = &.{},
+    /// `text` is `var(--x)` and nothing else (`isReference`).
+    reference: bool = false,
+    /// What this comes out as is kept (`Kept`): its functions are var() alone,
+    /// so it hangs on nothing of the element but the texts of the custom
+    /// properties that it names, and it is no user agent sheet's, which every
+    /// thread reads and nobody writes.
+    keeps: bool = false,
+    /// It came out as something once. What one element asks for alone, as a
+    /// style attribute's, is not kept: the second time is.
+    came_out: bool = false,
+    /// The hash of a `reference`'s name, 0 before it was asked.
+    name_hash: u32 = 0,
+    kept: ?*Kept = null,
+    /// Debug: how often its functions were replaced and what came of it was
+    /// parsed, for a test.
+    times: if (builtin.mode == .debug) u32 else void = if (builtin.mode == .debug) 0 else {},
     quirks: bool,
     /// SVG2 §4.2: a presentation attribute's value re-parses in that mode.
     svg_presentation: bool,
@@ -109,7 +127,7 @@ pub const Pending = struct {
     pub fn create(options: properties.ParseOptions, property: ?properties.Property, text: []const u8) Allocator.Error!?*Pending {
         const reference = !options.user_agent and isReference(text);
         // A node for each part of the text at the most, and lists that grow.
-        const nodes_room: usize = if (reference) @alignOf(Node) + 2 * @sizeOf(Node) else usual_nodes * @sizeOf(Node);
+        const nodes_room: usize = if (reference) 0 else usual_nodes * @sizeOf(Node);
         const self, const room = try Room.create(Pending, options.allocator, text.len + nodes_room);
         self.* = .{
             .allocator = options.allocator,
@@ -127,11 +145,11 @@ pub const Pending = struct {
         defer if (!success) self.unref();
         const arena = self.arena.allocator();
         if (reference) {
-            const nodes = try arena.create([2]Node);
             self.text = try arena.dupe(u8, text);
-            self.nodes = referenceIn(nodes, self.text);
-            self.functions.insert(.@"var");
-            if (builtin.mode == .debug) try checkReference(options.allocator, self.text, self.nodes);
+            self.functions = .initOne(.@"var");
+            self.reference = true;
+            self.keeps = true;
+            if (builtin.mode == .debug) try checkReference(options.allocator, self.text);
             success = true;
             return self;
         }
@@ -148,6 +166,7 @@ pub const Pending = struct {
             error.OutOfMemory => return error.OutOfMemory,
         };
         collectFunctions(self.nodes, &self.functions);
+        self.keeps = !options.user_agent and self.functions.eql(.initOne(.@"var"));
         // Capture possible URL strings while the original resolver is alive.
         // An image-set string can become a URL only AFTER substitution, so
         // capture strings too; none is exposed as a resource before selection.
@@ -187,17 +206,28 @@ pub const Pending = struct {
         return tokens.isPlainName(text[opening.len .. text.len - 1]);
     }
 
+    /// The name in `text`, an `isReference`.
+    fn referred(text: []const u8) []const u8 {
+        return text[4 .. text.len - 1];
+    }
+
     /// The tree of `text`, an `isReference`, in `nodes`.
     fn referenceIn(nodes: *[2]Node, text: []const u8) []const Node {
-        const end = text.len - 1;
-        nodes[1] = .{ .kind = .ident, .raw = text[4..end], .value = text[4..end] };
-        nodes[0] = .{ .kind = .function, .raw = text[0..4], .value = text[0..3], .children = nodes[1..], .close = ')', .close_raw = text[end..], .function = .@"var" };
+        nodes[1] = .{ .kind = .ident, .raw = referred(text), .value = referred(text) };
+        nodes[0] = .{ .kind = .function, .raw = text[0..4], .value = text[0..3], .children = nodes[1..], .close = ')', .close_raw = text[text.len - 1 ..], .function = .@"var" };
         return nodes[0..1];
     }
 
-    /// Debug: `nodes` is the tree that the tokens of `text` make. In memory of its
+    /// The tree of the text, in `room` if it is not kept.
+    pub fn tree(self: *const Pending, room: *[2]Node) []const Node {
+        return if (self.reference) referenceIn(room, self.text) else self.nodes;
+    }
+
+    /// Debug: `referenceIn` is the tree that the tokens of `text` make. In memory of its
     /// own where that is enough: a test that counts a page's allocations sees none.
-    fn checkReference(general: Allocator, text: []const u8, nodes: []const Node) Allocator.Error!void {
+    fn checkReference(general: Allocator, text: []const u8) Allocator.Error!void {
+        var pair: [2]Node = undefined;
+        const nodes = referenceIn(&pair, text);
         var memory: [4096]u8 = undefined;
         var first: std.heap.BufferFirstAllocator = .init(&memory, general);
         var room = std.heap.ArenaAllocator.init(first.allocator());
@@ -312,6 +342,7 @@ pub const Pending = struct {
     }
     pub fn unref(self: *Pending) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
+        if (self.kept) |kept| kept.unref(self.allocator);
         self.releaseAutoBase();
         if (self.source) |source| source.unref();
         if (self.namespaces) |map| map.release();
@@ -339,19 +370,29 @@ pub const Pending = struct {
     /// is invalid at computed-value time). The assignments are the
     /// caller's (Outcome.deinit).
     pub fn resolve(self: *const Pending, allocator: Allocator, host: substitution.Host, url_resolver: ?BaseUrlResolver) Allocator.Error!Outcome {
-        const property = self.property orelse return .invalid;
-        var arena = std.heap.ArenaAllocator.init(allocator);
+        var scratch: owned_room.Scratch(4096) = .init();
+        var arena = std.heap.ArenaAllocator.init(scratch.over(allocator));
         defer arena.deinit();
-        const rendered = substitution.substituteAndRender(arena.allocator(), self.nodes, host, .{ .property = self.propertyName(), .namespaces = self.namespaces, .quirks = self.quirks }) catch |err| switch (err) {
+        const rendered = self.substituteIn(arena.allocator(), host, self.propertyName()) catch |err| switch (err) {
             error.Invalid => return .invalid,
             error.Unavailable => return .unavailable,
             error.OutOfMemory => return error.OutOfMemory,
         };
-        var assignments: std.ArrayList(properties.Assignment) = .empty;
-        errdefer {
-            for (assignments.items) |a| a.value.release();
-            assignments.deinit(allocator);
-        }
+        return self.parse(allocator, rendered.text, rendered.taint, url_resolver);
+    }
+
+    /// The text with its functions replaced, `property` the one that it is
+    /// for; all of it in `arena`.
+    fn substituteIn(self: *const Pending, arena: Allocator, host: substitution.Host, property: []const u8) substitution.Error!substitution.Rendered {
+        var pair: [2]Node = undefined;
+        return substitution.substituteAndRender(arena, self.tree(&pair), host, .{ .property = property, .namespaces = self.namespaces, .quirks = self.quirks });
+    }
+
+    /// Step 3 of "replace substitution functions in a property": `text`, what
+    /// the first two made of this declaration's value, parsed with its
+    /// property's grammar.
+    pub fn parse(self: *const Pending, allocator: Allocator, text: []const u8, taint: []const substitution.TaintRange, url_resolver: ?BaseUrlResolver) Allocator.Error!Outcome {
+        const property = self.property orelse return .invalid;
         var urls: UrlContext = .{ .pending = self, .fallback = url_resolver };
         // The normal numeric ordinal scope is built here, AFTER selection.
         const options = properties.ParseOptions{
@@ -360,39 +401,170 @@ pub const Pending = struct {
             .svg_presentation = self.svg_presentation,
             .resource_source = self.source,
             .url_resolver = if (self.had_resolver or url_resolver != null) .{ .context = &urls, .resolve = UrlContext.resolve } else null,
-            .tainted_ranges = rendered.taint,
+            .tainted_ranges = taint,
         };
-        if (!try properties.parseDeclaration(options, property, rendered.text, &assignments)) {
-            assignments.deinit(allocator);
-            return .invalid;
-        }
         // Appendix A: what substitution gives is fully substituted. Text that
         // still names a function (a host's environment value, say) does not
         // pend again: the value is invalid at computed-value time.
+        const shorthand = switch (property) {
+            .shorthand => |s| s,
+            .longhand => |l| {
+                const value = try properties.parseLonghandDeclaration(options, l, text) orelse return .invalid;
+                if (value != .value or value.value != .pending) return .{ .one = value };
+                value.release();
+                return .invalid;
+            },
+        };
+        // Its longhands, as nearly every one sets them: each once.
+        var assignments: std.ArrayList(properties.Assignment) = try .initCapacity(allocator, shorthand.longhands().len);
+        errdefer releaseAll(allocator, &assignments);
+        if (!try properties.parseDeclaration(options, property, text, &assignments)) {
+            releaseAll(allocator, &assignments);
+            return .invalid;
+        }
         for (assignments.items) |a| if (a.value == .value and a.value.value == .pending) {
-            for (assignments.items) |b| b.value.release();
-            assignments.deinit(allocator);
+            releaseAll(allocator, &assignments);
             return .invalid;
         };
         return .{ .resolved = try assignments.toOwnedSlice(allocator) };
     }
 
+    fn releaseAll(allocator: Allocator, assignments: *std.ArrayList(properties.Assignment)) void {
+        for (assignments.items) |a| a.value.release();
+        assignments.deinit(allocator);
+        assignments.* = .empty;
+    }
+
     /// A custom property's value substituted (CSS Variables 1 §2: "specified
     /// value with variables substituted, or the guaranteed-invalid value"):
-    /// its text and taint ranges owned by `allocator`, or the
-    /// guaranteed-invalid value.
-    pub fn substituteCustom(self: *const Pending, allocator: Allocator, host: substitution.Host, name: []const u8) Allocator.Error!CustomOutcome {
-        var arena = std.heap.ArenaAllocator.init(allocator);
+    /// one reference, the caller's, to its text, or the guaranteed-invalid value.
+    pub fn substituteCustom(self: *const Pending, allocator: Allocator, host: substitution.Host, name: []const u8) Allocator.Error!Outcome {
+        var scratch: owned_room.Scratch(4096) = .init();
+        var arena = std.heap.ArenaAllocator.init(scratch.over(allocator));
         defer arena.deinit();
-        const rendered = substitution.substituteAndRender(arena.allocator(), self.nodes, host, .{ .property = name, .namespaces = self.namespaces, .quirks = self.quirks }) catch |err| switch (err) {
+        const rendered = self.substituteIn(arena.allocator(), host, name) catch |err| switch (err) {
             error.Invalid => return .invalid,
             error.Unavailable => return .unavailable,
             error.OutOfMemory => return error.OutOfMemory,
         };
-        const text = try allocator.dupe(u8, rendered.text);
-        errdefer allocator.free(text);
-        const taint = try allocator.dupe(substitution.TaintRange, rendered.taint);
-        return .{ .substituted = .{ .text = text, .taint = taint } };
+        const text: *custom_mod.Text = try .ofValue(allocator, rendered.text);
+        errdefer text.release();
+        text.taint = try allocator.dupe(substitution.TaintRange, rendered.taint);
+        return .{ .text = text };
+    }
+
+    /// What the functions of a value that `keeps` leave of it, read from the texts of the
+    /// custom properties that it names without a tree of their tokens:
+    /// `given.customText(name, hash)` gives each, null for the guaranteed-invalid value.
+    ///
+    /// What `substitution.substituteAndRender` makes of it: a var() gives way to a text
+    /// that stands as it is written (`Text.standsAsWritten`), and where a space, a comma or
+    /// a block's end is on both sides of it no token runs into another. `.at_length` is for
+    /// whatever else there is, and for what `room` cannot hold: another way is to be gone.
+    pub fn compose(self: *Pending, given: anytype, room: []u8) Allocator.Error!Composed {
+        if (self.reference) {
+            const name = referred(self.text);
+            if (self.name_hash == 0) self.name_hash = custom_mod.nameHash(name);
+            const text = try given.customText(name, self.name_hash) orelse return .invalid;
+            return if (try text.standsAsWritten()) .{ .same = text } else .at_length;
+        }
+        var composer: Composer = .{ .room = room };
+        return switch (try composer.list(self.nodes, given, 0)) {
+            .done => .{ .text = room[0..composer.len] },
+            .invalid => .invalid,
+            .at_length => .at_length,
+        };
+    }
+
+    pub const Composed = union(enum) {
+        /// The text of the custom property that a `reference` names, borrowed.
+        same: *custom_mod.Text,
+        /// In the caller's room.
+        text: []const u8,
+        invalid,
+        at_length,
+    };
+
+    const Composer = struct {
+        room: []u8,
+        len: usize = 0,
+
+        const State = enum { done, invalid, at_length };
+        /// A deeper value goes the other way, which counts how deep it is.
+        const max_depth = 16;
+
+        fn put(self: *Composer, text: []const u8) State {
+            if (self.room.len - self.len < text.len) return .at_length;
+            @memcpy(self.room[self.len..][0..text.len], text);
+            self.len += text.len;
+            return .done;
+        }
+
+        /// `Resolver.walk`: what follows an invalid var() is asked all the same, what
+        /// follows a block with an invalid one in it is not.
+        fn list(self: *Composer, nodes: []const Node, given: anytype, depth: usize) Allocator.Error!State {
+            if (depth == max_depth) return .at_length;
+            var state: State = .done;
+            for (nodes, 0..) |*node, i| {
+                if (node.function != null) {
+                    if ((i != 0 and !apart(&nodes[i - 1])) or (i + 1 < nodes.len and !standsOff(&nodes[i + 1]))) return .at_length;
+                    switch (try self.variable(node, given, depth)) {
+                        .done => {},
+                        .invalid => state = .invalid,
+                        .at_length => return .at_length,
+                    }
+                    continue;
+                }
+                if (self.put(node.raw) == .at_length) return .at_length;
+                const close = node.close orelse continue;
+                const inner = try self.list(node.children, given, depth + 1);
+                if (inner != .done) return inner;
+                if (self.put(if (node.close_raw.len != 0) node.close_raw else &.{close}) == .at_length) return .at_length;
+            }
+            return state;
+        }
+
+        /// CSS Variables 1 §3, "replace a var() function" (substitution.replaceVar).
+        fn variable(self: *Composer, node: *const Node, given: anytype, depth: usize) Allocator.Error!State {
+            const arguments = substitution.afterFirstComma(node.children);
+            const first = substitution.trim(arguments.first);
+            // A name in braces, one that a function gives, one with an escape in it.
+            if (first.len != 1 or first[0].kind != .ident or !tokens.isDecoded(first[0].value)) return .at_length;
+            const name = first[0].value;
+            if (!custom_mod.isName(name)) return .at_length;
+            if (try given.customText(name, custom_mod.nameHash(name))) |text| {
+                return if (try text.standsAsWritten()) self.put(text.bytes) else .at_length;
+            }
+            const fallback = substitution.nonStrictFreeForm(arguments.rest orelse return .invalid) catch return .at_length;
+            return self.list(fallback, given, depth + 1);
+        }
+
+        /// Whether nothing that follows `node` can run into its last token.
+        fn apart(node: *const Node) bool {
+            return (node.close != null and node.function == null) or standsOff(node);
+        }
+
+        fn standsOff(node: *const Node) bool {
+            return node.kind == .whitespace or node.kind == .comma;
+        }
+    };
+
+    /// Keep `outcome`, which this value `came_out` as for what `asked` has, in place of what it kept:
+    /// for the next element, and one reference for the caller, who gives up `outcome` for it.
+    pub fn keep(self: *Pending, asked: []const Kept.Asked, resolves: bool, outcome: Outcome) Allocator.Error!*Kept {
+        var into: ?*Kept = null;
+        if (self.kept) |old| {
+            self.kept = null;
+            // Written over where nobody reads it and it has the room.
+            if (old.refs == 1 and old.count == asked.len) into = old else old.unref(self.allocator);
+        }
+        const kept = into orelse (try Kept.Block.create(self.allocator, asked.len))[0];
+        for (asked) |*one| if (one.text) |text| text.retain();
+        if (into) |old| old.letGo(self.allocator);
+        kept.* = .{ .refs = 2, .count = @intCast(asked.len), .resolves = resolves, .outcome = outcome };
+        @memcpy(kept.asked(), asked);
+        self.kept = kept;
+        return kept;
     }
 
     /// A registered custom property's substituted value (`text`, from
@@ -431,21 +603,88 @@ pub const Pending = struct {
     };
 };
 
+/// What a value with var() in it came out as, and the custom properties that it asked for with the texts that it was given: an element
+/// that gives it the same takes what is here, with nothing replaced or parsed (GitHub #1066).
+///
+/// The stylesheets of today write nearly every declaration so - `color: var(--fg)` - and a rule's was substituted and parsed for each
+/// element that has a cascade of its own, 8,000 to 20,000 instructions each. WebKit keeps the last one in the value too
+/// (Style::SubstitutionResolver::tryCachedVarSubstitution, with CSSVariableData::m_cache's dependency data); Blink
+/// (StyleCascade::ResolveSubstitutions) and Gecko (substitute_variables) parse again for each element, and keep a shorthand's longhands for
+/// the one cascade.
+pub const Kept = struct {
+    /// The value's own, and one for each cascade that reads `outcome`.
+    refs: u32,
+    count: u32,
+    /// Whether the cascade could resolve a url() that a custom property brought in.
+    resolves: bool,
+    outcome: Outcome,
+
+    pub const Asked = struct {
+        /// A part of the value's own text.
+        name: []const u8,
+        hash: u32,
+        /// A reference; null for the guaranteed-invalid value.
+        text: ?*custom_mod.Text,
+    };
+
+    const Block = owned_room.WithItems(Kept, Asked);
+
+    pub fn asked(self: *Kept) []Asked {
+        return Block.itemsOf(self, self.count);
+    }
+
+    fn letGo(self: *Kept, allocator: Allocator) void {
+        for (self.asked()) |*one| if (one.text) |text| text.release();
+        self.outcome.deinit(allocator);
+    }
+
+    pub fn unref(self: *Kept, allocator: Allocator) void {
+        self.refs -= 1;
+        if (self.refs != 0) return;
+        self.letGo(allocator);
+        Block.destroy(allocator, self, self.count);
+    }
+};
+
 pub const Outcome = union(enum) {
+    /// The longhand that the declaration is of.
+    one: properties.Assigned,
+    /// The longhands of a shorthand.
     resolved: []properties.Assignment,
+    /// A custom property's text, one reference.
+    text: *custom_mod.Text,
     unavailable,
     invalid,
 
     pub fn deinit(self: Outcome, allocator: Allocator) void {
-        if (self == .resolved) {
-            for (self.resolved) |a| a.value.release();
-            allocator.free(self.resolved);
+        switch (self) {
+            .one => |value| value.release(),
+            .resolved => |all| {
+                for (all) |a| a.value.release();
+                allocator.free(all);
+            },
+            .text => |text| text.release(),
+            .unavailable, .invalid => {},
         }
     }
-};
 
-pub const CustomOutcome = union(enum) {
-    substituted: struct { text: []u8, taint: []substitution.TaintRange },
-    unavailable,
-    invalid,
+    /// Debug: whether the two say the same.
+    pub fn same(a: Outcome, b: Outcome) bool {
+        if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+        switch (a) {
+            .one => |value| return sameAssigned(value, b.one),
+            .resolved => |all| {
+                if (all.len != b.resolved.len) return false;
+                for (all, b.resolved) |x, y| if (x.longhand != y.longhand or !sameAssigned(x.value, y.value)) return false;
+                return true;
+            },
+            .text => |text| return text.eql(b.text),
+            .unavailable, .invalid => return true,
+        }
+    }
+
+    fn sameAssigned(a: properties.Assigned, b: properties.Assigned) bool {
+        if (a != .value or b != .value) return a == .css_wide and b == .css_wide and a.css_wide == b.css_wide;
+        return a.value.eql(b.value) and a.value.resourcesEql(b.value);
+    }
 };

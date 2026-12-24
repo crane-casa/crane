@@ -92,7 +92,7 @@ pub const Hooks = struct {
     /// The wrappers of `dead`, which collections took, let their references
     /// go, last first, at the agent's safe point; the answer is how many did
     /// (`releaseDead`; dom.refcount_teardown).
-    release_dead: ?*const fn (dead: []const DeadWrapper, step: *const ReleaseStep) usize = null,
+    release_dead: ?*const fn (dead: []const DeadWrapper, step: *const ReleaseStep) LetGo = null,
 };
 
 /// A wrapper the engine's collector found dead, whose counted reference the
@@ -126,8 +126,20 @@ pub const ReleaseStep = struct {
     goes_on: bool = false,
     /// Others of them wait for a later one.
     leaves_some: bool = false,
+    /// Script goes on after it, outside any callback: no more go than what the page makes next has use for, which is written where
+    /// they were while that is still in the processor's cache (GitHub #758; `LetGo.waits`). False: all of them.
+    in_script: bool = false,
     /// How many dead objects of other kinds still end after it, each of which may be the last to have a node that is as dead.
     still_to_end: usize = 0,
+};
+
+/// What `releaseDead` did.
+pub const LetGo = struct {
+    /// How many went, the last of the list.
+    count: usize = 0,
+    /// The step is over (`ReleaseStep.in_script`), and the others wait for the next. Without that, the last one left is the
+    /// caller's to let go of by itself.
+    waits: bool = false,
 };
 
 // process-wide: dom.refcount's two functions, installed once while the process starts (refcount.install, from Document's and Node's installHooks) and the same for every Browser and thread; read-only after
@@ -224,10 +236,10 @@ pub fn wrapperReleased(target: *anyopaque) void {
 /// counts stops before one whose release may run more than counting (a
 /// document's), which the caller lets go by itself. It does each without a
 /// call back here, and an object that nothing else holds it may free at once
-/// where the agent's queue would free it at this same safe point (`step`). 0
+/// where the agent's queue would free it at this same safe point (`step`). None
 /// with no owner installed. Never inside a collection; on the agent's thread.
-pub fn releaseDead(dead: []const DeadWrapper, step: *const ReleaseStep) usize {
-    const release_dead = hooks.read().release_dead orelse return 0;
+pub fn releaseDead(dead: []const DeadWrapper, step: *const ReleaseStep) LetGo {
+    const release_dead = hooks.read().release_dead orelse return .{};
     return release_dead(dead, step);
 }
 

@@ -2,7 +2,7 @@
 //!
 //! testharness.js makes an AbortController per test (Test's
 //! `_abortController`, aborted by its cleanup) and never reads its signal,
-//! so the signal is never wrapped. The controller owns such a signal and
+//! so the signal was made and never wrapped. The controller owns such a signal and
 //! tears it down with itself (AbortController.InternalState.deinit) - by its
 //! interface's destructor chain alone, which released the signal's state but
 //! never its slab slot or state block (runtime.gc.releaseStorage). Nothing
@@ -29,6 +29,7 @@ const testing = std.testing;
 const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
+const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 const Counts = struct {
@@ -118,13 +119,18 @@ fn churn(script: []const u8, pages: usize, own: Counts) !void {
 fn testharnessShape() !void {
     // testharness.js's shape: a controller per test, kept by script until
     // the page ends, aborted at cleanup, its signal never read. A controller
-    // makes its signal when it is asked for, and abort() asks for it: the 50
-    // that are not aborted have none.
-    try churn(
-        \\globalThis.kept = [];
-        \\for (let i = 0; i < 200; ++i) { const c = new AbortController(); kept.push(c); c.abort('Test cleanup'); }
-        \\for (let i = 0; i < 50; ++i) kept.push(new AbortController());
-    , 4, .{ .signals = 200, .controllers = 250 });
+    // makes its signal when it is asked for. A page's abort() does not ask
+    // for it (AbortController.direct_abort); the generic callback's does, and
+    // there the 50 that are not aborted have none.
+    for ([_]bool{ true, false }) |by_direct| {
+        const how = dom.node_steps.overrideDirectForTest(by_direct);
+        defer how.restore();
+        try churn(
+            \\globalThis.kept = [];
+            \\for (let i = 0; i < 200; ++i) { const c = new AbortController(); kept.push(c); c.abort('Test cleanup'); }
+            \\for (let i = 0; i < 50; ++i) kept.push(new AbortController());
+        , 4, .{ .signals = if (by_direct) 0 else 200, .controllers = 250 });
+    }
 }
 
 test "a page's never-read controller signals give back their slots when its realm ends" {
@@ -133,16 +139,20 @@ test "a page's never-read controller signals give back their slots when its real
 
 fn collectedInPage() !void {
     // Controllers script drops while the page lives: the collector frees
-    // each, and with it the signal that abort() made it. Nothing is left for
-    // the realm's end, so a leaked signal shows on the first page too - the
-    // page keeps 10 controllers, which have no signal, to be measured
-    // against.
-    try churn(
-        \\for (let i = 0; i < 300; ++i) { const c = new AbortController(); if (i % 2) c.abort(); }
-        \\TestUtils.gc(); TestUtils.gc();
-        \\globalThis.kept = [];
-        \\for (let i = 0; i < 10; ++i) kept.push(new AbortController());
-    , 4, .{ .controllers = 10 });
+    // each, and with it the signal that the generic callback's abort() made
+    // it. Nothing is left for the realm's end, so a leaked signal shows on the
+    // first page too - the page keeps 10 controllers, which have no signal, to
+    // be measured against.
+    for ([_]bool{ true, false }) |by_direct| {
+        const how = dom.node_steps.overrideDirectForTest(by_direct);
+        defer how.restore();
+        try churn(
+            \\for (let i = 0; i < 300; ++i) { const c = new AbortController(); if (i % 2) c.abort(); }
+            \\TestUtils.gc(); TestUtils.gc();
+            \\globalThis.kept = [];
+            \\for (let i = 0; i < 10; ++i) kept.push(new AbortController());
+        , 4, .{ .controllers = 10 });
+    }
 }
 
 test "controllers collected while their page lives free their never-read signals" {

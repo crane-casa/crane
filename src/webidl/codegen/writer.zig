@@ -5748,6 +5748,16 @@ pub fn writeDirectMembers(
         try writeDirectMember(writer, impl_name, op.mixin, "", name, "_run", &any);
         try writeDirectMember(writer, impl_name, op.mixin, "", name, "_place", &any);
     }
+    for (own_operations) |op| {
+        if (!op.static or op.mixin != null or !direct_members.has(&direct_members.statics, definer, op.name orelse continue)) continue;
+        var overloads: usize = 0;
+        for (overload_ops) |other| overloads += @intFromBool(other.static and other.mixin == null and std.mem.eql(u8, other.name orelse continue, op.name.?));
+        if (direct_members.staticRefusal(op, overloads)) |why| {
+            std.debug.print("codegen: direct_members.zig: {s}.{s} cannot be a direct static: {s}\n", .{ definer, op.name.?, why });
+            return error.DirectMember;
+        }
+        try writeDirectMember(writer, impl_name, null, "static_", op.name.?, "", &any);
+    }
     if (any) try writer.writeAll("\n");
 }
 
@@ -6591,6 +6601,11 @@ pub fn writeDelegateFunctions(
         const keeps = caches and !is_nullable and std.mem.eql(u8, return_type, "*runtime.Instance");
         // One its impl keeps itself: the impl says where, or a read of it is the getter's whole.
         if (place == .impl) try writer.print("    pub const kept_{s} = if (@hasDecl({s}, \"kept_{s}\")) {s}.kept_{s} else {{}};\n\n", .{ sanitized_name, member_impl, sanitized_name, member_impl, sanitized_name });
+        // The same of an attribute that is no [SameObject] by its IDL and has a kept object (held_results.zig), and whether one is null now.
+        if (held_results.keptOf(&held_results.kept, options.owner.interface_name, attr)) |kept| {
+            if (kept.same_in_words) try writer.print("    pub const kept_{s} = {s}.kept_{s};\n\n", .{ sanitized_name, member_impl, sanitized_name });
+            if (kept.may_be_null) try writer.print("    pub const kept_none_{s} = {s}.kept_none_{s};\n\n", .{ sanitized_name, member_impl, sanitized_name });
+        }
         if (place == .impl and !options.owner.element) try writer.print("    pub const first_{s} = if (@hasDecl({s}, \"first_{s}\")) {s}.first_{s} else void;\n\n", .{ sanitized_name, member_impl, sanitized_name, member_impl, sanitized_name });
         if (keeps) {
             if (rare_field) |field| {

@@ -395,6 +395,7 @@ pub const in_fields = [_]InFields{
     .{ .definer = "Request", .attribute = "headers" },
     .{ .definer = "Response", .attribute = "headers" },
     .{ .definer = "URL", .attribute = "searchParams" },
+    .{ .definer = "CSSStyleSheet", .attribute = "cssRules" },
 };
 
 /// The fields of `definer`'s `attribute`, or null.

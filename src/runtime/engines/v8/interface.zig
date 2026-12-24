@@ -52,6 +52,7 @@ const held_objects = @import("held_objects.zig");
 const named_members = @import("named_members.zig");
 const stateless_objects = @import("stateless_objects.zig");
 const number_objects = @import("number_objects.zig");
+const young_objects = @import("young_objects.zig");
 const list_arrays = @import("list_arrays.zig");
 const string_caches = @import("string_caches.zig");
 const iterator_objects = @import("iterator_objects.zig");
@@ -2434,6 +2435,27 @@ pub fn instancesAreBornWithOwnProperties(comptime Interface: type) bool {
     return false;
 }
 
+/// Whether an object of `Interface` is a DOMException, which has a `stack`
+/// from the moment it is made, by the binding's constructor or by the browser
+/// (conversions.makeException): WebIDL, "DOMException custom bindings", asks
+/// for one where an Error has one
+/// (webidl/ecmascript-binding/es-exceptions/DOMException-custom-bindings.any.js),
+/// and an object of an interface that inherits from it is one.
+///
+/// v8::Exception::CaptureStackTrace on the new wrapper - Blink's
+/// V8ThrowDOMException::AttachStackProperty. It replaced a script that set the
+/// instance as a global property through `Context::Global()` and read it back
+/// by name: in a realm whose WindowProxy went on, that global is the NEW
+/// Window's, so the script threw a ReferenceError, the instance had no stack,
+/// and the property stayed on the new Window (lane v8up b3e;
+/// tests/v8/v8up_old_realm_members_test.zig).
+pub fn instancesHaveAStack(comptime Interface: type) bool {
+    @setEvalBranchQuota(1_000_000);
+    if (std.mem.eql(u8, Interface.Meta.name, "DOMException")) return true;
+    if (@hasDecl(Interface.Meta, "ParentInterface")) return instancesHaveAStack(Interface.Meta.ParentInterface);
+    return false;
+}
+
 /// Only these interfaces need work after a wrapper is instantiated. Keep
 /// the predicate metadata-only so the dispatcher compiles out every other
 /// interface before instantiating its binding.
@@ -3992,8 +4014,12 @@ pub fn V8Interface(comptime Interface: type) type {
             defer v8.v8_ObjectTemplate_Dispose(instance_tmpl);
             // An object of an interface with no state has one too, which says
             // so (stateless_objects.zig), and one whose state is numbers has
-            // them there (number_objects.zig).
-            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else if (of_numbers) number_objects.fields else runtime.lifetime.tracedFieldsOf(Interface.State));
+            // them there (number_objects.zig). Any other one that is no node
+            // has one more, behind those of its edges: where its record is
+            // before a collection has seen it (young_objects.zig).
+            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else if (of_numbers) number_objects.fields else runtime.lifetime.tracedFieldsOf(Interface.State) + young_objects.fieldsFor(Interface));
+            // hasdecl: codegen writes `held_views` and `kept_views` into the interfaces its held_results.zig lists
+            if (comptime (@hasDecl(Interface, "held_views") or @hasDecl(Interface, "kept_views")) and runtime.lifetime.tracedFieldsOf(Interface.State) != 0) @compileError(Interface.Meta.name ++ " has held objects, which a member of it knows by the fields: v8_layout_reads.zig signedHeldOf takes the edge in its first field for a node's wrapper");
 
             // Per WebIDL spec, platform objects of [Global] interfaces have immutable [[Prototype]].
             // Also some specific interfaces like Location.
@@ -4938,6 +4964,8 @@ pub fn V8Interface(comptime Interface: type) type {
                             if (direct_members.answerDispatch(Interface, argumentInterface(Interface, zig_name, 0).?, member, info)) return;
                         } else if (comptime direct_members.activates(member)) {
                             if (direct_members.answerActivation(Interface, checked, member, info)) return;
+                        } else if (comptime direct_members.takesAnyValue(member)) {
+                            if (direct_members.answerGiven(Interface, checked, member, info)) return;
                         } else if (comptime direct_members.isWriter(Interface, member)) {
                             if (direct_members.write(Interface, checked, member, if (has_variadic_param) .any_number else .declared, info)) return;
                         } else return direct_members.answer(Interface, checked, direct_members.ofResult(direct_members.ofArgument(member, FirstArgument), returnsByteString(Interface, zig_name)), info, indirect);
@@ -4986,7 +5014,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // the call that passes it is not the member's. (A list it writes is its result, a maker of elements is
                     // given the tag its name is, and dispatchEvent its target's State and a bracket beside.)
                     const member = @field(Interface, direct_members.declarationName(operation_name));
-                    const given_more = direct_members.activates(member) or direct_members.writesTexts(member) or direct_members.answersObjects(member) or direct_members.makesElement(@TypeOf(member)) or direct_members.dispatches(member);
+                    const given_more = direct_members.activates(member) or direct_members.takesAnyValue(member) or direct_members.writesTexts(member) or direct_members.answersObjects(member) or direct_members.makesElement(@TypeOf(member)) or direct_members.dispatches(member);
                     if (!given_more and @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn".param_types.len != @typeInfo(@TypeOf(member)).@"fn".param_types.len)
                         @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member has a parameter for each argument of its operation");
                     break :blk true;
@@ -5754,11 +5782,10 @@ pub fn V8Interface(comptime Interface: type) type {
             },
             .html_constructor = is_html_constructor,
             .vtable = &Interface.vtable,
-            .plain = !is_html_constructor and Interface.vtable.counted == null and !hasConditionalUnforgeables(Interface) and
-                !std.mem.eql(u8, interface_name, "DOMException"),
+            .plain = !is_html_constructor and Interface.vtable.counted == null and !hasConditionalUnforgeables(Interface),
             .makes_nodes_directly = Interface.vtable.counted != null and (has_direct_constructor or constructs_plainly),
             .traces_construction = std.mem.eql(u8, interface_name, "Worker") or std.mem.eql(u8, interface_name, "MutationObserver"),
-            .dom_exception = std.mem.eql(u8, interface_name, "DOMException"),
+            .gets_a_stack = instancesHaveAStack(Interface),
             .construct = callConstructorWithArgs,
             .install_conditional_unforgeables = if (hasConditionalUnforgeables(Interface)) installConditionalUnforgeables else null,
         };
@@ -9610,8 +9637,15 @@ pub fn V8Interface(comptime Interface: type) type {
         fn StaticMethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    // One that makes an object of a list of its like (codegen's direct_members.zig, `statics`).
+                    if (comptime @hasDecl(Interface, declared)) {
+                        if (direct_members.answerOfList(argumentInterface(Interface, zig_name, 0).?, @field(Interface, declared), info)) return;
+                    }
                     binding_plumbing.staticOperation(info, &MethodCallback(zig_name).plumbing);
                 }
+
+                /// What the interface declares for it then: `direct_static_any`.
+                const declared = if (std.mem.startsWith(u8, zig_name, "call_static_")) "direct_" ++ zig_name["call_".len..] else "";
             };
         }
     };
@@ -9953,31 +9987,6 @@ fn interfacePrototypeObject(interface_name: []const u8, isolate: *v8.Isolate, re
     const key = v8.v8_String_NewFromUtf8(isolate, "prototype", 9) orelse return null;
     defer v8.v8_String_Dispose(key);
     return v8.v8_Object_Get(@ptrCast(constructor), realm, @ptrCast(key));
-}
-
-// ============================================================================
-// Post-Constructor Hooks
-// ============================================================================
-
-/// Capture stack trace for DOMException instances
-///
-/// Per WebIDL spec and WPT tests (DOMException-custom-bindings.any.js):
-/// "If the implementation has a stack property on normal errors, it also does on DOMExceptions"
-///
-/// v8::Exception::CaptureStackTrace on the new instance, in its constructor's
-/// realm - Blink's V8ThrowDOMException::AttachStackProperty. It replaced a
-/// script that set the instance as a global property through
-/// `Context::Global()` and read it back by name: in a realm whose WindowProxy
-/// went on, that global is the NEW Window's, so the script threw a
-/// ReferenceError, the instance had no stack, and the property stayed on the
-/// new Window (lane v8up b3e; tests/v8/v8up_old_realm_members_test.zig).
-pub fn captureDOMExceptionStack(
-    this_obj: *v8.Object,
-    isolate: *v8.Isolate,
-    v8_context: *v8.Context,
-) void {
-    _ = isolate;
-    _ = v8.v8_Exception_CaptureStackTrace(v8_context, this_obj);
 }
 
 // ============================================================================

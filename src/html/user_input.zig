@@ -54,6 +54,7 @@ const pointer_lock = @import("pointer_lock.zig");
 const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
 const range_control = @import("forms/range_control.zig");
+const touch_pan = @import("touch_pan.zig");
 
 const Instance = runtime.Instance;
 const log = std.log.scoped(.user_input);
@@ -655,6 +656,10 @@ pub const Pointer = struct {
     /// Where this touch's last tap left the legacy mouse (Pointer Events
     /// 10.1): its next tap's mouse boundary events start there.
     legacy_mouse: ?Weak = null,
+    /// What becomes of a touch's way (touch_pan.zig): a scroll, or the page's.
+    pan: touch_pan.Pan = .{},
+    /// The page canceled the touch event that told of this frame's change of it.
+    touch_canceled: bool = false,
     /// What `Touch.identifier` says of a touch: the embedder's own number for it
     /// (CDP's touch point id), else its pointer id.
     touch_identifier: ?i32 = null,
@@ -663,7 +668,7 @@ pub const Pointer = struct {
     /// The option of a native list box this device last picked without
     /// Shift: a Shift+click's range starts there (select_picker.mouseDown).
     listbox_anchor: ?Weak = null,
-    /// The slider that the primary button is down on (forms/range_control.zig):
+    /// The slider that the primary button is down on, or this finger (forms/range_control.zig):
     /// the pointer's events are its own until the release, as Blink's slider
     /// thumb takes them (LocalFrame's SetPointerCapture).
     slider: ?range_control.Hold = null,
@@ -1474,9 +1479,13 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // Then the press's selection (Blink EventHandler::HandleMousePressEvent:
     // HandleMouseFocus, then the SelectionController): a primary press on
     // an editable element outside a text control puts the caret at the hit
-    // position (selection_focus.caretAtHit: only where it is no geometry).
+    // position (selection_focus.caretAtHit: only where it is no geometry);
+    // one in a text control that has the focus takes the selection into it,
+    // where a script has put it elsewhere since.
     if (button == 0) if (mouseTargetNow(pointer, target)) |hit| {
-        if (textControlAncestor(hit) == null) @import("selection_focus.zig").caretAtHit(hit);
+        if (textControlAncestor(hit)) |control| {
+            if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) dom.selection.enterControl(control);
+        } else @import("selection_focus.zig").caretAtHit(hit);
     };
     // Keep ordinary focus before the picker focusing steps: the shipping
     // browsers split (select-events.optional.html, df642c4142: Chrome155
@@ -1978,13 +1987,27 @@ fn touchFrameSteps(points: []const *Pointer, modifiers: Modifiers) void {
         if (point.in_contact or point.touch_change != .stationary) in_play += 1;
     }
     if (in_play > 1) for (points) |point| {
-        if (point.in_contact or point.touch_change != .stationary) point.not_a_tap = true;
+        if (point.in_contact or point.touch_change != .stationary) {
+            point.not_a_tap = true;
+            // Nor a scroll that has not begun: the page may make a pinch of it.
+            point.pan.leaveToThePage();
+        }
     };
     // Touch events, by kind of change.
+    for (points) |point| point.touch_canceled = false;
     fireTouchEvents(points, .pressed, "touchstart", modifiers);
+    for (points) |point| if (point.touch_change == .pressed) holdSlider(point);
     fireTouchEvents(points, .moved, "touchmove", modifiers);
+    for (points) |point| if (point.touch_change == .moved) followFinger(point, modifiers);
     fireTouchEvents(points, .released, "touchend", modifiers);
     fireTouchEvents(points, .cancelled, "touchcancel", modifiers);
+    for (points) |point| if (point.touch_change == .released or point.touch_change == .cancelled) {
+        const held = point.slider orelse continue;
+        point.slider = null;
+        // A touch that was cancelled commits to no value, nor does a touchend that the page
+        // cancels, in Chrome.
+        if (point.touch_change == .released and !point.touch_canceled) held.end();
+    };
     // A tap: the one contact of its gesture lifted where it went down.
     for (points) |point| {
         if (point.touch_change != .released) continue;
@@ -1997,6 +2020,7 @@ fn touchFrameSteps(points: []const *Pointer, modifiers: Modifiers) void {
                 point.touch_start = null;
                 point.not_a_tap = false;
                 point.compatibility_suppressed = false;
+                point.pan = .{};
             },
             else => {},
         }
@@ -2022,6 +2046,7 @@ fn touchPressed(point: *Pointer, modifiers: Modifiers) void {
     point.touch_start = Weak.of(target);
     point.press_position = point.position;
     point.not_a_tap = !point.is_primary;
+    point.pan = .begin(target, point.point);
     entry.buttons_active = true;
     if (nodeDocument(target)) |document| {
         entry.active_document = pointer_capture.refOf(document);
@@ -2055,16 +2080,35 @@ fn touchPressed(point: *Pointer, modifiers: Modifiers) void {
     point.compatibility_suppressed = !firePointerEventOnly(target, "pointerdown", point, modifiers, 0, 0, null);
 }
 
-/// How far from where it went down a contact may go and still be a tap, in CSS
-/// pixels: Chrome's touch slop region (ui/events/gesture_detection,
-/// max_touch_move_in_pixels_for_click). A swipe over one large element is no click
-/// on it.
-const tap_slop = 15;
-
+/// Whether a contact has gone too far from where it went down to be a tap: a swipe
+/// over one large element is no click on it.
 fn leftSlop(point: *const Pointer) bool {
     const from = (point.press_position orelse return false).point() orelse return false;
     const by = (point.point orelse return false).minus(from);
-    return std.math.hypot(by.x, by.y) > tap_slop;
+    return std.math.hypot(by.x, by.y) > touch_pan.slop;
+}
+
+/// The default action of a touchstart on a slider (forms/range_control.zig): the finger holds
+/// it until it lifts, and makes no click on it, in Chrome and Firefox (GitHub #1083).
+fn holdSlider(point: *Pointer) void {
+    if (point.touch_canceled) return;
+    point.slider = range_control.pressed(liveTarget(point.touch_start) orelse return, point.point) orelse return;
+    point.not_a_tap = true;
+}
+
+/// The page has heard of the move of `point`, or need not: what it scrolls, or slides. Where
+/// the user agent takes the gesture now, the pointer's events end first (Pointer Events 4, 7.1).
+fn followFinger(point: *Pointer, modifiers: Modifiers) void {
+    const at = point.point orelse return;
+    if (liveTarget(point.touch_start)) |start| if (nodeDocument(start)) |document| {
+        if (point.pan.takes(document, start, at, point.slider != null)) endTouchPointer(point, start, modifiers, true);
+    };
+    switch (point.pan.state) {
+        // What it went down on may be gone by now.
+        .scrolls => point.pan.scroll(at),
+        .the_pages => if (point.slider) |held| if (!point.touch_canceled) held.move(at),
+        .open, .kept => {},
+    }
 }
 
 fn touchMoved(point: *Pointer, modifiers: Modifiers) void {
@@ -2073,6 +2117,8 @@ fn touchMoved(point: *Pointer, modifiers: Modifiers) void {
     const hit = liveTarget(point.touch_hit) orelse start orelse return;
     // Leaving the element it went down on makes it no tap, and so does going far.
     if (start == null or hit != start.? or leftSlop(point)) point.not_a_tap = true;
+    // It scrolls, and its pointer events are over.
+    if (point.pan.state == .scrolls) return;
     const target = pointerEventTarget(point, hit, modifiers, true);
     if (!isReachable(target)) return;
     point.takeMovement();
@@ -2090,10 +2136,19 @@ fn touchLifted(point: *Pointer, modifiers: Modifiers, cancelled: bool) void {
         return;
     };
     if (leftSlop(point)) point.not_a_tap = true;
+    if (point.pan.state != .scrolls) endTouchPointer(point, hit, modifiers, cancelled);
+    point.buttons = 0;
+    point.in_contact = false;
+}
+
+/// The pointer events of a contact over `hit` end: it lifts, or (`cancelled`) the user agent takes
+/// it. The contact stands in the touch events until it lifts.
+fn endTouchPointer(point: *Pointer, hit: *Instance, modifiers: Modifiers, cancelled: bool) void {
     // Out of the active buttons state before its pointerup fires: a
     // setPointerCapture() in a pointerup listener does nothing (8.2 step 5).
     point.buttons = 0;
     point.in_contact = false;
+    defer point.in_contact = true;
     const target = pointerEventTarget(point, hit, modifiers, !cancelled);
     if (nodeDocument(target)) |document| dom.pointer_states.set(document, .pointed, null);
     if (cancelled) {
@@ -2127,6 +2182,7 @@ fn fireTouchEvents(points: []const *Pointer, change: TouchChange, comptime event
     for (points) |point| {
         if (point.touch_change != change) continue;
         const target = liveTarget(point.touch_start) orelse continue;
+        if (change == .moved and !point.pan.tellsOf(point.point)) continue;
         if (std.mem.indexOfScalar(*Instance, done[0..done_count], target) != null) continue;
         if (done_count < done.len) {
             done[done_count] = target;
@@ -2137,11 +2193,19 @@ fn fireTouchEvents(points: []const *Pointer, change: TouchChange, comptime event
             // Touch Events: a canceled touchstart, touchmove or touchend
             // prevents "any mouse event that would be a consequential result
             // of the prevented touch event" - the tap's mouse events and
-            // click.
+            // click. And the scroll: for good with a touchstart, until the
+            // next move with a touchmove.
             for (points) |other| {
                 if (other.touch_change != change) continue;
                 const other_target = liveTarget(other.touch_start) orelse continue;
-                if (other_target == target) other.not_a_tap = true;
+                if (other_target != target) continue;
+                other.not_a_tap = true;
+                other.touch_canceled = true;
+                switch (change) {
+                    .pressed => other.pan.leaveToThePage(),
+                    .moved => other.pan.canceled(other.point),
+                    else => {},
+                }
             }
         }
     }
@@ -2187,10 +2251,14 @@ fn fireTouchEvent(target: *Instance, comptime event_type: []const u8, points: []
         touches.append(allocator, touch) catch {};
         if (start == target) target_touches.append(allocator, touch) catch {};
     }
+    // Not once the gesture has been decided (touch_pan.zig).
+    const cancelable = change != .cancelled and for (points) |point| {
+        if (point.touch_change == change and liveTarget(point.touch_start) == target and !point.pan.isCancelable()) break false;
+    } else true;
     const init: dictionaries.TouchEventInit = .{
         .base = .{
             .base = .{
-                .base = .{ .bubbles = true, .cancelable = !std.mem.eql(u8, event_type, "touchcancel"), .composed = true },
+                .base = .{ .bubbles = true, .cancelable = cancelable, .composed = true },
                 .view = viewOf(target),
                 .detail = 0,
             },
@@ -3091,7 +3159,7 @@ fn moveInRadioGroup(radio: *Instance, direction: focus.Direction, modifiers: Mod
         // key handler check full focusability, not just disabledness.
         if (!focus.isFocusableArea(candidate)) continue;
         const candidate_ref = Weak.of(candidate);
-        focus.focusingSteps(candidate, null, .keyboard);
+        focus.focusInView(candidate, null, .keyboard);
         // A focus listener can remove and collect the candidate. Reuse the
         // device's generation guard instead of reading that old pointer.
         // TODO(refcount step 7): hold a counted reference across both steps;
@@ -4004,4 +4072,9 @@ test "the code point before or after a caret, in UTF-16 units" {
     try std.testing.expectEqual(@as(u32, 6), deletedUnits("hello world", 0, .word_forward));
     try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 0, .word_backward));
     try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 5, .word_forward));
+}
+
+test {
+    // Its own tests run with these.
+    _ = @import("touch_pan.zig");
 }

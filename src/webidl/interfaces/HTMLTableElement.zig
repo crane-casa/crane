@@ -850,4 +850,14 @@ pub const HTMLTableElement = struct {
         .call_deleteTHead = @hasDecl(HTMLTableElementImpl, "call_deleteTHead"),
         .call_constructor = @hasDecl(HTMLTableElementImpl, "call_constructor"),
     };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_tBodies", "HTMLCollection", "more_list_object", "", 10 },
+        .{ "get_rows", "HTMLCollection", "own_list_object", "", 9 },
+    };
 };
