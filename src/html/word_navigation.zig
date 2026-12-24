@@ -26,6 +26,41 @@ fn segmentKind(segment: []const u8) SegmentKind {
     return .symbols;
 }
 
+/// The word that a second press takes at byte `at` of `text`, which is before the letter that was
+/// pressed: from where to where, in bytes. Between two words it is the one after the space, as in Chrome
+/// 160 (docs/deviations.md; Firefox 162 takes the one before it), and behind the last word of a line that
+/// one.
+pub fn wordAt(text: []const u8, at: usize) [2]usize {
+    var iterator = word.WordIterator.init(text);
+    var before: [2]usize = .{ 0, 0 };
+    while (iterator.next()) |segment| {
+        const found: [2]usize = .{ iterator.pos - segment.len, iterator.pos };
+        const is_space = isSpace(segment);
+        if (found[1] > at) {
+            // The end of the line that was pressed, or of the text.
+            const ends = segment[0] == '\n' or segment[0] == '\r';
+            if (!is_space) return found;
+            if (ends) return if (before[1] == found[0]) before else found;
+        }
+        before = found;
+    }
+    return before;
+}
+
+fn isSpace(segment: []const u8) bool {
+    for (segment) |byte| if (!std.ascii.isWhitespace(byte)) return false;
+    return true;
+}
+
+test "a second press takes the word that is there, after a space the next one, and behind the last one that" {
+    const text = "one two, three\nfour";
+    for ([_][3]usize{ .{ 0, 0, 3 }, .{ 2, 0, 3 }, .{ 3, 4, 7 }, .{ 4, 4, 7 }, .{ 7, 7, 8 }, .{ 8, 9, 14 }, .{ 13, 9, 14 }, .{ 14, 9, 14 }, .{ 15, 15, 19 }, .{ 19, 15, 19 } }) |row| {
+        errdefer std.debug.print("at {d}\n", .{row[0]});
+        try std.testing.expectEqual([2]usize{ row[1], row[2] }, wordAt(text, row[0]));
+    }
+    try std.testing.expectEqual([2]usize{ 0, 0 }, wordAt("", 0));
+}
+
 pub fn move(text: []const u8, offset: u32, forward: bool) u32 {
     const at = infra.wtf8.positionOfCodeUnit(text, offset);
     var iterator = word.WordIterator.init(text);

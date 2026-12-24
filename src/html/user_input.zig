@@ -53,6 +53,7 @@ const drag_and_drop = @import("drag_and_drop.zig");
 const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
 const field_caret = @import("field_caret.zig");
+const field_press = @import("field_press.zig");
 const range_control = @import("forms/range_control.zig");
 const date_parts = @import("forms/date_parts.zig");
 const undo = @import("execcommand/undo.zig");
@@ -674,6 +675,9 @@ pub const Pointer = struct {
     /// the pointer's events are its own until the release, as Blink's slider
     /// thumb takes them (LocalFrame's SetPointerCapture).
     slider: ?range_control.Hold = null,
+    /// What of a field the primary button went down on, while it is down (field_press.zig): the
+    /// selection follows the pointer, whose events go where they go.
+    selecting: ?field_press.Hold = null,
     /// Where the embedder last put the pointer, and where the primary
     /// button went down (`Position`).
     position: ?Position = null,
@@ -1206,6 +1210,8 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     if (pointer.compatibility_suppressed) return;
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
+    // Whatever the page does with the move (Chrome 160).
+    if (pointer.selecting) |held| return held.move(pointer.point);
     // The move that begins a drag is heard, and then the drag begins, whether the
     // page cancels the mousemove or not (Chrome 160; Firefox 162 begins it before).
     // Playwright counts on it: it looks for a dragstart from the mousemove on.
@@ -1443,11 +1449,20 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // an editable element outside a text control puts the caret at the hit
     // position (selection_focus.caretAtHit: only where it is no geometry);
     // one in a text control that has the focus takes the selection into it,
-    // where a script has put it elsewhere since.
-    if (button == 0) if (mouseTargetNow(pointer, target)) |hit| {
+    // where a script has put it elsewhere since, and the caret to the letter
+    // that is there (field_press.zig).
+    if (button == 0 or button == 2) if (mouseTargetNow(pointer, target)) |hit| {
         if (textControlAncestor(hit)) |control| {
-            if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) dom.selection.enterControl(control);
-        } else @import("selection_focus.zig").caretAtHit(hit);
+            if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) {
+                dom.selection.enterControl(control);
+                if (button == 2) {
+                    field_press.pressedForMenu(control, device.point);
+                } else if (field_press.pressed(control, device.point, device.press_click_count, modifiers.shift)) |held| {
+                    // A tap is over when it comes here.
+                    if (pointer) |p| p.selecting = held;
+                }
+            };
+        } else if (button == 0) @import("selection_focus.zig").caretAtHit(hit);
     };
     // Keep ordinary focus before the picker focusing steps: the shipping
     // browsers split (select-events.optional.html, df642c4142: Chrome155
@@ -1564,6 +1579,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (pointer.buttons & bit == 0) return;
     // Whatever becomes of the release, the slider is not held after it.
     defer if (button == 0) letGoOfSlider(pointer);
+    if (button == 0) pointer.selecting = null;
     if (pointer.currentTarget()) |over| noteDiscreteInput(over);
     if (pointer.drag != null) {
         // HTML 6.11.5: the release ends the drag - the drop, or its
@@ -1864,6 +1880,7 @@ pub fn pointerGone(pointer: *Pointer) void {
     drag_and_drop.abandon(pointer);
     pointer.drag_press = null;
     pointer.slider = null;
+    pointer.selecting = null;
     const near = liveTarget(pointer.touch_start) orelse liveTarget(pointer.touch_hit) orelse liveTarget(pointer.hit) orelse return;
     const pointers = activePointersOf(near) orelse return;
     if (pointer.pointer_type == .mouse) {
@@ -3184,7 +3201,7 @@ fn moveCaretTo(target: *Instance, selection: dom.form_controls.EditorSelection, 
 /// selects.txt; Blink TextControlElement::SelectionChanged), WebKit's
 /// HTMLTextFormControlElement::selectionChanged and Gecko's TextInputListener::
 /// OnSelectionChange.
-fn selectInField(target: *Instance, next: dom.form_controls.EditorSelection) void {
+pub fn selectInField(target: *Instance, next: dom.form_controls.EditorSelection) void {
     dom.form_controls.setEditorSelection(target, next);
     fireSelected(target, next);
 }
