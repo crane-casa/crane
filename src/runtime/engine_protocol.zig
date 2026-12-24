@@ -4273,11 +4273,22 @@ pub inline fn observableArrayItems(array: JSValue, allocator: std.mem.Allocator,
     return impl.observableArrayItems(array, allocator, out);
 }
 
+/// WebIDL's setter steps for an attribute of observable array type (4.5.10.10),
+/// `value` (BORROWED) the one the page gave, in `realm`. First all of it is
+/// converted to sequence<T> - its iterator, then each item, in the text's order
+/// (error.TypeError for a value that is not iterable, an exception pending for
+/// what a page's code or an item threw) - and until then the array is as it was.
+/// Then `replaceObservableArrayItems`' steps. An engine does the two in one: it
+/// may read a plain Array's items straight into the backing list.
+pub inline fn assignObservableArray(array: JSValue, realm: Context, value: JSValue) Error!void {
+    return impl.assignObservableArray(array, realm, value);
+}
+
 /// WebIDL's setter steps for an attribute of observable array type, after
-/// the conversion of the value to sequence<T> (`values`, BORROWED): "set the
-/// length of the backing list to 0" - each value deleted, last first - then
-/// "set the indexed value" for each new value in order. A set step's error
-/// stops there and throws, as in WebIDL.
+/// the conversion of the value to sequence<T> (`values`, BORROWED), for the
+/// host: "set the length of the backing list to 0" - each value deleted, last
+/// first - then "set the indexed value" for each new value in order. A set
+/// step's error stops there and throws, as in WebIDL.
 pub inline fn replaceObservableArrayItems(array: JSValue, values: []const JSValue) Error!void {
     return impl.replaceObservableArrayItems(array, values);
 }

@@ -1878,13 +1878,7 @@ pub inline fn quickArgument(
         return @as(T, @bitCast(@as(Bits, @truncate(@as(u64, @bitCast(@as(i64, number)))))));
     }
     if (comptime T == *runtime.Instance) {
-        const raw: *anyopaque = switch (layout.wrappedArgument(isolate, info, index)) {
-            .none => return null,
-            .node => |named| @import("node_wrappers.zig").instanceOfSlot(@ptrCast(named orelse return null)) orelse return null,
-            .object => |link| link.instance() orelse return null,
-        };
-        if (isPoisonedInstance(@intFromPtr(raw))) return null;
-        const instance: *runtime.Instance = @ptrCast(@alignCast(raw));
+        const instance = wrappedInstance(layout.wrappedArgument(isolate, info, index)) orelse return null;
         return if (implements(instance, Interface.?)) instance else ConversionError.TypeError;
     }
     // A string, an enumeration, a union: string_caches.readArgument's.
@@ -2057,6 +2051,17 @@ fn argumentStringBytes(allocator: std.mem.Allocator, info: *const v8.FunctionCal
 fn isPoisonedInstance(address: usize) bool {
     return address == 0xaaaaaaaaaaaaaaaa or address == 0xdeaddeaddeaddead or
         (address & 0xFFFF000000000000) == 0xaaaa000000000000;
+}
+
+/// The platform object that `wrapped` names (v8_layout.zig wrappedArgument, wrappedValue): `platformObjectOf` of a value that is
+/// a platform object's own wrapper. Null for any other value, which it is asked of then.
+pub inline fn wrappedInstance(wrapped: @import("v8_layout.zig").Wrapped) ?*runtime.Instance {
+    const raw: *anyopaque = switch (wrapped) {
+        .none => return null,
+        .node => |named| @import("node_wrappers.zig").instanceOfSlot(@ptrCast(named orelse return null)) orelse return null,
+        .object => |link| link.instance() orelse return null,
+    };
+    return if (isPoisonedInstance(@intFromPtr(raw))) null else @ptrCast(@alignCast(raw));
 }
 
 pub fn platformObjectOf(value: *v8.Value) ?*runtime.Instance {

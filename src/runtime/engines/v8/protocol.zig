@@ -1092,15 +1092,11 @@ pub fn createObservableArray(realm: Context, options: engine.ObservableArrayOpti
     return observable_array.createObservableArray(realm, options) catch |err| protocolError(err);
 }
 
-pub fn observableArrayItems(array: JSValue, allocator: Allocator, out: *std.ArrayList(*Instance)) Error!void {
-    return observable_array.observableArrayItems(array, allocator, out) catch |err| protocolError(err);
-}
-
-/// Entered in the array's realm by its caller's binding (a setter runs in
-/// script).
-pub fn replaceObservableArrayItems(array: JSValue, values: []const JSValue) Error!void {
-    return observable_array.replaceObservableArrayItems(array, values) catch |err| protocolError(err);
-}
+pub const observableArrayItems = observable_array.observableArrayItems;
+/// Each is entered in a realm of the array's agent by its caller's binding (a
+/// setter runs in script).
+pub const assignObservableArray = observable_array.assignObservableArray;
+pub const replaceObservableArrayItems = observable_array.replaceObservableArrayItems;
 
 pub const createFrozenArray = protocol_conversions.createFrozenArray;
 

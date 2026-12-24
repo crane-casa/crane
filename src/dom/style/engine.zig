@@ -5262,7 +5262,7 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
     // both.
     cache.custom_reads.enter(res.key.generation);
     var lookup: matched_properties_cache.Lookup = .{
-        .key = matched_properties_cache.keyOf(res.matched.items, pseudo, ctx.parent),
+        .key = 0,
         // Its blocks compared by address: the rules epoch, which every build
         // of the active sheets moves (rulesEpoch), with the read's.
         .generation = res.key.generation +% (res.engine.rulesEpoch() -% res.engine.generation),
@@ -5283,6 +5283,11 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
     // style anyway, observeTopLayer).
     const cacheable = ctx.parent != null and !ctx.is_root and ctx.appearance_support == .none and
         !ctx.blockify_display and !ctx.top_layer and pseudo_slot != null;
+    // The key of the rules alone, where a style attribute may be computed over
+    // their style.
+    var rules_key: ?u64 = null;
+    if (cacheable and res.own_blocks and pseudo == null) if (try styleOver(res, cache, ctx, lookup, &rules_key)) |style| return style;
+    lookup.key = matched_properties_cache.keyOf(res.matched.items, pseudo, ctx.parent);
     if (cacheable) {
         lookup.pseudo = pseudo_slot.?;
         var hit_inherits = false;
@@ -5296,15 +5301,11 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
     // Recorded for every resolution, cacheable or not: the parent's
     // child_explicit_inheritance reads it.
     var dependencies: css.cascade.Dependencies = .{};
-    var recording = ctx;
-    recording.dependencies = &dependencies;
-    recording.custom_store = .{ .cache = &cache.custom_store, .generation = lookup.generation };
-    recording.custom_reads = &cache.custom_reads;
-    const style = try css.cascade.cascade(recording, res.matched.items);
+    const style = try css.cascade.cascade(recordingOf(ctx, cache, lookup.generation, &dependencies), res.matched.items);
     if (dependencies.parent_non_inherited) res.parent_non_inherited = true;
     // A miss with an own block: `add` adopts and admits by its shape key
     // too (a hit never reads it, so it is made here).
-    if (res.own_blocks) lookup.shape = matched_properties_cache.shapeOf(res.matched.items, pseudo, ctx.parent);
+    if (res.own_blocks) lookup.shape = rules_key orelse matched_properties_cache.shapeOf(res.matched.items, pseudo, ctx.parent);
     cache.add(lookup, if (cacheable) dependencies else null, style);
     // Debug builds: the style adoption left (its groups and records maybe an
     // entry's now) reads what the cascade computed. With the check on every
@@ -5312,6 +5313,62 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
     // is checked.
     if (comptime builtin.mode == .debug) missCheck(ctx, res.matched.items, style);
     return style;
+}
+
+/// `cascadeOrHit` of an element with a style attribute: the style that its rules
+/// make of any such element, with what the attribute declares computed over it
+/// (css.cascade.declareOver). Null where that does not stand for a cascade of
+/// both, or where these are the first rules of their kind (`rulesNext`).
+/// `rules_key` is then the key that the style is shared under.
+noinline fn styleOver(res: *Resolution, cache: *matched_properties_cache.MatchedPropertiesCache, ctx: css.cascade.Context, lookup: matched_properties_cache.Lookup, rules_key: *?u64) Error!?*ComputedStyle {
+    const matched = res.matched.items;
+    const own = &matched[matched.len - 1];
+    if (!own.source.element_attached or !css.cascade.standsOver(own.block)) return null;
+    var rules = lookup;
+    rules.matched = matched[0 .. matched.len - 1];
+    rules.key = matched_properties_cache.keyOf(rules.matched, null, ctx.parent);
+    rules_key.* = rules.key;
+    const found = cache.rulesStyle(rules) orelse made: {
+        if (!cache.rulesNext(rules)) return null;
+        var dependencies: css.cascade.Dependencies = .{};
+        const style = try css.cascade.cascade(recordingOf(ctx, cache, lookup.generation, &dependencies), rules.matched);
+        defer style.destroy();
+        cache.add(rules, dependencies, style);
+        break :made cache.rulesStyle(rules) orelse {
+            cache.refuseRules(rules);
+            return null;
+        };
+    };
+    var dependencies: css.cascade.Dependencies = .{};
+    const computing = recordingOf(ctx, cache, lookup.generation, &dependencies);
+    const style = try css.cascade.declareOver(computing, found.style, found.facts, rules.matched, own) orelse return null;
+    if (found.parent_non_inherited or dependencies.parent_non_inherited) res.parent_non_inherited = true;
+    cache.addOver(rules, style);
+    if (comptime builtin.mode == .debug) checkOver(ctx, matched, style);
+    return style;
+}
+
+/// `ctx` for a cascade whose style `cache` may keep: what it reads is written down.
+fn recordingOf(ctx: css.cascade.Context, cache: *matched_properties_cache.MatchedPropertiesCache, generation: u64, dependencies: *css.cascade.Dependencies) css.cascade.Context {
+    var recording = ctx;
+    recording.dependencies = dependencies;
+    recording.custom_store = .{ .cache = &cache.custom_store, .generation = generation };
+    recording.custom_reads = &cache.custom_reads;
+    return recording;
+}
+
+/// Debug builds: a style attribute computed over the rules' style is what the
+/// cascade of both gives, every longhand and every custom property.
+fn checkOver(ctx: css.cascade.Context, matched: []const Matched, style: *const ComputedStyle) void {
+    const fresh = css.cascade.cascade(ctx, matched) catch return;
+    defer fresh.destroy();
+    const difference = matched_properties_cache.differenceBetween(ctx.allocator, style, fresh) catch return;
+    if (difference) |d| switch (d) {
+        .longhand => |l| std.debug.panic("a style attribute computed over the rules' style differs from the cascade in {s}", .{@tagName(l)}),
+        .custom => |name| std.debug.panic("a style attribute computed over the rules' style differs from the cascade in custom property {s}", .{name}),
+        .flags => std.debug.panic("a style attribute computed over the rules' style differs from the cascade in its header flags", .{}),
+        .uncacheable => {},
+    };
 }
 
 /// Debug builds (the bug-finding WPT runner, the unit tests): a cache hit
