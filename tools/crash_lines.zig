@@ -140,10 +140,8 @@ pub fn findCheck(text: []const u8, function: []const u8, offset: u64) !?Check {
 /// `_ZN2v88internal13JSArrayBuffer5SetupE...`. The names a C++ symbol is made
 /// of, without its template arguments and parameters; any other symbol as it is.
 pub fn readable(arena: Allocator, symbol: []const u8) Allocator.Error![]const u8 {
-    // Mach-O puts one more underscore before each name.
-    const start = std.mem.indexOf(u8, symbol, "_ZN") orelse return symbol;
-    if (start > 1) return symbol;
-    var rest = symbol[start + 3 ..];
+    if (!std.mem.startsWith(u8, symbol, "_ZN")) return symbol;
+    var rest = symbol["_ZN".len..];
     while (rest.len > 0 and (rest[0] == 'K' or rest[0] == 'V')) rest = rest[1..];
     var out: std.ArrayList(u8) = .empty;
     var last: []const u8 = "";
@@ -258,14 +256,17 @@ pub const Program = struct {
         return null;
     }
 
+    fn elfSymbols(elf: *const std.debug.ElfFile) []align(1) const std.elf.Elf64_Sym {
+        const symtab = elf.symtab orelse return &.{};
+        return @ptrCast(symtab.bytes[0 .. symtab.bytes.len - symtab.bytes.len % @sizeOf(std.elf.Elf64_Sym)]);
+    }
+
     /// The function that `address` is in, by the symbol table.
     pub fn function(program: *Program, address: u64) ?Function {
         switch (program.file) {
             .elf => |*elf| {
-                const symtab = elf.symtab orelse return null;
                 const strtab = elf.strtab orelse return null;
-                const symbols: []align(1) const std.elf.Elf64_Sym = @ptrCast(symtab.bytes[0 .. symtab.bytes.len - symtab.bytes.len % @sizeOf(std.elf.Elf64_Sym)]);
-                for (symbols) |symbol| {
+                for (elfSymbols(elf)) |symbol| {
                     if (symbol.st_info & 0xf != std.elf.STT_FUNC or address < symbol.st_value or address >= symbol.st_value + symbol.st_size) continue;
                     return .{ .name = std.mem.sliceTo(strtab[symbol.st_name..], 0), .start = symbol.st_value };
                 }
@@ -282,6 +283,28 @@ pub const Program = struct {
                 return .{ .name = std.mem.sliceTo(macho.strings[symbol.strx..], 0), .start = symbol.addr };
             },
         }
+    }
+
+    /// The check whose trap is at `offset` in `found`. Two functions of the
+    /// same code are one, under both names, and the list has one of them.
+    pub fn check(program: *Program, checks: []const u8, found: Function, offset: u64) !?Check {
+        if (try findCheck(checks, found.name, offset)) |known| return known;
+        switch (program.file) {
+            .elf => |*elf| for (elfSymbols(elf)) |symbol| {
+                if (symbol.st_value != found.start or symbol.st_info & 0xf != std.elf.STT_FUNC) continue;
+                if (try findCheck(checks, std.mem.sliceTo(elf.strtab.?[symbol.st_name..], 0), offset)) |known| return known;
+            },
+            .macho => |*macho| for (macho.symbols) |symbol| {
+                if (symbol.addr != found.start) continue;
+                if (try findCheck(checks, std.mem.sliceTo(macho.strings[symbol.strx..], 0), offset)) |known| return known;
+            },
+        }
+        return null;
+    }
+
+    /// `name` as the source has it: Mach-O puts one more underscore before each.
+    fn asWritten(program: *const Program, name: []const u8) []const u8 {
+        return if (program.file == .macho and std.mem.startsWith(u8, name, "_")) name[1..] else name;
     }
 
     /// The function and the line by the DWARF, null where it says nothing.
@@ -321,11 +344,11 @@ pub fn write(w: *Io.Writer, arena: Allocator, io: Io, entry: Entry, program: *Pr
             try w.print("0x{x}  (no symbol)\n", .{offset});
             continue;
         };
-        try w.print("{s} + 0x{x}\n", .{ try readable(arena, function.name), address - function.start });
+        try w.print("{s} + 0x{x}\n", .{ try readable(arena, program.asWritten(function.name)), address - function.start });
         // Only the frame that the crash was in can stand on a trap: every
         // other stands in a call.
         if (i != 0) continue;
-        const check = try findCheck(checks orelse continue, function.name, address - function.start) orelse continue;
+        const check = try program.check(checks orelse continue, function, address - function.start) orelse continue;
         try w.print("    a check of V8's failed: {s}: {s}\n", .{ check.place, check.statement });
         if (check.through.len > 0) try w.print("    inlined into {s}\n", .{check.through});
     }
@@ -437,7 +460,7 @@ test "readable: the names of a C++ symbol" {
     defer arena_state.deinit();
     const a = arena_state.allocator();
     const cases = [_][2][]const u8{
-        .{ "__ZN2v88internal13JSArrayBuffer5SetupENS_4base11StrongAliasINS0_13SharedFlagTagEbEE", "v8::internal::JSArrayBuffer::Setup" },
+        .{ "_ZN2v88internal13JSArrayBuffer5SetupENS_4base11StrongAliasINS0_13SharedFlagTagEbEE", "v8::internal::JSArrayBuffer::Setup" },
         .{ "_ZNK2v88internal14LookupIterator12GetAccessorsEv", "v8::internal::LookupIterator::GetAccessors" },
         .{ "_ZN2v88internal12_GLOBAL__N_16InvokeEPNS0_7IsolateE", "v8::internal::(anonymous namespace)::Invoke" },
         .{ "_ZN2v88internal4HeapC2Ev", "v8::internal::Heap::Heap" },
