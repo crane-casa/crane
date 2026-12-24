@@ -136,6 +136,40 @@ test "what a popover shows is at its place at once, and what is in it is under n
     try inPages(&.{"body:focus-within #sub"}, &.{ .{ .focus_field, true }, .{ .show, true }, .{ .focus_inner, false }, .{ .focus_field, true }, .{ .hide, true } });
 }
 
+test "a state that comes and goes between two reads of a style leaves the style that was read" {
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            try goesByUnread("#button:hover { color: red }", &.{ .hover_button, .hover_away });
+            try goesByUnread("#outer:hover > #button { color: red }", &.{ .hover_label, .hover_away });
+            try goesByUnread("#outer:has(#label:hover) > #button { color: red }", &.{ .hover_label, .hover_away });
+            try goesByUnread("#button:hover, #button:active, #outer:focus-within #button { color: red }", &.{ .press_button, .let_go, .hover_away, .focus_field, .blur });
+            try goesByUnread("#outer:focus-within #button { color: red }", &.{ .focus_field, .blur });
+        }
+    }.run);
+}
+
+fn goesByUnread(comptime rule: []const u8, actions: []const Action) !void {
+    errdefer std.debug.print("{s}\n", .{rule});
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run("document.body.innerHTML = `<style>" ++ styles ++ rule ++ "</style>" ++ body ++ "`; globalThis.colour = () => getComputedStyle(button).color;");
+    var hand: Hand = .{ .page = page };
+    try testing.expectEqualStrings("under", try hit(page));
+    try hand.do(.hover_away);
+    // Read so often that the last takes for granted what the ones before found.
+    for (0..4) |_| try expectColour(page, "rgb(0, 0, 0)");
+    for (0..2) |_| {
+        for (actions) |action| try hand.do(action);
+        for (0..4) |_| try expectColour(page, "rgb(0, 0, 0)");
+    }
+}
+
+fn expectColour(page: helpers.Page, expected: []const u8) !void {
+    const got = try page.evaluate("colour()");
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings(expected, got);
+}
+
 fn inPages(comptime rules: []const []const u8, comptime steps: []const struct { Action, bool }) !void {
     inline for (rules) |rule| try helpers.onFreshThread(struct {
         fn run() !void {
