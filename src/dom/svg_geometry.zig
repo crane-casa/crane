@@ -474,8 +474,7 @@ pub const Drawing = struct {
     fn epochOf(element: *runtime.Instance) Error!?u32 {
         for (0..3) |_| {
             if (try style_engine.provenEpoch(element)) |epoch| return epoch;
-            const held = (try style_engine.computedStyle(element, null)) orelse return null;
-            held.release();
+            ((try style_engine.computedStyle(element, null)) orelse return null).release();
         }
         return null;
     }
@@ -916,6 +915,7 @@ pub const Drawing = struct {
         if (self.memo) |memo| if (memo.styled.contains(node)) return style_engine.standingStyle(node);
         const styles = self.styles orelse try self.openStyles();
         const reader = if (styles.scope) |scope| scope.reader() else null;
+        // held-style: it is what the caller asks for, and releases
         const held = (try if (reader) |its| its.computedStyle(node.instance()) else style_engine.computedStyle(node.instance(), null)) orelse return null;
         if (self.keeping()) |memo| {
             errdefer held.release();
