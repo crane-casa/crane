@@ -262,13 +262,20 @@ pub const To = struct {
     upstream: bool = false,
     column: ?f64 = null,
 
-    /// The user has taken the caret of `field` there, and sees it.
+    /// A key has taken the caret of `field` there, and its user sees it.
     pub fn taken(self: To, field: *Instance) void {
         if (!has_layout) return;
         if (!self.by_lines) return moved(field);
+        self.pressed(field);
+        bringInto(field, .nearest);
+    }
+
+    /// A press has. The field stays as it is scrolled, also where its line is seen in half, until the next
+    /// letter (Chrome 160 and Firefox 162: fieldpresses3.txt).
+    pub fn pressed(self: To, field: *Instance) void {
+        if (!has_layout) return;
         const carets = runtime.BrowserScope.ofInstance(field).of(Carets) catch return;
         carets.last = .{ .field = .to(field), .caret = self.offset, .upstream = self.upstream, .column = self.column };
-        bringInto(field, .nearest);
     }
 };
 

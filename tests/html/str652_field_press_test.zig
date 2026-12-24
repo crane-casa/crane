@@ -221,6 +221,16 @@ fn selections() !void {
         try hand.expect("said()", pressed.selected);
         hand.release(0);
     }
+    // A press scrolls nothing, not to a line that is seen in half, nor to the end of a word that goes on out of sight. A letter does.
+    for ([_]struct { u32, []const u8 }{ .{ 3, "16-24" }, .{ 1, "18" } }) |pressed| {
+        try hand.page.run("make('textarea', 'style=\"height: 50px\"', lines)");
+        try hand.press(23, 45, pressed[0], 0, .{});
+        try hand.expect("said()", pressed[1]);
+        hand.release(0);
+        try hand.expect("String(t.scrollTop)", "0");
+    }
+    try hand.write("X");
+    try hand.expect("String(t.scrollTop)", "10");
     // Behind a line that wraps the last word of it (Firefox; in Chrome the first one of the next line).
     try hand.page.run("make('textarea', '', words)");
     try hand.press(198, 30, 2, 0, .{});
