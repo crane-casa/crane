@@ -7,15 +7,15 @@ const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 /// say(html): how high a formatting context of 320 px with `html` in it is, and the boxes of each element in it, from its corner. An X is a
-/// letter of 10 by 10 px on a line of 20. changed(): the first of the contexts so far where a change of one element's style, which is
-/// read, gives other boxes than a new page with it has.
+/// letter of 10 by 10 px on a line of 20. changed(): the first of the contexts so far, each alone in the page, where a change of one
+/// element's style, which is read, gives other boxes than a new context with it has.
 const script =
     \\document.body.innerHTML = '<style>body{margin:0;font:10px/20px Ahem}.c{display:flow-root;position:relative;width:320px}</style>';
     \\globalThis.contexts = []; globalThis.of = v => Math.round(v * 100) / 100;
     \\globalThis.boxes = context => { const o = context.getBoundingClientRect(); return ['high ' + of(o.height), ...[...context.querySelectorAll('*')].map(e => [...e.getClientRects()].map(r => [of(r.x - o.x), of(r.y - o.y), of(r.width), of(r.height)].join()).join(' + '))].join(' | '); };
     \\globalThis.say = html => { const context = document.createElement('div'); context.className = 'c'; context.innerHTML = html; document.body.append(context); contexts.push(context); return boxes(context); };
     \\globalThis.changes = [['minHeight', '15px'], ['minHeight', '60px'], ['maxHeight', '10px'], ['marginBottom', '25px'], ['marginTop', '-5px'], ['display', 'none'], ['display', 'list-item'], ['display', 'block'], ['listStyleType', 'none'], ['listStyleType', 'square'], ['listStylePosition', 'inside'], ['paddingBottom', '3px'], ['textIndent', '15px'], ['lineHeight', '30px']];
-    \\globalThis.changed = () => { for (const context of contexts) { const first = boxes(context); for (const element of context.querySelectorAll('*')) { for (const [name, value] of changes) { const was = element.style[name]; element.style[name] = value; const now = boxes(context), other = context.cloneNode(true); document.body.append(other); const fresh = boxes(other); other.remove(); element.style[name] = was; if (now !== fresh) return `${context.innerHTML}, ${element.localName} with ${name} ${value}: ${now}, new ${fresh}`; if (boxes(context) !== first) return `${context.innerHTML}, ${element.localName} with ${name} ${value} and back: ${boxes(context)}, was ${first}`; } } } return 'the same'; };
+    \\globalThis.changed = () => { for (const context of contexts) context.remove(); for (const context of contexts) { document.body.append(context); const first = boxes(context); for (const element of context.querySelectorAll('*')) for (const [name, value] of changes) { const was = element.style[name]; element.style[name] = value; const now = boxes(context), other = context.cloneNode(true); document.body.append(other); const fresh = boxes(other); other.remove(); element.style[name] = was; const again = boxes(context); if (now !== fresh) return `${context.innerHTML}, ${element.localName} with ${name} ${value}: ${now}, new ${fresh}`; if (again !== first) return `${context.innerHTML}, ${element.localName} with ${name} ${value} and back: ${again}, was ${first}`; } context.remove(); } return 'the same'; };
 ;
 
 const Case = struct { []const u8, []const u8 };
