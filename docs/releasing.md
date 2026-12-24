@@ -283,7 +283,7 @@ A change to these asset names or layouts is a change to the installer too. On a 
 
 The release crane is optimized with a count of how often each block of its own code runs while pages do what pages do (GitHub #790), as Chrome's release is. The optimizer then puts in line what is called often, keeps apart what never ran, and lays blocks and functions out by use. Nothing of a page's meaning depends on it: code that the profile does not know is compiled as if there were none. No safety check goes with it, and the release tool asks each program to prove that (`crane --smoke-crash=hot-check`: a check that no page ever failed, in a function that every page runs, ends the process).
 
-**Which builds have it.** The release crane and the production WPT runner, which is the release crane's build, on @TARGETS@. Their modes say so: `crane.modes` ends its first line in `counted profile`. `-Dcounted-profile` chooses it:
+**Which builds have it.** The release crane and the production WPT runner, which is the release crane's build, on every target. The library has none: no archive is optimized at its link. Their modes say so: `crane.modes` ends its first line in `counted profile`. `-Dcounted-profile` chooses it:
 
 | Value | What the optimizer is told |
 | :--- | :--- |
@@ -293,13 +293,15 @@ The release crane is optimized with a count of how often each block of its own c
 
 **What it is recorded on.** The pages of [`tests/profile`](../tests/profile/README.md), the TodoMVC apps of the framework matrix, and a list of web platform tests. None of them is a page of the performance suite, so a published figure is what a page gets that nobody trained on.
 
-**Recording one**, on a host that runs the target's programs, from the commit it is for:
+**Recording one**, on a host that runs the target's programs, from the commit it is for, with the flags that the release tool gives the target's build ([`tools/release/targets.zig`](../tools/release/targets.zig) `zigArgs`):
 
 ```bash
 zig build record-profile -j2 -Dcpu=baseline -Dtarget=x86_64-linux-gnu.2.31 -- \
   --commit=$(git rev-parse HEAD) --out=/tmp/x86_64-linux.profile \
   --work=/dev/shm/crane-profile --frameworks-dir=$HOME/crane-frameworks
 ```
+
+On the pool one command does it for every target at once, each on a host of its system (an Intel Mac's program on an Apple silicon Mac, by Rosetta 2), and packs them: `tmp/remote/counted-profile.sh <worktree> <n>`. A busy host changes nothing in a profile, which counts how often and never how long.
 
 It builds the recording program (the release crane, each of whose blocks counts itself), runs the training pages in it, and writes the profile: a text, a line for each function that ran, with its name, the shape it had, and its counts. Names and shapes, never addresses: a function that a later commit changes is compiled without counts, and every other keeps its own, whatever moved around it.
 
@@ -313,7 +315,15 @@ zig fetch --save=counted_profile https://github.com/crane-casa/crane/releases/do
 
 An asset is never replaced: another profile is another number. A release is then rebuilt from its commit alone, byte for byte. A target that has its first profile joins `counted_targets` in `build.zig`.
 
-**When to record again.** Each release build says how much of the profile its program still has (`zig build check-counted-profile`, which fails below @LEAST@ percent).
+**When to record again: once a day, on the commit that the nightly builds.** The new package entry lands with the day's first merges. A release records one of its own, on its own commit, and pins that. A function that changed has lost its counts, and what the profile gives goes with them. Measured on x86-64 Linux over the whole performance suite, against the same program without a profile:
+
+| The profile is | Of its counts the program still has | Instructions |
+| :--- | ---: | ---: |
+| of the same tree | 100 % | 0.890 |
+| a day old, a dozen lanes' work | 91 % | 0.912 |
+| a week old | 41 % | 0.986 |
+
+Each release build writes how much of the profile its program still has beside it (`zig-out/bin/crane.counted`) and names the functions that weigh the most among those that lost their counts. Below 75 % it says so in capitals, and so do the daily performance check and the notes of a nightly built that way. It never stops a build, a merge or a nightly: an old profile costs speed and nothing else. `zig build check-counted-profile` is the same as a check: it fails below 75 %.
 
 ### The release notes
 
