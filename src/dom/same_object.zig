@@ -253,13 +253,21 @@ pub const KeptChild = struct {
         self.traced = true;
     }
 
+    /// The owner is going, and `release` or `releaseOwned` is next: the edge that `handOut` drew in `slot` ends. It dies with the
+    /// owner's wrapper where there is one, and this finds nothing. For an owner that no script has seen it waits for a wrapper,
+    /// and the engine holds the child strongly for that time: a parser that puts a track in a video has the element make its
+    /// list of text tracks, and each list outlived its element to the realm's end. Every owner's teardown calls this, whoever
+    /// hands its child out today, as an element's does for those in its rare data (node_rare_data.keptEndHandOut). Safe in any
+    /// teardown, the collector's included (engine.forgetTracedChild).
+    pub fn endHandOut(self: *const KeptChild, owner: *runtime.Instance, slot: engine.TracedSlot) void {
+        if (self.traced) engine.forgetTracedChild(owner, slot);
+    }
+
     /// The owner is going. `child`, if it is still the object the owner made,
     /// is severed from it (`sever`: its interface's deinit, which releases its
     /// state, so script that still holds it gets InvalidStateError, not an
     /// owner that is gone - or, for a shadow root, a step that only makes it
-    /// forget its host). The edge needs nothing: it goes with the owner's
-    /// wrapper - and this may run while the collector does, when no engine
-    /// call may (engine.forgetTracedChild). The wrapper cache frees the child
+    /// forget its host). The edge is `endHandOut`'s. The wrapper cache frees the child
     /// once its own wrapper is collected.
     pub fn release(self: *KeptChild, child: *runtime.Instance, sever: *const fn (*runtime.Instance) void) void {
         if (self.link) |link| if (link.isLive()) sever(child);

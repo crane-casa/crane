@@ -28,6 +28,8 @@ pub const construction_args = .{"sheet_record"};
 pub const InternalState = struct {
     /// Kept by value in this interface's own State (runtime.OwnState).
     pub const embedded_in_state = true;
+    /// Every sheet's wrapper has a place for that of its `cssRules`, CSSStyleSheet's attribute (codegen same_object_children.zig, `in_fields`).
+    pub const traced_fields: u8 = 1;
 
     /// Held, from the object's construction to its end.
     record: ?*dom.style.SheetRecord = null,
@@ -56,7 +58,7 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
 }
 
 fn recordOf(instance: *runtime.Instance) ?*dom.style.SheetRecord {
-    const internal = getInternal(instance) orelse return null;
+    const internal = Own.get(instance) orelse return null;
     return internal.record;
 }
 

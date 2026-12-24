@@ -79,7 +79,7 @@ pub fn get_serviceWorker(instance: *runtime.Instance) anyerror!*runtime.Instance
 ///
 /// Returns the CookieStore for this service worker's origin.
 pub fn get_cookieStore(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const internal = instance.getState(State).own._internal orelse return error.NotImplemented;
+    const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
     // A new object each call: the generated [SameObject] cache is the one
     // copy, made per miss (codegen same_object_children.zig). A second copy
     // here, never freed, kept an object whose first wrap failed until the

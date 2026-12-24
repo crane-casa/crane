@@ -3836,7 +3836,7 @@ fn convertValueAs(
 /// decoder would make each of those bytes a U+FFFD, so a string holding a
 /// surrogate code point is made from its UTF-16 instead - the decode
 /// value_operations.ownHandle does for the protocol's own copies. Every other
-/// string (ASCII, well-formed UTF-8) keeps String::NewFromUtf8. A new Global
+/// string (ASCII, well-formed UTF-8) is v8_String_NewFromUtf8's. A new Global
 /// the caller owns; null when V8 refuses it (longer than String::kMaxLength).
 pub fn newStringFromWtf8(isolate: *v8.Isolate, bytes: []const u8) ?*v8.Value {
     if (bytes.len == 0) return @ptrCast(v8.v8_String_Empty(isolate));
@@ -5275,6 +5275,11 @@ pub fn throwDOMExceptionFromContext(
     message: []const u8,
 ) void {
     log.debug("[throwDOMExceptionFromContext] name={s}\n", .{name});
+    if (@import("context_manager.zig").get(context)) |realm| if (realm.world == protocol_engine.main_world) if (makeException(isolate, realm, name, message)) |made| {
+        // Its wrapper is held by the engine from here.
+        v8.v8_Isolate_ThrowException(isolate, made.wrapper);
+        return;
+    };
     const exception = newDOMExceptionFromContext(isolate, context, name, message) orelse {
         log.debug("[throwDOMExceptionFromContext] fallback - no DOMException made\n", .{});
         throwDOMExceptionFallback(isolate, name, message);
@@ -5284,44 +5289,59 @@ pub fn throwDOMExceptionFromContext(
     v8.v8_Isolate_ThrowException(isolate, exception);
 }
 
+/// What `makeException` made. BORROWED, the wrapper of its realm's cache,
+/// which holds it as weakly as any: whoever asked for the exception hands it
+/// on or keeps it before anything else is made.
+pub const MadeException = struct { instance: *runtime.Instance, wrapper: *v8.Value };
+
+/// A new DOMException of `realm` named `name` with `message`, and its wrapper
+/// with the stack there is now: WebIDL "create a DOMException", as Blink's
+/// V8ThrowDOMException::CreateOrEmpty and AttachStackProperty. Null, with
+/// nothing made, where the realm has no wrapper to give. (An isolated world's
+/// realm has its exceptions from its own constructor, but for a
+/// QuotaExceededError: `newDOMExceptionFromContext`.)
+///
+/// Made as any object of the browser's is, with no constructor called: an
+/// object of the page's own realm needs no call into script's, whose two
+/// strings are made to be read again (GitHub #928).
+///
 /// WebIDL 2.8.3 "Predefined DOMException derived interfaces": a
 /// QuotaExceededError is an instance of the QuotaExceededError interface
 /// (with `quota` and `requested`, here both null) - not a DOMException that is
-/// merely named so. A new one in `context`'s realm, made by its constructor
-/// (interfaces.QuotaExceededError.call_constructor, whose steps 1-2 initialize
-/// the DOMException base through the DOMException-owned hook,
-/// src/dom/dom_exceptions.zig), as its wrapper: an OWNED Global. Null when the
-/// realm is not one the engine hosts or the constructor fails.
-fn newQuotaExceededError(isolate: *v8.Isolate, context: *v8.Context, message: []const u8) ?*v8.Value {
+/// merely named so. Its constructor's steps 1-2 initialize the DOMException
+/// base through the DOMException-owned hook, src/dom/dom_exceptions.zig.
+pub fn makeException(isolate: *v8.Isolate, realm: runtime.Context, name: []const u8, message: []const u8) ?MadeException {
     const interfaces = @import("interfaces");
-    const QuotaExceededError = interfaces.QuotaExceededError;
-    const realm = @import("context_manager.zig").get(context) orelse return null;
-    const params = zig017ParamsOf(@typeInfo(@TypeOf(QuotaExceededError.call_constructor)).@"fn");
-    const Message = params[1].type.?;
-    const Options = params[2].type.?;
-    const instance = QuotaExceededError.call_constructor(realm, Message.passed(runtime.DOMString.initInterned(message)), Options.notPassed()) catch return null;
-    return newExceptionObject(isolate, context, instance);
-}
-
-/// `instance`, an exception just made in the realm of `context`, as its
-/// wrapper with the stack there is now: an OWNED Global. Null when it has none
-/// to give, and then the exception is gone.
-fn newExceptionObject(isolate: *v8.Isolate, context: *v8.Context, instance: *runtime.Instance) ?*v8.Value {
-    v8.v8_Context_Enter(context);
-    defer v8.v8_Context_Exit(context);
-    // A wrap its cache could not record left the exception unwrapped: it is
-    // ours to free, as a failed construction is (lane traceerr1) - left, it
-    // was owned by nothing.
-    const wrapper = instanceToV8Checked(isolate, instance) catch {
+    const context: *v8.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return null));
+    const instance = if (isQuotaExceededError(name)) derived: {
+        const params = zig017ParamsOf(@typeInfo(@TypeOf(interfaces.QuotaExceededError.call_constructor)).@"fn");
+        const Message = params[1].type.?;
+        const Options = params[2].type.?;
+        break :derived interfaces.QuotaExceededError.call_constructor(realm, Message.passed(runtime.DOMString.initInterned(message)), Options.notPassed()) catch return null;
+    } else plain: {
+        const made = interfaces.DOMException.init(realm.allocator, realm) catch return null;
+        @import("dom").dom_exceptions.initialize(made, name, message) catch {
+            runtime.gc.releaseFailedConstruction(made);
+            return null;
+        };
+        break :plain made;
+    };
+    const wrapper = plainWrapper(isolate, instance) orelse first: {
+        // The first of its interface in the realm, whose prepared object is
+        // made with it.
+        v8.v8_Context_Enter(context);
+        defer v8.v8_Context_Exit(context);
+        // A wrap its cache could not record left the exception unwrapped: it
+        // is ours to free, as a failed construction is (lane traceerr1) -
+        // left, it was owned by nothing. So is one of a realm that wraps
+        // nothing any more.
+        const made = instanceToV8Checked(isolate, instance) catch null;
+        if (made) |wrapper| if (!v8.v8_Value_IsUndefined(wrapper)) break :first wrapper;
         runtime.gc.releaseFailedConstruction(instance);
         return null;
     };
-    if (v8.v8_Value_IsUndefined(wrapper)) return null;
-    // Held before the stack is made, which allocates.
-    const exception = v8.v8_Global_Clone(wrapper);
-    // Blink: V8ThrowDOMException::CreateOrEmpty and AttachStackProperty.
-    interface_mod.captureDOMExceptionStack(@ptrCast(exception), isolate, context);
-    return exception;
+    v8.v8_PlatformWrapper_CaptureStack(isolate, context, wrapper);
+    return .{ .instance = instance, .wrapper = wrapper };
 }
 
 /// WebIDL (whatwg/webidl#1421, 2024): a DOMException has an [[ErrorData]]
@@ -5341,11 +5361,10 @@ fn isQuotaExceededError(name: []const u8) bool {
     return std.mem.eql(u8, name, "QuotaExceededError");
 }
 
-/// A new DOMException named `name` with `message`, made by `context`'s
-/// DOMException constructor - the value an algorithm rejects a promise with,
-/// or stores as an abort reason, where throwDOMExceptionFromContext throws it.
-/// Owned; null if `context` is no realm the engine hosts (below) or V8
-/// refused (the constructor threw).
+/// A new DOMException named `name` with `message`, of `context`'s realm
+/// (`makeException`) - the value an algorithm rejects a promise with, where
+/// throwDOMExceptionFromContext throws it. Owned; null if `context` is no
+/// realm the engine hosts (below) or V8 refused.
 ///
 /// WebIDL "create a DOMException" in a realm uses that realm's interface
 /// object, never a property of its global: script may have replaced or
@@ -5361,7 +5380,7 @@ fn isQuotaExceededError(name: []const u8) bool {
 /// every path that makes the interface object takes).
 ///
 /// Only in a realm the engine hosts - a context with its record in the
-/// context manager, as newQuotaExceededError requires - and null in any
+/// context manager - and null in any
 /// other context: Blink's V8ThrowDOMException::CreateOrEmpty wraps in
 /// ScriptState::ForCurrentRealm, which exists only for a context Blink made
 /// (its V8PerContextData). A bare context has no WebIDL realm, so no
@@ -5381,21 +5400,10 @@ pub fn newDOMExceptionFromContext(
     message: []const u8,
 ) ?*v8.Value {
     const realm = @import("context_manager.zig").get(context) orelse return null;
+    // An isolated world's is made the way its scripts make theirs.
+    if (realm.world == protocol_engine.main_world) return v8.v8_Global_Clone((makeException(isolate, realm, name, message) orelse return null).wrapper);
     // The derived interface (WebIDL 2.8.3), not a DOMException named so.
-    if (isQuotaExceededError(name)) {
-        if (newQuotaExceededError(isolate, context, message)) |exception| return exception;
-    }
-    // Made as the binding's constructor makes one, but for the constructor: an
-    // object of the page's own realm needs no call into script's, whose two
-    // strings are made to be read again (GitHub #928). An isolated world's
-    // is made the way its scripts make theirs.
-    if (realm.world == protocol_engine.main_world) {
-        const DOMException = @import("interfaces").DOMException;
-        const params = zig017ParamsOf(@typeInfo(@TypeOf(DOMException.call_constructor)).@"fn");
-        const Text = params[1].type.?;
-        const instance = DOMException.call_constructor(realm, Text.passed(runtime.DOMString.initInterned(message)), Text.passed(runtime.DOMString.initInterned(name))) catch return null;
-        return newExceptionObject(isolate, context, instance);
-    }
+    if (isQuotaExceededError(name)) if (makeException(isolate, realm, name, message)) |made| return v8.v8_Global_Clone(made.wrapper);
     const ctor = interface_mod.V8Interface(@import("interfaces").DOMException).materializeInterfaceObject(isolate, context, "DOMException") orelse return null;
     defer v8.v8_Function_Dispose(ctor);
 
@@ -5523,8 +5531,6 @@ pub fn throwWebIDLErrorFromContextFor(
         throwRangeError(isolate, "The encoding label provided is a replacement encoding.");
     } else if (std.mem.eql(u8, error_name, "DecodingError")) {
         throwTypeErrorFromContext(isolate, context, "The encoded data was not valid.");
-    } else if (std.mem.eql(u8, error_name, "NotImplemented")) {
-        throwDOMException(isolate, "NotSupportedError", "This feature is not yet implemented");
     } else {
         throwError(isolate, error_name);
     }

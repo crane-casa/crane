@@ -53,9 +53,7 @@ pub const PseudoElementSelector = parser.PseudoElementSelector;
 pub const Specificity = parser.Specificity;
 pub const BacktrackingInfo = parser.BacktrackingInfo;
 
-// Re-export ancestor hashes from infra for convenience
 const infra = @import("infra");
-pub const AncestorHashes = infra.AncestorHashes;
 pub const AncestorBloomFilter = infra.AncestorBloomFilter;
 
 pub const cache = @import("cache.zig");

@@ -3,7 +3,8 @@
 //!
 //! - It engages: of a page's fragments the first alone is built by the steps, whatever was done to the ones before.
 //! - Each is a new, empty fragment of its own document, in every figure an element of it is in, whatever became of the others.
-//! - A template's contents and a shadow root are other nodes, and leave no trace in it.
+//! - A template's contents and a shadow root are other nodes, and leave no trace in it. The contents are made so too, in the inert
+//!   document that they are in.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -52,6 +53,52 @@ fn madeLikeTheLast() !void {
 
 test "the steps build a document's first fragment, and the others are made like it" {
     try h.onFreshThread(madeLikeTheLast);
+}
+
+fn contentsLikeTheLast() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    var counts: dom.work_counts.Counts = .{};
+    const counting = dom.work_counts.overrideForTest(&counts);
+    defer counting.restore();
+    // The inert document of the page's templates makes its first by the steps, whichever template asks, and none for one that is empty.
+    try page.run("globalThis.kept = []; for (let i = 0; i < 40; i++) { const t = document.createElement('template'); if (i % 3) kept.push(t.content); else kept.push(t); }");
+    try testing.expectEqual(@as(u64, 1), counts.built_by_steps);
+    // Contents of contents are in the same document. A document of another page's kind has an inert one of its own.
+    try page.run("kept[1].append(document.createElement('template')); kept[1].firstChild.content.append('x');");
+    try testing.expectEqual(@as(u64, 1), counts.built_by_steps);
+    try page.run("globalThis.other = document.implementation.createHTMLDocument(''); for (let i = 0; i < 5; i++) other.createElement('template').content;");
+    try testing.expectEqual(@as(u64, 2), counts.built_by_steps);
+    try expectNone(page,
+        \\(() => {
+        \\  const wrong = [], inert = kept[1].ownerDocument;
+        \\  const say = (what, got, wanted) => { if (got !== wanted) wrong.push(what + ': ' + got); };
+        \\  const made = []; for (let i = 0; i < 30; i++) { const t = document.createElement('template'), c = t.content; made.push(c);
+        \\    say('kind', [c.nodeType, c.childNodes.length, c.parentNode, c.isConnected, c.textContent].join(), '11,0,,false,'); say('document', c.ownerDocument === inert && inert !== document && inert.defaultView === null, true); say('the same', t.content === c, true);
+        \\    if (i % 2) t.innerHTML = '<p>' + i + '</p>'; say('filled', c.textContent, i % 2 ? String(i) : ''); let threw = ''; try { c.append(t); } catch (e) { threw = e.name; } say('its own template', threw, 'HierarchyRequestError');
+        \\    const free = inert.createDocumentFragment(); free.append(t); say('another fragment of that document', free.firstChild === t, true); }
+        \\  say('each its own', new Set(made).size, 30);
+        \\  // What outlives its template is a fragment like any other.
+        \\  TestUtils.gc(); say('after their templates', made.every((c, i) => c.textContent === (i % 2 ? String(i) : '') && c.ownerDocument === inert), true);
+        \\  const again = document.createElement('template'); again.content.append(...made); say('put together', again.content.childNodes.length, 15);
+        \\  return wrong.length ? wrong.slice(0, 5).join('; ') : 'none';
+        \\})()
+    );
+    try dom.refcount.verifyTree(try page.node("globalThis.t = document.createElement('template'); t.content.append('x', document.createElement('b')); t"));
+    // The page's documents and their figures are as they were once all of it has gone.
+    try page.run("kept.length = 0; globalThis.t = null;");
+    try settle(page);
+    const scope = h.runtime.BrowserScope.ofInstance((try page.node("document")).instance());
+    const nodes = dom.instance_bridge.entryCount(scope);
+    const held = scope.dom_memory.held();
+    try page.run("for (let i = 0; i < 300; i++) { const t = document.createElement('template'); t.content; if (i % 5 === 0) t.content.append('x'); if (i % 7 === 0) globalThis.last = t.content; if (i % 11 === 0) t.innerHTML = '<template><p>x</p></template>'; } globalThis.last = null;");
+    try settle(page);
+    try testing.expectEqual(nodes, dom.instance_bridge.entryCount(scope));
+    try testing.expectEqual(held, scope.dom_memory.held());
+}
+
+test "the contents of a page's templates are made as the first of them were, each the contents of its own" {
+    try h.onFreshThread(contentsLikeTheLast);
 }
 
 const checks =

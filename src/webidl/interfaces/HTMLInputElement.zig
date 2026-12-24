@@ -1233,6 +1233,10 @@ pub const HTMLInputElement = struct {
         return try HTMLInputElementImpl.get_validationMessage(instance);
     }
 
+    pub const kept_labels = HTMLInputElementImpl.kept_labels;
+
+    pub const kept_none_labels = HTMLInputElementImpl.kept_none_labels;
+
     pub fn get_labels(instance: *runtime.Instance) anyerror!?*runtime.Instance {
         if (comptime !implemented.get_labels) @compileError("HTMLInputElementImpl declares no get_labels: HTMLInputElement.labels is not implemented");
         return try HTMLInputElementImpl.get_labels(instance);
@@ -1639,8 +1643,8 @@ pub const HTMLInputElement = struct {
         .set_selectionEnd = @hasDecl(HTMLInputElementImpl, "set_selectionEnd"),
         .get_selectionDirection = @hasDecl(HTMLInputElementImpl, "get_selectionDirection"),
         .set_selectionDirection = @hasDecl(HTMLInputElementImpl, "set_selectionDirection"),
-        .get_webkitdirectory = false, // HTMLInputElementImpl.get_webkitdirectory is a NotImplemented stub
-        .set_webkitdirectory = false, // HTMLInputElementImpl.set_webkitdirectory is a NotImplemented stub
+        .get_webkitdirectory = @hasDecl(HTMLInputElementImpl, "get_webkitdirectory"),
+        .set_webkitdirectory = @hasDecl(HTMLInputElementImpl, "set_webkitdirectory"),
         .get_webkitEntries = false, // HTMLInputElementImpl.get_webkitEntries is a NotImplemented stub
         .get_capture = @hasDecl(HTMLInputElementImpl, "get_capture"),
         .set_capture = @hasDecl(HTMLInputElementImpl, "set_capture"),
@@ -1666,5 +1670,14 @@ pub const HTMLInputElement = struct {
         .call_select = @hasDecl(HTMLInputElementImpl, "call_select"),
         .call_showPicker = @hasDecl(HTMLInputElementImpl, "call_showPicker"),
         .call_constructor = @hasDecl(HTMLInputElementImpl, "call_constructor"),
+    };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_labels", "NodeList", "own_list_object", "", 11 },
     };
 };

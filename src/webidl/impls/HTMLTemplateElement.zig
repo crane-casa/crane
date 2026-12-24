@@ -54,18 +54,18 @@ fn madeContents(instance: *runtime.Instance) ?*runtime.Instance {
 /// contents are a second node, in a second document.
 fn establishContents(instance: *runtime.Instance) !*runtime.Instance {
     // HTML 4.12.3, establishing template contents, steps 1–3.
-    const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return error.InvalidStateError;
-    const owner = try dom.template_contents.ownerDocument(document);
-    // Born with its document, but where somebody is told of each new node.
-    const born = dom.node_copy.newUnplaced(interfaces.DocumentFragment, dom.node_base.ofState(owner.state), owner.ctx, .{});
-    const content = if (born) |node| node.instance() else try interfaces.Document.call_createDocumentFragment(owner);
+    const template = dom.node_base.ofState(instance.state);
+    const document = if (template.documentIsLive()) template.documentBase() else null;
+    const contents = (if (document) |node| dom.prepared_elements.makeContents(node) else null) orelse
+        try firstContents((try interfaces.Node.get_ownerDocument(instance)) orelse return error.InvalidStateError);
+    const content = contents.instance();
     errdefer dom.node_creation.destroyUninserted(content);
     const internal = Registry.get(instance) orelse made: {
         const own = try Registry.create(instance);
         own.* = .{};
         break :made own;
     };
-    try dom.template_contents.setHost(content, instance);
+    try dom.template_contents.setHost(contents, template);
     internal.content = content;
     internal.content_generation = runtime.SlabAllocator.generationOf(content);
     // The fragment is this template's natively: while the template lives,
@@ -80,6 +80,17 @@ fn establishContents(instance: *runtime.Instance) !*runtime.Instance {
     // template's own tree - parsed, untouched and dropped, it held itself
     // until its page ended (lane parse2).
     return content;
+}
+
+/// A fragment in the inert document that `document` has for templates' contents, made by the steps, as that one's first is, and each one
+/// where somebody is told of every new node: the others are made as it was (dom.prepared_elements).
+noinline fn firstContents(document: *runtime.Instance) !*dom.NodeBase {
+    const owner = try dom.template_contents.ownerDocument(document);
+    const inert = dom.node_base.ofState(owner.state);
+    const born = dom.node_copy.newIn(interfaces.DocumentFragment, inert, .{}) orelse
+        return dom.node_base.ofState((try interfaces.Document.call_createDocumentFragment(owner)).state);
+    dom.prepared_elements.learnFragment(inert, born);
+    return born;
 }
 
 /// HTML 4.12.3: "The cloning steps for template elements given node, copy, and subtree are: 1. If subtree is false, then return.

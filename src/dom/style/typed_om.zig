@@ -865,7 +865,7 @@ pub const PropertyMap = struct {
     pub fn block(self: *const PropertyMap) !?*Block {
         return switch (self.kind) {
             .computed => null,
-            .rule => if (self.rule) |rule| rule.block() else null,
+            .rule => if (self.rule) |rule| try rule.block() else null,
             .inline_style => if (self.owner.get()) |owner| inline_style.blockOf(owner) else null,
         };
     }
@@ -908,7 +908,7 @@ pub const PropertyMap = struct {
             .computed => return error.NoModificationAllowedError,
             .rule => {
                 const rule = self.rule orelse return null;
-                return .{ .block = rule.block() orelse return null, .of = .{ .rule = rule } };
+                return .{ .block = try rule.block() orelse return null, .of = .{ .rule = rule } };
             },
             .inline_style => {
                 const edit = try inline_style.Edit.begin(self.owner.get() orelse return null) orelse return null;

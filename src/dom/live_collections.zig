@@ -20,6 +20,7 @@ const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
 const kept_lists = @import("kept_lists.zig");
+const NameAnswers = @import("name_answers.zig").NameAnswers;
 
 /// A document version covers tree, attribute and character data mutations,
 /// adoption included, and the form association changes that are not
@@ -139,6 +140,11 @@ pub const LinkList = struct {
         self.* = .{ .kept = .{ .many = many.ptr }, .len = count, .room = @intCast(room) };
     }
 
+    /// The last one first.
+    pub fn reverse(self: *LinkList) void {
+        std.mem.reverse(Link, if (self.room == most_few) self.kept.few[0..self.len] else self.kept.many[0..self.len]);
+    }
+
     /// No element: the array stays.
     pub fn clear(self: *LinkList) void {
         self.len = 0;
@@ -230,6 +236,49 @@ pub const Seen = struct {
             .tree => treeVersion(self.document.instance),
             .forms => formsVersion(self.document.instance),
         } == self.version;
+    }
+};
+
+/// What a list found of its elements, and for which state of its root's tree. It is in the collection's own State; and of a list that has no
+/// instance (codegen's held_results.zig, "Kept objects") in the rare data of the element that the list is of (node_rare_data's `found_list`).
+pub const Found = struct {
+    /// The state of the root's document that `elements` were found in.
+    seen: Seen = .{},
+    /// By link: what was found stands across reads (`Link.get`).
+    elements: LinkList = .{},
+    /// Where script's names were found among `elements`.
+    answers: NameAnswers = .{},
+    /// Debug: how many reads what was found has answered, of which some look again (`isChecked`).
+    reads: if (builtin.mode == .debug) u32 else void = if (builtin.mode == .debug) 0 else {},
+
+    /// Debug: whether the read that `elements` answers now is one that looks for them again, to see that they stand: the first, the
+    /// second, the fourth and so on. A look allocates, and that is dear in a test (the allocator keeps where each block was asked for).
+    pub fn isChecked(self: *Found) bool {
+        self.reads +%= 1;
+        return std.math.isPowerOfTwo(self.reads);
+    }
+
+    pub fn deinit(self: *Found, allocator: std.mem.Allocator) void {
+        self.elements.deinit(allocator);
+        self.answers.deinit(allocator);
+    }
+
+    /// What was found stands no longer. The memory of it stays.
+    pub fn clear(self: *Found) void {
+        self.seen = .{};
+        self.elements.clear();
+        self.answers.end();
+        if (builtin.mode == .debug) self.reads = 0;
+    }
+
+    /// The bytes of the array that more than a few elements are in.
+    pub fn outsideBytes(self: *const Found) usize {
+        return self.elements.outsideBytes();
+    }
+
+    /// Whether nothing of it is in a block of its own.
+    pub fn isInPlace(self: *const Found) bool {
+        return self.outsideBytes() == 0 and self.answers.table == null;
     }
 };
 

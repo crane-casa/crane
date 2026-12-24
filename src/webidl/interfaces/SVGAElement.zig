@@ -451,7 +451,7 @@ pub const SVGAElement = struct {
         // [SameObject] - Return cached instance
         if (kept_target(state)) |cached| return cached;
         const value = try SVGAElementImpl.get_target(instance);
-        try @import("dom").same_object_cache.made(instance, value, "target", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "target", .per_miss);
         state.own.cached_target = value;
         state.own.cached_target_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -550,7 +550,7 @@ pub const SVGAElement = struct {
         // [SameObject] - Return cached instance
         if (kept_href(state)) |cached| return cached;
         const value = try mixins.SVGURIReference.get_href(instance);
-        try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "href", .per_miss);
         state.own.cached_href = value;
         state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -691,6 +691,6 @@ pub const SVGAElement = struct {
     /// where the getter itself keeps the object it makes, and the number of
     /// the object's kind.
     pub const kept_objects = .{
-        .{ "get_relList", "DOMTokenList", "rel_list_object", "", 5 },
+        .{ "get_relList", "DOMTokenList", "own_list_object", "", 5 },
     };
 };

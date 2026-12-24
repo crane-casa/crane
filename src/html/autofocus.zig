@@ -71,7 +71,7 @@ pub fn flush(top_document: *runtime.Instance) void {
         const target = if (focus.isFocusableArea(element)) element else focus.getFocusableArea(element, .other) orelse continue;
         // Step 5.11: set the flag before script can insert another candidate.
         state.complete();
-        focus.focusingSteps(target, null, .other);
+        focus.focusInView(target, null, .other);
         return; // Never read Document state after invoking script.
     }
 }

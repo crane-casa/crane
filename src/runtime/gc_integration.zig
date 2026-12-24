@@ -361,7 +361,8 @@ pub const DeferredTeardown = struct {
     /// Totals for tests and diagnostics.
     queued_total: usize = 0,
     freed_total: usize = 0,
-    /// Of `freed_total`, the nodes `runFreshTrees` freed inside callbacks.
+    /// Nodes freed at a return into a callback's script: by `runFreshTrees`, which are in `freed_total` too, or with the last
+    /// reference to them (dom.refcount_teardown.releaseDead).
     freed_in_callbacks: usize = 0,
     probe: if (builtin.is_test) TeardownProbe else void = if (builtin.is_test) .{} else {}, // a test build's counts and hook (TeardownProbe); void in any other
     /// Nodes a slice frees at most.
@@ -590,6 +591,10 @@ pub const DeferredTeardown = struct {
         /// Null: an adapter with no whole drain, whose owed finalizers run a
         /// slice at a time as any collection's.
         run_all: ?*const fn (data: ?*anyopaque) bool = null,
+        /// The releases of node wrappers that `run` left for another step of
+        /// it (runtime.lifetime.LetGo.waits) are wanted now: owe them to the next
+        /// binding exit (`Owed.finalizers`). Null: an adapter that leaves none.
+        owe_releases: ?*const fn (data: ?*anyopaque) void = null,
         data: ?*anyopaque,
 
         pub const Fresh = struct {
@@ -1140,8 +1145,10 @@ pub const DeferredTeardown = struct {
                 .goes_on = true,
                 .leaves_some = true,
             });
-            self.last_held -= @intCast(ended);
+            self.last_held -= @intCast(ended.count);
             if (self.last_held == 0) return;
+            // As many trees went as may in one go inside a callback.
+            if (ended.waits) continue;
             // One whose end does more than count goes by itself.
             self.last_held -= 1;
             lifetime.wrapperReleased(self.last_holds[self.last_held].target);
@@ -1152,6 +1159,14 @@ pub const DeferredTeardown = struct {
     /// that callback's own script, where the queue frees such trees (`runFreshTrees`).
     pub fn freesInCallback(self: *const DeferredTeardown) bool {
         return self.algorithm_depth != 0 and self.algorithm_depth == self.callback.depth and !self.slicing and !self.closed;
+    }
+
+    /// The least generation of an object of `slab`'s that was made inside the innermost callback on the stack, after every native
+    /// frame below it was suspended (`madeInCallback`); above any object's where that is not known.
+    pub fn firstOfCallback(self: *const DeferredTeardown, slab: *const SlabAllocator) u64 {
+        const callback = &self.callback;
+        const known = callback.entry_generation != 0 and callback.active != 0 and callback.serial != std.math.maxInt(u32) and slab == callback.entry_slab;
+        return if (known) callback.entry_generation else std.math.maxInt(u64);
     }
 
     /// Whether `instance`, whose generation is `generation`, was made inside the innermost callback on the stack, after every
@@ -1322,6 +1337,14 @@ pub const DeferredTeardown = struct {
         if (run(steps.data)) self.owed.report = false;
     }
 
+    /// The next binding exit lets go of another step of what the agent's
+    /// collections found dead (`FinalizerSteps.owe_releases`): the page used
+    /// up the storage the last one left, or made as much again.
+    pub fn oweReleases(self: *DeferredTeardown) void {
+        const steps = self.finalizer_steps orelse return;
+        if (steps.owe_releases) |owe| owe(steps.data);
+    }
+
     /// More bytes of small dead trees wait than `small_floor`.
     fn smallTreesWait(self: *const DeferredTeardown) bool {
         return self.small_waiting > small_floor;
@@ -1339,10 +1362,11 @@ pub const DeferredTeardown = struct {
     }
 
     /// Past the byte bound (`dying_floor`): more of the agent's DOM memory
-    /// decided dead and not yet freed than `max(dying_floor, live)`.
+    /// decided dead and not yet freed than `max(dying_floor, live)`. Not what
+    /// a collection predicted dead, which no item here is for yet.
     fn overDyingBound(self: *const DeferredTeardown) bool {
         const memory = self.memory orelse return false;
-        return memory.dying > @max(dying_floor, memory.live);
+        return memory.dying - memory.predicted > @max(dying_floor, memory.live);
     }
 
     /// Whether `item`'s whole tree was made inside the innermost callback on
@@ -1778,6 +1802,12 @@ pub const ExternalMemory = struct {
     /// left of THAT tree's share of `dying`, which a free pays down first.
     /// 0 outside one.
     paying: usize = 0,
+    /// What was counted and not yet freed (`held`) when the last step of the
+    /// releases of a collection's dead was over and the rest waited
+    /// (runtime.lifetime.LetGo.waits; dom.refcount_teardown.releaseDead): what is
+    /// more now the page made since. Null before the first. It says nothing
+    /// once none waits any more, which who is asked for a step knows.
+    step_held: ?usize = null,
     /// `told` has left the window around what the engine was last told
     /// (`low`..`high`, `report_step` either side): the adapter's next safe
     /// point tells it. Set here, where the figure moves - once per node made
@@ -2005,6 +2035,36 @@ pub const ExternalMemory = struct {
         return moved;
     }
 
+    /// What dies with wrappers that a collection found dead and whose
+    /// references wait for another step (`step_held`) holds about `bytes`:
+    /// `predictDead` for what no collection's end of marking predicted. A
+    /// young collection does not, for no limit of the engine's is computed as
+    /// it ends; but the figure is told to it as the steps go on.
+    pub fn foretell(self: *ExternalMemory, bytes: usize) void {
+        self.checkThread();
+        const moved = @min(bytes, self.live);
+        self.live -= moved;
+        self.dying += moved;
+        self.predicted += moved;
+        self.checkFall();
+    }
+
+    /// How much was made since the last step, and is not freed yet.
+    pub fn madeSinceStep(self: *const ExternalMemory) usize {
+        return self.held() -| (self.step_held orelse return 0);
+    }
+
+    /// The least a step frees (dom.refcount_teardown.releaseDead, which has
+    /// the counts it was chosen by).
+    pub const step_bytes: usize = 2 * 1024 * 1024;
+    /// How much a page makes until it is asked for the next step, of the nodes
+    /// that the engine is told of as they are made: those of trees. (Of nodes
+    /// made one by one, which wait to be told (`made`), the storage that the
+    /// last step left says it: runtime.DeadStorage.Busy.wakes.) A quarter of
+    /// what a step frees, so that what waits is gone before it is out of the
+    /// cache, and long before the next collection.
+    pub const step_due: usize = step_bytes / 4;
+
     /// The references of every wrapper a collection found dead are released
     /// (the adapter's drain emptied its list; or the agent ended): each
     /// tree that died with them has been queued and took its bytes out of
@@ -2056,7 +2116,10 @@ pub const ExternalMemory = struct {
 
     fn becomeDue(self: *ExternalMemory) void {
         self.due = true;
-        if (self.queue) |queue| queue.oweReport();
+        const queue = self.queue orelse return;
+        queue.oweReport();
+        // For nodes made one by one the storage does (runtime.DeadStorage.Busy.wakes).
+        if (self.madeSinceStep() >= step_due) queue.oweReleases();
     }
 
     /// The adapter told its engine `bytes`: the window moves around it.

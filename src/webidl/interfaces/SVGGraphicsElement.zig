@@ -386,7 +386,7 @@ pub const SVGGraphicsElement = struct {
         // [SameObject] - Return cached instance
         if (kept_transform(state)) |cached| return cached;
         const value = try SVGGraphicsElementImpl.get_transform(instance);
-        try @import("dom").same_object_cache.made(instance, value, "transform", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "transform", .per_miss);
         state.own.cached_transform = value;
         state.own.cached_transform_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -403,7 +403,7 @@ pub const SVGGraphicsElement = struct {
         // [SameObject] - Return cached instance
         if (kept_requiredExtensions(state)) |cached| return cached;
         const value = try mixins.SVGTests.get_requiredExtensions(instance);
-        try @import("dom").same_object_cache.made(instance, value, "requiredExtensions", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "requiredExtensions", .per_miss);
         state.own.cached_requiredExtensions = value;
         state.own.cached_requiredExtensions_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -420,7 +420,7 @@ pub const SVGGraphicsElement = struct {
         // [SameObject] - Return cached instance
         if (kept_systemLanguage(state)) |cached| return cached;
         const value = try mixins.SVGTests.get_systemLanguage(instance);
-        try @import("dom").same_object_cache.made(instance, value, "systemLanguage", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "systemLanguage", .per_miss);
         state.own.cached_systemLanguage = value;
         state.own.cached_systemLanguage_generation = runtime.SlabAllocator.generationOf(value);
         return value;

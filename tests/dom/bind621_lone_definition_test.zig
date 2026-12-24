@@ -14,7 +14,7 @@ const Holder = rare_data.Holder;
 
 /// Whether `field` is another whose value is the holder's word while it is alone: a hold, a listener list or a list of registered observers.
 fn isWord(comptime field: rare_data.Field) bool {
-    return comptime field == .event_listeners or field == .registered_observers or std.mem.findScalar(rare_data.Field, &rare_data.object_holds, field) != null;
+    return comptime field == .event_listeners or field == .registered_observers or std.mem.findScalar(rare_data.Field, &rare_data.lone_holds, field) != null;
 }
 
 test "a custom element's definition is the holder's word while it is alone, and the block's from the first other field on" {

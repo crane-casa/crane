@@ -51,6 +51,32 @@ pub const TimerHandler = union(enum) {
     }
 };
 
+/// The objects that the mixin's attributes answer with, each the global's own
+/// for its life. None has a default: a member that the mixin has is on each
+/// kind of global (GitHub #222).
+pub const Objects = struct {
+    pub const Steps = *const fn (global: *runtime.Instance) anyerror!*runtime.Instance;
+
+    /// The global's IDBFactory.
+    indexed_db: Steps,
+    /// The global's CacheStorage.
+    caches: Steps,
+    /// The global's Performance.
+    performance: Steps,
+    /// The global's Crypto, retained as a traced child of this global.
+    crypto: Steps,
+    /// The global's trusted type policy factory (Trusted Types 4.1), retained
+    /// as a traced child of this global.
+    trusted_types: Steps,
+
+    /// For a global that a test makes and asks for none of them.
+    pub const none: Objects = .{ .indexed_db = &absent, .caches = &absent, .performance = &absent, .crypto = &absent, .trusted_types = &absent };
+
+    fn absent(_: *runtime.Instance) anyerror!*runtime.Instance {
+        return error.InvalidStateError;
+    }
+};
+
 /// One kind of global's answers. Each getter is handed a global `owns`
 /// accepted.
 pub const Settings = struct {
@@ -72,21 +98,12 @@ pub const Settings = struct {
     associated_document: ?*const fn (global: *runtime.Instance) ?*runtime.Instance = null,
     /// The settings object's cross-origin isolated capability.
     cross_origin_isolated: *const fn (global: *runtime.Instance) bool,
-    /// The global's IDBFactory; null where this kind of global has none yet.
-    indexed_db: ?*const fn (global: *runtime.Instance) anyerror!*runtime.Instance = null,
-    /// The global's CacheStorage; null where this kind of global has none yet.
-    caches: ?*const fn (global: *runtime.Instance) anyerror!*runtime.Instance = null,
-    /// The global's Performance; null where this kind of global has none yet.
-    performance: ?*const fn (global: *runtime.Instance) anyerror!*runtime.Instance = null,
+    /// The objects of the mixin's attributes.
+    objects: Objects,
     /// The settings object's time origin (HR-Time), as the global recorded
     /// it when it was made: a monotonic moment in nanoseconds, not yet
     /// coarsened. Null where this kind of global records none.
     time_origin: ?*const fn (global: *runtime.Instance) ?i64 = null,
-    /// The global's Crypto, retained as a traced child of this global.
-    crypto: ?*const fn (global: *runtime.Instance) anyerror!*runtime.Instance = null,
-    /// The global's trusted type policy factory (Trusted Types 4.1), retained
-    /// as a traced child of this global.
-    trusted_types: ?*const fn (global: *runtime.Instance) anyerror!*runtime.Instance = null,
     /// The user agent's cookie jar, as the global's settings object reaches
     /// it - null where there is none (a global no Browser made).
     cookie_jar: ?*const fn (global: *runtime.Instance) ?*cookiestore.CookieJar = null,
@@ -533,8 +550,8 @@ test "kinds that share an owns check: the first installed answers, as a Debug bu
         }
     };
     const global = &Test.owned;
-    install(.{ .owns = &Test.owns, .origin = &testOrigin, .is_secure_context = &testFalse, .cross_origin_isolated = &testFalse });
-    install(.{ .owns = &Test.owns, .origin = &testOrigin, .is_secure_context = &testTrue, .cross_origin_isolated = &testFalse });
+    install(.{ .owns = &Test.owns, .origin = &testOrigin, .is_secure_context = &testFalse, .cross_origin_isolated = &testFalse, .objects = .none });
+    install(.{ .owns = &Test.owns, .origin = &testOrigin, .is_secure_context = &testTrue, .cross_origin_isolated = &testFalse, .objects = .none });
     const settings = of(global) orelse return error.TestExpectedSettings;
     try std.testing.expect(!settings.is_secure_context(global));
 }
@@ -553,7 +570,7 @@ test "a global no kind owns has no settings, and a kind installs once" {
     const global = &Test.owned;
     try std.testing.expect(of(global) == null);
 
-    const settings: Settings = .{ .owns = &Test.owns, .origin = &testOrigin, .is_secure_context = &testFalse, .cross_origin_isolated = &testFalse };
+    const settings: Settings = .{ .owns = &Test.owns, .origin = &testOrigin, .is_secure_context = &testFalse, .cross_origin_isolated = &testFalse, .objects = .none };
     install(settings);
     install(settings);
     try std.testing.expect(of(global) != null);

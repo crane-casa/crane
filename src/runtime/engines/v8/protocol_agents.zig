@@ -190,9 +190,10 @@ pub const ReadPathCounts = struct {
     /// call of the getter itself, never for a property read.
     window_cached_getter_calls: u64 = 0,
     /// GitHub #659, #948: the sequence conversions
-    /// (protocol_conversions.createSequence) that read an Array by index
-    /// because its iteration is the default one, and the ones that walked the
-    /// iterator protocol. Tests read them (tests/v8/style2_sequence_test.zig,
+    /// (protocol_conversions.createSequence; direct_members.answerOfList)
+    /// that read an Array by index because its iteration is the default one,
+    /// and the ones that walked the iterator protocol. Tests read them
+    /// (tests/v8/style2_sequence_test.zig,
     /// tests/html/evt657_r39_sequence_by_index_test.zig).
     sequence_array_fast_reads: u64 = 0,
     sequence_protocol_walks: u64 = 0,
@@ -359,6 +360,11 @@ pub const ReadPathCounts = struct {
     /// collection told their caches of one at a time (wrapper_cache.zig
     /// `dropped`).
     lone_wrapper_deaths: DebugCount = debug_zero,
+    /// GitHub #927: the records that the rows of dead objects looked at, and
+    /// the objects that ended there (wrapper_cache.zig `Run.row`;
+    /// tests/html/evt657_r47_rows_test.zig).
+    row_looks: DebugCount = debug_zero,
+    row_ends: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.

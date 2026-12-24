@@ -4,8 +4,8 @@
 //! beside its State, and at its end a chain of steps that found nothing to do; the two blocks went back to the heap, which was asked for two
 //! like them for the next one.
 //!
-//! - a signal that nobody listened to, followed or timed, and a Headers object whose list is its Response's, or was never written, end together
-//!   with the others of their collection;
+//! - a signal that nobody followed or timed, and a Headers object whose list is its Response's, or was never written, end together with the
+//!   others of their collection;
 //! - one that had anything goes by its steps, though it has nothing any more: what it asked of the heap is still its own;
 //! - the next ones are written in the storage of the dead, and are new whatever those were.
 const std = @import("std");
@@ -41,11 +41,12 @@ test "the signals and the Headers objects that a page dropped end together, but 
         .{ .made = drop("new AbortController().signal"), .interface = "AbortSignal", .ends = 2 },
         .{ .made = drop("const c = new AbortController(); if (c.signal.aborted) throw 0; c.abort({ i })"), .interface = "AbortSignal", .ends = 2 },
         // A signal that another follows names it in its place, and so does the one that follows; the second it follows takes a block, and it
-        // goes by its steps, as one that somebody listens to, listened to or gave to a listener does.
+        // goes by its steps, as one that was given to a listener does. One that somebody listens to, or listened to, lets go of that as it
+        // ends (evt657_r48_heard_targets_test.zig).
         .{ .made = drop("AbortSignal.any([new AbortController().signal])"), .interface = "AbortSignal", .ends = 3 },
         .{ .made = drop("AbortSignal.any([new AbortController().signal, new AbortController().signal])"), .interface = "AbortSignal", .ends = 4 },
-        .{ .made = drop("new AbortController().signal.onabort = () => {}"), .interface = "AbortSignal", .ends = 1 },
-        .{ .made = drop("const s = new AbortController().signal, f = () => {}; s.addEventListener('abort', f); s.removeEventListener('abort', f)"), .interface = "AbortSignal", .ends = 1 },
+        .{ .made = drop("new AbortController().signal.onabort = () => {}"), .interface = "AbortSignal", .ends = 2 },
+        .{ .made = drop("const s = new AbortController().signal, f = () => {}; s.addEventListener('abort', f); s.removeEventListener('abort', f)"), .interface = "AbortSignal", .ends = 2 },
         .{ .made = drop("const s = new AbortController().signal, f = () => {}; document.body.addEventListener('x', f, { signal: s }); document.body.removeEventListener('x', f)"), .interface = "AbortSignal", .ends = 1 },
         .{ .made = drop("new Headers()"), .interface = "Headers", .ends = 1 },
         .{ .made = drop("new Response().headers"), .interface = "Headers", .ends = 2 },
