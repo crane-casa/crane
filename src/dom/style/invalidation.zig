@@ -1846,6 +1846,14 @@ inline fn styleOf(node: *NodeBase) ?*element_style.ElementStyle {
     return element_style.existingOfNode(node);
 }
 
+/// Whether no style of `node` or of a pseudo-element of it is there: an attribute of its own that no other element's style asks
+/// for makes none another, and the first style that it gets is made from what it has then. A page gives a new element its
+/// classes and its data after it put it in the document as often as before.
+inline fn hasNoStyle(node: *NodeBase) bool {
+    const state = styleOf(node) orelse return true;
+    return state.cached == null;
+}
+
 /// The layout of `document`, `node`'s, if it was laid out, reads its style again.
 inline fn layoutHears(node: *NodeBase, document: *NodeBase) void {
     const counts = refcount.countsOfDocumentNode(document) orelse return;
@@ -1995,7 +2003,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
         if (audits and !changeAsBefore(features, which, &of).eql(&.{})) invariant.fail(@src(), "a change of names and values that no selector mentions reaches something by their texts");
         if (which == .style) {
             if (invalidateOwn(node, document_base, engine, styleOf(node))) handled(engine);
-        } else if (features.isUnread(&of, which)) {
+        } else if (hasNoStyle(node) or features.isUnread(&of, which)) {
             engine.domChangesUnread(1);
             return false;
         } else if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
@@ -2005,7 +2013,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     features.noteSerial(node);
     var change = changeOf(features, numbers, which, &of);
     // A class more or less beside one that is mentioned, and no rule for it.
-    if (change.relation == Relation{} and reads.isNobodyElse() and features.isUnread(&of, which)) {
+    if (change.relation == Relation{} and reads.isNobodyElse() and (hasNoStyle(node) or features.isUnread(&of, which))) {
         engine.domChangesUnread(1);
         return false;
     }
