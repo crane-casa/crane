@@ -34,6 +34,11 @@ pub const AddressPlaces = struct {
         for (list[skipped..], skipped..) |entry, at| self.map.putAssumeCapacity(addressOf(entry), @intCast(at));
     }
 
+    /// Whether the list has an entry of `address`.
+    pub fn has(self: *const AddressPlaces, address: usize) bool {
+        return self.map.contains(address);
+    }
+
     /// The entry of `address` is taken out of the index: where it is, or null.
     pub fn take(self: *AddressPlaces, address: usize) ?usize {
         const place = (self.map.fetchRemove(address) orelse return null).value;
@@ -76,8 +81,10 @@ test "an index says where each entry of a list is, from its 32nd on, whatever le
     while (list.items.len > 0) {
         const at = random.uintLessThan(usize, list.items.len);
         const address = list.items[at];
+        try testing.expect(places.?.has(address));
         try testing.expectEqual(at, places.?.take(address));
         try testing.expectEqual(null, places.?.take(address));
+        try testing.expect(!places.?.has(address));
         _ = list.swapRemove(at);
         if (at < list.items.len) places.?.moved(list.items[at], at);
     }

@@ -1428,6 +1428,11 @@ inline fn tryAnswerWithNoObject(comptime read: anytype, info: *const ffi.Functio
     if (layout.argumentCount(info) != takes.len) return error.AskGeneric;
     if (comptime takes[0].? == dom.CallCharacters) {
         try answerCharacters(read, null, isolate, info);
+    } else if (comptime takes.len == 1) {
+        comptime std.debug.assert(takes[0].? == *dom.CallText);
+        const text = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
+        const left = try setResult(isolate, info, try read(text));
+        if (comptime checks) invariant.assert(left == .nothing, @src());
     } else {
         comptime std.debug.assert(takes.len == 2 and takes[0].? == *dom.CallText and takes[1].? == *dom.CallText);
         const text = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
@@ -1996,8 +2001,12 @@ pub inline fn askIndexed(comptime how: std.builtin.CallModifier, comptime Define
 
 /// Whether `read`, a direct member, answers with a text, or with null.
 pub fn givesText(comptime read: anytype) bool {
-    const Answer = @typeInfo(@TypeOf(read)).@"fn".return_type.?;
-    return (if (@typeInfo(Answer) == .error_union) @typeInfo(Answer).error_union.payload else Answer) == ?[]const u8;
+    return Payload(read) == ?[]const u8;
+}
+
+/// Whether it answers with an object that is no node, or with null.
+pub fn givesObject(comptime read: anytype) bool {
+    return Payload(read) == ?*const runtime.Instance;
 }
 
 /// Answer the indexed interceptor's read `info` is - WebIDL 3.9.1 [[GetOwnProperty]], for an index - with `Definer`'s direct
@@ -2018,7 +2027,17 @@ pub inline fn answerIndexed(comptime Interface: type, comptime holder: Holder, c
         protocol_agents.countReadPath(isolate, "direct_member_calls");
         return .answered;
     }
-    // A node, by its own slot; no other list's getter is a direct member's.
+    // An object that is no node, by its main-world record: a style sheet's rule.
+    if (comptime givesObject(read)) {
+        const record = wrapper_cache.mainRecordOf(item) orelse made: {
+            if (!out_of_line.wrap(isolate, @constCast(item))) return .ask_generic;
+            break :made wrapper_cache.mainRecordOf(item) orelse invariant.fail(@src(), "the object was given its wrapper above");
+        };
+        if (!layout.returnPropertyWrapper(info, @ptrCast(&record.wrapper))) return .ask_generic;
+        protocol_agents.countReadPath(isolate, "direct_member_calls");
+        return .answered;
+    }
+    // A node, by its own slot.
     comptime std.debug.assert(@TypeOf(item) == *const NodeBase);
     if (!layout.returnPropertyWrapper(info, &item.wrapper)) {
         if (!giveWrapper(isolate, item)) return .ask_generic;

@@ -4677,9 +4677,7 @@ fn commitsSynchronously(record: *const Navigation) bool {
     const document = activeDocumentOf(integration) orelse return false;
     if (!document_lifecycle.isInitialAboutBlank(document)) return false;
     const browsing_context = integration.browsing_context orelse return false;
-    if (browsing_context.getTop().traversal_queue) |queue| {
-        if (queue.running != null or queue.items.items.len > 0) return false;
-    }
+    if (browsing_context.getTop().traversal_queue) |queue| return queue.isIdle();
     return true;
 }
 
@@ -6507,6 +6505,7 @@ fn recordInHistory(integration: *IFrameIntegration, record: *Navigation, url: []
         history.dropPending(bc.id);
         // The document whose step a replace took has unloaded.
         if (listed.replaced) |replaced| history.dropReplacedStep(replaced);
+        history.releaseView(bc.id);
         history.releaseAllViews();
         if (record.traversal_wait) |wait| {
             record.traversal_wait = null;

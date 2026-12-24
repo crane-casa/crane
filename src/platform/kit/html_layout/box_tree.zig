@@ -125,6 +125,10 @@ pub const OutOfFlow = enum(u8) {
     pub fn isPositioned(self: OutOfFlow) bool {
         return @backingInt(self) >= @backingInt(OutOfFlow.absolute);
     }
+
+    pub fn isFloat(self: OutOfFlow) bool {
+        return self == .float_left or self == .float_right;
+    }
 };
 
 /// Margins collapsing at a box's edge (CSS 2 8.3.1): the largest positive
@@ -246,12 +250,14 @@ pub const More = packed struct(u8) {
     /// Its contents do not begin at its content box's top: `Tree.content_shifts`
     /// says how far below it.
     contents_shifted: bool = false,
+    /// What its last layout asked its children for: each that was not laid out
+    /// since has that in `asked` (block.passUnchanged).
+    asked_inside: AskedBaseline = .first,
     /// It is a size container whose contents were not read yet (`Tree.waiting`).
     waits: bool = false,
     /// A size container that was laid out since the source was told last how
     /// large one is (`Tree.sized`).
     sized: bool = false,
-    _: u2 = 0,
 };
 
 /// Which of the baselines of what is in a box is its own (CSS Align 3 9.1).
@@ -1456,8 +1462,26 @@ pub const Builder = struct {
     }
 
     /// The box of element (or pseudo-element box) `node` with `style` (a
-    /// reference the box takes) under `parent`, and its children's.
+    /// reference the box takes) under `parent`, and its children's. (`childrenOf`,
+    /// `boxOf` and this are on the stack once for each box around, so what each
+    /// needs before the next is entered is in functions that have returned by then:
+    /// block.Midway.)
     pub fn element(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, style: *const LayoutStyle) Allocator.Error!Index {
+        var inside: Inside = .nothing;
+        const index = try self.elementAlone(parent, node, node_kind, style, &inside);
+        if (inside == .nothing) return index;
+        self.depth += 1;
+        defer self.depth -= 1;
+        if (inside == .select) try self.selectChildren(index, node, style) else try self.childrenOf(index, node, style);
+        return index;
+    }
+
+    /// Whose boxes are still to be made in an element's box: its children's, or a
+    /// customizable select's (`selectChildren`).
+    const Inside = enum { nothing, children, select };
+
+    /// `element` without its children.
+    noinline fn elementAlone(self: *Builder, parent: Index, node: LayoutNode, node_kind: platform.LayoutNodeKind, style: *const LayoutStyle, inside: *Inside) Allocator.Error!Index {
         var local: []const u8 = "";
         var html = false;
         if (node_kind == .element) {
@@ -1516,13 +1540,7 @@ pub const Builder = struct {
             }
             return index;
         }
-        self.depth += 1;
-        defer self.depth -= 1;
-        if (base_select) {
-            try self.selectChildren(index, node, style);
-        } else {
-            try self.childrenOf(index, node, style);
-        }
+        inside.* = if (base_select) .select else .children;
         return index;
     }
 
@@ -1581,39 +1599,54 @@ pub const Builder = struct {
         }
     };
 
+    /// The run whose boxes are made now, and those that it interrupted, in the pass's scratch.
+    const Runs = struct {
+        run: Run,
+        outer: std.ArrayList(Run) = .empty,
+
+        /// The next node whose box is made; null once the last run has ended.
+        noinline fn next(self: *Runs, builder: *Builder) Allocator.Error!?LayoutNode {
+            while (self.run.next == self.run.children.len) {
+                self.run.end(builder);
+                self.run = self.outer.pop() orelse return null;
+                if (self.run.contents == .to_enter) try builder.enterContents(&self.run);
+            }
+            defer self.run.next += 1;
+            return self.run.children[self.run.next];
+        }
+
+        /// The children of `node`, an element with no box of its own whose `style` is this run's to release, come in its place.
+        noinline fn interrupt(self: *Runs, builder: *Builder, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
+            self.outer.append(builder.reader.scratch, self.run) catch |err| {
+                builder.tree.styles.release(builder.allocator, style);
+                return err;
+            };
+            self.run = .{ .parent = self.run.parent, .style = style, .holds = true };
+            try builder.enter(&self.outer, &self.run, node);
+        }
+
+        /// After an error.
+        noinline fn abandon(self: *Runs, builder: *Builder) void {
+            self.run.end(builder);
+            for (self.outer.items) |interrupted| interrupted.end(builder);
+        }
+    };
+
     /// The boxes of `node`'s flat-tree children, under `parent`; `style` is `node`'s. The children of a display: contents element are
     /// `parent`'s boxes too, in its place: such elements in one another are a list here, not a call each - none makes a box, so
     /// `max_depth` counts none of them (GitHub #830).
     pub fn childrenOf(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
-        // The runs this one interrupted, in the pass's scratch.
-        var outer: std.ArrayList(Run) = .empty;
-        var run: Run = .{ .parent = parent, .style = style };
-        errdefer {
-            run.end(self);
-            for (outer.items) |interrupted| interrupted.end(self);
-        }
-        try self.enter(&outer, &run, node);
-        while (true) {
-            if (run.next == run.children.len) {
-                run.end(self);
-                run = outer.pop() orelse return;
-                if (run.contents == .to_enter) try self.enterContents(&run);
-                continue;
-            }
-            const child = run.children[run.next];
-            run.next += 1;
-            const inner = (try self.boxOf(run.parent, child, run.style)) orelse continue;
-            outer.append(self.reader.scratch, run) catch |err| {
-                self.tree.styles.release(self.allocator, inner);
-                return err;
-            };
-            run = .{ .parent = run.parent, .style = inner, .holds = true };
-            try self.enter(&outer, &run, child);
+        var runs: Runs = .{ .run = .{ .parent = parent, .style = style } };
+        errdefer runs.abandon(self);
+        try self.enter(&runs.outer, &runs.run, node);
+        while (try runs.next(self)) |child| {
+            const inner = (try self.boxOf(runs.run.parent, child, runs.run.style)) orelse continue;
+            try runs.interrupt(self, child, inner);
         }
     }
 
     /// `run`, which has the parent and the style of `node`'s children, given the children.
-    fn enter(self: *Builder, outer: *std.ArrayList(Run), run: *Run, node: LayoutNode) Allocator.Error!void {
+    noinline fn enter(self: *Builder, outer: *std.ArrayList(Run), run: *Run, node: LayoutNode) Allocator.Error!void {
         run.children = try self.reader.children(node);
         if (run.style.details) try self.detailsRuns(outer, run);
     }
@@ -1695,12 +1728,37 @@ pub const Builder = struct {
     /// are the caller's to make in its place, its style: a reference the caller
     /// owns.
     fn boxOf(self: *Builder, parent: Index, child: LayoutNode, parent_style: *const LayoutStyle) Allocator.Error!?*const LayoutStyle {
+        var met: Met = undefined;
+        switch (try self.meet(parent, child, parent_style, &met)) {
+            .passed => return null,
+            .contents => return met.style,
+            .box => {
+                const made = try self.element(parent, child, met.kind, met.style);
+                if (self.offered != null) try self.noteMade(parent, made);
+                return null;
+            },
+        }
+    }
+
+    /// A child whose box, or whose children's boxes in its place, are still to be made: what it is, and its style, a reference
+    /// whoever makes them owns.
+    const Met = struct { style: *const LayoutStyle, kind: platform.LayoutNodeKind };
+
+    /// `box`, an element's, was made under `parent`, which may be in the level that is generated again.
+    noinline fn noteMade(self: *Builder, parent: Index, box: Index) Allocator.Error!void {
+        const offered = self.offered.?;
+        if (offered.holds(parent)) try offered.made.append(self.reader.scratch, box);
+    }
+
+    /// Flat-tree child `child` of `parent`: a text has its box here; an element that is to have one (`box`), or its children in
+    /// its place (`contents`), is `met`.
+    noinline fn meet(self: *Builder, parent: Index, child: LayoutNode, parent_style: *const LayoutStyle, met: *Met) Allocator.Error!enum { passed, contents, box } {
         self.tree.visits += 1;
         switch (self.reader.kind(child)) {
             .text => {
                 if (self.reader.text(child).len == 0) {
                     self.noBox(child);
-                    return null;
+                    return .passed;
                 }
                 self.tree.styles.retain(parent_style);
                 const index = try self.append(parent, .{ .node = child, .node_kind = .text, .kind = .text, .style = parent_style });
@@ -1709,13 +1767,13 @@ pub const Builder = struct {
             .element, .backdrop, .before, .after, .marker => |kind| {
                 if (self.depth >= max_depth) {
                     self.noBox(child);
-                    return null;
+                    return .passed;
                 }
                 // An element box of the level being generated again, whose
                 // own subtree is current: linked as it is (incremental.zig).
                 if (kind == .element) if (self.offered) |offered| if (try self.takeOffered(offered, child, parent)) |kept| {
                     self.tree.link(parent, kept);
-                    return null;
+                    return .passed;
                 };
                 const read = try self.styleOf(child);
                 if (self.seen) |seen| {
@@ -1724,23 +1782,24 @@ pub const Builder = struct {
                 }
                 const style = read orelse {
                     self.noBox(child);
-                    return null;
+                    return .passed;
                 };
                 switch (style.display.box) {
                     .none => {
                         self.tree.styles.release(self.allocator, style);
                         self.noBox(child);
-                        return null;
+                        return .passed;
                     },
                     .contents => {
                         self.noBox(child);
                         errdefer self.tree.styles.release(self.allocator, style);
                         if (kind == .element) {
                             try self.tree.contents.put(self.allocator, child.id, .{ .level = self.tree.levelNode(parent), .skips = style.details and !style.details_open });
-                            return style;
+                            met.* = .{ .style = style, .kind = kind };
+                            return .contents;
                         }
                         self.tree.styles.release(self.allocator, style);
-                        return null;
+                        return .passed;
                     },
                     else => {},
                 }
@@ -1749,14 +1808,14 @@ pub const Builder = struct {
                 if (kind == .marker and style.list_style_position == .outside) {
                     self.tree.styles.release(self.allocator, style);
                     self.noBox(child);
-                    return null;
+                    return .passed;
                 }
-                const made = try self.element(parent, child, kind, style);
-                if (self.offered) |offered| if (offered.holds(parent)) try offered.made.append(self.reader.scratch, made);
+                met.* = .{ .style = style, .kind = kind };
+                return .box;
             },
             .document, .none => {},
         }
-        return null;
+        return .passed;
     }
 
     /// `child`'s box in the level that is generated again, to be linked under

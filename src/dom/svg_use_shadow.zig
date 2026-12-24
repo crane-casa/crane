@@ -569,8 +569,35 @@ fn externalSource(use: *Instance) ?same_object.Link {
     return external.document;
 }
 
+/// The root of what `use` shows, for a read of where things are, which runs
+/// no script: the tree is made first when its task still waits, as a style
+/// update makes it in Blink and WebKit, and such a read asks for one there.
+/// Null for a use element that shows nothing.
+pub fn instanceRootOf(use: *NodeBase) ?*NodeBase {
+    const element = use.registeredInstance() orelse return null;
+    if (RebuildTask.pending(element)) |task| {
+        const reason = task.payload.reason;
+        task.cancel();
+        rebuild(element, reason) catch |err| log.debug("use shadow tree not built: {}", .{err});
+    }
+    return presentRootOf(use);
+}
+
+/// `instanceRootOf`, of the tree that is there now.
+pub fn presentRootOf(use: *NodeBase) ?*NodeBase {
+    const shadow = custom_elements.shadowRootOf(use.registeredInstance() orelse return null) orelse return null;
+    var child = (instance_bridge.getNodeBase(shadow) orelse return null).firstChild();
+    while (child) |one| : (child = one.next_sibling) if (one.node_type == NodeBase.ELEMENT_NODE) return one;
+    return null;
+}
+
+/// Whether the tree of `use` is still to be made or made again, which `instanceRootOf` does at once.
+pub fn waits(use: *NodeBase) bool {
+    return RebuildTask.pending(use.registeredInstance() orelse return false) != null;
+}
+
 /// The use element whose user-agent shadow root `root` is, if it is one.
-fn useHostOfRoot(root: *NodeBase) ?*Instance {
+pub fn useHostOfRoot(root: *NodeBase) ?*Instance {
     if (root.node_type != NodeBase.DOCUMENT_FRAGMENT_NODE) return null;
     const instance = instance_bridge.getInstanceTyped(Instance, root) orelse return null;
     if (instance.vtable != &interfaces.ShadowRoot.vtable) return null;

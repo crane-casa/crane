@@ -1392,6 +1392,7 @@ pub const layout_longhands = [_]Longhand{
     .contain_intrinsic_height, .margin_trim,          .appearance,         .content,
     .container_type,           .overflow_clip_margin, .overlay,            .baseline_source,
     .table_layout,             .flex_direction,       .flex_wrap,          .column_gap,
+    .list_style_type,          .list_style_image,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1683,6 +1684,7 @@ pub fn fill(style_values: *const ComputedStyle, calculations: Calculations, out:
     out.appearance_none = computed.keyword(.appearance) == .none;
     out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
     out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
+    out.list_style_none = out.display.list_item and isNone(computed.get(.list_style_type)) and isNone(computed.get(.list_style_image));
     aspectRatio(computed.get(.aspect_ratio), out);
     out.content_visibility_hidden = computed.keyword(.content_visibility) == .hidden;
     const containment: Containment = .of(computed, out.display);
@@ -1935,6 +1937,10 @@ const Calculations = struct {
         }
     }
 };
+
+fn isNone(value: Value) bool {
+    return value == .keyword and value.keyword == .none;
+}
 
 /// The family list's named families before its first generic one, and that
 /// generic (LayoutStyle.font_family, font_generic).

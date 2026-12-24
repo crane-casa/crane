@@ -1,15 +1,18 @@
 //! A selector list of names and marks alone, read where it stands (GitHub #1011, #1042).
 //!
-//! `.card > .title:hover, #a b::before, [type="button"], .md\:w-1\/2`: type selectors in lower case, `*`, classes, IDs, attributes, the pseudo-classes and
-//! pseudo-elements that are a word, and combinators. That is what nearly every rule is that a script inserts, and a style library inserts them by the
-//! hundred, and nineteen of twenty in a sheet. The parser makes tokens of a text, lists of them in memory of its own, and then the lists that stay,
-//! each a block of the heap. Here the text is gone over twice: `Counts.of` says how many of each kind it is made of, so that who keeps the selectors
-//! has room for all of them in its own block, and `write` puts them there.
+//! `.card > .title:hover, #a b::before, [type="button"], .md\:w-1\/2, li:not(:last-child, .a)`: type selectors in lower case, `*`, classes, IDs,
+//! attributes, the pseudo-classes and pseudo-elements that are a word, `:not()`, `:is()` and `:where()` of such a list, `:host()` and `::slotted()`
+//! of such a compound, and combinators. That is what nearly every rule is, in a sheet and of a script's. The parser makes tokens of a text, lists of them in memory of its own, and then the lists that
+//! stay, each a block of the heap. Here the text is gone over twice: `Counts.of` says how many of each kind it is made of, so that who keeps the
+//! selectors has room for all of them in its own block, and `write` puts them there.
+//!
+//! What a list in another is made of has a place of its own in that room, behind what the lists around it are made of (`Counts.starts`): the parts of a
+//! compound stand one after the other.
 //!
 //! In a rule that stands in another, `&` too (CSS Nesting 1), written or implied.
 //!
 //! For any other text the answer is null, and the parser's: an invalid one, an escape in any other name than a class's or an ID's or of what is not ASCII, a
-//! letter that is not ASCII in a name, a function, a namespace.
+//! letter that is not ASCII in a name, another function, one in another in a third, a namespace.
 //! What is read is what the parser reads, and its text what the parser writes for CSSOM (`parser.parseCssomOwned`); Debug compares them.
 //!
 //! Spec: https://drafts.csswg.org/selectors-4/#grammar
@@ -21,11 +24,30 @@ const bytes = @import("infra").bytes;
 const parser = @import("parser.zig");
 const Allocator = std.mem.Allocator;
 
-/// How many of each kind a list is made of.
-pub const Counts = struct {
+/// How many a list has of what stands in rows: complex selectors, combinators with what is to their left, and simple selectors.
+const Parts = struct {
     complexes: u32 = 0,
     pairs: u32 = 0,
     simples: u32 = 0,
+
+    inline fn plus(self: Parts, other: Parts) Parts {
+        return .{ .complexes = self.complexes + other.complexes, .pairs = self.pairs + other.pairs, .simples = self.simples + other.simples };
+    }
+};
+
+/// How deep a list may be in others.
+const levels = 2;
+
+/// The most brackets that are open at once in a selector that is read here: those, and an attribute selector's.
+pub const most_open = levels + 1;
+
+/// How many of each kind a list is made of, with the lists in it.
+pub const Counts = struct {
+    all: Parts = .{},
+    /// Where the parts of the lists in it begin, and of those in these.
+    starts: [levels]Parts = @splat(.{}),
+    /// The lists in it.
+    lists: u32 = 0,
     attributes: u32 = 0,
     /// The pseudo-elements that are not one of the selector's own (`PseudoElementSelector.plain`).
     elements: u32 = 0,
@@ -41,6 +63,7 @@ pub const Counts = struct {
         if (source.len > std.math.maxInt(u32) / 4) return null;
         var counter: Counter = .{ .source = source };
         counter.counts.end = @intCast(walk(source, nested, &counter) orelse return null);
+        if (counter.counts.lists != 0) counter.places();
         return counter.counts;
     }
 };
@@ -52,16 +75,17 @@ pub const Room = struct {
     complexes: []parser.ComplexSelector,
     pairs: []parser.CombinatorPair,
     simples: []parser.SimpleSelector,
+    lists: []parser.SelectorList,
     attributes: []parser.AttributeSelector,
     elements: []parser.PseudoElementSelector,
 };
 
-/// The list of `source` that `Counts.of` counted, written in `room`. Null for one with a pseudo-class that is none, or that is the parser's: there
+/// The list of `source` that `counts` is of, written in `room`. Null for one with a pseudo-class that is none, or that is the parser's: there
 /// is nothing in the room then.
-pub fn write(source: []const u8, nested: bool, room: Room) ?parser.SelectorList {
-    var writer: Writer = .{ .source = source, .room = room };
+pub fn write(source: []const u8, nested: bool, counts: *const Counts, room: Room) ?parser.SelectorList {
+    var writer: Writer = .{ .source = source, .room = room, .places = counts.starts };
     _ = walk(source, nested, &writer) orelse return null;
-    return .{ .selectors = room.complexes, .allocator = parser.owners_memory };
+    return .{ .selectors = room.complexes[0..writer.parts.complexes], .allocator = parser.owners_memory };
 }
 
 /// Debug: `list` and its text are what the parser reads in `source`. In memory of its own where that is enough, so that a page's rules cost the heap
@@ -99,7 +123,7 @@ pub fn check(general: Allocator, source: []const u8, nested: bool, list: *const 
     if (!sameWith(list, &written.selectors, .left_out)) std.debug.panic("a plain selector's text is another's: {s}, and {s}", .{ source, text });
 }
 
-/// Whether two lists select the same, part by part. (Of the pseudo-classes with an argument those alone whose argument is one list.)
+/// Whether two lists select the same, part by part. (Of the pseudo-classes with an argument those alone that are read here.)
 pub fn same(a: *const parser.SelectorList, b: *const parser.SelectorList) bool {
     return sameWith(a, b, .kept);
 }
@@ -129,8 +153,11 @@ fn sameCompound(a: *const parser.CompoundSelector, b: *const parser.CompoundSele
             .Type => |one| std.mem.eql(u8, one.tag_name, y.Type.tag_name) and std.mem.eql(u8, one.lower_name, y.Type.lower_name) and one.namespace == y.Type.namespace,
             .Class => |one| std.mem.eql(u8, one.class_name, y.Class.class_name),
             .Id => |one| std.mem.eql(u8, one.id, y.Id.id),
-            .PseudoClass => |one| std.meta.activeTag(one.kind) == std.meta.activeTag(y.PseudoClass.kind) and (one.kind != .Is or one.kind.Is == y.PseudoClass.kind.Is),
-            .PseudoElement => |one| std.mem.eql(u8, one.name, y.PseudoElement.name) and one.argument == null and y.PseudoElement.argument == null and
+            .PseudoClass => |one| std.meta.activeTag(one.kind) == std.meta.activeTag(y.PseudoClass.kind) and switch (one.kind) {
+                inline .Is, .Not, .Where, .Host => |list, tag| sameArgument(list, @field(y.PseudoClass.kind, @tagName(tag)), with_star),
+                else => true,
+            },
+            .PseudoElement => |one| std.mem.eql(u8, one.name, y.PseudoElement.name) and sameArgument(one.argument, y.PseudoElement.argument, with_star) and
                 one.part_names.len == 0 and y.PseudoElement.part_names.len == 0 and one.name_argument == null and y.PseudoElement.name_argument == null and
                 one.class_arguments.len == 0 and y.PseudoElement.class_arguments.len == 0,
             .Attribute => |one| sameAttribute(one, y.Attribute),
@@ -138,6 +165,11 @@ fn sameCompound(a: *const parser.CompoundSelector, b: *const parser.CompoundSele
         }) return false;
     }
     return true;
+}
+
+fn sameArgument(a: ?*const parser.SelectorList, b: ?*const parser.SelectorList, with_star: bool) bool {
+    if (a == b) return true;
+    return sameWith(a orelse return false, b orelse return false, if (with_star) .kept else .left_out);
 }
 
 fn sameAttribute(a: *const parser.AttributeSelector, b: *const parser.AttributeSelector) bool {
@@ -289,9 +321,42 @@ const Escaped = struct {
     };
 };
 
+/// A pseudo-class whose argument is a list of selectors, or, as `::slotted()`'s, the pseudo-element's, one compound selector.
+const Function = enum {
+    not,
+    is,
+    where,
+    host,
+    slotted,
+
+    /// `element`: two colons stand before it.
+    inline fn of(name: []const u8, element: bool) ?Function {
+        if (element) return if (std.mem.eql(u8, name, "slotted")) .slotted else null;
+        return switch (name[0]) {
+            'n' => if (std.mem.eql(u8, name, "not")) .not else null,
+            'i' => if (std.mem.eql(u8, name, "is")) .is else null,
+            'w' => if (std.mem.eql(u8, name, "where")) .where else null,
+            'h' => if (std.mem.eql(u8, name, "host")) .host else null,
+            else => null,
+        };
+    }
+};
+
 /// Tell `to` what `source` is made of, in its order; where it ends, or null for a text that is no such list. The two that hear it hear the same.
 inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
-    var at = afterSpace(source, 0);
+    return listAt(.rule, source, 0, nested, to);
+}
+
+/// `walk` of `function`'s argument, which begins at `from`: to its `)`.
+fn argument(function: Function, source: []const u8, from: usize, to: anytype) ?usize {
+    return switch (function) {
+        .not, .is, .where => listAt(.argument, source, from, false, to),
+        .host, .slotted => listAt(.compound, source, from, false, to),
+    };
+}
+
+inline fn listAt(comptime of: enum { rule, argument, compound }, source: []const u8, begin: usize, nested: bool, to: anytype) ?usize {
+    var at = afterSpace(source, begin);
     while (true) {
         // <complex-selector>; of a nested rule a <relative-selector>, with `&` before it where it begins with a combinator, or has none in it
         // (CSS Nesting 1 3.1).
@@ -325,14 +390,29 @@ inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
                     const doubled = source[at] == ':' and at + 1 < source.len and source[at + 1] == ':';
                     const from = at + 1 + @intFromBool(doubled);
                     const length = nameLength(source, from) orelse 0;
-                    if (from + length < source.len and source[from + length] == '\\') {
-                        if (source[at] == ':') return null;
-                        const name = Escaped.at(source, from) orelse return null;
-                        to.escaped(source[at], from, &name);
-                        at = from + name.length;
-                        continue;
-                    }
+                    if (from + length < source.len) switch (source[from + length]) {
+                        '\\' => {
+                            if (source[at] == ':') return null;
+                            const name = Escaped.at(source, from) orelse return null;
+                            to.escaped(source[at], from, &name);
+                            at = from + name.length;
+                            continue;
+                        },
+                        '(' => {
+                            // (A list in a compound's compound may have compounds alone, which the parser sees to.)
+                            if (source[at] != ':' or length == 0 or of == .compound) return null;
+                            const function = Function.of(source[from..][0..length], doubled) orelse return null;
+                            if (of == .argument and function == .slotted) return null;
+                            // (The `)` is the compound's, as the name is.)
+                            at = 1 + (to.function(function, from + length + 1) orelse return null);
+                            if (function == .slotted) break true;
+                            continue;
+                        },
+                        else => {},
+                    };
                     if (length == 0) return null;
+                    // "Pseudo-elements cannot be represented by the matches-any pseudo-class", nor by the others (Selectors 4 4.2).
+                    if (of != .rule and (doubled or isOldElement(source[from..][0..length]))) return null;
                     if (doubled or (source[at] == ':' and isOldElement(source[from..][0..length]))) {
                         if (!to.pseudoElement(at, from, length)) return null;
                         at = from + length;
@@ -360,8 +440,14 @@ inline fn walk(source: []const u8, nested: bool, to: anytype) ?usize {
             at = afterSpace(source, at);
             // "A combinator after a pseudo-element is invalid" (Selectors 4 3.6.5).
             if (element and kindAt(source, at) != .end and kindAt(source, at) != .comma) return null;
+            if (of != .rule and at < source.len and source[at] == ')') {
+                to.complexEnds(false);
+                return at;
+            }
+            if (of == .compound) return null;
             switch (kindAt(source, at)) {
                 .end => {
+                    if (of == .argument) return null;
                     to.complexEnds(false);
                     return at;
                 },
@@ -474,12 +560,19 @@ const Attribute = struct {
 /// Whether the complex selector at `start` has an `&`.
 fn names(source: []const u8, start: usize) bool {
     var at = start;
+    var inside: usize = 0;
     while (true) : (at += 1) switch (kindAt(source, at)) {
         .ampersand => return true,
-        .comma, .end => return false,
+        .comma => if (inside == 0) return false,
+        .end => return false,
         // (There may be one in its value. For one that is not read here the rest is of no use.)
         .attribute => at = (Attribute.at(source, at) orelse return false).end - 1,
-        .other => at += @intFromBool(source[at] == '\\'),
+        .other => switch (source[at]) {
+            '\\' => at += 1,
+            '(' => inside += 1,
+            ')' => inside -|= 1,
+            else => {},
+        },
         else => {},
     };
 }
@@ -498,11 +591,42 @@ const Counter = struct {
     source: []const u8,
     counts: Counts = .{},
     from: usize = 0,
+    /// How deep the list is that is read; `counts.all` is what those of its level are made of, and `counts.starts` those of the others.
+    level: u32 = 0,
+
+    /// Which list begins where, once all are counted: those of a level behind the ones around them.
+    fn places(self: *Counter) void {
+        const counts = &self.counts;
+        for (&counts.starts) |*start| {
+            const its = start.*;
+            start.* = counts.all;
+            counts.all = counts.all.plus(its);
+        }
+    }
+
+    /// The `:not(` or another, whose argument begins at `inside`: to its `)`.
+    fn function(self: *Counter, which: Function, inside: usize) ?usize {
+        if (self.level == levels) return null;
+        self.counts.all.simples += 1;
+        self.counts.lists += 1;
+        self.counts.elements += @intFromBool(which == .slotted);
+        self.ends(inside);
+        const around = self.counts.all;
+        const others = &self.counts.starts[self.level];
+        self.counts.all = others.*;
+        self.level += 1;
+        const close = argument(which, self.source, inside, self) orelse return null;
+        self.level -= 1;
+        others.* = self.counts.all;
+        self.counts.all = around;
+        self.from = close;
+        return close;
+    }
 
     /// The implicit `&` of a nested rule's selector, and the combinator that it was written with.
     inline fn nesting(self: *Counter, written: ?u8) void {
-        self.counts.simples += 1;
-        self.counts.pairs += 1;
+        self.counts.all.simples += 1;
+        self.counts.all.pairs += 1;
         self.counts.text += if (written == null) 2 else 4;
     }
 
@@ -511,20 +635,20 @@ const Counter = struct {
     }
 
     inline fn universal(self: *Counter) void {
-        self.counts.simples += 1;
+        self.counts.all.simples += 1;
     }
 
     inline fn element(self: *Counter, _: usize, _: usize) void {
-        self.counts.simples += 1;
+        self.counts.all.simples += 1;
     }
 
     inline fn marked(self: *Counter, _: u8, _: usize, _: usize) bool {
-        self.counts.simples += 1;
+        self.counts.all.simples += 1;
         return true;
     }
 
     fn escaped(self: *Counter, _: u8, start: usize, name: *const Escaped) void {
-        self.counts.simples += 1;
+        self.counts.all.simples += 1;
         self.ends(start);
         self.counts.text += @intCast(name.written);
         self.counts.names += @intCast(name.count);
@@ -533,7 +657,7 @@ const Counter = struct {
 
     /// The pseudo-element whose colon is at `colon`: CSSOM writes two.
     inline fn pseudoElement(self: *Counter, colon: usize, start: usize, length: usize) bool {
-        self.counts.simples += 1;
+        self.counts.all.simples += 1;
         // (Whether it is one at all shows when it is written.)
         self.counts.elements += @intFromBool(isPrefixed(self.source[start..][0..length]));
         self.counts.text += @intFromBool(start == colon + 1);
@@ -541,7 +665,7 @@ const Counter = struct {
     }
 
     inline fn attribute(self: *Counter, open: usize, read: *const Attribute) void {
-        self.counts.simples += 1;
+        self.counts.all.simples += 1;
         self.counts.attributes += 1;
         self.ends(open);
         self.counts.text += @intCast(read.textLength());
@@ -549,7 +673,7 @@ const Counter = struct {
     }
 
     inline fn parent(self: *Counter) void {
-        self.counts.simples += 1;
+        self.counts.all.simples += 1;
     }
 
     inline fn ends(self: *Counter, end: usize) void {
@@ -557,12 +681,12 @@ const Counter = struct {
     }
 
     inline fn combinator(self: *Counter, written: u8) void {
-        self.counts.pairs += 1;
+        self.counts.all.pairs += 1;
         self.counts.text += @intCast(between(written).len);
     }
 
     inline fn complexEnds(self: *Counter, more: bool) void {
-        self.counts.complexes += 1;
+        self.counts.all.complexes += 1;
         if (more) self.counts.text += 2;
     }
 };
@@ -570,12 +694,13 @@ const Counter = struct {
 const Writer = struct {
     source: []const u8,
     room: Room,
-    /// How much of each of the room's slices is written.
+    /// How much of each of the room's slices is written: of what stands in rows, by the lists of the level that is read, and by those of the others.
     text: usize = 0,
     names: usize = 0,
-    complexes: usize = 0,
-    pairs: usize = 0,
-    simples: usize = 0,
+    parts: Parts = .{},
+    places: [levels]Parts,
+    level: u32 = 0,
+    lists: usize = 0,
     attributes: usize = 0,
     elements: usize = 0,
     /// Of the compound that is written: from where on its text is the source's, and is not written yet, and its first simple selector.
@@ -588,8 +713,41 @@ const Writer = struct {
     first_pair: usize = 0,
 
     inline fn put(self: *Writer, simple: parser.SimpleSelector) void {
-        self.room.simples[self.simples] = simple;
-        self.simples += 1;
+        self.room.simples[self.parts.simples] = simple;
+        self.parts.simples += 1;
+    }
+
+    /// `Counter.function`, with the list that is its argument.
+    fn function(self: *Writer, which: Function, inside: usize) ?usize {
+        self.say(self.source[self.from..inside]);
+        const around = .{ self.parts, self.first_simple, self.first_pair };
+        const place = &self.places[self.level];
+        self.parts = place.*;
+        self.first_pair = self.parts.pairs;
+        self.level += 1;
+        const close = argument(which, self.source, inside, self) orelse return null;
+        self.level -= 1;
+        const list = &self.room.lists[self.lists];
+        self.lists += 1;
+        list.* = .{ .selectors = self.room.complexes[place.complexes..self.parts.complexes], .allocator = parser.owners_memory };
+        place.* = self.parts;
+        self.parts, self.first_simple, self.first_pair = around;
+        self.from = close;
+        self.pointed = false;
+        self.put(.{ .PseudoClass = .{ .kind = switch (which) {
+            .not => .{ .Not = list },
+            .is => .{ .Is = list },
+            .where => .{ .Where = list },
+            .host => .{ .Host = list },
+            .slotted => {
+                const own = &self.room.elements[self.elements];
+                self.elements += 1;
+                own.* = .{ .name = "slotted", .argument = list };
+                self.put(.{ .PseudoElement = own });
+                return close;
+            },
+        } } });
+        return close;
     }
 
     /// The name at `start` of the source, in the text.
@@ -604,15 +762,15 @@ const Writer = struct {
 
     fn nesting(self: *Writer, written: ?u8) void {
         self.put(.Nesting);
-        self.room.pairs[self.pairs] = .{ .combinator = combinatorOf(written orelse ' '), .compound = .{ .simple_selectors = self.room.simples[self.simples - 1 ..][0..1] } };
-        self.pairs += 1;
+        self.room.pairs[self.parts.pairs] = .{ .combinator = combinatorOf(written orelse ' '), .compound = .{ .simple_selectors = self.room.simples[self.parts.simples - 1 ..][0..1] } };
+        self.parts.pairs += 1;
         self.say("&");
         self.say(between(written orelse ' '));
     }
 
     inline fn begins(self: *Writer, from: usize) void {
         self.from = from;
-        self.first_simple = self.simples;
+        self.first_simple = self.parts.simples;
         self.pointed = true;
     }
 
@@ -727,12 +885,12 @@ const Writer = struct {
 
     inline fn ends(self: *Writer, end: usize) void {
         self.say(self.source[self.from..end]);
-        self.compound = .{ .simple_selectors = self.room.simples[self.first_simple..self.simples], .active_hover_quirk = self.pointed };
+        self.compound = .{ .simple_selectors = self.room.simples[self.first_simple..self.parts.simples], .active_hover_quirk = self.pointed and self.level == 0 };
     }
 
     inline fn combinator(self: *Writer, written: u8) void {
-        self.room.pairs[self.pairs] = .{ .combinator = combinatorOf(written), .compound = self.compound };
-        self.pairs += 1;
+        self.room.pairs[self.parts.pairs] = .{ .combinator = combinatorOf(written), .compound = self.compound };
+        self.parts.pairs += 1;
         self.say(between(written));
     }
 
@@ -746,10 +904,10 @@ const Writer = struct {
     }
 
     inline fn complexEnds(self: *Writer, more: bool) void {
-        const pairs = self.room.pairs[self.first_pair..self.pairs];
-        self.first_pair = self.pairs;
-        const complex = &self.room.complexes[self.complexes];
-        self.complexes += 1;
+        const pairs = self.room.pairs[self.first_pair..self.parts.pairs];
+        self.first_pair = self.parts.pairs;
+        const complex = &self.room.complexes[self.parts.complexes];
+        self.parts.complexes += 1;
         complex.* = .{ .compound = self.compound, .combinators = pairs };
         if (pairs.len != 0) {
             // They are kept from the subject on, to its left.

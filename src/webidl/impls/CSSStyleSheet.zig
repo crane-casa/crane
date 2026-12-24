@@ -14,7 +14,6 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
-const engine = @import("engine");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const dictionaries = @import("dictionaries");
@@ -29,10 +28,10 @@ pub const ImplError = error{
 };
 
 pub const InternalState = struct {
-    /// runtime.VTable.ends_plainly: its lists of rules, which it shows as one object each, were never asked for.
+    /// runtime.VTable.ends_plainly: it keeps nothing of its own. (The list of its rules holds the sheet that it is a view of, which says so.)
     pub fn endsPlainly(state: anytype) bool {
-        comptime runtime.endKnowsFields(@TypeOf(state.own), &.{ "cached_cssRules", "cached_cssRules_generation", "cached_rules", "cached_rules_generation" });
-        return state.own.cached_cssRules == null and state.own.cached_rules == null;
+        comptime runtime.endKnowsFields(@TypeOf(state.own), &.{});
+        return true;
     }
 };
 
@@ -121,26 +120,29 @@ pub fn get_ownerRule(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 ///
 /// Spec: https://drafts.csswg.org/cssom-1/#dom-cssstylesheet-cssrules
 pub fn get_cssRules(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return ruleList(instance, .css_rules);
+    return ruleList(instance);
 }
 
 /// Getter for rules: "The rules attribute must follow the same steps as
 /// cssRules, and return the same object cssRules would return."
 pub fn get_rules(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    return ruleList(instance, .rules);
+    return ruleList(instance);
 }
 
-fn ruleList(instance: *runtime.Instance, asked: enum { css_rules, rules }) !*runtime.Instance {
+fn ruleList(instance: *runtime.Instance) !*runtime.Instance {
     const record = try recordOf(instance);
     if (!record.origin_clean) return error.SecurityError;
-    const state = instance.getState(State);
-    // Whichever attribute was read first made the list; the generated caches
-    // are weak.
-    if (interfaces.CSSStyleSheet.kept_cssRules(state)) |list| return list;
-    if (interfaces.CSSStyleSheet.kept_rules(state)) |list| return list;
-    // The list keeps its sheet. The read of `cssRules` ties the two by a field of each one's wrapper, but where script has not seen the sheet.
-    if (asked == .css_rules and engine.hasWrapper(instance)) return dom.style.objects.newRuleList(.{ .sheet = record }, instance);
-    return dom.style.objects.ruleList(.{ .sheet = record }, instance);
+    return dom.style.objects.sheetRules(record, instance.ctx);
+}
+
+// Direct members (codegen direct_members.zig): the list, where it is there or can be made for the read.
+
+pub fn direct_cssRules(object: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    return ruleList(@constCast(object)) catch error.AskGeneric;
+}
+
+pub fn direct_rules(object: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    return direct_cssRules(object);
 }
 
 /// insertRule(rule, index): "1. If the origin-clean flag is unset, throw a

@@ -4190,17 +4190,10 @@ fn isPlainShadowHostName(local_name: []const u8) bool {
     return false;
 }
 
-/// Operation: requestPointerLock
-/// Pointer Lock API §4.1 - Requests pointer lock on this element
+/// Operation: requestPointerLock (Pointer Lock 2; html.pointer_lock).
 /// Spec: https://w3c.github.io/pointerlock/#dom-element-requestpointerlock
-///
-/// Note: Returns sentinel - pointer lock requires browser integration
 pub fn call_requestPointerLock(instance: *runtime.Instance, options: webidl.Opt(dictionaries.PointerLockOptions)) anyerror!runtime.JSValue {
-    _ = instance;
-    _ = options;
-    // Pointer lock requires browser integration - return undefined
-    // TODO: Should return a rejected Promise with SecurityError
-    return runtime.JSValue.jsUndefined;
+    return @import("html").pointer_lock.request(instance, options.getOrDefault(.{}));
 }
 
 /// Operation: hasAttributeNS

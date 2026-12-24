@@ -31,8 +31,10 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for form
+/// HTML 4.10.16, `form`: "If the legend has a fieldset element as its parent, then the form IDL attribute must return the same value as
+/// the form IDL attribute on that fieldset element. Otherwise, it must return null."
 pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    const parent = (try interfaces.Node.get_parentElement(instance)) orelse return null;
+    if (parent.stateAs(interfaces.HTMLFieldSetElement.State) == null) return null;
+    return interfaces.HTMLFieldSetElement.get_form(parent);
 }

@@ -45,7 +45,6 @@ pub const CSSStyleRule = struct {
         /// [SameObject] attributes whose child the owner keeps (in its State, its rare
         /// data or its impl): the binding ties the child's wrapper to the owner's.
         pub const same_object_attributes = .{
-            "style",
             "styleMap",
         };
 
@@ -85,8 +84,6 @@ pub const CSSStyleRule = struct {
         Meta.BaseType,
         Meta.MixinTypes,
         struct {
-            cached_style: ?*runtime.Instance = null,
-            cached_style_generation: u64 = 0,
             cached_styleMap: ?*runtime.Instance = null,
             cached_styleMap_generation: u64 = 0,
             _internal: ?*CSSStyleRuleImpl.InternalState = null,
@@ -193,8 +190,7 @@ pub const CSSStyleRule = struct {
     }
 
     pub fn get_selectorText(instance: *runtime.Instance) anyerror!CSSOMString {
-        if (comptime !implemented.get_selectorText) @compileError("CSSStyleRuleImpl declares no get_selectorText: CSSStyleRule.selectorText is not implemented");
-        return try CSSStyleRuleImpl.get_selectorText(instance);
+        return if (comptime @hasDecl(CSSStyleRuleImpl, "get_selectorText")) try CSSStyleRuleImpl.get_selectorText(instance) else try @import("dom").direct_getter.value(CSSOMString, instance, direct_selectorText);
     }
 
     pub fn set_selectorText(instance: *runtime.Instance, value: CSSOMString) anyerror!void {
@@ -203,21 +199,8 @@ pub const CSSStyleRule = struct {
     }
 
     /// Extended attributes: [SameObject], [PutForwards=cssText]
-    pub inline fn kept_style(state: *const State) ?*runtime.Instance {
-        const cached = state.own.cached_style orelse return null;
-        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_style_generation)) cached else null;
-    }
-
     pub fn get_style(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_style) @compileError("CSSStyleRuleImpl declares no get_style: CSSStyleRule.style is not implemented");
-        const state = instance.getState(State);
-        // [SameObject] - Return cached instance
-        if (kept_style(state)) |cached| return cached;
-        const value = try CSSStyleRuleImpl.get_style(instance);
-        try @import("dom").same_object_cache.made(instance, value, "style", .per_miss);
-        state.own.cached_style = value;
-        state.own.cached_style_generation = runtime.SlabAllocator.generationOf(value);
-        return value;
+        return if (comptime @hasDecl(CSSStyleRuleImpl, "get_style")) try CSSStyleRuleImpl.get_style(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_style);
     }
 
     /// Extended attributes: [SameObject], [PutForwards=cssText]
@@ -249,15 +232,20 @@ pub const CSSStyleRule = struct {
         return value;
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_selectorText = CSSStyleRuleImpl.direct_selectorText;
+    pub const direct_style = CSSStyleRuleImpl.direct_style;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_selectorText = @hasDecl(CSSStyleRuleImpl, "get_selectorText"),
+        .get_selectorText = true,
         .set_selectorText = @hasDecl(CSSStyleRuleImpl, "set_selectorText"),
-        .get_style = @hasDecl(CSSStyleRuleImpl, "get_style"),
-        .set_style = @hasDecl(CSSStyleRuleImpl, "get_style"),
+        .get_style = true,
+        .set_style = true,
         .get_styleMap = @hasDecl(CSSStyleRuleImpl, "get_styleMap"),
     };
 };

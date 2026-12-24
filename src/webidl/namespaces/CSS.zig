@@ -698,4 +698,5 @@ pub const CSS = struct {
     /// of its arguments alone, which the binding answers script with.
     pub const direct_escape = CSS_impl.direct_escape;
     pub const direct_supports = CSS_impl.direct_supports;
+    pub const direct_supports__1 = CSS_impl.direct_supports__1;
 };

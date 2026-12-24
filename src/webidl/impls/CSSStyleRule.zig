@@ -60,12 +60,26 @@ pub fn set_selectorText(instance: *runtime.Instance, value: typedefs.CSSOMString
 }
 
 /// Getter for style ([SameObject]): "a CSSStyleProperties object for the
-/// style rule" - live, over the rule's own declaration block.
+/// style rule" - live, over the rule's own declaration block. The rule names
+/// it, and it lives together with the objects of its sheet
+/// (dom.style.objects).
 ///
 /// Spec: https://drafts.csswg.org/cssom-1/#dom-cssstylerule-style
 pub fn get_style(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const rule = styleRuleOf(instance) orelse return error.InvalidStateError;
-    return interfaces.CSSStyleProperties.initWith(instance.ctx.allocator, instance.ctx, .{ .rule_block_of = rule });
+    return dom.style.objects.declarationsObject(rule, instance.ctx);
+}
+
+// Direct members (codegen direct_members.zig).
+
+/// `selectorText`.
+pub fn direct_selectorText(object: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    return (styleRuleOf(@constCast(object)) orelse return error.AskGeneric).prelude;
+}
+
+/// `style`.
+pub fn direct_style(object: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    return dom.style.objects.declarationsObject(styleRuleOf(@constCast(object)) orelse return error.AskGeneric, object.ctx) catch error.AskGeneric;
 }
 
 /// Typed OM §3.3: the live map over this rule's native declaration block.

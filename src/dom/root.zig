@@ -57,6 +57,9 @@ pub const mutation = @import("mutation.zig");
 /// A node type's DOM steps by kind, and the generic steps (lane ins653).
 pub const node_steps = @import("node_steps.zig");
 pub const abort_algorithms = @import("abort_algorithms.zig");
+pub const controller_signals = @import("controller_signals.zig");
+pub const task_signals = @import("task_signals.zig");
+pub const scheduling_state = @import("scheduling_state.zig");
 pub const crypto_keys = @import("crypto_keys.zig");
 pub const dom_exceptions = @import("dom_exceptions.zig");
 pub const fire_event = @import("fire_event.zig");
@@ -249,6 +252,8 @@ pub const svg_reflection = @import("svg_reflection.zig");
 pub const svg_values = @import("svg_values.zig");
 /// SVG 2 4.5.2: a length in user units, resolved without layout.
 pub const svg_lengths = @import("svg_lengths.zig");
+pub const svg_fragments = @import("svg_fragments.zig");
+pub const svg_geometry = @import("svg_geometry.zig");
 /// SVG 2 4.5.4: the native list behind the SVG list interfaces.
 pub const svg_lists = @import("svg_lists.zig");
 /// SVG Animations 2 2.17: the values <animate> and <animateTransform> give
@@ -528,6 +533,7 @@ pub const canvas_2d = @import("canvas_2d.zig");
 /// HTML 4.12.5.1.6-4.12.5.1.8: a canvas path (a context's current default
 /// path, a Path2D's) and the 2D transformation matrix.
 pub const canvas_path = @import("canvas_path.zig");
+pub const path_length = @import("path_length.zig");
 /// HTML 4.12.5.5: a bitmap serialized as a file, and its data: URL.
 pub const bitmap_serialization = @import("bitmap_serialization.zig");
 

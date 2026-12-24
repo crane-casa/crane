@@ -131,7 +131,41 @@ const ResolveError = Error || error{Unsized};
 pub const MediaQueryLists = @import("../live_range_list.zig").LiveList(*runtime.Instance);
 const media_texts = @import("media_texts.zig");
 
-/// A registered sheet owner: an element that may have a sheet.
+/// The style sheet of an element or a processing instruction that is in the
+/// document, at its owner's place among the others (GitHub #1119).
+const SheetOwner = struct {
+    /// Held by a count while the entry is here. Its owner is `owner_node`.
+    record: *SheetRecord,
+    /// The root of the tree the owner is in: the document, or a shadow root.
+    root: *NodeBase,
+    /// Grows along the list. The record has it too (`SheetRecord.owner_rank`):
+    /// by it the entry is found, wherever in the list it is by now.
+    rank: u64,
+
+    /// The rank of the first entry a list is given, and what is between two
+    /// that come one after the other: room for 2^30 more before, and for 30
+    /// one inside the other between any two.
+    const first_rank: u64 = 1 << 62;
+    const rank_step: u64 = 1 << 32;
+
+    /// The owner, as a node of the tree. Null between its removal and its
+    /// removing steps, which take the entry out.
+    fn connected(self: SheetOwner) ?*NodeBase {
+        const node = instance_bridge.getNodeBase(self.record.owner_node orelse return null) orelse return null;
+        return if (node.is_connected) node else null;
+    }
+
+    /// Whether the owner is inside `node`, or in a shadow tree there.
+    fn isInside(self: SheetOwner, node: *NodeBase) bool {
+        return shadowIncludingInclusiveAncestor(node, self.connected() orelse return false);
+    }
+
+    fn compareRank(rank: u64, self: SheetOwner) std.math.Order {
+        return std.math.order(rank, self.rank);
+    }
+};
+
+/// A shadow root that adopted a sheet.
 const Owner = struct {
     element: *runtime.Instance,
     generation: u64,
@@ -277,7 +311,9 @@ const Active = struct {
 
 pub const StyleEngine = struct {
     allocator: Allocator,
-    owners: std.ArrayList(Owner) = .empty,
+    /// The sheets of the elements in the document, in shadow-including tree
+    /// order.
+    owners: std.ArrayList(SheetOwner) = .empty,
     /// The state few documents use, made on first use (WebKit's
     /// DocumentRareData pattern): the engine is embedded in Document's state,
     /// which sits just under its allocation size class.
@@ -320,6 +356,10 @@ pub const StyleEngine = struct {
     /// until `orderOwners` sorts it - once, at the next read of the list.
     /// A byte of the tail padding, as the two above.
     owners_unordered: bool = false,
+    /// Script asked for the object of an owner's sheet (objects.zig
+    /// `sheetObject`): the document's walk names those that live. Never
+    /// cleared. A byte of the tail padding, as the three above.
+    names_sheet_objects: bool = false,
 
     /// What `rare` holds.
     pub const Rare = struct {
@@ -366,11 +406,9 @@ pub const StyleEngine = struct {
         environment_revision: u64 = 0,
         /// The last observed Document-owned top-layer entry revision.
         top_layer_revision: u64 = 0,
-        /// The last observed revision of :focus-visible's inputs
-        /// (`observeFocusVisible`).
-        focus_visible_revision: u64 = 0,
-        /// The moves of the generation of which the layout hears element by element
-        /// (`layoutGeneration`).
+        /// The moves of the generation of which the layout hears element by element,
+        /// less the times that it is to read every style and the generation stays
+        /// (`layoutGeneration`, `layoutReadsAll`).
         generations_told: @FieldType(StyleEngine, "generation") = 0,
         /// Whether this document has a fullscreen element, as of the
         /// top-layer revision `fullscreen_revision`: Fullscreen 5.2's
@@ -671,6 +709,8 @@ pub const StyleEngine = struct {
         /// one - which the style tree version leaves out
         /// (`styleTreeVersion`).
         handled: u64 = 0,
+        /// How many of those no style reads (`handledUnread`).
+        unread: u64 = 0,
         /// A handled change invalidated a style since the last step-16
         /// update: the next one walks the marked paths
         /// (`recalculateStyles`).
@@ -685,6 +725,9 @@ pub const StyleEngine = struct {
         /// generation, so the layout input revision reads this count
         /// (`dynamicStateChanges`; dom.layout_source).
         state_changes: u64 = 0,
+        /// How often a state came to designate another element of the document
+        /// (`designationMoved`): the layout hears of those one by one.
+        designation_moves: u64 = 0,
         /// The element whose own style the layout heard of last, with nothing
         /// asked since (`layoutAsks`): its next write says nothing new. Compared,
         /// never read: it may be gone.
@@ -725,6 +768,44 @@ pub const StyleEngine = struct {
         if (self.rare) |rare| rare.invalidation.layout_told = null;
     }
 
+    /// Whether an update of the document's styles, or who waits for one, compares
+    /// what the pointer designates (`stylesWait`, `stylesMoved`).
+    pub fn comparesDesignations(self: *const StyleEngine) bool {
+        const rare = self.rare orelse return false;
+        return rare.animations.updated != null or rare.invalidation.asked != null;
+    }
+
+    /// The pointer's `state` went from `was` to `is`, and no selector asks for it of
+    /// an element that came to it or lost it: every style is what it was, and no
+    /// update is due for that. (In a page that declares a transition each move of
+    /// the mouse walked all of its elements.)
+    pub fn pointerUnread(self: *StyleEngine, state: pointer_states.State, was: ?*runtime.Instance, is: ?*runtime.Instance) void {
+        const rare = self.rare orelse return;
+        const place = singletonOf(state);
+        for ([_]?*AnimationGate.Inputs{
+            if (rare.animations.updated) |*inputs| inputs else null,
+            if (rare.invalidation.asked) |*inputs| inputs else null,
+        }) |maybe| if (maybe) |inputs| {
+            const kept = &inputs.key.singletons[place];
+            if (kept.* == designationKey(was)) kept.* = designationKey(is);
+        };
+    }
+
+    /// Some state designates another element of the document, or none, now: a read
+    /// that was proven before is not after (`ReadProof`). What is designated does not
+    /// say so by itself, for it may be again what it was then, and a style that asked
+    /// for it was made again in between.
+    pub fn designationMoved(self: *StyleEngine) void {
+        if (self.rare) |rare| rare.invalidation.designation_moves +%= 1;
+    }
+
+    /// The changes of states that no other input of a read has moved for. Both
+    /// counts only grow, and so does this.
+    fn stateMoves(self: *const StyleEngine) u64 {
+        const rare = self.rare orelse return 0;
+        return rare.invalidation.state_changes +% rare.invalidation.designation_moves;
+    }
+
     /// Whether a style of this document has been read: before, none is
     /// cached.
     pub fn hasActiveSheets(self: *const StyleEngine) bool {
@@ -752,6 +833,19 @@ pub const StyleEngine = struct {
     pub inline fn domChangesUnread(self: *StyleEngine, moves: u32) void {
         const rare = self.ensureRare() catch return;
         rare.invalidation.handled +%= moves;
+        rare.invalidation.unread +%= moves;
+    }
+
+    /// The changes behind the last `moves` moves, which were handled, are none that a style reads: nothing was invalidated
+    /// for them, and what a read found out of the styles before them is still so (`ProofStamp`).
+    pub inline fn handledUnread(self: *StyleEngine, moves: u32) void {
+        const rare = self.rare orelse return;
+        rare.invalidation.unread +%= moves;
+    }
+
+    /// `tree_version`, the document's DOM tree version, less the changes that no style reads.
+    inline fn readTreeVersionFrom(self: *const StyleEngine, tree_version: u64) u64 {
+        return tree_version -% if (self.rare) |rare| rare.invalidation.unread else 0;
     }
 
     /// Whether the next read of a style has nothing to look at before the styles: the sheets are the ones that are built, and
@@ -761,8 +855,7 @@ pub const StyleEngine = struct {
         const active = if (self.active) |*a| a else return false;
         return active.sheets_version == self.sheets_version and !rare.viewport_moved and
             rare.environment_revision == hooks.environmentRevision(document) and
-            rare.top_layer_revision == @import("../top_layer.zig").revisionOf(document) and
-            rare.focus_visible_revision == @import("../focus_matching.zig").focusVisibleRevision(document);
+            rare.top_layer_revision == @import("../top_layer.zig").revisionOf(document);
     }
 
     /// The inputs of the whole document that its styles are made from now.
@@ -815,6 +908,10 @@ pub const StyleEngine = struct {
         self.matched_properties = null;
         if (self.active) |*a| a.deinit(self.allocator);
         self.active = null;
+        for (self.owners.items) |owner| {
+            owner.record.owner_rank = 0;
+            owner.record.unref();
+        }
         self.owners.deinit(self.allocator);
         if (self.rare) |rare| {
             rare.deinit(self.allocator);
@@ -823,14 +920,11 @@ pub const StyleEngine = struct {
         }
     }
 
-    /// Whether the registered `owner` precedes `node`. `addOwner` drops the
-    /// dead ones before an insertion; one that is not connected (between its
-    /// removal and its removing steps) has no place: it counts as before.
-    fn ownerPrecedes(owner: Owner, node: *NodeBase, steps: ?*usize) bool {
-        if (!owner.live()) return true;
-        const owner_node = instance_bridge.getNodeBase(owner.element) orelse return true;
-        if (!owner_node.is_connected) return true;
-        return precedes(owner_node, node, steps);
+    /// Whether the registered `owner` precedes `node`. One that is not
+    /// connected (between its removal and its removing steps) has no place: it
+    /// counts as before.
+    fn ownerPrecedes(owner: SheetOwner, node: *NodeBase, steps: ?*usize) bool {
+        return precedes(owner.connected() orelse return true, node, steps);
     }
 
     /// Where the tree-order bookkeeping counts its steps: the Rare state's
@@ -1147,8 +1241,7 @@ pub const StyleEngine = struct {
     /// persistent sheets are not in a named set and keep their flags.
     fn enableStyleSheetSet(self: *StyleEngine, name: []const u8) void {
         for (self.owners.items) |owner| {
-            if (!owner.live()) continue;
-            const record = hooks.sheetOf(owner.element) orelse continue;
+            const record = owner.record;
             if (record.title.len != 0) record.disabled = !std.mem.eql(u8, record.title, name);
         }
     }
@@ -1180,29 +1273,19 @@ pub const StyleEngine = struct {
         rare.media_query_lists.remove(link);
     }
 
-    /// `element` (a style or link element of `document`, whose engine this
-    /// is) may own a sheet. Idempotent.
-    pub fn addOwner(self: *StyleEngine, document: *runtime.Instance, element: *runtime.Instance) Error!void {
-        if (hooks.sheetOf(element)) |record| {
-            resource_loading.sheetChanged(record);
-            animationsSheetChanged(record);
-        }
+    /// `record`, the sheet an element or a processing instruction of
+    /// `document` (whose engine this is) was given, is one of the document's.
+    /// Idempotent.
+    pub fn addOwner(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) Error!void {
+        resource_loading.sheetChanged(record);
+        animationsSheetChanged(record);
         // Registered already: taken out and put back, in case it moved.
-        var i: usize = 0;
-        while (i < self.owners.items.len) {
-            const o = self.owners.items[i];
-            if (o.element == element or !o.live()) {
-                _ = self.owners.orderedRemove(i);
-                continue;
-            }
-            i += 1;
-        }
-        try self.insertOwner(.{ .element = element, .generation = runtime.SlabAllocator.generationOf(element) });
+        self.forgetOwner(record);
+        try self.insertOwner(record);
         self.sheetsChanged(document);
         // CSSOM 6.2 "add a CSS style sheet", steps 3–6. Registration
         // order establishes the preferred name; cascade order remains tree
         // order. Removing the first sheet never selects a different name.
-        const record = hooks.sheetOf(element) orelse return;
         if (record.disabled) return;
         const preferred = if (self.rare) |rare| rare.preferred_set_name orelse "" else "";
         if (record.title.len != 0 and !record.alternate and preferred.len == 0)
@@ -1211,40 +1294,79 @@ pub const StyleEngine = struct {
         record.disabled = record.title.len != 0 and !std.mem.eql(u8, record.title, current);
     }
 
-    /// `element` no longer owns a sheet in `document`, whose engine this is.
-    pub fn removeOwner(self: *StyleEngine, document: *runtime.Instance, element: *runtime.Instance) void {
-        var i: usize = 0;
-        while (i < self.owners.items.len) {
-            const o = self.owners.items[i];
-            if (o.element == element or !o.live()) {
-                _ = self.owners.orderedRemove(i);
-                continue;
-            }
-            i += 1;
-        }
+    /// The collector reached the document (runtime.VTable.trace_held_nodes): the objects that script got of its elements' sheets are kept. Reads
+    /// only, in the collector's atomic pause.
+    pub fn traceSheetObjects(self: *const StyleEngine, tracer: *script_engine.Tracer) void {
+        if (!self.names_sheet_objects) return;
+        for (self.owners.items) |owner| @import("objects.zig").traceSheet(owner.record, tracer);
+    }
+
+    /// `record`'s owner lets it go: it is no sheet of `document`, whose
+    /// engine this is, from here on.
+    pub fn removeOwner(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) void {
+        self.forgetOwner(record);
         self.sheetsChanged(document);
     }
 
-    /// The final sweep's exit for `element`, a sheet owner of this document
-    /// that no deinit reached (an orphan held past every realm's end, GH
-    /// #414): its entry goes, and any dead one, as `removeOwner` drops them -
-    /// and nothing else. No `sheetsChanged`: its resource invalidation reads
-    /// the document's realm (document_activity), which a Browser's end has
-    /// freed. The sheets will never be read again; the engine ends with its
-    /// document's sweep. Reads only `owners` and the entries' slab stamps.
-    pub fn ownerSwept(self: *StyleEngine, element: *runtime.Instance) void {
-        var i: usize = 0;
-        while (i < self.owners.items.len) {
-            const o = self.owners.items[i];
-            if (o.element == element or !o.live()) {
-                _ = self.owners.orderedRemove(i);
-                continue;
-            }
-            i += 1;
-        }
+    /// The final sweep's exit for an owner of this document's that no deinit
+    /// reached (an orphan held past every realm's end, GH #414): the entry of
+    /// `record`, its sheet, goes, and nothing else. No `sheetsChanged`: its
+    /// resource invalidation reads the document's realm (document_activity),
+    /// which a Browser's end has freed. The sheets will never be read again;
+    /// the engine ends with its document's sweep. Reads only `owners`.
+    pub fn ownerSwept(self: *StyleEngine, record: *SheetRecord) void {
+        self.forgetOwner(record);
     }
 
-    /// `owner` into `owners` at its place in shadow-including tree order, so
+    /// The entry of `record` goes, if it has one, and the count it held. It
+    /// is found by its rank. Until GitHub #1119 each element that came went
+    /// over all of them for an entry of its own, and so did each that went: a
+    /// page of components that have a style element each paid for the next
+    /// one by how many it had. (Blink's candidates are in a linked hash set,
+    /// TreeOrderedList: one goes in a step, and one that is not the last is
+    /// placed by a walk back from the end.)
+    fn forgetOwner(self: *StyleEngine, record: *SheetRecord) void {
+        _ = self.owners.orderedRemove(self.placeOf(record) orelse return);
+        record.owner_rank = 0;
+        record.unref();
+    }
+
+    /// Where `record` is in `owners`.
+    fn placeOf(self: *const StyleEngine, record: *const SheetRecord) ?usize {
+        if (record.owner_rank == 0) return null;
+        const at = std.sort.binarySearch(SheetOwner, self.owners.items, record.owner_rank, SheetOwner.compareRank) orelse
+            invariant.fail(@src(), "a sheet with a rank is in its document's list of owners");
+        invariant.assert(self.owners.items[at].record == record, @src());
+        return at;
+    }
+
+    /// Where in `owners` the entry of `node`, a new owner, comes when a node
+    /// beside it is an owner too: beside that one's, with no walk between two
+    /// nodes. Libraries that write CSS put each style element behind the last
+    /// of theirs, and others of the page's follow those.
+    fn besideSibling(self: *const StyleEngine, node: *NodeBase) ?usize {
+        const items = self.owners.items;
+        if (node.previousSibling()) |previous| if (self.placeOfNode(previous)) |place| {
+            // What is inside the one before comes before `node` as well.
+            var at = place + 1;
+            while (at < items.len and items[at].isInside(previous)) at += 1;
+            return at;
+        };
+        if (node.next_sibling) |next| if (self.placeOfNode(next)) |place| {
+            // And what is inside `node` comes behind it.
+            var at = place;
+            while (at > 0 and items[at - 1].isInside(node)) at -= 1;
+            return at;
+        };
+        return null;
+    }
+
+    fn placeOfNode(self: *const StyleEngine, node: *NodeBase) ?usize {
+        if (node.node_type != NodeBase.ELEMENT_NODE and node.node_type != NodeBase.PROCESSING_INSTRUCTION_NODE) return null;
+        return self.placeOf(hooks.sheetOf(instanceOf(node) orelse return null) orelse return null);
+    }
+
+    /// `record` into `owners` at its owner's place in shadow-including tree order, so
     /// collecting the active sheets sorts nothing (GitHub #119, [ruling
     /// load119-12]): sorting every owner at each rebuild was 10-12% of
     /// techcrunch.com's window agent before load. Blink keeps its style
@@ -1252,25 +1374,62 @@ pub const StyleEngine = struct {
     /// party/blink/renderer/core/dom/tree_ordered_list.h, TreeOrderedList::
     /// Add, read for the design: it walks back from the end comparing
     /// document positions, shadow trees as composed). Here the end is tried
-    /// first - a parser's sheets and appended ones follow the last owner -
-    /// and any other place is found by a binary search, each comparison
+    /// first - a parser's sheets and appended ones follow the last owner -,
+    /// or, before that, the place beside a sibling's (`besideSibling`), and
+    /// any other place is found by a binary search, each comparison
     /// costing the distance between two nodes (`precedes`), so a sheet a
     /// script puts at the front of n siblings costs O(n) steps, not the
     /// O(n) comparisons of a walk back from the end.
-    fn insertOwner(self: *StyleEngine, owner: Owner) Error!void {
+    fn insertOwner(self: *StyleEngine, record: *SheetRecord) Error!void {
         self.orderOwners();
-        const node = instance_bridge.getNodeBase(owner.element) orelse return self.owners.append(self.allocator, owner);
-        const steps = self.orderSteps();
+        const node = instance_bridge.getNodeBase(record.owner_node orelse return) orelse return;
+        const at = self.besideSibling(node) orelse place: {
+            const steps = self.orderSteps();
+            const items = self.owners.items;
+            if (items.len == 0 or ownerPrecedes(items[items.len - 1], node, steps)) break :place items.len;
+            // items[hi] does not precede `node`; every item before lo does.
+            var lo: usize = 0;
+            var hi: usize = items.len - 1;
+            while (lo < hi) {
+                const mid = lo + (hi - lo) / 2;
+                if (ownerPrecedes(items[mid], node, steps)) lo = mid + 1 else hi = mid;
+            }
+            break :place lo;
+        };
+        try self.owners.ensureUnusedCapacity(self.allocator, 1);
+        const rank = self.rankAt(at);
+        self.owners.insertAssumeCapacity(at, .{ .record = record, .root = treeRoot(node), .rank = rank });
+        record.owner_rank = rank;
+        record.ref();
+    }
+
+    /// A rank for an entry that comes to `at`: between those of its two
+    /// neighbours. An entry at either end is given the next step from there,
+    /// so a parser's sheets, and those a script puts one before the other,
+    /// never leave the others without room. Where two neighbours have no
+    /// number between them, after 32 that came each between the last one and
+    /// the one before it, all are given ranks again.
+    fn rankAt(self: *StyleEngine, at: usize) u64 {
         const items = self.owners.items;
-        if (items.len == 0 or ownerPrecedes(items[items.len - 1], node, steps)) return self.owners.append(self.allocator, owner);
-        // items[hi] does not precede `node`; every item before lo does.
-        var lo: usize = 0;
-        var hi: usize = items.len - 1;
-        while (lo < hi) {
-            const mid = lo + (hi - lo) / 2;
-            if (ownerPrecedes(items[mid], node, steps)) lo = mid + 1 else hi = mid;
+        if (items.len == 0) return SheetOwner.first_rank;
+        if (at == items.len) {
+            if (items[at - 1].rank <= std.math.maxInt(u64) - SheetOwner.rank_step) return items[at - 1].rank + SheetOwner.rank_step;
+        } else if (at == 0) {
+            if (items[0].rank > SheetOwner.rank_step) return items[0].rank - SheetOwner.rank_step;
+        } else {
+            const before = items[at - 1].rank;
+            if (items[at].rank - before > 1) return before + (items[at].rank - before) / 2;
         }
-        try self.owners.insert(self.allocator, lo, owner);
+        self.rankOwners();
+        return self.rankAt(at);
+    }
+
+    /// Every entry's rank anew, a step from one to the next.
+    fn rankOwners(self: *StyleEngine) void {
+        for (self.owners.items, 0..) |*owner, i| {
+            owner.rank = SheetOwner.first_rank + i * SheetOwner.rank_step;
+            owner.record.owner_rank = owner.rank;
+        }
     }
 
     /// A registered owner was moved by DOM "move" (`movingSteps`): the
@@ -1281,32 +1440,25 @@ pub const StyleEngine = struct {
         self.sheetsChanged(document);
     }
 
-    /// `owners` back in tree order after a move (`ownerMoved`): one stable
-    /// sort, the dead entries dropped and the unconnected ones last. Blink
-    /// takes a moved candidate out of its TreeOrderedList and adds it back
-    /// (HTMLLinkElement::RemovedFrom and InsertedInto during an atomic move);
-    /// a moved subtree's owners move together here, so they are placed once
-    /// for all, after the move.
+    /// `owners` back in tree order after a move (`ownerMoved`), each with the
+    /// root of the tree that it is in now: one stable sort, the unconnected
+    /// ones last. Blink takes a moved candidate out of its TreeOrderedList and
+    /// adds it back (HTMLLinkElement::RemovedFrom and InsertedInto during an
+    /// atomic move); a moved subtree's owners move together here, so they are
+    /// placed once for all, after the move.
     fn orderOwners(self: *StyleEngine) void {
         if (!self.owners_unordered) return;
         self.owners_unordered = false;
-        var i: usize = 0;
-        while (i < self.owners.items.len) {
-            if (!self.owners.items[i].live()) {
-                _ = self.owners.orderedRemove(i);
-                continue;
-            }
-            i += 1;
-        }
-        sorting.stable(Owner, self.owners.items, self.orderSteps(), struct {
-            fn lessThan(steps: ?*usize, a: Owner, b: Owner) bool {
-                const na = instance_bridge.getNodeBase(a.element) orelse return false;
-                const nb = instance_bridge.getNodeBase(b.element) orelse return false;
-                if (na.is_connected != nb.is_connected) return na.is_connected;
-                if (!na.is_connected) return false;
-                return precedes(na, nb, steps);
+        for (self.owners.items) |*owner| if (owner.connected()) |node| {
+            owner.root = treeRoot(node);
+        };
+        sorting.stable(SheetOwner, self.owners.items, self.orderSteps(), struct {
+            fn lessThan(steps: ?*usize, a: SheetOwner, b: SheetOwner) bool {
+                const na = a.connected() orelse return false;
+                return precedes(na, b.connected() orelse return true, steps);
             }
         }.lessThan);
+        self.rankOwners();
     }
 
     /// HTML 4.2.5.1's re-run trigger for the page's supported color schemes
@@ -1333,7 +1485,7 @@ pub const StyleEngine = struct {
         self.generation +%= 1;
         const rare = self.rare orelse return;
         // The layout has heard of each element that these reach (designations.zig).
-        if (cause == .top_layer or cause == .focus_visible) rare.generations_told +%= 1;
+        if (cause == .top_layer) rare.generations_told +%= 1;
         rare.animations.generation_causes.insert(cause);
         if (rare.animations.trace) update_counts.traceGeneration(@intFromPtr(self), cause);
     }
@@ -1342,6 +1494,13 @@ pub const StyleEngine = struct {
     /// by element: what it reads every style again for (dom.layout_source `pulledFrom`).
     pub fn layoutGeneration(self: *const StyleEngine) @TypeOf(self.generation) {
         return self.generation -% if (self.rare) |rare| rare.generations_told else 0;
+    }
+
+    /// A state of some element moved, and which styles ask for it is not known. They
+    /// find it out by their keys; the layout reads every one of them again.
+    pub fn layoutReadsAll(self: *StyleEngine) void {
+        const rare = self.ensureRare() catch return self.moveGeneration(.dynamic_state);
+        rare.generations_told -%= 1;
     }
 
     /// env() values are PULLED like media values: each style read compares
@@ -1365,24 +1524,6 @@ pub const StyleEngine = struct {
         if (revision == seen) return;
         (try self.ensureRare()).top_layer_revision = revision;
         self.moveGeneration(.top_layer);
-    }
-
-    /// Selectors 4 9.4: :focus-visible reads the user agent's heuristic - the
-    /// last input modality, what a focus() call's focusVisible decided, and
-    /// whether the element takes text input (designMode included) - none of
-    /// which moves the tree version, and the focused element itself is in
-    /// every key already (`singletonKey`). Its inputs' revision
-    /// (dom.focus_matching.focusVisibleRevision) is pulled like the top
-    /// layer's, and a moved revision recomputes every style - Blink likewise
-    /// invalidates a focused element's style when its :focus-visible state
-    /// changes rather than resolving it on every read - so a focused
-    /// element's style is cached like any other. Before, matching marked it volatile, which made every style
-    /// read inside a focused editing host resolve again (lane tpc).
-    pub fn observeFocusVisible(self: *StyleEngine, revision: u64) Error!void {
-        const seen: u64 = if (self.rare) |r| r.focus_visible_revision else 0;
-        if (revision == seen) return;
-        (try self.ensureRare()).focus_visible_revision = revision;
-        self.moveGeneration(.focus_visible);
     }
 
     /// Fullscreen 5.2's user-agent rules (ua_sheet's fullscreen sheet) are
@@ -1525,8 +1666,8 @@ pub const StyleEngine = struct {
         const registry = environment.registry;
         // The tree, then the styles' own versions.
         const tree = state.refcounts.version.tree;
-        if (tree != stamp.dom_version or tree -% rare.invalidation.handled != stamp.key.tree_version or
-            rare.invalidation.state_changes != stamp.state_changes or rare.rules_epoch != stamp.rules_epoch or
+        if (tree -% rare.invalidation.unread != stamp.dom_version or tree -% rare.invalidation.handled != stamp.key.tree_version or
+            self.stateMoves() != stamp.state_changes or rare.rules_epoch != stamp.rules_epoch or
             rare.slot_version != stamp.key.slot_version) return false;
         // The generation, and the serials' epoch it carries
         // (effect_stack.beginStyleReadOn), which a read may be due to roll.
@@ -1538,14 +1679,13 @@ pub const StyleEngine = struct {
         if (active.sheets_version != self.sheets_version or !active.reported or active.quirks != (state.mode == .quirks) or self.page_color_schemes_dirty) return false;
         // What `ensureActive` observes.
         const top_layer: u64 = if (state.interaction_state) |shared| (if (shared.top_layer) |layer| layer.revision else 0) else 0;
-        if (top_layer != rare.top_layer_revision or environment.focus_visible_revision.* != rare.focus_visible_revision or
-            environment.variablesRevision() != rare.environment_revision) return false;
+        if (top_layer != rare.top_layer_revision or environment.variablesRevision() != rare.environment_revision) return false;
         // The singleton states: usually none, and then nothing to look up.
         const none = state.active_element == null and (if (state.rareData()) |links|
             links.hovered_element == null and links.pointed_element == null and links.activated_element == null and links.target_element == null
         else
             true);
-        const singletons: SingletonState = if (none) .{ .key = @splat(0), .focused = null } else singletonState(document);
+        const singletons: SingletonState = if (none) .{ .key = @splat(0), .focused = null } else singletonStateWith(document, environment.focus_visible_revision);
         if (singletons.focused != stamp.focused or !std.mem.eql(u64, &singletons.key, &stamp.key.singletons)) return false;
         const focused = singletons.focused orelse return true;
         return @import("../focus_matching.zig").matchesFocus(focused) == stamp.focus_matches;
@@ -1558,7 +1698,6 @@ pub const StyleEngine = struct {
         };
         try self.observeEnvironment(hooks.environmentRevision(document));
         try self.observeTopLayer(@import("../top_layer.zig").revisionOf(document));
-        try self.observeFocusVisible(@import("../focus_matching.zig").focusVisibleRevision(document));
         self.observeFullscreen(document);
         const media = hooks.mediaValues(document);
         if (self.rare) |rare| rare.viewport_moved = false;
@@ -1834,22 +1973,18 @@ pub const StyleEngine = struct {
         // Owners in tree order: `owners` keeps them so (`insertOwner`,
         // `orderOwners` after a move).
         self.orderOwners();
-        var owners: std.ArrayList(*runtime.Instance) = .empty;
+        var owners: std.ArrayList(SheetOwner) = .empty;
         defer owners.deinit(self.allocator);
         // A sheet in a shadow tree is that tree's, not the document's.
-        var shadow_owners: std.ArrayList(*runtime.Instance) = .empty;
+        var shadow_owners: std.ArrayList(SheetOwner) = .empty;
         defer shadow_owners.deinit(self.allocator);
         for (self.owners.items) |o| {
-            if (!o.live()) continue;
-            const node = instance_bridge.getNodeBase(o.element) orelse continue;
-            if (!node.is_connected) continue;
-            var root = node;
-            while (root.parent_node) |p| root = p;
-            if (root.node_type != NodeBase.DOCUMENT_NODE) {
-                if (isShadowRoot(root)) try shadow_owners.append(self.allocator, o.element);
+            if (o.connected() == null) continue;
+            if (o.root.node_type != NodeBase.DOCUMENT_NODE) {
+                if (isShadowRoot(o.root)) try shadow_owners.append(self.allocator, o);
                 continue;
             }
-            try owners.append(self.allocator, o.element);
+            try owners.append(self.allocator, o);
         }
         if (builtin.mode == .debug) checkTreeOrder(owners.items);
         try self.buildScopes(document, active, shadow_owners.items);
@@ -1859,7 +1994,7 @@ pub const StyleEngine = struct {
         var pending: std.ArrayList(Pending) = .empty;
         defer pending.deinit(self.allocator);
         for (owners.items) |owner| {
-            const record = hooks.sheetOf(owner) orelse continue;
+            const record = owner.record;
             try active.watch(self.allocator, record);
             if (record.disabled) continue;
             if (!record.mediaMatches(&active.media)) continue;
@@ -1911,13 +2046,11 @@ pub const StyleEngine = struct {
     /// no style sheet sets (HTML gives a sheet a title only in a document
     /// tree) - then its adoptedStyleSheets. Each tree has its own layer
     /// order (Cascade 5 6.4.3: layers are per tree context).
-    fn buildScopes(self: *StyleEngine, document: *runtime.Instance, active: *Active, owners: []const *runtime.Instance) Error!void {
+    fn buildScopes(self: *StyleEngine, document: *runtime.Instance, active: *Active, owners: []const SheetOwner) Error!void {
         var roots: std.ArrayList(*NodeBase) = .empty;
         defer roots.deinit(self.allocator);
         for (owners) |owner| {
-            var root = instance_bridge.getNodeBase(owner).?;
-            while (root.parent_node) |p| root = p;
-            if (std.mem.indexOfScalar(*NodeBase, roots.items, root) == null) try roots.append(self.allocator, root);
+            if (std.mem.indexOfScalar(*NodeBase, roots.items, owner.root) == null) try roots.append(self.allocator, owner.root);
         }
         if (self.rare) |rare| {
             var i: usize = 0;
@@ -1940,10 +2073,8 @@ pub const StyleEngine = struct {
             var pending: std.ArrayList(Pending) = .empty;
             defer pending.deinit(self.allocator);
             for (owners) |owner| {
-                var owner_root = instance_bridge.getNodeBase(owner).?;
-                while (owner_root.parent_node) |p| owner_root = p;
-                if (owner_root != root) continue;
-                const record = hooks.sheetOf(owner) orelse continue;
+                if (owner.root != root) continue;
+                const record = owner.record;
                 try active.watch(self.allocator, record);
                 if (record.disabled or !record.mediaMatches(&active.media)) continue;
                 try self.addSheet(document, record, null, &active.media, &layers, &pending, 0);
@@ -2110,15 +2241,22 @@ fn precedes(a: *NodeBase, b: *NodeBase, steps: ?*usize) bool {
 }
 
 /// Debug builds: `owners` (one tree's, connected) are in tree order - the
-/// order `insertOwner` keeps and the cascade reads. A miss is a bookkeeping
-/// bug: a registered owner moved without its removing and insertion steps.
-fn checkTreeOrder(owners: []const *runtime.Instance) void {
+/// order `insertOwner` keeps and the cascade reads - and each in the tree its
+/// entry says. A miss is a bookkeeping bug: a registered owner moved without
+/// its removing and insertion steps.
+fn checkTreeOrder(owners: []const SheetOwner) void {
+    for (owners) |owner| if (treeRoot(owner.connected().?) != owner.root) @panic("dom.style: a sheet owner is in another tree than its entry says");
     if (owners.len < 2) return;
     for (owners[0 .. owners.len - 1], owners[1..]) |a, b| {
-        const na = instance_bridge.getNodeBase(a) orelse continue;
-        const nb = instance_bridge.getNodeBase(b) orelse continue;
-        if (!precedes(na, nb, null)) @panic("dom.style: a document's sheet owners are out of tree order");
+        if (!precedes(a.connected().?, b.connected().?, null)) @panic("dom.style: a document's sheet owners are out of tree order");
     }
+}
+
+/// The root of the tree `node` is in, a shadow tree's its shadow root.
+fn treeRoot(node: *NodeBase) *NodeBase {
+    var root = node;
+    while (root.parent_node) |parent| root = parent;
+    return root;
 }
 
 /// `node`'s parent, a shadow root's its host.
@@ -2363,25 +2501,56 @@ const SingletonState = struct {
     focused: ?*runtime.Instance,
 };
 
-/// The document's singleton states, by address and generation, together with
-/// the designated focused element (if live) so `Resolution.isFocused` checks
-/// focus in O(1) for non-focused elements.
+/// The document's singleton states, by generation (`designationKey`), together
+/// with the designated focused element (if live) so `Resolution.isFocused`
+/// checks focus in O(1) for non-focused elements.
 fn singletonState(document: *runtime.Instance) SingletonState {
+    return singletonStateWith(document, null);
+}
+
+/// ... `focus_visible_revision`: where that is kept, when it is known
+/// (read_environment.ReadEnvironment).
+fn singletonStateWith(document: *runtime.Instance, focus_visible_revision: ?*const u64) SingletonState {
     var key: [5]u64 = @splat(0);
     var focused: ?*runtime.Instance = null;
     if (focused_area.get(document)) |d| if (d.isLive()) {
-        key[0] = @intFromPtr(d.element) ^ d.generation;
+        // Selectors 4 9.4: whether the focus is to be seen is the user agent's to say - by the last
+        // input, what a focus() call's focusVisible decided, and whether the element takes text
+        // input (designMode included) - and whether the focus is in this document at all is its
+        // frame's (HTML 4.16.3). Neither moves the tree or the element: their revision
+        // (dom.focus_matching.focusVisibleRevision) has a part in its place, so that a style which
+        // asked for the focus is stale by it, and no other (GitHub #1108). The browsers have a bit
+        // on the element (Blink's Element::FocusVisibleStateChanged, Gecko's
+        // ElementState::FOCUSRING), and restyle what its pseudo-class reaches. (By the factor two
+        // revisions are farther apart than two generations of a Browser come to be.)
+        const revision = if (focus_visible_revision) |kept| kept.* else @import("../focus_matching.zig").focusVisibleRevision(document);
+        key[0] = d.generation +% revision *% 0x9e3779b97f4a7c15;
         focused = d.element;
     };
-    const states = [_]pointer_states.State{ .hovered, .pointed, .activated };
-    for (states, 0..) |state, i| {
-        if (pointer_states.get(document, state)) |e| key[1 + i] = @intFromPtr(e) ^ runtime.SlabAllocator.generationOf(e);
-    }
-    if (target_element.get(document)) |e| key[4] = @intFromPtr(e) ^ runtime.SlabAllocator.generationOf(e);
+    for (std.enums.values(pointer_states.State)) |state| key[singletonOf(state)] = designationKey(pointer_states.get(document, state));
+    key[4] = designationKey(target_element.get(document));
     return .{ .key = key, .focused = focused };
 }
 
-/// The document's singleton states, by address and generation.
+/// The place of `state` among a document's singletons.
+fn singletonOf(state: pointer_states.State) usize {
+    return switch (state) {
+        .hovered => 1,
+        .pointed => 2,
+        .activated => 3,
+    };
+}
+
+/// What a key has for `element`, which something designates: 0 for none. Its
+/// generation, which no other instance of the Browser has or had. (With the
+/// address in it by exclusive or, two elements of a page could have the same,
+/// and a state that went from one to the other passed for one that had not
+/// moved.)
+fn designationKey(element: ?*runtime.Instance) u64 {
+    return runtime.SlabAllocator.generationOf(element orelse return 0);
+}
+
+/// The document's singleton states, by generation.
 fn singletonKey(document: *runtime.Instance) [5]u64 {
     return singletonState(document).key;
 }
@@ -2865,6 +3034,10 @@ test "every check of the per-element read names the proof fields that cover it" 
 
 /// The inputs a proof was made under (`TreeStyleReader.stamp`).
 pub const ProofStamp = struct {
+    /// The document's DOM tree version, less the changes that no style reads
+    /// (`StyleEngine.domChangesUnread`): a class that no rule names, a data-*
+    /// attribute, a text, a tree that is not in the document. A script that writes
+    /// one of these before each read had the read look at every ancestor again.
     dom_version: u64,
     key: Key,
     focused: ?*runtime.Instance,
@@ -3169,7 +3342,7 @@ fn provenRead(element: *runtime.Instance, comptime walk: bool) Error!?*const Com
     const stamp = if (proof.stamp) |*s| s else return null;
     const environment = if (proof.environment) |*e| e else return null;
     // The move a page makes between two reads, before the rest.
-    if (state.refcounts.version.tree != stamp.dom_version) return null;
+    if (state.refcounts.version.tree -% rare.invalidation.unread != stamp.dom_version) return null;
     if (!environment.holds(state, document.ctx)) return null;
     if (environment.framed and !try frameHolds(environment.window, element, if (engine.active) |*a| a else return null)) return null;
     if (!engine.unmoved(rare, state, document, stamp, environment)) return null;
@@ -3269,11 +3442,11 @@ fn checkProvenRead(element: *runtime.Instance, style: *const ComputedStyle) Erro
 fn readStampOf(p: *const Prepared) ?ProofStamp {
     const registry = p.registry orelse return null;
     return .{
-        .dom_version = p.dom_version,
+        .dom_version = p.engine.readTreeVersionFrom(p.dom_version),
         .key = p.key,
         .focused = p.focused_element,
         .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
-        .state_changes = p.engine.dynamicStateChanges(),
+        .state_changes = p.engine.stateMoves(),
         .rules_epoch = if (p.engine.rare) |rare| rare.rules_epoch else 0,
         .style_serial = registry.style_serial,
         .values_revision = registry.values_revision,
@@ -3607,11 +3780,11 @@ pub const TreeStyleReader = struct {
         if (dom_version != p.dom_version or p.engine.styleTreeVersionFrom(dom_version) != p.key.tree_version or
             preparedGeneration(p) != p.key.generation or p.engine.slotVersion() != p.key.slot_version) return null;
         return .{
-            .dom_version = dom_version,
+            .dom_version = p.engine.readTreeVersionFrom(dom_version),
             .key = p.key,
             .focused = p.focused_element,
             .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
-            .state_changes = p.engine.dynamicStateChanges(),
+            .state_changes = p.engine.stateMoves(),
             .rules_epoch = if (p.engine.rare) |rare| rare.rules_epoch else 0,
             .style_serial = registry.style_serial,
             .values_revision = registry.values_revision,
@@ -8597,11 +8770,10 @@ fn recalculateWith(document: *runtime.Instance, engine: *StyleEngine, caller: up
 
 fn updateStyles(document: *runtime.Instance, engine: *StyleEngine, rare: *StyleEngine.Rare, caller: update_counts.Caller) error{Unsized}!void {
     // Pull pulled revisions before comparing AnimationGate.Inputs so top-layer
-    // (:modal, :popover-open, :fullscreen), environment, and :focus-visible
-    // changes always trigger step-16 transitions even with no volatile styles.
+    // (:modal, :popover-open, :fullscreen) and environment changes always
+    // trigger step-16 transitions even with no volatile styles.
     engine.observeEnvironment(hooks.environmentRevision(document)) catch {};
     engine.observeTopLayer(@import("../top_layer.zig").revisionOf(document)) catch {};
-    engine.observeFocusVisible(@import("../focus_matching.zig").focusVisibleRevision(document)) catch {};
     // The active sheets first when they are missing or behind the sheets,
     // as Blink's Document::UpdateStyleAndLayoutTree updates the active
     // style before it recalculates (StyleEngine::UpdateActiveStyle): a build
@@ -8700,6 +8872,12 @@ pub fn stylesMoved(document: *runtime.Instance) bool {
     rare.invalidation.asked = now;
     rare.invalidation.reached = false;
     return reached or !(before orelse return true).eql(now orelse return true);
+}
+
+/// An update of the rendering is due for what `stylesMoved` found, and until it has been, the next question has the same answer.
+pub fn stylesStillMoved(document: *runtime.Instance) void {
+    const engine = hooks.engineOf(document) orelse return;
+    if (engine.rare) |rare| rare.invalidation.asked = null;
 }
 
 /// Whether it is known, with no style resolved, that `element` is being rendered as a focusable area is (`isRenderedForFocus`):
@@ -9893,19 +10071,7 @@ pub fn scopeSheets(scope: *runtime.Instance, out: *std.ArrayList(*SheetRecord), 
     const document = if (scope_node.node_type == NodeBase.DOCUMENT_NODE) scope else ((interfaces.Node.get_ownerDocument(scope) catch null) orelse return);
     const engine = hooks.engineOf(document) orelse return;
     engine.orderOwners();
-    var owners: std.ArrayList(*runtime.Instance) = .empty;
-    defer owners.deinit(allocator);
-    for (engine.owners.items) |o| {
-        if (!o.live()) continue;
-        const node = instance_bridge.getNodeBase(o.element) orelse continue;
-        if (!node.is_connected) continue;
-        var root = node;
-        while (root.parent_node) |p| root = p;
-        if (root != scope_node) continue;
-        if (hooks.sheetOf(o.element) == null) continue;
-        try owners.append(allocator, o.element);
-    }
-    for (owners.items) |owner| try out.append(allocator, hooks.sheetOf(owner).?);
+    for (engine.owners.items) |o| if (o.root == scope_node and o.connected() != null) try out.append(allocator, o.record);
 }
 
 /// CSS Font Loading 3 §4.2: discover CSS-connected faces from the same

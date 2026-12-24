@@ -842,11 +842,19 @@ pub fn V8Namespace(comptime Namespace: type) type {
             const direct_name = "direct_" ++ method.zig_name["call_".len..];
             // hasdecl: a generated namespace (namespaces/CSS.zig) - codegen writes the pub declaration for each operation of `of_namespaces`, and for no other
             if (comptime !@hasDecl(Namespace, direct_name)) return Wrapper.callback;
-            return struct {
+            const answerWithNoObject = @import("direct_members.zig").answerWithNoObject;
+            const Direct = struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-                    return @import("direct_members.zig").answerWithNoObject(@field(Namespace, direct_name), info, Wrapper.callback);
+                    return answerWithNoObject(@field(Namespace, direct_name), info, rest);
                 }
-            }.callback;
+
+                /// What the first overload's leaves: the second one's, where that is a direct member as well (`second_overload`).
+                fn rest(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime !@hasDecl(Namespace, direct_name ++ "__1")) return Wrapper.callback(info);
+                    return answerWithNoObject(@field(Namespace, direct_name ++ "__1"), info, Wrapper.callback);
+                }
+            };
+            return Direct.callback;
         }
 
         /// Parameter `param_index` of `zig_name`'s conversion steps from the

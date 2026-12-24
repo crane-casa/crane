@@ -477,6 +477,7 @@ pub fn installHooks() void {
     @import("dom").update_the_rendering.installStep(.fullscreen, &fullscreenStep);
     @import("dom").node_steps.registerRemoving(.{ .run = &@import("html").fullscreen.removingSteps, .filter = .{ .elements = true, .connected = true, .top_layer_seen = true }, .phase = .before_kind });
     @import("dom").unloading_cleanup.installDocumentOnly(&@import("html").fullscreen.unloadingCleanup);
+    @import("dom").unloading_cleanup.installDocumentOnly(&@import("html").pointer_lock.unloadingCleanup);
     // The platform's layout of a document ends with it (protocol 6.9
     // discardLayout; html.platform_state).
     @import("dom").unloading_cleanup.installDocumentOnly(&@import("html").platform_state.unloadingCleanup);
@@ -2710,12 +2711,9 @@ pub fn set_bgColor(instance: *runtime.Instance, value: runtime.DOMString) anyerr
     try dom.reflection.set(runtime.DOMString, body, .{ .name = "bgcolor" }, value);
 }
 
-/// Operation: exitPointerLock
-/// Exits pointer lock mode. No-op without pointer lock support.
+/// Operation: exitPointerLock (Pointer Lock 2; html.pointer_lock).
 pub fn call_exitPointerLock(instance: *runtime.Instance) anyerror!void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    // Clear pointer lock element if set
-    if (internal.rareData()) |rare| rare.pointer_lock_element = null;
+    @import("html").pointer_lock.exit(instance);
 }
 
 /// The editing methods' document check (execCommand and the five

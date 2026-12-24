@@ -488,6 +488,8 @@ pub const Layout = struct {
         if (!clean) {
             const now = source.revision(src, document);
             if (now.tree != was.tree or now.document != was.document) return 0;
+            // The source reports what it has to say of it as it is asked (`pulledInputs`).
+            if (doc.reports.items.len != 0 or doc.reports_overflowed) return 0;
         }
         return if (self.would_pass) 0 else @intCast(1 + doc.epoch % std.math.maxInt(u32));
     }

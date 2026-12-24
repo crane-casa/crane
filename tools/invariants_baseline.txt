@@ -23,7 +23,7 @@ src/dom/style/available_images.zig std.debug.assert 6
 src/dom/style/engine.zig std.debug.assert 4
 src/dom/style/font_hints.zig unreachable 1
 src/dom/style/font_loading.zig std.debug.assert 10
-src/dom/style/font_loading.zig unreachable 12
+src/dom/style/font_loading.zig unreachable 11
 src/dom/style/highlights.zig unreachable 2
 src/dom/style/rules.zig std.debug.assert 3
 src/dom/style/rules.zig unreachable 2

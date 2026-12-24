@@ -2012,6 +2012,10 @@ pub const LayoutStyle = extern struct {
     writing_mode: WritingMode = .horizontal_tb,
     vertical_align: LayoutVerticalAlign = .{},
     list_style_position: ListStylePosition = .outside,
+    /// `list-style-type` and `list-style-image` are both `none`: a list item with
+    /// them has no ::marker (CSS Lists 3 3.4), and with nothing on a line no height
+    /// for one. (APPROXIMATION: one whose ::marker has a `content` has it still.)
+    list_style_none: bool = false,
     /// `aspect-ratio`: `auto` (a replaced element's natural ratio) and/or a
     /// ratio; 0 is none.
     aspect_ratio_auto: bool = true,
@@ -2568,6 +2572,11 @@ pub inline fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode,
 /// (viewport coordinates, CSS px), topmost first in painting order, OWNED; a
 /// hit on a text run or a pseudo-element's box answers its element. Empty
 /// with no layout, and for a point outside the viewport.
+///
+/// An svg element whose box is there is among them whatever its
+/// `pointer-events` and its `visibility` are: what is drawn in it may be seen
+/// and take a pointer where the element does not, and Crane knows what is
+/// (dom.svg_geometry; GitHub #1096). It asks the svg element itself.
 pub inline fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: Point, targets: HitTargets, allocator: std.mem.Allocator) Error![]LayoutNode {
     comptime gate(.layout, "hitTest");
     return impl.hitTest(browser, document, point, targets, allocator);

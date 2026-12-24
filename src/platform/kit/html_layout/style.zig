@@ -168,16 +168,26 @@ pub fn firstDifference(a: *const LayoutStyle, b: *const LayoutStyle) []const u8 
     return "nothing";
 }
 
-/// A hash of the values `sameStyle` compares: equal styles hash alike.
+/// A hash of the values `sameStyle` compares: equal styles hash alike. They are
+/// put one after the other for it: with the padding between them they are many
+/// short pieces, and a hash takes each for itself.
 pub fn hashStyle(style: *const LayoutStyle) u64 {
     const bytes = std.mem.asBytes(style);
+    var values: [values_size]u8 = undefined;
+    comptime var at: usize = 0;
+    inline for (value_ranges) |r| {
+        const size = r.end - r.start;
+        values[at..][0..size].* = bytes[r.start..][0..size].*;
+        at += size;
+    }
+    if (style.step_count == 0) return std.hash.Wyhash.hash(0, &values);
     var hasher = std.hash.Wyhash.init(0);
-    inline for (value_ranges) |r| hasher.update(bytes[r.start..r.end]);
-    if (style.step_count != 0) for (stepsOf(style)) |*step| {
+    hasher.update(&values);
+    for (stepsOf(style)) |*step| {
         std.hash.autoHash(&hasher, .{ step.kind, step.function, step.options.rounding, step.options.degrees, step.options.no_clamp, step.count });
         hasher.update(std.mem.asBytes(&step.px));
         hasher.update(std.mem.asBytes(&step.percent));
-    };
+    }
     return hasher.final();
 }
 
@@ -202,6 +212,13 @@ const value_ranges = ranges: {
     }
     const final = merged[0..kept].*;
     break :ranges final;
+};
+
+/// How many bytes they are.
+const values_size = size: {
+    var size: usize = 0;
+    for (value_ranges) |r| size += r.end - r.start;
+    break :size size;
 };
 
 fn addRanges(comptime T: type, comptime base: usize, comptime found: *[512]ByteRange, comptime count: *usize) void {

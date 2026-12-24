@@ -67,9 +67,17 @@ const Registry = runtime.InstanceRegistry(.svg_image_element, InternalState);
 
 pub fn installHooks() void {
     resources.installAttributeSteps();
+    dom.image_sources.installSvgImageElement(pictureSize);
     dom.style.hooks.install(.{ .svg_image_resource_changed = queueUpdate });
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
+}
+
+/// The size of the element's picture, from its header: `width` and `height` are of it where they are `auto`.
+fn pictureSize(instance: *runtime.Instance) ?[2]u32 {
+    const internal = Registry.get(instance) orelse return null;
+    const image = (internal.loader orelse return null).image orelse return null;
+    return .{ image.width, image.height };
 }
 
 /// The generated SVGGraphicsElement construction/destruction chain owns

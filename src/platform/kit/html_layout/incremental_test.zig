@@ -1713,6 +1713,41 @@ test "an absolutely positioned box follows its containing block; a fixed one sta
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "an html element that is absolutely positioned is laid out again with what is in it, and for its own margin" {
+    for ([_]LayoutStyle.Position{ .absolute, .fixed }) |position| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(html).style.position = position;
+        const box = try f.tree.element(body, "div", sized(test_tree.block(), 300, 50));
+        // One in it that is placed after it, by the size that it has then.
+        var corner = sized(test_tree.block(), 10, 10);
+        corner.position = .absolute;
+        corner.inset[1] = LayoutLength.fixed(0);
+        corner.inset[2] = LayoutLength.fixed(0);
+        const placed = try f.tree.element(body, "div", corner);
+        try f.start();
+        const full = f.layout.full_passes;
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .width = 300, .height = 50 }, try f.rect(html));
+        f.tree.at(box).style.height = LayoutLength.fixed(80);
+        f.restyled(box);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 80), (try f.rect(html)).height);
+        try testing.expectEqual(Rect{ .x = 290, .y = 70, .width = 10, .height = 10 }, try f.rect(placed));
+        f.tree.at(box).style.width = LayoutLength.fixed(200);
+        f.restyled(box);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 200), (try f.rect(html)).width);
+        for ([_]f64{ 5, 0 }) |margin| {
+            f.tree.at(html).style.margin[0] = LayoutLength.fixed(margin);
+            f.restyled(html);
+            try f.expectWhole();
+            try testing.expectEqual(Rect{ .x = 0, .y = margin, .width = 200, .height = 80 }, try f.rect(html));
+        }
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
 test "an absolutely positioned box moved under a box that clips and does not contain it reaches its containing block's extent and no other's (CSS Overflow 3 2; GitHub #797)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -2429,7 +2464,8 @@ const Fuzz = struct {
     /// what is in them; 19: and some elements are selects, of the options that
     /// are put into them; 20: and what is taken out may be put back, now or after a
     /// read, half of it from another document, where it changed and nobody was
-    /// told).
+    /// told; 21: and a third of the blocks are list items, and a quarter of the
+    /// boxes have a least height above most of their contents').
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -2647,6 +2683,13 @@ const Fuzz = struct {
             s.contained = true;
             s.size_containment = if (r.boolean()) .inline_size else .size;
         }
+        if (self.version < 21) return s;
+        if (s.display.box == .normal and s.display.outer == .block and (s.display.inner == .flow or s.display.inner == .flow_root) and r.uintLessThan(u8, 3) == 0) {
+            s.display.list_item = true;
+            if (r.uintLessThan(u8, 4) == 0) s.list_style_position = .inside;
+            s.list_style_none = r.uintLessThan(u8, 4) == 0;
+        }
+        if (r.uintLessThan(u8, 4) == 0) s.min_height = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 60)));
         return s;
     }
 
@@ -3202,6 +3245,11 @@ test "fuzz (version 20): what was taken out is put back, from another document h
 test "fuzz (version 19): selects among them, whose options come and go and say something else: each is as wide as the whole layout has it (GitHub #1050)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1050);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 19);
+}
+
+test "fuzz (version 21): list items with blocks, lines or nothing in them, and boxes with a least height: what a margin adjoins and how high an item is are the whole layout's (GitHub #1155, #1156)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1155);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 21);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

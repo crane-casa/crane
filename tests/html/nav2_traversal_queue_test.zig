@@ -787,3 +787,147 @@ test "only a traversal's apply lets synchronous navigations jump: a reload, an u
     try testing.expect(queue.items.items[3].accepts_sync == null);
     try testing.expectEqual(@as(?u64, top.id), queue.items.items[3].target);
 }
+
+// GitHub #1007: an item that waits lets by what has nothing to do with what it waits
+// for (`Item.lets_by`; apply_history_step.letsBy states the deviation).
+
+/// An item that waits for the navigable `waits` and lets by the `Step`s that `lets`
+/// names.
+const Waits = struct {
+    item: Item,
+    harness: *Harness,
+    top: *BrowsingContext,
+    name: u8,
+    waits: u64,
+    lets: []const u8,
+
+    fn append(harness: *Harness, top: *BrowsingContext, name: u8, waits: u64, lets: []const u8) !u64 {
+        const self = try testing.allocator.create(Waits);
+        self.* = .{
+            .item = .{ .run = run, .destroy = destroy, .proceed = proceed, .lets_by = letsBy, .steps_aside = stepsAside },
+            .harness = harness,
+            .top = top,
+            .name = name,
+            .waits = waits,
+            .lets = lets,
+        };
+        try testing.expect(top.traversal_queue.?.append(&self.item));
+        return self.item.token;
+    }
+
+    fn log(self: *Waits, what: []const u8) void {
+        self.harness.log.print(testing.allocator, "{c}{s} ", .{ self.name, what }) catch {};
+    }
+
+    fn run(item: *Item) Outcome {
+        const self: *Waits = @fieldParentPtr("item", item);
+        self.log("");
+        return if (TraversalQueue.waitFor(&self.harness.navigables, self.top.id, item.token, self.waits)) .pending else .done;
+    }
+
+    fn proceed(item: *Item) Outcome {
+        const self: *Waits = @fieldParentPtr("item", item);
+        self.log(" proceeds");
+        return .done;
+    }
+
+    fn letsBy(item: *Item, next: *Item) bool {
+        const self: *Waits = @fieldParentPtr("item", item);
+        const name = if (next.run == &run) @as(*Waits, @fieldParentPtr("item", next)).name else @as(*Step, @fieldParentPtr("item", next)).name;
+        return std.mem.indexOfScalar(u8, self.lets, name) != null;
+    }
+
+    fn stepsAside(item: *Item) void {
+        const self: *Waits = @fieldParentPtr("item", item);
+        self.log(" steps aside");
+    }
+
+    fn destroy(item: *Item) void {
+        const self: *Waits = @fieldParentPtr("item", item);
+        self.log(" ends");
+        self.harness.destroyed += 1;
+        testing.allocator.destroy(self);
+    }
+};
+
+test "an item that waits lets the first one behind it by, and is over once its wait is: it does not proceed any more" {
+    var harness = Harness.init();
+    defer harness.deinit();
+    const top = try BrowsingContext.initTopLevel(testing.allocator, &harness.navigables);
+    defer top.deinit();
+    const queue = try top.traversalQueue(Harness.schedule);
+
+    const token = try Waits.append(&harness, top, 'T', 50, "AB");
+    try testing.expect(queue.append(&(try Step.make(&harness, 'A', .done, null)).item));
+    _ = harness.runTasks();
+    try testing.expectEqualStrings("T T steps aside A", harness.log.items);
+    try testing.expect(queue.running == null and !queue.isIdle());
+    // The next one asks for a task of its own.
+    try testing.expect(queue.append(&(try Step.make(&harness, 'B', .done, null)).item));
+    try testing.expectEqual(@as(usize, 1), harness.runTasks());
+    try testing.expectEqualStrings("T T steps aside AB", harness.log.items);
+    // One that it does not let by waits, and so does all that is behind that.
+    try testing.expect(queue.append(&(try Step.make(&harness, 'C', .done, null)).item));
+    try testing.expect(queue.append(&(try Step.make(&harness, 'A', .done, null)).item));
+    try testing.expectEqual(@as(usize, 0), harness.runTasks());
+
+    TraversalQueue.populationEnded(&harness.navigables, top.id, token, 50);
+    _ = harness.runTasks();
+    try testing.expectEqualStrings("T T steps aside ABT ends CA", harness.log.items);
+    try testing.expect(queue.isIdle());
+    TraversalQueue.populationEnded(&harness.navigables, top.id, token, 50);
+    try testing.expectEqual(@as(usize, 5), harness.destroyed);
+}
+
+test "an item that lets nothing by that comes proceeds when its wait is over, as ever" {
+    var harness = Harness.init();
+    defer harness.deinit();
+    const top = try BrowsingContext.initTopLevel(testing.allocator, &harness.navigables);
+    defer top.deinit();
+    const queue = try top.traversalQueue(Harness.schedule);
+    const token = try Waits.append(&harness, top, 'T', 50, "");
+    try testing.expect(queue.append(&(try Step.make(&harness, 'A', .done, null)).item));
+    _ = harness.runTasks();
+    TraversalQueue.populationEnded(&harness.navigables, top.id, token, 50);
+    _ = harness.runTasks();
+    try testing.expectEqualStrings("T T proceeds T ends A", harness.log.items);
+}
+
+test "of two that wait, each has to let the next one by, and each ends by its own wait or its navigable's end" {
+    var harness = Harness.init();
+    defer harness.deinit();
+    const top = try BrowsingContext.initTopLevel(testing.allocator, &harness.navigables);
+    defer top.deinit();
+    const queue = try top.traversalQueue(Harness.schedule);
+    const first = try Waits.append(&harness, top, 'T', 50, "UAB");
+    _ = try Waits.append(&harness, top, 'U', 60, "A");
+    try testing.expect(queue.append(&(try Step.make(&harness, 'A', .done, null)).item));
+    try testing.expect(queue.append(&(try Step.make(&harness, 'B', .done, null)).item));
+    _ = harness.runTasks();
+    try testing.expectEqualStrings("T T steps aside U U steps aside A", harness.log.items);
+    TraversalQueue.populationEnded(&harness.navigables, top.id, first, 50);
+    _ = harness.runTasks();
+    try testing.expectEqualStrings("T T steps aside U U steps aside AT ends ", harness.log.items);
+    TraversalQueue.navigableGone(&harness.navigables, top.id, 60);
+    _ = harness.runTasks();
+    try testing.expectEqualStrings("T T steps aside U U steps aside AT ends U ends B", harness.log.items);
+    try testing.expect(queue.isIdle());
+}
+
+test "a navigable's end is every waiting item's that waits for it, and a traversable's end destroys them once" {
+    var harness = Harness.init();
+    defer harness.deinit();
+    const top = try BrowsingContext.initTopLevel(testing.allocator, &harness.navigables);
+    const queue = try top.traversalQueue(Harness.schedule);
+    for ("STU") |name| _ = try Waits.append(&harness, top, name, 50, "STUV");
+    _ = try Waits.append(&harness, top, 'V', 60, "");
+    _ = harness.runTasks();
+    try testing.expectEqual(@as(usize, 3), queue.aside.items.len);
+    TraversalQueue.navigableGone(&harness.navigables, top.id, 50);
+    try testing.expectEqual(@as(usize, 3), harness.destroyed);
+    try testing.expectEqual(@as(usize, 0), queue.aside.items.len);
+    _ = try Waits.append(&harness, top, 'W', 70, "");
+    top.deinit();
+    try testing.expectEqual(@as(usize, 5), harness.destroyed);
+    _ = harness.runTasks();
+}

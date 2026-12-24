@@ -68,9 +68,12 @@ pub const Objects = struct {
     /// The global's trusted type policy factory (Trusted Types 4.1), retained
     /// as a traced child of this global.
     trusted_types: Steps,
+    /// The global's Scheduler (Prioritized Task Scheduling 4.1.1), made when it
+    /// is first asked for and retained as a traced child of this global.
+    scheduler: Steps,
 
     /// For a global that a test makes and asks for none of them.
-    pub const none: Objects = .{ .indexed_db = &absent, .caches = &absent, .performance = &absent, .crypto = &absent, .trusted_types = &absent };
+    pub const none: Objects = .{ .indexed_db = &absent, .caches = &absent, .performance = &absent, .crypto = &absent, .trusted_types = &absent, .scheduler = &absent };
 
     fn absent(_: *runtime.Instance) anyerror!*runtime.Instance {
         return error.InvalidStateError;
@@ -104,6 +107,8 @@ pub const Settings = struct {
     /// it when it was made: a monotonic moment in nanoseconds, not yet
     /// coarsened. Null where this kind of global records none.
     time_origin: ?*const fn (global: *runtime.Instance) ?i64 = null,
+    /// The global's Scheduler, if it was ever asked for (`Objects.scheduler`).
+    made_scheduler: ?*const fn (global: *runtime.Instance) ?*runtime.Instance = null,
     /// The user agent's cookie jar, as the global's settings object reaches
     /// it - null where there is none (a global no Browser made).
     cookie_jar: ?*const fn (global: *runtime.Instance) ?*cookiestore.CookieJar = null,
@@ -520,6 +525,14 @@ pub fn of(global: *runtime.Instance) ?Settings {
         if (settings.owns(global)) return settings;
     }
     return null;
+}
+
+/// The Scheduler of `realm`'s global object, if it was ever asked for.
+pub fn madeScheduler(realm: runtime.Context) ?*runtime.Instance {
+    const global = runtime.global_tasks.realmGlobal(realm) orelse return null;
+    const settings = of(global) orelse return null;
+    const made = settings.made_scheduler orelse return null;
+    return made(global);
 }
 
 fn testOrigin(global: *runtime.Instance) anyerror!runtime.USVString {
