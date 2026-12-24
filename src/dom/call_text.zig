@@ -357,7 +357,8 @@ test "a text's bytes are behind it, and its case is read once" {
     }
     try testing.expect(text.isPlainAttributeName() and accented.text.isPlainAttributeName());
     // The adapter keeps one with each text it keeps: 40 bytes, and 8 for the places among the tag names.
-    try testing.expectEqual(48, @sizeOf(CallText));
+    // One line of the cache.
+    try testing.expectEqual(64, @sizeOf(CallText));
 }
 
 test "a short text's words are its bytes, whatever its length" {

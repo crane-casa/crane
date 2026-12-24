@@ -199,7 +199,7 @@ pub fn newTextUnder(parent: *const NodeBase, document: *const NodeBase, counts: 
     if (prepared_elements.makeLeafUnder(interfaces.Text, document)) |text| {
         errdefer interfaces.Text.deinit(text.instance());
         try character_data.setLeafData(text, string);
-        if (builtin.mode == .debug) invariant.assert(text.documentWordEquals(parent) and refcount.countsOfDocumentNode(document) == counts, @src());
+        if (builtin.mode == .debug) invariant.assert(text.documentWordEquals(parent) and refcount.countsOfDocumentNode(@constCast(document)) == counts, @src());
         return text;
     }
     const ctx = parent.instance().ctx;
