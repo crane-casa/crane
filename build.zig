@@ -380,10 +380,10 @@ const TestLaunch = struct {
     many_browsers: bool,
     /// -Dstrip-tests: every test executable `addSuiteRun` runs is built
     /// without debug information, but for the few whose root another program
-    /// imports (stripTests). Two thirds of such an executable are debug
-    /// information (tests/html: 1,770 MB, 702 without), a passing
-    /// test prints no trace, and a whole run writes a hundred of them, so the
-    /// gates' whole runs pass it (GitHub #817). A run of one file does not:
+    /// imports and the few that read their own (stripTests). Two thirds of such
+    /// an executable are debug information (tests/html: 1,770 MB, 702 without),
+    /// a passing test prints no trace, and a whole run writes a hundred of them,
+    /// so the gates' whole runs pass it (GitHub #817). A run of one file does not:
     /// there the trace is wanted. ThreadSanitizer builds keep theirs, because
     /// a race report names lines.
     strip_tests: bool,
@@ -1113,7 +1113,9 @@ fn sourceFileName(b: *std.Build, path: std.Build.LazyPath, name: []const u8) []c
 /// `platform` is src-platform's root and an import of the crash report's
 /// fixture, whose test reads symbols - and this compiler crashes in its LLVM
 /// backend on a program whose root keeps debug information that one of its
-/// modules lacks (GitHub #817). Called once every program exists.
+/// modules lacks (GitHub #817). A root that says itself that it is not stripped
+/// keeps its own too: its tests read the debug information of the program that
+/// they are. Called once every program exists.
 fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
     var imported: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
     var pending: std.ArrayList(*std.Build.Module) = .empty;
@@ -1131,7 +1133,7 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
         pending.append(b.allocator, import) catch @panic("OOM");
     };
     for (launch.test_exes.items, launch.test_runs.items) |test_exe, run| {
-        if (imported.contains(test_exe.root_module)) continue;
+        if (imported.contains(test_exe.root_module) or test_exe.root_module.strip == false) continue;
         test_exe.root_module.strip = true;
         run.addArg("--stripped");
     }
@@ -3596,6 +3598,8 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path(source),
                 .target = b.graph.host,
                 .optimize = .ReleaseSafe,
+                // Its tests ask it about themselves (`stripTests`).
+                .strip = false,
                 .link_libc = true,
                 .link_libcpp = true,
             }),
@@ -6533,6 +6537,8 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("tools/crash_lines.zig"),
         .target = b.graph.host,
         .optimize = .ReleaseSafe,
+        // Its tests name frames of themselves (`stripTests`).
+        .strip = false,
         .link_libc = true,
     });
     const run_crash_lines = b.addRunArtifact(b.addExecutable(.{ .name = "crash_lines", .root_module = crash_lines_module }));
