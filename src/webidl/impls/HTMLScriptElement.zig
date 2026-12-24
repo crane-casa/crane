@@ -14,7 +14,6 @@ const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
-const webidl = @import("webidl");
 const HTMLScriptElement = interfaces.HTMLScriptElement;
 
 // DOM mutation seam, for the post-connection steps below.
@@ -23,10 +22,6 @@ const instance_bridge = dom_module.instance_bridge;
 const NodeBase = dom_module.NodeBase;
 
 const log = std.log.scoped(.html_script_element);
-
-// Use shared InstanceRegistry utility for internal state management
-const utils = webidl.utils;
-const Registry = runtime.InstanceRegistry(.html_script_element, InternalState);
 
 pub const State = HTMLScriptElement.State;
 
@@ -39,21 +34,28 @@ pub const ImplError = error{
 // The script element's processing-model state - its type and result, and
 // the flags "prepare the script element" reads and sets - is defined in
 // html/script_element.zig, where html's processing model can see it too.
-// This impl keeps one per element (in its registry block, for the element's
-// life) and installs the hook that reaches it.
+// This impl keeps one per element (in its registry block, from when it is
+// needed to the element's end) and installs the hook that reaches it.
 const script_element_state = @import("html").script_element;
 
+/// The processing model's states of a Browser's script elements: those that a document may wait for (`scriptsDelayLoadEvent`).
+const Registry = runtime.InstanceRegistry(.html_script_element, script_element_state.State);
+
 /// Internal state for HTMLScriptElement: the script element's state, and this
-/// kind's DOM steps.
+/// kind's DOM steps. Kept by value in the element's own State (runtime.OwnState).
 ///
-/// Made when something needs it (`getInternal`): a parser marks the element, it comes to a document, its script text is set, its
-/// async goes. A script that a page makes and gives its attributes has none yet.
+/// Made when something is first written there (`getInternal`): a parser marks the element, it comes to a document, its script text
+/// is set, its async goes. A script that a page makes and gives its source has none yet.
 /// Spec: https://html.spec.whatwg.org/multipage/scripting.html#script-processing-model
 pub const InternalState = struct {
-    script: script_element_state.State,
+    pub const embedded_in_state = true;
+    pub const plain_teardown: dom_module.plain_teardown.Level = .{ .ended_by = &endState };
 
-    /// One that has it goes through its chain: a document's lists of scripts or its render-blocking set may name the element.
-    pub const plain_teardown: dom_module.plain_teardown.Level = .nothing_until_made;
+    /// "Force async" while the element has no `script`. A page says `script.async = true` of nearly every script it makes, and
+    /// of most it says nothing else before the element comes to a document.
+    force_async: bool = true,
+    /// The processing model's, 900 bytes of the Browser's arena, which `Registry` has. OWNED.
+    script: ?*script_element_state.State = null,
 
     /// Its post-connection, children changed, removing and cloning steps, this
     /// kind's own (dom.node_steps; lane ins653, [ruling ins653-8]): the script
@@ -70,33 +72,45 @@ pub const InternalState = struct {
         .cloning = &cloningSteps,
         .attribute_changed = .ofQuiet(Stepped, attributeChangeSteps, changesQuietly),
     };
-
-    fn init(allocator: std.mem.Allocator) InternalState {
-        return .{ .script = script_element_state.State.init(allocator) };
-    }
-
-    pub fn deinit(self: *InternalState) void {
-        self.script.deinit();
-    }
 };
+
+const Own = runtime.OwnState(State, InternalState);
+
+fn ownOf(instance: *runtime.Instance) ?*InternalState {
+    if (Own.get(instance)) |made| return made;
+    const own = Own.create(instance) catch return null;
+    own.* = .{};
+    return own;
+}
 
 /// The script element state of `instance`, made now where it has none - also what
 /// `script_element.of` answers, for html's script processing model. Null for
 /// what is no HTML script element, and without memory.
 fn getInternal(instance: *runtime.Instance) ?*script_element_state.State {
-    const state = instance.stateAs(State) orelse return null;
-    if (state.own._internal) |made| return &made.script;
-    const internal = Registry.createIn(instance, runtime.arenaOf(instance)) catch return null;
-    internal.* = .init(instance.ctx.allocator);
-    state.own._internal = internal;
-    return &internal.script;
+    const own = ownOf(instance) orelse return null;
+    if (own.script) |made| return made;
+    const script = Registry.createIn(instance, runtime.arenaOf(instance)) catch return null;
+    script.* = .init(instance.ctx.allocator);
+    script.force_async = own.force_async;
+    own.script = script;
+    return script;
 }
 
-/// The same for a reader: null too while it has none, which is what a new one says (its force async is true, and nothing else is).
+/// The same for a reader: null too while it has none, which is what a new one says beside its force async (`forcesAsync`).
 fn madeState(instance: *const runtime.Instance) ?*script_element_state.State {
-    const state = instance.stateAs(State) orelse return null;
-    const internal = state.own._internal orelse return null;
-    return &internal.script;
+    return (Own.get(instance) orelse return null).script;
+}
+
+/// The element's force async, which is true at first.
+fn forcesAsync(instance: *const runtime.Instance) bool {
+    const own = Own.get(instance) orelse return true;
+    return if (own.script) |script| script.force_async else own.force_async;
+}
+
+/// "Set the element's force async to false".
+fn clearForceAsync(instance: *runtime.Instance) void {
+    const own = ownOf(instance) orelse return;
+    if (own.script) |script| script.force_async = false else own.force_async = false;
 }
 
 fn isHtmlScript(instance: *const runtime.Instance) bool {
@@ -132,7 +146,7 @@ fn scriptsDelayLoadEvent(document: *runtime.Instance) bool {
     // The document's Browser's script elements.
     var entries = Registry.iterator(runtime.BrowserScope.ofInstance(document)) orelse return false;
     while (entries.next()) |entry| {
-        const internal = &entry.internal.script;
+        const internal = entry.internal;
         if (internal.delaying_the_load_event and internal.preparation_time_document == document and
             internal.preparation_time_document_generation == generation) return true;
     }
@@ -157,15 +171,25 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 
 /// HTMLScriptElement's own teardown: the generated chain runs HTMLElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return;
+    if (endState(instance)) return;
     // Erase borrowed membership before this element's identity can end.
     dom_module.document_rendering.unblock(instance);
     script_element_state.forgetQueueMembership(instance);
-    state.own._internal = null;
-    internal.deinit();
+    const own = Own.get(instance).?;
+    own.script.?.deinit();
+    own.script = null;
     // The registry owns the block, so this returns it to the arena.
     Registry.remove(instance);
+    Own.remove(instance);
+}
+
+/// The end of a state that no document knows of (dom.plain_teardown.Level.ended_by). False, and nothing done, for one with the processing
+/// model's: a document's lists of scripts or its render-blocking set may name the element.
+fn endState(instance: *runtime.Instance) bool {
+    const own = Own.get(instance) orelse return true;
+    if (own.script != null) return false;
+    Own.remove(instance);
+    return true;
 }
 
 /// Constructor implementation
@@ -250,8 +274,7 @@ pub fn get_async(instance: *runtime.Instance) anyerror!bool {
     // asynchronously or not. If the element's "force async" flag is set, then,
     // on getting, the async IDL attribute must return true, and on setting,
     // the "force async" flag must first be unset...
-    const internal = madeState(instance) orelse return true;
-    if (internal.force_async) return true;
+    if (forcesAsync(instance)) return true;
     return hasBooleanAttribute(instance, "async");
 }
 
@@ -350,9 +373,7 @@ pub fn set_noModule(instance: *runtime.Instance, value: bool) anyerror!void {
 /// Spec: https://html.spec.whatwg.org/multipage/scripting.html#dom-script-async
 pub fn set_async(instance: *runtime.Instance, value: bool) anyerror!void {
     // Per spec: On setting, the "force async" flag must first be unset...
-    if (getInternal(instance)) |internal| {
-        internal.force_async = false;
-    }
+    clearForceAsync(instance);
     try setBooleanAttribute(instance, "async", value);
 }
 
@@ -695,8 +716,7 @@ fn setIntendedDocumentStep(element: *runtime.Instance, document: *runtime.Instan
 /// dom.script_elements: "set the element's force async to false", with no
 /// parser document (the fragment parser's Fragment scripting mode).
 fn clearForceAsyncStep(element: *runtime.Instance) void {
-    const internal = getInternal(element) orelse return;
-    internal.force_async = false;
+    if (isHtmlScript(element)) clearForceAsync(element);
 }
 
 /// dom.script_elements: "set the script element's already started to true"
@@ -756,7 +776,7 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
     }
 
     if (name == .async and old_value == null and value != null) {
-        if (getInternal(element)) |internal| internal.force_async = false;
+        clearForceAsync(element);
     }
 
     // Step 2, for a src that is set.
@@ -818,5 +838,10 @@ pub const ScriptExecutionError = error{
 /// dom.teardown_sweeps: at its Browser's end, every HTMLScriptElement state still in
 /// `scope`'s table - an orphan's no teardown reached - frees what it owns.
 fn sweepRemaining(scope: *runtime.BrowserScope) void {
+    if (Registry.iterator(scope)) |first| {
+        // No element names a state that is gone.
+        var entries = first;
+        while (entries.next()) |entry| Own.remove(@ptrCast(@alignCast(entry.instance)));
+    }
     Registry.deinitAllAndClear(scope);
 }
