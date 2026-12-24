@@ -269,6 +269,32 @@ test "text-align and text-indent place a line; line-height sets its height aroun
     try testing.expectEqual(@as(f64, 15), (try f.rect(span2)).x);
 }
 
+test "an indent is of the first line of a block, not of one after a block in it, and is in a width from its text (CSS Text 3 8.1; GitHub #1091)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var around = test_tree.block();
+    around.text_indent = LayoutLength.fixed(15);
+    const div = try f.tree.element(body, "div", around);
+    const first = try f.tree.element(div, "span", test_tree.inlineBox());
+    _ = try f.tree.text(first, "X");
+    _ = try f.tree.element(div, "p", sized(test_tree.block(), 10, 10));
+    const after = try f.tree.element(div, "span", test_tree.inlineBox());
+    _ = try f.tree.text(after, "X");
+    var float = around;
+    float.float = .left;
+    const wide = try f.tree.element(body, "div", float);
+    _ = try f.tree.text(wide, "XX X");
+    float.text_indent = LayoutLength.fixed(-35);
+    const narrow = try f.tree.element(body, "div", float);
+    _ = try f.tree.text(narrow, "XX X");
+    f.start();
+    try testing.expectEqual(@as(f64, 15), (try f.rect(first)).x);
+    try testing.expectEqual(@as(f64, 0), (try f.rect(after)).x);
+    try testing.expectEqual(@as(f64, 55), (try f.rect(wide)).width);
+    try testing.expectEqual(@as(f64, 5), (try f.rect(narrow)).width);
+}
+
 test "an inline-block shrinks to fit and sits on the baseline; an image takes its natural size (CSS 2 10.3.9, 10.8.1)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -536,8 +562,8 @@ const EveryFloat = struct {
         var l = left_edge;
         var r = right_edge;
         for (self.items.items) |f| {
-            // No position is within both.
-            if (!f.hasArea() or @max(y0, f.y0) >= @min(y1, f.y1)) continue;
+            // No position is within both, but for a rounding.
+            if (!f.hasArea() or @max(y0, f.y0) >= @min(y1, f.y1) - 0.001) continue;
             switch (f.side) {
                 .left => l = @max(l, f.x1),
                 .right => r = @min(r, f.x0),
@@ -585,6 +611,16 @@ const EveryFloat = struct {
     }
 };
 
+/// Positions that are one but for their last digits: of two floats that end at one place by two sums, either is the lowest.
+fn expectSamePlaces(expected: []const ?f64, actual: []const ?f64) !void {
+    for (expected, actual) |e, a| {
+        if (e == null and a == null) continue;
+        if (e != null and a != null and @abs(e.? - a.?) < 0.002) continue;
+        std.debug.print("{any} expected, not {any}\n", .{ expected, actual });
+        return error.TestExpectedEqual;
+    }
+}
+
 test "a formatting context's floats answer what a reading of every one of them does (CSS 2 9.5)" {
     for (0..300) |round| {
         var prng: std.Random.DefaultPrng = .init(round);
@@ -614,14 +650,15 @@ test "a formatting context's floats answer what a reading of every one of them d
             const met = @max(0, cursor - step(random, unit, 0, 3));
             const expected = try every.place(side, w, h, met, l, r);
             const x, const y = try floats.place(testing.allocator, side, w, h, met, l, r);
-            try testing.expectEqual(expected, [2]f64{ x, y });
-            for ([_]platform.LayoutStyle.Clear{ .none, .left, .right, .both }) |clear| try testing.expectEqual(every.clearance(clear), floats.clearance(clear));
-            try testing.expectEqual(every.clearance(.both), floats.lowest());
+            try expectSamePlaces(&.{ expected[0], expected[1] }, &.{ x, y });
+            for ([_]platform.LayoutStyle.Clear{ .none, .left, .right, .both }) |clear| try expectSamePlaces(&.{every.clearance(clear)}, &.{floats.clearance(clear)});
+            try expectSamePlaces(&.{every.clearance(.both)}, &.{floats.lowest()});
             for (0..4) |_| {
                 const from = step(random, unit, -2, 2 + @as(i32, @intFromFloat(@max(0, floats.lowest().?) / unit)));
                 const to = from + ([_]f64{ 0.5, 1, 20, 90 })[random.uintLessThan(usize, 4)];
                 const answer_l, const answer_r = floats.band(from, to, l, r);
-                try testing.expectEqual(every.band(from, to, l, r), [2]f64{ answer_l, answer_r });
+                const read_l, const read_r = every.band(from, to, l, r);
+                try expectSamePlaces(&.{ read_l, read_r }, &.{ answer_l, answer_r });
             }
         }
     }
@@ -2148,7 +2185,7 @@ fn expectParagraphs(cases: []const Paragraph) !void {
         for (case.parts) |part| try case.make(part, &f.tree, box, &made);
         f.start();
         const metrics = f.layout.layoutBox(TestTree.document, .{ .id = box }).?;
-        var same = metrics.offset.height == case.height and metrics.scroll_width == case.scroll_width;
+        var same = @abs(metrics.offset.height - case.height) < 0.01 and metrics.scroll_width == case.scroll_width;
         if (!same) std.debug.print("{s}: {d} high, {d} to scroll; {d} and {d} expected\n", .{ case.what, metrics.offset.height, metrics.scroll_width, case.height, case.scroll_width });
         for (made.items, 0..) |one, i| {
             const rects = try f.layout.clientRects(TestTree.document, .{ .id = one.node }, testing.allocator);
@@ -2224,6 +2261,67 @@ test "a line whose first word has no room beside a float begins below it, in a b
         .{ .what = "a word with a float in it, which stays beside it", .height = 20, .scroll_width = 200, .parts = &.{ .span(twelve, &.{xywh(30, 5, 120, 10)}), floatAt(.left, 30, &.{xywh(0, 0, 30, 15)}), .span("XXXXX", &.{xywh(150, 5, 50, 10)}) } },
         .{ .what = "the same after another word", .height = 40, .scroll_width = 200, .parts = &.{ .span("XXX XXXXXXXXXXXX", &.{ xywh(0, 5, 30, 10), xywh(30, 25, 120, 10) }), floatAt(.left, 30, &.{xywh(0, 20, 30, 15)}), .span("XXXXX", &.{xywh(150, 25, 50, 10)}) } },
         .{ .what = "a block that does not wrap", .wrap = .nowrap, .height = 20, .scroll_width = 220, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span(twelve, &.{xywh(100, 5, 120, 10)}) } },
+    });
+}
+
+test "a line with no room beside a float is beside it no more below it, whatever the heights are (CSS 2 9.5; GitHub #1126)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var context = sized(test_tree.block(), 180, null);
+    context.display = .{ .outer = .block, .inner = .flow_root };
+    const Pair = struct { bottom: f64, top: f64, box: u64, word: u64 };
+    var pairs: std.ArrayList(Pair) = .empty;
+    defer pairs.deinit(testing.allocator);
+    // Tenths of a px, thirds of one and lines of 1.15em, in the two orders.
+    for ([_]f64{ 0.1, 1.0 / 3.0, 18.4 }) |unit| for (1..24) |i| for (1..40) |k| {
+        const top = unit * @as(f64, @floatFromInt(i));
+        const bottom = 0.1 * @as(f64, @floatFromInt(i + 7 * k));
+        const box = try f.tree.element(body, "div", context);
+        _ = try f.tree.element(box, "i", floated(sized(test_tree.block(), 100, bottom), .left));
+        _ = try f.tree.element(box, "div", sized(test_tree.block(), null, top));
+        const p = try f.tree.element(box, "p", lineHeight(test_tree.block(), 20));
+        const word = try f.tree.element(p, "span", lineHeight(test_tree.inlineBox(), 20));
+        _ = try f.tree.text(word, "XXXXXXXXXXXX");
+        try pairs.append(testing.allocator, .{ .bottom = bottom, .top = top, .box = box, .word = word });
+    };
+    f.start();
+    var wrong: usize = 0;
+    for (pairs.items) |pair| {
+        const box = try f.rect(pair.box);
+        const word = try f.rect(pair.word);
+        if (@abs(word.x) < 0.01 and @abs(word.y - box.y - 5 - @max(pair.bottom, pair.top)) < 0.01) continue;
+        if (wrong < 10) std.debug.print("a float {d} high, a block {d} down: the word is at {d}, {d}\n", .{ pair.bottom, pair.top, word.x, word.y - box.y });
+        wrong += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "what is in a block that clears a float is laid out below the float, not beside it (CSS 2 9.5.2; as Chrome 159, Firefox 161 and Safari 27.3; GitHub #1128)" {
+    var left = test_tree.block();
+    left.clear = .left;
+    var both = left;
+    both.clear = .both;
+    var context = both;
+    context.display = .{ .outer = .block, .inner = .flow_root };
+    var right = left;
+    right.clear = .right;
+    const beside = floatAt(.left, 100, &.{xywh(0, 0, 100, 15)});
+    const word: Part = .span("X", &.{xywh(0, 20, 10, 10)});
+    const line = [_]Rect{xywh(0, 15, 180, 20)};
+    const tall: Part = .{ .style = floated(sized(test_tree.block(), 50, 60), .right), .rects = &.{xywh(130, 0, 50, 60)} };
+    const low: Part = .{ .style = floated(sized(test_tree.block(), 100, 2.9), .left) };
+    try expectParagraphs(&.{
+        .{ .what = "a paragraph", .height = 35, .parts = &.{ beside, .{ .style = left, .rects = &line, .parts = &.{word} } } },
+        .{ .what = "words beside a right float", .height = 35, .parts = &.{ floatAt(.right, 100, &.{xywh(80, 0, 100, 15)}), .{ .style = both, .rects = &line, .parts = &.{.span("XXXX XXXX XXXX", &.{xywh(0, 20, 140, 10)})} } } },
+        .{ .what = "a paragraph in a block that clears", .height = 35, .parts = &.{ beside, .{ .style = both, .rects = &line, .parts = &.{.{ .style = test_tree.block(), .rects = &line, .parts = &.{word} }} } } },
+        .{ .what = "a footer below two columns that fill the width", .height = 35, .parts = &.{ beside, floatAt(.left, 80, &.{xywh(100, 0, 80, 15)}), .{ .name = "footer", .style = both, .rects = &line, .parts = &.{word} } } },
+        .{ .what = "a formatting context", .height = 35, .parts = &.{ beside, .{ .style = context, .rects = &line, .parts = &.{word} } } },
+        .{ .what = "with a float in it", .height = 35, .parts = &.{ beside, .{ .style = both, .rects = &line, .parts = &.{ floatAt(.left, 20, &.{xywh(0, 15, 20, 15)}), .span("X", &.{xywh(20, 20, 10, 10)}) } } } },
+        .{ .what = "with a margin above it", .height = 35, .parts = &.{ beside, .{ .style = withMargins(left, .{ 5, 0, 0, 0 }), .rects = &line, .parts = &.{word} } } },
+        .{ .what = "clear: left beside a longer right float", .height = 55, .parts = &.{ beside, tall, .{ .style = left, .rects = &.{xywh(0, 15, 180, 40)}, .parts = &.{.span("XXXXX XXXXX XXXXX", &.{ xywh(0, 20, 110, 10), xywh(0, 40, 50, 10) })} } } },
+        .{ .what = "clear: right beside a left float", .height = 20, .parts = &.{ beside, .{ .style = right, .rects = &.{xywh(0, 0, 180, 20)}, .parts = &.{.span("X", &.{xywh(100, 5, 10, 10)})} } } },
+        .{ .what = "heights with fractions", .height = 22.9, .parts = &.{ low, .{ .style = sized(test_tree.block(), null, 0.8) }, .{ .style = test_tree.block(), .parts = &.{.{ .style = left, .rects = &.{xywh(0, 2.9, 180, 20)}, .parts = &.{.span("X", &.{xywh(0, 7.9, 10, 10)})} }} } } },
     });
 }
 
@@ -2574,6 +2672,86 @@ test "a button made with <input> is as large as what it says (HTML 15.5.12; GitH
     try testing.expectEqual(@as(?u64, button), try f.hit(25, 5));
 }
 
+test "the root of a drawing has a box, and nothing in it has; its client box is the viewport's (SVG 2 7.2, CSSOM View 6; GitHub #1118)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const root_node = try f.tree.element(TestTree.document.id, "svg", sized(test_tree.block(), 200, 100));
+    f.tree.at(root_node).namespace = .svg;
+    var shapes: [2]u64 = undefined;
+    for (&shapes) |*shape| {
+        shape.* = try f.tree.element(root_node, "g", test_tree.inlineBox());
+        f.tree.at(shape.*).namespace = .svg;
+        _ = try f.tree.text(shape.*, "XXXX");
+    }
+    f.start();
+    try expectRect(.{ .x = 0, .y = 0, .width = 200, .height = 100 }, try f.rect(root_node));
+    for (shapes) |shape| try testing.expectError(error.NoBox, f.rect(shape));
+    try testing.expectEqual(@as(usize, 1), f.layout.documents.get(TestTree.document.id).?.tree.liveCount());
+    const box = f.layout.layoutBox(TestTree.document, .{ .id = root_node }).?;
+    try testing.expectEqual(f.tree.viewport.width, box.client.width);
+    try testing.expectEqual(f.tree.viewport.height, box.client.height);
+    // A shape that comes, and one that goes, make no box either.
+    const more = try f.tree.element(root_node, "rect", test_tree.block());
+    _ = f.layout.invalidate(TestTree.document, .{ .id = root_node }, .inserted, .{ .id = more });
+    f.tree.remove(shapes[0]);
+    _ = f.layout.invalidate(TestTree.document, .{ .id = root_node }, .removed, .{ .id = shapes[0] });
+    try expectRect(.{ .x = 0, .y = 0, .width = 200, .height = 100 }, try f.rect(root_node));
+    try testing.expectEqual(@as(usize, 1), f.layout.documents.get(TestTree.document.id).?.tree.liveCount());
+}
+
+test "a drop-down box is as wide as the widest of its options, whichever is shown, a list box as its widest row (HTML 15.5.16; GitHub #1050)" {
+    const Case = struct { rows: ?[]const u8, options: []const []const u8, group: ?[]const u8 = null, plain: bool = false, width: f64, height: f64 };
+    for ([_]Case{
+        // 4 px before the label and 16 for the arrow, a pixel above the line and below.
+        .{ .rows = null, .options = &.{ "X", "XXXX", "XX" }, .width = 60, .height = 12 },
+        .{ .rows = "1", .options = &.{""}, .width = 20, .height = 12 },
+        .{ .rows = null, .options = &.{}, .width = 20, .height = 12 },
+        .{ .rows = null, .options = &.{ "X", "XXXX" }, .plain = true, .width = 40, .height = 10 },
+        // To the right of the group's label by four spaces; that is not shown.
+        .{ .rows = null, .options = &.{"XX"}, .group = "XXXXXXXXXXXX", .width = 80, .height = 12 },
+        // A row: 2 px on either side, 1.2em or its line and a pixel, and a scrollbar.
+        .{ .rows = "2", .options = &.{ "X", "XXXX", "XX" }, .width = 59, .height = 26 },
+        .{ .rows = "3", .options = &.{}, .width = 15, .height = 36 },
+        .{ .rows = "2", .options = &.{"X"}, .group = "XXXX", .width = 55, .height = 26 },
+        .{ .rows = "2", .options = &.{"XXXX"}, .group = "X", .width = 77, .height = 26 },
+    }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const line = try f.tree.element(body, "p", onALine(test_tree.block()));
+        var style = onALine(test_tree.inlineBlock());
+        style.appearance_none = case.plain;
+        const select = try f.tree.element(line, "select", style);
+        if (case.rows) |rows| try f.tree.setAttribute(select, "size", rows);
+        const in = if (case.group) |says| blk: {
+            const group = try f.tree.element(select, "optgroup", test_tree.block());
+            f.tree.at(group).text = says;
+            break :blk group;
+        } else select;
+        for (case.options) |says| _ = try f.tree.text(try f.tree.element(in, "option", test_tree.block()), says);
+        f.start();
+        const r = try f.rect(select);
+        testing.expectEqual(case.width, r.width) catch |err| {
+            std.debug.print("size {?s}, {d} options, group {?s}\n", .{ case.rows, case.options.len, case.group });
+            return err;
+        };
+        try testing.expectEqual(case.height, r.height);
+    }
+}
+
+test "a field is as wide as `size` characters, whatever its font (HTML 15.5.3; GitHub #1051)" {
+    // Ahem's average glyph is its widest one: 10 px each.
+    for ([_]?[]const u8{ null, "1", "10", "0", "x" }, [_]f64{ 200, 10, 100, 200, 200 }) |characters, width| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const field = try f.tree.element(body, "input", onALine(test_tree.inlineBlock()));
+        if (characters) |size| try f.tree.setAttribute(field, "size", size);
+        f.start();
+        try expectRect(.{ .x = 0, .y = 0, .width = width, .height = 10 }, try f.rect(field));
+    }
+}
+
 test "boxes that white-space keeps on one line are on one line, and count as one in the width of what is around them (CSS Text 3 5.1, CSS Sizing 3 5.1)" {
     for ([_]bool{ false, true }) |wraps| {
         var f = try Fixture.init();
@@ -2685,4 +2863,46 @@ test "an absolutely positioned box without insets stands from the right in a rig
         // The line is 150 wide, from 50 on: 10 of it for the indent, and half of the rest.
         try expectRect(.{ .x = if (ltr) 130 else 100, .y = 100, .width = 20, .height = 5 }, try f.rect(alone));
     }
+}
+
+test "the boxes of the top layer are above the page, in the order that the source has their elements in, each on its backdrop (CSS Position 4 3; GitHub #1048)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = sized(test_tree.block(), 100, 100);
+    style.position = .absolute;
+    style.z_index_auto = false;
+    style.z_index = 9;
+    const page = try f.tree.element(body, "div", style);
+    // A box that clips, holds what is absolute in it and is moved.
+    var holder = sized(test_tree.block(), 10, 10);
+    holder.position = .fixed;
+    holder.inset[3] = LayoutLength.fixed(300);
+    holder.overflow_x = .hidden;
+    holder.overflow_y = .hidden;
+    const around = try f.tree.element(body, "div", holder);
+    var top = sized(test_tree.block(), 50, 50);
+    top.position = .fixed;
+    top.top_layer = true;
+    top.inset[3] = LayoutLength.fixed(20);
+    const one = try f.tree.element(around, "div", top);
+    top.position = .absolute;
+    const two = try f.tree.element(around, "div", top);
+    var behind = sized(test_tree.block(), 90, 90);
+    behind.position = .fixed;
+    behind.top_layer = true;
+    try f.tree.insertBefore(two, try f.tree.create(.{ .kind = .backdrop, .style = behind }), 0);
+    // The first of them has no insets down: zero, not where it was met.
+    try f.tree.top_layer.appendSlice(testing.allocator, &.{ one, two });
+    f.start();
+    try expectRect(.{ .x = 20, .y = 0, .width = 50, .height = 50 }, try f.rect(one));
+    try expectRect(.{ .x = 20, .y = 0, .width = 50, .height = 50 }, try f.rect(two));
+    try testing.expectEqual(@as(?u64, two), try f.hit(25, 5));
+    // Beside both, on the second one's backdrop.
+    try testing.expectEqual(@as(?u64, two), try f.hit(5, 5));
+    try testing.expectEqual(@as(?u64, page), try f.hit(95, 95));
+    // Another order, which nothing reports.
+    std.mem.swap(u64, &f.tree.top_layer.items[0], &f.tree.top_layer.items[1]);
+    try testing.expectEqual(@as(?u64, one), try f.hit(25, 5));
+    try testing.expectEqual(@as(?u64, two), try f.hit(5, 5));
 }

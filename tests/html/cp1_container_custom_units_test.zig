@@ -1,41 +1,42 @@
-//! Q97–99: unavailable container input never enters custom or pending caches.
+//! Q97–99: a container's length in a custom property, registered or not, and in a value that a substitution selects. The container is
+//! 200px by 100px: 2cqw is 4px.
 const helpers = @import("edges_node_holders_helpers.zig");
 
 fn check(comptime _: []const u8, comptime exercise: fn () anyerror!void) !void {
     try helpers.onFreshThread(exercise);
 }
 
+const prelude =
+    \\document.body.innerHTML = '<section style="container-type:size;width:200px;height:100px"><div id="target"></div></section>';
+    \\globalThis.target = document.getElementById('target');
+    \\globalThis.sheet = document.createElement('style'); document.head.appendChild(sheet);
+    \\globalThis.equal = (actual, expected, label) => { if (actual !== expected) throw Error(label + ': expected ' + expected + ', got ' + actual); };
+    \\globalThis.register = (syntax, initialValue) => CSS.registerProperty({name:'--cq',syntax,initialValue,inherits:false});
+    \\globalThis.custom = () => getComputedStyle(target).getPropertyValue('--cq').trim();
+;
+
 fn run(script: []const u8) !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(
-        \\document.body.innerHTML = '<section style="container-type:size"><div id="target"></div></section>';
-        \\globalThis.target = document.getElementById('target');
-        \\globalThis.sheet = document.createElement('style'); document.head.appendChild(sheet);
-        \\globalThis.equal = (actual, expected, label) => { if (actual !== expected) throw Error(label + ': expected ' + expected + ', got ' + actual); };
-        \\globalThis.register = (syntax, initialValue) => CSS.registerProperty({name:'--cq',syntax,initialValue,inherits:false});
-        \\// The computed value of a size or a margin: its resolved one is the box's, in px (CSSOM 9).
-        \\globalThis.computed = name => String(target.computedStyleMap().get(name));
-        \\globalThis.custom = () => getComputedStyle(target).getPropertyValue('--cq').trim();
-    );
+    try page.run(prelude);
     try page.run(script);
 }
 
-test "cp1 registered number skips unavailable input before custom storage" {
+test "cp1 a registered number is computed with the container's length" {
     try check("registeredNumber", registeredNumber);
 }
 fn registeredNumber() !void {
     try run(
         \\register('<number>', '4');
         \\sheet.textContent = '#target { --cq: 7; }';
-        \\target.style.cssText = '--cq:sign(2cqw - 10px); width:calc(var(--cq) * 1px); font-size:calc(var(--cq) * 1px)';
-        \\equal(custom(), '7', 'stored lower scalar');
-        \\equal(getComputedStyle(target).width, '7px', 'scalar into width');
-        \\equal(getComputedStyle(target).fontSize, '7px', 'scalar into font-size');
+        \\target.style.cssText = '--cq:calc(3 * sign(2cqw - 1px)); width:calc(var(--cq) * 1px); font-size:calc(var(--cq) * 1px)';
+        \\equal(custom(), '3', 'stored scalar');
+        \\equal(getComputedStyle(target).width, '3px', 'scalar into width');
+        \\equal(getComputedStyle(target).fontSize, '3px', 'scalar into font-size');
     );
 }
 
-test "cp1 registered unavailable length selects its lower absolute value" {
+test "cp1 a registered length is computed to px" {
     try check("registeredLength", registeredLength);
 }
 fn registeredLength() !void {
@@ -43,50 +44,33 @@ fn registeredLength() !void {
         \\register('<length>', '4px');
         \\sheet.textContent = '#target { --cq: 7px; font-size: 14px; }';
         \\target.style.cssText = '--cq:10cqw; width:var(--cq); font-size:var(--cq)';
-        \\equal(custom(), '7px', 'stored lower absolute length');
-        \\equal(getComputedStyle(target).width, '7px', 'length into width');
-        \\equal(getComputedStyle(target).fontSize, '7px', 'length into font-size');
+        \\equal(custom(), '20px', 'stored length');
+        \\equal(getComputedStyle(target).width, '20px', 'length into width');
+        \\equal(getComputedStyle(target).fontSize, '20px', 'length into font-size');
+        \\target.parentElement.style.width = '300px';
+        \\equal(custom(), '30px', 'stored length of another size');
+        \\equal(getComputedStyle(target).fontSize, '30px', 'length of another size into font-size');
     );
 }
 
-test "cp1 registered scalar lists discard the whole candidate" {
-    try check("scalarList", scalarList);
+test "cp1 registered lists and unions are computed item by item" {
+    try check("lists", lists);
 }
-fn scalarList() !void {
+fn lists() !void {
     try run(
-        \\register('<number>#', '4, 5');
-        \\sheet.textContent = '#target { --cq: 7, 8; }';
-        \\target.style.setProperty('--cq', '9, sign(2cqw - 10px)');
-        \\equal(custom(), '7, 8', 'no partial scalar list enters storage');
-    );
-}
-
-test "cp1 registered length lists discard the whole unavailable candidate" {
-    try check("lengthList", lengthList);
-}
-fn lengthList() !void {
-    try run(
-        \\register('<length>#', '4px, 5px');
-        \\sheet.textContent = '#target { --cq: 7px, 8px; }';
-        \\target.style.setProperty('--cq', '9px, 10cqw');
-        \\equal(custom(), '7px, 8px', 'stored lower length list');
-    );
-}
-
-test "cp1 registered union rejects unavailable scalar and length inputs" {
-    try check("unionSyntax", unionSyntax);
-}
-fn unionSyntax() !void {
-    try run(
-        \\register('<number> | <length>', '4');
-        \\sheet.textContent = '#target { --cq: 7px; font-size: 14px; }';
-        \\target.style.cssText = '--cq:sign(2cqw - 10px); width:var(--cq); font-size:var(--cq)';
-        \\equal(custom(), '7px', 'union scalar skipped');
-        \\equal(getComputedStyle(target).fontSize, '7px', 'lower union length');
-        \\target.style.setProperty('--cq', '10cqw');
-        \\equal(custom(), '7px', 'union length skipped');
-        \\equal(getComputedStyle(target).width, '7px', 'union width');
-        \\equal(getComputedStyle(target).fontSize, '7px', 'union font-size');
+        \\for (const [name, syntax, initialValue, value, expected] of [
+        \\  ['--numbers', '<number>#', '4, 5', '9, sign(2cqw - 1px)', '9, 1'],
+        \\  ['--lengths', '<length>#', '4px, 5px', '9px, 10cqw', '9px, 20px'],
+        \\  ['--either', '<number> | <length>', '4', 'sign(2cqw - 1px)', '1'],
+        \\  ['--or', '<number> | <length>', '4', '10cqw', '20px'],
+        \\]) {
+        \\  CSS.registerProperty({name, syntax, initialValue, inherits: false});
+        \\  target.style.setProperty(name, value);
+        \\  equal(getComputedStyle(target).getPropertyValue(name), expected, name);
+        \\}
+        \\target.style.width = target.style.fontSize = 'var(--or)';
+        \\equal(getComputedStyle(target).width, '20px', 'union width');
+        \\equal(getComputedStyle(target).fontSize, '20px', 'union font-size');
     );
 }
 
@@ -97,15 +81,11 @@ fn registeredInheritance() !void {
     try run(
         \\CSS.registerProperty({name:'--cq', syntax:'<length>', initialValue:'4px', inherits:true});
         \\target.parentElement.style.containerType = 'inline-size';
-        \\sheet.textContent = '#target { --cq:7px }';
-        \\target.style.cssText = '--cq:2cqi; writing-mode:horizontal-tb';
+        \\target.style.cssText = '--cq:5cqi; writing-mode:horizontal-tb';
         \\const child = document.createElement('div'); target.appendChild(child);
         \\child.style.cssText = 'writing-mode:vertical-rl; width:var(--cq)';
-        \\equal(getComputedStyle(child).width, '7px', 'inherited lower value keeps its computed length');
-        \\equal(custom(), '7px', 'declaring element lower absolute value');
-        \\sheet.textContent = '';
-        \\equal(getComputedStyle(child).width, '4px', 'inherited initial absolute value');
-        \\equal(custom(), '4px', 'declaring element initial value');
+        \\equal(getComputedStyle(child).width, '10px', 'inherited value keeps its computed length');
+        \\equal(custom(), '10px', 'declaring element absolute value');
     );
 }
 
@@ -125,55 +105,47 @@ fn unregisteredInheritance() !void {
     );
 }
 
-test "cp1 cached pending shorthand cannot leak a placeholder to another side" {
+test "cp1 a pending shorthand is selected by the container's length for every side" {
     try check("pendingShorthand", pendingShorthand);
 }
 fn pendingShorthand() !void {
     try run(
         \\sheet.textContent = '#target { margin:1px 2px 3px 4px; width:9px; }';
-        \\target.style.margin = 'random-item(fixed sign(2cqw - 10px), 11px, 12px)';
+        \\target.style.margin = 'random-item(fixed sign(2cqw - 1px), 11px, 12px)';
         \\const computed = getComputedStyle(target);
-        \\for (const [side, value] of [['Top','1px'],['Right','2px'],['Bottom','3px'],['Left','4px']]) equal(computed['margin' + side], value, 'cached side ' + side);
-        \\equal(computed.width, '9px', 'outer note remains clean');
-    );
-}
-
-test "cp1 pending selected length retains geometry and unused branches do not taint" {
-    try check("selectedPending", selectedPending);
-}
-fn selectedPending() !void {
-    try run(
+        \\for (const side of ['Top','Right','Bottom','Left']) equal(computed['margin' + side], '12px', 'cached side ' + side);
+        \\equal(computed.width, '9px', 'the width stands');
         \\target.style.margin = 'random-item(fixed 0, 2cqw, 3px)';
-        \\for (const side of ['top','right','bottom','left']) equal(computed('margin-' + side), '2cqw', 'selected length ' + side);
+        \\for (const side of ['Top','Right','Bottom','Left']) equal(getComputedStyle(target)['margin' + side], '4px', 'selected length ' + side);
         \\target.style.margin = 'random-item(fixed 1, calc(sign(2cqw - 10px) * 1px), 3px)';
         \\for (const side of ['Top','Right','Bottom','Left']) equal(getComputedStyle(target)['margin' + side], '3px', 'unused input ' + side);
     );
 }
 
-test "cp1 unregistered custom pending input cannot store a placeholder selection" {
+test "cp1 an unregistered custom property selects by the container's length and keeps the text" {
     try check("unregisteredPending", unregisteredPending);
 }
 fn unregisteredPending() !void {
     try run(
         \\sheet.textContent = '#target { --cq:7px; font-size:14px; }';
-        \\target.style.cssText = '--cq:random-item(fixed sign(2cqw - 10px), 11px, 12px); width:var(--cq); font-size:var(--cq)';
-        \\equal(custom(), '7px', 'unregistered lower candidate');
-        \\equal(getComputedStyle(target).width, '7px', 'custom lower width');
-        \\equal(getComputedStyle(target).fontSize, '7px', 'custom lower font');
+        \\target.style.cssText = '--cq:random-item(fixed sign(2cqw - 1px), 11px, 12px); width:var(--cq); font-size:var(--cq)';
+        \\equal(custom(), '12px', 'selected text');
+        \\equal(getComputedStyle(target).width, '12px', 'selected width');
+        \\equal(getComputedStyle(target).fontSize, '12px', 'selected font');
         \\target.style.setProperty('--cq', 'random-item(fixed 0, 2cqw, 3px)');
         \\equal(custom(), '2cqw', 'unregistered selected text');
-        \\equal(computed('width'), '2cqw', 'selected custom geometry');
-        \\equal(getComputedStyle(target).fontSize, '14px', 'selected custom nongeometry skips');
+        \\equal(getComputedStyle(target).width, '4px', 'selected custom geometry');
+        \\equal(getComputedStyle(target).fontSize, '4px', 'selected custom font');
     );
 }
 
-test "cp1 candidate retry preserves revert layer and has no fixed skip limit" {
-    try check("candidateRetry", candidateRetry);
+test "cp1 revert-layer comes to the layer's last declaration" {
+    try check("layers", layers);
 }
-fn candidateRetry() !void {
+fn layers() !void {
     try run(
-        \\sheet.textContent = '@layer low,high; @layer low { #target { tab-size:7; } ' + '#target { tab-size:sign(2cqw - 10px); }'.repeat(20) + ' } @layer high { #target { tab-size:revert-layer; } }';
-        \\equal(getComputedStyle(target).tabSize, '7', 'twenty exact skips after revert-layer');
+        \\sheet.textContent = '@layer low,high; @layer low { #target { tab-size:7; } ' + '#target { tab-size:sign(2cqw - 1px); }'.repeat(20) + ' } @layer high { #target { tab-size:revert-layer; } }';
+        \\equal(getComputedStyle(target).tabSize, '1', 'the last of twenty after revert-layer');
     );
 }
 
@@ -183,7 +155,7 @@ fn displayCase(comptime display: []const u8, comptime eligible: bool) !void {
             "for (const type of ['size', 'inline-size']) {" ++
             "container.style.containerType = type; target.style.left = '2svw';" ++
             "const fallback = getComputedStyle(target).left; target.style.left = '2cqw';" ++
-            "equal(getComputedStyle(target).left, " ++ (if (eligible) "'2cqw'" else "fallback") ++ ", '" ++ display ++ " ' + type); }",
+            "equal(getComputedStyle(target).left, " ++ (if (eligible) "'4px'" else "fallback") ++ ", '" ++ display ++ " ' + type); }",
     );
 }
 

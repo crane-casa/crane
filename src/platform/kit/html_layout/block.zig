@@ -181,6 +181,25 @@ pub const Available = struct {
     baseline: box_tree.AskedBaseline = .first,
 };
 
+/// By how much two positions near `y` that are one may differ: each is a sum of
+/// lengths with fractions, and the same place by two ways differs in its last
+/// digits, 2.9 and 0.8 + (2.9 - 0.8). So a thousandth of a px is none here, or
+/// more where the digits of `y` end before that. (The browsers count in whole
+/// 64ths and 60ths of a px, which add up exactly.)
+fn rounding(y: f64) f64 {
+    return @max(0.001, @abs(y) * (4 * std.math.floatEps(f64)));
+}
+
+/// Where a loop that goes down from float to float goes on from `y`: at `next`.
+/// Null ends it, where that is not below `y`: such a loop comes back to `y`
+/// without end (GitHub #1126). `rounding` keeps it from that, so in a Debug build
+/// it is a mistake of the caller's.
+pub fn goingDown(y: f64, next: f64) ?f64 {
+    if (next > y) return next;
+    if (builtin.mode == .debug) std.debug.panic("html_layout: a loop from float to float goes from {d} to {d}, which is not below it", .{ y, next });
+    return null;
+}
+
 /// A block formatting context's floats (CSS 2 9.5), as the line each side's
 /// draw, in the coordinates of the context root's content box: its stretches
 /// from the top down, and how far in the floats reach there. A float is never
@@ -226,7 +245,7 @@ pub const FloatContext = struct {
             inner: f64,
 
             fn isAbove(y: f64, stretch: Stretch) bool {
-                return stretch.y1 <= y;
+                return stretch.y1 <= y + rounding(y);
             }
         };
 
@@ -238,11 +257,11 @@ pub const FloatContext = struct {
         /// How far in a float reaches within [y0, y1); null when none is there.
         fn innermost(self: *const Edge, context: *const FloatContext, y0: f64, y1: f64) ?f64 {
             const bottom_edge = self.bottom orelse return null;
-            if (bottom_edge <= y0) return null;
+            if (bottom_edge <= y0 + rounding(y0)) return null;
             var inner: ?f64 = null;
             for (self.stretches.items[self.at(y0)..]) |stretch| {
                 context.look(1);
-                if (stretch.y0 >= y1) break;
+                if (stretch.y0 >= y1 - rounding(y1)) break;
                 inner = @max(inner orelse stretch.inner, stretch.inner);
             }
             return inner;
@@ -253,7 +272,7 @@ pub const FloatContext = struct {
             const stretches = self.stretches.items;
             // Those that reach in as far as it does stay, and are the first.
             var from = self.at(y0);
-            var begin = y0;
+            var begin = if (from > 0) @max(y0, stretches[from - 1].y1) else y0;
             while (from < stretches.len and stretches[from].inner >= inner) : (from += 1) {
                 context.look(1);
                 begin = stretches[from].y1;
@@ -286,7 +305,8 @@ pub const FloatContext = struct {
         self.right.stretches.deinit(allocator);
     }
 
-    /// The room between the floats beside [y0, y1), within [left, right). One
+    /// The room between the floats beside [y0, y1), within [left, right), but for
+    /// one that ends or begins there but for a `rounding`. One
     /// with no height is beside nothing: a line box is next to a float when a
     /// position is below the float's top margin edge and above its bottom one
     /// (CSS 2 9.5, which adds "floats with zero outer height or negative outer
@@ -308,7 +328,7 @@ pub const FloatContext = struct {
             const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
             x = if (side == .left) l else r - w;
             if (r - l >= w - 0.001) break;
-            y = self.widerBelow(y) orelse break;
+            y = goingDown(y, self.widerBelow(y) orelse break) orelse break;
         }
         const edge = switch (side) {
             .left => &self.left,
@@ -324,7 +344,8 @@ pub const FloatContext = struct {
     }
 
     /// The first position below `y`, which no float begins below, where there
-    /// is more room; null when no float is beside it.
+    /// is more room; null when no float is beside it. It is below `y` by more
+    /// than a `rounding`.
     pub fn widerBelow(self: *const FloatContext, y: f64) ?f64 {
         var next: ?f64 = null;
         for ([_]*const Edge{ &self.left, &self.right }) |edge| {
@@ -375,7 +396,7 @@ fn ratioWidth(style: *const LayoutStyle, cb_height: ?f64, extra_h: f64) ?f64 {
     if (style.aspect_ratio <= 0) return null;
     // `height` is the box-sizing box's height; so is the width the ratio
     // gives, less its frame (extra_h, 0 for content-box).
-    const height = style_mod.resolve(style.height, cb_height) orelse return null;
+    const height = style_mod.resolve(style, style.height, cb_height) orelse return null;
     return @max(0, style_mod.bounded(height * style.aspect_ratio) - extra_h);
 }
 
@@ -485,11 +506,11 @@ fn optional(value: ?f64) f64 {
 /// the start side of the containing block wins and the top one: the other
 /// inset is its negative.
 pub fn relativeOffset(tree: *const Tree, index: Index, width: f64, height: ?f64) platform.Point {
-    const inset = tree.get(index).style.inset;
-    const from_left = style_mod.resolve(inset[left], width);
-    const from_right = style_mod.resolve(inset[right], width);
-    const from_top = style_mod.resolve(inset[top], height);
-    const from_bottom = style_mod.resolve(inset[bottom], height);
+    const style = tree.get(index).style;
+    const from_left = style_mod.resolve(style, style.inset[left], width);
+    const from_right = style_mod.resolve(style, style.inset[right], width);
+    const from_top = style_mod.resolve(style, style.inset[top], height);
+    const from_bottom = style_mod.resolve(style, style.inset[bottom], height);
     const frame = tree.frameOf(index);
     const rtl = frame != box_tree.none and tree.get(frame).style.direction == .rtl;
     const right_wins = from_right != null and (rtl or from_left == null);
@@ -535,13 +556,13 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     const fill = @max(0, room - (margins[left] orelse 0) - (margins[right] orelse 0) - frame_h);
     const sizes: ?Intrinsic = if (box.replaced == .no and isHeldByContents(style)) try intrinsicContent(ctx, index) else null;
     if (box.replaced != .no) {
-        const size = replaced.contentSize(box, tree.naturals.get(index), cb_width, available.height, extra_h, extra_v, mode == .normal);
+        const size = replaced.contentSize(box, try tree.naturalOf(ctx.reader, index), cb_width, available.height, extra_h, extra_v, mode == .normal);
         content_width = size[0];
         replaced_height = size[1];
         if (placing) |p| if (p.width) |w| {
-            content_width = style_mod.clamp(@max(0, w - (margins[left] orelse 0) - (margins[right] orelse 0) - frame_h), style.min_width, style.max_width, cb_width, extra_h);
+            content_width = style_mod.clamp(style, @max(0, w - (margins[left] orelse 0) - (margins[right] orelse 0) - frame_h), style.min_width, style.max_width, cb_width, extra_h);
         };
-        if (placed_height) |h| replaced_height = style_mod.clamp(h, style.min_height, style.max_height, available.height, extra_v);
+        if (placed_height) |h| replaced_height = style_mod.clamp(style, h, style.min_height, style.max_height, available.height, extra_v);
     } else if (style_mod.contentSize(style, style.width, cb_width, extra_h)) |w| {
         content_width = within(style, w, cb_width, extra_h, sizes, fill);
     } else if (ratioWidth(style, available.height, extra_h)) |w| {
@@ -555,19 +576,10 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         // A table's auto width is its content's (CSS Tables 3 3.9.2,
         // approximated): shrink-to-fit.
         const width_mode: WidthMode = if (style.display.inner == .table) .shrink else if (stretched != null) .normal else mode;
-        content_width = switch (width_mode) {
-            .normal => switch (style.width.kind) {
-                .min_content, .max_content, .fit_content => ofContents(sizes orelse try intrinsicContent(ctx, index), fill, style.width.kind),
-                else => fill,
-            },
-            .shrink => ofContents(sizes orelse try intrinsicContent(ctx, index), fill, .fit_content),
-        };
         // From its content: a change inside it may change its width
         // (incremental.zig lays it out again).
-        box.flags.shrink = width_mode == .shrink or switch (style.width.kind) {
-            .min_content, .max_content, .fit_content => true,
-            else => false,
-        };
+        box.flags.shrink = width_mode == .shrink or isNamed(style.width);
+        content_width = if (box.flags.shrink) ofContents(sizes orelse try intrinsicContent(ctx, index), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
         content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
     }
     if (sizes != null) box.flags.shrink = true;
@@ -598,7 +610,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     // height with a preferred aspect ratio is the width's through it (CSS
     // Sizing 4), as a minimum the content may exceed (its automatic minimum).
     const height_basis = percentHeightBasis(ctx, box, available);
-    const ratio_height = if (replaced_height == null and placed_height == null and style_mod.isAuto(style.height, height_basis)) ratioHeight(style, content_width, extra_h, extra_v) else null;
+    const ratio_height = if (replaced_height == null and placed_height == null and style_mod.isAuto(style, style.height, height_basis)) ratioHeight(style, content_width, extra_h, extra_v) else null;
     const specified_height = if (replaced_height) |h| h else style_mod.contentSize(style, style.height, height_basis, extra_v) orelse placed_height;
     const bfc = establishesBfc(tree, box);
     // A box that establishes a formatting context keeps its own floats
@@ -607,7 +619,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     defer own_floats.deinit(ctx.allocator);
     const shares = !bfc and available.floats != null;
     const floats_before = if (shares) available.floats.?.count else 0;
-    const definite_height = if (specified_height orelse ratio_height) |h| style_mod.clamp(h, style.min_height, style.max_height, height_basis, extra_v) else null;
+    const definite_height = if (specified_height orelse ratio_height) |h| style_mod.clamp(style, h, style.min_height, style.max_height, height_basis, extra_v) else null;
     // An anonymous box is ignored by a percentage in it (CSS 2 9.2.1.1): it
     // is of what the box is in.
     const ignored = box.kind == .anonymous_block;
@@ -628,13 +640,13 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     var result: Result = .{ .top = Strut.of(box.margin[top]), .bottom = Strut.of(box.margin[bottom]) };
     var content_height: f64 = 0;
     const top_separated = bfc or border[top] > 0 or box.padding[top] > 0 or box.replaced != .no;
-    const bottom_separated = bfc or border[bottom] > 0 or box.padding[bottom] > 0 or specified_height != null or box.replaced != .no or style_mod.resolveOr(style.min_height, available.height, 0) > 0;
+    const bottom_separated = bfc or border[bottom] > 0 or box.padding[bottom] > 0 or specified_height != null or box.replaced != .no or style_mod.resolveOr(style, style.min_height, available.height, 0) > 0;
     // CSS 2 8.3.1: a box collapses through - its own top and bottom margins
     // adjoin - when it establishes no formatting context, has zero
     // min-height, a zero or auto height, no border or padding and no in-flow
     // content. A zero height does not stop it, though any height stops the
     // last child's bottom margin adjoining the box's (bottom_separated).
-    const zero_height = (specified_height orelse 0) == 0 and style_mod.resolveOr(style.min_height, available.height, 0) <= 0;
+    const zero_height = (specified_height orelse 0) == 0 and style_mod.resolveOr(style, style.min_height, available.height, 0) <= 0;
     const may_collapse_through = !top_separated and zero_height and frame_v == 0;
     box.baseline = std.math.nan(f64);
 
@@ -683,7 +695,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     // CSS Contain 2 3.2: size containment lays the contents out but sizes
     // the box as if it had none - its auto height is contain-intrinsic-
     // height (CSS Sizing 4 5.1), else 0.
-    if (style.size_containment == .size and box.replaced == .no) {
+    if (style_mod.holdsHeight(style) and box.replaced == .no) {
         content_height = @max(0, style.contain_intrinsic_height);
     }
     // 3.3: a box with layout containment has no baseline for anything outside
@@ -692,7 +704,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     const no_baseline = style.layout_containment;
     if (specified_height) |h| content_height = h;
     if (ratio_height) |h| content_height = @max(content_height, h);
-    content_height = style_mod.clamp(content_height, style.min_height, style.max_height, available.height, extra_v);
+    content_height = style_mod.clamp(style, content_height, style.min_height, style.max_height, available.height, extra_v);
     // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
     // root - each at least its normal size.
     if (quirkFill(ctx, index, available)) |high| content_height = @max(content_height, high - frame_v);
@@ -723,6 +735,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     box.more.asked = available.baseline;
     box.flags.collapses_through = result.collapses_through;
     box.cache = .{ .width = available.width, .height = optional(available.height), .quirk_height = optional(available.quirk_height), .top = result.top, .bottom = result.bottom };
+    if (box.isSizeContainer()) tree.noteSized(index);
     return result;
 }
 
@@ -920,11 +933,11 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
         // are few.
         const before = stack;
         if (hit) {
-            stack = settle(tree, child, c.result(), 0, available, parent_top, before);
+            stack = settle(tree, child, c.result(), 0, null, available, parent_top, before);
         } else {
             const offer = offerOf(tree, child, available, before);
             const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
-            stack = settle(tree, child, result, offer.shift, available, parent_top, before);
+            stack = settle(tree, child, result, offer.shift, offer.clears, available, parent_top, before);
         }
         if (!stack.last_collapsed) trailing_through.clearRetainingCapacity() else if (trim.margin_trim_block_end) try trailing_through.append(ctx.allocator, child);
     }
@@ -948,34 +961,47 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
 pub fn placeChild(ctx: *Context, child: Index, available: Available, parent_top: *Strut, before: Stack) Allocator.Error!Stack {
     const offer = offerOf(ctx.tree, child, available, before);
     const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
-    return settle(ctx.tree, child, result, offer.shift, available, parent_top, before);
+    return settle(ctx.tree, child, result, offer.shift, offer.clears, available, parent_top, before);
 }
 
-/// What block-level `child` is laid out in below what `before` has, and how far
-/// to the right of the content box's left side that is.
-fn offerOf(tree: *const Tree, child: Index, available: Available, before: Stack) struct { available: Available, shift: f64 } {
+/// What a block-level child is laid out in.
+const Offer = struct {
+    available: Available,
+    /// How far to the right of the content box's left side that is.
+    shift: f64,
+    /// The bottom of the floats that it clears, in the float context's
+    /// coordinates: of those before it, not of one that is in it.
+    clears: ?f64,
+};
+
+/// What block-level `child` is laid out in below what `before` has.
+fn offerOf(tree: *const Tree, child: Index, available: Available, before: Stack) Offer {
     const c = tree.get(child);
     // The child's border-box top as its margins would put it, for the floats
     // beside it (its own collapse may move it later).
-    const estimated = before.cursor + before.pending.join(Strut.of(style_mod.resolveOr(c.style.margin[top], available.width, 0))).sum();
+    const estimated = before.cursor + before.pending.join(Strut.of(style_mod.resolveOr(c.style, c.style.margin[top], available.width, 0))).sum();
     var offered = available;
     offered.bfc_y = available.bfc_y + estimated;
+    // CSS 2 9.5.2: below the floats that it clears, where `settle` puts it, so
+    // that what is in it is beside none of them (GitHub #1128).
+    const clears = if (available.floats) |floats| floats.clearance(c.style.clear) else null;
+    if (clears) |bottom_edge| offered.bfc_y = @max(offered.bfc_y, bottom_edge);
     // CSS 2 9.5: a box that establishes a formatting context does not overlap
     // the floats beside it: its room shrinks to the band.
     if (available.floats) |floats| if (floats.count > 0 and establishesBfc(tree, c)) {
         const l, const r = floats.band(offered.bfc_y, offered.bfc_y + 1, available.bfc_x, available.bfc_x + available.width);
         offered.width = @max(0, r - l);
         offered.bfc_x = l;
-        return .{ .available = offered, .shift = l - available.bfc_x };
+        return .{ .available = offered, .shift = l - available.bfc_x, .clears = clears };
     };
-    return .{ .available = offered, .shift = 0 };
+    return .{ .available = offered, .shift = 0, .clears = clears };
 }
 
 /// Put block-level `child`, which its layout answered `result` for, below what
 /// `before` has, its top margin collapsed with those above it (8.3.1); at the
 /// top of a box that has nothing to separate them they join `parent_top`, the
-/// box's own. What there is with it.
-fn settle(tree: *Tree, child: Index, result: Result, shift: f64, available: Available, parent_top: *Strut, before: Stack) Stack {
+/// box's own. (`shift` and `clears`: `Offer`'s.) What there is with it.
+fn settle(tree: *Tree, child: Index, result: Result, shift: f64, clears: ?f64, available: Available, parent_top: *Strut, before: Stack) Stack {
     var stack = before;
     stack.last_collapsed = false;
     var r = result;
@@ -993,7 +1019,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, available: Avai
     cb.x = cb.margin[left] + shift;
     // CSS 2 9.5.2: clearance puts the border box below the floats it
     // clears; the margins above it then do not collapse with it.
-    if (cb.style.clear != .none) if (available.floats) |floats| if (floats.clearance(cb.style.clear)) |bottom_edge| {
+    if (clears) |bottom_edge| {
         const clear_y = bottom_edge - available.bfc_y;
         if (stack.cursor + stack.pending.join(r.top).sum() < clear_y) {
             cb.y = clear_y;
@@ -1004,7 +1030,7 @@ fn settle(tree: *Tree, child: Index, result: Result, shift: f64, available: Avai
             stack.pending = r.bottom;
             return stack;
         }
-    };
+    }
     if (r.collapses_through) {
         const through = r.top.join(r.bottom);
         if (stack.at_top) {
@@ -1040,13 +1066,13 @@ pub fn layoutOutOfFlow(ctx: *Context, child: Index, parent: Index, available: Av
     switch (c.out_of_flow) {
         .no => {},
         .float_left, .float_right => try placeFloat(ctx, child, available, static_y),
-        .absolute, .fixed, .fixed_held => {
+        .absolute, .fixed, .fixed_held, .page => {
             // An inline box's place is the one of a line with nothing else on
             // it, but that a flex or grid container has none (APPROXIMATION:
             // nor does it align its positioned children: CSS Flexbox 4.1).
             const box = tree.get(parent);
             const on_a_line = c.style.display.was_inline and box.style.display.inner != .flex and box.style.display.inner != .grid;
-            const x = if (on_a_line) inline_layout.aloneOnLine(box.style, available, static_y) else startSide(box.style, available.width);
+            const x = if (on_a_line) inline_layout.aloneOnLine(tree, parent, child, available, static_y) else startSide(box.style, available.width);
             try recordStatic(ctx, child, .{ .origin_box = parent, .x = x, .y = static_y, .from_right = box.style.direction == .rtl });
         },
     }
@@ -1139,10 +1165,10 @@ fn isNamed(length: platform.LayoutLength) bool {
 /// to its least one (CSS 2 10.4), percentages of `basis`. `sizes`: its contents',
 /// for one that `isHeldByContents`; `room` is what `fit-content` may take.
 fn within(style: *const LayoutStyle, width: f64, basis: ?f64, extra: f64, sizes: ?Intrinsic, room: f64) f64 {
-    const own = sizes orelse return style_mod.clamp(width, style.min_width, style.max_width, basis, extra);
-    const most = if (isNamed(style.max_width)) ofContents(own, room, style.max_width.kind) else style_mod.clamp(width, .{}, style.max_width, basis, extra);
+    const own = sizes orelse return style_mod.clamp(style, width, style.min_width, style.max_width, basis, extra);
+    const most = if (isNamed(style.max_width)) ofContents(own, room, style.max_width.kind) else style_mod.clamp(style, width, .{}, style.max_width, basis, extra);
     const held = @min(width, most);
-    const least = if (isNamed(style.min_width)) ofContents(own, room, style.min_width.kind) else style_mod.clamp(held, style.min_width, .{ .kind = .none }, basis, extra);
+    const least = if (isNamed(style.min_width)) ofContents(own, room, style.min_width.kind) else style_mod.clamp(style, held, style.min_width, .{ .kind = .none }, basis, extra);
     return @max(held, least, if (growsWithContents(style)) own.min else 0);
 }
 
@@ -1154,27 +1180,45 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const tree = ctx.tree;
     const box = tree.get(index);
     if (box.replaced != .no) {
-        const size = replaced.contentSize(box, tree.naturals.get(index), 0, null, 0, 0, false);
-        return .{ .min = size[0], .max = size[0] };
+        // CSS Sizing 3 5.2.2: a percentage of its container's width is of none for
+        // the least width, down to which such a box can be pressed, and says
+        // nothing of the largest.
+        const own = try tree.naturalOf(ctx.reader, index);
+        const pad = style_mod.paddings(box.style, 0);
+        const extra_h = style_mod.sizingExtra(box.style, pad, box.style.border, true);
+        const extra_v = style_mod.sizingExtra(box.style, pad, box.style.border, false);
+        return .{
+            .min = replaced.contentSize(box, own, 0, null, extra_h, extra_v, false)[0],
+            .max = replaced.contentSize(box, own, null, null, extra_h, extra_v, false)[0],
+        };
     }
     // CSS Contain 2 3.2, 3.3: under size or inline-size containment the
     // inline size is the empty box's - contain-intrinsic-width (CSS Sizing
     // 4 5.1), else 0.
-    if (box.style.size_containment != .none) {
+    if (style_mod.holdsWidth(box.style)) {
         const width = @max(0, box.style.contain_intrinsic_width);
         return .{ .min = width, .max = width };
     }
     if (hasOnlyInlineChildren(tree, index)) return inline_layout.intrinsic(ctx, index);
+    // CSS Flexbox 9.9.1: the items of a flex container in a row are beside one
+    // another, all of them where it does not wrap, and where it does as many as
+    // there is room for: one at the least. (What one of them would grow or shrink
+    // by is not asked, as in all three browsers.)
+    const in_a_row = box.style.display.inner == .flex and (box.style.flex_direction == .row or box.style.flex_direction == .row_reverse);
+    const gap = if (in_a_row) style_mod.resolve(box.style, box.style.column_gap, 0) orelse 0 else 0;
     var out: Intrinsic = .{};
+    var first = true;
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
         if (c.out_of_flow.isPositioned()) continue;
         const outer = try intrinsicOuter(ctx, child);
-        out.min = @max(out.min, outer.min);
-        out.max = @max(out.max, outer.max);
+        const before = if (first) 0 else gap;
+        first = false;
+        out.min = if (in_a_row and !box.style.flex_wraps) out.min + before + outer.min else @max(out.min, outer.min);
+        out.max = if (in_a_row) out.max + before + outer.max else @max(out.max, outer.max);
     }
-    return out;
+    return .{ .min = @max(0, out.min), .max = @max(0, out.max) };
 }
 
 /// A box's min- and max-content contributions (CSS Sizing 3 5.2): its margin
@@ -1196,7 +1240,11 @@ pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
         const specified = style_mod.contentSize(style, style.width, null, extra);
         const held = isHeldByContents(style);
         const sizes: ?Intrinsic = if (specified == null or held) try intrinsicContent(ctx, index) else null;
-        inner = if (specified) |w| .{ .min = w, .max = w } else sizes.?;
+        inner = if (specified) |w| .{ .min = w, .max = w } else switch (style.width.kind) {
+            .min_content => .{ .min = sizes.?.min, .max = sizes.?.min },
+            .max_content => .{ .min = sizes.?.max, .max = sizes.?.max },
+            else => sizes.?,
+        };
         const by = if (held) sizes else null;
         inner.min = within(style, inner.min, null, extra, by, 0);
         inner.max = within(style, inner.max, null, extra, by, std.math.inf(f64));
@@ -1283,7 +1331,7 @@ pub const Room = struct { x: f64, y: f64, width: f64, height: f64, direction: La
 
 pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
     const placed_as = tree.get(index).out_of_flow;
-    if (placed_as != .fixed) {
+    if (placed_as != .fixed and placed_as != .page) {
         var at = tree.get(index).parent;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             const a = tree.get(at);
@@ -1311,7 +1359,7 @@ pub fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
 pub fn fillsInsets(box: *const Box) bool {
     return switch (box.replaced) {
         .no => box.style.display.inner != .table,
-        .text_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,
+        .text_input, .date_input, .checkbox, .radio, .range, .color, .file, .textarea, .select => true,
         .image, .video, .canvas, .iframe, .embed, .object, .svg, .audio, .image_input, .meter, .progress => false,
     };
 }
@@ -1322,19 +1370,26 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const box = tree.get(index);
     const old = .{ box.x, box.y, box.width, box.height };
     const style = box.style;
-    const inset_left = style_mod.resolve(style.inset[left], cb.width);
-    const inset_right = style_mod.resolve(style.inset[right], cb.width);
-    const inset_top = style_mod.resolve(style.inset[top], cb.height);
-    const inset_bottom = style_mod.resolve(style.inset[bottom], cb.height);
+    const inset_left = style_mod.resolve(style, style.inset[left], cb.width);
+    const inset_right = style_mod.resolve(style, style.inset[right], cb.width);
+    const inset_top = style_mod.resolve(style, style.inset[top], cb.height);
+    const inset_bottom = style_mod.resolve(style, style.inset[bottom], cb.height);
     const across = inset_left != null and inset_right != null;
     const down = inset_top != null and inset_bottom != null;
     // The static position: where it was met in its parent's flow. (A copy: its
     // own layout records the positioned boxes in it, which may move the list.)
-    const static = tree.positioned.get(index).?;
+    // The top layer's are zero from its containing block (CSS Position 4 3.1).
+    const static: box_tree.Static = if (!style.top_layer) tree.positioned.get(index).? else .{
+        .origin_box = box_tree.none,
+        .x = startSide(tree.get(tree.root).style, cb.width),
+        .y = 0,
+        .from_right = tree.get(tree.root).style.direction == .rtl,
+        .room = tree.positioned.get(index).?.room,
+    };
     const origin_x, const origin_y = tree.contentOrigin(static.origin_box);
     // Moved with the relatively positioned inline boxes it was met in.
     var moved_with: platform.Point = .{};
-    _ = tree.moveInFrame(index, &moved_with);
+    if (!style.top_layer) _ = tree.moveInFrame(index, &moved_with);
     const static_x = origin_x + moved_with.x + static.x;
     const static_y = origin_y + moved_with.y + static.y;
 
@@ -1346,8 +1401,8 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const leaves_width = cb.width - (inset_left orelse 0) - (inset_right orelse 0);
     const leaves_height = cb.height - (inset_top orelse 0) - (inset_bottom orelse 0);
     const fills_width = across and fills and style.width.kind == .auto and
-        (style.aspect_ratio <= 0 or style_mod.isAuto(style.height, cb.height));
-    const by_ratio = style.aspect_ratio > 0 and (fills_width or !style_mod.isAuto(style.width, cb.width));
+        (style.aspect_ratio <= 0 or style_mod.isAuto(style, style.height, cb.height));
+    const by_ratio = style.aspect_ratio > 0 and (fills_width or !style_mod.isAuto(style, style.width, cb.width));
     const from_static = inset_left == null and inset_right == null;
     const room = if (!from_static) leaves_width else @max(0, if (static.from_right) static_x - cb.x else cb.width - (static_x - cb.x));
     if (from_static and room != static.room) {

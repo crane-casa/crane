@@ -57,6 +57,12 @@ iframe:fullscreen {
  padding:0 !important;
 }
 
+/* CSS Position 4 §3.2, for these two (html.css has it for HTML's). */
+svg|svg::backdrop, math|math::backdrop {
+ position: fixed;
+ inset: 0;
+}
+
 :not(:root):fullscreen::backdrop, svg|svg:not(:root):fullscreen::backdrop, math|math:not(:root):fullscreen::backdrop {
  background:black;
 }

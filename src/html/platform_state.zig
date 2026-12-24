@@ -213,7 +213,7 @@ pub fn installHooks() void {
         .value = &environmentValue,
         .revision = &environmentRevision,
     });
-    dom.style.hooks.install(.{ .layout_changed = &layoutChanged });
+    dom.style.hooks.install(.{ .layout_changed = &layoutChanged, .layout_of = &@import("layout_reads.zig").forStyles });
     dom.node_steps.registerRemoving(.{ .run = &dom.layout_source.removingSteps, .filter = .{ .elements = true, .connected = true, .subtree_root = true, .designations_seen = true }, .phase = .before_kind, .tells_nobody = true });
 }
 

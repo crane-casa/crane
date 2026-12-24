@@ -53,6 +53,18 @@ pub const Error = Allocator.Error || error{Whole};
 
 /// Lay out again what `doc`'s reports reach; `rechecks` counts how the
 /// reported styles were checked; `verify_numbers`: box_tree.ReadStyles.verify.
+///
+/// In a document with size containers (LayoutStyle.size_container) one call
+/// reads what is in as many of them as anything that is to be read is, and lays
+/// that out: how large the containers in it are is known then, which the source
+/// is told (root.zig `tellContainers`) before what is in them is read. The rest
+/// of the reports stay in `doc.reports`. So a style that a container's size
+/// decides is computed once in an update, however deep the containers stand in
+/// one another. (WebKit's Style::TreeResolver goes on below a query container in
+/// a later round, after a layout: `hasUnresolvedQueryContainers`. Blink computes
+/// the styles in one in the middle of its layout: StyleEngine::
+/// UpdateStyleAndLayoutTreeForSizeContainer. Gecko lays all of it out first and then
+/// again: nsPresContext::UpdateContainerQueryStyles.)
 pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!void {
     const scratch = doc.scratch.allocator();
     const reader: source_mod.Reader = .{ .source = src, .scratch = scratch };
@@ -77,12 +89,17 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     // resolution whose values its children inherit moved: `.inherited`),
     // read in the same pass - or one more than are kept (`allKept`).
     try pass.planChildChanges();
+    if (doc.tree.containers != 0) try pass.beginLevel();
     var i: usize = 0;
     while (i < doc.reports.items.len) : (i += 1) {
         const report = doc.reports.items[i];
-        try pass.process(report, i);
+        // (Asked of each: one before it may have made a container.)
+        if (doc.tree.containers != 0 and try pass.postpones(report)) continue;
+        try pass.process(report);
         try pass.allKept();
     }
+    doc.reports.clearRetainingCapacity();
+    std.mem.swap(std.ArrayList(root_mod.Report), &doc.reports, &doc.postponed);
     reader.boxesMade(document);
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
@@ -109,9 +126,8 @@ const Pass = struct {
     /// The styles it read, until it ends.
     read: box_tree.ReadStyles = .{},
     paint_order_stale: bool = false,
-    /// For each report there was when the pass began: whether it is an
-    /// insertion or removal read one child at a time (`planChildChanges`).
-    alone: []const bool = &.{},
+    /// How many size containers what this call reads is in (`relayout`).
+    level: u32 = 0,
     /// The nodes whose level of boxes this pass has generated from the
     /// source (`regenerateLevel`), for `regenerateOnce`. The pass's own: the
     /// next one starts with none.
@@ -156,7 +172,7 @@ const Pass = struct {
         }
     };
 
-    fn process(self: *Pass, report: root_mod.Report, index: usize) Error!void {
+    fn process(self: *Pass, report: root_mod.Report) Error!void {
         switch (report.reason) {
             .text => try self.textChanged(report.node),
             .tree => try self.childrenChanged(report.node),
@@ -165,11 +181,11 @@ const Pass = struct {
             // that does is attached or detached alone when it is its level's
             // only change in the batch; otherwise its parent's children are
             // read as they are now, as a `.tree` report reads them.
-            .inserted => if (report.child.id == 0) {} else if (self.isAlone(index))
+            .inserted => if (report.child.id == 0) {} else if (report.alone)
                 try self.inserted(report.node, report.child)
             else
                 try self.childrenChanged(report.node),
-            .removed => if (report.child.id == 0) {} else if (self.isAlone(index))
+            .removed => if (report.child.id == 0) {} else if (report.alone)
                 try self.removed(report.node, report.child)
             else
                 try self.childrenChanged(report.node),
@@ -186,10 +202,6 @@ const Pass = struct {
     /// or make much more: none of that would stand.
     inline fn allKept(self: *const Pass) error{Whole}!void {
         if (self.doc.reports_overflowed) return error.Whole;
-    }
-
-    fn isAlone(self: *const Pass, index: usize) bool {
-        return index < self.alone.len and self.alone[index];
     }
 
     // ------------------------------------------------------------------
@@ -252,10 +264,34 @@ const Pass = struct {
     /// its attributes decide is generated again; any other is decided by its
     /// style, whose changes are reported apart.
     fn attributeChanged(self: *Pass, node: LayoutNode) Error!void {
-        const index = self.tree.of(node) orelse return;
+        const index = self.tree.of(node) orelse {
+            _ = try self.relabels(node);
+            return;
+        };
         if (!self.tree.get(index).flags.reads_attributes) return;
         const read = try self.attributes_read.getOrPut(self.scratch, node.id);
         if (!read.found_existing) try self.regenerate(index);
+    }
+
+    /// `node`, or what is in it, changed: where it is in a select that has a box,
+    /// that may be as wide as another label now (LayoutSource.text). Whether it is
+    /// in one.
+    fn relabels(self: *Pass, node: LayoutNode) Error!bool {
+        const tree = self.tree;
+        if (tree.selects == 0) return false;
+        var at = node;
+        while (at.id != 0) : (at = self.reader.parent(at)) {
+            const index = tree.of(at) orelse continue;
+            if (tree.get(index).replaced != .select) return false;
+            try self.relabel(index);
+            return true;
+        }
+        return false;
+    }
+
+    fn relabel(self: *Pass, index: Index) Error!void {
+        self.tree.relabel(index);
+        try self.markLayout(index);
     }
 
     // ------------------------------------------------------------------
@@ -305,7 +341,8 @@ const Pass = struct {
     /// level no other child-list report changes, and whose child no other
     /// report names. Read once, before the first report - the boxes as the
     /// last layout left them and the source as it is now (no report read in
-    /// the pass changes the source, and none it adds is a child-list one).
+    /// the pass changes the source, and none it adds is a child-list one) - and
+    /// kept with those that a later round of the pass reads (`relayout`).
     ///
     /// A list that changed more than once is one report, which names no child
     /// (`Layout.invalidate`; GitHub #1125). So a child that went from here and
@@ -323,7 +360,8 @@ const Pass = struct {
             },
             else => {},
         };
-        if (!any) return;
+        if (!any or self.doc.children_planned) return;
+        self.doc.children_planned = true;
         const levels = try self.scratch.alloc(Level, reports.len);
         var changes: std.AutoHashMapUnmanaged(Level, u32) = .empty;
         var named: std.AutoHashMapUnmanaged(u64, u32) = .empty;
@@ -341,13 +379,138 @@ const Pass = struct {
             const times = try named.getOrPut(self.scratch, report.child.id);
             times.value_ptr.* = if (times.found_existing) times.value_ptr.* + 1 else 1;
         }
-        const alone = try self.scratch.alloc(bool, reports.len);
-        for (reports, levels, alone) |report, level, *one| one.* = switch (report.reason) {
+        for (reports, levels) |*report, level| report.alone = switch (report.reason) {
             .inserted, .removed => report.child.id != 0 and (changes.get(level) orelse 0) == 1 and (named.get(report.child.id) orelse 0) == 1 and
                 (report.reason == .inserted or !self.isUnderBox(report.child)),
             else => false,
         };
-        self.alone = alone;
+    }
+
+    // ------------------------------------------------------------------
+    // Size containers (`relayout`)
+    // ------------------------------------------------------------------
+
+    /// How many size containers box `index` is in, itself one of them where
+    /// what is meant is `inside` it.
+    fn depthOf(self: *const Pass, index: Index, inside: bool) u32 {
+        const tree = self.tree;
+        var depth: u32 = 0;
+        var at = if (inside) index else tree.get(index).parent;
+        while (at != none) : (at = tree.get(at).parent) depth += @intFromBool(tree.get(at).isSizeContainer());
+        return depth;
+    }
+
+    /// Where a report is read.
+    const Place = union(enum) {
+        depth: u32,
+        /// In no flat tree, so that it says nothing.
+        nowhere,
+        /// In a container whose contents are still to be made, from the source as it
+        /// is then.
+        waiting,
+    };
+
+    fn placeOf(self: *Pass, report: root_mod.Report) Place {
+        const tree = self.tree;
+        // What went is where its box still stands, or those of its children do.
+        if (report.reason == .removed) {
+            if (tree.of(report.child)) |boxed| return .{ .depth = self.depthOf(boxed, false) };
+            if (tree.contents.get(report.child.id)) |entry| if (tree.of(.{ .id = entry.level })) |level| return .{ .depth = self.depthOf(level, true) };
+        }
+        var node = report.node;
+        // A slotted child is in its slot, not in the parent that the report names.
+        if (report.reason == .inserted and report.child.id != 0) {
+            const flat = self.reader.parent(report.child);
+            if (flat.id != 0) node = flat;
+        }
+        var inside = switch (report.reason) {
+            .tree, .inserted, .removed, .inherited => true,
+            .style, .attribute, .text => false,
+        };
+        while (true) {
+            if (tree.of(node)) |boxed| {
+                if (inside and tree.get(boxed).more.waits) return .waiting;
+                // What is in a select is a part of the select's own box.
+                return .{ .depth = self.depthOf(boxed, inside and !tree.get(boxed).isChildless()) };
+            }
+            node = self.reader.parent(node);
+            inside = true;
+            if (node.id == 0) return .nowhere;
+            if (node.id == self.document.id) return .{ .depth = 0 };
+        }
+    }
+
+    /// The least depth that anything to be read is at, and first of that the
+    /// contents of the containers that wait for their size.
+    fn beginLevel(self: *Pass) Error!void {
+        const tree = self.tree;
+        const reports = &self.doc.reports;
+        var least: u32 = std.math.maxInt(u32);
+        for (tree.waiting.items) |node| if (tree.of(node)) |index| if (tree.get(index).more.waits) {
+            least = @min(least, self.depthOf(index, true));
+        };
+        const places = try self.scratch.alloc(Place, reports.items.len);
+        for (reports.items, places) |report, *place| {
+            place.* = self.placeOf(report);
+            if (place.* == .depth) least = @min(least, place.depth);
+        }
+        var now: usize = 0;
+        for (reports.items, places) |report, place| {
+            switch (place) {
+                .depth => |depth| if (depth != least) {
+                    try self.doc.postponed.append(self.allocator, report);
+                    continue;
+                },
+                .nowhere => {},
+                .waiting => continue,
+            }
+            reports.items[now] = report;
+            now += 1;
+        }
+        reports.shrinkRetainingCapacity(now);
+        self.level = least;
+        try self.readWaiting();
+    }
+
+    /// Whether `report` is of something in more containers than what this round
+    /// reads: a later one reads it.
+    fn postpones(self: *Pass, report: root_mod.Report) Error!bool {
+        switch (self.placeOf(report)) {
+            .depth => |depth| if (depth <= self.level) return false,
+            .nowhere => return false,
+            .waiting => return true,
+        }
+        try self.doc.postponed.append(self.allocator, report);
+        return true;
+    }
+
+    /// Make the boxes of what is in the containers of this depth that wait for
+    /// their size, which the source knows by now.
+    fn readWaiting(self: *Pass) Error!void {
+        const tree = self.tree;
+        const count = tree.waiting.items.len;
+        if (count == 0) return;
+        // What the source says of the nodes it is asked about for the first time
+        // is in the boxes that are made of them.
+        self.doc.reading_contents = true;
+        defer self.doc.reading_contents = false;
+        var later: usize = 0;
+        for (0..count) |i| {
+            // (The list grows: a container in one waits too.)
+            const node = tree.waiting.items[i];
+            const index = tree.of(node) orelse continue;
+            if (!tree.get(index).more.waits) continue;
+            if (self.depthOf(index, true) != self.level) {
+                tree.waiting.items[later] = node;
+                later += 1;
+                continue;
+            }
+            tree.get(index).more.waits = false;
+            try self.regenerateLevel(index, false);
+        }
+        const came = tree.waiting.items[count..];
+        std.mem.copyForwards(LayoutNode, tree.waiting.items[later..], came);
+        tree.waiting.shrinkRetainingCapacity(later + came.len);
     }
 
     /// Whether a report of the batch may make boxes of `node` where it is now:
@@ -430,11 +593,12 @@ const Pass = struct {
             // Its flat parent has no box: a display: contents one passes its
             // children to its nearest boxed ancestor's level; any other
             // makes none, or makes them with its own (its report).
+            if (try self.relabels(flat)) return;
             if (try self.producesBoxes(flat)) return self.unboxedChanged(flat, .tree);
             return;
         };
         const parent_box = tree.get(p);
-        if (parent_box.node_kind == .text) return;
+        if (parent_box.node_kind == .text or parent_box.more.waits) return;
         // A replaced element's children, a hidden content's, a customizable
         // select's, a details element's: the level as before.
         if (parent_box.node_kind != .element or parent_box.isChildless() or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.style.details)
@@ -545,8 +709,11 @@ const Pass = struct {
         // box, display: none, a node freed since that was neither). The
         // level is found by its node: the box it had when the entry was made
         // may be freed, and its slot another box's since.
-        const entry = tree.contents.fetchSwapRemove(child.id) orelse return;
-        const level = tree.of(.{ .id = entry.value.level }) orelse return;
+        // (One that came into a select has its old level's still: nothing under a
+        // select was read for boxes since.)
+        const entry = tree.contents.fetchSwapRemove(child.id);
+        if (try self.relabels(parent)) return;
+        const level = tree.of(.{ .id = (entry orelse return).value.level }) orelse return;
         if (tree.get(level).node_kind == .text) return;
         return self.regenerateLevel(level, true);
     }
@@ -641,6 +808,12 @@ const Pass = struct {
             return self.recheckChildren(node);
         };
         if (self.tree.get(index).node_kind != .element) return;
+        // Which pseudo-elements a container has is read with what is in it
+        // (`check`).
+        if (self.tree.get(index).isSizeContainer()) {
+            try self.recheckPseudos(index);
+            if (self.tree.of(node) == null) return;
+        }
         try self.recheckChildren(node);
     }
 
@@ -649,7 +822,7 @@ const Pass = struct {
         for (children) |child| try self.restyled.put(self.scratch, child.id, {});
         for (children) |child| {
             switch (self.reader.kind(child)) {
-                .element, .before, .after, .marker => try self.recheck(child),
+                .element, .backdrop, .before, .after, .marker => try self.recheck(child),
                 else => {},
             }
         }
@@ -705,7 +878,9 @@ const Pass = struct {
             return true;
         } else try self.restyle(index, new);
         if (tree.get(index).node_kind != .element) return self.recheckGeneratedText(index);
-        try self.recheckPseudos(index);
+        // A container's are in it: the source says apart that they may have
+        // changed (`.inherited`), and they are read once it is laid out.
+        if (!tree.get(index).isSizeContainer()) try self.recheckPseudos(index);
         return false;
     }
 
@@ -732,12 +907,13 @@ const Pass = struct {
         if (!style_mod.sameStyle(tree.get(index).style, &value)) std.debug.panic("html_layout: styleChanged answered unchanged for a {t} whose style changed", .{node_kind});
         switch (node_kind) {
             .element => {
-                if (self.skipsContents(index)) return;
+                if (self.skipsContents(index) or tree.get(index).isSizeContainer()) return;
                 const children = try self.reader.children(node);
-                var wanted: [3]LayoutNode = .{ .none, .none, .none };
-                for (children[0..@min(children.len, 2)]) |child| switch (self.reader.kind(child)) {
+                var wanted: [4]LayoutNode = @splat(.none);
+                for (children[0..@min(children.len, 3)]) |child| switch (self.reader.kind(child)) {
                     .marker => wanted[0] = child,
                     .before => wanted[1] = child,
+                    .backdrop => wanted[3] = child,
                     else => {},
                 };
                 if (children.len > 0) {
@@ -762,7 +938,7 @@ const Pass = struct {
                     try self.verifyUnchanged(boxed);
                 }
             },
-            .before, .after, .marker => {
+            .backdrop, .before, .after, .marker => {
                 const box = tree.get(index);
                 const has_text = box.first_child != none;
                 const content = self.reader.text(node);
@@ -793,7 +969,8 @@ const Pass = struct {
         const kind: platform.LayoutNodeKind = switch (slot) {
             0 => .marker,
             1 => .before,
-            else => .after,
+            2 => .after,
+            else => .backdrop,
         };
         const tree = self.tree;
         const element = tree.get(index).node;
@@ -837,11 +1014,12 @@ const Pass = struct {
         const tree = self.tree;
         const node = tree.get(index).node;
         const children = try self.reader.children(node);
-        // The source lists ::marker and ::before first and ::after last.
-        var wanted: [3]LayoutNode = .{ .none, .none, .none };
-        for (children[0..@min(children.len, 2)]) |child| switch (self.reader.kind(child)) {
+        // The source lists ::backdrop, ::marker and ::before first and ::after last.
+        var wanted: [4]LayoutNode = @splat(.none);
+        for (children[0..@min(children.len, 3)]) |child| switch (self.reader.kind(child)) {
             .marker => wanted[0] = child,
             .before => wanted[1] = child,
+            .backdrop => wanted[3] = child,
             else => {},
         };
         if (children.len > 0) {
@@ -872,16 +1050,17 @@ const Pass = struct {
     /// or has none (`Box.isChildless`).
     fn skipsContents(self: *const Pass, index: Index) bool {
         const box = self.tree.get(index);
-        return box.isChildless() or (box.style.content_visibility_hidden and !self.tree.lays_out_skipped);
+        return box.isChildless() or box.more.waits or (box.style.content_visibility_hidden and !self.tree.lays_out_skipped);
     }
 
     /// Whether the element box `index` has a box for its ::marker (slot 0),
-    /// ::before (1) or ::after (2) among its level's boxes.
+    /// ::before (1), ::after (2) or ::backdrop (3) among its level's boxes.
     fn hasPseudoBox(self: *Pass, index: Index, slot: usize) bool {
         const kind: platform.LayoutNodeKind = switch (slot) {
             0 => .marker,
             1 => .before,
-            else => .after,
+            2 => .after,
+            else => .backdrop,
         };
         const tree = self.tree;
         var it = tree.children(index);
@@ -913,6 +1092,7 @@ const Pass = struct {
     /// element on the way passes the question on, a display: none one ends
     /// it (nothing under it is read: [ruling geo6-1] condition 3).
     fn unboxedChanged(self: *Pass, node: LayoutNode, reason: platform.InvalidationReason) Error!void {
+        if (reason != .style and try self.relabels(node)) return;
         // The chain up to the nearest boxed ancestor.
         var chain: std.ArrayList(LayoutNode) = .empty;
         var at = node;
@@ -934,8 +1114,9 @@ const Pass = struct {
             at = up;
         }
         const boxed = self.tree.get(ancestor);
-        // A replaced element's children, a hidden content's: no box.
-        if (boxed.isChildless() or boxed.node_kind != .element) return;
+        // A replaced element's children, a hidden content's: no box; none yet in
+        // a container that waits for its size.
+        if (boxed.isChildless() or boxed.more.waits or boxed.node_kind != .element) return;
         if (boxed.style.content_visibility_hidden and !self.tree.lays_out_skipped) return;
         if (self.isSkipped(boxed.style, chain.items[chain.items.len - 1])) return;
         // From the top: the chain's elements under the boxed ancestor.
@@ -1047,11 +1228,13 @@ const Pass = struct {
     fn structural(box: *const Box, old: *const LayoutStyle, new: *const LayoutStyle) bool {
         _ = box;
         if (!std.meta.eql(old.display, new.display)) return true;
-        if (old.position != new.position or old.float != new.float) return true;
+        if (old.position != new.position or old.float != new.float or old.top_layer != new.top_layer) return true;
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;
         // What the fixed boxes in it are placed in (box_tree.OutOfFlow).
         if (old.layout_containment != new.layout_containment or old.paint_containment != new.paint_containment) return true;
         if (old.base_select != new.base_select or old.picker_open != new.picker_open) return true;
+        // When its contents are read.
+        if (old.size_container != new.size_container) return true;
         // Open or closed; and the block its contents are in is made from its style.
         if (new.details) return true;
         // Which runs of white space have boxes (box_tree's anonymous blocks).
@@ -1068,6 +1251,7 @@ const Pass = struct {
         const tree = self.tree;
         const old = tree.get(index).style;
         tree.get(index).style = new;
+        if (tree.get(index).replaced == .select and !style_mod.sameText(old, new)) tree.relabel(index);
         try self.restyleLevel(index, old, new);
         if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto) self.paint_order_stale = true;
         tree.styles.release(self.allocator, old);
@@ -1246,7 +1430,9 @@ const Pass = struct {
         // removed child's box is under a node an insertion read before it
         // gave a new box (the node moved into the inserted subtree).
         if (self.stale(index)) return;
-        if (tree.get(index).isChildless()) return self.markLayout(index);
+        // It is made when the source knows how large the container is.
+        if (tree.get(index).more.waits) return;
+        if (tree.get(index).isChildless()) return self.relabel(index);
         const node = tree.get(index).node;
         try self.readLevel(index);
         // What one of its reports did gave its node another box, whose level is

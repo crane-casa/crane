@@ -3875,6 +3875,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "infra", .module = testing_graph.infra },
             .{ .name = "invariant", .module = testing_graph.invariant },
             .{ .name = "sorting", .module = testing_graph.sorting },
+            .{ .name = "calculation", .module = testing_graph.calculation },
             .{ .name = "invariant_fixtures", .module = invariant_fixtures.createModule() },
         };
         addTestFilesFromDir(b, test_step, "tests/infra", target, &infra_imports, false, test_selection) catch |err| {
@@ -4803,6 +4804,7 @@ pub fn build(b: *std.Build) void {
         // Its files import `invariant` and `sorting` as the graph's do (#180):
         // the testing graph's, which its clock and host already import.
         importInEveryModule(b, &.{old_platform}, "sorting", testing_graph.sorting);
+        importInEveryModule(b, &.{old_platform}, "calculation", testing_graph.calculation);
         importInEveryModule(b, &.{old_platform}, "invariant", testing_graph.invariant);
         const retained_old_platform = b.addTest(.{
             .name = "retained_old_platform",
@@ -4835,9 +4837,11 @@ pub fn build(b: *std.Build) void {
             // as the graph's do (queue 273, GitHub #302): the testing graph's
             // own, which its clock, host and mimesniff already import.
             importInEveryModule(b, &.{bound.facade}, "sorting", testing_graph.sorting);
+            importInEveryModule(b, &.{bound.facade}, "calculation", testing_graph.calculation);
             importInEveryModule(b, &.{bound.facade}, "invariant", testing_graph.invariant);
             for (bound.kit_tested) |part| {
                 importInEveryModule(b, &.{part.module}, "sorting", testing_graph.sorting);
+                importInEveryModule(b, &.{part.module}, "calculation", testing_graph.calculation);
                 importInEveryModule(b, &.{part.module}, "invariant", testing_graph.invariant);
             }
             const conformance = b.addTest(.{
@@ -8846,6 +8850,9 @@ const CraneModules = struct {
     invariant: *std.Build.Module,
     /// src/base/sorting.zig: Crane's own sorts (GitHub #302).
     sorting: *std.Build.Module,
+    /// src/base/calculation.zig: the functions of CSS's calculations, which its
+    /// values and the layout both work out (GitHub #1047).
+    calculation: *std.Build.Module,
     infra: *std.Build.Module,
     webidl: *std.Build.Module,
     storage: *std.Build.Module,
@@ -9302,6 +9309,14 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // of the graph imports it, as `invariant`, its one import.
     const sorting_mod = graphModule(b, public, "sorting", .{
         .root_source_file = b.path("src/base/sorting.zig"),
+        .target = target,
+    });
+
+    // The functions of CSS's calculations (src/base/calculation.zig, GitHub
+    // #1047): what `css` folds of one and what the layout, which has no CSS,
+    // works out of the rest. A leaf as the two above, imported as they are.
+    const calculation_mod = graphModule(b, public, "calculation", .{
+        .root_source_file = b.path("src/base/calculation.zig"),
         .target = target,
     });
 
@@ -10731,10 +10746,11 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         std.debug.panic("the engine adapter's module imports \"{s}\" (its build file's facts.imports), which is no module this graph offers an adapter: add it to addCraneModules' offered_to_engine", .{name});
     }
 
-    // Every Crane module imports `invariant` (queue 273) and `sorting` (GitHub
-    // #302). After the engine adapter's own list, which names the first, and
+    // Every Crane module imports `invariant` (queue 273), `sorting` (GitHub
+    // #302) and `calculation` (#1047). After the engine adapter's own list, which names the first, and
     // before the impls share their imports, so each impl has them too.
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "sorting", sorting_mod);
+    importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "calculation", calculation_mod);
     importInEveryModule(b, &.{ crane_specs_mod, engine_impl_mod, impls_mod }, "invariant", invariant_mod);
 
     // Last: every import the impls share is known, so each impl becomes a
@@ -10749,6 +10765,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .process = process_mod,
         .invariant = invariant_mod,
         .sorting = sorting_mod,
+        .calculation = calculation_mod,
         .infra = infra_mod,
         .webidl = webidl_mod,
         .storage = storage_mod,
@@ -10816,6 +10833,7 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // table the impls share.
     inline for (@typeInfo(CraneModules).@"struct".field_names) |name| {
         importInEveryModule(b, &.{@field(result, name)}, "sorting", sorting_mod);
+        importInEveryModule(b, &.{@field(result, name)}, "calculation", calculation_mod);
         importInEveryModule(b, &.{@field(result, name)}, "invariant", invariant_mod);
     }
     if (config.module_mode) |mode| {

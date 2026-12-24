@@ -12,62 +12,7 @@ pub fn forEach(select: *runtime.Instance, context: anytype, comptime visit: fn (
 
 /// A select's list of options, one after another in tree order, read off the tree's links: nothing is made and no script runs
 /// while one is walked.
-pub const Options = struct {
-    select: *const NodeBase,
-    at: ?*const NodeBase,
-
-    /// Steps 1-2: start at the select's first child.
-    pub inline fn of(select: *const NodeBase) Options {
-        return .{ .select = select, .at = select.firstChild() };
-    }
-
-    pub fn next(self: *Options) ?*const NodeBase {
-        while (self.at) |node| {
-            const kind: Kind = .of(node);
-            // Step 3.2: exclude descendants of these elements, including an
-            // optgroup with another optgroup between it and this select.
-            const descend = kind == .other or kind == .optgroup and !self.isBelowOptgroup(node);
-            self.at = after(node, self.select, descend);
-            // Step 3.1: append HTML options in tree order.
-            if (kind == .option) return node;
-        }
-        return null;
-    }
-
-    fn isBelowOptgroup(self: *const Options, optgroup: *const NodeBase) bool {
-        var at = optgroup.parent_node;
-        while (at) |ancestor| : (at = ancestor.parent_node) {
-            if (ancestor == self.select) return false;
-            if (Kind.of(ancestor) == .optgroup) return true;
-        }
-        return false;
-    }
-
-    /// What an element is to the list. Its interface says it, by one word: none of these has an heir.
-    const Kind = enum {
-        option,
-        optgroup,
-        /// Nothing below it is in the list.
-        ends,
-        other,
-
-        inline fn of(node: *const NodeBase) Kind {
-            if (node.node_type != NodeBase.ELEMENT_NODE) return .other;
-            const vtable = node.instance().vtable;
-            if (vtable == &interfaces.HTMLOptionElement.vtable) return .option;
-            if (vtable == &interfaces.HTMLOptGroupElement.vtable) return .optgroup;
-            if (vtable == &interfaces.HTMLSelectElement.vtable or vtable == &interfaces.HTMLHRElement.vtable or vtable == &interfaces.HTMLDataListElement.vtable) return .ends;
-            return .other;
-        }
-    };
-
-    inline fn after(node: *const NodeBase, root: *const NodeBase, descend: bool) ?*const NodeBase {
-        if (descend) if (node.firstChild()) |child| return child;
-        var at = node;
-        while (at != root) : (at = at.parent_node orelse return null) if (at.next_sibling) |sibling| return sibling;
-        return null;
-    }
-};
+pub const Options = dom.option_list.Options;
 
 pub fn hasOptgroupAncestor(node: *runtime.Instance, select: *runtime.Instance) bool {
     var ancestor = associated.parentOf(node);

@@ -3,6 +3,7 @@
 //! for the formatting context to resolve, box-sizing.
 
 const std = @import("std");
+const calculation = @import("calculation");
 const platform = @import("platform");
 const text_metrics = @import("text_metrics.zig");
 
@@ -14,14 +15,22 @@ pub const right = 1;
 pub const bottom = 2;
 pub const left = 3;
 
-/// A <length-percentage>'s used value against `basis`; null for `auto`,
-/// `none` and the sizing keywords, and for a percentage whose basis is
-/// indefinite (null).
-pub fn resolve(length: LayoutLength, basis: ?f64) ?f64 {
+/// The used value against `basis` of a <length-percentage>, one of `style`'s;
+/// null for `auto`, `none` and the sizing keywords, and for a percentage whose
+/// basis is indefinite (null).
+pub fn resolve(style: *const LayoutStyle, length: LayoutLength, basis: ?f64) ?f64 {
     if (length.kind != .length) return null;
     if (!length.has_percent) return length.px;
     const b = basis orelse return null;
+    if (length.step_count != 0) return calculated(style, length, b);
     return bounded(length.px + length.percent * b / 100);
+}
+
+/// `resolve` of a calculation. CSS Values 4 10.9.2 and 10.12: NaN is "censored
+/// into a zero value", an infinite value is the nearest that a length has.
+noinline fn calculated(style: *const LayoutStyle, length: LayoutLength, basis: f64) f64 {
+    const value = calculation.evaluate(style.steps.?[length.first_step..][0..length.step_count], basis);
+    return if (std.math.isNan(value)) 0 else bounded(value);
 }
 
 /// A length that the layout makes - a percentage's, one from a ratio, a line's
@@ -33,28 +42,28 @@ pub inline fn bounded(length: f64) f64 {
 }
 
 /// `resolve`, with `fallback` where it has no value.
-pub fn resolveOr(length: LayoutLength, basis: ?f64, fallback: f64) f64 {
-    return resolve(length, basis) orelse fallback;
+pub fn resolveOr(style: *const LayoutStyle, length: LayoutLength, basis: ?f64, fallback: f64) f64 {
+    return resolve(style, length, basis) orelse fallback;
 }
 
 /// Whether a size is `auto`, or a percentage of an indefinite basis, which
 /// CSS 2 10.5 and 10.2 treat as auto.
-pub fn isAuto(length: LayoutLength, basis: ?f64) bool {
-    return resolve(length, basis) == null and length.kind != .min_content and length.kind != .max_content and length.kind != .fit_content and length.kind != .stretch;
+pub fn isAuto(style: *const LayoutStyle, length: LayoutLength, basis: ?f64) bool {
+    return resolve(style, length, basis) == null and length.kind != .min_content and length.kind != .max_content and length.kind != .fit_content and length.kind != .stretch;
 }
 
 /// The used paddings: percentages of the containing block's width, even
 /// vertically (CSS 2 8.4); never negative.
 pub fn paddings(style: *const LayoutStyle, cb_width: f64) [4]f64 {
     var out: [4]f64 = undefined;
-    for (0..4) |i| out[i] = @max(0, resolveOr(style.padding[i], cb_width, 0));
+    for (0..4) |i| out[i] = @max(0, resolveOr(style, style.padding[i], cb_width, 0));
     return out;
 }
 
 /// The used margins, with `auto` as null (the formatting context decides).
 pub fn margins(style: *const LayoutStyle, cb_width: f64) [4]?f64 {
     var out: [4]?f64 = undefined;
-    for (0..4) |i| out[i] = if (style.margin[i].kind == .auto) null else resolveOr(style.margin[i], cb_width, 0);
+    for (0..4) |i| out[i] = if (style.margin[i].kind == .auto) null else resolveOr(style, style.margin[i], cb_width, 0);
     return out;
 }
 
@@ -68,17 +77,16 @@ pub fn sizingExtra(style: *const LayoutStyle, pad: [4]f64, border: [4]f64, horiz
 /// A content size from a `width`/`height`-like value, box-sizing applied
 /// (never below 0); null when it is auto.
 pub fn contentSize(style: *const LayoutStyle, value: LayoutLength, basis: ?f64, extra: f64) ?f64 {
-    _ = style;
-    const used = resolve(value, basis) orelse return null;
+    const used = resolve(style, value, basis) orelse return null;
     return @max(0, used - extra);
 }
 
-/// CSS 2 10.4 and 10.7: `value` clamped by min and max (max first, then
-/// min wins), each a content size after box-sizing.
-pub fn clamp(value: f64, min_value: LayoutLength, max_value: LayoutLength, basis: ?f64, extra: f64) f64 {
+/// CSS 2 10.4 and 10.7: `value` clamped by min and max, two of `style`'s (max
+/// first, then min wins), each a content size after box-sizing.
+pub fn clamp(style: *const LayoutStyle, value: f64, min_value: LayoutLength, max_value: LayoutLength, basis: ?f64, extra: f64) f64 {
     var out = value;
-    if (resolve(max_value, basis)) |max| out = @min(out, @max(0, max - extra));
-    if (resolve(min_value, basis)) |min| out = @max(out, @max(0, min - extra));
+    if (resolve(style, max_value, basis)) |max| out = @min(out, @max(0, max - extra));
+    if (resolve(style, min_value, basis)) |min| out = @max(out, @max(0, min - extra));
     return out;
 }
 
@@ -102,10 +110,23 @@ fn scrolls(overflow: LayoutStyle.Overflow) bool {
     return overflow == .hidden or overflow == .scroll or overflow == .auto;
 }
 
+/// Whether size containment holds the width of a box, whatever is in it
+/// (CSS Contain 3 3.1, 3.2): `inline_size` is of the axis that its lines run
+/// along.
+pub fn holdsWidth(style: *const LayoutStyle) bool {
+    return style.size_containment == .size or style.size_containment == .inline_size and style.writing_mode == .horizontal_tb;
+}
+
+/// The same of its height.
+pub fn holdsHeight(style: *const LayoutStyle) bool {
+    return style.size_containment == .size or style.size_containment == .inline_size and style.writing_mode != .horizontal_tb;
+}
+
 /// Whether two computed styles hold the same values, byte for byte over
 /// their fields (a float's bits: 0 and -0 differ, as do two NaNs, which only
 /// keeps two equal styles apart). An extern struct's padding is undefined,
 /// so it is never read: the byte ranges that hold fields come from the type.
+/// Nor is where the steps of its calculations are, but the steps.
 /// box_tree shares one LayoutStyle between the elements whose computed
 /// values are equal ([ruling geo2-21]).
 pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
@@ -114,7 +135,28 @@ pub fn sameStyle(a: *const LayoutStyle, b: *const LayoutStyle) bool {
     inline for (value_ranges) |r| {
         if (!std.mem.eql(u8, x[r.start..r.end], y[r.start..r.end])) return false;
     }
+    if (a.step_count == 0) return true;
+    for (stepsOf(a), stepsOf(b)) |*step, *other| if (!sameStep(step, other)) return false;
     return true;
+}
+
+/// Whether a line of text is as wide in the two: their font and what is added to
+/// its advances, and the letters that it is written in.
+pub fn sameText(a: *const LayoutStyle, b: *const LayoutStyle) bool {
+    return a.font_size == b.font_size and a.font_weight == b.font_weight and a.font_generic == b.font_generic and
+        std.mem.eql(u8, a.family(), b.family()) and a.letter_spacing == b.letter_spacing and a.word_spacing == b.word_spacing and
+        a.text_transform == b.text_transform;
+}
+
+/// Bit by bit, as the rest: a NaN is itself.
+fn sameStep(a: *const calculation.Step, b: *const calculation.Step) bool {
+    return a.kind == b.kind and a.function == b.function and std.meta.eql(a.options, b.options) and a.count == b.count and
+        @as(u64, @bitCast(a.px)) == @as(u64, @bitCast(b.px)) and @as(u64, @bitCast(a.percent)) == @as(u64, @bitCast(b.percent));
+}
+
+/// The steps of all calculations of `style`.
+pub fn stepsOf(style: *const LayoutStyle) []const calculation.Step {
+    return if (style.step_count == 0) &.{} else style.steps.?[0..style.step_count];
 }
 
 /// The first value that tells two styles apart, for the message of a check that
@@ -131,13 +173,18 @@ pub fn hashStyle(style: *const LayoutStyle) u64 {
     const bytes = std.mem.asBytes(style);
     var hasher = std.hash.Wyhash.init(0);
     inline for (value_ranges) |r| hasher.update(bytes[r.start..r.end]);
+    if (style.step_count != 0) for (stepsOf(style)) |*step| {
+        std.hash.autoHash(&hasher, .{ step.kind, step.function, step.options.rounding, step.options.degrees, step.options.no_clamp, step.count });
+        hasher.update(std.mem.asBytes(&step.px));
+        hasher.update(std.mem.asBytes(&step.percent));
+    };
     return hasher.final();
 }
 
 const ByteRange = struct { start: usize, end: usize };
 
 /// LayoutStyle's bytes that hold fields, in order, the touching ones
-/// merged: everything but its padding.
+/// merged: everything but its padding, and `steps`, a place and no value.
 const value_ranges = ranges: {
     @setEvalBranchQuota(100_000);
     var found: [512]ByteRange = undefined;
@@ -160,7 +207,10 @@ const value_ranges = ranges: {
 fn addRanges(comptime T: type, comptime base: usize, comptime found: *[512]ByteRange, comptime count: *usize) void {
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
-            inline for (info.field_names) |name| addRanges(@FieldType(T, name), base + @offsetOf(T, name), found, count);
+            inline for (info.field_names) |name| {
+                if (T == LayoutStyle and std.mem.eql(u8, name, "steps")) continue;
+                addRanges(@FieldType(T, name), base + @offsetOf(T, name), found, count);
+            }
         },
         .array => |info| {
             if (@typeInfo(info.child) == .@"struct") {
@@ -179,32 +229,35 @@ fn addRanges(comptime T: type, comptime base: usize, comptime found: *[512]ByteR
 
 const testing = std.testing;
 
+/// A style with no calculation.
+const none: LayoutStyle = .{};
+
 test "a percentage resolves against its basis; against none it is auto" {
-    try testing.expectEqual(@as(?f64, 50), resolve(LayoutLength.percentage(25), 200));
-    try testing.expectEqual(@as(?f64, null), resolve(LayoutLength.percentage(25), null));
-    try testing.expectEqual(@as(?f64, 30), resolve(.{ .kind = .length, .has_percent = true, .px = 10, .percent = 10 }, 200));
-    try testing.expectEqual(@as(?f64, null), resolve(.{}, 200));
-    try testing.expect(isAuto(LayoutLength.percentage(50), null));
-    try testing.expect(!isAuto(LayoutLength.fixed(0), null));
+    try testing.expectEqual(@as(?f64, 50), resolve(&none, LayoutLength.percentage(25), 200));
+    try testing.expectEqual(@as(?f64, null), resolve(&none, LayoutLength.percentage(25), null));
+    try testing.expectEqual(@as(?f64, 30), resolve(&none, .{ .kind = .length, .has_percent = true, .px = 10, .percent = 10 }, 200));
+    try testing.expectEqual(@as(?f64, null), resolve(&none, .{}, 200));
+    try testing.expect(isAuto(&none, LayoutLength.percentage(50), null));
+    try testing.expect(!isAuto(&none, LayoutLength.fixed(0), null));
 }
 
 test "a percentage is no longer than the longest length" {
-    try testing.expectEqual(@as(?f64, platform.max_layout_length), resolve(LayoutLength.percentage(platform.max_layout_length), platform.max_layout_length));
-    try testing.expectEqual(@as(?f64, -platform.max_layout_length), resolve(LayoutLength.percentage(-1000), platform.max_layout_length));
+    try testing.expectEqual(@as(?f64, platform.max_layout_length), resolve(&none, LayoutLength.percentage(platform.max_layout_length), platform.max_layout_length));
+    try testing.expectEqual(@as(?f64, -platform.max_layout_length), resolve(&none, LayoutLength.percentage(-1000), platform.max_layout_length));
 }
 
 test "min wins over max, each after box-sizing" {
-    try testing.expectEqual(@as(f64, 100), clamp(150, LayoutLength.fixed(100), LayoutLength.fixed(80), 0, 0));
-    try testing.expectEqual(@as(f64, 70), clamp(150, .{}, LayoutLength.fixed(80), 0, 10));
+    try testing.expectEqual(@as(f64, 100), clamp(&none, 150, LayoutLength.fixed(100), LayoutLength.fixed(80), 0, 0));
+    try testing.expectEqual(@as(f64, 70), clamp(&none, 150, .{}, LayoutLength.fixed(80), 0, 10));
 }
 
 test "equal computed values are the same style whatever their padding bytes; any field's value tells two apart" {
     var a: LayoutStyle = .{};
     a.width = LayoutLength.fixed(10);
     var b = a;
-    // A LayoutLength's kind and has_percent are followed by padding before
-    // its px: flip a padding byte.
-    const padding = @offsetOf(LayoutStyle, "width") + @offsetOf(LayoutLength, "has_percent") + 1;
+    // A LayoutLength's step_count is followed by padding before its px: flip a
+    // padding byte.
+    const padding = @offsetOf(LayoutStyle, "width") + @offsetOf(LayoutLength, "step_count") + @sizeOf(u16);
     try testing.expect(padding < @offsetOf(LayoutStyle, "width") + @offsetOf(LayoutLength, "px"));
     std.mem.asBytes(&b)[padding] ^= 0xFF;
     try testing.expect(sameStyle(&a, &b));
@@ -217,4 +270,36 @@ test "equal computed values are the same style whatever their padding bytes; any
     var d = a;
     d.picker_open = true;
     try testing.expect(!sameStyle(&a, &d));
+}
+
+test "a calculation is worked out against its basis, and no number is 0" {
+    const steps = [_]calculation.Step{
+        // An unused one before it: min(100%, 300px) is the second.
+        .{ .px = 7 },
+        .{ .percent = 100 },
+        .{ .px = 300 },
+        .{ .kind = .min },
+        .{ .px = std.math.nan(f64) },
+        .{ .percent = 100 },
+        .{ .kind = .add },
+    };
+    const style: LayoutStyle = .{ .steps = &steps, .step_count = steps.len };
+    const least: LayoutLength = .{ .kind = .length, .has_percent = true, .first_step = 1, .step_count = 3 };
+    try testing.expectEqual(@as(?f64, 300), resolve(&style, least, 740));
+    try testing.expectEqual(@as(?f64, 200), resolve(&style, least, 200));
+    try testing.expectEqual(@as(?f64, null), resolve(&style, least, null));
+    try testing.expectEqual(@as(?f64, 0), resolve(&style, .{ .kind = .length, .has_percent = true, .first_step = 4, .step_count = 3 }, 740));
+}
+
+test "two styles with calculations of the same steps are the same, wherever those are; other steps tell them apart" {
+    const steps = [_]calculation.Step{ .{ .percent = 100 }, .{ .px = 300 }, .{ .kind = .min } };
+    var elsewhere = steps;
+    var a: LayoutStyle = .{ .steps = &steps, .step_count = steps.len };
+    a.width = .{ .kind = .length, .has_percent = true, .step_count = steps.len };
+    var b = a;
+    b.steps = &elsewhere;
+    try testing.expect(sameStyle(&a, &b));
+    try testing.expectEqual(hashStyle(&a), hashStyle(&b));
+    elsewhere[1].px = 301;
+    try testing.expect(!sameStyle(&a, &b));
 }

@@ -202,7 +202,7 @@ const Collector = struct {
         const keep_newlines = style.white_space_collapse != .collapse;
         const wrap = style.text_wrap_mode == .wrap;
         const break_all = style.word_break == .break_all;
-        const data = try transformed(self.allocator, source_text, style.text_transform);
+        const data = try text_metrics.transformed(self.allocator, source_text, style.text_transform);
         var i: usize = 0;
         var word_start: ?usize = null;
         while (i < data.len) {
@@ -273,27 +273,6 @@ fn isIdeographic(cp: u21) bool {
     return (cp >= 0x2E80 and cp <= 0x9FFF) or (cp >= 0xAC00 and cp <= 0xD7A3) or (cp >= 0xF900 and cp <= 0xFAFF) or (cp >= 0xFF00 and cp <= 0xFF60) or (cp >= 0x20000 and cp <= 0x3FFFD);
 }
 
-/// CSS Text 3 2.1's text-transform, for ASCII letters (APPROXIMATION: the
-/// full Unicode mappings change few widths): `data` itself for none, else a
-/// copy in `allocator`.
-fn transformed(allocator: Allocator, data: []const u8, transform: LayoutStyle.TextTransform) Allocator.Error![]const u8 {
-    if (transform == .none) return data;
-    const out = try allocator.dupe(u8, data);
-    var word_start = true;
-    for (out) |*c| {
-        switch (transform) {
-            .uppercase => c.* = std.ascii.toUpper(c.*),
-            .lowercase => c.* = std.ascii.toLower(c.*),
-            .capitalize => {
-                if (word_start) c.* = std.ascii.toUpper(c.*);
-            },
-            .none => {},
-        }
-        word_start = c.* == ' ' or c.* == '\n' or c.* == '\t';
-    }
-    return out;
-}
-
 const Line = struct {
     start: usize,
     end: usize,
@@ -359,11 +338,21 @@ noinline fn inLines(collector: *const Collector, index: Index, top_separated: bo
         .stack = .{ .at_top = !top_separated },
         .parent_top = parent_top,
     };
-    try breaker.breakLines(pieces, &lines, style_mod.resolveOr(container.style.text_indent, breaker.width, 0));
+    try breaker.breakLines(pieces, &lines, indentOf(ctx.tree, index, breaker.width));
     for (lines.items) |*line| try place(ctx, index, breaker.width, pieces, line);
     try collectFragments(ctx, scratch, index, pieces, lines.items);
     if (collector.has_block) breaker.result.flow = breaker.stack.finish();
     return breaker.result;
+}
+
+/// The indent of the first line of `index`'s inline content, which is `width`
+/// wide. An indent is of the first line of a block (CSS Text 3 8.1), which is
+/// not that of an anonymous one after another block in it.
+fn indentOf(tree: *const Tree, index: Index, width: f64) f64 {
+    const box = tree.get(index);
+    const indent = style_mod.resolveOr(box.style, box.style.text_indent, width, 0);
+    if (indent == 0 or box.kind != .anonymous_block or tree.isFirstInFlow(index)) return indent;
+    return 0;
 }
 
 const Metrics = struct { above: f64, below: f64, ascent: f64, descent: f64 };
@@ -397,7 +386,7 @@ fn alignOf(tree: *const box_tree.Tree, index: Index, above: f64, below: f64) Ali
     return switch (style.vertical_align.kind) {
         .sub => .{ .shift = style.font_size / 5 },
         .super => .{ .shift = -style.font_size / 3 },
-        .length => .{ .shift = -style_mod.resolveOr(style.vertical_align.length, style_mod.lineHeight(style, Font.of(style)), 0) },
+        .length => .{ .shift = -style_mod.resolveOr(style, style.vertical_align.length, style_mod.lineHeight(style, Font.of(style)), 0) },
         .text_top => .{ .shift = above - parent_font.ascent() },
         .text_bottom => .{ .shift = parent_font.descent() - below },
         .middle => .{ .shift = (above - below - parent_font.xHeight()) / 2 },
@@ -515,7 +504,7 @@ const Breaker = struct {
     /// none is.
     fn below(self: *const Breaker, y: f64) ?f64 {
         const floats = self.available.floats orelse return null;
-        return (floats.widerBelow(self.available.bfc_y + y) orelse return null) - self.available.bfc_y;
+        return block.goingDown(y, (floats.widerBelow(self.available.bfc_y + y) orelse return null) - self.available.bfc_y);
     }
 
     /// The width of what follows piece `at` up to the next place where the
@@ -882,14 +871,16 @@ fn bandAt(available: block.Available, width: f64, height: f64, y: f64) struct { 
     return .{ l - x0, @max(l - x0, r - x0) };
 }
 
-/// Where an inline box is, from the content box of its block container of
-/// `style`, that is alone on a line at `y`: beside the floats, after the indent,
-/// where `text-align` has a line of no width. A box of no size, it is the static
-/// position of a positioned one: its left edge, or its right one in a
-/// right-to-left container.
-pub fn aloneOnLine(style: *const LayoutStyle, available: block.Available, y: f64) f64 {
+/// Where an inline box is, from the content box of block container `container`,
+/// that is alone on a line at `y` in the place of `child`: beside the floats,
+/// after the indent if it is the first line, where `text-align` has a line of no
+/// width. A box of no size, it is the static position of a positioned one: its
+/// left edge, or its right one in a right-to-left container.
+pub fn aloneOnLine(tree: *const Tree, container: Index, child: Index, available: block.Available, y: f64) f64 {
+    const style = tree.get(container).style;
     const band_left, const band_right = bandAt(available, available.width, style_mod.lineHeight(style, Font.of(style)), y);
-    const indent = style_mod.resolveOr(style.text_indent, available.width, 0);
+    var indent = style_mod.resolveOr(style, style.text_indent, available.width, 0);
+    if (indent != 0 and !tree.isFirstInFlow(child)) indent = 0;
     const at = band_left + aligned(style, band_right - band_left - indent);
     return if (style.direction == .rtl) at else at + indent;
 }
@@ -943,7 +934,7 @@ fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *
                     // Where its first box would be, had it not been positioned
                     // (CSS 2 10.3.7, 10.6.4): an inline one here on the line, a
                     // block's under what the line has before it, at the left.
-                    .absolute, .fixed, .fixed_held => if (o.style.display.was_inline) {
+                    .absolute, .fixed, .fixed_held, .page => if (o.style.display.was_inline) {
                         // What the line has before it is at its right in a
                         // right-to-left one.
                         const x = if (rtl) line.left + line.width + 2 * shift - p.x else p.x;
@@ -1129,7 +1120,6 @@ fn around(a: platform.Rect, b: platform.Rect) platform.Rect {
 /// (CSS Sizing 3 5.1): the widest unbreakable run, and the widest line
 /// with only forced breaks.
 pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrinsic {
-    const tree = ctx.tree;
     var out: block.Intrinsic = .{};
     // The pieces are the measurement's working list, in the arena of its
     // depth (block.Scratch).
@@ -1144,9 +1134,13 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
     // The space that ends the line, and the run: it hangs.
     var trailing_space: f64 = 0;
     var run_space: f64 = 0;
+    // A margin of the first line, once something is on it. A percentage of it
+    // counts for nothing here (CSS Text 3 8.1).
+    var indent = indentOf(ctx.tree, index, 0);
     for (flat.items) |p| {
         switch (p.kind) {
             .forced_break, .block => {
+                indent = 0;
                 out.max = @max(out.max, line - trailing_space);
                 line = 0;
                 trailing_space = 0;
@@ -1161,7 +1155,9 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
             },
             .space => {
                 if (p.collapsible and at_line_start) continue;
-                line += p.width;
+                line += indent + p.width;
+                run += indent;
+                indent = 0;
                 trailing_space = if (p.collapsible) p.width else 0;
                 if (p.break_after) {
                     out.min = @max(out.min, run - run_space);
@@ -1173,6 +1169,11 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
                 }
             },
             .word, .atomic, .open, .close => {
+                if (p.kind == .word or p.kind == .atomic or p.width != 0) {
+                    line += indent;
+                    run += indent;
+                    indent = 0;
+                }
                 line += p.width;
                 run += if (p.kind == .atomic) p.x else p.width;
                 if (p.kind == .word or p.kind == .atomic) {
@@ -1194,7 +1195,6 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
     }
     out.max = @max(out.max, line - trailing_space);
     out.min = @max(out.min, run - run_space);
-    _ = tree;
     return out;
 }
 
@@ -1245,6 +1245,46 @@ fn flattenInto(collector: *Collector, parent: Index) Allocator.Error!void {
                 collector.stands(parent);
                 collector.after_space = false;
             },
+        }
+    }
+}
+
+test "a line that looks for room passes each edge of a float once: its steps are no more than the edges, in 64ths, 60ths and tenths of a px, and with room short by less than what counts (CSS 2 9.5; GitHub #1126)" {
+    const testing = std.testing;
+    for (0..3000) |round| {
+        var prng: std.Random.DefaultPrng = .init(round);
+        const random = prng.random();
+        const length = struct {
+            fn of(r: std.Random, most: u32) f64 {
+                const unit = ([_]f64{ 1.0 / 64.0, 1.0 / 60.0, 0.1 })[r.uintLessThan(usize, 3)];
+                return unit * @as(f64, @floatFromInt(r.uintLessThan(u32, @intFromFloat(@as(f64, @floatFromInt(most)) / unit))));
+            }
+        }.of;
+        var floats: block.FloatContext = .{};
+        defer floats.deinit(testing.allocator);
+        const count = 1 + random.uintLessThan(usize, 12);
+        var met: f64 = 0;
+        for (0..count) |_| {
+            met += length(random, 8);
+            _ = try floats.place(testing.allocator, if (random.boolean()) .left else .right, length(random, 150), length(random, 40), met, 0, 180);
+        }
+        // One that is counted from the top of a block further down, where the floats are.
+        const breaker: Breaker = .{ .ctx = undefined, .allocator = undefined, .available = .{ .width = 180, .height = null, .floats = &floats, .bfc_y = length(random, 60) }, .width = 180, .line_estimate = 20, .strut = undefined, .wraps = true, .stack = undefined, .parent_top = undefined };
+        for (0..8) |_| {
+            // A word as wide as the room somewhere, or within a hair of it, or wider than all.
+            const room_left, const room_right = breaker.band(length(random, 120));
+            const word = room_right - room_left + ([_]f64{ -0.0015, -0.001, -0.0005, 0, 0.0005, 0.001, 0.0015, 60 })[random.uintLessThan(usize, 8)];
+            var y = length(random, 60);
+            var steps: usize = 0;
+            while (true) {
+                const from, const to = breaker.band(y);
+                if (from + word <= to + 0.001) break;
+                const lower = breaker.below(y) orelse break;
+                try testing.expect(lower > y);
+                y = lower;
+                steps += 1;
+                if (steps > 2 * count) return error.TestUnexpectedResult;
+            }
         }
     }
 }
