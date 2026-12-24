@@ -60,6 +60,30 @@ pub const Asked = struct {
         return self.placeOn(index, lines, own, std.math.clamp(at.offset, lines[own].first, lines[own].last));
     }
 
+    /// Where the letters from `first` to `last` of the text of box `index` are: a rectangle for each
+    /// line that some of them are on, an empty one that is between the two among them. Where no line
+    /// has any, one of no width at `first`. (Chrome and Firefox do so, but that Chrome has another two
+    /// for a space that a line wraps at, and Firefox none for what is after an empty line:
+    /// rangerects.txt.)
+    pub fn rectsIn(self: Asked, index: Index, first: usize, last: usize, allocator: Allocator) Allocator.Error![]Rect {
+        const box = self.tree.get(index);
+        const lines = try self.linesOf(index);
+        var out: std.ArrayList(Rect) = .empty;
+        errdefer out.deinit(allocator);
+        const text = box_tree.textOf(self.tree, self.reader, index);
+        for (lines) |*line| {
+            const from = @max(first, line.first);
+            const to = @min(last, line.last);
+            const is_empty = line.first == line.last and line.first >= first and line.first < last;
+            if (from >= to and !is_empty) continue;
+            const letters = lettersOf(line, box.style, text);
+            const x = letters.edgeAt(from);
+            try out.append(allocator, .{ .x = x, .y = line.top, .width = letters.edgeAt(to) - x, .height = line.height });
+        }
+        if (out.items.len == 0) if (try self.placeIn(index, .{ .kind = .offset, .offset = first })) |place| try out.append(allocator, place.caret);
+        return out.toOwnedSlice(allocator);
+    }
+
     /// The place that is nearest to `point` in what is in box `index`: in a Text node, or
     /// beside a box that holds none, an image's or a line break's, whose node the answer
     /// names then. Null: there is nothing in it that a caret could be beside.

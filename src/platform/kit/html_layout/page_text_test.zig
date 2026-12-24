@@ -351,6 +351,37 @@ test "a page that is scrolled has its letters where they are seen" {
     try testing.expectEqual(Found{ scrolled, 10 }, try at(&f, inner, 23, y + 10));
 }
 
+test "some letters have a rectangle on each of their lines, and one place has one of no width" {
+    var f = try open();
+    defer f.deinit();
+    var style = blockOf(100);
+    style.white_space_collapse = .preserve;
+    const box = try f.tree.element(3, "div", style);
+    // Lines of "one two ", "three" and "" and "four".
+    const text = try f.tree.text(box, "one two three\n\nfour");
+    try f.start();
+    const Row = struct { usize, usize, []const platform.Rect };
+    for ([_]Row{
+        .{ 1, 3, &.{.{ .x = 10, .y = 5, .width = 20, .height = 10 }} },
+        .{ 2, 2, &.{.{ .x = 20, .y = 5, .height = 10 }} },
+        .{ 4, 10, &.{ .{ .x = 40, .y = 5, .width = 40, .height = 10 }, .{ .x = 0, .y = 25, .width = 20, .height = 10 } } },
+        .{ 8, 17, &.{ .{ .x = 0, .y = 25, .width = 50, .height = 10 }, .{ .x = 0, .y = 45, .height = 10 }, .{ .x = 0, .y = 65, .width = 20, .height = 10 } } },
+        // A line break has the end of the line that it ends, and an empty line its start.
+        .{ 13, 14, &.{.{ .x = 50, .y = 25, .height = 10 }} },
+        .{ 14, 14, &.{.{ .x = 0, .y = 45, .height = 10 }} },
+        .{ 99, 99, &.{.{ .x = 40, .y = 65, .height = 10 }} },
+    }) |row| {
+        errdefer std.debug.print("{d} to {d}\n", .{ row[0], row[1] });
+        const rects = try f.layout.textRects(TestTree.document, .{ .id = text }, row[0], row[1], testing.allocator);
+        defer testing.allocator.free(rects);
+        try testing.expectEqualSlices(platform.Rect, row[2], rects);
+    }
+    // Nothing but a text has any.
+    const none = try f.layout.textRects(TestTree.document, .{ .id = box }, 0, 5, testing.allocator);
+    defer testing.allocator.free(none);
+    try testing.expectEqual(0, none.len);
+}
+
 /// Texts of the page that `round` makes: each of its letters is on a line, and a point at a letter's edge finds that edge.
 fn round(random: std.Random) !void {
     var f = try open();
@@ -415,6 +446,20 @@ fn round(random: std.Random) !void {
         for (texts.items) |text| std.debug.print("{d}: \"{s}\"\n", .{ text.id, text.data });
     }
     for (texts.items) |text| {
+        // All of its letters are where the text is.
+        const letters = try f.layout.textRects(TestTree.document, .{ .id = text.id }, 0, text.data.len, testing.allocator);
+        defer testing.allocator.free(letters);
+        const lines = try f.layout.clientRects(TestTree.document, .{ .id = text.id }, testing.allocator);
+        defer testing.allocator.free(lines);
+        var seen: usize = 0;
+        for (letters) |rect| {
+            if (rect.width == 0) continue;
+            while (seen < lines.len and lines[seen].width == 0) seen += 1;
+            try testing.expect(seen < lines.len);
+            for ([_]f64{ rect.x, rect.y, rect.width, rect.height }, [_]f64{ lines[seen].x, lines[seen].y, lines[seen].width, lines[seen].height }) |a, b| try testing.expectApproxEqAbs(b, a, 0.02);
+            seen += 1;
+        }
+        while (seen < lines.len) : (seen += 1) try testing.expectEqual(0, lines[seen].width);
         var offset: usize = 0;
         while (offset < text.data.len) : (offset += std.unicode.utf8ByteSequenceLength(text.data[offset]) catch 1) {
             const byte = text.data[offset];

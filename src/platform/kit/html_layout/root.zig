@@ -651,6 +651,17 @@ pub const Layout = struct {
         return asked.place(frame, at) catch null;
     }
 
+    /// Protocol 6.9 textRects.
+    pub fn textRects(self: *Layout, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: Allocator) platform.Error![]platform.Rect {
+        const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.Rect, 0);
+        const src = self.source orelse return allocator.alloc(platform.Rect, 0);
+        if (doc.tree.get(index).node_kind != .text) return allocator.alloc(platform.Rect, 0);
+        const frame = self.frameOf(document, doc);
+        defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
+        const page: page_text.Asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
+        return page.rectsIn(index, first, last, allocator) catch error.OutOfMemory;
+    }
+
     /// Protocol 6.9 boxSize: `layoutBox`'s sizes alone (fragments.sizes):
     /// no position walk, no offsetParent, no scroll extent. It still takes
     /// the frame through `frameOf`, as every read does: its re-clamp of
@@ -959,6 +970,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, at: platform.TextAt) ?platform.TextPlace {
             return layoutOf(browser).textPlace(document, node, at);
+        }
+
+        pub fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: Allocator) platform.Error![]platform.Rect {
+            return layoutOf(browser).textRects(document, node, first, last, allocator);
         }
 
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {

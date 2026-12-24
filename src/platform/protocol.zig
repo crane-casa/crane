@@ -2526,6 +2526,18 @@ pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node:
     return impl.clientRects(browser, document, node, allocator);
 }
 
+/// Where the letters from `first` to `last` of a Text node are (GitHub #1145): a
+/// rectangle for each line that some of them are on, as high as the letters there,
+/// in viewport coordinates (CSS px), OWNED; one of no width where the two are one
+/// place. In bytes, as `TextAt.offset`. Empty with no box. A Range's rectangles
+/// (CSSOM View 9): "the part that is selected, not the whole line box". Blink's
+/// LayoutText::AbsoluteQuadsForRange, Gecko's nsRange::CollectClientRectsAndText,
+/// WebKit's RenderText::absoluteQuadsForRange.
+pub inline fn textRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, first: usize, last: usize, allocator: std.mem.Allocator) Error![]Rect {
+    comptime gate(.layout, "textRects");
+    return impl.textRects(browser, document, node, first, last, allocator);
+}
+
 /// The nearest box around `node`'s, in its containing block chain, that does
 /// not show all of what is in it (GitHub #640): what an IntersectionObserver
 /// clips a target to (Intersection Observer 3.2.7 step 3), and the scrolling

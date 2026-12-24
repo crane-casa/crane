@@ -318,6 +318,15 @@ fn linesOfPage(field: *Instance, line: f64) f64 {
     return std.math.clamp(@divFloor(user_scroll.pageStep(box.client.height), @max(line, 1)), 1, 10_000);
 }
 
+/// Where a caret stands before the code unit at `offset` of `field`'s text, in its page's viewport.
+pub fn rectOf(field: *Instance, offset: u32) ?Rect {
+    if (!has_layout) return null;
+    settle(field);
+    var shown = Shown.of(field) orelse return null;
+    defer shown.deinit();
+    return (shown.at(offset, false) orelse return null).caret;
+}
+
 /// The place in `field` that is nearest to (`x`, `y`) of its page's viewport, where a press puts the
 /// caret: above the first line the start of the text, below the last one its end. Null where the layout
 /// knows none.

@@ -334,6 +334,17 @@ pub fn textPlace(field: *runtime.Instance, at: platform.TextAt) ?platform.TextPl
     }
 }
 
+/// Where the letters from `first` to `last` of the Text node `text` are, in bytes of its data (protocol 6.9
+/// textRects): owned by the caller. Empty where it has no box, and with no renderer.
+pub fn textRects(text: *runtime.Instance, first: usize, last: usize, allocator: std.mem.Allocator) ![]platform.Rect {
+    if (platform.capabilities.layout == .unsupported) {
+        return allocator.alloc(platform.Rect, 0);
+    } else {
+        const browser, const document = laidOut(text) orelse return allocator.alloc(platform.Rect, 0);
+        return platform.textRects(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(text), first, last, allocator);
+    }
+}
+
 /// An element whose box shows only a part of what is in it (platform.Clip).
 pub const Clip = struct { element: *runtime.Instance, left: f64, top: f64, right: f64, bottom: f64, scroll_container: bool };
 
