@@ -2307,6 +2307,30 @@ test "a row moved into what was display: contents and is a size container now, i
     try testing.expectEqual(@as(f64, 100), (try f.rect(pseudo)).width);
 }
 
+test "a details element that was display: contents elsewhere and is in a select now: what leaves it has the select's labels measured again (GitHub #1050)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const select = try f.tree.element(body, "select", test_tree.inlineBlock());
+    const option = try f.tree.element(select, "option", test_tree.block());
+    _ = try f.tree.text(option, "X");
+    const details = try f.tree.element(body, "details", test_tree.contents());
+    const long = try f.tree.element(details, "div", test_tree.block());
+    _ = try f.tree.text(long, "XXXXXXXXXXXX");
+    try f.start();
+    const narrow = (try f.rect(select)).width;
+    f.tree.remove(details);
+    f.removed(body, details);
+    try f.tree.insertBefore(option, details, 0);
+    f.inserted(option, details);
+    try f.expectWhole();
+    try testing.expect((try f.rect(select)).width > narrow);
+    f.tree.remove(long);
+    f.removed(details, long);
+    try f.expectWhole();
+    try testing.expectEqual(narrow, (try f.rect(select)).width);
+}
+
 test "a pass that the source finds outdated is made again, whole (GitHub #1046)" {
     var f = try Fixture.init();
     defer f.deinit();
