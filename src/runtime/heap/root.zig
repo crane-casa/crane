@@ -4263,6 +4263,18 @@ pub const Engine = struct {
         }
     }
 
+    /// `restPair` for a State's block of `state_bytes`, known when Crane is
+    /// compiled: in a heap that fills with zeros, a store for each 16 of them.
+    pub inline fn restPairOf(self: *Engine, comptime state_bytes: usize, slot: *[instance_slot_bytes]u8, state: *align(16) [state_bytes]u8) void {
+        if (self.config.fill != .zero) return self.restPair(slot, state);
+        state.* = @splat(0);
+        slot[0..instance_fill_bytes].* = @splat(0);
+        if (comptime alloc_log_compiled) {
+            self.noteFree(.objects, @intFromPtr(slot));
+            self.noteFree(.objects, @intFromPtr(state));
+        }
+    }
+
     /// `wakeNode` for the two of an object that is no node, `state_bytes` of
     /// its State's block.
     pub inline fn wakePair(self: *Engine, slot: *align(16) [instance_slot_bytes]u8, comptime state_bytes: usize, state: [*]align(16) u8) void {
@@ -4274,6 +4286,24 @@ pub const Engine = struct {
             self.noteAlloc(.objects, instance_fill_bytes, @intFromPtr(slot));
             self.noteAlloc(.objects, state_bytes, @intFromPtr(state));
         }
+    }
+
+    /// `restNode` for a satellite: the `bytes` of its slot, all of it.
+    pub inline fn restSatellite(self: *Engine, comptime bytes: usize, block: *align(16) [bytes]u8) void {
+        switch (self.config.fill) {
+            inline else => |fill| block.* = @splat(fill.byte()),
+        }
+        if (comptime alloc_log_compiled) self.noteFree(.satellite, @intFromPtr(block));
+    }
+
+    /// `wakeNode` for one: it reads as `restSatellite` left it, and is zero.
+    pub inline fn wakeSatellite(comptime bytes: usize, block: *align(16) [bytes]u8, reads_zero: bool) void {
+        if (builtin.mode == .debug) invariant.assert(reads_zero == of(browser_heap.heapOf(block)).freesToZero(), @src());
+        if (!reads_zero or !zeroSized(bytes, block)) {
+            @branchHint(.unlikely);
+            of(browser_heap.heapOf(block)).verifyFreed(block, false);
+        }
+        if (comptime alloc_log_compiled) of(browser_heap.heapOf(block)).noteAlloc(.satellite, bytes, @intFromPtr(block));
     }
 
     /// Storage that waits was freed already.
@@ -4503,12 +4533,13 @@ pub const Engine = struct {
         return g;
     }
 
-    /// Fill a freed State block. Nearly every one is a node's (96 or 112 bytes):
-    /// a store or two a cache line, where a call to memset costs more than it
-    /// writes.
+    /// Fill a freed State block. Nearly every one is a node's (96 or 112 bytes)
+    /// or a dropped event's (up to 256): a store or two a cache line, where a
+    /// call to memset costs more than it writes (57 instructions for a plain
+    /// event's).
     inline fn fillHeld(block: [*]u8, len: usize, byte: u8) void {
         switch (len / 8) {
-            inline 1...16 => |words| {
+            inline 1...32 => |words| {
                 invariant.assert(len == words * 8, @src());
                 @memset(block[0 .. words * 8], byte);
             },

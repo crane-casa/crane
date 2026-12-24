@@ -1,6 +1,7 @@
 //! DOM 4.2.10.2 HTMLCollection: elements of a tree in its order that a page reads by number and by name, always live.
 //!
-//! Each is rooted at a node (`What` says which of them it is of): an element's `children`; a node's getElementsByTagName(), -TagNameNS() and
+//! Each is rooted at a node (`What` says which of them it is of): an element's `children`, which has no instance where the page has it
+//! (`kept_children`); a node's getElementsByTagName(), -TagNameNS() and
 //! -ClassName(); a document's images, forms, links, scripts and named elements; a form's or a fieldset's `elements`; a select's options;
 //! a table's bodies, rows and cells. It is filled by its first read, and again by the first one after a change that can touch it.
 
@@ -45,7 +46,7 @@ pub const InternalState = struct {
     /// By link: what was found stands across reads (`Link.get`). None of a node's `children`, which the node finds by itself
     /// (`Elements`).
     elements: live_collections.LinkList = .{},
-    /// Where script's names were found among `elements`.
+    /// Where script's names were found among `elements`; of a node's `children`, the node has that (`childNames`).
     answers: name_answers.NameAnswers = .{},
     /// Debug: the tree version a list of controls was last compared at (`checkControls`).
     checked_at: if (debug_checks) ?u64 else void = if (debug_checks) null else {},
@@ -203,8 +204,6 @@ fn root(collection: *runtime.Instance, node: *runtime.Instance, what: What) void
 
 /// `children` (DOM 4.2.6 ParentNode): "an HTMLCollection collection rooted at this matching only element children".
 fn makeElementChildren(collection: *runtime.Instance, node: *runtime.Instance) void {
-    // Where an earlier collection of this node found a name is not where this one did.
-    if (dom.instance_bridge.getNodeBase(node)) |base| base.child_facts.names_known = false;
     root(collection, node, .children);
 }
 
@@ -707,10 +706,13 @@ pub fn call_item(collection: *runtime.Instance, index: u32) anyerror!?*runtime.I
 /// `namedItem(key)`: "the first element in the collection for which at least one of the following is true: it has an ID which is key; it is
 /// in the HTML namespace and has a name attribute whose value is key; or null if there is no such element", and none for the empty string.
 pub fn call_namedItem(collection: *runtime.Instance, name: runtime.DOMString) anyerror!?*runtime.Instance {
-    const key = name.asSlice();
+    return firstNamed(elementsNow(Own.get(collection) orelse return null), name.asSlice());
+}
+
+fn firstNamed(elements: Elements, key: []const u8) ?*runtime.Instance {
     if (key.len == 0) return null;
-    var elements = elementsNow(Own.get(collection) orelse return null).iterate();
-    while (elements.next() catch return null) |element| {
+    var each = elements.iterate();
+    while (each.next() catch return null) |element| {
         const names = namesOf(element.instance()) orelse continue;
         if (names.has(key)) return element.instance();
     }
@@ -731,19 +733,81 @@ pub fn isSupportedPropertyName(collection: *runtime.Instance, name: runtime.DOMS
 /// DOM 4.2.10.2 "the supported property names": each element's ID and then, of an element in the HTML namespace, its name, in tree order,
 /// "ignoring later duplicates", and no empty ones.
 pub fn getSupportedPropertyNames(collection: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
+    return namesIn(elementsNow(Own.get(collection) orelse return &.{}), allocator);
+}
+
+fn namesIn(elements: Elements, allocator: std.mem.Allocator) ![]runtime.DOMString {
     var names: std.ArrayListUnmanaged(runtime.DOMString) = .empty;
     errdefer {
         for (names.items) |*n| n.deinit(allocator);
         names.deinit(allocator);
     }
-    var elements = elementsNow(Own.get(collection) orelse return &.{}).iterate();
-    while (elements.next() catch null) |element| {
+    var each = elements.iterate();
+    while (each.next() catch null) |element| {
         const element_names = namesOf(element.instance()) orelse continue;
         try appendUniqueName(&names, allocator, element_names.id);
         if (element_names.name) |value| try appendUniqueName(&names, allocator, value);
     }
     return names.toOwnedSlice(allocator);
 }
+
+/// `children` as the page has it: a list with no instance (codegen held_results.zig, "Kept objects"), each of whose members is a function
+/// of the node it is of. What lasts is the node's own - the number of its elements and a place among them (dom.child_index), and where
+/// the names were found that script asked for (`childNames`) - so a list that has an instance, an isolated world's, asks here too.
+pub const kept_children = struct {
+    pub fn kept_get_length(node: *runtime.Instance) anyerror!u32 {
+        return kept_direct_length(dom.node_base.ofState(node.state));
+    }
+
+    pub fn kept_call_item(node: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
+        return (itemHere(dom.node_base.ofState(node.state), index) orelse return null).registeredInstance();
+    }
+
+    pub fn kept_call_namedItem(node: *runtime.Instance, name: runtime.DOMString) anyerror!?*runtime.Instance {
+        return firstNamed(.{ .children = dom.node_base.ofState(node.state) }, name.asSlice());
+    }
+
+    pub fn kept_isSupportedPropertyName(node: *runtime.Instance, name: runtime.DOMString) anyerror!bool {
+        return (try kept_call_namedItem(node, name)) != null;
+    }
+
+    pub fn kept_getSupportedPropertyNames(node: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
+        return namesIn(.{ .children = dom.node_base.ofState(node.state) }, allocator);
+    }
+
+    pub inline fn kept_direct_length(node: *const NodeBase) u32 {
+        return dom.child_index.elements.lengthHere(@constCast(node));
+    }
+
+    pub inline fn kept_direct_item(node: *const NodeBase, index: u32) error{AskGeneric}!?*const NodeBase {
+        dom.work_counts.add(.list_items);
+        return itemHere(node, index);
+    }
+
+    inline fn itemHere(node: *const NodeBase, index: u32) ?*NodeBase {
+        return dom.child_index.elements.itemHere(@constCast(node), index);
+    }
+
+    pub fn kept_direct_item_run(node: *const NodeBase, from: u32, nodes: []*const NodeBase) u32 {
+        return dom.child_index.elements.run(@constCast(node), from, nodes);
+    }
+
+    pub fn kept_direct_item_place(node: *const NodeBase, child: *const NodeBase, from: u32) error{AskGeneric}!?u32 {
+        if (child.parent_node != node or child.node_type != NodeBase.ELEMENT_NODE) return null;
+        const place = dom.child_index.elements.indexOf(@constCast(node), @constCast(child));
+        return if (place < from) null else place;
+    }
+
+    pub inline fn kept_direct_namedItem(node: *const NodeBase, name: *dom.CallText) error{AskGeneric}!?*const NodeBase {
+        const parent = @constCast(node);
+        const place = known: {
+            if (parent.child_facts.names_known) if (childNames(parent)) |answers| if (answers.has(name)) break :known name_answers.NameAnswers.placeOf(name);
+            break :known try findChild(parent, name);
+        };
+        if (comptime debug_checks) checkPlace(.{ .children = parent }, false, name, place);
+        return if (place == name_answers.nobody) null else itemHere(parent, place);
+    }
+};
 
 fn appendUniqueName(names: *std.ArrayListUnmanaged(runtime.DOMString), allocator: std.mem.Allocator, value: []const u8) !void {
     if (value.len == 0) return;
@@ -813,7 +877,7 @@ pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*c
 pub fn direct_item_run(state: *const State, from: u32, nodes: []*const NodeBase) u32 {
     return switch (elementsNow(internalOf(state) catch return 0)) {
         .found => |links| live_collections.runOf(links, from, nodes),
-        .children => |parent| dom.child_index.elements.run(parent, from, nodes),
+        .children => |parent| kept_children.kept_direct_item_run(parent, from, nodes),
     };
 }
 
@@ -821,11 +885,7 @@ pub fn direct_item_run(state: *const State, from: u32, nodes: []*const NodeBase)
 pub fn direct_item_place(state: *const State, node: *const NodeBase, from: u32) error{AskGeneric}!?u32 {
     switch (elementsNow(try internalOf(state))) {
         .found => |links| return live_collections.placeOf(links, node, from),
-        .children => |parent| {
-            if (node.parent_node != parent or node.node_type != NodeBase.ELEMENT_NODE) return null;
-            const place = dom.child_index.elements.indexOf(parent, @constCast(node));
-            return if (place < from) null else place;
-        },
+        .children => |parent| return kept_children.kept_direct_item_place(parent, node, from),
     }
 }
 
@@ -834,80 +894,109 @@ pub fn direct_item_place(state: *const State, node: *const NodeBase, from: u32) 
 pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const NodeBase {
     const internal = try internalOf(state);
     const elements = elementsNow(internal);
-    const place = if (internal.answers.has(name) and namesKnown(internal)) name_answers.NameAnswers.placeOf(name) else try findPlace(internal, elements, name);
-    if (comptime debug_checks) checkPlace(internal, elements, name, place);
+    if (elements == .children) return kept_children.kept_direct_namedItem(elements.children, name);
+    const place = if (internal.answers.has(name)) name_answers.NameAnswers.placeOf(name) else try findPlace(internal, elements, name);
+    if (comptime debug_checks) checkPlace(elements, namesAreLists(internal), name, place);
     if (place == name_answers.several) return error.AskGeneric;
     if (place == name_answers.nobody) return null;
     return elements.at(place) catch error.AskGeneric;
 }
 
-/// Whether the list has the same elements, and none of them another ID or name, since the answers were given. The document's version says
-/// so of most lists, and `elementsNow` asked it; a node says it of its `children` (NodeBase.ChildFacts.names_known).
-inline fn namesKnown(internal: *const InternalState) bool {
-    if (internal.what != .children) return true;
-    return (internal.root.treeNode() orelse return false).child_facts.names_known;
-}
-
-/// Where `name` is among the elements, looked for and kept.
+/// Where `name` is among the elements, looked for and kept. The document's version says that the answers stand, which `elementsNow` asked.
 noinline fn findPlace(internal: *InternalState, elements: Elements, name: *dom.CallText) error{AskGeneric}!name_answers.Place {
-    if (name.len == 0) return name_answers.nobody;
-    const first = ((elements.at(0) catch return error.AskGeneric) orelse return name_answers.nobody).instance();
-    const scope = runtime.BrowserScope.ofInstance(first);
-    // The name as an attribute value's number: with none, no attribute of the Browser has the value.
-    const values = dom.attribute_values.tableOf(scope) orelse return name_answers.nobody;
-    const wanted = values.recallText(name);
-    const known = namesKnown(internal);
-    if (known) if (internal.answers.again(wanted)) |place| {
-        internal.answers.tell(name, place);
-        return place;
+    const look: Look = .{
+        .elements = elements,
+        .answers = &internal.answers,
+        .several = namesAreLists(internal),
+        .allocator = runtime.allocatorOf(internal.collection),
     };
-    if (!known) {
-        internal.answers.end();
-        if (internal.root.treeNode()) |node| node.child_facts.names_known = true;
-    }
-    const stamps = dom.agent_hosts.stampsOf(first.ctx);
-    internal.answers.begin(stamps);
-    const place = if (wanted == .empty) name_answers.nobody else try placeOf(internal, elements, scope, wanted);
-    internal.answers.keep(stamps, name, wanted, place);
-    return place;
+    return look.find(name, true);
 }
 
-/// Where the element named `wanted` is: the first of them, or `several` when more than one of a form's controls is.
-fn placeOf(internal: *InternalState, elements: Elements, scope: *runtime.BrowserScope, wanted: dom.attribute_values.ValueId) error{AskGeneric}!name_answers.Place {
-    const reader = dom.element_data.NodeReader.of(scope) orelse return error.AskGeneric;
-    const unique = namesAreLists(internal);
-    var makes_table = false;
-    if (internal.answers.tableNow(elements.len(), &makes_table)) |table| return table.places.get(wanted) orelse name_answers.nobody;
-    if (makes_table) if (try tableOfNames(internal, elements, reader)) |table| return table.places.get(wanted) orelse name_answers.nobody;
-    var found = name_answers.nobody;
-    var place: name_answers.Place = 0;
-    var each = elements.iterate();
-    while (each.next() catch return error.AskGeneric) |element| : (place += 1) {
-        if (!isNamed(reader.viewOf(element), wanted)) continue;
-        if (!unique) return place;
-        if (found != name_answers.nobody) return name_answers.several;
-        found = place;
-    }
-    return found;
+/// Where the names were found that script asked `parent`'s `children` for, whichever object it has of them; none before a second name is
+/// asked for in one state. They stand while the children are the same, and none of them has another ID or name (NodeBase.ChildFacts.
+/// names_known).
+inline fn childNames(parent: *const NodeBase) ?*name_answers.NameAnswers {
+    return dom.node_rare_data.get(parent.rare, .child_names);
 }
 
-/// Every name of the list. Null when there is no memory: the list is walked.
-noinline fn tableOfNames(internal: *InternalState, elements: Elements, reader: dom.element_data.NodeReader) error{AskGeneric}!?*name_answers.NameAnswers.Table {
-    const unique = namesAreLists(internal);
-    const allocator = runtime.allocatorOf(internal.collection);
-    const table = internal.answers.newTable(allocator) catch return null;
-    var place: name_answers.Place = 0;
-    var each = elements.iterate();
-    while (each.next() catch return error.AskGeneric) |element| : (place += 1) {
-        const data = reader.viewOf(element);
-        for (data.data.stored()) |entry| {
-            if (entry.name != id_attribute and !(entry.name == name_attribute and data.name.isHtml())) continue;
-            table.add(allocator, entry.value, place, unique) catch return null;
+/// `findPlace` among the elements that are children of `parent`.
+noinline fn findChild(parent: *NodeBase, name: *dom.CallText) error{AskGeneric}!name_answers.Place {
+    const known = parent.child_facts.names_known;
+    // The first look in a state keeps nothing: a page asks each of its rows for one name.
+    const answers = childNames(parent) orelse if (known) dom.node_rare_data.ensureOwn(parent.rareContext(), &parent.rare, .child_names) catch null else null;
+    parent.child_facts.names_known = true;
+    const look: Look = .{ .elements = .{ .children = parent }, .answers = answers, .several = false, .allocator = runtime.allocatorOf(parent.instance()) };
+    return look.find(name, known);
+}
+
+/// A look for a name among a list's elements.
+const Look = struct {
+    elements: Elements,
+    /// Where the names asked for before were found; none for a look that keeps nothing.
+    answers: ?*name_answers.NameAnswers,
+    /// More than one element of a name is an answer of its own (`namesAreLists`).
+    several: bool,
+    allocator: std.mem.Allocator,
+
+    /// `known`: what `answers` has stands.
+    fn find(self: *const Look, name: *dom.CallText, known: bool) error{AskGeneric}!name_answers.Place {
+        if (name.len == 0) return name_answers.nobody;
+        const first = ((self.elements.at(0) catch return error.AskGeneric) orelse return name_answers.nobody).instance();
+        const scope = runtime.BrowserScope.ofInstance(first);
+        // The name as an attribute value's number: with none, no attribute of the Browser has the value.
+        const values = dom.attribute_values.tableOf(scope) orelse return name_answers.nobody;
+        const wanted = values.recallText(name);
+        const answers = self.answers orelse return if (wanted == .empty) name_answers.nobody else self.placeOf(scope, wanted);
+        if (known) {
+            if (answers.again(wanted)) |place| {
+                answers.tell(name, place);
+                return place;
+            }
+        } else answers.end();
+        const stamps = dom.agent_hosts.stampsOf(first.ctx);
+        answers.begin(stamps);
+        const place = if (wanted == .empty) name_answers.nobody else try self.placeOf(scope, wanted);
+        answers.keep(stamps, name, wanted, place);
+        return place;
+    }
+
+    /// Where the element named `wanted` is: the first of them, or `several` when more than one of a form's controls is.
+    fn placeOf(self: *const Look, scope: *runtime.BrowserScope, wanted: dom.attribute_values.ValueId) error{AskGeneric}!name_answers.Place {
+        const reader = dom.element_data.NodeReader.of(scope) orelse return error.AskGeneric;
+        if (self.answers) |answers| {
+            var makes_table = false;
+            if (answers.tableNow(self.elements.len(), &makes_table)) |table| return table.places.get(wanted) orelse name_answers.nobody;
+            if (makes_table) if (try self.tableOfNames(answers, reader)) |table| return table.places.get(wanted) orelse name_answers.nobody;
         }
+        var found = name_answers.nobody;
+        var place: name_answers.Place = 0;
+        var each = self.elements.iterate();
+        while (each.next() catch return error.AskGeneric) |element| : (place += 1) {
+            if (!isNamed(reader.viewOf(element), wanted)) continue;
+            if (!self.several) return place;
+            if (found != name_answers.nobody) return name_answers.several;
+            found = place;
+        }
+        return found;
     }
-    table.stamp = internal.answers.stamp;
-    return table;
-}
+
+    /// Every name of the list. Null when there is no memory: the list is walked.
+    noinline fn tableOfNames(self: *const Look, answers: *name_answers.NameAnswers, reader: dom.element_data.NodeReader) error{AskGeneric}!?*name_answers.NameAnswers.Table {
+        const table = answers.newTable(self.allocator) catch return null;
+        var place: name_answers.Place = 0;
+        var each = self.elements.iterate();
+        while (each.next() catch return error.AskGeneric) |element| : (place += 1) {
+            const data = reader.viewOf(element);
+            for (data.data.stored()) |entry| {
+                if (entry.name != id_attribute and !(entry.name == name_attribute and data.name.isHtml())) continue;
+                table.add(self.allocator, entry.value, place, self.several) catch return null;
+            }
+        }
+        table.stamp = answers.stamp;
+        return table;
+    }
+};
 
 /// Whether a name more than one element has is another answer than the first of them: of `form.elements`
 /// (HTMLFormControlsCollection.namedItem).
@@ -928,8 +1017,8 @@ inline fn isNamed(data: dom.element_data.View, wanted: dom.attribute_values.Valu
     return false;
 }
 
-/// Debug: what a direct read answers is what a walk along the list finds, by the names' own bytes.
-fn checkPlace(internal: *const InternalState, elements: Elements, name: *const dom.CallText, place: name_answers.Place) void {
+/// Debug: what a direct read answers is what a walk along the list finds, by the names' own bytes; `several` as `Look` has it.
+fn checkPlace(elements: Elements, several: bool, name: *const dom.CallText, place: name_answers.Place) void {
     var found = name_answers.nobody;
     var at: name_answers.Place = 0;
     var each = elements.iterate();
@@ -937,7 +1026,7 @@ fn checkPlace(internal: *const InternalState, elements: Elements, name: *const d
         const names = namesOf(element.instance()) orelse continue;
         if (name.len == 0 or !names.has(name.bytes())) continue;
         found = if (found != name_answers.nobody) name_answers.several else at;
-        if (found == name_answers.several or !namesAreLists(internal)) break;
+        if (found == name_answers.several or !several) break;
     }
     invariant.assert(found == place, @src());
 }

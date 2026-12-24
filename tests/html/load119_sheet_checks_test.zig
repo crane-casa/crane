@@ -68,15 +68,16 @@ fn wholeDocumentWalkWalksNoSheet() !void {
     const page = try openScopedSheets();
     defer page.close();
     const before = try counts(page);
-    // A custom property on the document element: every element inherits
-    // it, so the update resolves every element of the document and of each
-    // shadow tree again (about 600 resolutions), under the same sheets.
+    // An inherited property on the document element: the update resolves every
+    // element of the document and of each shadow tree again (about 600
+    // resolutions), under the same sheets. (A custom property restyles only the
+    // elements that read it, GitHub #1043.)
     try page.run(
-        \\document.documentElement.style.setProperty('--walk', '1');
+        \\document.documentElement.style.letterSpacing = '1px';
         \\document.body.clientHeight;
         \\const span = document.getElementById('host7').shadowRoot.querySelector('span');
         \\if (getComputedStyle(span).color !== 'rgb(7, 8, 9)') throw new Error('span: ' + getComputedStyle(span).color);
-        \\if (getComputedStyle(span).getPropertyValue('--walk') !== '1') throw new Error('--walk: ' + getComputedStyle(span).getPropertyValue('--walk'));
+        \\if (getComputedStyle(span).letterSpacing !== '1px') throw new Error('letter-spacing: ' + getComputedStyle(span).letterSpacing);
     );
     const after = try counts(page);
     const walks = after.freshness_walks - before.freshness_walks;

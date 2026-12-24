@@ -38,7 +38,7 @@ const Life = struct {
         defer testing.allocator.free(others);
         for (others) |*one| one.* = try interfaces.AbortSignal.call_static_timeout(receiver, wait_ms);
         defer for (others) |one| runtime.gc.releaseOwned(one);
-        try testing.expectEqual(self.others, engine.mainRealmOf(self.realm).objects(.timeout_steps).items.len);
+        try testing.expectEqual(self.others, engine.mainRealmOf(self.realm).timeout_steps.len());
         var cost: u64 = std.math.maxInt(u64);
         for (0..3) |_| {
             var made: [taken]*runtime.Instance = undefined;
@@ -67,5 +67,5 @@ test "evt657 r32: the signal of a timeout ends in as many steps with 1,000 other
         try testing.expect(costs[1] < costs[0] * 3 / 2);
     }
     // Every signal's entry left its window's map.
-    try testing.expectEqual(0, engine.mainRealmOf(realm).objects(.timeout_steps).items.len);
+    try testing.expectEqual(0, engine.mainRealmOf(realm).timeout_steps.len());
 }

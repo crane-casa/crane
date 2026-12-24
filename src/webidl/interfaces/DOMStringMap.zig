@@ -245,6 +245,7 @@ pub const DOMStringMap = struct {
         pub const call_setter = runtime.CEReactions.reacting(DOMStringMapImpl.kept_call_setter);
         pub const call_deleter = runtime.CEReactions.reacting(DOMStringMapImpl.kept_call_deleter);
         pub const getSupportedPropertyNames = DOMStringMapImpl.kept_getSupportedPropertyNames;
+        pub const isSupportedPropertyName = if (@hasDecl(DOMStringMapImpl, "isSupportedPropertyName")) DOMStringMapImpl.kept_isSupportedPropertyName else {};
         pub const direct_getter = if (@hasDecl(DOMStringMapImpl, "kept_direct_getter")) DOMStringMapImpl.kept_direct_getter else {};
         pub const direct_setter = if (@hasDecl(DOMStringMapImpl, "kept_direct_setter")) DOMStringMapImpl.kept_direct_setter else {};
 

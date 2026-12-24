@@ -37,10 +37,12 @@ pub fn encodingParseAndSerializeWithAllocator(allocator: std.mem.Allocator, node
 }
 
 /// HTML "encoding-parse a URL" given `input`, relative to `node`'s node
-/// document: the URL record, owned by `allocator` (the caller deinits it), or
-/// null for failure. What `encodingParseAndSerialize` does short of
-/// serializing: a hyperlink keeps the record (dom.hyperlink_url).
-pub fn encodingParse(allocator: std.mem.Allocator, node: *runtime.Instance, input: []const u8) error{OutOfMemory}!?api_parser.URLRecord {
+/// document: the URL record, to `out`, its text in `memory` (the caller deinits
+/// it). False, and nothing there, for failure. What `encodingParseAndSerialize`
+/// does short of serializing: a Browser keeps the records of its links
+/// (dom.hyperlink_url).
+pub fn encodingParse(out: *api_parser.URLRecord, memory: api_parser.URLMemory, node: *runtime.Instance, input: []const u8) error{OutOfMemory}!bool {
+    const allocator = memory.allocator;
     const document = nodeDocument(node);
     // Step 4: the document base URL, parsed.
     const base = try parsedBaseUrl(document);
@@ -54,10 +56,11 @@ pub fn encodingParse(allocator: std.mem.Allocator, node: *runtime.Instance, inpu
         @import("infra").string.replaceLoneSurrogatesWtf8(scalar.?);
     }
     // Steps 1-2 and 5: the document's character encoding, and the parse.
-    return api_parser.parseURLWithEncoding(allocator, scalar orelse input, base, documentEncoding(document)) catch |err| switch (err) {
+    api_parser.parseURLInto(out, memory, scalar orelse input, base, documentEncoding(document)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
+        else => return false,
     };
+    return true;
 }
 
 /// `document`'s document base URL (dom.document_internals.documentBaseURL)

@@ -28,7 +28,7 @@ const nearly_all = 95;
 const kinds = [_][]const u8{
     "new EventTarget()",
     "new AbortController()",
-    "new DOMRect(1, 2, 3, 4)",
+    "new DOMMatrix([1, 0, 0, 1, i, 4])",
     "new URL('http://a.test/b')",
     "new Headers({ a: 'b' })",
     "new Blob(['text'], { type: 'text/plain' })",
