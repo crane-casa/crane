@@ -32,7 +32,7 @@
 //!   one style, and the cache that they had it from
 //!   (src/dom/style/matched_properties_cache.zig), hold one object (`refs`).
 //!   Who holds one alone may write into it; everyone else asks `writable` for a
-//!   copy of its own first.
+//!   copy of its own first (`takeSameCustom` writes what nobody reads).
 //!
 //! A logical longhand has no storage: get() answers the physical longhand
 //! it maps to for this element's writing mode and direction - what the
@@ -559,6 +559,20 @@ pub const ComputedStyle = struct {
         place.* = try style.clone(style.allocator);
         style.release();
         return place.*;
+    }
+
+    /// This style's inherited custom properties are in `record` from here on, which
+    /// has the same ones: the element that it comes out for had them there, and the
+    /// styles below that one still do. It is written into a style that the
+    /// matched-properties cache keeps too, where nobody can tell but who compares the
+    /// addresses. Another element's, or a caller's, stays as it is: one style for all
+    /// of them is worth more.
+    pub fn takeSameCustom(self: *ComputedStyle, record: ?*custom_properties.CustomProperties) void {
+        if (self.refs != self.kept + 1) return;
+        const was = self.custom;
+        if (record) |r| r.retain();
+        self.custom = record;
+        if (was) |r| r.release();
     }
 
     /// GH #426: the records that no holder but caches has are a cache's

@@ -63,3 +63,23 @@ test "the records of a style that only a cache holds are the cache's, and an ele
     try testing.expectEqual(@as(u16, 0), record.cache_holds);
     try testing.expectEqual(@as(u32, 1), record.refs);
 }
+
+test "a style that only a cache has as well takes the same custom properties in another record; one that another element has does not" {
+    const allocator = testing.allocator;
+    var block = try css.declarations.DeclarationBlock.parse(.{ .allocator = allocator }, "--a: 1px");
+    defer block.deinit();
+    var made: [3]*ComputedStyle = undefined;
+    for (&made) |*style| style.* = try css.cascade.cascade(.{ .allocator = allocator, .parent = null, .is_root = true }, &.{.{ .block = &block, .source = .{ .origin = .author } }});
+    defer for (made) |style| style.release();
+    const had, const kept, const shared = made;
+    try testing.expect(had.custom != kept.custom and had.custom != shared.custom);
+    kept.keep();
+    defer kept.letGo();
+    kept.takeSameCustom(had.custom);
+    try testing.expect(kept.custom == had.custom);
+    shared.retain();
+    defer shared.release();
+    const its = shared.custom;
+    shared.takeSameCustom(had.custom);
+    try testing.expect(shared.custom == its);
+}

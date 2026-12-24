@@ -4096,7 +4096,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             else
                 false;
             const event = styleChangeEvent(if (state.cached) |*c| c else null, res.key, is_focused_now, parent_base_serial, parent_volatile);
-            var resolved = try resolveOne(&res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, .{
+            const resolved = try resolveOne(&res, e, entry.node, state, null, parent_style, has_root and i == lineage.items.len - 1, &reads, .{
                 .event = event,
                 .parent_rendered = parent_rendered,
                 .parent_after_change = parent_after_change,
@@ -4128,7 +4128,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             if (keep_eligible) if (state.cached) |*old| {
                 if (old.base == null and resolved.base == null and old.rendered == resolved.rendered and
                     !resolved.transitions_changed and component == old.animations and sameForChildren(old.style, resolved.style, old.child_explicit_inheritance) and
-                    (sameCustoms(old.style, &resolved.style) or carryCustoms(&res, e, entry.node, old, &resolved.style, has_root and i == lineage.items.len - 1)))
+                    (sameCustoms(old.style, resolved.style) or carryCustoms(&res, e, entry.node, old, resolved.style, has_root and i == lineage.items.len - 1)))
                 {
                     serial = old.serial;
                     child_explicit_inheritance = old.child_explicit_inheritance;
@@ -4578,20 +4578,11 @@ fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: b
 
 /// Whether `new`, an element's style resolved again, has the inherited custom
 /// properties that `old`, its last one, has. It then has them in the record that
-/// the styles below hold: what is compared by address stays the same.
-fn sameCustoms(old: *const ComputedStyle, new: **ComputedStyle) bool {
-    if (old.custom == new.*.custom) return true;
-    return CustomProperties.eql(old.custom, new.*.custom) and takeCustoms(new, old.custom);
-}
-
-/// `style`'s inherited custom properties are in `record` from here on, which has the
-/// same. False when there is no memory for a style that nobody else has.
-fn takeCustoms(place: **ComputedStyle, record: ?*CustomProperties) bool {
-    const style = ComputedStyle.writable(place) catch return false;
-    const was = style.custom;
-    if (record) |r| r.retain();
-    style.custom = record;
-    if (was) |r| r.release();
+/// the styles below hold, if it can: what is compared by address stays the same.
+fn sameCustoms(old: *const ComputedStyle, new: *ComputedStyle) bool {
+    if (old.custom == new.custom) return true;
+    if (!CustomProperties.eql(old.custom, new.custom)) return false;
+    new.takeSameCustom(old.custom);
     return true;
 }
 
@@ -4599,7 +4590,7 @@ fn takeCustoms(place: **ComputedStyle, record: ?*CustomProperties) bool {
 /// properties alone, as far as a child reads it (GitHub #1043): the styles below it
 /// that read none of the ones with another value have them from here on, and the
 /// others are resolved again (custom_carry.zig). False when all of them have to be.
-noinline fn carryCustoms(res: *Resolution, element: *runtime.Instance, node: *NodeBase, old: *const element_style.Cached, place: **ComputedStyle, is_root: bool) bool {
+noinline fn carryCustoms(res: *Resolution, element: *runtime.Instance, node: *NodeBase, old: *const element_style.Cached, style: *ComputedStyle, is_root: bool) bool {
     // Nobody has a value from it.
     if (custom_carry.isLeaf(node)) return true;
     if (selectKind(element) == .drop_down) return false;
@@ -4610,10 +4601,12 @@ noinline fn carryCustoms(res: *Resolution, element: *runtime.Instance, node: *No
     const lists = first.allocator();
     var names: std.ArrayList(u32) = .empty;
     defer names.deinit(lists);
-    css.custom_reads.differing(lists, old.style.custom, place.*.custom, &names) catch return false;
+    css.custom_reads.differing(lists, old.style.custom, style.custom, &names) catch return false;
     // Another record of the same values.
-    if (names.items.len == 0) return takeCustoms(place, old.style.custom);
-    const style = place.*;
+    if (names.items.len == 0) {
+        style.takeSameCustom(old.style.custom);
+        return true;
+    }
     if (containersAskFor(res.active, names.items)) return false;
     var checking: CarryCheck = if (builtin.mode == .debug) .{ .res = res.*, .root = if (is_root) style else null } else {};
     var job: custom_carry.Job = .{
