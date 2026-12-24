@@ -116,6 +116,52 @@ pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u
     return .{ .ran = ran or sawRan(text), .exit_status = status, .snapshot = !startedWithoutSnapshot(text), .banner = try gpa.dupe(u8, bannerOf(text)) };
 }
 
+/// What `--smoke-crash=hot-check` must do in every program that ships
+/// (GitHub #790): a safety check fails in a function that pages run all the
+/// time, and ends the process.
+pub const Crash = struct {
+    /// The exit status, 128 + n for signal n; null when it had to be killed.
+    exit_status: ?u8,
+    /// Its output names the check that failed.
+    said: bool,
+
+    pub fn passed(crash: Crash) bool {
+        return crash.said and crash.exit_status != null and crash.exit_status.? != 0;
+    }
+};
+
+/// The check that fails there: a slice of the list's four bytes that is
+/// longer than they are.
+pub const failed_check = "panic: index out of bounds";
+
+/// Runs the deliberate crash. Its log is left as `log_path`.
+pub fn runHotCheck(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !Crash {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, prefix);
+    try argv.appendSlice(gpa, &.{ binary, "--smoke-crash=hot-check" });
+    var log = try Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true, .read = true });
+    defer log.close(io);
+    var child = try std.process.spawn(io, .{ .argv = argv.items, .stdin = .ignore, .stdout = .{ .file = log }, .stderr = .{ .file = log } });
+    const pid = child.id.?;
+    var status: ?u8 = null;
+    var waited_ms: u64 = 0;
+    while (waited_ms < ready_timeout_s * 1000) : (waited_ms += 100) {
+        if (exitedAlready(pid)) |s| {
+            status = s;
+            break;
+        }
+        try io.sleep(.fromMilliseconds(100), .awake);
+    }
+    if (status == null) {
+        std.posix.kill(pid, .KILL) catch {};
+        _ = child.wait(io) catch {};
+    } else child.id = null;
+    const text = try readLog(gpa, io, log_path);
+    defer gpa.free(text);
+    return .{ .exit_status = status, .said = std.mem.indexOf(u8, text, failed_check) != null };
+}
+
 fn readLog(gpa: Allocator, io: Io, path: []const u8) ![]u8 {
     return Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 << 20));
 }

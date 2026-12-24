@@ -194,6 +194,10 @@ pub const Options = struct {
     /// one panic call - what `crane_release panic-sites` takes apart, shown
     /// end to end through a crash report.
     smoke_crash_merged: bool = false,
+    /// `--smoke-crash=hot-check` (GitHub #790): a safety check fails in a
+    /// function that pages run all the time - what the release tool asks of
+    /// each program whose optimizer was told how often its blocks run.
+    smoke_crash_hot: bool = false,
     /// `--send-crash-report`: this process is the crash reporter (GitHub
     /// #129) - it sends the pending crash-log entries and exits. Started by
     /// the crash handler, or by a start that finds entries still pending;
@@ -998,6 +1002,10 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
         }
         if (std.mem.eql(u8, arg, "--smoke-crash=merged-checks")) {
             options.smoke_crash_merged = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--smoke-crash=hot-check")) {
+            options.smoke_crash_hot = true;
             continue;
         }
         if (std.mem.eql(u8, arg, crash_report.reporter_switch)) {
