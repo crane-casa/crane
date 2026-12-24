@@ -1259,10 +1259,11 @@ fn focusVisibleMoved(document: *Instance, traversable: *dom.browser_state.Browsi
     dom.update_the_rendering.changed(its);
 }
 
-/// dom.style.designations: the focus has left the frame that shows `document`, or has come to it.
-/// The styles there that asked for the focus have the same element in their key: they are stale by
-/// the revision (GitHub #1090).
-pub fn focusCrossed(document: *Instance) void {
+/// dom.style.designations: the same element of `document` is designated, and others have the focus with
+/// it: the focus has left the frame that shows the document, or has come to it (GitHub #1090), or DOM
+/// "move" has taken the element to another place (#1109). The styles that asked for the focus have that
+/// element in their key, and are stale by the revision.
+pub fn focusAroundMoved(document: *Instance) void {
     const traversable = traversableOf(topLevelDocumentOf(document)) orelse return;
     traversable.focus_visible_revision +%= 1;
     dom.update_the_rendering.changed(document);
@@ -1359,12 +1360,6 @@ fn isShadowIncludingInclusiveAncestor(ancestor: *Instance, node_in: *Instance) b
 // ============================================================================
 
 /// The shadow-including parent of `node`: its parent, or a shadow root's host.
-fn shadowIncludingParent(node: *Instance) ?*Instance {
-    if (form_associated.parentOf(node)) |parent| return parent;
-    if (isShadowRoot(node)) return interfaces.ShadowRoot.get_host(node) catch null;
-    return null;
-}
-
 /// HTML 4.16.3: "For the purposes of the CSS :focus pseudo-class, an element
 /// has the focus when: it is not itself a navigable container; and any of
 /// the following are true: it is one of the elements listed in the current
@@ -1405,19 +1400,7 @@ pub fn matchesFocusWithin(element: *Instance) bool {
         // for this synchronous walk, not the queried element's document.
         const top_layer = dom.top_layer.ofElement(entry, false) catch null;
         var node: ?*Instance = entry;
-        while (node) |n| : (node = shadowIncludingParent(n)) {
-            if (n == element) return true;
-            // Selectors 4 section 9: popover and modal boundaries are
-            // inclusive. Non-modal dialogs remain ordinary ancestors. An open
-            // customizable select's picker is a popover in the top layer
-            // too (HTML's select picker; its entry is the select's), so its
-            // options' focus stops at the select: Chrome 157 passes
-            // css/selectors/user-action-pseudo-top-layer.html's
-            // customizable-select case at "container should not have
-            // :focus-within for top layer elements" (Firefox has no
-            // base-select; Safari no showPicker on it).
-            if (top_layer) |layer| if (layer.find(n) != null or layer.findKind(n, true) != null or layer.findModal(n) != null) break;
-        }
+        while (node) |n| : (node = dom.style.designations.aboveFocused(top_layer, n)) if (n == element) return true;
     }
     return false;
 }
