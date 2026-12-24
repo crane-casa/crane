@@ -17,6 +17,10 @@ const Fixture = @import("bind621_page.zig").Fixture;
 /// How many steps a count is taken over.
 const taken = 50;
 
+/// What each element that waits may add to a step: nothing goes over them. A walk of them takes 20 instructions or more for each, which are few
+/// beside what a style element costs in a Debug build, so they are held to this and not to a share of it.
+const most_for_each = 6;
+
 const library = std.fmt.comptimePrint(
     \\globalThis.fired = 0;
     \\globalThis.made = (text) => {{ const e = document.createElement('style'); e.textContent = text; return e; }};
@@ -55,7 +59,7 @@ test "a style element comes and goes in as many steps, however many wait for the
     for (steps) |step| {
         const few = try stepCost(&fixture, step.step, 150);
         const many = try stepCost(&fixture, step.step, 3_000);
-        if (many < few * 3 / 2) continue;
+        if (many < few + most_for_each * (3_000 - 150)) continue;
         dearer += 1;
         std.debug.print("{s}: {d} instructions with 150 waiting, {d} with 3,000\n", .{ step.what, few, many });
     }
@@ -77,7 +81,8 @@ test "the load event of a style element takes as many steps, however many come a
         }
     }
     errdefer std.debug.print("{d} instructions an event of 200, {d} of 3,000\n", .{ each[0], each[1] });
-    try testing.expect(each[1] < each[0] * 3 / 2);
+    // (Half of them wait yet, when an event fires.)
+    try testing.expect(each[1] < each[0] + most_for_each * (3_000 - 200) / 2);
 }
 
 test "each load of a style element keeps the element for its own event" {
