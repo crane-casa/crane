@@ -18,6 +18,7 @@
 //!   V8's answer with the adapter's own at every young collection; this is what brings them enough to compare.
 
 const std = @import("std");
+const poisoning = @import("root").poisoning;
 const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -479,7 +480,7 @@ const Agent = struct {
 test "node650: a walk of thousands of steps makes, keeps, drops and changes young objects through young and full collections, in three agents at once" {
     test_process.start();
     interfaces.process_hooks.startHooksForTest();
-    var allocators: [3]std.heap.DebugAllocator(.{}) = @splat(.init);
+    var allocators: [3]poisoning.DebugAllocator(.{}) = @splat(.init);
     var agents: [allocators.len]Agent = undefined;
     var threads: [allocators.len]std.Thread = undefined;
     const seed = testing.random_seed;
@@ -494,7 +495,7 @@ test "node650: a walk of thousands of steps makes, keeps, drops and changes youn
 test "node650: an agent that ends with young objects, and before any collection, leaves nothing behind" {
     test_process.start();
     interfaces.process_hooks.startHooksForTest();
-    var allocator: std.heap.DebugAllocator(.{}) = .init;
+    var allocator: poisoning.DebugAllocator(.{}) = .init;
     var agent: Agent = .{ .allocator = allocator.allocator(), .seed = 1, .rounds = 1 };
     const thread = try std.Thread.spawn(.{ .stack_size = 16 * 1024 * 1024 }, Agent.run, .{&agent});
     thread.join();
