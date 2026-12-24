@@ -101,6 +101,7 @@ pub const available_images = @import("available_images.zig");
 const matched_properties_cache = @import("matched_properties_cache.zig");
 const match_sharing = @import("match_sharing.zig");
 const invalidation = @import("invalidation.zig");
+const designations = @import("designations.zig");
 const ancestor_filter = @import("ancestor_filter.zig");
 /// Why each full-document style update ran (GitHub #427).
 pub const update_counts = @import("update_counts.zig");
@@ -362,8 +363,9 @@ pub const StyleEngine = struct {
         /// The last observed revision of :focus-visible's inputs
         /// (`observeFocusVisible`).
         focus_visible_revision: u64 = 0,
-        /// The moves of the generation of which the layout hears element by element
-        /// (`layoutGeneration`).
+        /// The moves of the generation of which the layout hears element by element,
+        /// less the times that it is to read every style and the generation stays
+        /// (`layoutGeneration`, `layoutReadsAll`).
         generations_told: @FieldType(StyleEngine, "generation") = 0,
         /// Whether this document has a fullscreen element, as of the
         /// top-layer revision `fullscreen_revision`: Fullscreen 5.2's
@@ -600,6 +602,7 @@ pub const StyleEngine = struct {
             }
             if (self.mentions) |*mentions| mentions.deinit();
             self.invalidation.dropFeatures(allocator);
+            self.invalidation.unheard.deinit(allocator);
             // Hints its elements still hold live on, uncached.
             if (self.svg_hints) |cache| cache.destroy();
             if (self.resources) |resources| resources.destroy();
@@ -661,6 +664,8 @@ pub const StyleEngine = struct {
         /// asked since (`layoutAsks`): its next write says nothing new. Compared,
         /// never read: it may be gone.
         layout_told: ?*const NodeBase = null,
+        /// What the pointer moved, of which the layout hears when it asks.
+        unheard: designations.Unheard = .{},
         /// The names the active sheets' selectors reach other elements
         /// through; built when first asked, dropped with the active sheets.
         features: ?*invalidation.Features = null,
@@ -691,10 +696,50 @@ pub const StyleEngine = struct {
         return tree_version -% handled;
     }
 
-    /// The layout reads the document's revision (dom.layout_source.revision), and
-    /// the reports since the last time: a change from here on is a new one.
-    pub fn layoutAsks(self: *StyleEngine) void {
-        if (self.rare) |rare| rare.invalidation.layout_told = null;
+    /// The layout reads the revision of `document`, whose engine this is
+    /// (dom.layout_source.revision), and the reports since the last time: a change
+    /// from here on is a new one. What the pointer moved is reported first. `tree` is
+    /// the revision's part of that name.
+    pub fn layoutAsks(self: *StyleEngine, document: *runtime.Instance, tree: u64) void {
+        const rare = self.rare orelse return;
+        designations.layoutAsks(document, self, &rare.invalidation.unheard, tree);
+        rare.invalidation.layout_told = null;
+    }
+
+    /// Whether `layoutAsks` has something to report.
+    pub fn layoutHasToAsk(self: *const StyleEngine) bool {
+        const rare = self.rare orelse return false;
+        return rare.invalidation.unheard.moved.items.len != 0;
+    }
+
+    /// What the pointer moves and the document's layout, which is kept, hears of
+    /// later; null when there is no memory for it.
+    pub fn unheard(self: *StyleEngine) ?*designations.Unheard {
+        const rare = self.ensureRare() catch return null;
+        return &rare.invalidation.unheard;
+    }
+
+    /// Whether an update of the document's styles, or who waits for one, compares
+    /// what the pointer designates (`stylesWait`, `stylesMoved`).
+    pub fn comparesDesignations(self: *const StyleEngine) bool {
+        const rare = self.rare orelse return false;
+        return rare.animations.updated != null or rare.invalidation.asked != null;
+    }
+
+    /// The pointer's `state` went from `was` to `is`, and no selector asks for it of
+    /// an element that came to it or lost it: every style is what it was, and no
+    /// update is due for that. (In a page that declares a transition each move of
+    /// the mouse walked all of its elements.)
+    pub fn pointerUnread(self: *StyleEngine, state: pointer_states.State, was: ?*runtime.Instance, is: ?*runtime.Instance) void {
+        const rare = self.rare orelse return;
+        const place = singletonOf(state);
+        for ([_]?*AnimationGate.Inputs{
+            if (rare.animations.updated) |*inputs| inputs else null,
+            if (rare.invalidation.asked) |*inputs| inputs else null,
+        }) |maybe| if (maybe) |inputs| {
+            const kept = &inputs.key.singletons[place];
+            if (kept.* == designationKey(was)) kept.* = designationKey(is);
+        };
     }
 
     /// Whether a style of this document has been read: before, none is
@@ -1288,6 +1333,13 @@ pub const StyleEngine = struct {
         return self.generation -% if (self.rare) |rare| rare.generations_told else 0;
     }
 
+    /// A state of some element moved, and which styles ask for it is not known. They
+    /// find it out by their keys; the layout reads every one of them again.
+    pub fn layoutReadsAll(self: *StyleEngine) void {
+        const rare = self.ensureRare() catch return self.moveGeneration(.dynamic_state);
+        rare.generations_told -%= 1;
+    }
+
     /// env() values are PULLED like media values: each style read compares
     /// the document's environment revision with the one its cached styles
     /// were computed with, and a moved revision invalidates them all (0: no
@@ -1327,6 +1379,16 @@ pub const StyleEngine = struct {
         if (revision == seen) return;
         (try self.ensureRare()).focus_visible_revision = revision;
         self.moveGeneration(.focus_visible);
+    }
+
+    /// The page around the frame that this document is in has given it the focus, or taken it
+    /// back. What is designated here is what it was, and is :focus now, or is no more: the
+    /// key of a style names it (`singletonKey`) and does not say which. The layout hears of
+    /// the elements (designations.focused).
+    pub fn focusCrossed(self: *StyleEngine, document: *runtime.Instance) void {
+        if (self.active == null) return;
+        self.moveGeneration(.focus_visible);
+        self.askForUpdate(document);
     }
 
     /// Fullscreen 5.2's user-agent rules (ua_sheet's fullscreen sheet) are
@@ -2316,12 +2378,24 @@ fn singletonState(document: *runtime.Instance) SingletonState {
         key[0] = @intFromPtr(d.element) ^ d.generation;
         focused = d.element;
     };
-    const states = [_]pointer_states.State{ .hovered, .pointed, .activated };
-    for (states, 0..) |state, i| {
-        if (pointer_states.get(document, state)) |e| key[1 + i] = @intFromPtr(e) ^ runtime.SlabAllocator.generationOf(e);
-    }
-    if (target_element.get(document)) |e| key[4] = @intFromPtr(e) ^ runtime.SlabAllocator.generationOf(e);
+    for (std.enums.values(pointer_states.State)) |state| key[singletonOf(state)] = designationKey(pointer_states.get(document, state));
+    key[4] = designationKey(target_element.get(document));
     return .{ .key = key, .focused = focused };
+}
+
+/// The place of `state` among a document's singletons.
+fn singletonOf(state: pointer_states.State) usize {
+    return switch (state) {
+        .hovered => 1,
+        .pointed => 2,
+        .activated => 3,
+    };
+}
+
+/// What a key has for `element`, which something designates: 0 for none.
+pub fn designationKey(element: ?*runtime.Instance) u64 {
+    const e = element orelse return 0;
+    return @intFromPtr(e) ^ runtime.SlabAllocator.generationOf(e);
 }
 
 /// The document's singleton states, by address and generation.
