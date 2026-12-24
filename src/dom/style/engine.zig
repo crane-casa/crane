@@ -4058,7 +4058,7 @@ pub fn standingStyle(node: *const NodeBase) Error!?HeldStyle {
         defer rare.prepares = looked;
         if ((try resolvedStyle(element, null)) != cached.style) invariant.fail(@src(), "a standing style is another than a full read's: the read proof misses an input");
     }
-    return try held_style.hold(element.ctx, cached.style);
+    return held_style.hold(element.ctx, cached.style);
 }
 
 /// The styles of a walk `provenWalk` answered for, each read from its
