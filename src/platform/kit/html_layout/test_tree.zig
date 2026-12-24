@@ -70,10 +70,12 @@ pub const TestTree = struct {
     /// (LayoutSource.containerSized), and how often it said so.
     told: std.AutoArrayHashMapUnmanaged(u64, platform.Size) = .empty,
     times_told: u64 = 0,
-    /// How often a style was asked for that a container decides whose size had
-    /// not been told, and of which node, for which one, the first time.
+    /// The nodes whose style a pass asked for while it had not said yet how large
+    /// the container is that decides it: they have none until it does
+    /// (LayoutSource.containerSized), and are reported then.
+    waiting: std.ArrayList(u64) = .empty,
+    /// How often that was.
     asked_early: u64 = 0,
-    first_early: [2]u64 = .{ 0, 0 },
     /// Where the source reports what it finds changed by itself: a style that a
     /// container's new size decides, and that the pseudo-elements of a container
     /// may be others.
@@ -98,6 +100,7 @@ pub const TestTree = struct {
         self.numbered.deinit(self.allocator);
         self.top_layer.deinit(self.allocator);
         self.told.deinit(self.allocator);
+        self.waiting.deinit(self.allocator);
     }
 
     fn add(self: *TestTree, parent: u64, node: Node) !u64 {
@@ -214,7 +217,7 @@ pub const TestTree = struct {
     }
 
     /// Each style in `node` that its size decides is reported, as Crane's style
-    /// engine reports those that it makes stale.
+    /// engine reports those that it makes stale, and those that waited for it.
     fn containerSizedOf(context: ?*anyopaque, _: LayoutNode, node: LayoutNode, has_box: bool, width: f64, height: f64) callconv(.c) void {
         const self = of(context);
         self.times_told += 1;
@@ -222,14 +225,27 @@ pub const TestTree = struct {
             _ = self.told.swapRemove(node.id);
         } else self.told.put(self.allocator, node.id, .{ .width = width, .height = height }) catch @panic("out of memory");
         if (self.nodeOf(node) != null) self.reportReaders(node.id, node.id);
+        const waiting = self.allocator.dupe(u64, self.waiting.items) catch @panic("out of memory");
+        defer self.allocator.free(waiting);
+        self.waiting.clearRetainingCapacity();
+        for (waiting) |id| if (self.nodeOf(.{ .id = id })) |n| self.reportStyle(id, n);
     }
 
     fn reportReaders(self: *TestTree, in: u64, of_node: u64) void {
         for (self.at(in).children.items) |child| {
             const n = self.nodeOf(.{ .id = child }) orelse continue;
-            if (n.of_container != null and self.containerOf(n) == of_node) if (self.reports) |to| to.tell(to.context, .{ .id = child }, .style);
+            if (n.of_container != null and self.containerOf(n) == of_node) self.reportStyle(child, n);
             self.reportReaders(child, of_node);
         }
+    }
+
+    /// `n` may have another style: a pseudo-element's is told as its element's, or
+    /// as one of what is in the element where that is a container.
+    fn reportStyle(self: *TestTree, id: u64, n: *const Node) void {
+        const to = self.reports orelse return;
+        if (n.kind == .element) return to.tell(to.context, .{ .id = id }, .style);
+        const owner = self.nodeOf(.{ .id = n.parent }) orelse return;
+        to.tell(to.context, .{ .id = n.parent }, if (owner.style.size_container) .inherited else .style);
     }
 
     /// The nearest element around `n` that is a size container; null when there
@@ -240,16 +256,21 @@ pub const TestTree = struct {
         return null;
     }
 
+    /// The size that decides the width of `n` was not said yet: `node` waits for it.
+    fn waits(self: *TestTree, node: LayoutNode, n: *const Node) bool {
+        if (n.of_container == null) return false;
+        const around = self.containerOf(n) orelse return false;
+        if (self.told.contains(around)) return false;
+        self.asked_early += 1;
+        self.waiting.append(self.allocator, node.id) catch @panic("out of memory");
+        return true;
+    }
+
     /// The style of `n` as it is now.
     fn valueOf(self: *TestTree, n: *const Node) LayoutStyle {
         var out = n.style;
         const percent = n.of_container orelse return out;
-        const around = self.containerOf(n) orelse return out;
-        const size = self.told.get(around) orelse {
-            if (self.asked_early == 0) self.first_early = .{ self.idOf(n), around };
-            self.asked_early += 1;
-            return out;
-        };
+        const size = self.told.get(self.containerOf(n) orelse return out) orelse return out;
         out.width = platform.LayoutLength.fixed(size.width * percent / 100);
         return out;
     }
@@ -273,10 +294,6 @@ pub const TestTree = struct {
         const n = &self.nodes.items[node.id - 1];
         if (n.freed) return null;
         return n;
-    }
-
-    fn idOf(self: *const TestTree, n: *const Node) u64 {
-        return (@intFromPtr(n) - @intFromPtr(self.nodes.items.ptr)) / @sizeOf(Node) + 1;
     }
 
     fn childrenOf(context: ?*anyopaque, node: LayoutNode, out: [*]LayoutNode, capacity: u32) callconv(.c) u32 {
@@ -320,6 +337,7 @@ pub const TestTree = struct {
         const self = of(context);
         const n = self.nodeOf(node) orelse return false;
         if (!n.has_style) return false;
+        if (self.waits(node, n)) return false;
         self.styles_read += 1;
         self.resolve(node, n);
         out.* = self.valueOf(n);
@@ -357,7 +375,10 @@ pub const TestTree = struct {
 
     fn endPass(context: ?*anyopaque, document_node: LayoutNode) callconv(.c) void {
         _ = document_node;
-        of(context).in_pass = false;
+        const self = of(context);
+        self.in_pass = false;
+        // Those of a container that has no box.
+        self.waiting.clearRetainingCapacity();
     }
 
     /// One number for all the elements with one style; none for a
@@ -366,7 +387,7 @@ pub const TestTree = struct {
         const self = of(context);
         if (!self.in_pass) return 0;
         const n = self.nodeOf(node) orelse return 0;
-        if (n.kind != .element or !n.has_style) return 0;
+        if (n.kind != .element or !n.has_style or self.waits(node, n)) return 0;
         self.resolve(node, n);
         const value = self.valueOf(n);
         self.gives(n);

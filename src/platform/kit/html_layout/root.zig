@@ -570,12 +570,13 @@ pub const Layout = struct {
         return doc.reports.items.len != 0 or doc.reports_overflowed;
     }
 
+    /// A height that is of what is in the box is nobody's to ask, and none here.
     fn contentSize(box: *const box_tree.Box) platform.Size {
         const border = box.border();
         const side = @import("style.zig");
         return .{
             .width = @max(0, box.width - border[side.left] - border[side.right] - box.padding[side.left] - box.padding[side.right]),
-            .height = @max(0, box.height - border[side.top] - border[side.bottom] - box.padding[side.top] - box.padding[side.bottom]),
+            .height = if (box.style.size_containment != .size) 0 else @max(0, box.height - border[side.top] - border[side.bottom] - box.padding[side.top] - box.padding[side.bottom]),
         };
     }
 
