@@ -15,8 +15,10 @@
 //! new one's. For each that a selector may ask for the state (style.invalidation.StateReads)
 //! the layout hears of it and of what the sheets reach from it.
 //!
-//! What the pointer moves it hears later, when it is asked for (`Unheard`): a click presses
-//! an element and lets it go, and where the pointer is what it was, nothing has changed.
+//! No style is marked for it. A mark says that a style may be another, and whoever waits for
+//! a change of the page would need an update to find that none is; the key says whether what
+//! the style asked for has moved (GitHub #1090). A move that reaches nobody is taken out of
+//! that comparison too (StyleEngine.pointerUnread).
 //!
 //! The browsers walk the same two chains: Blink's Document::UpdateHoverActiveState
 //! (old and new hover element to their common ancestor, core/dom/document.cc) and
@@ -26,7 +28,6 @@
 //! EventStateManager::UpdateAncestorState (dom/events/EventStateManager.cpp), whose
 //! ElementState change RestyleManager compares with the selectors' state dependencies.
 
-const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const NodeBase = @import("../node_base.zig").NodeBase;
@@ -38,7 +39,6 @@ const retarget = @import("../retarget.zig");
 const top_layer = @import("../top_layer.zig");
 const pointer_states = @import("../pointer_states.zig");
 const focused_area = @import("../focused_area.zig");
-const Link = @import("../same_object.zig").Link;
 const style_engine = @import("engine.zig");
 const flatTreeParentElement = style_engine.flatTreeParentElement;
 
@@ -70,123 +70,36 @@ fn laidOut(document: *Instance) ?*NodeBase {
     return if (isLaidOut(base)) base else null;
 }
 
-/// What the pointer has moved in a document that is laid out, of which its layout has not
-/// heard: it hears when it is asked for (`layoutAsks`), as it does of animations. A click
-/// presses an element and lets it go, and the mouse crosses ten others on its way. Where
-/// the pointer designates again what it did, no style is another, and least of all has
-/// somebody to hear who waits for a change of a box (dom.update_the_rendering `look`;
-/// GitHub #1090).
-///
-/// Blink, Gecko and WebKit mark the elements at each move, and leave it to the frame that
-/// they ask for with it to find that nothing changed.
-pub const Unheard = struct {
-    /// The elements that came to a state since, or lost one, and which a selector may ask for it.
-    moved: std.ArrayList(Moved) = .empty,
-    /// What the pointer designated before the first of them (`pointers`).
-    before: [state_count]u64 = @splat(0),
-    /// The document's tree when the layout heard last, as it is told of it
-    /// (refcount.layoutAsks): in another one, others are above the same element. Null when that
-    /// is not to be compared: it has not heard yet, or a state ends at another place since
-    /// (`topLayerMoved`).
-    tree: ?u64 = null,
-
-    const Moved = struct { state: Designation, element: Link };
-    /// Past so many, the layout hears of each at once.
-    const capacity = 256;
-
-    pub fn deinit(self: *Unheard, allocator: std.mem.Allocator) void {
-        self.moved.deinit(allocator);
-    }
-
-    /// `element` came to `state`, or lost it. False when there is no room for it.
-    fn note(self: *Unheard, allocator: std.mem.Allocator, state: Designation, element: *Instance) bool {
-        const link: Link = .to(element);
-        for (self.moved.items) |known| if (known.state == state and known.element.instance == link.instance and known.element.generation == link.generation) return true;
-        if (self.moved.items.len == capacity) return false;
-        self.moved.append(allocator, .{ .state = state, .element = link }) catch return false;
-        return true;
-    }
-};
-
-const state_count = std.enums.values(pointer_states.State).len;
-
-/// What the pointer designates in `document`, each state's as the keys of styles have it.
-fn pointers(document: *Instance) [state_count]u64 {
-    var keys: [state_count]u64 = undefined;
-    for (std.enums.values(pointer_states.State), &keys) |state, *key| key.* = style_engine.designationKey(pointer_states.get(document, state));
-    return keys;
-}
-
-/// The layout of `document`, whose engine is `engine`, is about to be asked for
-/// (StyleEngine.layoutAsks): it hears of what the pointer moved since it was last. `tree` is
-/// the document's tree now, as the layout is told of it.
-pub fn layoutAsks(document: *Instance, engine: *StyleEngine, unheard: *Unheard, tree: u64) void {
-    const same_tree = unheard.tree == tree;
-    unheard.tree = tree;
-    if (unheard.moved.items.len == 0) return;
-    defer unheard.moved.clearRetainingCapacity();
-    const base = documentNode(document) orelse return;
-    const now = pointers(document);
-    for (unheard.moved.items) |moved| {
-        // Who has the state is what it was, where it has the same source and nothing around it moved.
-        const by: []const pointer_states.State = if (moved.state == .hover) &.{.hovered} else &.{ .pointed, .activated };
-        const same = same_tree and for (by) |state| {
-            if (now[@backingInt(state)] != unheard.before[@backingInt(state)]) break false;
-        } else true;
-        if (!same and moved.element.isLive()) tell(base, engine, moved.state, moved.element.instance);
-    }
-}
-
-/// The layout of the document whose own node is `base` hears that `element` came to `state`,
-/// or lost it. The document itself stands for every element of it.
-fn tell(base: *NodeBase, engine: *StyleEngine, state: Designation, element: *Instance) void {
-    const reads = invalidation.StateReads.of(engine, state) orelse return;
-    const node = instance_bridge.getNodeBase(element) orelse return;
-    if (node == base) return engine.layoutReadsAll();
-    // One that has left the document has no box here.
-    if (!node.is_connected or node.getNodeDocument() != base) return;
-    if (!reads.tell(base, node)) engine.layoutReadsAll();
-}
-
 /// A state that moves in a document from some elements to others: `reach` for each of them.
 const Moving = struct {
     base: *NodeBase,
     engine: *StyleEngine,
-    state: Designation,
     reads: invalidation.StateReads,
-    hears: Hears,
+    /// The document's layout is kept, and hears of the elements.
+    is_laid_out: bool,
     /// The style of some element may be another for it.
     reached: bool = false,
 
-    /// When the layout hears of the elements.
-    const Hears = union(enum) { at_once, later: *Unheard, never };
-
     /// Null where no selector asks for `state`.
-    fn begin(base: *NodeBase, engine: *StyleEngine, state: Designation, hears: Hears) ?Moving {
+    fn begin(base: *NodeBase, state: Designation) ?Moving {
+        const engine = invalidation.engineOfNode(base) orelse return null;
         const reads = invalidation.StateReads.of(engine, state) orelse return null;
-        return .{ .base = base, .engine = engine, .state = state, .reads = reads, .hears = hears };
+        return .{ .base = base, .engine = engine, .reads = reads, .is_laid_out = isLaidOut(base) };
     }
 
-    /// `element` has come to the state or lost it.
+    /// `element` has come to the state or lost it. One of another document, or of none, has no
+    /// box here.
     fn reach(self: *Moving, element: *Instance) void {
         const node = instance_bridge.getNodeBase(element) orelse return;
-        if (!node.is_connected or node.getNodeDocument() != self.base) return;
-        if (self.reads.mayAsk(node)) self.hear(element);
+        if (!node.is_connected or node.getNodeDocument() != self.base or !self.reads.mayAsk(node)) return;
+        self.reached = true;
+        if (self.is_laid_out and !self.reads.tell(self.base, node)) self.engine.layoutReadsAll();
     }
 
     /// What moved cannot be told element by element: every style of the document may be another.
     fn everything(self: *Moving) void {
-        self.hear(self.base.registeredInstance() orelse return);
-    }
-
-    fn hear(self: *Moving, element: *Instance) void {
         self.reached = true;
-        switch (self.hears) {
-            .at_once => {},
-            .later => |unheard| if (unheard.note(self.engine.allocator, self.state, element)) return,
-            .never => return,
-        }
-        tell(self.base, self.engine, self.state, element);
+        if (self.is_laid_out) self.engine.layoutReadsAll();
     }
 };
 
@@ -233,15 +146,14 @@ fn height(from: ?*Instance, above: Above, layer: ?*top_layer.State) usize {
 /// `state` goes from `was` and what is above it to `is` and what is above that, and the layout
 /// of `document`, which is kept, hears of it. What is above both keeps the state.
 fn move(document: *Instance, base: *NodeBase, state: Designation, was: ?*Instance, is: ?*Instance, above: Above) void {
-    const engine = invalidation.engineOfNode(base) orelse return;
-    var moving = Moving.begin(base, engine, state, .at_once) orelse return;
-    walk(&moving, document, was, is, above);
+    var moving = Moving.begin(base, state) orelse return;
+    walk(&moving, document, state, was, is, above);
     if (moving.reached) @import("../update_the_rendering.zig").changed(document);
 }
 
-fn walk(moving: *Moving, document: *Instance, was: ?*Instance, is: ?*Instance, above: Above) void {
+fn walk(moving: *Moving, document: *Instance, state: Designation, was: ?*Instance, is: ?*Instance, above: Above) void {
     if (moving.reads.known == null) return moving.everything();
-    const labels = moving.state == .hover or moving.state == .active;
+    const labels = state == .hover or state == .active;
     const layer = top_layer.ofDocument(document, false) catch null;
     var old, var new = .{ was, is };
     var old_height, var new_height = .{ height(was, above, layer), height(is, above, layer) };
@@ -269,12 +181,8 @@ pub fn pointed(document: *Instance, state: pointer_states.State, was: ?*Instance
     if (was == is) return;
     const base = documentNode(document) orelse return;
     const engine = invalidation.engineOfNode(base) orelse return;
-    const hears: Moving.Hears = if (!isLaidOut(base)) .never else if (engine.unheard()) |unheard| .{ .later = unheard } else .at_once;
-    if (hears == .later and hears.later.moved.items.len == 0) {
-        hears.later.before = pointers(document);
-        hears.later.before[@backingInt(state)] = style_engine.designationKey(was);
-    }
-    var moving = Moving.begin(base, engine, if (state == .hovered) .hover else .active, hears) orelse return engine.pointerUnread(state, was, is);
+    const designation: Designation = if (state == .hovered) .hover else .active;
+    var moving = Moving.begin(base, designation) orelse return engine.pointerUnread(state, was, is);
     const inside = if (was) |element| if (instance_bridge.getNodeBase(element)) |node| node.is_connected and node.getNodeDocument() == base else false else false;
     if (!inside and was != null and isInLabel(was.?)) {
         // A label's control, which had the state from it, may be in the document still, and the
@@ -282,7 +190,7 @@ pub fn pointed(document: *Instance, state: pointer_states.State, was: ?*Instance
         moving.everything();
     } else {
         // What the keyboard holds down is :active alone (`userActionMatches`).
-        walk(&moving, document, if (inside) was else null, is, if (state == .activated) &nothingAbove else &abovePointed);
+        walk(&moving, document, designation, if (inside) was else null, is, if (state == .activated) &nothingAbove else &abovePointed);
     }
     if (!moving.reached) engine.pointerUnread(state, was, is);
 }
@@ -360,8 +268,6 @@ pub fn targeted(document: *Instance, was: ?*Instance, is: ?*Instance) void {
 /// is above it change where one of them is in it.
 pub fn topLayerMoved(document: *Instance, element: *Instance) void {
     const base = laidOut(document) orelse return;
-    // Where the pointer's states end is no longer what it was when the layout heard last.
-    if ((invalidation.engineOfNode(base) orelse return).unheard()) |unheard| unheard.tree = null;
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (!node.is_connected or node.getNodeDocument() != base) return;
     layout_source.changedIn(base, element, .style);
