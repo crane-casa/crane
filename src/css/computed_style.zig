@@ -21,12 +21,18 @@
 //!   it creates, shares and destroys styles only on its Browser's
 //!   window-agent thread (docs/instances.md: one thread per Browser's
 //!   window agent; workers have no style engine), and a style shares
-//!   groups only with its flat-tree parent's style, which is the same
-//!   engine's. The one other maker, font_request's style for a font
-//!   string (Font Loading, on any agent's thread), has no parent and lives
-//!   for its call. custom_properties.CustomProperties.refs rests on the same
-//!   rule. The static initial values are shared by every thread and are
-//!   never written or released: only a held group is.
+//!   groups only with styles of the same engine: its flat-tree parent's, and
+//!   those that its matched-properties cache keeps. The one other maker,
+//!   font_request's style for a font string (Font Loading, on any agent's
+//!   thread), has no parent and lives for its call.
+//!   custom_properties.CustomProperties.refs rests on the same rule. The
+//!   static initial values are shared by every thread and are never written
+//!   or released: only a held group is.
+//! - A style itself is shared in the same way: the elements that come out with
+//!   one style, and the cache that they had it from
+//!   (src/dom/style/matched_properties_cache.zig), hold one object (`refs`).
+//!   Who holds one alone may write into it; everyone else asks `writable` for a
+//!   copy of its own first.
 //!
 //! A logical longhand has no storage: get() answers the physical longhand
 //! it maps to for this element's writing mode and direction - what the
