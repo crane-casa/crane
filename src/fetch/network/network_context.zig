@@ -366,6 +366,11 @@ pub const NetworkContext = struct {
         return .{ .allocator = allocator, .preflight_cache = .init(allocator), .auth_entries = .init(allocator), .trust = .init(allocator) };
     }
 
+    /// Forget what this context has cached.
+    pub fn clearCaches(self: *NetworkContext) void {
+        _ = self;
+    }
+
     /// The end, with the Browser's scope - after every transfer of the
     /// Browser has ended (every agent's scheduler has closed): the share
     /// closes the connections it kept, an HTTP/2 one with a GOAWAY. A

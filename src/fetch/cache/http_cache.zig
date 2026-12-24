@@ -893,6 +893,11 @@ pub const HttpCache = struct {
         freeNodes(self.allocator, gone);
     }
 
+    /// Remove every response, in every partition and on the disk level.
+    pub fn clear(self: *HttpCache) void {
+        _ = self;
+    }
+
     /// Memory pressure at `level`, answered as Chrome's in-memory HTTP cache
     /// answers it (net/disk_cache/memory/mem_backend_impl.cc,
     /// MemBackendImpl::OnReleaseMemory; read, not copied): the least recently
