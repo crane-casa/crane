@@ -19,10 +19,10 @@ const direct = [_][]const u8{
     "const e = doc.createElement('input'); e.type = 'nonsense ' + i; if (e.type === 'text' && e.getAttribute('type') === 'nonsense ' + i) k++;",
     "const e = doc.createElement('input'); e.setAttribute('type', 'radio'); if (e.type === 'radio' && !e.checked) k++;",
     "const e = doc.createElement('input'); e.type = 'image'; if (e.type === 'image') k++;",
-    "const e = doc.createElement('input'); e.name = 'n' + i; if (e.name === 'n' + i && e.outerHTML === '<input name=\"n' + i + '\">') k++;",
+    "const e = doc.createElement('input'); e.setAttribute('name', 'n' + i); if (e.name === 'n' + i && e.outerHTML === '<input name=\"n' + i + '\">') k++;",
     "const e = doc.createElement('input'); e.defaultChecked = true; if (e.checked && e.getAttribute('checked') === '') k++;",
     "const e = doc.createElement('input'); e.setAttribute('checked', ''); if (e.checked && e.defaultChecked) k++;",
-    "const e = doc.createElement('input'); e.checked = true; e.name = 'x'; if (e.checked && e.name === 'x') k++;",
+    "const e = doc.createElement('input'); e.checked = true; e.setAttribute('name', 'x'); if (e.checked && e.name === 'x') k++;",
     "const e = doc.createElement('input'); e.multiple = true; if (e.multiple) k++;",
     "const e = doc.createElement('option'); e.defaultSelected = true; if (e.selected) k++;",
     "const e = doc.createElement('option'); e.disabled = true; if (e.disabled && !e.selected) k++;",
@@ -50,9 +50,9 @@ test "what an input, an option or a button has of its own to do for an attribute
     try fixture.expectOk("globalThis.select = doc.createElement('select'); select.innerHTML = '<option>a<option>b'; globalThis.sourced = doc.createElement('input'); sourced.src = 'x.png'; 'ok'");
     var failed = false;
     inline for (.{ direct, generic }, .{ 100, 0 }) |statements, wanted| inline for (statements) |statement| {
-        // What the statement writes beside the one attribute is no attribute.
+        // Its check is a direct write too, and no attribute's.
         const before = try fixture.counter("direct_writes");
-        const others: i64 = @intCast(std.mem.count(u8, statement, "e.checked = ") + std.mem.count(u8, statement, "e.value = "));
+        const others: i64 = @intCast(std.mem.count(u8, statement, "e.checked = "));
         try fixture.expectOk(comptime loopOf(statement));
         const made = try fixture.counter("direct_writes") - before - 100 * others;
         if (made != wanted) {
@@ -73,7 +73,7 @@ const both_ways =
     \\const before = {
     \\  nothing: () => {},
     \\  'a value attribute': (e) => { e.setAttribute('value', ' 2026-12-24 \n'); },
-    \\  'a value of its own': (e) => { e.value = '7'; },
+    \\  'a value of its own': (e) => { try { e.value = '7'; } catch { /* a file input's is what a person chose */ } },
     \\  'a check': (e) => { e.checked = true; },
     \\  'the check attribute': (e) => { e.setAttribute('checked', ''); e.name = 'n'; },
     \\  'a source': (e) => { e.setAttribute('src', 'data:,'); },

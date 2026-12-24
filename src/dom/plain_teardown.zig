@@ -922,16 +922,13 @@ pub const Slice = struct {
         var keeper = storage.keeper();
         const known = keeper.engine.freesToZero();
         switch (plain.content) {
-            .text => {
-                const freed = if (known and vtable.state_size == @sizeOf(Leaf))
-                    self.freeNamelessAlike(Leaf, plain, dead, &keeper, .known)
+            inline .text, .fragment => |_, kind| {
+                const State = if (kind == .text) Leaf else Fragment;
+                const freed = if (known and vtable.state_size == @sizeOf(State))
+                    self.freeNamelessAlike(State, plain, dead, &keeper, .known)
                 else
-                    self.freeNamelessAlike(Leaf, plain, dead, &keeper, .asked);
+                    self.freeNamelessAlike(State, plain, dead, &keeper, .asked);
                 return self.wentAlike(plain, storage, keeper, freed);
-            },
-            .fragment => {
-                if (!known) return 0;
-                return self.wentAlike(plain, storage, keeper, self.freeNamelessAlike(Fragment, plain, dead, &keeper, .known));
             },
             else => {},
         }
