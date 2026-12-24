@@ -204,7 +204,7 @@ const Begin = struct {
         const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
         const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return error.NoContext;
         defer ffi.v8_Context_Dispose(context);
-        for ([_][]const u8{ "list", "any" }, made.arrays) |name, array| try expose(isolate, context, name, @ptrCast(@alignCast(protocol.observableArrayValue(array).handle.ptr)));
+        for ([_][]const u8{ "list", "any" }, made.arrays) |name, array| try exposeArray(isolate, context, name, array);
         inline for (.{ .{ "assign", assign }, .{ "refused", refused }, .{ "handlerOf", handlerOf }, .{ "told", told } } ++ if (layout.compared) .{.{ "moved", moved }} else .{}) |native| {
             const template = ffi.v8_FunctionTemplate_New(isolate, native[1], null) orelse return error.TemplateFailed;
             defer ffi.v8_FunctionTemplate_Dispose(template);
@@ -212,6 +212,10 @@ const Begin = struct {
             defer ffi.v8_Function_Dispose(function);
             try expose(isolate, context, native[0], @ptrCast(function));
         }
+    }
+
+    fn exposeArray(isolate: *ffi.Isolate, context: *ffi.Context, name: []const u8, array: *protocol.ObservableArray) !void {
+        return expose(isolate, context, name, @ptrCast(@alignCast(protocol.observableArrayValue(array).handle.ptr)));
     }
 
     fn expose(isolate: *ffi.Isolate, context: *ffi.Context, name: []const u8, value: *ffi.Value) !void {
@@ -380,9 +384,53 @@ const Second = struct {
         const isolate = ffi.v8_Isolate_GetCurrent() orelse return;
         const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
         defer ffi.v8_Context_Dispose(context);
-        Begin.expose(isolate, context, "second", @ptrCast(@alignCast(protocol.observableArrayValue(array).handle.ptr))) catch return;
+        Begin.exposeArray(isolate, context, "second", array) catch return;
     }
 };
+
+/// 1,000 arrays of one owner, `array0` and on in script, and how many handles V8 had more when they were made.
+const Many = struct {
+    const count = 1000;
+    realm: runtime.Context,
+    owner: *runtime.Instance,
+    handles: ?c_int = null,
+
+    fn run(data: ?*anyopaque) void {
+        const self: *Many = @ptrCast(@alignCast(data.?));
+        const isolate = ffi.v8_Isolate_GetCurrent() orelse return;
+        const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
+        defer ffi.v8_Context_Dispose(context);
+        const before = ffi.v8_Debug_GlobalHandleCounter(isolate);
+        var name: [16]u8 = undefined;
+        for (0..count) |i| {
+            const array = protocol.createObservableArray(self.realm, .{ .element = .{ .platform_object = &Steps.isBlob }, .hooks = &Steps.hooks, .owner = self.owner }) catch return;
+            Begin.exposeArray(isolate, context, std.fmt.bufPrint(&name, "array{d}", .{i}) catch return, array) catch return;
+        }
+        self.handles = ffi.v8_Debug_GlobalHandleCounter(isolate) - before;
+    }
+};
+
+test "bst598 assign: 1,000 arrays take 1,000 handles of V8's, and what is not kept gives its handle back" {
+    const page = try Page.open();
+    defer page.close();
+    const isolate: *ffi.Isolate = @ptrCast(@alignCast(page.agent));
+    const arrays = v8.observable_array.liveCount(isolate);
+    var many: Many = .{ .realm = page.realm, .owner = made.owner };
+    try protocol.runInRealm(page.realm, Many.run, &many);
+    try testing.expectEqual(arrays + Many.count, v8.observable_array.liveCount(isolate));
+    // V8 has room for handles in blocks, and keeps a block until the isolate ends: an array of two took twice the room (GitHub #1138).
+    try testing.expectEqual(@as(?c_int, Many.count), many.handles);
+    try page.expectOk("array0.push(b[1]); array999.push(b[2]); array999.its = array0; 'ok'");
+    for (0..3) |_| protocol.requestGarbageCollection(page.agent);
+    try page.expectOk("text(array0) === '1' && text(array999) === '2' && array999.its === array0 && array1.length === 0 ? 'ok' : 'no'");
+    const with_all = ffi.v8_Debug_GlobalHandleCounter(isolate);
+    try page.expectOk("for (let i = 1; i < 999; i++) delete globalThis['array' + i]; 'ok'");
+    for (0..4) |_| protocol.requestGarbageCollection(page.agent);
+    try testing.expectEqual(arrays + 2, v8.observable_array.liveCount(isolate));
+    // The engine has handles of its own that a collection ends or a script begins.
+    try testing.expect(with_all - ffi.v8_Debug_GlobalHandleCounter(isolate) >= Many.count - 50);
+    try page.expectOk("text(array0) === '1' && text(array999) === '2' && array999.its === array0 ? 'ok' : 'no'");
+}
 
 test "bst598 assign: an Array's items read a word out of place are noticed" {
     if (!layout.compared) return error.SkipZigTest;

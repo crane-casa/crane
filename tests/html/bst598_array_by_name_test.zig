@@ -138,3 +138,20 @@ fn oneArray() !void {
 test "bst598 array by name: an owner has one array for as long as either lives" {
     try helpers.onFreshThread(oneArray);
 }
+
+test "bst598 array by name: the array of a root takes one handle of the engine's" {
+    if (!bind621_page.counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // The first makes what every array uses.
+    try fixture.expectOk(
+        \\globalThis.roots = Array.from({ length: 1001 }, () => document.createElement('div').attachShadow({ mode: 'open' }));
+        \\roots[1000].adoptedStyleSheets.length === 0 ? 'ok' : 'no'
+    );
+    const before = try fixture.counter("global_handle_bytes");
+    try fixture.expectOk("globalThis.arrays = roots.slice(0, 1000).map((root) => root.adoptedStyleSheets); new Set(arrays).size === 1000 ? 'ok' : 'no'");
+    const bytes = try fixture.counter("global_handle_bytes") - before;
+    // A handle is four words of V8's. (GitHub #1138: 26,000 arrays of a page had two each, and V8 gives back no room for handles.)
+    errdefer std.debug.print("{d} bytes of handles for 1,000 arrays\n", .{bytes});
+    try testing.expect(bytes < 1500 * 4 * @sizeOf(usize));
+}
