@@ -140,6 +140,11 @@ pub const LinkList = struct {
         self.* = .{ .kept = .{ .many = many.ptr }, .len = count, .room = @intCast(room) };
     }
 
+    /// The last one first.
+    pub fn reverse(self: *LinkList) void {
+        std.mem.reverse(Link, if (self.room == most_few) self.kept.few[0..self.len] else self.kept.many[0..self.len]);
+    }
+
     /// No element: the array stays.
     pub fn clear(self: *LinkList) void {
         self.len = 0;
@@ -243,6 +248,15 @@ pub const Found = struct {
     elements: LinkList = .{},
     /// Where script's names were found among `elements`.
     answers: NameAnswers = .{},
+    /// Debug: how many reads what was found has answered, of which some look again (`isChecked`).
+    reads: if (builtin.mode == .debug) u32 else void = if (builtin.mode == .debug) 0 else {},
+
+    /// Debug: whether the read that `elements` answers now is one that looks for them again, to see that they stand: the first, the
+    /// second, the fourth and so on. A look allocates, and that is dear in a test (the allocator keeps where each block was asked for).
+    pub fn isChecked(self: *Found) bool {
+        self.reads +%= 1;
+        return std.math.isPowerOfTwo(self.reads);
+    }
 
     pub fn deinit(self: *Found, allocator: std.mem.Allocator) void {
         self.elements.deinit(allocator);
@@ -254,6 +268,7 @@ pub const Found = struct {
         self.seen = .{};
         self.elements.clear();
         self.answers.end();
+        if (builtin.mode == .debug) self.reads = 0;
     }
 
     /// The bytes of the array that more than a few elements are in.

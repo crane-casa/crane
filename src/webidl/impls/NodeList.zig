@@ -366,7 +366,7 @@ pub const kept_labels = struct {
         // One that a page has just made is in no label, and has none in it.
         if (node.parent_node == null and node.firstChild() == null) return &.{};
         if (dom.node_rare_data.get(node.rare, .found_list)) |found| if (found.seen.isStill(.tree, node)) {
-            if (comptime debug_checks) check(node, found.elements.slice());
+            if (comptime debug_checks) if (found.isChecked()) check(node, found.elements.slice());
             return found.elements.slice();
         };
         return lookAgain(@constCast(node));
@@ -380,27 +380,21 @@ pub const kept_labels = struct {
         found.clear();
         const lasts = found.seen.begin(.tree, node);
         const kept = found.outsideBytes();
-        const filled = fill(found, context.allocator, node);
+        const filled = if (form_associated.findLabels(context.allocator, &found.elements, node.instance())) |_| true else |_| false;
         if (context.memory) |memory| memory.add(found.outsideBytes() - kept);
         // What is not all of them is no answer to keep.
         if (!filled or !lasts) found.seen = .{};
         return found.elements.slice();
     }
 
-    fn fill(found: *live_collections.Found, allocator: std.mem.Allocator, node: *dom.NodeBase) bool {
-        const labels = form_associated.labelsOf(allocator, node.instance()) catch return false;
-        defer allocator.free(labels);
-        for (labels) |label| found.elements.append(allocator, &.{.to(label)}) catch return false;
-        return true;
-    }
-
     /// Debug: labels that are said to stand are those that a look finds now.
     fn check(node: *const dom.NodeBase, kept: []const live_collections.Link) void {
         const allocator = node.rareContext().allocator;
-        const labels = form_associated.labelsOf(allocator, node.instance()) catch return;
-        defer allocator.free(labels);
-        invariant.assert(labels.len == kept.len, @src());
-        for (labels, kept) |label, link| invariant.assert(label == link.instance, @src());
+        var now: live_collections.LinkList = .{};
+        defer now.deinit(allocator);
+        form_associated.findLabels(allocator, &now, node.instance()) catch return;
+        invariant.assert(now.len == kept.len, @src());
+        for (now.slice(), kept) |a, b| invariant.assert(a.instance == b.instance, @src());
     }
 };
 

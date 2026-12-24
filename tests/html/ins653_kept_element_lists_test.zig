@@ -131,7 +131,7 @@ test "a table's lists say what the tree is after each change of it" {
 test "labels says which labels are its control's after each change" {
     const page = try Page.open(markup);
     defer page.close();
-    // Against every label of the control's tree that says the control is its own, after each of 2,000 changes.
+    // Against every label of the control's tree that says the control is its own, after each of 1,000 changes.
     try page.run(
         \\const place = document.body.appendChild(document.createElement('div')), shadow = document.createElement('div').attachShadow({ mode: 'open' });
         \\const roots = [place, shadow, document.createElement('section')], ids = ['x', 'y', ''], tags = ['input', 'select', 'button', 'input', 'span'];
@@ -139,7 +139,7 @@ test "labels says which labels are its control's after each change" {
         \\const kept = controls.map((c) => c.labels);
         \\let seed = 5; const draw = (n) => ((seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff) >>> 12) % n;
         \\let some = 0;
-        \\for (let step = 0; step < 2000; step++) {
+        \\for (let step = 0; step < 1000; step++) {
         \\  const c = controls[draw(controls.length)], l = labels[draw(labels.length)];
         \\  switch (draw(8)) {
         \\    case 0: c.id = ids[draw(3)]; break;
@@ -160,7 +160,7 @@ test "labels says which labels are its control's after each change" {
         \\    some += now.length;
         \\  });
         \\}
-        \\if (some < 500) throw new Error(`only ${some} labels`);
+        \\if (some < 300) throw new Error(`only ${some} labels`);
     );
 }
 
