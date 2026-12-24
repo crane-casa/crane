@@ -225,6 +225,52 @@ test "the texts and the fragments a page dropped are freed in a loop" {
     try h.onFreshThread(goInALoop);
 }
 
+/// The page and its worker have a String of the same letters, each in an engine of its own on its own thread. What the worker sends is a String of the page's by
+/// the time that a text is made of it, and the worker, which has no node, has no block.
+fn aWorkersString() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const make =
+        \\globalThis.word = 'a word that both of them have'; globalThis.sent = ['a word of the page for its worker', word, '\u00e9 word with \u65e5\u672c in it'];
+        \\globalThis.texts = []; globalThis.received = 0; globalThis.failed = null;
+        \\(() => {
+        \\  const source = "const word = 'a word that both of them have'; onmessage = (e) => { for (let i = 0; i < 40; i++) { if ([word + i, word, e.data].join().length > 20) postMessage(i % 2 ? word : e.data); } };";
+        \\  const worker = new Worker(URL.createObjectURL(new Blob([source], { type: 'text/javascript' })));
+        \\  worker.onerror = () => { failed = 'the worker failed'; };
+        \\  worker.onmessage = (e) => { texts.push(document.createTextNode(e.data), document.createTextNode(word), document.createTextNode(e.data)); if (++received % 50 === 0) TestUtils.gc(); if (received === 120) worker.terminate(); };
+        \\  for (const s of sent) worker.postMessage(s);
+        \\})();
+    ;
+    const check =
+        \\(() => { const count = new Map(); for (let i = 0; i < texts.length; i += 3) { if (texts[i].data !== texts[i + 2].data || texts[i + 1].data !== word) return 'text ' + i + ': ' + texts[i].data; count.set(texts[i].data, (count.get(texts[i].data) ?? 0) + 1); }
+        \\  const said = sent.map((s) => count.get(s)).join(); return texts.length === 360 && said === '20,80,20' ? 'none' : texts.length + ' ' + said; })()
+    ;
+    const scope = runtime.BrowserScope.ofInstance((try page.node("document")).instance());
+    var held: usize = 0;
+    // The first round makes what stays.
+    for (0..2) |round| {
+        try page.run(make);
+        const deadline = give_up.Deadline.default();
+        while (true) {
+            _ = try page.browser.runEventLoopBlocking(20);
+            const said = try page.browser.current_context.?.evaluateScriptToString("failed ?? String(received)", testing.allocator);
+            defer testing.allocator.free(said);
+            if (std.mem.eql(u8, said, "120")) break;
+            if (!std.ascii.isDigit(said[0])) return error.TheWorkerFailed;
+            try deadline.check("the worker's 120 messages");
+        }
+        try expectNone(page, check);
+        try page.run("texts.length = 0;");
+        try settle(page);
+        if (round == 0) held = scope.dom_memory.held();
+    }
+    try testing.expectEqual(held, scope.dom_memory.held());
+}
+
+test "a text of a String that a worker sent has its bytes from the page's own" {
+    try h.onFreshThread(aWorkersString);
+}
+
 /// One Browser on its thread, with an allocator of its own that says what was left.
 const Side = struct {
     failure: ?anyerror = null,
