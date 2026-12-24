@@ -240,6 +240,7 @@ fn mutated(state: *DocumentState, node: *NodeBase, ids_may_move: bool) void {
     const in_use_tree = useHostOfRoot(node.getRoot()) != null;
     if (in_use_tree and !ids_may_move) return;
     for (state.entries.items) |entry| {
+        @import("work_counts.zig").add(.icons_asked);
         if (!entry.use.isLive()) continue;
         if (entry.target) |target| {
             if (target.isLive() and isInclusiveAncestor(target.instance, node)) {

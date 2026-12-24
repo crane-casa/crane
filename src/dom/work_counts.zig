@@ -40,6 +40,9 @@ pub const Counts = struct {
     dead_trees_read: u64 = 0,
     /// Elements that the walks for live lists came to (HTMLCollection.zig `Taken.came`).
     list_elements: u64 = 0,
+    /// `use` elements that a change of the tree or of an attribute was held against: whether it is in what they show, or moved an ID they name
+    /// (svg_use_shadow.zig).
+    icons_asked: u64 = 0,
     /// Children that a `childNodes` or a `children` list came to on its way to what it was asked for, or that a place among the siblings
     /// was counted by (child_index.zig, NodeBase.index).
     children_walked: u64 = 0,
