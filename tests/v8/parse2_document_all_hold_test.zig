@@ -154,17 +154,41 @@ test "parse2 document.all: a document keeps what script put on its collection" {
 
 const NativeRead = struct {
     document: *runtime.Instance,
+    which: Which,
     failure: ?anyerror = null,
+
+    /// `document.all`, and the objects that a document keeps by itself for as long as it lives (dom.same_object KeptChild).
+    const Which = enum { all, styleSheets, fonts, selection };
 
     fn steps(data: ?*anyopaque) void {
         const self: *NativeRead = @ptrCast(@alignCast(data.?));
-        _ = interfaces.Document.get_all(self.document) catch |err| {
+        self.read() catch |err| {
             self.failure = err;
         };
+    }
+
+    fn read(self: *NativeRead) !void {
+        switch (self.which) {
+            .all => _ = try interfaces.Document.get_all(self.document),
+            .styleSheets => _ = try interfaces.Document.get_styleSheets(self.document),
+            .fonts => _ = try interfaces.Document.get_fonts(self.document),
+            .selection => _ = try interfaces.Document.call_getSelection(self.document),
+        }
     }
 };
 
 test "parse2 document.all: a native read on a document that no script has seen keeps nothing" {
+    try expectNothingKept(.all);
+}
+
+test "parse2 document.all: nor does one of the other objects that a document hands out" {
+    inline for (.{ .styleSheets, .fonts, .selection }) |which| {
+        errdefer std.debug.print("of {s}\n", .{@tagName(which)});
+        try expectNothingKept(which);
+    }
+}
+
+fn expectNothingKept(which: NativeRead.Which) !void {
     var leaked_heap_blocks: usize = 0;
     {
         const page = try Page.open(&leaked_heap_blocks);
@@ -172,7 +196,7 @@ test "parse2 document.all: a native read on a document that no script has seen k
         // The document of a template's contents, which script has not asked for.
         const make = "globalThis.d = " ++ kinds[0] ++ "; d.body.innerHTML = '<template id=t><b></b></template>'; 'made'";
         try page.expect(make, "made");
-        try page.expect("void d.getElementById('t').content.ownerDocument.all.length; globalThis.d = null; 'dropped'", "dropped");
+        try page.expect("(({ all, styleSheets, fonts }) => void [all.length, styleSheets.length, fonts.size])(d.getElementById('t').content.ownerDocument); void d.getElementById('t').content.ownerDocument.getSelection(); globalThis.d = null; 'dropped'", "dropped");
         try page.collect();
         const before = page.live();
         for ([_]bool{ false, true }) |read| {
@@ -181,7 +205,7 @@ test "parse2 document.all: a native read on a document that no script has seen k
             const template = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned("t"))) orelse return error.NoElement;
             const inert = (try interfaces.Node.get_ownerDocument(try interfaces.HTMLTemplateElement.get_content(template))) orelse return error.NoDocument;
             try testing.expect(!protocol.hasWrapper(inert));
-            var native: NativeRead = .{ .document = inert };
+            var native: NativeRead = .{ .document = inert, .which = which };
             if (read) for (0..3) |_| {
                 try protocol.runInRealm(page.realm, NativeRead.steps, &native);
                 try testing.expectEqual(@as(?anyerror, null), native.failure);

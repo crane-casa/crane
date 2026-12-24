@@ -240,7 +240,9 @@ const owners = owners: {
     var count: usize = 0;
     for (all) |name| {
         const Interface = @field(interfaces, name);
+        // hasdecl: Interface is a generated interface; codegen writes Meta as `pub const`.
         if (@TypeOf(Interface) != type or @typeInfo(Interface) != .@"struct" or !@hasDecl(Interface, "Meta")) continue;
+        // hasdecl: the same; codegen writes Meta.same_object_attributes, a `pub const`, where there are any.
         if (!@hasDecl(Interface.Meta, "same_object_attributes") or Interface.Meta.same_object_attributes.len == 0) continue;
         if (!isElement(Interface) and !std.mem.startsWith(u8, name, "SVG")) continue;
         names[count] = name;
@@ -252,6 +254,7 @@ const owners = owners: {
 
 fn isElement(comptime Interface: type) bool {
     if (Interface == interfaces.Element) return true;
+    // hasdecl: Interface is a generated interface; codegen writes Meta.ParentInterface, a `pub const`, where it has a parent.
     return @hasDecl(Interface.Meta, "ParentInterface") and isElement(Interface.Meta.ParentInterface);
 }
 
@@ -320,7 +323,8 @@ const svg_tags = "a animate animateMotion animateTransform circle clipPath defs 
     "feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge " ++
     "feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence filter foreignObject g image line linearGradient marker " ++
     "mask metadata mpath path pattern polygon polyline radialGradient rect script set stop style svg switch symbol text textPath title tspan use view";
-const html_tags = "a area button datalist div fieldset form iframe input link map meter output progress script select style table tbody textarea tr video audio";
+const html_tags = "a area button canvas datalist details dialog div embed fieldset form iframe img input label link map meter object output progress script select slot source " ++
+    "style table tbody td template textarea tfoot thead tr track video audio";
 
 /// A document of its own, which script keeps as `d`: one of each of `html`, and an svg element with one of each of `svg`, in a
 /// copy that no script has seen but for the element around all of them.
@@ -364,24 +368,68 @@ fn unwrappedElements(page: Page, buffer: []*runtime.Instance) ![]*runtime.Instan
     return buffer[0..count];
 }
 
-/// What the page keeps, beyond `before`, when the document of `svg` and `html` has gone, whose elements `sweep` read.
-fn keptOf(page: Page, sweep: *Sweep, svg: []const u8, html: []const u8, before: usize) !i64 {
-    var buffer: [256]*runtime.Instance = undefined;
-    try fill(page, svg, html);
-    const elements = try unwrappedElements(page, &buffer);
-    var made: usize = 1;
-    inline for (.{ svg, html }) |tags| {
-        var each = std.mem.tokenizeScalar(u8, tags, ' ');
-        while (each.next()) |_| made += 1;
+/// How many platform objects of each interface the page has.
+const Census = struct {
+    counts: std.StringArrayHashMapUnmanaged(i64) = .empty,
+
+    /// When a collection frees nothing more: what is only garbage goes in some of them, a large tree in more than a small one.
+    fn of(page: Page) !Census {
+        var live = page.live();
+        while (true) {
+            try page.collect();
+            const left = page.live();
+            if (left == live) break;
+            live = left;
+        }
+        var self: Census = .{};
+        errdefer self.deinit();
+        var each = page.scope.slab.iterateLive();
+        while (each.next()) |instance| (try self.counts.getOrPutValue(testing.allocator, instance.vtable.name, 0)).value_ptr.* += 1;
+        return self;
     }
-    try testing.expectEqual(made, elements.len);
-    // Of one element alone: not of the svg element around it.
-    sweep.elements = if (made == 2) elements[1..] else elements;
-    try protocol.runInRealm(page.realm, Sweep.steps, sweep);
-    if (sweep.failure) |err| return err;
-    try page.expect("globalThis.d = null; 'dropped'", "dropped");
-    try page.collect();
-    return @as(i64, @intCast(page.live())) - @as(i64, @intCast(before));
+
+    fn deinit(self: *Census) void {
+        self.counts.deinit(testing.allocator);
+    }
+
+    /// How many more there are than in `before`; which, where some are.
+    fn more(self: *const Census, before: *const Census, what: []const u8) i64 {
+        var total: i64 = 0;
+        for (self.counts.keys(), self.counts.values()) |name, count| total += count - (before.counts.get(name) orelse 0);
+        if (total == 0) return 0;
+        std.debug.print("{s}: {d} objects kept:", .{ what, total });
+        for (self.counts.keys(), self.counts.values()) |name, count| {
+            const new = count - (before.counts.get(name) orelse 0);
+            if (new != 0) std.debug.print(" {d} {s}", .{ new, name });
+        }
+        std.debug.print("\n", .{});
+        return total;
+    }
+};
+
+/// `sweep` run over the elements of a document of `svg` and `html`, which is dropped then: what the page keeps of it.
+fn keptOf(page: Page, sweep: *Sweep, svg: []const u8, html: []const u8, what: []const u8) !i64 {
+    var before: Census = try .of(page);
+    defer before.deinit();
+    {
+        var buffer: [256]*runtime.Instance = undefined;
+        try fill(page, svg, html);
+        const elements = try unwrappedElements(page, &buffer);
+        var made: usize = 1;
+        inline for (.{ svg, html }) |tags| {
+            var each = std.mem.tokenizeScalar(u8, tags, ' ');
+            while (each.next()) |_| made += 1;
+        }
+        try testing.expectEqual(made, elements.len);
+        // Of one element alone: not of the svg element around it.
+        sweep.elements = if (made == 2) elements[1..] else elements;
+        try protocol.runInRealm(page.realm, Sweep.steps, sweep);
+        if (sweep.failure) |err| return err;
+        try page.expect("globalThis.d = null; 'dropped'", "dropped");
+    }
+    var after: Census = try .of(page);
+    defer after.deinit();
+    return after.more(&before, what);
 }
 
 /// Which elements' `only`th attribute keeps its document.
@@ -390,8 +438,7 @@ fn nameKeepers(page: Page, only: usize) !void {
         var each = std.mem.tokenizeScalar(u8, tags, ' ');
         while (each.next()) |tag| {
             var sweep: Sweep = .{ .elements = &.{}, .only = only };
-            const kept = try keptOf(page, &sweep, if (svg) tag else "", if (svg) "" else tag, page.live());
-            if (kept != 0) std.debug.print("  {s} of <{s}>: {d} objects kept\n", .{ sweep.name, tag, kept });
+            if (try keptOf(page, &sweep, if (svg) tag else "", if (svg) "" else tag, tag) != 0) std.debug.print("  by {s}\n", .{sweep.name});
         }
     }
 }
@@ -405,24 +452,22 @@ test "leak1 (#282): each [SameObject] attribute of each element read natively on
         for (0..2) |_| {
             try fill(page, svg_tags, html_tags);
             try page.expect("for (const e of d.querySelectorAll('*')) for (const name in e) try { void e[name] } catch {} globalThis.d = null; 'dropped'", "dropped");
-            try page.collect();
         }
-        const before = page.live();
         var read: usize = 0;
-        var failed: usize = 0;
         var only: usize = 0;
+        var failed: std.ArrayList(usize) = .empty;
+        defer failed.deinit(testing.allocator);
         while (true) : (only += 1) {
             var sweep: Sweep = .{ .elements = &.{}, .only = only };
-            const kept = try keptOf(page, &sweep, svg_tags, html_tags, before);
+            const kept = try keptOf(page, &sweep, svg_tags, html_tags, "all elements");
             if (sweep.count == 0) break;
             read += sweep.count;
-            if (kept == 0) continue;
-            failed += 1;
-            // The first ones by name: a keeper is one of an attribute's kind, and there are 250.
-            if (failed <= 3) try nameKeepers(page, only);
+            if (kept != 0) try failed.append(testing.allocator, only);
         }
-        std.debug.print("{d} native reads of [SameObject] attributes, {d} each of an element at the most; {d} of these rounds kept something\n", .{ read, only, failed });
-        try testing.expectEqual(@as(usize, 0), failed);
+        std.debug.print("{d} native reads of [SameObject] attributes, {d} each of an element at the most; {d} of these rounds kept something\n", .{ read, only, failed.items.len });
+        // By name, after all that is said on the way: those of the last few rounds.
+        for (failed.items[failed.items.len -| 3..]) |round| try nameKeepers(page, round);
+        try testing.expectEqual(@as(usize, 0), failed.items.len);
         // Each element has some: the class name of an SVG one, the class list and the data set of any.
         try testing.expect(read > 800);
     }
