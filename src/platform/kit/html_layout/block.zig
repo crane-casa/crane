@@ -1021,8 +1021,22 @@ pub fn layoutOutOfFlow(ctx: *Context, child: Index, parent: Index, available: Av
     switch (c.out_of_flow) {
         .no => {},
         .float_left, .float_right => try placeFloat(ctx, child, available, static_y),
-        .absolute, .fixed, .fixed_held => try recordStatic(ctx, child, .{ .origin_box = parent, .x = 0, .y = static_y }),
+        .absolute, .fixed, .fixed_held => {
+            // An inline box's place is the one of a line with nothing else on
+            // it, but that a flex or grid container has none (APPROXIMATION:
+            // nor does it align its positioned children: CSS Flexbox 4.1).
+            const box = tree.get(parent);
+            const on_a_line = c.style.display.was_inline and box.style.display.inner != .flex and box.style.display.inner != .grid;
+            const x = if (on_a_line) inline_layout.aloneOnLine(box.style, available, static_y) else startSide(box.style, available.width);
+            try recordStatic(ctx, child, .{ .origin_box = parent, .x = x, .y = static_y, .from_right = box.style.direction == .rtl });
+        },
     }
+}
+
+/// The side that the blocks and the lines of a block container of `style`
+/// begin at, from the left one of its content box, which is `width` wide.
+pub fn startSide(style: *const LayoutStyle, width: f64) f64 {
+    return if (style.direction == .rtl) width else 0;
 }
 
 /// A float met at `static_y` of its containing block's content box (whose
@@ -1269,8 +1283,8 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const fills_width = across and fills and style.width.kind == .auto and
         (style.aspect_ratio <= 0 or style_mod.isAuto(style.height, cb.height));
     const by_ratio = style.aspect_ratio > 0 and (fills_width or !style_mod.isAuto(style.width, cb.width));
-    const from_static = inset_left == null and inset_right == null and cb.direction == .ltr;
-    const room = if (from_static) @max(0, leaves_width - (static_x - cb.x)) else leaves_width;
+    const from_static = inset_left == null and inset_right == null;
+    const room = if (!from_static) leaves_width else @max(0, if (static.from_right) static_x - cb.x else cb.width - (static_x - cb.x));
     if (from_static and room != static.room) {
         // The layout cache does not know of it.
         static.room = room;
@@ -1315,7 +1329,7 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     // Over-constrained across: the end inset is ignored, by the direction of
     // the containing block; down, the bottom one.
     const from_right = inset_right != null and (inset_left == null or cb.direction == .rtl);
-    const x = if (from_right) cb.x + cb.width - inset_right.? - placed.width - placed.margin[right] else if (inset_left) |l| cb.x + l + placed.margin[left] else static_x + placed.margin[left];
+    const x = if (from_right) cb.x + cb.width - inset_right.? - placed.width - placed.margin[right] else if (inset_left) |l| cb.x + l + placed.margin[left] else if (static.from_right) static_x - placed.margin[right] - placed.width else static_x + placed.margin[left];
     const y = if (inset_top) |t| cb.y + t + placed.margin[top] else if (inset_bottom) |b| cb.y + cb.height - b - placed.height - placed.margin[bottom] else static_y + placed.margin[top];
     // Kept relative to its frame, as every box.
     const frame_x, const frame_y = tree.flowOrigin(index);

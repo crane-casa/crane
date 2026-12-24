@@ -393,6 +393,11 @@ pub const Static = struct {
     origin_box: Index,
     x: f64,
     y: f64,
+    /// `x` is the right margin edge's: `origin_box` is right-to-left, so that
+    /// its blocks and its lines begin at that side ("if the 'direction' property
+    /// of the element establishing the static-position containing block is
+    /// 'ltr' set 'left' to the static position ... otherwise, set 'right'").
+    from_right: bool = false,
     /// The width that its contents were offered where it was placed last
     /// (block.Placing.room), which its own style and its containing block do
     /// not say: it has no inset across, and stands where it was met.

@@ -2654,3 +2654,35 @@ test "an absolutely positioned box that was a block's stands under what its line
         try expectRect(.{ .x = x, .y = top, .width = 5, .height = 5 }, try f.rect(place[1]));
     }
 }
+
+test "an absolutely positioned box without insets stands from the right in a right-to-left block, and one that was inline where text-align leaves an empty line (CSS 2 10.3.7)" {
+    for ([_]platform.LayoutStyle.Direction{ .ltr, .rtl }) |direction| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var out = sized(test_tree.block(), 20, 5);
+        out.position = .absolute;
+        var was_inline = out;
+        was_inline.display.was_inline = true;
+        var around = sized(test_tree.block(), 200, 50);
+        around.direction = direction;
+        const block_in = try f.tree.element(try f.tree.element(body, "div", around), "u", out);
+        const words = try f.tree.element(body, "div", around);
+        _ = try f.tree.text(words, "XXX");
+        const after = try f.tree.element(words, "u", was_inline);
+        // Beside a float, in the middle, after the indent.
+        around.text_align = .center;
+        around.text_indent = LayoutLength.fixed(10);
+        const middle = try f.tree.element(body, "div", around);
+        var float = sized(test_tree.block(), 50, 20);
+        float.float = .left;
+        _ = try f.tree.element(middle, "i", float);
+        const alone = try f.tree.element(middle, "u", was_inline);
+        f.start();
+        const ltr = direction == .ltr;
+        try expectRect(.{ .x = if (ltr) 0 else 180, .y = 0, .width = 20, .height = 5 }, try f.rect(block_in));
+        try expectRect(.{ .x = if (ltr) 30 else 150, .y = 50, .width = 20, .height = 5 }, try f.rect(after));
+        // The line is 150 wide, from 50 on: 10 of it for the indent, and half of the rest.
+        try expectRect(.{ .x = if (ltr) 130 else 100, .y = 100, .width = 20, .height = 5 }, try f.rect(alone));
+    }
+}

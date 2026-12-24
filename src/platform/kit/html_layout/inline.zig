@@ -360,7 +360,7 @@ noinline fn inLines(collector: *const Collector, index: Index, top_separated: bo
         .parent_top = parent_top,
     };
     try breaker.breakLines(pieces, &lines, style_mod.resolveOr(container.style.text_indent, breaker.width, 0));
-    for (lines.items) |*line| try place(ctx, index, pieces, line);
+    for (lines.items) |*line| try place(ctx, index, breaker.width, pieces, line);
     try collectFragments(ctx, scratch, index, pieces, lines.items);
     if (collector.has_block) breaker.result.flow = breaker.stack.finish();
     return breaker.result;
@@ -487,12 +487,7 @@ const Breaker = struct {
     /// The band of a line whose top is `y` below the container's content
     /// box's top: its left edge and right edge, from that content box.
     fn band(self: *const Breaker, y: f64) struct { f64, f64 } {
-        const floats = self.available.floats orelse return .{ 0, self.width };
-        if (floats.count == 0) return .{ 0, self.width };
-        const x0 = self.available.bfc_x;
-        const y0 = self.available.bfc_y + y;
-        const l, const r = floats.band(y0, y0 + @max(self.line_estimate, 1), x0, x0 + self.width);
-        return .{ l - x0, @max(l - x0, r - x0) };
+        return bandAt(self.available, self.width, self.line_estimate, y);
     }
 
     /// Where the line after `piece`, which ends a line, starts at the
@@ -875,28 +870,59 @@ fn shows(tree: *const Tree, p: *const Piece) bool {
     };
 }
 
+/// The room beside the floats for a line `height` high at `y` in a container
+/// `width` wide, from its content box: left and right edge.
+fn bandAt(available: block.Available, width: f64, height: f64, y: f64) struct { f64, f64 } {
+    const floats = available.floats orelse return .{ 0, width };
+    if (floats.count == 0) return .{ 0, width };
+    const x0 = available.bfc_x;
+    const y0 = available.bfc_y + y;
+    const l, const r = floats.band(y0, y0 + @max(height, 1), x0, x0 + width);
+    return .{ l - x0, @max(l - x0, r - x0) };
+}
+
+/// Where an inline box is, from the content box of its block container of
+/// `style`, that is alone on a line at `y`: beside the floats, after the indent,
+/// where `text-align` has a line of no width. A box of no size, it is the static
+/// position of a positioned one: its left edge, or its right one in a
+/// right-to-left container.
+pub fn aloneOnLine(style: *const LayoutStyle, available: block.Available, y: f64) f64 {
+    const band_left, const band_right = bandAt(available, available.width, style_mod.lineHeight(style, Font.of(style)), y);
+    const indent = style_mod.resolveOr(style.text_indent, available.width, 0);
+    const at = band_left + aligned(style, band_right - band_left - indent);
+    return if (style.direction == .rtl) at else at + indent;
+}
+
+/// How far to the right `text-align` moves what is on a line of a container of
+/// `style` that has `slack` left.
+fn aligned(style: *const LayoutStyle, slack: f64) f64 {
+    const rtl = style.direction == .rtl;
+    // Contents too long for the line "are start-aligned: any content that
+    // doesn't fit overflows the line box's end edge" (CSS Text 3 6.1).
+    if (slack < 0) return if (rtl) slack else 0;
+    return switch (style.text_align) {
+        .right => slack,
+        .center => slack / 2,
+        .end => if (rtl) 0 else slack,
+        .start, .match_parent, .justify => if (rtl) slack else 0,
+        .left => 0,
+    };
+}
+
 /// Whether inline box `b` has a margin, a border or a padding on `side`.
 fn hasEdge(b: *const Box, side: usize) bool {
     return b.margin[side] != 0 or b.border()[side] != 0 or b.padding[side] != 0;
 }
 
-/// Positions on `line`: x by text-align, each piece's line, atomic boxes'
-/// positions.
-fn place(ctx: *block.Context, index: Index, pieces: []Piece, line: *const Line) Allocator.Error!void {
+/// Positions on `line` of block container `index`, which is `width` wide: x by
+/// text-align, each piece's line, atomic boxes' positions.
+fn place(ctx: *block.Context, index: Index, width: f64, pieces: []Piece, line: *const Line) Allocator.Error!void {
     // `Breaker.placeBlock` put the block there: `text-align` does not move it.
     if (line.block) return;
     const tree = ctx.tree;
     const container = tree.get(index);
-    const slack = line.room - (line.width - line.left);
-    // Contents too long for the line "are start-aligned: any content that
-    // doesn't fit overflows the line box's end edge" (CSS Text 3 6.1).
-    const shift: f64 = if (slack < 0) (if (container.style.direction == .rtl) slack else 0) else switch (container.style.text_align) {
-        .right => slack,
-        .center => slack / 2,
-        .end => if (container.style.direction == .ltr) slack else 0,
-        .start, .match_parent, .justify => if (container.style.direction == .rtl) slack else 0,
-        .left => 0,
-    };
+    const shift = aligned(container.style, line.room - (line.width - line.left));
+    const rtl = container.style.direction == .rtl;
     // Whether something shows on the line before piece `asked`.
     var shown = false;
     var asked = line.start;
@@ -917,10 +943,13 @@ fn place(ctx: *block.Context, index: Index, pieces: []Piece, line: *const Line) 
                     // (CSS 2 10.3.7, 10.6.4): an inline one here on the line, a
                     // block's under what the line has before it, at the left.
                     .absolute, .fixed, .fixed_held => if (o.style.display.was_inline) {
-                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top });
+                        // What the line has before it is at its right in a
+                        // right-to-left one.
+                        const x = if (rtl) line.left + line.width + 2 * shift - p.x else p.x;
+                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = x, .y = line.top, .from_right = rtl });
                     } else {
                         while (!shown and asked < i) : (asked += 1) shown = shows(tree, &pieces[asked]);
-                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = 0, .y = if (shown) line.top + line.height else line.top });
+                        try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = block.startSide(container.style, width), .y = if (shown) line.top + line.height else line.top, .from_right = rtl });
                     },
                     // Placed as the lines were built (Breaker).
                     .float_left, .float_right => {},
