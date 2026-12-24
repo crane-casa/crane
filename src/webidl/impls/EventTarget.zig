@@ -699,7 +699,13 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     if (comptime !runtime.newIsZeroed(InternalState, &.{"first"})) @compileError("a new EventTarget's state is not zeros any more: write what differs");
     const internal = Own.createFor(StateType, instance);
     if (comptime builtin.mode == .debug) invariant.assert(std.mem.allEqual(u8, std.mem.asBytes(internal), 0), @src());
+    if (comptime @hasField(@TypeOf(args), "tells_of_its_listeners")) internal.listeners.watch();
 }
+
+/// What a target that is no node may be made with. `tells_of_its_listeners`
+/// (void): its owner hears of every change of its event listener list from the
+/// first, as after dom.event_listener_changes.watch.
+pub const construction_args = [_][]const u8{"tells_of_its_listeners"};
 
 /// Whether `StateType` - the State of the interface being made - is of a
 /// chain whose root leaves EventTarget's State out (`absent_base`): a
