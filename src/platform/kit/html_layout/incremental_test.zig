@@ -2524,6 +2524,10 @@ test "fuzz (version 16): the same boxes with sizes, margins, paddings, insets an
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 16);
 }
 
+test "a fuzz round that once had no end (version 17): a word whose float's bottom, less its block's top and plus it again, is a little above that bottom (GitHub #1126)" {
+    try fuzzRound(0x63ca2ed83acd8b6f, 17);
+}
+
 test "fuzz (version 17): boxes in the top layer and their backdrops, in and around boxes that clip, scroll, hold and are fixed, in one order and another: they are where a whole layout has them, and above what it has them above (GitHub #1048)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x1048);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 17);
