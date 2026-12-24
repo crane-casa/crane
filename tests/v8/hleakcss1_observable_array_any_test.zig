@@ -106,7 +106,7 @@ fn withArray(comptime body: fn (agent: *protocol.Agent, isolate: *ffi.Isolate, r
                 ffi.v8_Context_Enter(context);
                 defer ffi.v8_Context_Exit(context);
                 // ENGINE-OWNED: never released here.
-                const array = try protocol.createObservableArray(realm, .{});
+                const array = protocol.observableArrayValue(try protocol.createObservableArray(realm, .{}));
                 try expose(realm, "kept", array);
             }
             try body(agent, isolate, realm);

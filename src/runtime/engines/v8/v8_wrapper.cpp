@@ -23694,20 +23694,6 @@ void* v8_ObservableArray_State(const FunctionCallbackInfo<Value>* info) {
     return info->This()->GetAlignedPointerFromInternalField(info->GetIsolate(), kObservableArrayState, kCraneEmbedderDataTag);
 }
 
-/// The state of the array whose Proxy `proxy` is: its handler's. Null for
-/// anything else - a Proxy that a page made, whatever its handler has.
-void* v8_ObservableArray_StateOfProxy(Global<Value>* proxy) {
-    Isolate* isolate = Isolate::GetCurrent();
-    IsolateData* record = isolateData(isolate);
-    if (!record || record->observable_array_handler.IsEmpty() || !proxy || proxy->IsEmpty()) return nullptr;
-    HandleScope handle_scope(isolate);
-    Local<Value> local = proxy->Get(isolate);
-    if (!local->IsProxy()) return nullptr;
-    Local<Value> handler = local.As<Proxy>()->GetHandler();
-    if (!record->observable_array_handler.Get(isolate)->HasInstance(handler)) return nullptr;
-    return handler.As<Object>()->GetAlignedPointerFromInternalField(isolate, kObservableArrayState, kCraneEmbedderDataTag);
-}
-
 /// What argument `arg` of a trap is as a key: 2 "length", 1 an array index
 /// (WebIDL 3.9.7; the index in `index`), 0 anything else - a Symbol, any
 /// other String, no argument. No handle.

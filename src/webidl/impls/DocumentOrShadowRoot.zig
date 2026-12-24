@@ -62,6 +62,11 @@ pub fn get_adoptedStyleSheets(instance: *runtime.Instance) anyerror!runtime.JSVa
     return dom.style.adopted.get(instance);
 }
 
+/// `adoptedStyleSheets` of a root whose array is made: the engine's own hold of it.
+pub fn direct_adoptedStyleSheets(root: *const dom.NodeBase) error{AskGeneric}!runtime.JSValue {
+    return dom.style.adopted.made(root.instance()) orelse error.AskGeneric;
+}
+
 /// Setter for adoptedStyleSheets (CSSOM §6.4.3).
 pub fn set_adoptedStyleSheets(instance: *runtime.Instance, value: runtime.JSValue) anyerror!void {
     try ensureInitialized(instance);

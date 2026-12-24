@@ -6122,9 +6122,6 @@ pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, trap
 /// The state of the array whose trap this is (its handler's, the this
 /// value); null once forgotten. No handle.
 pub extern fn v8_ObservableArray_State(info: *const FunctionCallbackInfo) ?*anyopaque;
-/// The state of the array whose Proxy `proxy` is (its handler's); null for
-/// anything else. No handle.
-pub extern fn v8_ObservableArray_StateOfProxy(proxy: *Value) ?*anyopaque;
 /// The array of `handler`, a handle that may be empty, has no state from here
 /// on. V8 API: never from a first-pass weak callback.
 pub extern fn v8_ObservableArray_Forget(handler: *Object) void;

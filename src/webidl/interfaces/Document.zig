@@ -2741,6 +2741,7 @@ pub const Document = struct {
     pub const direct_defaultView = DocumentImpl.direct_defaultView;
     pub const direct_hidden = DocumentImpl.direct_hidden;
     pub const direct_visibilityState = DocumentImpl.direct_visibilityState;
+    pub const direct_adoptedStyleSheets = mixins.DocumentOrShadowRoot.direct_adoptedStyleSheets;
     pub const direct_activeElement = mixins.DocumentOrShadowRoot.direct_activeElement;
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;

@@ -20,10 +20,17 @@ const inspector_probes = @import("../inspector_probes.zig");
 const SheetRecord = sheet_mod.SheetRecord;
 
 /// The records of a DocumentOrShadowRoot's adoptedStyleSheets, in order,
-/// each held. Its owner's state embeds it.
+/// each held, and the array's name. Its owner's state embeds it.
 pub const AdoptedSheets = struct {
     allocator: std.mem.Allocator,
     records: std.ArrayList(*SheetRecord) = .empty,
+    /// The array, once its getter or setter ran. BORROWED: the owner's wrapper
+    /// has the edge that keeps it alive (`slot`), and this is forgotten with the
+    /// array (`collected`). It was looked up by that edge at each read and each
+    /// set, 1,300 instructions (GitHub #678). A TreeScope of Blink's and of
+    /// WebKit's has its array in a member (adopted_style_sheets_,
+    /// m_adoptedStyleSheets), whose list both of them keep natively.
+    array: ?*engine.ObservableArray = null,
 
     pub fn init(allocator: std.mem.Allocator) AdoptedSheets {
         return .{ .allocator = allocator };
@@ -68,18 +75,18 @@ pub const AdoptedSheets = struct {
 /// keeps no second list for CDP's DOM agents. BORROWED until script next
 /// runs (engine.observableArrayItems).
 pub fn sheetsOf(owner: *runtime.Instance, allocator: std.mem.Allocator, out: *std.ArrayList(*runtime.Instance)) !void {
-    const held = engine.tracedValue(owner, slot) orelse return;
-    defer held.release();
-    try engine.observableArrayItems(held.value, allocator, out);
+    try engine.observableArrayItems(existing(owner) orelse return, allocator, out);
 }
 
 /// Whether `owner`'s adoptedStyleSheets array was made (its getter or
 /// setter ran): Blink's TreeScope::AdoptedStyleSheets() is non-null, and
 /// CDP's DOM.Node lists the sheets, none included.
 pub fn arrayExists(owner: *runtime.Instance) bool {
-    const held = engine.tracedValue(owner, slot) orelse return false;
-    held.release();
-    return true;
+    return existing(owner) != null;
+}
+
+fn existing(owner: *runtime.Instance) ?*engine.ObservableArray {
+    return (hooks.adoptedSheetsOf(owner) orelse return null).array;
 }
 
 /// The array's element type: a CSSStyleSheet (every StyleSheet object is
@@ -102,8 +109,10 @@ fn nodeDocumentOf(owner: *runtime.Instance) ?*runtime.Instance {
 fn setIndexedValue(owner: *runtime.Instance, index: usize, value: *runtime.Instance) anyerror!void {
     _ = index;
     const record = hooks.sheetRecordOf(value) orelse return error.TypeError;
-    const document = nodeDocumentOf(owner);
-    if (!record.constructed or record.constructorDocument() == null or record.constructorDocument() != document) return error.NotAllowedError;
+    if (!record.constructed) return error.NotAllowedError;
+    const document = record.constructorDocument() orelse return error.NotAllowedError;
+    // A Document is its own node document.
+    if (document != owner and document != nodeDocumentOf(owner)) return error.NotAllowedError;
 }
 
 /// The backing list changed: the owner's view follows, and its document's
@@ -129,9 +138,16 @@ fn changed(owner: *runtime.Instance, values: []const *runtime.Instance) void {
     e.sheetsChanged(document);
 }
 
+/// The array is gone, and its name with it. Inside a collection: `owner` alone
+/// is read.
+fn collected(owner: *runtime.Instance) void {
+    if (hooks.adoptedSheetsOf(owner)) |adopted| adopted.array = null;
+}
+
 pub const array_hooks: engine.ObservableArrayHooks = .{
     .set_indexed_value = &setIndexedValue,
     .changed = &changed,
+    .collected = &collected,
 };
 
 /// The options a DocumentOrShadowRoot `owner` makes its adoptedStyleSheets
@@ -140,37 +156,41 @@ pub fn arrayOptions(owner: *runtime.Instance) engine.ObservableArrayOptions {
     return .{ .element = .{ .platform_object = &isStyleSheet }, .hooks = &array_hooks, .owner = owner };
 }
 
-/// The traced slot the owner keeps its array in ([SameObject]).
+/// The traced slot of the owner's wrapper that keeps its array alive
+/// ([SameObject]).
 pub const slot: engine.TracedSlot = .{ .name = "adoptedStyleSheets" };
 
-/// adoptedStyleSheets' getter for `owner`: its array, made on first read
-/// and kept as long as the owner's wrapper (engine.traceValue). OWNED: a
-/// hold of the caller's own.
-pub fn array(owner: *runtime.Instance) !engine.Owned {
-    if (engine.tracedValue(owner, slot)) |held| return held;
-    const made = try engine.createObservableArray(owner.ctx, arrayOptions(owner));
-    try engine.traceValueChecked(owner, made, slot);
-    return engine.retainValue(owner.ctx, made);
+/// `owner`'s array, made when it is first asked for and kept as long as the
+/// owner's wrapper (engine.traceValue).
+fn array(owner: *runtime.Instance) !*engine.ObservableArray {
+    const adopted = hooks.adoptedSheetsOf(owner) orelse return error.InvalidStateError;
+    if (adopted.array) |there| return there;
+    const new = try engine.createObservableArray(owner.ctx, arrayOptions(owner));
+    try engine.traceValueChecked(owner, engine.observableArrayValue(new), slot);
+    adopted.array = new;
+    return new;
 }
 
-/// The getter's answer, for the binding.
+/// adoptedStyleSheets' getter for `owner`, for the binding. OWNED: a hold of
+/// the caller's own.
 pub fn get(owner: *runtime.Instance) !runtime.JSValue {
-    return (try array(owner)).take();
+    return (try engine.retainValue(owner.ctx, engine.observableArrayValue(try array(owner)))).take();
+}
+
+/// The same of an owner whose array is made, BORROWED; null for any other.
+pub fn made(owner: *runtime.Instance) ?runtime.JSValue {
+    return engine.observableArrayValue(existing(owner) orelse return null);
 }
 
 /// adoptedStyleSheets' setter for `owner`: WebIDL's, for an observable array
 /// attribute.
 pub fn set(owner: *runtime.Instance, value: runtime.JSValue) !void {
-    const held = try array(owner);
-    defer held.release();
-    try engine.assignObservableArray(held.value, engine.currentRealm() orelse owner.ctx, value);
+    try engine.assignObservableArray(try array(owner), value);
 }
 
 /// Clear an already-created adoptedStyleSheets array at cross-document
 /// adoption. Its identity and changed hook remain the existing ones; this
 /// never runs the getter and cannot manufacture an array.
 pub fn clearExisting(owner: *runtime.Instance) void {
-    const held = engine.tracedValue(owner, slot) orelse return;
-    defer held.release();
-    engine.replaceObservableArrayItems(held.value, &.{}) catch {};
+    engine.replaceObservableArrayItems(existing(owner) orelse return, &.{}) catch {};
 }

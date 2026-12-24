@@ -363,7 +363,7 @@ pub const entries = [_]Entry{
     // What a page asks of its window, its document, its history and its clock.
     of("Window", &.{ "name", "innerWidth", "innerHeight", "outerWidth", "outerHeight", "screenX", "screenY", "screenLeft", "screenTop", "scrollX", "scrollY", "pageXOffset", "pageYOffset", "devicePixelRatio", "location", "parent", "top", "length", "history", "navigation", "customElements", "event", "getSelection" }) ++
     of("Document", &.{ "URL", "documentURI", "compatMode", "characterSet", "charset", "inputEncoding", "contentType", "referrer", "readyState", "title", "hidden", "visibilityState", "hasFocus", "defaultView", "getSelection" }) ++
-    of("DocumentOrShadowRoot", &.{"activeElement"}) ++
+    of("DocumentOrShadowRoot", &.{ "activeElement", "adoptedStyleSheets" }) ++
     of("History", &.{ "length", "state" }) ++
     of("Performance", &.{ "now", "timeOrigin" }) ++
     of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{ "encode", "encodeInto" }) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++

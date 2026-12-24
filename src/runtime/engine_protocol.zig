@@ -4245,7 +4245,20 @@ pub const ObservableArrayHooks = struct {
     set_indexed_value: ?*const fn (owner: *Instance, index: usize, value: *Instance) anyerror!void = null,
     delete_indexed_value: ?*const fn (owner: *Instance, index: usize, value: *Instance) void = null,
     changed: ?*const fn (owner: *Instance, values: []const *Instance) void = null,
+    /// The array is gone: the collector found that nothing it traces has it.
+    /// Told once, INSIDE the collection, of an owner that is there: the owner
+    /// forgets the array's name and does no more - no engine operation, no
+    /// memory asked for, no object read but the owner. An agent's end, which
+    /// takes the owners with it, tells nobody.
+    collected: ?*const fn (owner: *Instance) void = null,
 };
+
+/// An observable array exotic object that an engine made
+/// (`createObservableArray`), by name: the engine's own state of it. BORROWED:
+/// a name keeps nothing alive. The array lives for as long as something that
+/// the collector traces has it - its owner, by `traceValueChecked` - and who
+/// keeps the name is told of its end (`ObservableArrayHooks.collected`).
+pub const ObservableArray = opaque {};
 
 pub const ObservableArrayOptions = struct {
     element: ObservableArrayElement = .any,
@@ -4262,26 +4275,33 @@ pub const ObservableArrayOptions = struct {
 /// [[ProxyHandler]].[[BackingList]] is: an edge from the array the collector
 /// traces, never a root, so its values live exactly as long as the array.
 /// ENGINE-OWNED: never released by the caller.
-pub inline fn createObservableArray(realm: Context, options: ObservableArrayOptions) Error!JSValue {
+pub inline fn createObservableArray(realm: Context, options: ObservableArrayOptions) Error!*ObservableArray {
     return impl.createObservableArray(realm, options);
 }
 
-/// The backing list of an ObservableArray<I> `array` (a handle
-/// createObservableArray returned), as its platform objects, in order,
-/// appended to `out`. BORROWED: valid until script next runs.
-pub inline fn observableArrayItems(array: JSValue, allocator: std.mem.Allocator, out: *std.ArrayList(*Instance)) Error!void {
+/// `array` as script has it, its Proxy. BORROWED: the engine's own handle, one
+/// for as long as the array lives. Undefined for one that is gone, which nobody
+/// should ask for (`ObservableArray`).
+pub inline fn observableArrayValue(array: *ObservableArray) JSValue {
+    return impl.observableArrayValue(array);
+}
+
+/// The backing list of an ObservableArray<I> `array`, as its platform objects,
+/// in order, appended to `out`. BORROWED: valid until script next runs.
+pub inline fn observableArrayItems(array: *ObservableArray, allocator: std.mem.Allocator, out: *std.ArrayList(*Instance)) Error!void {
     return impl.observableArrayItems(array, allocator, out);
 }
 
 /// WebIDL's setter steps for an attribute of observable array type (4.5.10.10),
-/// `value` (BORROWED) the one the page gave, in `realm`. First all of it is
-/// converted to sequence<T> - its iterator, then each item, in the text's order
-/// (error.TypeError for a value that is not iterable, an exception pending for
-/// what a page's code or an item threw) - and until then the array is as it was.
-/// Then `replaceObservableArrayItems`' steps. An engine does the two in one: it
-/// may read a plain Array's items straight into the backing list.
-pub inline fn assignObservableArray(array: JSValue, realm: Context, value: JSValue) Error!void {
-    return impl.assignObservableArray(array, realm, value);
+/// `value` (BORROWED) the one the page gave, in the current realm: the setter's.
+/// First all of it is converted to sequence<T> - its iterator, then each item, in
+/// the text's order (error.TypeError for a value that is not iterable, an
+/// exception pending for what a page's code or an item threw) - and until then
+/// the array is as it was. Then `replaceObservableArrayItems`' steps. An engine
+/// does the two in one: it may read a plain Array's items straight into the
+/// backing list.
+pub inline fn assignObservableArray(array: *ObservableArray, value: JSValue) Error!void {
+    return impl.assignObservableArray(array, value);
 }
 
 /// WebIDL's setter steps for an attribute of observable array type, after
@@ -4289,7 +4309,7 @@ pub inline fn assignObservableArray(array: JSValue, realm: Context, value: JSVal
 /// host: "set the length of the backing list to 0" - each value deleted, last
 /// first - then "set the indexed value" for each new value in order. A set
 /// step's error stops there and throws, as in WebIDL.
-pub inline fn replaceObservableArrayItems(array: JSValue, values: []const JSValue) Error!void {
+pub inline fn replaceObservableArrayItems(array: *ObservableArray, values: []const JSValue) Error!void {
     return impl.replaceObservableArrayItems(array, values);
 }
 
