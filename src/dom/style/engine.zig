@@ -1880,6 +1880,17 @@ pub const StyleEngine = struct {
         self.page_color_schemes_dirty = true;
     }
 
+    /// The default language of `document`, whose engine this is, is another one
+    /// (dom.document_language): a rule may ask for the language of any element
+    /// that says none (Selectors 4 7.2 :lang()), so every style is resolved again
+    /// when it is read, and no answer of a match is kept (`Rare.paths`). Blink's
+    /// Document::SetContentLanguage does the same.
+    pub fn defaultLanguageChanged(self: *StyleEngine, document: *runtime.Instance) void {
+        if (self.active == null) return;
+        self.moveGeneration(.language);
+        self.askForUpdate(document);
+    }
+
     /// CSS Environment Variables 1: the document's environment variables
     /// changed (a safe-area inset, say): every cached style is recomputed on
     /// its next read - the generation each one's key carries moves, as a
