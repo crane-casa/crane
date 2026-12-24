@@ -552,7 +552,7 @@ fn fillLikeAnImage(random: std.Random, out: []u8, kind: u8) void {
             while (at < out.len) {
                 const len = @min(out.len - at, random.uintAtMost(usize, 700) + 1);
                 if (at > 0 and random.uintAtMost(u8, 3) > 0) {
-                    const back = random.uintLessThan(usize, @min(at, if (random.boolean()) 32768 else 20)) + 1;
+                    const back = random.uintLessThan(usize, @min(at, @as(usize, if (random.boolean()) 32768 else 20))) + 1;
                     for (out[at..][0..len], 0..) |*byte, i| byte.* = out[at + i - back];
                 } else @memset(out[at..][0..len], random.int(u8));
                 at += len;
