@@ -153,13 +153,13 @@ test "evt657 r37: what a page did not take of the dead before goes back to the h
         var ended = false;
         defer if (!ended) page.end() catch {};
         var first: [many]*runtime.Instance = undefined;
-        var second: [700]*runtime.Instance = undefined;
+        var second: [1200]*runtime.Instance = undefined;
         _ = try page.make(&first);
         Kind.open(&page.storage, many);
         try testing.expectEqual(@as(usize, many - 500), page.endThem(first[0 .. many - 500]));
         try testing.expectEqual(@as(usize, many - 500), page.storage.waiting());
         // It makes few from here: most of what waits is what it did not take.
-        try testing.expectEqual(@as(usize, 700), try page.make(&second));
+        try testing.expectEqual(@as(usize, second.len), try page.make(&second));
         page.storage.openMore();
         try testing.expectEqual(@as(usize, 500), page.endThem(first[many - 500 ..]));
         Kind.open(&page.storage, second.len);
