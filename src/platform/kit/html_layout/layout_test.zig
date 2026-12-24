@@ -2271,6 +2271,34 @@ test "a line with no room beside a float is beside it no more below it, whatever
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
+test "what is in a block that clears a float is laid out below the float, not beside it (CSS 2 9.5.2; as Chrome 159, Firefox 161 and Safari 27.3; GitHub #1128)" {
+    var left = test_tree.block();
+    left.clear = .left;
+    var both = left;
+    both.clear = .both;
+    var context = both;
+    context.display = .{ .outer = .block, .inner = .flow_root };
+    var right = left;
+    right.clear = .right;
+    const beside = floatAt(.left, 100, &.{xywh(0, 0, 100, 15)});
+    const word: Part = .span("X", &.{xywh(0, 20, 10, 10)});
+    const line = [_]Rect{xywh(0, 15, 180, 20)};
+    const tall: Part = .{ .style = floated(sized(test_tree.block(), 50, 60), .right), .rects = &.{xywh(130, 0, 50, 60)} };
+    const low: Part = .{ .style = floated(sized(test_tree.block(), 100, 2.9), .left) };
+    try expectParagraphs(&.{
+        .{ .what = "a paragraph", .height = 35, .parts = &.{ beside, .{ .style = left, .rects = &line, .parts = &.{word} } } },
+        .{ .what = "words beside a right float", .height = 35, .parts = &.{ floatAt(.right, 100, &.{xywh(80, 0, 100, 15)}), .{ .style = both, .rects = &line, .parts = &.{.span("XXXX XXXX XXXX", &.{xywh(0, 20, 140, 10)})} } } },
+        .{ .what = "a paragraph in a block that clears", .height = 35, .parts = &.{ beside, .{ .style = both, .rects = &line, .parts = &.{.{ .style = test_tree.block(), .rects = &line, .parts = &.{word} }} } } },
+        .{ .what = "a footer below two columns that fill the width", .height = 35, .parts = &.{ beside, floatAt(.left, 80, &.{xywh(100, 0, 80, 15)}), .{ .name = "footer", .style = both, .rects = &line, .parts = &.{word} } } },
+        .{ .what = "a formatting context", .height = 35, .parts = &.{ beside, .{ .style = context, .rects = &line, .parts = &.{word} } } },
+        .{ .what = "with a float in it", .height = 35, .parts = &.{ beside, .{ .style = both, .rects = &line, .parts = &.{ floatAt(.left, 20, &.{xywh(0, 15, 20, 15)}), .span("X", &.{xywh(20, 20, 10, 10)}) } } } },
+        .{ .what = "with a margin above it", .height = 35, .parts = &.{ beside, .{ .style = withMargins(left, .{ 5, 0, 0, 0 }), .rects = &line, .parts = &.{word} } } },
+        .{ .what = "clear: left beside a longer right float", .height = 55, .parts = &.{ beside, tall, .{ .style = left, .rects = &.{xywh(0, 15, 180, 40)}, .parts = &.{.span("XXXXX XXXXX XXXXX", &.{ xywh(0, 20, 110, 10), xywh(0, 40, 50, 10) })} } } },
+        .{ .what = "clear: right beside a left float", .height = 20, .parts = &.{ beside, .{ .style = right, .rects = &.{xywh(0, 0, 180, 20)}, .parts = &.{.span("X", &.{xywh(100, 5, 10, 10)})} } } },
+        .{ .what = "heights with fractions", .height = 22.9, .parts = &.{ low, .{ .style = sized(test_tree.block(), null, 0.8) }, .{ .style = test_tree.block(), .parts = &.{.{ .style = left, .rects = &.{xywh(0, 2.9, 180, 20)}, .parts = &.{.span("X", &.{xywh(0, 7.9, 10, 10)})} }} } } },
+    });
+}
+
 test "an inline box that ends where the line wraps ends on that line, and so does an empty one after the space; one that begins after the space begins on the next line (CSS Text 3 5.1; as Chrome 159, Firefox 161 and Safari 27.3; GitHub #907)" {
     const fifteen = "XXXXXXXXXXXXXXX";
     const inline_style = test_tree.inlineBox();
