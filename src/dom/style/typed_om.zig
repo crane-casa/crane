@@ -551,7 +551,8 @@ fn stringUnparsed(ctx: runtime.Context, text: []const u8) !*runtime.Instance {
 /// §5.4: the pure pending graph allocates child lists after their parents;
 /// reverse construction is therefore iterative and children are ready first.
 pub fn reifyPending(ctx: runtime.Context, pending: *const css.pending_values.Pending) !*runtime.Instance {
-    const graph = try css.typed_om.pending_reification.fromNodes(ctx.allocator, pending.nodes);
+    var pair: [2]css.substitution.Node = undefined;
+    const graph = try css.typed_om.pending_reification.fromNodes(ctx.allocator, pending.tree(&pair));
     defer graph.deinit();
     const lists = try ctx.allocator.alloc(*runtime.Instance, graph.lists.len);
     defer ctx.allocator.free(lists);

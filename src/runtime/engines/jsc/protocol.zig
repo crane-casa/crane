@@ -784,6 +784,9 @@ pub fn createObservableArray(_: Context, _: engine.ObservableArrayOptions) Error
 pub fn observableArrayItems(_: JSValue, _: std.mem.Allocator, _: *std.ArrayList(*Instance)) Error!void {
     return error.NotSupported;
 }
+pub fn assignObservableArray(_: JSValue, _: Context, _: JSValue) Error!void {
+    return error.NotSupported;
+}
 pub fn replaceObservableArrayItems(_: JSValue, _: []const JSValue) Error!void {
     return error.NotSupported;
 }
