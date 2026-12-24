@@ -3102,7 +3102,7 @@ fn provenRead(element: *runtime.Instance, comptime walk: bool) Error!?*const Com
     const engine = &state.style_engine;
     const rare = engine.rare orelse return null;
     const proof = rare.read_proof orelse return null;
-    if (rare.tree_reader != null or rare.containers != null) return null;
+    if (rare.tree_reader != null or containersMove(rare, document)) return null;
     const own = element_style.existingOfNode(node) orelse return null;
     const slot = proof.slotOf(own) orelse return null;
     if (walk and proof.walks[slot] != .styles_alone) return null;
@@ -3796,6 +3796,10 @@ noinline fn readUnsized(element: *runtime.Instance, pseudo: ?[]const u8, walk: ?
         return null;
     }
     settleContainers(document, containers);
+    // As far as there is a layout of it.
+    const settling = containers.settling;
+    containers.settling = true;
+    defer containers.settling = settling;
     return resolvedStyleWith(element, pseudo, walk, reader) catch |err| return anError(err);
 }
 
@@ -3811,10 +3815,17 @@ fn anError(err: ResolveError) Error {
     };
 }
 
+/// Whether the layout of `document` is not current, and styles of it depend on how
+/// large its size containers are. One of an element that is in no such container is
+/// read all the same (`readStyleIn`): as in Blink, whose ElementLayoutUpgrade asks
+/// for a layout where the element's style depends on the size of a container.
+fn containersMove(rare: *StyleEngine.Rare, document: *runtime.Instance) bool {
+    const containers = rare.containers orelse return false;
+    return !containers.settling and !hooks.layoutOf(document, .is_current);
+}
+
 /// Make the layout of `document` current, which says how large its size containers
-/// are (`layoutSaid`): asked before a style of it is read, where styles depend on
-/// that. The browsers do so where the element is in such a container; here one
-/// question answers for all of them, and costs what a read of a box costs.
+/// are (`layoutSaid`).
 fn settleContainers(document: *runtime.Instance, containers: *container_sizes.Containers) void {
     if (containers.settling) return;
     containers.settling = true;
@@ -4026,10 +4037,11 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     };
     const reader = given_reader orelse scoped;
     const walk = if (scoped) |r| &r.filter else given_walk;
-    // A style that may depend on how large a container is, is read when that is
-    // known (container_sizes.zig): a walk's was when it began.
-    if (reader == null and walk == null) if (engine.rare) |rare| if (rare.containers) |containers| settleContainers(document, containers);
-    const lone = pseudo == null and reader == null and walk == null;
+    // Whether a size container may be larger or smaller than anybody knows
+    // (container_sizes.zig): what is in one waits for the layout then, below. A
+    // walk's reads were preceded by one.
+    const unsettled = reader == null and walk == null and if (engine.rare) |rare| containersMove(rare, document) else false;
+    const lone = pseudo == null and reader == null and walk == null and !unsettled;
     // GitHub #598: what this read reads outside its document, taken before
     // it prepares - so a proof says no less than what was prepared - unless
     // the kept one still holds. Not before the document has a proof: a page
@@ -4366,6 +4378,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             if (reaches_layout) @import("../layout_source.zig").inheritedChanged(e, entry.node, res.generated);
         }
         const cached = &state.cached.?;
+        if (unsettled and (i > 0 or pseudo != null) and css.container_values.sizeType(cached.style.get(.container_type)) != null) return error.Unsized;
         if (has_root and i == lineage.items.len - 1) res.takeRootMetrics(cached.style);
         parent_state = state;
         parent_style = cached.style;
@@ -8362,7 +8375,7 @@ pub fn stylesWait(document: *runtime.Instance) bool {
     const engine = hooks.engineOf(document) orelse return false;
     const rare = engine.rare orelse return false;
     if (!engine.settled(document)) return true;
-    if (rare.containers != null and !hooks.layoutOf(document, .is_current)) return true;
+    if (containersMove(rare, document)) return true;
     const updated = rare.animations.updated orelse return true;
     if (rare.animations.updated_volatile or !updated.eql(engine.updateInputs(document))) return true;
     return rare.invalidation.pending and anyMarked(instance_bridge.getNodeBase(document) orelse return true);
@@ -8390,7 +8403,7 @@ pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
     const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return false;
     const engine = hooks.engineOf(document) orelse return false;
     if (!engine.settled(document) or engine.page_color_schemes_dirty) return false;
-    if (engine.rare) |rare| if (rare.containers != null and !hooks.layoutOf(document, .is_current)) return false;
+    if (engine.rare) |rare| if (containersMove(rare, document)) return false;
     const registry = animations.registry.of(document.ctx) orelse return false;
     // A read would begin another epoch (effect_stack.beginStyleReadOn).
     if (registry.style_serial >= registry.serial_epoch_end) return false;

@@ -17,10 +17,11 @@
 //!   nothing is kept of it, and no transition begun by it. Whoever reads it has the
 //!   document laid out and reads it again (`engine.readUnsized`); the renderer, where
 //!   it is the reader, lays the document out again, whole (`outdated`).
-//! - From then on the document's layout is made current before a style of it is
-//!   read (`engine.settleContainers`), so that a read answers for the page as it is.
-//!   In a pass, a style that depends on a box that is not laid out yet is left out
-//!   until it is (`waiting`).
+//! - From then on the document's layout is made current before the style of an
+//!   element in a size container is read, and before an update of its styles or a
+//!   walk of them (`engine.settleContainers`), so that each answers for the page as
+//!   it is. In a pass, a style that depends on a box that is not laid out yet is left
+//!   out until it is (`waiting`).
 //! - Another size makes the styles in the container stale that asked for it, and of
 //!   those none where every answer that was given is the same for it (`Record`).
 //!
