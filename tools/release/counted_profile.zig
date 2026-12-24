@@ -1337,15 +1337,15 @@ test "a file that is no recording program is refused" {
     defer state.deinit();
     const arena = state.allocator();
     try testing.expectError(error.NotAProgram, readProgram(arena, "#!/bin/sh\n"));
-    try testing.expectError(error.NotAProgram, readProgram(arena, "\x7fELF", 4096));
+    try testing.expectError(error.NotAProgram, readProgram(arena, "\x7fELF"));
     // A record whose counters lie outside the counters.
     var record = std.mem.zeroes(FunctionData);
     record.counters_len = 9;
     record.counters = -8;
-    for ([_]Format{ .elf, .macho }) |format| try testing.expectError(error.NotAProgram, readProgram(arena, try programFile(arena, format, 0x1000, 1, &.{record}), 4096));
+    for ([_]Format{ .elf, .macho }) |format| try testing.expectError(error.NotAProgram, readProgram(arena, try programFile(arena, format, 0x1000, 1, &.{record})));
     const whole = try programFile(arena, .macho, 0x1000, 1, &.{std.mem.zeroes(FunctionData)});
-    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0 .. whole.len - 1], 4096));
-    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0..100], 4096));
+    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0 .. whole.len - 1]));
+    try testing.expectError(error.NotAProgram, readProgram(arena, whole[0..100]));
 }
 
 test "a link that wrote Mach-O objects ends with one error of its own, and any other is a failure" {
