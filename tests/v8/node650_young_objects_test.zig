@@ -2,13 +2,13 @@
 //!
 //! Most objects a page makes it drops at once: an event, a set of headers, a matrix. The wrapper of each had, from the moment it was
 //! made, an anchor on the C++ heap, an entry in V8's pointer table and a handle of V8's - and the next young collection took all three
-//! back: about 1,000 of the 2,560 instructions of `new EventTarget()` with its end. A new object has none of them: it gets its handle
-//! when a collection finds it alive, and its anchor when something needs that (engines/v8/young_objects.zig).
+//! back: about 1,000 of the 2,560 instructions of `new EventTarget()` with its end. A new object has none of them: the collection that
+//! finds it alive gives it a handle, and an anchor if it holds something for script (engines/v8/young_objects.zig).
 //!
 //! What this file pins:
 //! - an object that is dropped young never had an anchor, whether a constructor made it or a member of another object;
-//! - one that lives has one from the first full collection if it holds something for script, which that asks the anchor for, and else
-//!   none; and what has one gets no other;
+//! - one that lives has one from the first collection that finds it alive if it holds something for script, which the next full one asks
+//!   the anchor for, and else none; and what has one gets no other;
 //! - whatever stands beside it, it is what it is: its identity, its members, what script puts on it, what native code asks its record for;
 //! - what a script writes in a number is never taken for one of the names the adapter gives such objects;
 //! - an object whose realm or whose agent ends while it is young is let go of as any other: nothing leaks, and a member called on it
@@ -18,6 +18,7 @@
 //!   V8's answer with the adapter's own at every young collection; this is what brings them enough to compare.
 
 const std = @import("std");
+const poisoning = @import("root").poisoning;
 const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -98,7 +99,7 @@ const made_by_constructors = [_][]const u8{
     "new CSSStyleSheet()",
 };
 
-test "node650: an object that is dropped young never had an anchor, and one that lives gets it once, when a full collection is to ask it" {
+test "node650: an object that is dropped young never had an anchor, and one that lives gets it once, from the collection that finds it alive" {
     if (!haveYoung()) return error.SkipZigTest;
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
@@ -123,18 +124,18 @@ test "node650: an object that is dropped young never had an anchor, and one that
         try testing.expect(dropped <= 8);
         try testing.expect(try counter("wrapper_cache_entries") <= records + 8);
 
-        // A hundred that live. A young collection asks no anchor for anything.
+        // A hundred that live. A full collection asks their anchors for the nodes and values that their objects hold, those of an interface
+        // whose objects hold any: they have them from the first that finds them alive.
         const kept_before = try anchorsGiven();
         try ok(page.realm, try std.fmt.bufPrint(&source, "globalThis.kept = Array.from({{ length: 100 }}, (_, i) => {s}); globalThis.first = kept[0]; 'ok'", .{make}));
-        try young(&page);
-        try young(&page);
         try testing.expect(try anchorsGiven() - kept_before <= 4);
-        // A full one asks them for the nodes and values that their objects hold, those of an interface whose objects hold any.
         const holds = (try page_mod.platformObject(page.realm, "first")).vtable.trace_held_nodes != null;
-        full(&page);
+        try young(&page);
         const lived = try anchorsGiven() - kept_before;
         errdefer std.debug.print("{d} anchors for 100 that were kept, and hold {s} for script\n", .{ lived, if (holds) "something" else "nothing" });
         if (holds) try testing.expect(lived >= 100 and lived <= 108) else try testing.expect(lived <= 4);
+        try young(&page);
+        full(&page);
         try young(&page);
         full(&page);
         try testing.expectEqual(lived, try anchorsGiven() - kept_before);
@@ -479,7 +480,7 @@ const Agent = struct {
 test "node650: a walk of thousands of steps makes, keeps, drops and changes young objects through young and full collections, in three agents at once" {
     test_process.start();
     interfaces.process_hooks.startHooksForTest();
-    var allocators: [3]std.heap.DebugAllocator(.{}) = @splat(.init);
+    var allocators: [3]poisoning.DebugAllocator(.{}) = @splat(.init);
     var agents: [allocators.len]Agent = undefined;
     var threads: [allocators.len]std.Thread = undefined;
     const seed = testing.random_seed;
@@ -494,7 +495,7 @@ test "node650: a walk of thousands of steps makes, keeps, drops and changes youn
 test "node650: an agent that ends with young objects, and before any collection, leaves nothing behind" {
     test_process.start();
     interfaces.process_hooks.startHooksForTest();
-    var allocator: std.heap.DebugAllocator(.{}) = .init;
+    var allocator: poisoning.DebugAllocator(.{}) = .init;
     var agent: Agent = .{ .allocator = allocator.allocator(), .seed = 1, .rounds = 1 };
     const thread = try std.Thread.spawn(.{ .stack_size = 16 * 1024 * 1024 }, Agent.run, .{&agent});
     thread.join();
