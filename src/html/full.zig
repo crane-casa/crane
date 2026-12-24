@@ -305,6 +305,9 @@ pub const screen_orientation = @import("screen_orientation.zig");
 /// W3C Geolocation API: getCurrentPosition, watchPosition, clearWatch,
 /// permissions/policy/visibility checks, and §12 emulation.
 pub const geolocation = @import("geolocation.zig");
+
+/// The time zone that a client gives a tab (GitHub #718).
+pub const emulated_time_zone = @import("emulated_time_zone.zig");
 pub const user_agent_override = @import("user_agent_override.zig");
 pub const close_watchers = @import("close_watchers.zig");
 
