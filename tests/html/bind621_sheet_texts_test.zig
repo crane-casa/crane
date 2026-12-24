@@ -39,6 +39,8 @@ test "a sheet's text asks the heap for what its rules are made of" {
         .{ 2, "#id{COLOR:Red;}" },
         .{ 2, "a.b > c:hover, d { top: 0; left: 0 !important; z-index: 3 }" },
         .{ 2, "/* one */ .a { /* two */ margin: 1px 2px; /* three */ }" },
+        // A utility library names its classes after what they do: nine of ten of its rules have an escape in their selector.
+        .{ 2, ".md\\\\:w-1\\\\/2:hover { width: 50% }" },
         // What a page has beside: colors are of the declaration, and a list of transforms, a text is a block more.
         .{ 2, ".a { color: rgba(1, 2, 3, .5); border-color: rgb(1 2 3) }" },
         .{ 3, ".a { transform: translate(1px, 2px) rotate(3deg) }" },
