@@ -70,10 +70,7 @@ fn abovePointed(layer: ?*top_layer.State, element: *Instance) ?*Instance {
 fn aboveFocused(layer: ?*top_layer.State, element: *Instance) ?*Instance {
     if (layer) |top| if (top.find(element) != null or top.findKind(element, true) != null or top.findModal(element) != null) return null;
     const node = instance_bridge.getNodeBase(element) orelse return null;
-    const parent = node.parent_node orelse return null;
-    if (parent.node_type == NodeBase.ELEMENT_NODE) return parent.registeredInstance();
-    if (!retarget.isShadowRoot(parent)) return null;
-    return (retarget.hostOf(parent) orelse return null).registeredInstance();
+    return elementOf(node.parent_node orelse return null);
 }
 
 /// :focus and :focus-visible (`matchesFocus`): the hosts of the shadow trees it is in.
@@ -165,6 +162,23 @@ pub fn focused(document: *Instance, was: ?*Instance, is: ?*Instance) void {
     if (is) |container| if (inner(container)) |its| focused(its.document, null, its.area);
 }
 
+/// html.focus: the focused area of `document` was in a subtree that has left `parent`. What is above
+/// that place is :focus-within no more, nor are the hosts of the shadow trees that it is in :focus.
+pub fn focusedLeft(document: *Instance, parent: *NodeBase) void {
+    const base = laidOut(document) orelse return;
+    const outer = elementOf(parent) orelse return;
+    move(document, base, .focus_within, outer, null, &aboveFocused);
+    const host = if (retarget.isShadowRoot(parent)) outer else hostOf(null, outer);
+    move(document, base, .focus, host, null, &hostOf);
+    move(document, base, .focus_visible, host, null, &hostOf);
+}
+
+/// `node` when it is an element, and the host of a shadow root.
+fn elementOf(node: *NodeBase) ?*Instance {
+    if (node.node_type == NodeBase.ELEMENT_NODE) return node.registeredInstance();
+    return if (retarget.isShadowRoot(node)) (retarget.hostOf(node) orelse return null).registeredInstance() else null;
+}
+
 const Inner = struct { document: *Instance, area: *Instance };
 
 /// The document that is shown in `container`, and what is designated there.
@@ -216,9 +230,7 @@ pub fn topLayerMoved(document: *Instance, element: *Instance) void {
         };
     }
     if (focused_area.get(document)) |area| if (area.isLive() and isIn(area.element, node)) {
-        const parent = node.parent_node orelse return;
-        const outer = if (parent.node_type == NodeBase.ELEMENT_NODE) parent.registeredInstance() else if (retarget.isShadowRoot(parent)) (retarget.hostOf(parent) orelse return).registeredInstance() else null;
-        move(document, base, .focus_within, outer, null, &aboveFocused);
+        move(document, base, .focus_within, elementOf(node.parent_node orelse return), null, &aboveFocused);
     };
 }
 

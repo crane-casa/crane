@@ -367,6 +367,7 @@ pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     const designated = dom.instance_bridge.getNodeBase(designation.element) orelse return false;
     if (!dom.pointer_states.isShadowIncludingInclusiveDescendant(designated, node)) return false;
     dom.focused_area.set(document, null);
+    dom.style.designations.focusedLeft(document, parent);
     if (windowOf(document)) |window| dom.navigation_api.setFocusChanged(window, false);
     return true;
 }
