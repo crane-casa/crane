@@ -684,6 +684,55 @@ test "HeaderList: sortAndCombine sorts and combines (except Set-Cookie)" {
     try std.testing.expectEqualStrings("b=2", sorted.entries.items[3].value);
 }
 
+test "HeaderList: sort and combine asks for one block a header, and one for the list" {
+    const allocator = std.testing.allocator;
+    var list = HeaderList.init(allocator);
+    defer list.deinit();
+    for ([_][2][]const u8{ .{ "X-Request-Id", "1" }, .{ "Accept", "text/html" }, .{ "Content-Type", "text/css" }, .{ "ACCEPT", "*/*" }, .{ "authorization", "Bearer x" } }) |pair| try list.append(pair[0], pair[1]);
+    var counting: std.testing.FailingAllocator = .init(allocator, .{});
+    var sorted = try list.sortAndCombine(counting.allocator());
+    defer sorted.deinit();
+    try std.testing.expectEqual(@as(usize, 5), counting.allocations);
+    for (sorted.entries.items, [_][2][]const u8{ .{ "accept", "text/html, */*" }, .{ "authorization", "Bearer x" }, .{ "content-type", "text/css" }, .{ "x-request-id", "1" } }) |header, want| {
+        try std.testing.expectEqualStrings(want[0], header.name);
+        try std.testing.expectEqualStrings(want[1], header.value);
+    }
+}
+
+test "HeaderList: sort and combine gives what its steps say, for lists of any names" {
+    const allocator = std.testing.allocator;
+    var random: std.Random.DefaultPrng = .init(0x650);
+    const names = [_][]const u8{ "a", "A", "b", "B-c", "b-C", "b_c", "set-cookie", "Set-Cookie", "SET-COOKIE", "x", "x-1", "X-1", "x-10", "zz", "Z" };
+    for (0..200) |round| {
+        var list = HeaderList.init(allocator);
+        defer list.deinit();
+        for (0..random.random().uintLessThan(usize, if (round % 4 == 0) 80 else 12)) |i| {
+            var room: [8]u8 = undefined;
+            try list.append(names[random.random().uintLessThan(usize, names.len)], std.fmt.bufPrint(&room, "v{d}", .{i}) catch unreachable);
+        }
+        var sorted = try list.sortAndCombine(allocator);
+        defer sorted.deinit();
+        // The steps as they are written: the set of the names, sorted, and of each what "get" gives.
+        var at: usize = 0;
+        for ([_][]const u8{ "a", "b", "b-c", "b_c", "set-cookie", "x", "x-1", "x-10", "z", "zz" }) |name| {
+            if (std.mem.eql(u8, name, "set-cookie")) {
+                for (list.entries.items) |header| if (std.ascii.eqlIgnoreCase(header.name, name)) {
+                    try std.testing.expectEqualStrings(name, sorted.entries.items[at].name);
+                    try std.testing.expectEqualStrings(header.value, sorted.entries.items[at].value);
+                    at += 1;
+                };
+                continue;
+            }
+            const value = try list.get(allocator, name) orelse continue;
+            defer allocator.free(value);
+            try std.testing.expectEqualStrings(name, sorted.entries.items[at].name);
+            try std.testing.expectEqualStrings(value, sorted.entries.items[at].value);
+            at += 1;
+        }
+        try std.testing.expectEqual(at, sorted.len());
+    }
+}
+
 test "HeaderList: clone creates independent copy" {
     const allocator = std.testing.allocator;
     var list = HeaderList.init(allocator);
