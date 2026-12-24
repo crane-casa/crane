@@ -2109,12 +2109,13 @@ fn answerDecode(job: *image_decodes.Job) void {
     if (internal.current.generation != job.request_generation) return;
     const image = internal.current.image orelse return;
     const result = outcome orelse return;
-    if (!image.decoded and image.encoded == job.encoded) {
+    const scope = runtime.BrowserScope.ofInstance(instance);
+    if (image.encoded == job.encoded) {
         // The job decoded this image's own bytes, with its allocator.
         adopted = true;
-        image.install(result);
-    } else if (!image.decoded) {
-        _ = image.decodeNow(runtime.BrowserScope.ofInstance(instance));
+        image.install(available_images.Pixels.of(scope), result);
+    } else if (image.needsDecoding()) {
+        _ = image.decodeNow(scope);
     }
     settleNow(instance, internal, Settlement.ofDecoded(image));
 }

@@ -4,12 +4,22 @@
 //! the CSS resource-fetch key. Entries created by this document have the
 //! ignore-higher-layer-caching flag set (update-image-data step 27).
 //! Nothing copies entries across documents or clears that flag here.
+//!
+//! And what those images keep (GitHub #1175). "User agents may also remove
+//! images from such lists at any time (e.g. to save memory)" (HTML
+//! 4.8.4.3.9). Here a document's list has room for `Cache.most_unheld` bytes of
+//! the images that nothing else holds. Decoded pixels have room of their own in
+//! each Browser (`Pixels`): an image keeps its encoded bytes, and gets its
+//! pixels from them again when something needs them after they went. And the
+//! engine is told of what elements hold (`Image.tell`), so that it collects what
+//! a page dropped.
 const std = @import("std");
 const platform = @import("platform");
 const fetch = @import("fetch");
 const mimesniff = @import("mimesniff");
 const origin_record = @import("../origin_record.zig");
 const image_decodes = @import("../image_decodes.zig");
+const tombstones = @import("infra").tombstones;
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.available_images);
 
@@ -26,7 +36,7 @@ pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element:
     if (response.response_type == .@"error") return null;
     const body = response.body orelse return null;
     const cors_same_origin = response.response_type != .@"opaque" and response.response_type != .opaqueredirect;
-    return decodeBody(runtime.allocatorOf(element), &response.header_list, body.getBytes(), cors_same_origin);
+    return decodeBody(runtime.allocatorOf(element), &runtime.BrowserScope.ofInstance(element).dom_memory, &response.header_list, body.getBytes(), cors_same_origin);
 }
 
 /// The image `body` holds, as far as its header: its size and its encoded
@@ -43,7 +53,7 @@ pub fn decodeResponse(response: *const fetch.internal.InternalResponse, element:
 /// notifyFinished dispatches load with no decode. The platform's
 /// decodeImageMetadata fails exactly where its decodeImage would, so an
 /// image this returns is one the decode returns, partial or whole.
-pub fn decodeBody(allocator: Allocator, headers: *const fetch.internal.HeaderList, body: []const u8, cors_same_origin: bool) ?*Image {
+pub fn decodeBody(allocator: Allocator, memory: ?*runtime.gc.ExternalMemory, headers: *const fetch.internal.HeaderList, body: []const u8, cors_same_origin: bool) ?*Image {
     if (platform.capabilities.image_decoding == .unsupported) return null;
     var supplied = fetch.internal.mime.extractMimeType(allocator, headers) catch return null;
     defer if (supplied) |*mime| mime.deinit();
@@ -64,6 +74,7 @@ pub fn decodeBody(allocator: Allocator, headers: *const fetch.internal.HeaderLis
         // HTML decode() step 2.3: "decoding does not need to be performed
         // for this image (for example because it is a vector graphic)".
         .vector = std.mem.eql(u8, essenceOf(mime), "image/svg+xml"),
+        .memory = memory,
     }) catch null;
 }
 
@@ -116,32 +127,66 @@ pub const Encoded = struct {
     }
 };
 
-/// An image request's image data, owned jointly by requests and the
-/// document cache: its size from its header, and its RGBA8 pixels once they
-/// are decoded - straight alpha, rows top down - with the encoded resource
-/// kept until then. Used on its agent's thread only (`refs` is not
-/// atomic); a decode on another thread works on the shared `Encoded`.
+/// An image request's image data, owned jointly by those that hold it and the
+/// document's list: its size from its header, its encoded resource, and its
+/// RGBA8 pixels - straight alpha, rows top down - while something needs them.
+/// Used on its agent's thread only (`refs` is not atomic); a decode on another
+/// thread works on the shared `Encoded`.
 pub const Image = struct {
     allocator: Allocator,
+    /// The requests, loaders and steps that hold it. The list of available
+    /// images is none of them: with 0 it stands there as long as there is room
+    /// (`Cache.letGo`), and in no list it is freed.
     refs: usize = 1,
     width: u32,
     height: u32,
-    /// The decoded pixels (empty until `decoded`); the decode's allocation,
-    /// adopted with no copy.
+    /// The decoded pixels, the decode's own allocation, adopted with no copy;
+    /// empty while it has none: not decoded yet, a decode that failed, or gone
+    /// for others (`Pixels`).
     pixels: []u8 = &.{},
     cors_same_origin: bool,
     /// How the decode ended, once `decoded`.
     status: platform.ImageDecodeStatus = .complete,
     empty: bool = false,
-    /// Whether the pixels are decoded - or the decode failed (`failed`).
+    /// Whether it has been decoded - or a decode failed (`failed`): what is
+    /// said of the decode stays known when the pixels go.
     decoded: bool,
     /// The decode failed although the header was good (no memory): the
     /// image does not decode, and draws as nothing.
     failed: bool = false,
     /// A vector graphic (SVG): decode() needs no decoding.
     vector: bool = false,
-    /// The encoded resource, until the pixels are decoded.
-    encoded: ?*Encoded = null,
+    /// The encoded resource. Null: it was made of pixels, which cannot go.
+    encoded: ?*Encoded,
+    /// Its entry in a document's list.
+    listed: ?Listed = null,
+    /// Its place among its Browser's decoded pixels, while it has them there.
+    shown: ?Shown = null,
+    /// When a canvas last drew it, and until when it keeps its pixels because
+    /// one draws it again and again (`Pixels.drawn`).
+    drawn_at: ?i64 = null,
+    in_use_until: i64 = std.math.minInt(i64),
+    /// The DOM memory of its Browser (runtime.BrowserScope.dom_memory), by
+    /// which the engine schedules its collections, and what it was told of
+    /// this image (`tell`).
+    memory: ?*runtime.gc.ExternalMemory,
+    told: usize = 0,
+
+    const Listed = struct {
+        cache: *Cache,
+        /// The entry's own, borrowed.
+        key: Key,
+        /// Among those that nothing holds, by when they were let go of.
+        older: ?*Image = null,
+        newer: ?*Image = null,
+    };
+
+    const Shown = struct {
+        pixels: *Pixels,
+        /// By when they were last asked for.
+        older: ?*Image = null,
+        newer: ?*Image = null,
+    };
 
     pub const Data = struct {
         width: u32,
@@ -154,6 +199,7 @@ pub const Image = struct {
         /// The encoded resource, retained, when the pixels are not decoded.
         encoded: ?*Encoded = null,
         vector: bool = false,
+        memory: ?*runtime.gc.ExternalMemory = null,
     };
 
     /// Takes ownership of pixels on SUCCESS only, as the platform decoder
@@ -171,13 +217,18 @@ pub const Image = struct {
             .decoded = data.encoded == null,
             .vector = data.vector,
             .encoded = if (data.encoded) |encoded| encoded.retain() else null,
+            .memory = data.memory,
         };
+        self.tell();
         return self;
     }
 
     pub fn retain(self: *Image) *Image {
-        std.debug.assert(self.refs != 0);
         self.refs += 1;
+        if (self.refs == 1) {
+            self.listed.?.cache.takeUp(self);
+            self.tell();
+        }
         return self;
     }
 
@@ -185,16 +236,44 @@ pub const Image = struct {
         std.debug.assert(self.refs != 0);
         self.refs -= 1;
         if (self.refs != 0) return;
-        self.allocator.free(self.pixels);
+        self.tell();
+        if (self.listed) |listed| listed.cache.letGo(self) else self.destroy();
+    }
+
+    fn destroy(self: *Image) void {
+        std.debug.assert(self.refs == 0 and self.listed == null and self.told == 0);
+        self.dropPixels();
         if (self.encoded) |encoded| encoded.release();
         self.allocator.destroy(self);
     }
 
+    /// The bytes it keeps.
+    fn bytes(self: *const Image) usize {
+        return self.pixels.len + if (self.encoded) |encoded| encoded.bytes.len else 0;
+    }
+
+    /// The engine hears of what it keeps while something holds it, for a
+    /// collection may free that; what only the list holds, none would. Called
+    /// wherever either has changed.
+    fn tell(self: *Image) void {
+        const memory = self.memory orelse return;
+        const block = runtime.gc.ExternalMemory.blockBytes;
+        const now = if (self.refs == 0) 0 else block(self.pixels.len) + if (self.encoded) |encoded| block(encoded.bytes.len) else 0;
+        if (now > self.told) memory.add(now - self.told) else if (now < self.told) memory.sub(self.told - now);
+        self.told = now;
+    }
+
+    /// What the engine was told of it, when it goes with the one that holds
+    /// it; else 0.
+    pub fn ofOneHolder(self: *const Image) usize {
+        return if (self.refs == 1) self.told else 0;
+    }
+
     /// Adopt a decode's outcome - its pixels (allocated with this image's
-    /// allocator) or its failure - unless the pixels are decoded already,
-    /// when the duplicate is freed. The encoded bytes go once decoded.
-    pub fn install(self: *Image, outcome: platform.ImageError!platform.DecodedImage) void {
-        if (self.decoded) {
+    /// allocator) or its failure - unless it has pixels already, when the
+    /// duplicate is freed. `room` is its Browser's.
+    pub fn install(self: *Image, room: ?*Pixels, outcome: platform.ImageError!platform.DecodedImage) void {
+        if (!self.needsPixels()) {
             if (outcome) |image| self.allocator.free(image.pixels.slice()) else |_| {}
             return;
         }
@@ -218,28 +297,53 @@ pub const Image = struct {
             }
         } else |_| self.failed = true;
         self.decoded = true;
-        if (self.encoded) |encoded| encoded.release();
-        self.encoded = null;
+        self.tell();
+        if (room) |pixels| pixels.took(self);
     }
 
-    /// The pixels now: decoded here, on the agent's thread, when nothing
-    /// has decoded them yet - what a canvas that draws the image needs at
-    /// once (Gecko decodes synchronously for a canvas draw, through
-    /// RasterImage::LookupFrame with FLAG_SYNC_DECODE; Blink decodes a
-    /// deferred image when it is drawn). False when the decode failed.
+    /// The pixels now, for a canvas that draws the image: decoded here, on the
+    /// agent's thread, when it has none (Gecko decodes synchronously for a
+    /// canvas draw, through RasterImage::LookupFrame with FLAG_SYNC_DECODE;
+    /// Blink decodes a deferred image when it is drawn). False when the decode
+    /// failed. They stay until something else is decoded: a caller takes what
+    /// it needs of them before it asks for more.
     pub fn decodeNow(self: *Image, scope: *runtime.BrowserScope) bool {
-        if (!self.decoded) {
-            const encoded = self.encoded.?;
-            image_decodes.noteAgentDecode(scope);
-            self.install(encoded.decode(self.allocator));
-        }
+        if (self.needsPixels()) image_decodes.noteAgentDecode(scope);
+        const room = Pixels.of(scope) orelse return self.pixelsNow(null);
+        return self.drawnNow(room);
+    }
+
+    /// `decodeNow` for a draw, in `room`.
+    pub fn drawnNow(self: *Image, room: *Pixels) bool {
+        room.drawn(self);
+        return self.pixelsNow(room);
+    }
+
+    /// `decodeNow` in `room`; null: nobody keeps count of them.
+    pub fn pixelsNow(self: *Image, room: ?*Pixels) bool {
+        if (self.needsPixels()) {
+            if (room) |pixels| pixels.decodes += 1;
+            self.install(room, self.encoded.?.decode(self.allocator));
+        } else if (room) |pixels| pixels.took(self);
         return !self.failed;
     }
 
-    /// Whether img.decode() must decode this image before it resolves: not
-    /// yet decoded, and not a vector graphic.
+    /// Whether img.decode() must decode this image before it resolves: it has
+    /// no pixels, and is no vector graphic.
     pub fn needsDecoding(self: *const Image) bool {
-        return !self.decoded and !self.vector;
+        return self.needsPixels() and !self.vector;
+    }
+
+    fn needsPixels(self: *const Image) bool {
+        return self.pixels.len == 0 and self.encoded != null and !self.failed and !(self.decoded and self.empty);
+    }
+
+    /// Its pixels go, if it can make them again.
+    fn dropPixels(self: *Image) void {
+        if (self.shown) |shown| shown.pixels.forget(self);
+        self.allocator.free(self.pixels);
+        self.pixels = &.{};
+        self.tell();
     }
 
     /// Preserve HTMLImageElement's browser-tested partial-image contract:
@@ -249,6 +353,90 @@ pub const Image = struct {
     pub fn decodingFails(self: *const Image) bool {
         std.debug.assert(self.decoded);
         return self.failed or (self.status == .corrupt and self.empty);
+    }
+};
+
+/// The decoded pixels that the images of one Browser keep, a supplement of its
+/// scope on its window agent's thread. A picture's pixels are ten times its
+/// bytes and more, and most pages never draw one: what an image was decoded for
+/// (decode(), a canvas) is over soon, so only the ones asked for last keep
+/// theirs, `most` bytes of them. The others decode again when asked.
+///
+/// A canvas may draw more than that in each of its frames, and would then
+/// decode every one of them for every frame. So an image that is drawn twice
+/// within a second is in use, and keeps its pixels for a second from then on,
+/// whatever they take.
+pub const Pixels = struct {
+    /// What the images in it have, and the room.
+    bytes: usize = 0,
+    most: usize = 64 << 20,
+    oldest: ?*Image = null,
+    newest: ?*Image = null,
+    /// The decodes that ran where the pixels were asked for.
+    decodes: usize = 0,
+    clock: Clock = .monotonic,
+
+    /// The platform's, or a test's own.
+    pub const Clock = union(enum) {
+        monotonic,
+        at: *const i64,
+
+        fn now(self: Clock) i64 {
+            return switch (self) {
+                .monotonic => @intCast(platform.monotonicNow().ns),
+                .at => |ns| ns.*,
+            };
+        }
+    };
+
+    pub fn init(_: Allocator) Pixels {
+        return .{};
+    }
+
+    /// Any image left keeps what it has: nobody counts it any more.
+    pub fn deinit(self: *Pixels) void {
+        while (self.oldest) |image| self.forget(image);
+    }
+
+    /// `scope`'s Browser's; null when no memory is left to make it.
+    pub fn of(scope: *runtime.BrowserScope) ?*Pixels {
+        return scope.of(Pixels) catch null;
+    }
+
+    /// `image`'s pixels were asked for, and are there: it is the newest.
+    fn took(self: *Pixels, image: *Image) void {
+        if (image.shown) |shown| shown.pixels.forget(image);
+        // One made of pixels keeps them, whatever comes.
+        if (image.pixels.len == 0 or image.encoded == null) return;
+        image.shown = .{ .pixels = self, .older = self.newest };
+        if (self.newest) |before| before.shown.?.newer = image else self.oldest = image;
+        self.newest = image;
+        self.bytes += image.pixels.len;
+        if (self.bytes <= self.most) return;
+        const now = self.clock.now();
+        var next = self.oldest;
+        while (next) |one| {
+            if (self.bytes <= self.most or one == image) return;
+            next = one.shown.?.newer;
+            if (one.in_use_until <= now) one.dropPixels();
+        }
+    }
+
+    /// A canvas draws `image`.
+    fn drawn(self: *Pixels, image: *Image) void {
+        const now = self.clock.now();
+        if (image.drawn_at) |before| if (now - before < std.time.ns_per_s) {
+            image.in_use_until = now + std.time.ns_per_s;
+        };
+        image.drawn_at = now;
+    }
+
+    fn forget(self: *Pixels, image: *Image) void {
+        const place = image.shown.?;
+        if (place.older) |older| older.shown.?.newer = place.newer else self.oldest = place.newer;
+        if (place.newer) |newer| newer.shown.?.older = place.older else self.newest = place.older;
+        self.bytes -= image.pixels.len;
+        image.shown = null;
     }
 };
 
@@ -310,9 +498,19 @@ const KeyContext = struct {
     }
 };
 
+/// HTML 4.8.4.3.9: one document's list. It holds every image that a request of
+/// the document holds too, and of the others the ones let go of last.
 pub const Cache = struct {
     allocator: Allocator,
     entries: std.HashMapUnmanaged(Key, *Image, KeyContext, 80) = .empty,
+    guard: tombstones.TombstoneGuard = .{},
+    /// What the images take that nothing but the list holds, and the room for
+    /// them: a page that loads the pictures of its next view ahead of time
+    /// finds them again, some fifty photographs of a page's size.
+    unheld_bytes: usize = 0,
+    most_unheld: usize = 16 << 20,
+    oldest: ?*Image = null,
+    newest: ?*Image = null,
 
     pub fn init(allocator: Allocator) Cache {
         return .{ .allocator = allocator };
@@ -327,30 +525,68 @@ pub const Cache = struct {
         var iterator = self.entries.iterator();
         while (iterator.next()) |entry| {
             entry.key_ptr.deinit(self.allocator);
-            entry.value_ptr.*.release();
+            const image = entry.value_ptr.*;
+            image.listed = null;
+            if (image.refs == 0) image.destroy();
         }
         self.entries.clearRetainingCapacity();
+        self.guard.reset();
+        self.oldest = null;
+        self.newest = null;
+        self.unheld_bytes = 0;
     }
 
-    /// Borrowed until a cache mutation; a request retaining the image must
-    /// take its own reference before releasing/replacing its old image.
+    /// Borrowed until something lets go of an image or a cache mutation; a
+    /// request retaining the image must take its own reference before
+    /// releasing/replacing its old image.
     pub fn get(self: *Cache, key: Key) ?*Image {
         return self.entries.get(key);
     }
 
     /// HTML update-image-data step 27: the fully available image is added
     /// with ignore-higher-layer-caching SET. The caller keeps its reference.
+    /// One that a list has already stays where it is.
     pub fn put(self: *Cache, key: Key, image: *Image) Allocator.Error!void {
-        if (self.entries.getPtr(key)) |existing| {
-            const replacement = image.retain();
-            existing.*.release();
-            existing.* = replacement;
-            return;
-        }
+        std.debug.assert(image.refs != 0);
+        if (image.listed != null) return;
+        if (self.entries.get(key)) |replaced| self.remove(replaced);
         const owned_key = try key.owned(self.allocator);
         errdefer owned_key.deinit(self.allocator);
+        self.guard.beforeInsert(&self.entries);
         try self.entries.putNoClobber(self.allocator, owned_key, image);
-        _ = image.retain();
+        image.listed = .{ .cache = self, .key = owned_key };
+    }
+
+    /// `image` leaves the list, and is freed if nothing holds it.
+    fn remove(self: *Cache, image: *Image) void {
+        if (image.refs == 0) self.takeUp(image);
+        const entry = self.entries.fetchRemove(image.listed.?.key).?;
+        self.guard.noteRemoval(&self.entries);
+        image.listed = null;
+        entry.key.deinit(self.allocator);
+        if (image.refs == 0) image.destroy();
+    }
+
+    /// Nothing holds `image` any more. Its pixels go at once, for a page that
+    /// takes it up again does not draw it in that moment.
+    fn letGo(self: *Cache, image: *Image) void {
+        if (image.encoded != null) image.dropPixels();
+        const place = &image.listed.?;
+        place.older = self.newest;
+        if (self.newest) |before| before.listed.?.newer = image else self.oldest = image;
+        self.newest = image;
+        self.unheld_bytes += image.bytes();
+        while (self.unheld_bytes > self.most_unheld) self.remove(self.oldest.?);
+    }
+
+    /// `image` is none of those that nothing holds any more.
+    fn takeUp(self: *Cache, image: *Image) void {
+        const place = &image.listed.?;
+        if (place.older) |older| older.listed.?.newer = place.newer else self.oldest = place.newer;
+        if (place.newer) |newer| newer.listed.?.older = place.older else self.newest = place.older;
+        place.older = null;
+        place.newer = null;
+        self.unheld_bytes -= image.bytes();
     }
 };
 
