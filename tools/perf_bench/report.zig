@@ -1,7 +1,9 @@
-//! /performance/: the report of every perf round, written as finished HTML
-//! from the journals (the results-site rules: the content is in the HTML;
-//! no script is needed to read it). Published beside the WPT site on
-//! gh-pages, under performance/, with the WPT site's stylesheet.
+//! The report of a macOS perf round, written as finished HTML from the
+//! journals (the results-site rules: the content is in the HTML; no script is
+//! needed to read it). Rounds 0-14 were published with it; since round 14L the
+//! live /performance/ is linux_report.zig's, which reads this file's model,
+//! and this page is the archive's, performance/macos/, on gh-pages beside the
+//! WPT site and with its stylesheet.
 //!
 //! What the page shows, from the journals alone:
 //!   - the headline: this round's Crane against each browser, time and
@@ -153,10 +155,11 @@ pub const Cell = struct {
     /// instructions between its marks over its samples' operations; a
     /// chain's, a start-up's or a gc_bench row's whole count.
     instr_per_op: ?f64 = null,
-    /// The cycles each operation took, as `instr_per_op` (GitHub #692: the
-    /// browser comparison reads cycles beside instructions, and their
-    /// quotient, instructions per cycle).
-    cycles_per_op: ?f64 = null,
+    /// The instructions and the cycles of one of a run's samples, whatever the
+    /// row's kind (a chain's one page): the median over runs. What the Linux
+    /// page adds up (linux_report.zig `figure`).
+    instr_per_sample: ?f64 = null,
+    cycles_per_sample: ?f64 = null,
     /// The median over runs of the processes the engine's set held at the
     /// workload's last mark.
     processes: ?u32 = null,
@@ -219,15 +222,6 @@ pub const Cell = struct {
         if (c.ok == 0) return null;
         return switch (c.kind) {
             .timed, .chain, .startup, .gc_bench => c.instr_per_op,
-            .idle, .instances, .retained => null,
-        };
-    }
-
-    /// The cycles compared (GitHub #692), as `instructionFigure`.
-    pub fn cycleFigure(c: Cell) ?f64 {
-        if (c.ok == 0) return null;
-        return switch (c.kind) {
-            .timed, .chain, .startup, .gc_bench => c.cycles_per_op,
             .idle, .instances, .retained => null,
         };
     }
@@ -487,7 +481,8 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
     var js_deltas: std.ArrayList(f64) = .empty;
     var run_time: std.ArrayList(f64) = .empty;
     var run_instr: std.ArrayList(f64) = .empty;
-    var run_cycles: std.ArrayList(f64) = .empty;
+    var sample_instr: std.ArrayList(f64) = .empty;
+    var sample_cycles: std.ArrayList(f64) = .empty;
     var run_steady: std.ArrayList(u64) = .empty;
     var run_peak: std.ArrayList(u64) = .empty;
     var procs: std.ArrayList(u64) = .empty;
@@ -519,12 +514,10 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
                 @floatFromInt(v);
             try run_instr.append(arena, per);
         }
-        if (r.cycles) |v| {
-            const per: f64 = if (r.kind == .timed and r.ops > 0 and r.wall_ms.len > 0)
-                @as(f64, @floatFromInt(v)) / (@as(f64, @floatFromInt(r.ops)) * @as(f64, @floatFromInt(r.wall_ms.len)))
-            else
-                @floatFromInt(v);
-            try run_cycles.append(arena, per);
+        if (r.wall_ms.len > 0) {
+            const samples: f64 = @floatFromInt(r.wall_ms.len);
+            if (r.instructions) |v| try sample_instr.append(arena, @as(f64, @floatFromInt(v)) / samples);
+            if (r.cycles) |v| try sample_cycles.append(arena, @as(f64, @floatFromInt(v)) / samples);
         }
         // The clock: cycles over CPU time, where the host counts cycles.
         if (r.cycles) |cyc| if (r.cpu_ms) |cpu| if (cpu > 0) try clocks.append(arena, @as(f64, @floatFromInt(cyc)) / (cpu * 1e6));
@@ -562,7 +555,8 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
     c.run_steady = run_steady.items;
     c.run_peak = run_peak.items;
     c.instr_per_op = try stats.median(arena, run_instr.items);
-    c.cycles_per_op = try stats.median(arena, run_cycles.items);
+    c.instr_per_sample = try stats.median(arena, sample_instr.items);
+    c.cycles_per_sample = try stats.median(arena, sample_cycles.items);
     if (try stats.medianU64(arena, procs.items)) |p| c.processes = @intCast(p);
     c.time_ms = try stats.median(arena, times.items);
     c.spread = try stats.relativeMad(arena, times.items);
@@ -622,18 +616,12 @@ pub const Versus = struct {
     time_n: usize = 0,
     memory_ratio: ?f64 = null,
     memory_n: usize = 0,
-    /// Instructions and the peak (the Linux series reads both; a macOS
+    /// Instructions and the peak (the Linux report's log reads both; a macOS
     /// round's page prints neither in its headline).
     instr_ratio: ?f64 = null,
     instr_n: usize = 0,
     peak_ratio: ?f64 = null,
     peak_n: usize = 0,
-    /// Cycles (GitHub #692): the CPU's work in its own time, beside the
-    /// instructions; and instructions per cycle, Crane's over the browser's
-    /// (over the rows with both).
-    cycles_ratio: ?f64 = null,
-    cycles_n: usize = 0,
-    ipc_ratio: ?f64 = null,
 };
 
 /// Whether a workload counts in the headline: start-up and the harness's own
@@ -685,8 +673,6 @@ pub fn compareOver(arena: Allocator, m: *const Model, round: u32, subject: Engin
     var mem: std.ArrayList(f64) = .empty;
     var ins: std.ArrayList(f64) = .empty;
     var pk: std.ArrayList(f64) = .empty;
-    var cy: std.ArrayList(f64) = .empty;
-    var ipc: std.ArrayList(f64) = .empty;
     for (try m.workloads(arena, round)) |w| {
         if (!inHeadline(w)) continue;
         if (only) |set| if (!containsStr(set, w)) continue;
@@ -701,14 +687,7 @@ pub fn compareOver(arena: Allocator, m: *const Model, round: u32, subject: Engin
         if (ratioOf(c.memoryFigure(), b.memoryFigure())) |r| try mem.append(arena, r);
         if (ratioOf(c.instructionFigure(), b.instructionFigure())) |r| try ins.append(arena, r);
         if (ratioOf(c.peakFigure(), b.peakFigure())) |r| try pk.append(arena, r);
-        if (ratioOf(c.cycleFigure(), b.cycleFigure())) |rc| {
-            try cy.append(arena, rc);
-            if (ratioOf(c.instructionFigure(), b.instructionFigure())) |ri| try ipc.append(arena, ri / rc);
-        }
     }
-    v.cycles_ratio = stats.geometricMean(cy.items);
-    v.cycles_n = cy.items.len;
-    v.ipc_ratio = stats.geometricMean(ipc.items);
     v.time_ratio = stats.geometricMean(t.items);
     v.time_n = t.items.len;
     v.memory_ratio = stats.geometricMean(mem.items);
@@ -2090,14 +2069,8 @@ pub fn programChanges(arena: Allocator, m: *const Model) ![]const ProgramChange 
     return out.items;
 }
 
-/// The label of a change of program's break on a progress chart:
-/// "instrument change: repl -> crane".
-pub fn programBreakLabel(arena: Allocator, change: ProgramChange) ![]const u8 {
-    return std.fmt.allocPrint(arena, "instrument change: {s} -> {s}", .{ change.from, change.to });
-}
-
 /// The footnote for each change of program (`programChanges`), its round
-/// written with `suffix` ("L" on the Linux page), and the step's figures
+/// written with `suffix` ("L" for a Linux round), and the step's figures
 /// where `steps` has them: a change of instrument, said where it lands.
 pub fn writeProgramNotes(w: W, changes: []const ProgramChange, suffix: []const u8, steps: []const InstrumentStep) !void {
     for (changes) |c| {
@@ -2442,17 +2415,28 @@ fn writeReleaseFast(w: W, arena: Allocator, m: *const Model) !void {
     try w.writeAll("</tbody></table></div></section>\n");
 }
 
-pub fn writeEngines(w: W, arena: Allocator, m: *const Model) !void {
-    try w.writeAll("<section id=\"engines\"><h2>The engines</h2>\n<p>Every engine is pinned: its version and binary hash are in every journal row, and it is launched with exactly these flags (the page&rsquo;s URL and a fresh profile directory added).</p>\n");
+fn writeEngines(w: W, arena: Allocator, m: *const Model) !void {
+    try w.writeAll("<section id=\"engines\"><h2>The engines</h2>\n");
+    try writeEngineTable(w, arena, m, "");
+    try w.writeAll("</section>\n");
+}
+
+/// The engines of the latest round, each with its version, build and launch
+/// flags, under the sentence that says what they are pinned to. `suffix`
+/// follows a round's number where a browser's rows are an earlier one's: the
+/// Linux series' "L", nothing for the macOS one's.
+pub fn writeEngineTable(w: W, arena: Allocator, m: *const Model, suffix: []const u8) !void {
+    try w.writeAll("<p>Every engine is pinned: its version and binary hash are in every journal row, and it is launched with exactly these flags (the page&rsquo;s URL and a fresh profile directory added).</p>\n");
     try w.writeAll("<div class=\"table-wrap\"><table class=\"listing\"><thead><tr><th scope=\"col\">Engine</th><th scope=\"col\">Version</th><th scope=\"col\">Build</th><th scope=\"col\">Launch flags</th></tr></thead><tbody>\n");
+    // The round each engine's rows come from: a browser's rows from an
+    // earlier round stand for this one (`Model.standing`), listed with it.
+    var stood: std.EnumArray(EngineName, ?u32) = .initFill(null);
+    for (std.enums.values(EngineName)) |e| stood.set(e, m.standing(m.latest_round, e));
     var seen: std.ArrayList([]const u8) = .empty;
     for (m.cells) |c| {
         // A gc_bench row's engine is gc_bench, its flags gc_bench's: the
-        // engines here are the ones the pages ran in. A browser's rows from
-        // an earlier round stand for this one (`Model.standing`): listed,
-        // with that round.
-        if (c.kind == .gc_bench) continue;
-        if (c.round != m.latest_round and m.standing(m.latest_round, c.engine) != c.round) continue;
+        // engines here are the ones the pages ran in.
+        if (c.kind == .gc_bench or stood.get(c.engine) != c.round) continue;
         const key = try std.fmt.allocPrint(arena, "{s}/{s}", .{ @tagName(c.engine), c.version });
         if (containsStr(seen.items, key)) continue;
         try seen.append(arena, key);
@@ -2460,7 +2444,7 @@ pub fn writeEngines(w: W, arena: Allocator, m: *const Model) !void {
         try w.print("<tr><th scope=\"row\">{s}</th><td><code>", .{e.name.label()});
         try html.text(w, e.version);
         try w.writeAll("</code>");
-        if (c.round != m.latest_round) try w.print(" (round {d}&rsquo;s rows)", .{c.round});
+        if (c.round != m.latest_round) try w.print(" (round {d}{s}&rsquo;s rows)", .{ c.round, suffix });
         try w.writeAll("</td><td>");
         try html.text(w, e.build);
         if (e.v8) |v8| {
@@ -2483,7 +2467,7 @@ pub fn writeEngines(w: W, arena: Allocator, m: *const Model) !void {
         }
         try w.writeAll("</code></td></tr>\n");
     }
-    try w.writeAll("</tbody></table></div></section>\n");
+    try w.writeAll("</tbody></table></div>");
 }
 
 /// A time in the unit that reads best: ns, us, ms or s.
