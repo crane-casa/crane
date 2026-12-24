@@ -2,7 +2,7 @@
 //!
 //! Two kinds (DOM 4.2.10, "live" and "static"): a static list is the nodes that were found when it was made, querySelectorAll()'s; a live
 //! one is asked of the tree at each read - an element's childNodes and labels, a document's getElementsByName(), the controls or images
-//! of a form that have one name. A page's childNodes has no instance (`kept_child_nodes`).
+//! of a form that have one name. A page's childNodes and labels have no instance (`kept_child_nodes`, `kept_labels`).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -10,6 +10,8 @@ const interfaces = @import("interfaces");
 const engine = @import("engine");
 const dom = @import("dom");
 const live_collections = dom.live_collections;
+const invariant = @import("invariant");
+const debug_checks = @import("builtin").mode == .debug;
 const form_associated = @import("html").form_associated;
 const ListNodes = dom.node_holds.ListNodes;
 const MemberHold = dom.node_holds.MemberHold;
@@ -325,6 +327,80 @@ pub const kept_child_nodes = struct {
         if (child.parent_node != node) return null;
         const place = dom.child_index.indexOf(@constCast(node), @constCast(child));
         return if (place < from) null else place;
+    }
+};
+
+/// `labels` of a control as the page has it: a list with no instance (codegen held_results.zig, "Kept objects"), each of whose members is a
+/// function of the control. The labels that a look through its tree found are with the control (dom.node_rare_data `found_list`) for as long as
+/// its document's tree is what it was, whose version every change moves that can give a label another control: of the tree, of an `id`, a
+/// `for` or a `type`, and the upgrade of a form-associated custom element (dom.refcount.formAssociationChanged).
+pub const kept_labels = struct {
+    pub fn kept_get_length(node: *runtime.Instance) anyerror!u32 {
+        return kept_direct_length(dom.node_base.ofState(node.state));
+    }
+
+    pub fn kept_call_item(node: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
+        const labels = labelsOf(dom.node_base.ofState(node.state));
+        return if (index < labels.len) labels[index].get() else null;
+    }
+
+    pub inline fn kept_direct_length(node: *const dom.NodeBase) u32 {
+        return @intCast(labelsOf(node).len);
+    }
+
+    pub inline fn kept_direct_item(node: *const dom.NodeBase, index: u32) error{AskGeneric}!?*const dom.NodeBase {
+        dom.work_counts.add(.list_items);
+        const labels = labelsOf(node);
+        return if (index < labels.len) dom.node_base.ofState((labels[index].get() orelse return error.AskGeneric).state) else null;
+    }
+
+    pub fn kept_direct_item_run(node: *const dom.NodeBase, from: u32, nodes: []*const dom.NodeBase) u32 {
+        return live_collections.runOf(labelsOf(node), from, nodes);
+    }
+
+    pub fn kept_direct_item_place(node: *const dom.NodeBase, label: *const dom.NodeBase, from: u32) error{AskGeneric}!?u32 {
+        return live_collections.placeOf(labelsOf(node), label, from);
+    }
+
+    inline fn labelsOf(node: *const dom.NodeBase) []const live_collections.Link {
+        // One that a page has just made is in no label, and has none in it.
+        if (node.parent_node == null and node.firstChild() == null) return &.{};
+        if (dom.node_rare_data.get(node.rare, .found_list)) |found| if (found.seen.isStill(.tree, node)) {
+            if (comptime debug_checks) check(node, found.elements.slice());
+            return found.elements.slice();
+        };
+        return lookAgain(@constCast(node));
+    }
+
+    noinline fn lookAgain(node: *dom.NodeBase) []const live_collections.Link {
+        dom.work_counts.add(.lists_filled);
+        const context = node.rareContext();
+        // With no memory for what it finds a list has nothing to say.
+        const found = dom.node_rare_data.ensureOwn(context, &node.rare, .found_list) catch return &.{};
+        found.clear();
+        const lasts = found.seen.begin(.tree, node);
+        const kept = found.outsideBytes();
+        const filled = fill(found, context.allocator, node);
+        if (context.memory) |memory| memory.add(found.outsideBytes() - kept);
+        // What is not all of them is no answer to keep.
+        if (!filled or !lasts) found.seen = .{};
+        return found.elements.slice();
+    }
+
+    fn fill(found: *live_collections.Found, allocator: std.mem.Allocator, node: *dom.NodeBase) bool {
+        const labels = form_associated.labelsOf(allocator, node.instance()) catch return false;
+        defer allocator.free(labels);
+        for (labels) |label| found.elements.append(allocator, &.{.to(label)}) catch return false;
+        return true;
+    }
+
+    /// Debug: labels that are said to stand are those that a look finds now.
+    fn check(node: *const dom.NodeBase, kept: []const live_collections.Link) void {
+        const allocator = node.rareContext().allocator;
+        const labels = form_associated.labelsOf(allocator, node.instance()) catch return;
+        defer allocator.free(labels);
+        invariant.assert(labels.len == kept.len, @src());
+        for (labels, kept) |label, link| invariant.assert(label == link.instance, @src());
     }
 };
 

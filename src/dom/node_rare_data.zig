@@ -49,7 +49,7 @@
 //! tmp/redesign/review/zig/bench/shapes/s04_rare.zig):
 //!
 //! - an 8-byte `extern struct` header (Z2: a block other code computes into
-//!   has an explicit layout) - a 48-bit presence bitmap and 16 bits of flags that
+//!   has an explicit layout) - a 56-bit presence bitmap and 8 bits of flags that
 //!   belong to present fields - then one 8-byte `Slot` per present field, in
 //!   field order. Capacity is implicit too: 1, 3, 7, 15... slots, so the
 //!   block is 16, 32, 64, 128 bytes, each a whole 16-byte malloc quantum.
@@ -111,6 +111,7 @@ const slot_helpers = @import("slot_helpers.zig");
 const event_listener_list = @import("event_listener_list.zig");
 const origin_record = @import("origin_record.zig");
 const NameAnswers = @import("name_answers.zig").NameAnswers;
+const Found = @import("live_collections.zig").Found;
 
 /// The fields, one presence bit each, in the order of their use.
 pub const Field = enum(u6) {
@@ -130,15 +131,22 @@ pub const Field = enum(u6) {
     dataset_object,
     /// Element's attributes (Blink's kAttributeMap).
     attributes_object,
-    /// The relList of an HTML a, area, link or form and of an SVG a (a word of the
-    /// element's own in Blink: HTMLAnchorElement::rel_list_).
-    rel_list_object,
+    /// The one list that an element of its kind has beside those of every element:
+    /// the relList of an HTML a, area, link or form and of an SVG a; the rows of a
+    /// table or a section of one; a row's cells; the labels of a control. No
+    /// element has two of them (codegen's held_results.zig asks the IDL). A word of
+    /// the element's own in Blink (HTMLAnchorElement::rel_list_), or an entry of its
+    /// NodeListsNodeData (CachedCollection of kTableRows, kTrCells, kLabelsNodeList).
+    own_list_object,
     /// Element's part (Blink's kPart).
     part_object,
     /// Node's childNodes, of whatever kind of node (Blink's kNodeLists, as the next).
     child_nodes_object,
     /// The children of an element, a document or a fragment.
     children_object,
+    /// The second list of an element that has two of its kind: a table's tBodies.
+    /// The one of the nine that is never alone in the element's word.
+    more_list_object,
     /// classList's DOMTokenList with an instance ([SameObject]): an isolated
     /// world's, and every reader's in an engine that keeps no
     /// `class_list_object`. The generated getter's cache
@@ -153,6 +161,13 @@ pub const Field = enum(u6) {
     /// child a wrapper owns has one (`Kept`).
     class_list_generation,
     style_generation,
+    /// What the lists of `own_list_object` and `more_list_object` found, and in which
+    /// state of the tree: made by the first read of a list that has something to look
+    /// for (Blink's CollectionItemsCache, in the collection; WebKit's
+    /// CollectionIndexCache). Blocks of their own. Written only by HTMLCollection and
+    /// NodeList, whose lists of a table and of a control these are.
+    found_list,
+    found_more,
     /// Element: the NamedNodeMap of `attributes` with an instance, as
     /// `class_list` is a list with one, with the slab generation that proves at
     /// the element's teardown that it is still that map.
@@ -292,12 +307,14 @@ pub const NodeName = struct {
 
 /// The fields whose slot is the hold of an object that the engine alone keeps.
 /// Most elements ever get one of them and no other field, whose hold is then in
-/// the element's own word (`Holder`): the word has room for the number of eight.
-pub const object_holds = [_]Field{ .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object, .child_nodes_object, .children_object };
+/// the element's own word (`Holder`): the word has room for the number of eight,
+/// the first ones here.
+pub const object_holds = lone_holds ++ [_]Field{.more_list_object};
+pub const lone_holds = [_]Field{ .class_list_object, .style_object, .dataset_object, .attributes_object, .own_list_object, .part_object, .child_nodes_object, .children_object };
 
-/// `field`'s place among `object_holds`; null for any other field.
+/// `field`'s place among `lone_holds`; null for any other field.
 fn holdNumber(comptime field: Field) ?comptime_int {
-    return comptime for (object_holds, 0..) |hold, number| {
+    return comptime for (lone_holds, 0..) |hold, number| {
         if (hold == field) break number;
     } else null;
 }
@@ -305,7 +322,8 @@ fn holdNumber(comptime field: Field) ?comptime_int {
 /// What each field's slot holds.
 pub fn Value(comptime field: Field) type {
     return switch (field) {
-        .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object, .child_nodes_object, .children_object => *anyopaque,
+        .class_list_object, .style_object, .dataset_object, .attributes_object, .own_list_object, .part_object, .child_nodes_object, .children_object, .more_list_object => *anyopaque,
+        .found_list, .found_more => *Found,
         .class_list, .style, .named_node_map, .shadow_root, .element_internals => *runtime.Instance,
         .dataset, .children, .part, .attribute_style_map, .inline_style, .svg_class_name, .child_nodes => *runtime.Instance,
         .class_list_generation, .style_generation, .named_node_map_generation, .shadow_root_generation => u64,
@@ -331,7 +349,7 @@ pub fn Value(comptime field: Field) type {
 pub const Slot = u64;
 
 /// Flags of present fields (they never make a block of their own).
-pub const Flags = packed struct(u16) {
+pub const Flags = packed struct(u8) {
     /// The element's wrapper draws an edge to its style object.
     style_traced: bool = false,
     /// The element draws an edge to its ElementInternals.
@@ -346,12 +364,12 @@ pub const Flags = packed struct(u16) {
     /// step only asks about an element with a nonce
     /// (dom.csp_violations.markParsedDuplicateAttribute).
     parsed_duplicate_attribute: bool = false,
-    _unused: u12 = 0,
+    _unused: u4 = 0,
 };
 pub const Flag = enum { style_traced, internals_traced, internals_attached, parsed_duplicate_attribute };
 
 /// A bit per `Field`.
-pub const Present = u48;
+pub const Present = u56;
 
 /// The block's header; the slots follow it.
 pub const Block = extern struct {
@@ -397,7 +415,7 @@ pub fn blockBytesFor(n: u32) usize {
 
 /// What the node keeps, in one word: its block, once a field was set. Or,
 /// with no block, what the one field that most nodes ever get would have in
-/// it, while the node has nothing else rare: one of `object_holds`, of an
+/// it, while the node has nothing else rare: one of `lone_holds`, of an
 /// element whose `classList`, `style` or other such attribute script read; the
 /// block of `event_listeners`, of a node that is listened to; or the
 /// `custom_element_definition` of a custom element. Readers take the holder by
@@ -421,13 +439,13 @@ pub const Holder = extern struct {
     /// With `no_hold`: it is a definition's, and with it clear a listener list's. Both are clear in an
     /// address of either, which is aligned to a word at the least.
     const is_definition: usize = 2;
-    /// Without `no_hold`: whose of `object_holds` the hold is. Clear in its address, for a hold is a cell of
+    /// Without `no_hold`: whose of `lone_holds` the hold is. Clear in its address, for a hold is a cell of
     /// two words (engines/v8 HoldCell), one after another from a place that is aligned to more
     /// (`setWord` asserts it).
     const whose: usize = 0b1110;
 
     comptime {
-        std.debug.assert(object_holds.len <= (whose >> 1) + 1);
+        std.debug.assert(lone_holds.len <= (whose >> 1) + 1);
         for (.{ custom_elements.Definition, event_listener_list.Header }) |T| std.debug.assert(@alignOf(T) > no_hold | is_definition);
     }
 
@@ -444,10 +462,10 @@ pub const Holder = extern struct {
         };
     }
 
-    /// The bit of each of `object_holds`' fields, by its number.
+    /// The bit of each of `lone_holds`' fields, by its number.
     const hold_present = bits: {
-        var all: [object_holds.len]Present = undefined;
-        for (object_holds, &all) |field, *each| each.* = bit(field);
+        var all: [lone_holds.len]Present = undefined;
+        for (lone_holds, &all) |field, *each| each.* = bit(field);
         break :bits all;
     };
 
@@ -480,7 +498,7 @@ pub const Holder = extern struct {
         return (Word{ .word = self.word }).block;
     }
 
-    /// The hold of whichever of `object_holds` is all that the element has, or null.
+    /// The hold of whichever of `lone_holds` is all that the element has, or null.
     inline fn loneHold(self: Holder) ?*anyopaque {
         return if (self.address() & (lone | no_hold) == lone) @ptrFromInt(self.address() & ~(lone | whose)) else null;
     }
@@ -805,7 +823,7 @@ pub fn ensureWith(
 /// freed by `destroy`.
 fn isOwnBlock(comptime field: Field) bool {
     return switch (field) {
-        .attr_nodes, .custom_element_registry, .references, .slottable, .registered_observers, .node_name, .child_names => true,
+        .attr_nodes, .custom_element_registry, .references, .slottable, .registered_observers, .node_name, .child_names, .found_list, .found_more => true,
         else => false,
     };
 }
@@ -1074,7 +1092,12 @@ fn releaseField(ctx: Context, holder: *Holder, comptime field: Field) void {
             value.deinit(ctx.allocator);
             destroyOwn(ctx, field, value);
         },
-        .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object, .child_nodes_object, .children_object => {
+        .found_list, .found_more => {
+            if (ctx.memory) |memory| memory.sub(value.outsideBytes());
+            value.deinit(ctx.allocator);
+            destroyOwn(ctx, field, value);
+        },
+        .class_list_object, .style_object, .dataset_object, .attributes_object, .own_list_object, .part_object, .child_nodes_object, .children_object, .more_list_object => {
             // The node's teardown ended the hold first (`releaseKeptObjects`):
             // what an engine keeps is not this step's to release. One still
             // here is that step skipped: a bug in every build's tests.
@@ -1122,7 +1145,7 @@ const object_holds_mask: Present = mask: {
 
 /// `releaseField` of what a holder without a block has of an element's: a definition, or a hold, which ended first.
 fn releaseLone(ctx: Context, holder: *Holder) void {
-    inline for (object_holds ++ [_]Field{.custom_element_definition}) |field| releaseField(ctx, holder, field);
+    inline for (lone_holds ++ [_]Field{.custom_element_definition}) |field| releaseField(ctx, holder, field);
 }
 
 /// An element's teardown part (Element's `end`, at both of its exits), once
@@ -1200,19 +1223,31 @@ pub fn shadowRootGone(ctx: Context, holder: *Holder) void {
     freeBlock(ctx, b);
 }
 
-/// What the live lists of a node's children (`childNodes`, `children`) leave in its block: their own places, empty once they
-/// went, and the number of the children with a cursor among them (dom.child_index). None of it owns anything.
-const of_lists: Present = bit(.child_nodes) | bit(.children) | bit(.child_index) | bit(.child_cursor);
+/// What the lists of a node leave in its block (`childNodes`, `children`, and the two that its kind of element has): the places of those with an
+/// instance, empty once they went; the number of its children with a cursor among them (dom.child_index), and where their names were found; what the
+/// other two found. And the holds of the objects that have no instance.
+const of_lists: Present = bit(.child_nodes) | bit(.children) | bit(.child_index) | bit(.child_cursor) | bit(.element_index) | bit(.element_cursor) |
+    bit(.child_names) | bit(.found_list) | bit(.found_more) | object_holds_mask;
 
-/// The block of a node that is about to be freed goes, when lists of its children alone made it and none of them is left. False,
-/// and nothing changed, for any other.
-pub fn dropListsBlock(ctx: Context, holder: *Holder) bool {
+/// Whether the block of a node that is about to be freed has nothing but what lists of its own made, none of which is left, and holds of objects
+/// that the collector took: script asked a copy for its `childNodes`, a row for its `cells`, and dropped it. The block can go by itself
+/// (`dropListsBlock`), and the node is one like another then.
+pub fn holdsListsAlone(holder: Holder) bool {
     const b = holder.block() orelse return false;
-    if (b.head.present & ~of_lists != 0 or @as(u16, @bitCast(b.head.flags)) != 0) return false;
-    if (get(holder.*, .child_nodes) != null or get(holder.*, .children) != null) return false;
+    if (b.head.present & ~of_lists != 0 or @as(u8, @bitCast(b.head.flags)) != 0) return false;
+    if (get(holder, .child_nodes) != null or get(holder, .children) != null) return false;
+    if (b.head.present & object_holds_mask == 0) return true;
+    inline for (object_holds) |field| if (get(holder, field)) |hold| if (!(engine.TracedHold{ .handle = hold }).isEmpty()) return false;
+    return true;
+}
+
+/// The block of `holdsListsAlone` goes, whose holds have ended (`releaseKeptObjects`).
+pub fn dropListsBlock(ctx: Context, holder: *Holder) void {
+    const b = holder.block().?;
+    invariant.assert(b.head.present & ~of_lists == 0, @src());
+    inline for (.{ .child_names, .found_list, .found_more }) |field| releaseField(ctx, holder, field);
     holder.* = .{};
     freeBlock(ctx, b);
-    return true;
 }
 
 /// What the node-level fields hold of their Browser's DOM memory in blocks

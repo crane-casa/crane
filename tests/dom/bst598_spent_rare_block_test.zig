@@ -1,5 +1,5 @@
 //! What a node keeps of the object of its `style`, `classList`, `dataset`, `attributes`, `relList`, `part`,
-//! `childNodes` or `children` attribute alone (dom.node_rare_data's `object_holds`, GitHub #764, #945): the
+//! `childNodes` or `children` attribute alone (dom.node_rare_data's `lone_holds`, GitHub #764, #945): the
 //! hold, in the node's own word, with no block round it. The first other field takes it into the block that it makes,
 //! and another of the eight is one. And when nothing of it is to end (`isSpent`), so that the node goes
 //! back to the heap the plain way (dom.plain_teardown). With an object that lives and one that the
@@ -16,7 +16,7 @@ const Holder = rare_data.Holder;
 
 /// Whether `field`'s slot is the hold of an object that the engine alone keeps.
 fn isHold(comptime field: Field) bool {
-    return comptime std.mem.findScalar(Field, &rare_data.object_holds, field) != null;
+    return comptime std.mem.findScalar(Field, &rare_data.lone_holds, field) != null;
 }
 
 /// Whether `field` is another whose value is the holder's word while it is alone: a listener list, or a custom element's definition
@@ -46,7 +46,7 @@ test "a holder with the place of what may be alone in it is spent, and with any 
         try testing.expectEqual(kept, rare_data.isSpent(alone));
         try testing.expectEqual(kept, alone.isEmpty());
         // Beside each of them, added before and after.
-        inline for (rare_data.object_holds) |hold| {
+        inline for (rare_data.lone_holds) |hold| {
             errdefer std.debug.print("beside {t}\n", .{hold});
             var before: Holder = .{};
             defer rare_data.destroy(context, &before);
@@ -72,7 +72,7 @@ test "a hold is the holder's word while it is alone, and the block's from the fi
     const first: *anyopaque = @ptrCast(&objects[0]);
     const second: *anyopaque = @ptrCast(&objects[1]);
     const other: *anyopaque = @ptrCast(&objects[2]);
-    inline for (rare_data.object_holds) |hold| inline for (comptime std.enums.values(Field)) |field| if (comptime field != hold) {
+    inline for (rare_data.lone_holds) |hold| inline for (comptime std.enums.values(Field)) |field| if (comptime field != hold) {
         errdefer std.debug.print("the hold is {t}, the field {t}\n", .{ hold, field });
         var holder: Holder = .{};
         // Kept, read, kept again and ended with no memory taken. No other field reads it.

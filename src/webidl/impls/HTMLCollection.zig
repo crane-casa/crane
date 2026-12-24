@@ -1,9 +1,9 @@
 //! DOM 4.2.10.2 HTMLCollection: elements of a tree in its order that a page reads by number and by name, always live.
 //!
-//! Each is rooted at a node (`What` says which of them it is of): an element's `children`, which has no instance where the page has it
-//! (`kept_children`); a node's getElementsByTagName(), -TagNameNS() and
-//! -ClassName(); a document's images, forms, links, scripts and named elements; a form's or a fieldset's `elements`; a select's options;
-//! a table's bodies, rows and cells. It is filled by its first read, and again by the first one after a change that can touch it.
+//! Each is rooted at a node (`What` says which of them it is of): an element's `children`; a table's bodies, rows and cells, which have
+//! no instance where the page has them, as `children` has none (`kept_children`, `kept_rows`); a node's getElementsByTagName(),
+//! -TagNameNS() and -ClassName(); a document's images, forms, links, scripts and named elements; a form's or a fieldset's `elements`; a
+//! select's options. It is filled by its first read, and again by the first one after a change that can touch it.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -41,13 +41,8 @@ pub const InternalState = struct {
     /// its tree. None for a collection that is empty for good.
     root: dom.node_holds.NodeMemberHold = .{},
     what: What = .nothing,
-    /// The state of the root's document that `elements` were found in.
-    seen: live_collections.Seen = .{},
-    /// By link: what was found stands across reads (`Link.get`). None of a node's `children`, which the node finds by itself
-    /// (`Elements`).
-    elements: live_collections.LinkList = .{},
-    /// Where script's names were found among `elements`; of a node's `children`, the node has that (`childNames`).
-    answers: name_answers.NameAnswers = .{},
+    /// Nothing of a node's `children`, which the node finds by itself (`Elements`, `childNames`).
+    found: live_collections.Found = .{},
     /// Debug: the tree version a list of controls was last compared at (`checkControls`).
     checked_at: if (debug_checks) ?u64 else void = if (debug_checks) null else {},
 
@@ -65,10 +60,10 @@ pub const InternalState = struct {
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{"length"});
-            runtime.endKnowsFields(InternalState, &.{ "collection", "root", "what", "seen", "elements", "answers", "checked_at" });
+            runtime.endKnowsFields(InternalState, &.{ "collection", "root", "what", "found", "checked_at" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.what != .children and self.what.outsideBytes() == 0 and self.elements.outsideBytes() == 0 and self.answers.table == null and
+        return self.what != .children and self.what.outsideBytes() == 0 and self.found.isInPlace() and
             dom.node_holds.NodeMemberHold.may_end_plainly;
     }
 
@@ -168,8 +163,7 @@ pub fn deinitOwn(collection: *runtime.Instance) void {
     if (internal.what == .children) if (internal.root.get()) |owner| dom.same_object_cache.collectionFreed(owner, collection);
     internal.root.release(collection, live_collections.root_slot);
     internal.what.deinit(allocator);
-    internal.elements.deinit(allocator);
-    internal.answers.deinit(allocator);
+    internal.found.deinit(allocator);
     Own.remove(collection);
 }
 
@@ -339,17 +333,17 @@ const Taken = struct {
     }
 };
 
-/// Fill `internal`'s collection, which is empty, from the tree of `node`, its root. False: it has not all of them, which is no answer to
+/// Fill `elements`, which is empty, with those that `what` has below `node`, its root. False: it has not all of them, which is no answer to
 /// keep.
-fn fill(internal: *InternalState, node: *NodeBase) bool {
+fn fill(what: *const What, elements: *live_collections.LinkList, allocator: std.mem.Allocator, node: *NodeBase) bool {
     // Most elements that are asked for a list have nothing below them, or a text.
-    switch (internal.what) {
+    switch (what.*) {
         .nothing, .children => return true,
         .controls => {},
         else => if (node.firstChild() == null) return true,
     }
-    var taken: Taken = .{ .allocator = runtime.allocatorOf(internal.collection), .elements = &internal.elements };
-    switch (internal.what) {
+    var taken: Taken = .{ .allocator = allocator, .elements = elements };
+    switch (what.*) {
         .nothing, .children => {},
         .every => dom.descendant_elements.forEach(node, &struct {
             taken: *Taken,
@@ -360,7 +354,7 @@ fn fill(internal: *InternalState, node: *NodeBase) bool {
         }{ .taken = &taken }),
         .qualified_name, .html_qualified_name => |*name| {
             var room: KeptName.Room = undefined;
-            takeNamed(&taken, node, ByQualifiedName{ .name = name.bytes(&room), .html = internal.what == .html_qualified_name });
+            takeNamed(&taken, node, ByQualifiedName{ .name = name.bytes(&room), .html = what.* == .html_qualified_name });
         },
         .in_namespace => |of| takeNamed(&taken, node, of.*),
         .class_names => |*names| {
@@ -374,13 +368,15 @@ fn fill(internal: *InternalState, node: *NodeBase) bool {
             if (live_collections.nodeDocument(node.instance())) |document| _ = live_collections.watchForms(document, node, ids);
         },
         .options => |which| takeOptions(&taken, node.instance(), which == .selected) catch return false,
-        .table => |filter| @import("html").tables.forEach(node.instance(), filter, &taken, takeOne) catch return false,
+        .table => |filter| takeOfTable(&taken, node, filter),
     }
     return taken.end();
 }
 
-fn takeOne(taken: *Taken, element: *runtime.Instance) anyerror!void {
-    try taken.add(element);
+/// HTML 4.9: the rows and the cells of a table's elements, and its bodies.
+fn takeOfTable(taken: *Taken, node: *NodeBase, filter: live_collections.TableFilter) void {
+    var each = @import("html").tables.Elements.of(node, filter) orelse return;
+    while (each.next()) |element| if (!taken.take(element)) return;
 }
 
 /// The elements below `node` whose name `filter` matches (dom.descendant_elements): each name is compared once, at the first element with
@@ -580,12 +576,12 @@ const BelowFieldset = struct {
 inline fn isUnchanged(internal: *const InternalState, node: *const NodeBase) bool {
     switch (internal.what) {
         .controls => {
-            const same = internal.seen.isStill(.forms, node);
+            const same = internal.found.seen.isStill(.forms, node);
             if (comptime debug_checks) if (same) checkControls(@constCast(internal));
             return same;
         },
-        .options => |which| return which == .all and internal.seen.isStill(.tree, node),
-        else => return internal.seen.isStill(.tree, node),
+        .options => |which| return which == .all and internal.found.seen.isStill(.tree, node),
+        else => return internal.found.seen.isStill(.tree, node),
     }
 }
 
@@ -646,27 +642,27 @@ inline fn elementsNow(internal: *InternalState) Elements {
         if (internal.what == .children) return .{ .children = node };
         if (!isUnchanged(internal, node)) fillAgain(internal, node);
     }
-    return .{ .found = internal.elements.slice() };
+    return .{ .found = internal.found.elements.slice() };
 }
 
 noinline fn fillAgain(internal: *InternalState, node: *NodeBase) void {
     dom.work_counts.add(.lists_filled);
-    internal.elements.clear();
-    internal.answers.end();
+    const found = &internal.found;
+    found.clear();
     // First, so that what changes the document while it is filled is seen by the next read.
     const lasts = switch (internal.what) {
         .nothing, .children => true,
-        .controls => internal.seen.begin(.forms, node),
-        .options => |which| which == .all and internal.seen.begin(.tree, node),
-        else => internal.seen.begin(.tree, node),
+        .controls => found.seen.begin(.forms, node),
+        .options => |which| which == .all and found.seen.begin(.tree, node),
+        else => found.seen.begin(.tree, node),
     };
-    const kept = internal.elements.outsideBytes();
-    const filled = fill(internal, node);
+    const kept = found.outsideBytes();
+    const filled = fill(&internal.what, &found.elements, runtime.allocatorOf(internal.collection), node);
     // The array that the elements are in grew (it stays from one filling to the next): the engine counts what this collection's wrapper
     // keeps alive again (GitHub #321).
-    if (internal.elements.outsideBytes() != kept) engine.instanceStorageChanged(internal.collection);
+    if (found.outsideBytes() != kept) engine.instanceStorageChanged(internal.collection);
     // What is not all of them is no answer to keep.
-    if (!filled or !lasts) internal.seen = .{};
+    if (!filled or !lasts) found.seen = .{};
 }
 
 /// Debug: a list of controls that says it is unchanged is what a walk finds now, asked again whenever the page changed since
@@ -684,7 +680,7 @@ fn checkControls(internal: *InternalState) void {
     _ = takeControls(&taken, owner, internal.what.controls == .of_fieldset, true);
     if (!taken.end()) return;
     const now = elements.slice();
-    const kept = internal.elements.slice();
+    const kept = internal.found.elements.slice();
     invariant.assert(now.len == kept.len, @src());
     for (now, kept) |a, b| invariant.assert(a.instance == b.instance, @src());
 }
@@ -810,6 +806,102 @@ pub const kept_children = struct {
     }
 };
 
+/// `rows` of a table and of a section of one, and a row's `cells`, as the page has them.
+pub const kept_rows = KeptOfTable(.found_list, rowsOf);
+/// A table's `tBodies`.
+pub const kept_bodies = KeptOfTable(.found_more, bodiesOf);
+
+fn rowsOf(element: *const NodeBase) live_collections.TableFilter {
+    const instance = element.instance();
+    if (instance.stateAs(interfaces.HTMLTableRowElement.State) != null) return .row_cells;
+    return if (instance.stateAs(interfaces.HTMLTableElement.State) != null) .table_rows else .section_rows;
+}
+
+fn bodiesOf(_: *const NodeBase) live_collections.TableFilter {
+    return .bodies;
+}
+
+/// A list of a table's elements with no instance (codegen held_results.zig, "Kept objects"), each of whose members is a function of the element
+/// it is of. What it found is in the element's rare data, `field`, from the first read that has a child to look at on: a page asks most
+/// of the tables that it makes for their rows before there is one.
+fn KeptOfTable(comptime field: dom.node_rare_data.Field, comptime filterOf: fn (*const NodeBase) live_collections.TableFilter) type {
+    return struct {
+        pub fn kept_get_length(node: *runtime.Instance) anyerror!u32 {
+            return kept_direct_length(dom.node_base.ofState(node.state));
+        }
+
+        pub fn kept_call_item(node: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
+            const element = elementsOf(dom.node_base.ofState(node.state)).at(index) catch return null;
+            return (element orelse return null).registeredInstance();
+        }
+
+        pub fn kept_call_namedItem(node: *runtime.Instance, name: runtime.DOMString) anyerror!?*runtime.Instance {
+            return firstNamed(elementsOf(dom.node_base.ofState(node.state)), name.asSlice());
+        }
+
+        pub fn kept_isSupportedPropertyName(node: *runtime.Instance, name: runtime.DOMString) anyerror!bool {
+            return (try kept_call_namedItem(node, name)) != null;
+        }
+
+        pub fn kept_getSupportedPropertyNames(node: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
+            return namesIn(elementsOf(dom.node_base.ofState(node.state)), allocator);
+        }
+
+        pub inline fn kept_direct_length(node: *const NodeBase) u32 {
+            return elementsOf(node).len();
+        }
+
+        pub inline fn kept_direct_item(node: *const NodeBase, index: u32) error{AskGeneric}!?*const NodeBase {
+            dom.work_counts.add(.list_items);
+            return elementsOf(node).at(index) catch error.AskGeneric;
+        }
+
+        pub fn kept_direct_item_run(node: *const NodeBase, from: u32, nodes: []*const NodeBase) u32 {
+            return live_collections.runOf(elementsOf(node).found, from, nodes);
+        }
+
+        pub fn kept_direct_item_place(node: *const NodeBase, child: *const NodeBase, from: u32) error{AskGeneric}!?u32 {
+            return live_collections.placeOf(elementsOf(node).found, child, from);
+        }
+
+        pub inline fn kept_direct_namedItem(node: *const NodeBase, name: *dom.CallText) error{AskGeneric}!?*const NodeBase {
+            const elements = elementsOf(node);
+            if (elements.found.len == 0) return null;
+            // Where there are elements they were found, and stand.
+            const answers = &dom.node_rare_data.get(node.rare, field).?.answers;
+            const place = if (answers.has(name)) name_answers.NameAnswers.placeOf(name) else try findName(node, elements, answers, name);
+            if (comptime debug_checks) checkPlace(elements, false, name, place);
+            return if (place == name_answers.nobody) null else elements.at(place) catch error.AskGeneric;
+        }
+
+        noinline fn findName(node: *const NodeBase, elements: Elements, answers: *name_answers.NameAnswers, name: *dom.CallText) error{AskGeneric}!name_answers.Place {
+            const look: Look = .{ .elements = elements, .answers = answers, .several = false, .allocator = runtime.allocatorOf(node.instance()) };
+            return look.find(name, true);
+        }
+
+        /// The elements that the list of `node` has now.
+        inline fn elementsOf(node: *const NodeBase) Elements {
+            if (node.firstChild() == null) return .{ .found = &.{} };
+            if (dom.node_rare_data.get(node.rare, field)) |found| if (found.seen.isStill(.tree, node)) return .{ .found = found.elements.slice() };
+            return .{ .found = lookAgain(@constCast(node)) };
+        }
+
+        noinline fn lookAgain(node: *NodeBase) []const Link {
+            dom.work_counts.add(.lists_filled);
+            const context = node.rareContext();
+            // With no memory for what it finds a list has nothing to say.
+            const found = dom.node_rare_data.ensureOwn(context, &node.rare, field) catch return &.{};
+            found.clear();
+            const lasts = found.seen.begin(.tree, node);
+            const kept = found.outsideBytes();
+            const filled = fill(&.{ .table = filterOf(node) }, &found.elements, context.allocator, node);
+            if (context.memory) |memory| memory.add(found.outsideBytes() - kept);
+            if (!filled or !lasts) found.seen = .{};
+            return found.elements.slice();
+        }
+    };
+}
+
 fn appendUniqueName(names: *std.ArrayListUnmanaged(runtime.DOMString), allocator: std.mem.Allocator, value: []const u8) !void {
     if (value.len == 0) return;
     for (names.items) |existing| {
@@ -896,7 +988,7 @@ pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{A
     const internal = try internalOf(state);
     const elements = elementsNow(internal);
     if (elements == .children) return kept_children.kept_direct_namedItem(elements.children, name);
-    const place = if (internal.answers.has(name)) name_answers.NameAnswers.placeOf(name) else try findPlace(internal, elements, name);
+    const place = if (internal.found.answers.has(name)) name_answers.NameAnswers.placeOf(name) else try findPlace(internal, elements, name);
     if (comptime debug_checks) checkPlace(elements, namesAreLists(internal), name, place);
     if (place == name_answers.several) return error.AskGeneric;
     if (place == name_answers.nobody) return null;
@@ -907,7 +999,7 @@ pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{A
 noinline fn findPlace(internal: *InternalState, elements: Elements, name: *dom.CallText) error{AskGeneric}!name_answers.Place {
     const look: Look = .{
         .elements = elements,
-        .answers = &internal.answers,
+        .answers = &internal.found.answers,
         .several = namesAreLists(internal),
         .allocator = runtime.allocatorOf(internal.collection),
     };

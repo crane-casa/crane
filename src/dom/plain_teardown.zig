@@ -717,13 +717,15 @@ pub const Slice = struct {
     }
 
     /// `plainOf` of `node`, which it refused, once what script had it make has gone that can go by itself: the block that lists of
-    /// its children made and that is there for none any more (node_rare_data.dropListsBlock: script read `childNodes` of a copy
-    /// that it dropped), and its level's own state (`Level.ended_by`: script checked a box).
+    /// its own made and that is there for none any more (node_rare_data.holdsListsAlone: script read `childNodes` of a copy
+    /// that it dropped, or a row's `cells`), and its level's own state (`Level.ended_by`: script checked a box).
     noinline fn withoutWhatItMade(self: *Slice, node: *NodeBase, instance: *runtime.Instance, comptime mask: u64) ?*const Plain {
-        if (rare_data.dropListsBlock(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &node.rare)) {
-            if (plainOf(node, instance, mask)) |plain| return plain;
-        }
         const plain = Plain.of(instance) orelse return null;
+        if (rare_data.holdsListsAlone(node.rare)) {
+            plain.release_kept(&node.rare);
+            rare_data.dropListsBlock(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &node.rare);
+            if (plainOf(node, instance, mask)) |now| return now;
+        }
         const ends = plain.ends orelse return null;
         // Last, and of a node that nothing else sends through its chain, which would find the state gone.
         const its_state: u64 = @bitCast(Flags{ .live = plain.ends_live });

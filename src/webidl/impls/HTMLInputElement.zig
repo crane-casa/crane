@@ -2358,6 +2358,18 @@ pub fn get_validationMessage(instance: *runtime.Instance) anyerror!runtime.DOMSt
     return forms.validationMessage(instance.ctx.allocator, try get_willValidate(instance), constraintFlags(instance), stateOf(instance).validation.custom_error);
 }
 
+/// The list of `labels` that has an instance, while it lives: a page's has none (codegen held_results.zig, "Kept objects").
+pub inline fn kept_labels(state: *const State) ?*runtime.Instance {
+    const internal = Own.ofState(state) orelse return null;
+    return internal.labels.live();
+}
+
+/// Whether `labels` is null now, as it is in the Hidden state (codegen held_results.zig, `Kept.may_be_null`).
+pub inline fn kept_none_labels(element: *const dom.NodeBase) bool {
+    const data = dom.element_data.ofElement(element);
+    return std.ascii.eqlIgnoreCase(data.valueAt(data.indexOfLocal("type") orelse return false).?, "hidden");
+}
+
 /// Getter for labels: null in the Hidden state, else the element's labels.
 pub fn get_labels(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     if (typeOf(instance) == .hidden) return null;
