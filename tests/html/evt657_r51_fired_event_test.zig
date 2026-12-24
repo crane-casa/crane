@@ -28,13 +28,29 @@ const Fired = struct {
     fire: []const u8,
     /// The handles of each one, with the event's.
     before: usize,
+    /// The browser fires them in tasks of their own.
+    later: bool = false,
 };
 
 const fired = [_]Fired{
     .{ .what = "a signal's abort", .make = "all.push(...Array.from({ length: 200 }, () => { const c = new AbortController(); c.signal.addEventListener('abort', hear); return c; }));", .fire = "for (const c of all) c.abort(1);", .before = 3 },
-    .{ .what = "a request's readystatechange", .make = "all.push(...Array.from({ length: 200 }, () => { const x = new XMLHttpRequest(); x.onreadystatechange = hear; return x; }));", .fire = "for (const x of all) x.open('GET', 'about:blank');", .before = 4 },
-    .{ .what = "a form's reset", .make = "all.push(...Array.from({ length: 200 }, () => { const f = document.createElement('form'); f.addEventListener('reset', hear); return f; }));", .fire = "for (const f of all) f.reset();", .before = 3 },
+    .{ .what = "an element's click()", .make = "all.push(...Array.from({ length: 200 }, () => { const e = document.createElement('div'); e.addEventListener('click', hear); return e; }));", .fire = "for (const e of all) e.click();", .before = 3 },
+    .{ .what = "a box's change", .make = "all.push(...Array.from({ length: 200 }, () => { const e = document.body.appendChild(document.createElement('input')); e.type = 'checkbox'; e.addEventListener('change', hear); return e; }));", .fire = "for (const e of all) e.click();", .before = 3 },
+    .{ .what = "a port's message", .make = "for (let i = 0; i < 200; i++) { const { port1, port2 } = new MessageChannel(); port1.onmessage = hear; all.push(port2, port1); }", .fire = "for (let i = 0; i < 400; i += 2) all[i].postMessage(1);", .before = 7, .later = true },
 };
+
+fn fire(page: h.Page, case: Fired) !void {
+    try page.run(case.fire);
+    const waiting: give_up.Deadline = .default();
+    while (case.later) {
+        const context = page.browser.current_context orelse return error.NoPage;
+        const all = try context.evaluateScriptToString("String(heard === 200)", testing.allocator);
+        defer testing.allocator.free(all);
+        if (std.mem.eql(u8, all, "true")) return;
+        if (!waiting.on("two hundred events")) return error.TestUnexpectedResult;
+        _ = try page.browser.runEventLoopBlocking(20);
+    }
+}
 
 fn countHandles() !void {
     const page = try h.Page.open();
@@ -46,13 +62,11 @@ fn countHandles() !void {
         defer testing.allocator.free(make);
         // The first round makes what the counts begin with.
         try page.run(make);
-        try page.run(case.fire);
+        try fire(page, case);
         try page.run(make);
-        const nothing = try handlesMade();
-        try page.run("void 0;");
         const before = try handlesMade();
-        try page.run(case.fire);
-        const count = (try handlesMade() - before) - (before - nothing);
+        try fire(page, case);
+        const count = try handlesMade() - before;
         try page.run("if (heard !== 200) throw new Error('heard ' + heard);");
         if (count > (case.before - 1) * 200 + 20) {
             std.debug.print("{s}: {d} handles for 200 events\n", .{ case.what, count });
