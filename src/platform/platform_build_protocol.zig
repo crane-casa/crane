@@ -122,6 +122,11 @@ pub const Facts = struct {
     /// target whose objects have it, for the root build's tools that parse
     /// objects (`object_format_fixtures`); null when it declares none.
     object_format: ?ObjectFormatFixture = null,
+    /// A program that names the functions and lines of a ThreadSanitizer
+    /// report (`external_symbolizer_path`), by its source from the build root,
+    /// where the machine may have none that answers in seconds; null where
+    /// the system comes with one (`symbolizerFor`).
+    symbolizer: ?[]const u8 = null,
     /// The words that name this platform or an operating system it answers
     /// for: what `zig build lint-build` looks for (its `--platform=` keys)
     /// in the root build.zig and the neutral files it imports, written as
@@ -279,6 +284,17 @@ pub fn afterTestBuild(b: *std.Build, test_exe: *std.Build.Step.Compile, run: *st
         const A = @field(adapters, adapter);
         if (A.ownsTarget(test_exe.rootModuleTarget())) return A.afterTestBuild(b, test_exe, run, name);
     }
+}
+
+/// What a thread-checked test on `target` is given to name the functions and
+/// lines of a report, by its source (`Facts.symbolizer`); null: the runtime
+/// finds the system's own.
+pub fn symbolizerFor(target: std.Target) ?[]const u8 {
+    inline for (comptime std.meta.fieldNames(@TypeOf(adapters))) |name| {
+        const A = @field(adapters, name);
+        if (A.ownsTarget(target)) return A.facts.symbolizer;
+    }
+    return null;
 }
 
 /// What a shipped program's debug information needs beside it when it is

@@ -370,6 +370,9 @@ const TestLaunch = struct {
     /// (`instrumentForThreadSanitizer`) - and run with TSAN_OPTIONS that make
     /// a race a crash blamed on its test (tools/test_launcher, child.zig).
     sanitize_thread: bool,
+    /// What such a run asks for the names in a report; null: the system's own
+    /// (platform_build.symbolizerFor).
+    symbolizer: ?*std.Build.Step.Compile,
     /// -Dmany-browsers: the many-Browsers variant - every test runs beside a
     /// second, busy Browser on another thread of its process
     /// (tests/test_runner/neighbour.zig), so state two instances share shows
@@ -596,7 +599,7 @@ fn addSuiteRunWith(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
     for (config.slow) |slow| run.addArg(b.fmt("--slow={s}", .{slow}));
     if (launch.sanitize_thread) {
         run.addArg("--sanitize-thread");
-        run.addPrefixedFileArg("--tsan-suppressions=", b.path("tools/test_launcher/tsan_suppressions.txt"));
+        addThreadSanitizerFiles(b, launch, run);
         for (config.tsan_skip) |skip| {
             run.addArg(b.fmt("--tsan-skip={s}", .{skip.name}));
             run.addArg(b.fmt("--tsan-skip-reason={s}", .{skip.reason}));
@@ -1894,7 +1897,7 @@ fn addTestVerifyIn(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Buil
         // "Once under -Dsanitize-thread": the instrumented build is the
         // slow one, and a race needs no repetition to be seen.
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
-        run.addPrefixedFileArg("--tsan-suppressions=", b.path("tools/test_launcher/tsan_suppressions.txt"));
+        addThreadSanitizerFiles(b, launch, run);
     }
     if (launch.many_browsers) run.addArg("--many-browsers");
     // The row's names (tsan_skip, alone, slow), with the member's prefix.
@@ -1937,7 +1940,7 @@ fn addSrcTestVerify(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Bui
     run.addArg("--verify-may-miss");
     if (launch.sanitize_thread) {
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
-        run.addPrefixedFileArg("--tsan-suppressions=", b.path("tools/test_launcher/tsan_suppressions.txt"));
+        addThreadSanitizerFiles(b, launch, run);
     }
     if (launch.many_browsers) run.addArg("--many-browsers");
     addGroupArgs(b, run, launch, &.{.{ .prefix = "", .config = suiteConfig(launch.engine, name), .plain = false }}, launch.many_browsers, false);
@@ -2017,7 +2020,7 @@ fn addVerifyRun(b: *std.Build, launch: *const TestLaunch, test_exe: *std.Build.S
     for (prefixes) |prefix| run.addArg(b.fmt("--verify={s}", .{prefix}));
     if (launch.sanitize_thread) {
         run.addArgs(&.{ "--verify-batched=1", "--verify-alone=0", "--sanitize-thread" });
-        run.addPrefixedFileArg("--tsan-suppressions=", b.path("tools/test_launcher/tsan_suppressions.txt"));
+        addThreadSanitizerFiles(b, launch, run);
     }
     if (launch.many_browsers) run.addArg("--many-browsers");
     addGroupArgs(b, run, launch, &.{.{ .prefix = "", .config = suiteConfig(launch.engine, name), .plain = false }}, launch.many_browsers, false);
@@ -2094,6 +2097,12 @@ fn finishTestVerify(b: *std.Build, launch: *const TestLaunch) void {
 /// test child's TSAN_OPTIONS; the snapshot generator, which links the same
 /// instrumented modules, gets it from `useTsanSuppressions`.
 const tsan_suppressions_path = "tools/test_launcher/tsan_suppressions.txt";
+
+/// What a run of the launcher with --sanitize-thread reads besides.
+fn addThreadSanitizerFiles(b: *std.Build, launch: *const TestLaunch, run: *std.Build.Step.Run) void {
+    run.addPrefixedFileArg("--tsan-suppressions=", b.path(tsan_suppressions_path));
+    if (launch.symbolizer) |symbolizer| run.addPrefixedFileArg("--tsan-symbolizer=", symbolizer.getEmittedBin());
+}
 
 /// A run of an instrumented program outside the launcher (the snapshot
 /// generator) reads the suppressions too: TSAN_OPTIONS
@@ -3558,6 +3567,22 @@ pub fn build(b: *std.Build) void {
             }),
         });
         launcher_fixture_options.addOptionPath("tsan_path", tsan_fixture.getEmittedBin());
+        // What names the functions of a ThreadSanitizer report where this
+        // machine's system has nothing that does it in seconds (GitHub
+        // #1081), under the name the sanitizer's runtime goes by. A tool for
+        // this machine: a -Dsanitize-thread build and the launcher's own
+        // tests compile it, no other.
+        const symbolizer: ?*std.Build.Step.Compile = if (platform_build.symbolizerFor(b.graph.host.result)) |source| b.addExecutable(.{
+            .name = "llvm-symbolizer",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path(source),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+                .link_libc = true,
+                .link_libcpp = true,
+            }),
+        }) else null;
+        if (symbolizer) |tool| launcher_fixture_options.addOptionPath("symbolizer_path", tool.getEmittedBin());
         // -Dmany-browsers: a test that assumes it is the only Browser of its
         // process, and one that assumes nothing - child.zig's tests check that
         // the variant's busy Browser runs beside them and works cleanly. It
@@ -3631,6 +3656,7 @@ pub fn build(b: *std.Build) void {
             .timeout = b.option(u32, "launch-timeout", "Per-test timeout in seconds (default 300; tests build.zig lists as slow get 4x)") orelse 300,
             .shuffle = b.option(bool, "launch-shuffle", "true: shuffle every suite's order and batches from the seed; false: index order everywhere (default: each suite's suite_configs row, mostly shuffled)"),
             .sanitize_thread = sanitize_thread_option,
+            .symbolizer = symbolizer,
             .many_browsers = many_browsers,
             .strip_tests = strip_tests,
             .log_level = test_log_level,
@@ -5908,6 +5934,7 @@ pub fn build(b: *std.Build) void {
         },
     }) });
     test_step.dependOn(&addSuiteRun(b, launch, console_parity_tests, "tools-console_parity", null).step);
+    if (launch.symbolizer) |symbolizer| test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = symbolizer.root_module }), "tools-symbolizer", null).step);
 
     // tests/cli/ (below): the shipped crane CLI. Selected with the Browser's
     // own spec name, -Dspec=browser (tests/console/ is the Console

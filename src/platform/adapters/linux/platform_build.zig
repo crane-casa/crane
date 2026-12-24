@@ -25,6 +25,9 @@ pub const facts: platform_build.Facts = .{
     .example_target = "x86_64-linux-gnu",
     // The tools that read ELF objects test against one made for Linux.
     .object_format = .{ .name = "elf", .target = "x86_64-linux-none" },
+    // A distribution has binutils' addr2line at most, which took minutes for
+    // each process (GitHub #1081).
+    .symbolizer = "tools/symbolizer.zig",
     .checks = &.{
         // check-target for both Linux targets, one after the other.
         // -Dwpt-runner-optimize=Debug: the runner check then shares the
