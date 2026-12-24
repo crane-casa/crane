@@ -77,8 +77,10 @@ fn tapSequence() !void {
     );
     var point = touchPoint(2);
     tap(&point, try byId(page, "a"));
+    // A click has its pointer's id and type and no more of it: isPrimary is its default,
+    // false (Pointer Events 4, 3.3.12.1; Chrome 160).
     try expectScript(page, "log.join(' ')", "pointerover@a pointerenter@a pointerdown@a touchstart@a gotpointercapture@a pointerup@a lostpointercapture@a " ++
-        "pointerout@a pointerleave@a touchend@a touches=0 changed=1 mouseover@a mouseenter@a mousemove@a mousedown@a mouseup@a click@a click:touch:2:true");
+        "pointerout@a pointerleave@a touchend@a touches=0 changed=1 mouseover@a mouseenter@a mousemove@a mousedown@a mouseup@a click@a click:touch:2:false");
 }
 
 test "a tap: pointer events with implicit capture, then touch events, then mouse events and a click" {

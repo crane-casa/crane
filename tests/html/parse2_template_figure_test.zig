@@ -133,7 +133,8 @@ fn heldContentsLeaveOnce(comptime keeps: []const u8) !void {
     try turnUntilFreed(page);
     for (instances, generations) |instance, generation| try testing.expect(runtime.SlabAllocator.generationOf(instance) != generation);
     try testing.expectEqual(live_nodes - 6, dom.instance_bridge.entryCount(page.browser.scope));
-    try testing.expectEqual(queued + 1, books.queued);
+    // The last reference of a dead wrapper takes the tree with it, contents and all (GitHub #963); a native hold's queues it.
+    try testing.expectEqual(queued + @intFromBool(keeps.len == 0), books.queued);
     try testing.expectEqual(@as(usize, 0), memory.dying);
     try testing.expectEqual(alive - tree.bytes - inside.bytes, memory.live);
 }

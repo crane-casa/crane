@@ -23,7 +23,8 @@ pub const ImplError = error{
 /// Internal state for implementation-specific data
 pub const InternalState = struct {
     /// runtime.VTable.ends_plainly: a pointerType of its own is what `deinit`
-    /// frees; a click has the empty one.
+    /// frees; a click has the empty one, and nearly every other event a name
+    /// that is nobody's to free (`keptType`).
     pub fn endsPlainly(state: anytype) bool {
         comptime runtime.endKnowsFields(@TypeOf(state.own), &.{ "pointerId", "width", "height", "pressure", "tangentialPressure", "tiltX", "tiltY", "twist", "altitudeAngle", "azimuthAngle", "pointerType", "isPrimary", "persistentDeviceId" });
         return state.own.pointerType != .owned;
@@ -75,12 +76,16 @@ fn newSynthetic(realm: runtime.Context, event_type: []const u8, view: ?*runtime.
         state.base.base.own.view = window;
     } else event_construction.initializeUIEvent(event, .{ .view = window, .detail = 0, .which = 0 });
     // MouseEventInit's coordinates, which are 0: where that is on the page.
-    event_construction.placeMouseEvent(&state.base.own, 0, 0, view);
+    event_construction.placeMouseEventAtOrigin(&state.base.own, view);
     // PointerEventInit's members whose default is not 0, false or null.
     state.own.width = 1.0;
     state.own.height = 1.0;
     state.own.altitudeAngle = std.math.pi / 2.0;
     state.own.pointerType = runtime.DOMString.initInterned("");
+    // Pointer Events 4, 3.3.12.1: of a click that no pointing device made, a script's
+    // among them, "pointerId MUST be -1 and pointerType MUST be an empty string"
+    // (Chrome 160 and Firefox 162; GitHub #998).
+    state.own.pointerId = -1;
     return event;
 }
 
@@ -141,12 +146,19 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     state.own.twist = event_init.twist orelse 0;
     state.own.altitudeAngle = event_init.altitudeAngle orelse (std.math.pi / 2.0);
     state.own.azimuthAngle = event_init.azimuthAngle orelse 0.0;
-    // The dictionary's string is the binding's, freed when the constructor
-    // returns: the event keeps a copy. Storing it made every read of
-    // pointerType a read of freed memory.
-    state.own.pointerType = if (event_init.pointerType) |pt| try pt.clone(ctx.allocator) else runtime.DOMString.initEmpty();
+    state.own.pointerType = if (event_init.pointerType) |given| try keptType(ctx.allocator, given) else runtime.DOMString.initEmpty();
     state.own.isPrimary = event_init.isPrimary orelse false;
     state.own.persistentDeviceId = event_init.persistentDeviceId orelse 0;
+}
+
+/// What the event keeps of `given`, the dictionary's string, which is the binding's and freed when the constructor returns
+/// (storing it made every read of pointerType a read of freed memory): one of the three names that Pointer Events has for a
+/// kind of pointer (the PointerEvent interface, pointerType) by the name itself, and a copy of any other.
+fn keptType(allocator: std.mem.Allocator, given: runtime.DOMString) !runtime.DOMString {
+    for ([_][]const u8{ "mouse", "pen", "touch" }) |name| {
+        if (std.mem.eql(u8, given.asSlice(), name)) return runtime.DOMString.initInterned(name);
+    }
+    return given.clone(allocator);
 }
 
 /// Getter for pointerType

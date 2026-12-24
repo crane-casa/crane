@@ -1,0 +1,12 @@
+# Architecture: Give a second template's objects their prototype through its function, before the first of them
+
+**Date**: 2026-12-23
+**Lesson**: An object made from a template that inherits from an interface's template stands below a prototype object of its own. Giving the object the interface's prototype afterwards works, and no young collection drops such an object again; giving it to the template's function before the first object is made costs nothing.
+
+**Why**: V8 drops a wrapper in a young collection only while it has the map that its constructor starts its objects with ([a hidden property](architecture-droppable-wrappers-need-unmodified-wrappers-a-hidden-js-edge-pins-every-one.md) and [an own property](architecture-an-instance-of-a-template-with-own-properties-is-never-unmodified.md) are the two ways to lose it that we knew). `Object::SetPrototype` is a third: it is a change of map even when the new prototype is the one that every other object of the kind has. Nothing says so. The object answers every question as it should, and lives until the next full collection with all that it holds.
+
+**What Happened**: `childNodes` and `children` became objects with no native half (GitHub #945). Their template is an heir of the interface's, so that V8 takes them for one of the interface where a member's signature asks. A template whose prototype provider is the interface's would have given its objects the right prototype, but V8 lets no template have a provider and a parent. So the realm's prepared object, which every later one is a copy of, was given the prototype with one call. Every test of identity, of members and of the prototype chain passed. A page that read `childNodes` of a hundred thousand elements would have kept all hundred thousand until a full collection. Reading `JSObject::IsUnmodifiedApiObject` for another reason showed it.
+
+**Fix**: Write the prototype where the map is born. Make the template's function first (`FunctionTemplate::GetFunction`), set its own `prototype` property to the interface's prototype object, and only then make the first object (v8_wrapper.cpp `v8_FunctionTemplate_PrepareHeir`). Pin it by counting what a young collection drops, not by what the object answers.
+
+**Takeaway**: **Whatever a wrapper is given after it was made - a private tie, an own property, a prototype - keeps it from every young collection. Give it to the function or to the template, and let a test count what a young collection takes.**

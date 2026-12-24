@@ -53,8 +53,8 @@ pub const InternalState = struct {
         .post_connection = &postConnectionSteps,
         .attribute_changed = .of(Stepped, optionAttributeChanged),
     };
-    /// Nothing to end, and nothing to copy, while its attribute says all (dom.plain_teardown).
-    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
+    /// Nothing to end, and nothing to copy, while its attribute says all; and three truths otherwise (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .ended_by = &endState };
 
     selectedness: bool = false,
     dirtiness: bool = false,
@@ -132,6 +132,12 @@ fn postConnectionSteps(node: *dom.NodeBase) bool {
 /// HTMLOptionElement's own teardown: the generated chain runs HTMLElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     States.remove(instance);
+}
+
+/// The same for one that goes without its chain (dom.plain_teardown.Level.ended_by).
+fn endState(instance: *runtime.Instance) bool {
+    deinitOwn(instance);
+    return true;
 }
 
 /// Constructor implementation

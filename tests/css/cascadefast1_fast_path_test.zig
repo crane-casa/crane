@@ -193,9 +193,9 @@ test "authored values read fast-path defaults as the slow path does" {
                     return error.FastPathDiffers;
                 }
             }
-            try testing.expectEqual(fast.style.box_context, slow.style.box_context);
+            try testing.expectEqual(fast.style.flags.box_context, slow.style.flags.box_context);
             try testing.expectEqual(fast.style.flags.subgrid_ineligible, slow.style.flags.subgrid_ineligible);
-            try testing.expectEqual(fast.style.used_color_scheme, slow.style.used_color_scheme);
+            try testing.expectEqual(fast.style.flags.used_color_scheme, slow.style.flags.used_color_scheme);
         }
     }
 }

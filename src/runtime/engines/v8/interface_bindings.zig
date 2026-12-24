@@ -1494,6 +1494,15 @@ pub fn getOrCreateTemplateByName(
     return createTemplateOnDemandByName(interface_name, isolate);
 }
 
+/// What an internal state says of itself when its object is wrapped (`StateBlock.outside`).
+pub const Outside = packed struct(u64) {
+    /// The bytes that its fields keep in storage of their own.
+    bytes: u63,
+    /// The object is its wrapper's alone, though not every object of its interface is (runtime.VTable.lone, wrapper_cache.zig
+    /// `Cell.Bits.lone`): a list that a search found, where another list is its document's or its element's to give out again.
+    lone: bool,
+};
+
 /// One internal state a generated State names whose bytes, or whose traced
 /// holds, the State block's own size does not say.
 pub const StateBlock = struct {
@@ -1517,7 +1526,7 @@ pub const StateBlock = struct {
     /// says so: a static NodeList's holds, two words for each node it lists
     /// (GitHub #784); a live collection's array of the elements it found, two
     /// words for each (GitHub #321).
-    outside: ?*const fn (block: *const anyopaque) usize = null,
+    outside: ?*const fn (block: *const anyopaque) Outside = null,
 
     /// The internal state in `state`, or null when there is none now: a
     /// block's pointer that is not set. A state kept by value is made zeroed
@@ -1623,7 +1632,7 @@ fn tracedHoldCounter(comptime Target: type) ?*const fn (block: *const anyopaque)
 /// keeps such a field is counted with nothing added here. WebKit has each
 /// type say it (`memoryCost`, and [ReportExtraMemoryCost] in its IDL:
 /// StaticNodeList, Source/WebCore/dom/StaticNodeList.h).
-fn outsideCounter(comptime Target: type) ?*const fn (block: *const anyopaque) usize {
+fn outsideCounter(comptime Target: type) ?*const fn (block: *const anyopaque) Outside {
     comptime {
         if (@typeInfo(Target) != .@"struct") return null;
         var any = false;
@@ -1632,14 +1641,15 @@ fn outsideCounter(comptime Target: type) ?*const fn (block: *const anyopaque) us
         }
         if (!any) return null;
         const Counter = struct {
-            fn count(block: *const anyopaque) usize {
+            fn count(block: *const anyopaque) Outside {
                 const target: *const Target = @ptrCast(@alignCast(block));
                 const fields = @typeInfo(Target).@"struct";
                 var total: usize = 0;
                 inline for (fields.field_names, fields.field_types) |name, FieldType| {
                     if (comptime saysOutsideBytes(FieldType)) total += @field(target, name).outsideBytes();
                 }
-                return total;
+                // hasdecl: an impl's internal state (NodeList's), which says it where some objects of the interface are their wrapper's alone and others are not
+                return .{ .bytes = @intCast(total), .lone = if (comptime @hasDecl(Target, "isLone")) target.isLone() else false };
             }
         };
         return &Counter.count;
@@ -1715,7 +1725,7 @@ pub fn stateBlockBytes(blocks: []const StateBlock, state: *const anyopaque) usiz
     for (blocks) |block| {
         const target = block.in(state) orelse continue;
         total += block.bytes;
-        if (block.outside) |outside| total += outside(target);
+        if (block.outside) |outside| total += outside(target).bytes;
     }
     return total;
 }

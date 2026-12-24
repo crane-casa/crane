@@ -128,6 +128,10 @@ pub const DocumentFragment = struct {
         };
     };
 
+    /// Its constructor's steps make an object and write it, no more: the binding runs them outside its
+    /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).
+    pub const constructs_plainly = true;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,
@@ -355,5 +359,14 @@ pub const DocumentFragment = struct {
         .call_moveBefore = mixins.ParentNode.implemented.call_moveBefore,
         .call_append = mixins.ParentNode.implemented.call_append,
         .call_constructor = @hasDecl(DocumentFragmentImpl, "call_constructor"),
+    };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
+    pub const kept_objects = .{
+        .{ "get_children", "HTMLCollection", "children_object", "children", 7 },
     };
 };
