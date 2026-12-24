@@ -219,6 +219,9 @@ test "a cached style is reused until an input moves" {
     // resolution may be the same object, which the cache of what matched keeps
     // with the elements that have it: GitHub #1086.)
     const counted = builtin.mode == .debug;
+    // The count is kept with what few documents need, which this one has once it
+    // is asked for the names that its selectors use.
+    if (counted) _ = try engine.invalidationFeatures();
     const before = if (counted) (engine.rare orelse return error.NoRareState).resolutions else 0;
     {
         const third = (try dom.style.computedStyle(element, null)).?;
