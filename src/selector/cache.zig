@@ -521,6 +521,10 @@ pub const QueryPlan = struct {
     /// costs that walk of a few elements, once: it is unset, and set again
     /// only by another such query.
     ends_early: bool = false,
+    /// How many more querySelectorAll calls of this text below an element look
+    /// for a list at once, since one of them met more than a few elements: none,
+    /// and it looks through a few first, which most often are all.
+    many_below: u8 = 0,
 
     pub fn of(list: *const SelectorList, source: []const u8) QueryPlan {
         const fast = FastPath.of(list);

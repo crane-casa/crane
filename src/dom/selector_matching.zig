@@ -208,6 +208,17 @@ inline fn findEvery(operands: *AttributeOperands, call: *const DomCall, allocato
     };
     const sink: Sink = .{ .list = out, .allocator = room };
     if (try forEachById(&matcher, scope_node, list, fast, narrowing, &sink, Sink.take)) return;
+    // Below an element there are a few, most often: a page asks for the parts
+    // of a row, a card or a component, and the lists are of the page. Where
+    // there are more, those few were for nothing, once in sixteen queries.
+    if (scope_node.node_type != DOCUMENT_NODE) {
+        if (plan.many_below == 0) {
+            const before = out.items.len;
+            if (try walkFew(&matcher, scope_node, list, fast, &sink, Sink.take)) return;
+            plan.many_below = 15;
+            out.shrinkRetainingCapacity(before);
+        } else plan.many_below -= 1;
+    }
     var asked: Asked = .{};
     if (narrowing.subject) if (try forEachByIndex(true, &matcher, scope_node, list, fast, &asked, call.caches(), &sink, Sink.take)) |read| return asked.pay(&matcher, scope_node, read);
     const start = out.items.len;
@@ -258,6 +269,19 @@ noinline fn walkFirst(matcher: *const Matcher, root: *NodeBase, list: *const Sel
         stats.walked_first += 1;
     };
     return first.* != null or walk.walk.current == null;
+}
+
+/// `walkMatches` for a querySelectorAll, of the first `Asked.cheap` elements;
+/// whether there were no more. If there are, what it took is no answer.
+noinline fn walkFew(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
+    var walk: FirstWalk = .{ .walk = .init(root), .most = Asked.cheap(root) };
+    try testEach(matcher, &walk, list, fast, .open, {}, context, take);
+    const ended = walk.walk.current == null;
+    if (debug_checks) if (matcher.query_stats) |stats| {
+        stats.visited += walk.walk.visited;
+        if (ended) stats.walked_first += 1;
+    };
+    return ended;
 }
 
 /// `walkMatches` of the whole document by a querySelectorAll whose queries
