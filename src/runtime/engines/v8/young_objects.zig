@@ -8,10 +8,12 @@
 //!
 //! - it is YOUNG until a collection finds it alive: V8 has the object, the record has the object's address, and the object has the
 //!   record's name;
-//! - from then on the record has a weak handle, and the object is still found by its name;
-//! - it gets an anchor when its object holds nodes or values for script and a full collection begins, which asks the anchor for them;
-//!   when a walk is to trace the wrapper (`WrapperCache.keepEntryInYoungCollections`); and when it is asked so often that the anchor is
-//!   the shorter way (`recordAsked`). From there the record is like any other.
+//! - if its object holds nodes or values for script it gets an anchor then, which the next full collection asks for them, and the handle
+//!   that its interface's are held by: from there the record is like any other. (Until December 24, 2026 it had a weak handle first
+//!   and the anchor from the full collection: V8 keeps the room of every weak handle that there ever was at once, 32 bytes.);
+//! - any other one has a weak handle from there, and the object is still found by its name. It gets an anchor when a walk is to trace the
+//!   wrapper (`WrapperCache.keepEntryInYoungCollections`), and when it is asked so often that the anchor is the shorter way
+//!   (`recordAsked`).
 //!
 //! ## The record
 //!
@@ -38,7 +40,7 @@
 //! OBJECTS", which says when V8 asks and what stops the process if it ever does not):
 //! - in a YOUNG one, once it has copied what lives, `judge` reads of each young object where it went, or that it is dead. A dead one's
 //!   record is from there what the record of any wrapper is that V8 found dead: it leaves its object and waits on the agent's queue for
-//!   its end (wrapper_cache.zig `diedInRow`). A living one gets its handle at the collection's end (`survived`), once.
+//!   its end (wrapper_cache.zig `diedInRow`). A living one gets its handle, or its anchor, at the collection's end (`survived`), once.
 //! - before a FULL one none is young, and what holds something for script has its anchor (`settleAll`).
 //!
 //! ## What keeps it true to V8
@@ -136,7 +138,7 @@ pub const Names = struct {
     free: u32 = none,
     /// How many young objects lived through the young collection under way.
     lived: usize = 0,
-    /// Some object got its handle since the last full collection, and may hold what the next one is to ask an anchor for.
+    /// Some object that may hold what the next full collection is to ask an anchor for has a handle and no anchor (`ground`).
     grounded: bool = false,
 
     const none = std.math.maxInt(u32);
@@ -337,7 +339,7 @@ fn groundYoung(record: *Cell) void {
     const cache = record.cache();
     leaveShadow(record);
     ffi.v8_WrapperCell_Ground(cache.isolate.?, record.raw());
-    cache.names.?.grounded = true;
+    if (holdsForScript(record)) cache.names.?.grounded = true;
 }
 
 /// `record`'s wrapper has its anchor from here, and the handle that its interface's are held by (wrapper_cache.zig `bornChanged`): the
@@ -444,7 +446,7 @@ const Dead = struct {
 };
 
 /// A young collection is over, and every cache has looked for its dead (wrapper_cache.zig `collectionOver`): what lived through it gets
-/// its handle.
+/// its handle, and with it its anchor if it may hold something for script: the next full collection would have it made.
 pub fn survived(isolate: *ffi.Isolate) void {
     if (comptime !enabled) return;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
@@ -453,7 +455,7 @@ pub fn survived(isolate: *ffi.Isolate) void {
     names.lived = 0;
     each(names, 1, {}, struct {
         inline fn visit(_: void, record: *Cell) void {
-            groundYoung(record);
+            if (holdsForScript(record)) settleNamed(record) else groundYoung(record);
         }
     }.visit);
 }
@@ -469,7 +471,7 @@ fn settleAll(data: ?*anyopaque, anchors: bool) callconv(.c) void {
         }
     };
     if (!anchors and !names.grounded) return each(names, 0, false, Visit.visit);
-    // One that has its handle already may be in any chunk.
+    // One that was grounded may be in any chunk.
     const caches = names.caches orelse return;
     for (caches.items) |cache| {
         var at = cache.chunks;
