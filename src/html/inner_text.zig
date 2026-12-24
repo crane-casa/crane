@@ -405,6 +405,13 @@ fn editableElement(element: *runtime.Instance) bool {
     return std.mem.eql(u8, mode.asSlice(), "on");
 }
 
+/// Whether a user may select what `element` shows (CSS UI 4 6.1): page_press.zig.
+pub fn isSelectable(element: *runtime.Instance) bool {
+    const node = dom.instance_bridge.getNodeBase(element) orelse return false;
+    const style = (Style.read(element, false) catch return false) orelse return false;
+    return usedUserSelect(element, style.user_select, inheritedUserSelect(node) catch return false) != .none;
+}
+
 fn usedUserSelect(element: *runtime.Instance, specified: UserSelect, parent: UserSelect) UserSelect {
     // Used-value exceptions 1-2; contain/all constrain interactive selection
     // but do not expand an explicit script-created Range (row 118 Q11).

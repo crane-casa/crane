@@ -54,6 +54,7 @@ const pointer_point = @import("pointer_point.zig");
 const user_scroll = @import("user_scroll.zig");
 const field_caret = @import("field_caret.zig");
 const field_press = @import("field_press.zig");
+const page_press = @import("page_press.zig");
 const range_control = @import("forms/range_control.zig");
 const date_parts = @import("forms/date_parts.zig");
 const undo = @import("execcommand/undo.zig");
@@ -675,9 +676,9 @@ pub const Pointer = struct {
     /// the pointer's events are its own until the release, as Blink's slider
     /// thumb takes them (LocalFrame's SetPointerCapture).
     slider: ?range_control.Hold = null,
-    /// What of a field the primary button went down on, while it is down (field_press.zig): the
+    /// What the primary button went down on, while it is down: the text of a field or of the page. The
     /// selection follows the pointer, whose events go where they go.
-    selecting: ?field_press.Hold = null,
+    selecting: ?union(enum) { field: field_press.Hold, page: page_press.Hold } = null,
     /// Where the embedder last put the pointer, and where the primary
     /// button went down (`Position`).
     position: ?Position = null,
@@ -1211,7 +1212,9 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
     if (pointer.slider) |held| return if (goes_on) held.move(pointer.point);
     // Whatever the page does with the move (Chrome 160).
-    if (pointer.selecting) |*held| return held.move(pointer.point);
+    if (pointer.selecting) |*held| return switch (held.*) {
+        inline else => |*own| own.move(pointer.point),
+    };
     // The move that begins a drag is heard, and then the drag begins, whether the
     // page cancels the mousemove or not (Chrome 160; Firefox 162 begins it before).
     // Playwright counts on it: it looks for a dragstart from the mousemove on.
@@ -1446,12 +1449,12 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
         focus.focusingSteps(document, null, .click);
     }
     // Then the press's selection (Blink EventHandler::HandleMousePressEvent:
-    // HandleMouseFocus, then the SelectionController): a primary press on
-    // an editable element outside a text control puts the caret at the hit
-    // position (selection_focus.caretAtHit: only where it is no geometry);
-    // one in a text control that has the focus takes the selection into it,
-    // where a script has put it elsewhere since, and the caret to the letter
-    // that is there (field_press.zig).
+    // HandleMouseFocus, then the SelectionController): the caret goes to the
+    // letter that is there, in a text control that has the focus, into which
+    // the selection comes from where a script has put it since
+    // (field_press.zig), and in the text of the page (page_press.zig). With no
+    // renderer nothing says which letter that is, but in an element without any
+    // (selection_focus.caretAtHit).
     if (button == 0 or button == 2) if (mouseTargetNow(pointer, target)) |hit| {
         if (textControlAncestor(hit)) |control| {
             if (nodeDocument(control)) |document| if (focus.designatedAreaOf(document) == control) {
@@ -1460,7 +1463,7 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
                     field_press.pressedForMenu(control, device.point);
                 } else if (field_press.pressed(control, device.point, device.press_click_count, modifiers.shift, field_caret.isChosenSince(control, selections))) |held| {
                     if (pointer) |p| {
-                        p.selecting = held;
+                        p.selecting = .{ .field = held };
                     } else {
                         // A tap is over when it comes here.
                         held.released();
@@ -1468,7 +1471,13 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
                     }
                 }
             };
-        } else if (button == 0) @import("selection_focus.zig").caretAtHit(hit);
+        } else if (comptime @import("platform").capabilities.layout == .unsupported) {
+            if (button == 0) @import("selection_focus.zig").caretAtHit(hit);
+        } else if (button == 2) {
+            page_press.pressedForMenu(hit, device.point);
+        } else if (page_press.pressed(hit, device.point, .{ .count = device.press_click_count, .extends = modifiers.shift, .is_tap = pointer == null })) |held| {
+            if (pointer) |p| p.selecting = .{ .page = held } else held.released();
+        }
     };
     // Keep ordinary focus before the picker focusing steps: the shipping
     // browsers split (select-events.optional.html, df642c4142: Chrome155
@@ -1587,7 +1596,7 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     defer if (button == 0) letGoOfSlider(pointer);
     const selecting = if (button == 0) pointer.selecting else null;
     if (button == 0) pointer.selecting = null;
-    defer if (selecting) |held| held.ended();
+    defer if (selecting) |held| if (held == .field) held.field.ended();
     if (pointer.currentTarget()) |over| noteDiscreteInput(over);
     if (pointer.drag != null) {
         // HTML 6.11.5: the release ends the drag - the drop, or its
@@ -1635,7 +1644,9 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const up_target = if (captured) target else pointer.currentTarget() orelse return;
     if (!suppressed and isReachable(up_target) and fireMouseEvent(up_target, "mouseup", modifiers, @intCast(button), pointer, detail, null)) {
         if (mouseTargetNow(if (captured) null else pointer, up_target)) |current| @import("forms/select_picker.zig").mouseUp(current, button);
-        if (selecting) |held| held.released();
+        if (selecting) |held| switch (held) {
+            inline else => |*own| own.released(),
+        };
     }
     // The user is done with the slider that he held: its change comes before the
     // click.

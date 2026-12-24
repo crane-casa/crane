@@ -1,0 +1,17 @@
+// Crane supplementary IDL - not in webref.
+// Document's caretRangeFromPoint(). No standard has it yet: CSSOM View has
+// caretPositionFromPoint() for the same question, and csswg-drafts pull request
+// 12362 adds this one beside it (WPT css/cssom/caretRangeFromPoint.tentative.html
+// tests it). All three browsers ship it, so golden rule 2 adds it:
+//
+// - Blink, third_party/blink/renderer/core/dom/document.idl ("Non-standard
+//   APIs"): Range caretRangeFromPoint(optional long x = 0, optional long y = 0).
+// - Gecko, dom/webidl/Document.webidl: Range? with the same arguments (its pref
+//   dom.caretRangeFromPoint.enabled is on in Firefox 162).
+// - WebKit, Source/WebCore/dom/Document.idl: the same.
+//
+// Editors ask it, or the other one, where a press was (ProseMirror's posAtCoords).
+
+partial interface Document {
+  Range? caretRangeFromPoint(optional long x = 0, optional long y = 0);
+};
