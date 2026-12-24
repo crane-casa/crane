@@ -160,11 +160,12 @@ fn whatAMoveCosts() !void {
     // No rule for anything that the mouse is over: nobody is told.
     const none = try overCards(".menu:hover > ul { display: block }");
     try testing.expectEqual(0, none.passes);
-    // One that moves boxes: those of the two cards at most, and what is around them.
+    // One that moves boxes: those of the two cards, and what is around them. The other 198
+    // move and are not laid out.
     const boxes = try overCards(".card:hover > .text { padding: 2px }");
     try testing.expectEqual(0, boxes.full);
     try testing.expectEqual(20, boxes.passes);
-    // Two texts, their cards, the list, the body and the root.
+    errdefer std.debug.print("{d} boxes in 20 moves\n", .{boxes.boxes});
     try testing.expect(boxes.boxes <= 20 * 7);
 }
 

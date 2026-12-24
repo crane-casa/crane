@@ -192,13 +192,12 @@ pub fn topLayerMoved(document: *Instance, element: *Instance) void {
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (!node.is_connected or node.getNodeDocument() != base) return;
     layout_source.changedIn(base, element, .style);
-    inline for (.{ .popover_open, .modal, .fullscreen }) |state| {
-        if (Moving.begin(base, state)) |begun| {
-            var moving = begun;
-            moving.reach(node);
-            moving.end();
-        }
-    }
+    inline for (.{ .popover_open, .modal }) |state| move(document, base, state, element, null, &nothingAbove);
+    // Fullscreen 5.1: the hosts of the shadow trees that it is in are :fullscreen too, and the
+    // sheet that makes such an element fill the screen is no part of the document's.
+    var host = hostOf(null, element);
+    while (host) |each| : (host = hostOf(null, each)) layout_source.changedIn(base, each, .style);
+    move(document, base, .fullscreen, element, null, &hostOf);
     inline for (.{ .{ .hovered, .hover }, .{ .pointed, .active } }) |pair| {
         if (pointer_states.get(document, pair[0])) |inside| if (isIn(inside, node)) {
             move(document, base, pair[1], flatTreeParentElement(element), null, &abovePointed);
