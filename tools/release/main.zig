@@ -22,12 +22,13 @@
 //!     crane_release scan <asset.tar.gz>... [--home=<dir>] [--user=<name>]
 //!     crane_release mac-check
 //!
-//! Every build this tool runs on a pool host - a target, the package check
-//! - holds a pool build slot on that host first, the way a crane-remote.sh
-//! job does, so it waits out a timed window (an overnight sweep, a cost
-//! pair) and a window's drain waits for it (main's ruling, 2026-11-28;
-//! tools/release/pool_slot.zig). A build already inside a slot (a
-//! crane-remote job, the CI job, `slot-exec`) or a window takes none.
+//! Every build this tool runs on a pool host - a target's program, its
+//! library, the package check - holds a pool build slot of its own on that
+//! host first, the way a crane-remote.sh job does, so it waits out a timed
+//! window (an overnight sweep, a cost pair) and a window's drain waits for
+//! it (main's ruling, 2026-11-28; tools/release/pool_slot.zig). A build
+//! already inside a slot (a crane-remote job, the CI job, `slot-exec`) or a
+//! window takes none.
 //! `slot-exec` holds one around another command: the systemd unit and the
 //! macOS host's script build this tool itself under the previous build of
 //! it. `ci-hook` is the CI runner's job hook: every job on the runner holds
@@ -52,32 +53,44 @@
 //! tools/release/nightly_hold.zig). A held window queue starts no lane
 //! window: a drain in progress goes back to the head of its queue, and
 //! builds run as usual. The unit's first step, `nightly-hold`, holds this
-//! host's queue; `nightly` builds the Mac targets beside the Linux ones
-//! (tools/release/phases.zig, queue 261: the 12-06 dry run held the macOS
-//! host 157 min for 80 min of Mac builds) and holds the macOS host's queue
-//! from the Mac phase's start; each queue goes back when the last build on
-//! that host ends, and on every return. A slot wait past an hour raises an ALERT on its host's
-//! window queue, naming why it waits. The unit's ExecStopPost,
-//! `nightly-end`, runs after every end systemd sees: it releases the holds
-//! and writes one line to linux-1's window-queue events, which the relay
-//! copies into held-files.md - a note when the nightly published, an ALERT
-//! for every other end (12-05's timeout was silent).
+//! host's queue, and `nightly` holds the macOS host's when its part begins
+//! there. What runs beside what is tools/release/phases.zig's: both hosts at
+//! the same time, and on each all of its builds that its memory has room for
+//! (tools/release/host_memory.zig). Each queue goes back when the last build
+//! on that host is over, and on every return: the checks, the smokes, the
+//! archives, the symbols and the upload come after it. A slot wait past an
+//! hour raises an ALERT on its host's window queue, naming why it waits. The
+//! unit's ExecStopPost, `nightly-end`, runs after every end systemd sees: it
+//! releases the holds and writes one line to linux-1's window-queue events,
+//! which the relay copies into held-files.md - a note when the nightly
+//! published, an ALERT for every other end (12-05's timeout was silent).
 //!
-//! `build-target`: one target, in the checkout `--repo` (default: the
-//! current directory; the nightly's is the root's src/), with the root's
-//! warm per-target Zig cache <root>/cache/<target>, its global cache and
-//! its links to the toolchain's lib directory and to the V8 archives
-//! (~/crane-release-assets/v8/<version>/<target>-static, reached as
-//! <root>/v8/...): `zig build crane-release` and `crane-lib-release`, the
-//! linkage check and floors (tools/release/linkage.zig), the smoke
-//! (tools/release/smoke.zig) where the binary can run, then the asset and
-//! its record in `--out`, and the scan of every file of the asset for this
-//! machine's paths. The root is CRANE_RELEASE_ROOT, default /opt/crane.
+//! `build-target`: one target of this host or several, in the checkout
+//! `--repo` (default: the current directory; the nightly's is the root's
+//! src/), with the root's warm per-target Zig cache <root>/cache/<target>,
+//! its global cache and its links to the toolchain's lib directory and to
+//! the V8 archives (~/crane-release-assets/v8/<version>/<target>-static,
+//! reached as <root>/v8/...): `zig build crane-release` and
+//! `crane-lib-release`, at the same time, into the target's own
+//! zig-out/<target>, then the linkage check and floors
+//! (tools/release/linkage.zig), the smoke (tools/release/smoke.zig) where
+//! the binary can run, then the asset and its record in `--out`, and the
+//! scan of every file of the asset for this machine's paths. `--hold`: it
+//! holds this host's window queue until the last build is over (as a dry run
+//! holds it, with `--dry-run`). What a build writes is in `--out`, in
+//! crane-<tag>-<target>-<part>.build.log, while it runs, and a failed one's
+//! in this tool's log, whole. The root is CRANE_RELEASE_ROOT, default
+//! /opt/crane.
 //! The binary is built with the DSN its opt-in crash reports go to
 //! (-Dcrash-report-dsn, GitHub #129), which is never in the tree: from
 //! CRANE_SENTRY_DSN, else the owner-only file ~/crane-release-assets/
 //! sentry-dsn on the host that builds (each release build host keeps
 //! one); with neither, the build never sends, and the log says so.
+//!
+//! `--tool=<full sha>`, in a dry run: the macOS targets are made by the tool
+//! of that commit, not by the tool of the commit that is built. So a changed
+//! tool makes a published nightly once more (`--commit` names its commit, on
+//! its own day), and what it makes is compared with what is published.
 //!
 //! `package-check`: crane-lib as a downstream project gets it - fetched by
 //! URL and hash, not by path. The source tarball (what `git archive` of the
@@ -1086,6 +1099,9 @@ const HostWork = struct {
         var work: std.ArrayList(TargetWork) = .empty;
         var memory_mb: std.ArrayList(u64) = .empty;
         var unready: usize = 0;
+        // What the builds install is made anew each time, each target's in a
+        // directory of its own below this one.
+        if (what.targets.len > 0) Io.Dir.cwd().deleteTree(c.io, try std.fs.path.join(a, &.{ what.repo, "zig-out" })) catch {};
         for (what.targets) |t| {
             try work.append(a, prepareTarget(c, t, what) catch |err| {
                 c.log.line("{s}: FAILED: {t}", .{ t.name, err });
@@ -1421,8 +1437,8 @@ fn releaseQueues(c: *Context, holds: *Holds, note: []const u8) void {
 
 /// `nightly-hold`: the unit's first step, before the fetch and the tool's
 /// own build (12-05's first wait was that build's slot). It holds this
-/// host's window queue - the macOS host's is held by the Mac phase from its
-/// start (queue 261; `nightly_hold.hold_mac_at_start`); it always exits 0
+/// host's window queue - the macOS host's is held when its part begins
+/// (queue 261; `nightly_hold.hold_mac_at_start`); it always exits 0
 /// (the unit runs it with `-`), an ALERT naming a queue it could not hold.
 fn nightlyHold(c: *Context) !u8 {
     const tag = try tonightTag(c);
@@ -1501,7 +1517,7 @@ fn chooseDryRunMac(c: *Context, list: []const u8) ![]const u8 {
     }
     c.log.line("dry run: the macOS hosts ({s}): {s}", .{ nightly_hold.mac_hosts_env, try nightly_hold.macSummary(c.arena, probes) });
     const host = nightly_hold.chooseMac(probes, c.mac_host) orelse return error.NoMacHost;
-    c.log.line("dry run: the macOS targets build on {s}; its window queue is held from the Mac phase's start, as the nightly's is", .{host});
+    c.log.line("dry run: the macOS targets build on {s}; its window queue is held from the start of its part, as the nightly's is", .{host});
     return host;
 }
 
@@ -1575,8 +1591,9 @@ fn buildOnMac(m: *MacWork) !usize {
         c.log.line("{s}: FAILED on {s}: {t}", .{ t.name, c.mac_host, err });
         failed += 1;
     };
-    // The macOS host keeps no assets: they live on linux-1 (and GitHub).
-    try c.exec(null, &.{ "ssh", "-o", "BatchMode=yes", c.mac_host, try remote_shell.bashCommand(a, "rm -f \"$HOME/crane-release-assets/dist/\"crane-* \"$HOME/crane-release-assets/dist/\"libcrane-*") });
+    // The macOS host keeps no assets: they live on linux-1 (and GitHub). What
+    // this leaves there, the next run takes away before it begins.
+    c.exec(null, &.{ "ssh", "-o", "BatchMode=yes", c.mac_host, try remote_shell.bashCommand(a, "rm -f \"$HOME/crane-release-assets/dist/\"crane-* \"$HOME/crane-release-assets/dist/\"libcrane-*") }) catch {};
     return if (term.success()) failed else @max(failed, 1);
 }
 
@@ -1810,7 +1827,6 @@ fn prepareTarget(c: *Context, t: targets.Target, what: HostWork.What) !TargetWor
     var engine_buffer: [std.fs.max_path_bytes]u8 = undefined;
     const engine_dir = try a.dupe(u8, try targets.engineDir(&engine_buffer, c.paths.engine_root, t));
     const zig_out = try std.fs.path.join(a, &.{ what.repo, "zig-out", t.name });
-    Io.Dir.cwd().deleteTree(io, zig_out) catch {};
 
     // The tag says the channel: a nightly's binary is crane-nightly
     // (tools/crane_channel.zig), a release's crane. A release builds only the
