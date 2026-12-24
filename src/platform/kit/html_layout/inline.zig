@@ -126,68 +126,92 @@ const Collector = struct {
     }
 
     fn collect(self: *Collector, parent: Index) Allocator.Error!void {
+        var it = self.ctx.tree.children(parent);
+        while (it.next()) |child| switch (try self.meet(child)) {
+            .passed => {},
+            .inline_box => {
+                try self.collect(child);
+                try self.close(child, parent);
+            },
+            .atomic_inline => {
+                _ = try block.layoutBlockLevel(self.ctx, child, .{ .width = self.container_width, .height = self.available.height }, .shrink);
+                try self.stand(child, parent);
+            },
+        };
+    }
+
+    /// Inline-level `child` comes next: its pieces, but for what is in an inline box
+    /// and for an atomic inline's layout. (Functions of their own, as `close` and
+    /// `stand` are, for `collect` is on the stack once for each box around:
+    /// block.Midway.)
+    noinline fn meet(self: *Collector, child: Index) Allocator.Error!enum { passed, inline_box, atomic_inline } {
         const tree = self.ctx.tree;
-        var it = tree.children(parent);
-        while (it.next()) |child| {
-            const c = tree.get(child);
-            if (c.out_of_flow != .no) {
-                try self.emit(.{ .kind = .out_of_flow, .box = child });
-                continue;
-            }
-            // Inline flow content takes its place and fragments from this
-            // layout alone: what an earlier one gave it goes (a box on no
-            // line has none, at 0, 0).
-            switch (c.kind) {
-                .text, .line_break, .inline_box => {
-                    tree.fragment_garbage += c.fragment_count;
-                    c.fragment_count = 0;
-                    c.x = 0;
-                    c.y = 0;
-                    c.width = 0;
-                    c.height = 0;
-                    // An inline box sets its sides below.
-                    c.margin = @splat(0);
-                    c.padding = @splat(0);
-                    c.baseline = std.math.nan(f64);
-                    c.flags.overflow_valid = false;
-                    if (c.flags.block_line) try tree.setLineArea(self.ctx.allocator, child, null);
-                },
-                else => {},
-            }
-            switch (c.kind) {
-                .text => try self.text(child),
-                .line_break => {
-                    try self.emit(.{ .kind = .forced_break, .box = child });
-                    self.after_space = true;
-                },
-                .inline_box => {
-                    const pad = style_mod.paddings(c.style, self.container_width);
-                    const margins = style_mod.margins(c.style, self.container_width);
-                    c.padding = pad;
-                    const border = c.border();
-                    c.margin = .{ 0, margins[right] orelse 0, 0, margins[left] orelse 0 };
-                    if (c.style.position == .relative) try tree.setOffset(self.ctx.allocator, child, block.relativeOffset(tree, child, self.container_width, self.available.height));
-                    try self.emit(.{ .kind = .open, .box = child, .width = c.margin[left] + border[left] + c.padding[left] });
-                    try self.collect(child);
-                    try self.emit(.{ .kind = .close, .box = child, .width = c.margin[right] + border[right] + c.padding[right] });
-                    self.leaves(child, parent);
-                },
-                // Laid out where the lines before it end (`Breaker`).
-                .block, .anonymous_block => {
-                    try self.emit(.{ .kind = .block, .box = child });
-                    self.has_block = true;
-                    self.after_space = true;
-                },
-                .atomic_inline => {
-                    _ = try block.layoutBlockLevel(self.ctx, child, .{ .width = self.container_width, .height = self.available.height }, .shrink);
-                    const a = tree.get(child);
-                    self.meets(true);
-                    try self.emit(.{ .kind = .atomic, .box = child, .width = a.width + a.margin[left] + a.margin[right] });
-                    self.stands(parent);
-                    self.after_space = false;
-                },
-            }
+        const c = tree.get(child);
+        if (c.out_of_flow != .no) {
+            try self.emit(.{ .kind = .out_of_flow, .box = child });
+            return .passed;
         }
+        // Inline flow content takes its place and fragments from this
+        // layout alone: what an earlier one gave it goes (a box on no
+        // line has none, at 0, 0).
+        switch (c.kind) {
+            .text, .line_break, .inline_box => {
+                tree.fragment_garbage += c.fragment_count;
+                c.fragment_count = 0;
+                c.x = 0;
+                c.y = 0;
+                c.width = 0;
+                c.height = 0;
+                // An inline box sets its sides below.
+                c.margin = @splat(0);
+                c.padding = @splat(0);
+                c.baseline = std.math.nan(f64);
+                c.flags.overflow_valid = false;
+                if (c.flags.block_line) try tree.setLineArea(self.ctx.allocator, child, null);
+            },
+            else => {},
+        }
+        switch (c.kind) {
+            .text => try self.text(child),
+            .line_break => {
+                try self.emit(.{ .kind = .forced_break, .box = child });
+                self.after_space = true;
+            },
+            .inline_box => {
+                const pad = style_mod.paddings(c.style, self.container_width);
+                const margins = style_mod.margins(c.style, self.container_width);
+                c.padding = pad;
+                const border = c.border();
+                c.margin = .{ 0, margins[right] orelse 0, 0, margins[left] orelse 0 };
+                if (c.style.position == .relative) try tree.setOffset(self.ctx.allocator, child, block.relativeOffset(tree, child, self.container_width, self.available.height));
+                try self.emit(.{ .kind = .open, .box = child, .width = c.margin[left] + border[left] + c.padding[left] });
+                return .inline_box;
+            },
+            // Laid out where the lines before it end (`Breaker`).
+            .block, .anonymous_block => {
+                try self.emit(.{ .kind = .block, .box = child });
+                self.has_block = true;
+                self.after_space = true;
+            },
+            .atomic_inline => return .atomic_inline,
+        }
+        return .passed;
+    }
+
+    /// What is in inline box `child` of box `parent` was met.
+    noinline fn close(self: *Collector, child: Index, parent: Index) Allocator.Error!void {
+        const c = self.ctx.tree.get(child);
+        try self.emit(.{ .kind = .close, .box = child, .width = c.margin[right] + c.border()[right] + c.padding[right] });
+        self.leaves(child, parent);
+    }
+
+    /// Atomic inline `child` of box `parent` was laid out.
+    noinline fn stand(self: *Collector, child: Index, parent: Index) Allocator.Error!void {
+        const a = self.ctx.tree.get(child);
+        self.meets(true);
+        try self.emit(.{ .kind = .atomic, .box = child, .width = a.width + a.margin[left] + a.margin[right] });
+        self.stands(parent);
+        self.after_space = false;
     }
 
     /// White-space processing and segmentation of one text box.
@@ -718,8 +742,13 @@ const Breaker = struct {
     fn placeBlock(self: *Breaker, child: Index, at: usize, lines: *std.ArrayList(Line)) Allocator.Error!void {
         var available = self.available;
         available.width = self.width;
-        self.stack = try block.placeChild(self.ctx, child, &available, self.parent_top, self.stack);
+        try block.placeChild(self.ctx, child, &available, self.parent_top, &self.stack);
         self.available.bfc_y = available.bfc_y;
+        return self.blockPlaced(child, at, lines);
+    }
+
+    /// `child` has its place: its line.
+    noinline fn blockPlaced(self: *Breaker, child: Index, at: usize, lines: *std.ArrayList(Line)) Allocator.Error!void {
         const c = self.ctx.tree.get(child);
         // A line before it with nothing on it is where the block is, whose
         // margin it does not hold.
