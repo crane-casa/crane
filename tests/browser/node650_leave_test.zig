@@ -11,7 +11,8 @@
 //! - what the page wants sent whatever becomes of it has left by then, to its last byte: a beacon, a fetch with keepalive, one that waits
 //!   for its preflight, and a fetchLater(), which a page's end sends; and a request that cannot leave keeps nobody for long;
 //! - it took nothing apart: the page is there, and so are its nodes;
-//! - what another thread asked of the Browser is answered, also what its loop had taken and not come to: a host waits for it.
+//! - what another thread asked of the Browser is answered, also what its loop had taken and not come to, and a message of a page's session,
+//!   which waits beside the loop: a host waits for the one, and DevTools' thread for the other.
 //!
 //! The Browsers here are ended afterwards as any test's.
 const std = @import("std");
@@ -23,6 +24,8 @@ const Profile = browser_mod.Profile;
 const profile_page = @import("profile_page.zig");
 const give_up = @import("give_up");
 const Site = @import("site.zig").Site;
+/// runtime.BrowserPause, the messages of the pages' sessions (this suite does not import runtime; the host's field names the type).
+const SessionMessages = std.meta.Child(std.meta.Child(@FieldType(browser_mod.BrowserHost, "pause")));
 
 const page_url = "https://example.test/";
 
@@ -232,7 +235,8 @@ test "node650: a request that cannot leave does not keep a Browser that does" {
     try onThread(whatCannotLeave, .{});
 }
 
-/// What another thread posts to a Browser's loop. The first of two kills the agent, as a host does that ends (BrowserHost.endPages).
+/// What another thread asks of a Browser: a task of its loop, or a message of a page's session, which waits beside the loop. One that
+/// `kills` ends the agent, as a host does that ends (BrowserHost.endPages).
 const Asked = struct {
     kills: ?*std.atomic.Value(bool) = null,
     ran: u32 = 0,
@@ -241,6 +245,12 @@ const Asked = struct {
     fn post(self: *Asked, browser: *Browser) !void {
         const loop = browser.event_loop orelse return error.NoLoop;
         if (!loop.taskSink().post(.{ .run = run, .drop = drop, .data = self, .source = .internal })) return error.BrowserGone;
+    }
+
+    /// Whether the message waits, or - it is dropped at once - the Browser is gone.
+    fn postMessage(self: *Asked, browser: *Browser) !bool {
+        const messages = try browser.scope.of(SessionMessages);
+        return messages.postMessage(.{ .run = run, .drop = drop, .data = self, .source = .internal });
     }
 
     fn run(data: ?*anyopaque) void {
@@ -278,4 +288,25 @@ fn whatAHostAsks() !void {
 
 test "node650: what a host asked of a Browser that leaves is answered, though its loop had taken it and not come to it" {
     try onThread(whatAHostAsks, .{});
+}
+
+fn whatASessionAsks() !void {
+    var waiting: Asked = .{};
+    var late: Asked = .{};
+    {
+        const browser = try openPage(.{ .snapshot_path = "" });
+        defer browser.deinit();
+        try testing.expect(try waiting.postMessage(browser));
+        browser.leave();
+        // DevTools' thread waits for the message that ends its sessions (browser_side.uninstallAndWait), and the program for that thread.
+        try testing.expectEqual(1, waiting.dropped);
+        try testing.expect(!try late.postMessage(browser));
+        try testing.expectEqual(1, late.dropped);
+    }
+    try testing.expectEqual(1, waiting.dropped);
+    try testing.expectEqual(0, waiting.ran + late.ran);
+}
+
+test "node650: a message of a page's session that a Browser had not come to when it left is answered, and a later one at once" {
+    try onThread(whatASessionAsks, .{});
 }
