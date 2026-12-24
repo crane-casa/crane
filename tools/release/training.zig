@@ -165,7 +165,7 @@ const Runner = struct {
             const job = self.jobs.items[i];
             var state: std.heap.ArenaAllocator = .init(self.gpa);
             defer state.deinit();
-            const problem: ?[]const u8 = self.runOne(state.allocator(), job) catch |err| @errorName(err);
+            const problem: ?[]const u8 = self.runOne(state.allocator(), job, i) catch |err| @errorName(err);
             if (problem) |text| {
                 std.debug.print("training: {s} {s}: {s}\n", .{ job.group, job.what, text });
                 _ = self.failed.fetchAdd(1, .acq_rel);
@@ -173,8 +173,8 @@ const Runner = struct {
         }
     }
 
-    /// What went wrong with `job`, or null.
-    fn runOne(self: *Runner, arena: Allocator, job: Job) !?[]const u8 {
+    /// What went wrong with `job`, the `i`th, or null.
+    fn runOne(self: *Runner, arena: Allocator, job: Job, i: usize) !?[]const u8 {
         switch (job.kind) {
             .session => |url| {
                 var environ = try self.environOf(arena, job.group);
@@ -187,14 +187,15 @@ const Runner = struct {
                 if (page.done) |selector| try argv.append(arena, try std.fmt.allocPrint(arena, "--wait-selector={s}", .{selector}));
                 try argv.append(arena, try std.fmt.allocPrint(arena, "--timeout={d}", .{page.give_up_ms}));
                 try argv.appendSlice(arena, page.urls);
-                var environ = try self.environOf(arena, job.group);
-                const result = try std.process.run(arena, self.io, .{ .argv = argv.items, .environ_map = &environ, .stdout_limit = .limited(256 << 20), .stderr_limit = .limited(16 << 20) });
-                switch (result.term) {
-                    .exited => |code| if (code != 0) return try std.fmt.allocPrint(arena, "exit {d}: {s}", .{ code, lastOf(result.stderr) }),
-                    else => return try std.fmt.allocPrint(arena, "ended abnormally: {s}", .{lastOf(result.stderr)}),
-                }
-                if (!std.mem.eql(u8, job.group, "own") or page.done == null) return null;
-                return try saidByPage(arena, result.stdout);
+                // What the program prints is part of what it does, and only a
+                // page of our own says there how it went.
+                const out_path = try std.fmt.allocPrint(arena, "{s}/{d}.out", .{ self.options.work, i });
+                const err_path = try std.fmt.allocPrint(arena, "{s}/{d}.err", .{ self.options.work, i });
+                defer for ([_][]const u8{ out_path, err_path }) |path| Io.Dir.cwd().deleteFile(self.io, path) catch {};
+                const says = std.mem.eql(u8, job.group, "own") and page.done != null;
+                const code = try self.finish(arena, argv.items, job.group, if (says) out_path else null, err_path);
+                if (code != 0) return try std.fmt.allocPrint(arena, "exit {d}: {s}", .{ code, lastOf(try Io.Dir.cwd().readFileAlloc(self.io, err_path, arena, .limited(1 << 30))) });
+                return if (says) try saidByPage(arena, try Io.Dir.cwd().readFileAlloc(self.io, out_path, arena, .limited(1 << 30))) else null;
             },
         }
     }
@@ -210,14 +211,35 @@ const Runner = struct {
     fn start(self: *Runner, what: []const u8, argv: []const []const u8, group: ?[]const u8) !u8 {
         var state: std.heap.ArenaAllocator = .init(self.gpa);
         defer state.deinit();
-        var environ = try self.environOf(state.allocator(), group);
-        var child = std.process.spawn(self.io, .{ .argv = argv, .stdin = .ignore, .environ_map = &environ }) catch |err| {
+        return self.finish(state.allocator(), argv, group, "", "") catch |err| {
             std.debug.print("training: {s}: {t}\n", .{ what, err });
             return err;
         };
+    }
+
+    /// The exit code of `argv`, 255 when it ended abnormally. Its output goes
+    /// into the files named, "" being our own output and null nowhere.
+    fn finish(self: *Runner, arena: Allocator, argv: []const []const u8, group: ?[]const u8, out: ?[]const u8, err: ?[]const u8) !u8 {
+        var environ = try self.environOf(arena, group);
+        var files: [2]?Io.File = .{ null, null };
+        defer for (files) |file| if (file) |f| f.close(self.io);
+        var stdio: [2]std.process.SpawnOptions.StdIo = undefined;
+        for (&stdio, &files, [_]?[]const u8{ out, err }) |*to, *file, name| {
+            const path = name orelse {
+                to.* = .ignore;
+                continue;
+            };
+            if (path.len == 0) {
+                to.* = .inherit;
+                continue;
+            }
+            file.* = try Io.Dir.cwd().createFile(self.io, path, .{});
+            to.* = .{ .file = file.*.? };
+        }
+        var child = try std.process.spawn(self.io, .{ .argv = argv, .stdin = .ignore, .stdout = stdio[0], .stderr = stdio[1], .environ_map = &environ });
         return switch (try child.wait(self.io)) {
             .exited => |code| code,
-            else => 1,
+            else => 255,
         };
     }
 };
@@ -250,23 +272,25 @@ fn session(arena: Allocator, io: Io, program: []const u8, environ: *std.process.
     defer child.kill(io);
     const in_buffer = try arena.alloc(u8, 16 << 20);
     var out_buffer: [64 << 10]u8 = undefined;
-    var talk: Talk = .{ .arena = arena, .reader = child.stdout.?.reader(io, in_buffer), .writer = child.stdin.?.writer(io, &out_buffer) };
-    _ = try talk.ask("initialize", .{ .protocolVersion = "2025-06-18", .capabilities = .{}, .clientInfo = .{ .name = "training", .version = "1" } });
+    var reader = child.stdout.?.reader(io, in_buffer);
+    var writer = child.stdin.?.writer(io, &out_buffer);
+    var talk: Talk = .{ .arena = arena, .reader = &reader.interface, .writer = &writer.interface };
+    _ = try talk.ask("initialize", .{ .protocolVersion = "2025-06-18", .capabilities = nothing, .clientInfo = .{ .name = "training", .version = "1" } });
     try talk.tell("notifications/initialized");
-    _ = try talk.ask("tools/list", .{});
+    _ = try talk.ask("tools/list", nothing);
     _ = try talk.tool("new_page", .{ .url = url });
     for (0..3) |round| {
-        const seen = try talk.tool("take_snapshot", .{});
-        _ = try talk.tool("get_page_markdown", .{});
-        _ = try talk.tool("list_page_links", .{});
+        const seen = try talk.tool("take_snapshot", nothing);
+        _ = try talk.tool("get_page_markdown", nothing);
+        _ = try talk.tool("list_page_links", nothing);
         _ = try talk.tool("evaluate_script", .{ .function = "() => ({ title: document.title, links: [...document.links].slice(0, 50).map((a) => a.href), text: document.body.innerText.length })" });
         if (uidOf(seen, " searchbox ")) |uid| _ = try talk.tool("fill", .{ .uid = uid, .value = "time and people" });
         if (round > 0) if (uidOf(seen, " button ")) |uid| {
             _ = try talk.tool("click", .{ .uid = uid });
         };
     }
-    _ = try talk.tool("list_console_messages", .{});
-    _ = try talk.tool("list_network_requests", .{});
+    _ = try talk.tool("list_console_messages", nothing);
+    _ = try talk.tool("list_network_requests", nothing);
     if (talk.problem) |problem| return problem;
     child.stdin.?.close(io);
     child.stdin = null;
@@ -289,29 +313,32 @@ fn uidOf(snapshot: []const u8, role: []const u8) ?[]const u8 {
     return null;
 }
 
+/// An object of JSON with nothing in it. (`.{}` is a list with nothing in it.)
+const nothing: struct {} = .{};
+
 /// JSON-RPC, a message a line.
 const Talk = struct {
     arena: Allocator,
-    reader: Io.File.Reader,
-    writer: Io.File.Writer,
+    reader: *Io.Reader,
+    writer: *Io.Writer,
     id: u32 = 0,
     problem: ?[]const u8 = null,
 
     fn say(self: *Talk, message: anytype) !void {
-        try std.json.Stringify.value(message, .{}, &self.writer.interface);
-        try self.writer.interface.writeByte('\n');
-        try self.writer.interface.flush();
+        try std.json.Stringify.value(message, .{}, self.writer);
+        try self.writer.writeByte('\n');
+        try self.writer.flush();
     }
 
     fn tell(self: *Talk, method: []const u8) !void {
-        try self.say(.{ .jsonrpc = "2.0", .method = method, .params = .{} });
+        try self.say(.{ .jsonrpc = "2.0", .method = method, .params = nothing });
     }
 
     fn ask(self: *Talk, method: []const u8, params: anytype) !std.json.Value {
         self.id += 1;
         try self.say(.{ .jsonrpc = "2.0", .id = self.id, .method = method, .params = params });
         while (true) {
-            const line = try self.reader.interface.takeDelimiter('\n') orelse return error.SessionEnded;
+            const line = try self.reader.takeDelimiter('\n') orelse return error.SessionEnded;
             const answer = std.json.parseFromSliceLeaky(std.json.Value, self.arena, line, .{ .allocate = .alloc_always }) catch continue;
             if (answer != .object) continue;
             const id = answer.object.get("id") orelse continue;
@@ -559,6 +586,55 @@ test "a page says whether it came to its end, and what failed on the way" {
     try testing.expectEqual(null, try saidByPage(arena, "<body><p>x</p><div class=\"fine\" id=\"done\"></div></body>"));
     try testing.expectEqualStrings("events: TypeError: x", (try saidByPage(arena, "<div class=\"failed\" id=\"done\">events: TypeError: x</div></body>")).?);
     try testing.expectEqualStrings("it did not come to its end", (try saidByPage(arena, "<body></body>")).?);
+}
+
+test "a session says JSON-RPC, a message a line, and a tool that fails is what went wrong with it" {
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var answers: Io.Reader = .fixed(
+        \\{"jsonrpc":"2.0","method":"notifications/message","params":{}}
+        \\{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}
+        \\{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"uid=1_0 "},{"type":"text","text":"button"}]}}
+        \\{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"no such element"}],"isError":true}}
+        \\{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"Invalid params"}}
+        \\
+    );
+    var said: Io.Writer.Allocating = .init(arena);
+    var talk: Talk = .{ .arena = arena, .reader = &answers, .writer = &said.writer };
+    _ = try talk.ask("initialize", .{ .capabilities = nothing });
+    try talk.tell("notifications/initialized");
+    try testing.expectEqualStrings(
+        \\{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}
+        \\{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
+        \\
+    , said.written());
+    try testing.expectEqualStrings("uid=1_0 button", try talk.tool("take_snapshot", nothing));
+    try testing.expectEqual(null, talk.problem);
+    try testing.expectEqualStrings("no such element", try talk.tool("click", .{ .uid = "1_2" }));
+    try testing.expectEqualStrings("click: no such element", talk.problem.?);
+    try testing.expectError(error.Refused, talk.ask("tools/list", nothing));
+    try testing.expectError(error.SessionEnded, talk.ask("tools/list", nothing));
+}
+
+test "a page of any length, and one that ends with an error" {
+    // The shell of a POSIX system stands for a crane.
+    if (@import("builtin").os.tag == .windows) return error.SkipZigTest;
+    var state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer state.deinit();
+    const arena = state.allocator();
+    var dir = testing.tmpDir(.{});
+    defer dir.cleanup();
+    var environ: std.process.Environ.Map = .init(arena);
+    const path = try dir.dir.realPathFileAlloc(testing.io, ".", arena);
+    var runner: Runner = .{ .gpa = testing.allocator, .io = testing.io, .options = .{ .program = "", .commit = "", .fw_matrix = "", .frameworks_dir = "", .pages = "", .wpt = "", .work = path, .at_once = 1, .environ = &environ } };
+    const out = try std.fs.path.join(arena, &.{ path, "out" });
+    const err = try std.fs.path.join(arena, &.{ path, "err" });
+    try testing.expectEqual(0, try runner.finish(arena, &.{ "/bin/sh", "-c", "i=0; while [ $i -lt 5000 ]; do echo \"line $i of what a long page prints on its standard output\"; i=$((i+1)); done; echo \"$CRANE_COUNTERS\" >&2" }, "wpt", out, err));
+    try testing.expect((try dir.dir.readFileAlloc(testing.io, "out", arena, .unlimited)).len > 200_000);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(arena, "{s}/wpt\n", .{path}), try dir.dir.readFileAlloc(testing.io, "err", arena, .unlimited));
+    try testing.expectEqual(7, try runner.finish(arena, &.{ "/bin/sh", "-c", "echo x; exit 7" }, null, null, err));
+    try testing.expectEqual(255, try runner.finish(arena, &.{ "/bin/sh", "-c", "kill -9 $$" }, null, null, err));
 }
 
 test "a snapshot's first element of a role" {
