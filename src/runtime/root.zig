@@ -123,6 +123,8 @@ pub const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
 /// The storage of dead objects of one type, for the next ones of it (GitHub #650).
 pub const DeadStorage = @import("dead_storage.zig").DeadStorage;
 pub const DeadObjectStorage = @import("dead_storage.zig").DeadObjectStorage;
+pub const DeadBlocks = @import("dead_storage.zig").DeadBlocks;
+pub const DeadOfNodes = @import("dead_storage.zig").DeadOfNodes;
 /// A realm's, for its objects that are no nodes.
 pub const DeadObjects = @import("dead_objects.zig").DeadObjects;
 /// The interfaces whose dead objects leave their storage there.
