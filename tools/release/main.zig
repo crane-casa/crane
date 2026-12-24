@@ -1647,6 +1647,7 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
             defer c.gpa.free(result.banner);
             c.log.line("{s}: smoke: {s}, {s}; exit status after SIGINT: {?d}; banner: {s}", .{ t.name, if (result.ran) "ran 42" else "NO ran 42", snapshotWords(result), result.exit_status, result.banner });
             if (!result.passed()) return error.Smoke;
+            try crashSmoke(c, t, &.{}, binary, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}.crash", .{ out, tag, t.name }));
             ran = if (t.run == .native) .native else .rosetta;
             if (signing.required(channel, t.builder == .macos)) {
                 try signAndNotarize(c, t, repo, binary, try std.fs.path.join(a, &.{ out, try notaryLogName(a, tag, t.name) }));
@@ -1654,6 +1655,7 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
                 defer c.gpa.free(again.banner);
                 c.log.line("{s}: smoke of the signed program: {s}, {s}; exit status after SIGINT: {?d}", .{ t.name, if (again.ran) "ran 42" else "NO ran 42", snapshotWords(again), again.exit_status });
                 if (!again.passed()) return error.Smoke;
+                try crashSmoke(c, t, &.{}, binary, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}.signed-crash", .{ out, tag, t.name }));
                 signed = true;
             }
         },
@@ -1664,6 +1666,7 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
                 defer c.gpa.free(result.banner);
                 c.log.line("{s}: smoke under qemu-aarch64: {s}, {s}; exit status after SIGINT: {?d}", .{ t.name, if (result.ran) "ran 42" else "NO ran 42", snapshotWords(result), result.exit_status });
                 if (!result.passed()) return error.Smoke;
+                try crashSmoke(c, t, &.{ "qemu-aarch64", "-L", libc }, binary, try std.fmt.allocPrint(a, "{s}/crane-{s}-{s}.crash", .{ out, tag, t.name }));
                 ran = .qemu;
             } else |_| {
                 c.log.line("{s}: NOT RUN: no {s} (Ubuntu's libc6-arm64-cross) for qemu-aarch64", .{ t.name, libc });
@@ -1949,6 +1952,25 @@ fn libraryConsumerCheck(c: *Context, t: targets.Target, repo: []const u8, out: [
         return error.LibraryConsumer;
     }
     c.log.line("{s}: library consumer: linked lib/libcrane.a + crane-link.txt ({s}) alone with {s}, ran 42 from its built-in snapshot", .{ t.name, std.mem.trim(u8, link_text, " \t\r\n"), linker });
+}
+
+/// The crash that each program is asked for before it is packed (GitHub
+/// #1102): a panic below a page's script, whose trace has to go through the
+/// engine and out again, down to `main`. The names in it come from what the
+/// build leaves beside the program, its `.debug` file or its dSYM. It is
+/// the one place where a fault of the engine's archive shows that every
+/// other check passes: functions whose stack frames are described wrongly,
+/// or not at all (GitHub #51). `stem`: the log, and the home that the
+/// program gets for its crash log.
+fn crashSmoke(c: *Context, t: targets.Target, prefix: []const []const u8, binary: []const u8, stem: []const u8) !void {
+    const log_path = try std.fmt.allocPrint(c.arena, "{s}.log", .{stem});
+    const home = try std.fmt.allocPrint(c.arena, "{s}.home", .{stem});
+    defer Io.Dir.cwd().deleteTree(c.io, home) catch {};
+    const result = try smoke.crash(c.gpa, c.io, .{ .environ = c.env, .prefix = prefix, .binary = binary, .home = home, .log_path = log_path });
+    c.log.line("{s}: a crash below a page's script{s}: exit status {?d}; {s}", .{ t.name, if (prefix.len > 0) " under qemu-aarch64" else "", result.status, if (result.problem) |p| p.text() else "its trace goes through the engine down to main" });
+    if (result.problem == null) return;
+    c.log.line("{s}: the trace is in {s}", .{ t.name, log_path });
+    return error.CrashTrace;
 }
 
 /// How a smoke's program started: from the snapshot built into it, or not

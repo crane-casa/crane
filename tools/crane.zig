@@ -790,6 +790,41 @@ noinline fn smokeMergedChecks(values: [4]u8) u8 {
     return sum;
 }
 
+/// The page of `--smoke-crash=script`. Its script calls the console from no
+/// function of its own: the frames of an interpreted call inside another have
+/// one return address, and a trace with several of them would look like one
+/// that stands still.
+const smoke_crash_page = "data:text/html,<script>console.log('the panic is in what hears this')</script>";
+
+/// `--smoke-crash=script` (GitHub #1102): a panic below a page's script. The
+/// script calls the console, and what hears the console panics, so the trace
+/// goes from Crane's code through the engine - what it compiled and its C++ -
+/// into Crane's again, down to `main`: the page is run on this thread, as a
+/// dump's is. A fault in how the engine's functions are described to a reader
+/// of the stack shows in such a trace only; the release tool reads it from
+/// every program that it packs (tools/release/smoke.zig `traceProblem`, which
+/// looks for `crashInConsole` by its name).
+fn smokeCrashInScript(allocator: std.mem.Allocator, options: Options, err_out: *std.Io.Writer) !u8 {
+    const browser = try Browser.init(allocator, browser_cli.browserConfigWith(options, null, null));
+    defer browser.deinit();
+    try browser.attachDeveloperConsole(.{ .context = browser, .report = crashInConsole });
+    defer browser.detachDeveloperConsole();
+    const tab = browser.hostTraversableId() orelse return error.NoWindow;
+    try browser.navigateTraversable(tab, smoke_crash_page);
+    _ = try browser.spinEventLoopUntil(.{ .context = browser, .met = never }, 60 * std.time.ms_per_s);
+    try err_out.writeAll("crane: --smoke-crash=script: the page's script never reached the console\n");
+    try err_out.flush();
+    return 1;
+}
+
+noinline fn crashInConsole(_: *anyopaque, _: *const developer_console.Message) void {
+    @panic("crane --smoke-crash=script test panic");
+}
+
+fn never(_: *anyopaque) bool {
+    return false;
+}
+
 pub fn main(init: std.process.Init) !u8 {
     _ = platform.attachSignalStack();
     crash_handler.installSignalHandlers(build_info);
@@ -915,6 +950,11 @@ pub fn main(init: std.process.Init) !u8 {
     // why when the process starts.
     var process = try browser_mod.Process.init(.{});
     defer process.deinit();
+
+    if (options.smoke_crash_script) {
+        crash_handler.setEntry(.cli);
+        return smokeCrashInScript(allocator, options, err_out);
+    }
 
     // --html-dump / --dump-dom (GitHub #465): load the URL, print the
     // document in each format, exit - as Chrome's headless --dump-dom does.

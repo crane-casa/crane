@@ -1009,6 +1009,10 @@ pub fn parse(args: []const []const u8, bad: *[]const u8) OptionsError!Options {
             options.smoke_crash_merged = true;
             continue;
         }
+        if (std.mem.eql(u8, arg, "--smoke-crash=script")) {
+            options.smoke_crash_script = true;
+            continue;
+        }
         if (std.mem.eql(u8, arg, crash_report.reporter_switch)) {
             options.send_crash_report = true;
             continue;

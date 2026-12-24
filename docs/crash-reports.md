@@ -6,7 +6,7 @@ When `crane` crashes it prints a banner to stderr and appends a short entry to i
 
 A release ships its debug information apart (`crane-<tag>-<target>-symbols.tar.gz`; [installing it](install.md#by-hand)). Unpacked beside the program, a crash prints a stack trace with source files and lines; without it, the trace names the program's build ID and each frame's offset in it. Either way the banner prints the build, the command line, and what to do with it - a block to paste into a [discussion](https://github.com/crane-casa/crane/discussions/categories/bugs), or to hand to an AI agent, which searches the existing discussions and issues first.
 
-`crane --smoke-crash` makes a deliberate crash, so you can see the banner and the log entry.
+`crane --smoke-crash` makes a deliberate crash, so you can see the banner and the log entry. `crane --smoke-crash=script` makes one below a page's script, so that the trace goes through the JavaScript engine on its way to `main`. The release tool asks each program for that one, and does not publish a program whose trace stands still or stops on the way ([releasing.md, "Building and publishing"](releasing.md#building-and-publishing)).
 
 A failed check inside V8, the JavaScript engine, says nothing itself: the process ends with SIGTRAP, and the trace ends in one of V8's functions. With the symbols package beside the program the banner says above the trace what it was, `A check of the JavaScript engine's failed: src/objects/js-array-buffer.cc:107: CHECK_LE(...)`. An entry of the log has the place alone, and one command reads it: [building.md, "A crash of a release"](building.md#a-crash-of-a-release).
 

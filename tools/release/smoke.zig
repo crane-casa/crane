@@ -78,13 +78,35 @@ pub const TraceProblem = enum {
     not_to_main,
 
     pub fn text(problem: TraceProblem) []const u8 {
-        return @tagName(problem);
+        return switch (problem) {
+            .no_crash => "the program did not crash as it was asked to",
+            .no_trace => "the crash has no trace",
+            .repeats => "the trace says one frame again and again: the walk stands still in a function that the program's unwind table describes wrongly",
+            .not_from_crane => "the trace does not begin in Crane's function that panicked",
+            .not_through_the_engine => "the trace ends before the engine's entry into the script",
+            .not_to_main => "the trace goes into the engine and never reaches main below it",
+        };
     }
 };
 
-/// What is wrong with the trace in `output`, or null for a whole one.
+/// What is wrong with the trace in `output`, or null for a whole one: it says
+/// no frame over and over, and goes from the function that panicked
+/// (tools/crane.zig `crashInConsole`) through V8's entry from C++ into a
+/// script, one of its builtins, down to `main`, in this order. The names come
+/// from the debug information that the build leaves beside the program.
 pub fn traceProblem(output: []const u8) ?TraceProblem {
-    _ = output;
+    const crashed = std.mem.indexOf(u8, output, "Crane crashed unexpectedly!") orelse return .no_crash;
+    const heading = "Stack trace:\n";
+    const trace = output[(std.mem.indexOfPos(u8, output, crashed, heading) orelse return .no_trace) + heading.len ..];
+    // How the crash handler writes a frame that comes three times or more
+    // (tools/crash_handler.zig `writeStack`).
+    if (std.mem.indexOf(u8, trace, "(the frame above ") != null) return .repeats;
+    var at: usize = 0;
+    for ([_]struct { []const u8, TraceProblem }{
+        .{ " in crashInConsole (", .not_from_crane },
+        .{ "Builtins_JSEntry", .not_through_the_engine },
+        .{ " in main (", .not_to_main },
+    }) |step| at = std.mem.indexOfPos(u8, trace, at, step[0]) orelse return step[1];
     return null;
 }
 
@@ -105,10 +127,43 @@ pub const CrashOptions = struct {
     timeout_s: u32 = crash_timeout_s,
 };
 
-/// Start the program with `--smoke-crash=script` and read what it leaves.
+/// Start the program with `--smoke-crash=script`, which panics below a page's
+/// script (GitHub #1102), wait for its end and read its trace. `home` is made
+/// for it: the crash log goes there, and this host's own stays as it is.
 pub fn crash(gpa: Allocator, io: Io, options: CrashOptions) !Crash {
-    _ = .{ gpa, io, options };
-    return .{ .status = null, .problem = null };
+    try Io.Dir.cwd().createDirPath(io, options.home);
+    var environ = try options.environ.clone(gpa);
+    defer environ.deinit();
+    try environ.put("HOME", options.home);
+    for ([_][]const u8{ "XDG_STATE_HOME", "XDG_CONFIG_HOME" }) |name| _ = environ.swapRemove(name);
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(gpa);
+    try argv.appendSlice(gpa, options.prefix);
+    try argv.appendSlice(gpa, &.{ options.binary, "--smoke-crash=script" });
+
+    var log = try Io.Dir.cwd().createFile(io, options.log_path, .{ .truncate = true, .read = true });
+    defer log.close(io);
+    var child = try std.process.spawn(io, .{
+        .argv = argv.items,
+        .environ_map = &environ,
+        .stdin = .ignore,
+        .stdout = .{ .file = log },
+        .stderr = .{ .file = log },
+    });
+    const pid = child.id.?;
+    var status = exitedAlready(pid);
+    var waited_ms: u64 = 0;
+    while (status == null and waited_ms < @as(u64, options.timeout_s) * 1000) : (waited_ms += 100) {
+        try io.sleep(.fromMilliseconds(100), .awake);
+        status = exitedAlready(pid);
+    }
+    if (status == null) {
+        std.posix.kill(pid, .KILL) catch {};
+        _ = child.wait(io) catch {};
+    } else child.id = null;
+    const text = try readLog(gpa, io, options.log_path);
+    defer gpa.free(text);
+    return .{ .status = status, .problem = traceProblem(text) };
 }
 
 pub fn run(gpa: Allocator, io: Io, prefix: []const []const u8, binary: []const u8, log_path: []const u8) !Result {
