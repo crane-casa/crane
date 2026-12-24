@@ -1141,7 +1141,7 @@ pub const layout_longhands = [_]Longhand{
     .writing_mode,             .baseline_shift,       .alignment_baseline, .list_style_position,
     .aspect_ratio,             .content_visibility,   .contain,            .contain_intrinsic_width,
     .contain_intrinsic_height, .margin_trim,          .appearance,         .content,
-    .container_type,           .overflow_clip_margin, .baseline_source,
+    .container_type,           .overflow_clip_margin, .baseline_source,    .table_layout,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1411,6 +1411,7 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
         else => .auto,
     };
     out.appearance_none = computed.keyword(.appearance) == .none;
+    out.table_layout_fixed = computed.keyword(.table_layout) == .fixed;
     out.list_style_position = if (computed.keyword(.list_style_position) == .inside) .inside else .outside;
     aspectRatio(computed.get(.aspect_ratio), out);
     out.content_visibility_hidden = computed.keyword(.content_visibility) == .hidden;

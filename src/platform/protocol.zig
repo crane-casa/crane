@@ -2039,6 +2039,9 @@ pub const LayoutStyle = extern struct {
     /// 4.2.1): `auto` is the last one's of an inline-block, and the first one's of
     /// a flex or grid container and of a table.
     baseline_source: BaselineSource = .auto,
+    /// `table-layout: fixed` (CSS Tables 3 3.5.1): a table with it and with a width
+    /// is as wide as that says, however wide what is in it is.
+    table_layout_fixed: bool = false,
     /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
     /// its shadow tree, HTML 15.5.5). `details_open` while it has its `open` attribute: without it that block skips its contents,
     /// as `content-visibility: hidden` does.

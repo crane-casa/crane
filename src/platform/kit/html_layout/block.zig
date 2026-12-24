@@ -1106,14 +1106,21 @@ fn ofContents(sizes: Intrinsic, available: f64, kind: platform.LayoutLength.Kind
 }
 
 /// Whether the least or the largest width of a box of `style` is of what is in
-/// it: it is named so, or the box is a table, which is as wide as its contents
-/// need whatever it says (CSS Tables 3, "used min-width of table").
+/// it: it is named so, or the box is a table that `growsWithContents`.
 fn isHeldByContents(style: *const LayoutStyle) bool {
-    return isTable(style) or isNamed(style.min_width) or isNamed(style.max_width);
+    return growsWithContents(style) or isNamed(style.min_width) or isNamed(style.max_width);
 }
 
 fn isTable(style: *const LayoutStyle) bool {
     return style.display.box == .normal and style.display.inner == .table;
+}
+
+/// Whether it is a table that is as wide as its contents need, whatever width it
+/// has (CSS Tables 3 3.9.1): any but one in fixed mode (3.5.1), whose columns are
+/// as wide as it and its first row say.
+fn growsWithContents(style: *const LayoutStyle) bool {
+    if (!isTable(style)) return false;
+    return !style.table_layout_fixed or style.width.kind == .auto or style.width.kind == .max_content;
 }
 
 /// Whether a box of `style` is a table, or a part of one that has no box here.
@@ -1136,7 +1143,7 @@ fn within(style: *const LayoutStyle, width: f64, basis: ?f64, extra: f64, sizes:
     const most = if (isNamed(style.max_width)) ofContents(own, room, style.max_width.kind) else style_mod.clamp(width, .{}, style.max_width, basis, extra);
     const held = @min(width, most);
     const least = if (isNamed(style.min_width)) ofContents(own, room, style.min_width.kind) else style_mod.clamp(held, style.min_width, .{ .kind = .none }, basis, extra);
-    return @max(held, least, if (isTable(style)) own.min else 0);
+    return @max(held, least, if (growsWithContents(style)) own.min else 0);
 }
 
 pub const Intrinsic = struct { min: f64 = 0, max: f64 = 0 };
