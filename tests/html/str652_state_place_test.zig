@@ -35,9 +35,10 @@ const body =
     \\<div id=outer><div id=button class=row>button</div><input id=field class=row style="top: 30px"><div id=target class=row style="top: 60px">target</div>
     \\<label id=label for=check class=row style="top: 90px">label</label><input type=checkbox id=check class=row style="top: 120px"><div id=sub>sub</div></div>
     \\<div id=under></div><div id=away class=row style="top: 200px">away</div><div id=pop popover style="inset: auto; left: 0; top: 230px">pop <i id=inner>inner</i></div>
+    \\<div id=far class=row style="top: 260px"><label id=second for=check>far</label></div>
 ;
 
-const Action = enum { hover_button, hover_label, hover_away, press_button, let_go, focus_field, blur, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
+const Action = enum { hover_button, hover_label, hover_away, press_button, press_label, remove_label, hover_second, press_second, remove_second, let_go, focus_field, blur, focus_deep, remove_deep, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
 
 const Hand = struct {
     page: helpers.Page,
@@ -58,6 +59,17 @@ const Hand = struct {
                 try self.over("button");
                 user_input.pointerDown(&self.mouse, 0, .{});
             },
+            .press_label => {
+                try self.over("label");
+                user_input.pointerDown(&self.mouse, 0, .{});
+            },
+            .remove_label => try self.page.run("label.remove()"),
+            .hover_second => try self.over("second"),
+            .press_second => {
+                try self.over("second");
+                user_input.pointerDown(&self.mouse, 0, .{});
+            },
+            .remove_second => try self.page.run("second.remove()"),
             .press_field => {
                 try self.over("field");
                 user_input.pointerDown(&self.mouse, 0, .{});
@@ -70,6 +82,8 @@ const Hand = struct {
                 user_input.keyUp(&self.keyboard, documentOf(self.page), key, .{});
             },
             .focus_field => try self.page.run("field.focus()"),
+            .focus_deep => try self.page.run("sub.previousElementSibling.insertAdjacentHTML('beforebegin', '<span id=box><input id=deep></span>'); deep.focus()"),
+            .remove_deep => try self.page.run("deep.remove()"),
             .focus_inner => try self.page.run("inner.tabIndex = -1; inner.focus()"),
             .blur => try self.page.run("document.activeElement.blur()"),
             .target => try self.page.run("location.hash = 'target'"),
@@ -119,10 +133,22 @@ test "the states that go with a hover show their boxes: a press's, and a label's
     try inPages(&.{"#check:hover ~ #sub"}, &.{ .{ .hover_label, true }, .{ .hover_button, false }, .{ .hover_label, true }, .{ .hover_away, false } });
 }
 
+test "a label that leaves the page takes the hover and the press from its control" {
+    try inPages(&.{"#check:hover ~ #sub"}, &.{ .{ .hover_label, true }, .{ .remove_label, false }, .{ .hover_away, false } });
+    try inPages(&.{"#check:active ~ #sub"}, &.{ .{ .press_label, true }, .{ .remove_label, false }, .{ .let_go, false } });
+    // One that is far from its control, so that nothing beside that is laid out for its removal.
+    try inPages(&.{"#check:hover ~ #sub"}, &.{ .{ .hover_second, true }, .{ .remove_second, false }, .{ .hover_away, false } });
+    try inPages(&.{"#check:active ~ #sub"}, &.{ .{ .press_second, true }, .{ .remove_second, false }, .{ .let_go, false } });
+}
+
 test "what the focus shows is at its place at once" {
     try inPages(&.{ "#field:focus ~ #sub", "#outer:focus-within #sub", "#outer:has(:focus) #sub" }, &.{ .{ .focus_field, true }, .{ .blur, false }, .{ .focus_field, true }, .{ .key, true }, .{ .blur, false } });
     // A field shows that it has the focus however it came to it, a button after a key alone.
     try inPages(&.{"#outer:focus-visible #sub, #outer:has(:focus-visible) #sub"}, &.{ .{ .press_field, true }, .{ .blur, false }, .{ .focus_field, true }, .{ .blur, false } });
+}
+
+test "what is above a focused element that leaves the page is under the focus no more" {
+    try inPages(&.{ "#outer:focus-within #sub", "#box:focus-within ~ #sub", "#outer:has(:focus) #sub" }, &.{ .{ .focus_deep, true }, .{ .remove_deep, false }, .{ .hover_away, false } });
 }
 
 test "what an address's target shows is at its place at once" {
@@ -174,6 +200,33 @@ fn inPages(comptime rules: []const []const u8, comptime steps: []const struct { 
     inline for (rules) |rule| try helpers.onFreshThread(struct {
         fn run() !void {
             try follows(rule, steps);
+        }
+    }.run);
+}
+
+test "a root element that is shown no more has no box, nor has anything in it, and they come back with it" {
+    try helpers.onFreshThread(struct {
+        fn run() !void {
+            const page = try helpers.Page.open();
+            defer page.close();
+            try page.run("document.body.innerHTML = '<style>.hidden, html:has(#away:hover) { display: none }</style><p id=away style=\"height: 9px\">p</p>'; globalThis.size = () => [document.documentElement, document.body, away].map(e => Math.round(e.getBoundingClientRect().height)).map(n => n > 0).join()");
+            const Expect = struct {
+                fn size(p: helpers.Page, expected: []const u8) !void {
+                    const got = try p.evaluate("size()");
+                    defer testing.allocator.free(got);
+                    try testing.expectEqualStrings(expected, got);
+                }
+            };
+            for (0..2) |_| {
+                try Expect.size(page, "true,true,true");
+                try page.run("document.documentElement.className = 'hidden'");
+                try Expect.size(page, "false,false,false");
+                try page.run("document.documentElement.className = ''");
+            }
+            var hand: Hand = .{ .page = page };
+            try Expect.size(page, "true,true,true");
+            try hand.over("away");
+            try Expect.size(page, "false,false,false");
         }
     }.run);
 }

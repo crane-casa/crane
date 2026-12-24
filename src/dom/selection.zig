@@ -16,6 +16,7 @@ pub const Implementation = struct {
     associate_range: ?*const fn (*runtime.Instance, *runtime.Instance, bool) void = null,
     range_mutated: ?*const fn (*runtime.Instance, *runtime.Instance, bool) void = null,
     schedule_change: ?*const fn (*runtime.Instance) anyerror!void = null,
+    enter_control: ?*const fn (selection: *runtime.Instance, control: *runtime.Instance) anyerror!void = null,
 };
 
 // process-wide: immutable Selection/Range callbacks installed once before any Browser or worker starts.
@@ -28,6 +29,7 @@ pub fn install(impl: Implementation) void {
     if (impl.associate_range) |step| combined.associate_range = step;
     if (impl.range_mutated) |step| combined.range_mutated = step;
     if (impl.schedule_change) |step| combined.schedule_change = step;
+    if (impl.enter_control) |step| combined.enter_control = step;
     implementation.install(combined);
 }
 
@@ -50,6 +52,17 @@ pub fn associateRange(range: *runtime.Instance, selection: *runtime.Instance, as
 pub fn rangeMutated(selection: *runtime.Instance, range: *runtime.Instance, containers_changed: bool) void {
     const step = (implementation.get() orelse return).range_mutated orelse return;
     step(selection, range, containers_changed);
+}
+
+/// The user agent takes the selection of `control`'s document into `control`, a text control that
+/// gets the focus: the page finds it collapsed at the point before the control, and its text is the
+/// control's selected text from then on. No editing host around that point gets the focus, as one
+/// does by Selection.collapse().
+pub fn enterControl(control: *runtime.Instance) void {
+    const step = (implementation.get() orelse return).enter_control orelse return;
+    const document = (interfaces.Node.get_ownerDocument(control) catch return) orelse return;
+    const selection = (interfaces.Document.call_getSelection(document) catch return) orelse return;
+    step(selection, control) catch {};
 }
 
 /// Ask the owning control for its flag each time. Textarea state is stored

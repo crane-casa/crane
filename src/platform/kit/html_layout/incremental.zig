@@ -670,6 +670,8 @@ const Pass = struct {
         const read = (try self.builder.styleOf(node)) orelse return true;
         const new = if (index == tree.root) root: {
             defer tree.styles.release(self.allocator, read);
+            // Whatever it is but none it is a block.
+            if (read.display.box == .none) return true;
             const blockified = box_tree.Builder.rootStyle(read);
             break :root try tree.styles.intern(self.allocator, &blockified);
         } else read;

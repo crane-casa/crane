@@ -2473,13 +2473,14 @@ fn selectionchangeScheduled(instance: *runtime.Instance) ?*bool {
     return &internal.selectionchange_scheduled;
 }
 
-/// "Set the selection range": changes queue selectionchange and select.
+/// "Set the selection range": changes queue select and selectionchange, in the
+/// order in which Chrome 160 and Firefox 162 fire them (no text orders the two).
 fn setSelectionRange(instance: *runtime.Instance, start: ?u32, end: ?u32, direction: ?[]const u8) void {
     const internal = getInternal(instance) orelse return;
     const length = relevantValueLength(instance);
     if (internal.selection.setRange(start, end, direction, length)) {
-        dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
         form_associated.queueSelectEvent(instance, &pendingSelectTasks);
+        dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
     }
 }
 
