@@ -53,63 +53,137 @@ pub const URLRecord = api_parser.URLRecord;
 /// The part of a url that a getter answers.
 pub const Part = api_parser.URLPart;
 
-/// How many urls a Browser keeps, each in one place (`placeOf`): a page's menu, or a screen of its list.
-const kept_urls = 64;
+/// How many urls a Browser keeps, and how many bytes they may have between them: the links of a long page, each asked for a part of its
+/// url in turn, and then again. (Blink's cache is a document's, and keeps as many: of 500 links asked in turn it parses none again, of 520
+/// each one.) A page's menu is some forty, a list of links that is filtered a few hundred.
+const most_urls = 512;
+const most_bytes = 256 * 1024;
 
 /// The urls that a Browser's links were asked for last, parsed. A side table of its scope, of its window agent's thread.
+///
+/// A url is found by the hash of its href, and the first that was parsed is the first to go. Each hash had one place, of 64, when the
+/// store was new: two links that met in a place pushed each other out, and of forty links that a page asked in turn four of five
+/// questions parsed again (GitHub #963).
 pub const Recent = struct {
     allocator: std.mem.Allocator,
-    urls: [kept_urls]?*Kept = @splat(null),
+    /// The urls of each hash's place, one after another (`Kept.next`).
+    places: [most_urls]?*Kept = @splat(null),
+    /// The url that was parsed first, and the last one (`Kept.younger`).
+    oldest: ?*Kept = null,
+    youngest: ?*Kept = null,
+    urls: usize = 0,
+    held: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator) Recent {
         return .{ .allocator = allocator };
     }
 
+    pub fn deinit(self: *Recent) void {
+        while (self.oldest != null) self.dropOldest();
+    }
+
     /// How many urls there are, and how many bytes they have, for a test.
     pub fn count(self: *const Recent) usize {
-        var urls: usize = 0;
-        for (self.urls) |place| urls += @intFromBool(place != null);
-        return urls;
+        return self.urls;
     }
 
     pub fn bytes(self: *const Recent) usize {
-        var all: usize = 0;
-        for (self.urls) |place| if (place) |kept| {
-            all += @sizeOf(Kept) + kept.key.len + kept.record.text.len;
-        };
-        return all;
+        return self.held;
     }
 
-    pub fn deinit(self: *Recent) void {
-        for (&self.urls) |*place| {
-            const kept = place.* orelse continue;
-            place.* = null;
-            kept.destroy(self.allocator);
-        }
+    /// `kept`, just parsed, is the last one; and the oldest go while there are too many. It stays itself, however long it is: its reader
+    /// has it.
+    fn keep(self: *Recent, kept: *Kept) void {
+        const place = &self.places[placeOf(kept.hash)];
+        kept.next = place.*;
+        place.* = kept;
+        if (self.youngest) |last| last.younger = kept else self.oldest = kept;
+        self.youngest = kept;
+        self.urls += 1;
+        self.held += kept.size();
+        while ((self.urls > most_urls or self.held > most_bytes) and self.oldest != kept) self.dropOldest();
+    }
+
+    fn dropOldest(self: *Recent) void {
+        const kept = self.oldest.?;
+        var at = &self.places[placeOf(kept.hash)];
+        while (at.* != kept) at = &at.*.?.next;
+        at.* = kept.next;
+        self.oldest = kept.younger;
+        if (self.oldest == null) self.youngest = null;
+        self.urls -= 1;
+        self.held -= kept.size();
+        kept.record.deinit();
+        kept.free(self.allocator);
     }
 };
 
-/// A parsed url and what it was parsed from.
+/// What a url is parsed from: BORROWED for a look-up.
+const Source = struct {
+    href: []const u8,
+    /// The document base URL, and the name of the document's encoding.
+    base: []const u8,
+    encoding: []const u8,
+
+    fn length(self: *const Source) usize {
+        return self.href.len + self.base.len + self.encoding.len;
+    }
+};
+
+/// A parsed url and what it was parsed from, in one block: `Kept`, the bytes of `source`, and the room that the record's text is in, if it
+/// is no longer.
 const Kept = struct {
     record: URLRecord,
-    /// The href, then the document base URL, then the encoding's name, in one block.
-    key: []u8,
-    href_len: usize,
-    base_len: usize,
+    hash: u64,
+    /// The next url in its place, and the one that was parsed after it.
+    next: ?*Kept = null,
+    younger: ?*Kept = null,
+    source: Source,
+    room: []u8,
 
-    fn matches(self: *const Kept, href: []const u8, base: []const u8, encoding: []const u8) bool {
-        if (self.href_len != href.len or self.base_len != base.len or self.key.len != href.len + base.len + encoding.len) return false;
-        return std.mem.eql(u8, self.key[0..href.len], href) and
-            std.mem.eql(u8, self.key[href.len..][0..base.len], base) and
-            std.mem.eql(u8, self.key[href.len + base.len ..], encoding);
+    fn create(allocator: std.mem.Allocator, hash: u64, source: *const Source) error{OutOfMemory}!*Kept {
+        // An absolute url is as long as its href, most often; another begins as the base does. A guess: a longer text has its own block.
+        const room = source.href.len + if (beginsWithScheme(source.href)) 0 else source.base.len;
+        const block = try allocator.alignedAlloc(u8, .of(Kept), @sizeOf(Kept) + source.length() + room);
+        const kept: *Kept = @ptrCast(block.ptr);
+        kept.* = .{ .record = undefined, .hash = hash, .source = undefined, .room = block[block.len - room ..] };
+        var rest: []u8 = block[@sizeOf(Kept)..];
+        inline for (.{ "href", "base", "encoding" }) |name| {
+            const text = @field(source, name);
+            @memcpy(rest[0..text.len], text);
+            @field(kept.source, name) = rest[0..text.len];
+            rest = rest[text.len..];
+        }
+        return kept;
     }
 
-    fn destroy(self: *Kept, allocator: std.mem.Allocator) void {
-        self.record.deinit();
-        allocator.free(self.key);
-        allocator.destroy(self);
+    fn free(self: *Kept, allocator: std.mem.Allocator) void {
+        const block: [*]align(@alignOf(Kept)) u8 = @ptrCast(self);
+        allocator.free(block[0..self.blockSize()]);
+    }
+
+    fn blockSize(self: *const Kept) usize {
+        return @sizeOf(Kept) + self.source.length() + self.room.len;
+    }
+
+    fn size(self: *const Kept) usize {
+        return self.blockSize() + if (self.record.owns_text) self.record.text.len else 0;
+    }
+
+    fn isOf(self: *const Kept, source: *const Source) bool {
+        return std.mem.eql(u8, self.source.href, source.href) and std.mem.eql(u8, self.source.base, source.base) and std.mem.eql(u8, self.source.encoding, source.encoding);
     }
 };
+
+/// Whether `href` begins as an absolute url does, by its first bytes.
+fn beginsWithScheme(href: []const u8) bool {
+    for (href[0..@min(href.len, 16)]) |byte| switch (byte) {
+        ':' => return true,
+        '/', '?', '#' => return false,
+        else => {},
+    };
+    return false;
+}
 
 /// The url "set the url" gives `element` whose href is `href` (borrowed), as
 /// a getter reads it after "reinitialize url": the record kept of the same
@@ -118,12 +192,16 @@ const Kept = struct {
 /// BORROWED until the next url of a link of the Browser is asked for.
 pub fn of(element: *runtime.Instance, href: []const u8) error{OutOfMemory}!?*const URLRecord {
     const document = node_base.ofState(element.state).documentInstance() orelse element;
-    const base = document_internals.ownBaseURL(document) orelse document_internals.documentBaseURL(document) orelse "";
-    const encoding = document_internals.getEncoding(document) orelse "";
+    const source: Source = .{
+        .href = href,
+        .base = document_internals.ownBaseURL(document) orelse document_internals.documentBaseURL(document) orelse "",
+        .encoding = document_internals.getEncoding(document) orelse "",
+    };
     const recent = try runtime.BrowserScope.ofInstance(element).table(.link_urls, Recent);
-    const place = &recent.urls[placeOf(href)];
-    if (place.*) |kept| if (kept.matches(href, base, encoding)) return &kept.record;
-    return if (try parse(recent, place, element, href, base, encoding)) |kept| &kept.record else null;
+    const hash = hashOf(href);
+    var at = recent.places[placeOf(hash)];
+    while (at) |kept| : (at = kept.next) if (kept.hash == hash and kept.isOf(&source)) return &kept.record;
+    return parse(recent, element, hash, &source);
 }
 
 /// `part` of the url of `of`, or null where `of` answers null. BORROWED as `of`'s record is; `error.Elsewhere` for an origin that
@@ -138,8 +216,8 @@ pub inline fn partOf(element: *runtime.Instance, href: []const u8, comptime part
     };
 }
 
-/// Where the url of `href` is kept: by every byte of it, for the links of a page differ in their middle as often as in their end.
-fn placeOf(href: []const u8) usize {
+/// By every byte of `href`, for the links of a page differ in their middle as often as in their end.
+fn hashOf(href: []const u8) u64 {
     const odd = 0x9E37_79B9_7F4A_7C15;
     var mixed: u64 = href.len;
     var at: usize = 0;
@@ -149,31 +227,35 @@ fn placeOf(href: []const u8) usize {
     }
     var end: u64 = 0;
     if (href.len >= 8) end = std.mem.readInt(u64, href[href.len - 8 ..][0..8], .little) else for (href) |byte| end = end << 8 | byte;
-    return @intCast(((mixed ^ end) *% odd) >> comptime (64 - @as(comptime_int, std.math.log2_int(usize, kept_urls))));
+    return (mixed ^ end) *% odd;
 }
 
-noinline fn parse(recent: *Recent, place: *?*Kept, element: *runtime.Instance, href: []const u8, base: []const u8, encoding: []const u8) error{OutOfMemory}!?*Kept {
+/// Where a url whose href's hash is `hash` is looked for.
+fn placeOf(hash: u64) usize {
+    return @intCast(hash >> comptime (64 - @as(comptime_int, std.math.log2_int(usize, most_urls))));
+}
+
+/// The url of `source`, parsed now, and kept.
+noinline fn parse(recent: *Recent, element: *runtime.Instance, hash: u64, source: *const Source) error{OutOfMemory}!?*const URLRecord {
     @import("work_counts.zig").add(.link_urls_parsed);
-    const allocator = recent.allocator;
+    const kept: *Kept = try .create(recent.allocator, hash, source);
     // 3. Let url be the result of encoding-parsing a URL given this
     //    element's href content attribute's value, relative to this
     //    element's node document.
-    var record = (try encoding_parse.encodingParse(allocator, element, href)) orelse return null;
+    const parsed = encoding_parse.encodingParse(&kept.record, .{ .allocator = recent.allocator, .room = kept.room }, element, source.href) catch |err| {
+        kept.free(recent.allocator);
+        return err;
+    };
+    if (!parsed) {
+        kept.free(recent.allocator);
+        return null;
+    }
     // The blob URL entry is the origin's alone, which "set the url" captured
     // (dom.hyperlink_url_origin): a kept record holds no Blob.
-    if (record.blob_url_entry) |entry| {
+    if (kept.record.blob_url_entry) |entry| {
         entry.release();
-        record.blob_url_entry = null;
+        kept.record.blob_url_entry = null;
     }
-    errdefer record.deinit();
-    const key = try allocator.alloc(u8, href.len + base.len + encoding.len);
-    errdefer allocator.free(key);
-    const kept = try allocator.create(Kept);
-    @memcpy(key[0..href.len], href);
-    @memcpy(key[href.len..][0..base.len], base);
-    @memcpy(key[href.len + base.len ..], encoding);
-    kept.* = .{ .record = record, .key = key, .href_len = href.len, .base_len = base.len };
-    if (place.*) |old| old.destroy(allocator);
-    place.* = kept;
-    return kept;
+    recent.keep(kept);
+    return &kept.record;
 }

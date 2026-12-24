@@ -408,14 +408,14 @@ pub inline fn direct_getter(state: *const State, index: u32) error{AskGeneric}!?
 }
 
 /// `form[name]`: the element the name has (`call_getter__1`), or null for a name the form has not - which is what most reads
-/// of a form are, as V8 asks for every member's name first. A name with more than one candidate is a live list, the generic
-/// callback's to make.
+/// of a form are, as V8 asks for every member's name first: of a form that has no state yet too, when it holds nothing. A name with
+/// more than one candidate is a live list, the generic callback's to make.
 ///
 /// What is kept is the place of the name's entry in the past names map, where step 5 wrote the element: the entry is made, or
 /// found, by the search, and stands for as long as the answer does.
 pub inline fn direct_getter__1(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const NodeBase {
-    const internal = state.own._internal orelse return error.AskGeneric;
     const form = dom.node_base.ofState(state);
+    const internal = state.own._internal orelse return if (holdsNothing(form)) null else error.AskGeneric;
     if (internal.named.arena == null or !internal.named.key.freshForms(form)) return error.AskGeneric;
     if (comptime debug_checks) checkNamed(form.instance(), internal);
     const place = if (internal.answers.has(name)) name_answers.NameAnswers.placeOf(name) else try findPlace(form, internal, name);
@@ -759,12 +759,16 @@ pub fn isSupportedPropertyName(instance: *runtime.Instance, name: runtime.DOMStr
     return internal.past_names.get(key) != null;
 }
 
-/// Whether the form can name nothing, found without a walk: it has no child, no control that the parser gave it from beside
-/// it, no document whose controls could name it by their form attribute, and no state, where the names of the past are. A page
+/// Whether the form can name nothing, found without a walk: it holds nothing, and has no state, where the names of the past are. A page
 /// asks a form that it has just made for its members, and each read of one asks for a control of that name first.
 fn namesNothing(form: *runtime.Instance) bool {
-    const node = dom.node_base.ofState(form.state);
-    return node.firstChild() == null and !node.child_facts.of_type.holds_outside and !node.is_connected and madeState(form) == null;
+    return holdsNothing(dom.node_base.ofState(form.state)) and madeState(form) == null;
+}
+
+/// Whether the form has no control and no image for certain: no child, none that the parser gave it from beside it, and no document whose
+/// controls could name it by their form attribute.
+inline fn holdsNothing(form: *const NodeBase) bool {
+    return form.firstChild() == null and !form.child_facts.of_type.holds_outside and !form.is_connected;
 }
 
 /// The form's `NamedElements`, read again when the tree version moved: one
