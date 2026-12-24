@@ -2778,6 +2778,8 @@ inline fn inUseShadowTreeOf(node: *NodeBase, document: *const NodeBase) bool {
 }
 
 fn isInUseShadowTree(node: *NodeBase) bool {
+    // SVG's elements alone are copied into one (svg_use_shadow.zig `isLeftOut`).
+    if (node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.namespace != .svg) return false;
     var root = node;
     while (root.parent_node) |parent| root = parent;
     return @import("../svg_use_shadow.zig").ruleSourceOf(root) != null;
