@@ -382,7 +382,7 @@ pub const SVGCircleElement = struct {
         // [SameObject] - Return cached instance
         if (kept_cx(state)) |cached| return cached;
         const value = try SVGCircleElementImpl.get_cx(instance);
-        try @import("dom").same_object_cache.made(instance, value, "cx", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "cx", .per_miss);
         state.own.cached_cx = value;
         state.own.cached_cx_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -400,7 +400,7 @@ pub const SVGCircleElement = struct {
         // [SameObject] - Return cached instance
         if (kept_cy(state)) |cached| return cached;
         const value = try SVGCircleElementImpl.get_cy(instance);
-        try @import("dom").same_object_cache.made(instance, value, "cy", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "cy", .per_miss);
         state.own.cached_cy = value;
         state.own.cached_cy_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -418,7 +418,7 @@ pub const SVGCircleElement = struct {
         // [SameObject] - Return cached instance
         if (kept_r(state)) |cached| return cached;
         const value = try SVGCircleElementImpl.get_r(instance);
-        try @import("dom").same_object_cache.made(instance, value, "r", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "r", .per_miss);
         state.own.cached_r = value;
         state.own.cached_r_generation = runtime.SlabAllocator.generationOf(value);
         return value;

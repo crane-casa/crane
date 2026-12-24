@@ -75,30 +75,26 @@ pub fn get_crossOriginIsolated(instance: *runtime.Instance) anyerror!bool {
 /// Getter for indexedDB
 pub fn get_indexedDB(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const settings = global_settings.of(instance) orelse return error.InvalidStateError;
-    const indexed_db = settings.indexed_db orelse return error.NotImplemented;
-    return indexed_db(instance);
+    return settings.objects.indexed_db(instance);
 }
 
 /// Getter for trustedTypes (Trusted Types 4.1.1): "return this's relevant
 /// global object's trusted type policy factory."
 pub fn get_trustedTypes(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const settings = global_settings.of(instance) orelse return error.InvalidStateError;
-    const trusted_types = settings.trusted_types orelse return error.NotImplemented;
-    return trusted_types(instance);
+    return settings.objects.trusted_types(instance);
 }
 
 /// Getter for performance
 pub fn get_performance(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const settings = global_settings.of(instance) orelse return error.InvalidStateError;
-    const performance = settings.performance orelse return error.NotImplemented;
-    return performance(instance);
+    return settings.objects.performance(instance);
 }
 
 /// Getter for caches
 pub fn get_caches(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const settings = global_settings.of(instance) orelse return error.InvalidStateError;
-    const caches = settings.caches orelse return error.NotImplemented;
-    return caches(instance);
+    return settings.objects.caches(instance);
 }
 
 /// Getter for scheduler
@@ -110,8 +106,7 @@ pub fn get_scheduler(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// Getter for crypto
 pub fn get_crypto(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const settings = global_settings.of(instance) orelse return error.InvalidStateError;
-    const crypto = settings.crypto orelse return error.NotImplemented;
-    return crypto(instance);
+    return settings.objects.crypto(instance);
 }
 
 /// HTML 8.1.4.6 reportError(e): report an exception e for this global.
@@ -578,11 +573,11 @@ fn setTimer(instance: *runtime.Instance, handler: typedefs.TimerHandler, timeout
     };
     const settings = global_settings.of(instance) orelse {
         converted.release();
-        return error.NotImplemented;
+        return error.InvalidStateError;
     };
     const set = settings.set_timer orelse {
         converted.release();
-        return error.NotImplemented;
+        return error.InvalidStateError;
     };
     // `optional long timeout = 0`.
     return set(instance, converted, timeout.getOrDefault(0), arguments, repeat);
@@ -591,8 +586,8 @@ fn setTimer(instance: *runtime.Instance, handler: typedefs.TimerHandler, timeout
 /// clearTimeout() and clearInterval(): `optional long id = 0`; an id no timer
 /// of this global has names nothing.
 fn clearTimer(instance: *runtime.Instance, id: webidl.Opt(i32)) anyerror!void {
-    const settings = global_settings.of(instance) orelse return error.NotImplemented;
-    const clear = settings.clear_timer orelse return error.NotImplemented;
+    const settings = global_settings.of(instance) orelse return error.InvalidStateError;
+    const clear = settings.clear_timer orelse return error.InvalidStateError;
     clear(instance, id.getOrDefault(0));
 }
 

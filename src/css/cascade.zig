@@ -3256,6 +3256,8 @@ const Builder = struct {
         if (out_of_flow) try self.setAdjusted(.float, Value.kw(.none));
         const floated = s.keyword(.float) != .none;
         var display = s.display();
+        // What `inherit` took is a computed value, with nothing before it.
+        display.was_inline = out_of_flow and display.box == .normal and display.outer == .inline_;
         // "A parent with a grid or flex display value blockifies the box's
         // display type."
         const parent_blockifies = if (self.ctx.parent) |p| blockifiesChildren(p) else false;

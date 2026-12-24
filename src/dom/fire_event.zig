@@ -18,9 +18,8 @@ const Hook = @import("hook.zig").Hook;
 
 const runtime = @import("runtime");
 const engine = @import("engine");
-const webidl = @import("webidl");
-const interfaces = @import("interfaces");
 const dictionaries = @import("dictionaries");
+const event_construction = @import("event_construction.zig");
 const event_path = @import("event_path.zig");
 const event_timing = @import("event_timing.zig");
 const any_world = @import("event_dispatch.zig").DispatchPath.any_world;
@@ -53,19 +52,24 @@ pub fn dispatchTrusted(target: *runtime.Instance, event: *runtime.Instance) !boo
     return impl.dispatch_trusted(target, event);
 }
 
-/// DOM 2.10 "fire an event" named `event_type` at `target`: an Event made in its realm with `init`, and sent. False when it was
-/// canceled.
+/// DOM 2.10 "fire an event" named `event_type`, which the event keeps as it is, at `target`: an Event made in its realm with `init`,
+/// and sent. False when it was canceled.
 ///
 /// No event is made that nobody can hear: it would be made, sent along its path and freed again, and a page cannot tell, but for the
 /// place its type may have in `performance.eventCounts`, which it is given. A browser fires many of them: clicking a checkbox
 /// fires `input` and `change`, and a page listens for one of the two if that. Blink, Gecko and WebKit make each and send it.
 /// (Not for a type that the dispatch also tries by a legacy name, as animationend: nothing asks for that name here.)
-pub fn fire(target: *runtime.Instance, event_type: []const u8, init: dictionaries.EventInit) !bool {
+pub fn fire(target: *runtime.Instance, comptime event_type: []const u8, init: dictionaries.EventInit) !bool {
     if (!event_path.mayBeHeard(target, event_type)) {
         event_timing.considerUnheard(target, event_type);
         return true;
     }
-    const event = try interfaces.Event.call_constructor(target.ctx, runtime.DOMString.initInterned(event_type), webidl.Opt(dictionaries.EventInit).passed(init));
+    return fireHeard(target, event_type, init);
+}
+
+/// `fire`, for a caller that knows that somebody hears the event.
+pub fn fireHeard(target: *runtime.Instance, comptime event_type: []const u8, init: dictionaries.EventInit) !bool {
+    const event = try event_construction.newEvent(target.ctx, event_type, event_construction.eventInitFrom(init));
     // A listener can keep the event; only one nothing wrapped is freed here.
     const generation = runtime.SlabAllocator.generationOf(event);
     defer event.releaseIfUnwrapped(generation);

@@ -1134,6 +1134,7 @@ pub fn deinit(instance: *runtime.Instance) void {
         self.cancel();
         self.object_edge.release(instance);
         self.error_edge.release(instance);
+        self.tracks_keep.endHandOut(instance, text_tracks_slot);
         if (self.textTracks()) |list| self.tracks_keep.release(list, severList);
         self.activity.detach();
         self.activity.maybeFree();
@@ -2126,12 +2127,17 @@ pub fn get_textTracks(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const self = data(instance);
     const kept = self.textTracks();
     const made_now = kept == null;
+    // The element has a wrapper from its first list on. The list keeps its tracks, and the track of a track element keeps that
+    // one, which is in this element's tree: an edge that waited for the wrapper would hold the list strongly, and the element
+    // with it, for as long as its page lives. A parser makes both objects for a video that no script ever looks at. The
+    // wrapper lasts for as long as one of its tree does (dom.wrapper_tracing), and goes with the element.
+    if (made_now and instance.ctx.hasEngine() and !engine.hasWrapper(instance)) (try engine.retainValue(instance.ctx, .{ .instance = instance })).release();
     const list = kept orelse made: {
         const list = try hooks.createTextTrackList(instance.ctx);
         self.tracks_keep.made(list);
         break :made list;
     };
-    self.tracks_keep.handOut(instance, list, .{ .name = "textTracks" }) catch |err| {
+    self.tracks_keep.handOut(instance, list, text_tracks_slot) catch |err| {
         // The hand-out's edge could not be drawn (its wrap ran out of memory;
         // engine.traceChildChecked leaves the list unwrapped). A list made in
         // this call is forgotten and freed whole: left, it was named by the
@@ -2222,6 +2228,7 @@ pub fn call_addTextTrack(instance: *runtime.Instance, kind: enums.TextTrackKind,
     return track;
 }
 
+const text_tracks_slot: engine.TracedSlot = .{ .name = "textTracks" };
 fn severList(_: *runtime.Instance) void {}
 fn trackParentChanged(element: *runtime.Instance, old_parent: ?*runtime.Instance, new_parent: ?*runtime.Instance) void {
     const was_media = if (old_parent) |old| common.isMedia(old) else false;

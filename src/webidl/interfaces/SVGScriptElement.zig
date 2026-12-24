@@ -405,7 +405,7 @@ pub const SVGScriptElement = struct {
         // [SameObject] - Return cached instance
         if (kept_href(state)) |cached| return cached;
         const value = try mixins.SVGURIReference.get_href(instance);
-        try @import("dom").same_object_cache.made(instance, value, "href", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "href", .per_miss);
         state.own.cached_href = value;
         state.own.cached_href_generation = runtime.SlabAllocator.generationOf(value);
         return value;

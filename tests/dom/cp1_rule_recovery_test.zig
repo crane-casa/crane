@@ -15,7 +15,7 @@ const sweep = @import("root").poisoning.checkAllAllocationFailures;
 fn value(allocator: std.mem.Allocator, rule: *dom.style.rules.Rule, name: []const u8, expected: []const u8) !void {
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(allocator);
-    try rule.block().?.getPropertyValue(name, &text);
+    try rule.blockPlace().?.getPropertyValue(name, &text);
     try std.testing.expectEqualStrings(expected, text.items);
 }
 
@@ -114,14 +114,14 @@ fn importance(allocator: std.mem.Allocator) !void {
     const parent = rules.items[0];
     try value(allocator, parent, "color", "red");
     try value(allocator, parent, "--token", "first");
-    try std.testing.expect(parent.block().?.getPropertyPriority("color"));
-    try std.testing.expect(parent.block().?.getPropertyPriority("--token"));
+    try std.testing.expect(parent.blockPlace().?.getPropertyPriority("color"));
+    try std.testing.expect(parent.blockPlace().?.getPropertyPriority("--token"));
     const children = parent.children().?.items;
     try std.testing.expectEqual(@as(usize, 2), children.len);
     try value(allocator, children[1], "color", "black");
     try value(allocator, children[1], "--token", "fourth");
-    try std.testing.expect(children[1].block().?.getPropertyPriority("color"));
-    try std.testing.expect(children[1].block().?.getPropertyPriority("--token"));
+    try std.testing.expect(children[1].blockPlace().?.getPropertyPriority("color"));
+    try std.testing.expect(children[1].blockPlace().?.getPropertyPriority("--token"));
 }
 
 test "recovered declaration runs preserve importance and custom property order" {

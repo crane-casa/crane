@@ -23,8 +23,9 @@
 //! drawn (lane keptchild1, queue 116 / GitHub #77): the child's wrap can run
 //! out of memory, and a child cached with no edge was kept by no wrapper and
 //! freed by nothing. On failure it goes back by what codegen declares it to
-//! be (`Made`: made per miss, or the impl's). A live collection - it holds
-//! its owner - is kept as WebKit keeps one (`keepCollection`, GitHub #83).
+//! be (`Made`: made per miss, or the impl's). A child that holds its owner - a
+//! live collection, an SVG element's reflecting object - is kept as WebKit
+//! keeps a collection (`keepCollection`, GitHub #83, #282).
 //!
 //! The owner's destruction chain ends an edge still waiting for the owner's
 //! wrapper (`end`): engine.forgetTracedChild, which an owner that can be
@@ -159,10 +160,12 @@ pub fn inField(comptime attribute: []const u8, comptime field: u8) engine.Traced
     return .{ .name = attribute, .same_object = true, .field = field };
 }
 
-/// `made` for a LIVE COLLECTION of `owner` - one that holds `owner` by its
-/// root hold - kept as WebKit keeps one (`keepCollection`).
-pub fn madeCollection(owner: *runtime.Instance, collection: *runtime.Instance, comptime attribute: []const u8, comptime how: Made) engine.Error!void {
-    _ = keepCollection(owner, collection, slotOf(attribute)) catch |err| return giveBack(collection, how, err);
+/// `made` for a child that HOLDS ITS OWNER (codegen same_object_children.zig
+/// `holdsOwner`): a live collection, by its root hold, and what reflects an
+/// SVG element, by its hold of that. Kept as WebKit keeps a collection
+/// (`keepCollection`).
+pub fn madeHolder(owner: *runtime.Instance, child: *runtime.Instance, comptime attribute: []const u8, comptime how: Made) engine.Error!void {
+    _ = keepCollection(owner, child, slotOf(attribute)) catch |err| return giveBack(child, how, err);
 }
 
 /// A failed keep's child goes back by `how`; the getter fails with `err`.
@@ -193,15 +196,27 @@ pub inline fn liveChild(child: *runtime.Instance, generation: u64) bool {
 /// live collection holds its root - the owner - by a counted reference
 /// (dom.node_holds.MemberHold, the collection's `root_hold`), released only
 /// by the collection's own destructor.
-fn holdsItsOwner(comptime field: node_rare_data.Field) bool {
+fn isCollectionOf(comptime field: node_rare_data.Field) bool {
     return field == .child_nodes or field == .children;
+}
+
+/// The rare-data field whose child holds the element and is read through its
+/// generation, as the others are: an SVG element's className.
+fn holdsElement(comptime field: node_rare_data.Field) bool {
+    return field == .svg_class_name;
 }
 
 /// Keep live collection `collection` of `owner` in `slot`, as WebKit keeps
 /// one (lane keptchild1, GitHub #83; rulings keptchild1-2, -5): true when
 /// `owner`'s wrapper in its relevant realm keeps it by an edge, false when
-/// only isolated worlds' wrappers do or its own wrapper owns it. For the generated caches (`madeCollection`) and every impl that
+/// only isolated worlds' wrappers do or its own wrapper owns it. For the generated caches (`madeHolder`) and every impl that
 /// keeps a collection of its own (`KeptCollection`, LabelsCache, ElementInternals' labels).
+///
+/// And any other child that holds its owner: an SVGAnimated* object holds the
+/// element that it reflects (GitHub #282). In Blink the two are traced members
+/// of each other (SVGAnimatedPropertyBase::context_element_, SVGElement::
+/// class_name_; core/svg/properties/svg_animated_property.h, svg_element.h),
+/// a cycle as the collections' is.
 ///
 /// - `owner` has a wrapper in any world (every script read: the binding's
 ///   `this`): an edge from each wrapper it has
@@ -391,7 +406,7 @@ pub fn end(comptime State: type, owner: *runtime.Instance) void {
 /// (engines/v8 direct_members.zig `answerKept`, lane bind621).
 pub inline fn keptByNode(node: *const NodeBase, comptime field: node_rare_data.Field) ?*runtime.Instance {
     // The reader takes a list by its wrapper's record, which a collection that took the wrapper ended (`keptIn`).
-    if (comptime holdsItsOwner(field)) return node_rare_data.get(node.rare, field);
+    if (comptime isCollectionOf(field)) return node_rare_data.get(node.rare, field);
     return keptIn(node.rare, field);
 }
 
@@ -399,7 +414,7 @@ pub inline fn keptByNode(node: *const NodeBase, comptime field: node_rare_data.F
 /// before it made one. The generated getter's hit: the element's holder,
 /// then the field's slot (bit 0 needs no popcount). Never allocates.
 pub inline fn elementGet(owner: *runtime.Instance, comptime field: node_rare_data.Field) ?*runtime.Instance {
-    if (comptime holdsItsOwner(field)) return nodeGet(owner, field);
+    if (comptime isCollectionOf(field)) return nodeGet(owner, field);
     return keptIn(node_rare_data.of(owner), field);
 }
 
@@ -413,7 +428,7 @@ inline fn keptIn(holder: node_rare_data.Holder, comptime field: node_rare_data.F
         const link = node_rare_data.keptLink(holder, kept) orelse return null;
         return if (liveChild(link.instance, link.generation)) link.instance else null;
     }
-    comptime std.debug.assert(holdsItsOwner(field));
+    comptime std.debug.assert(isCollectionOf(field));
     const list = node_rare_data.get(holder, field) orelse return null;
     return if (runtime.instance_lifecycle.isCleanedUpOrCollected(list)) null else list;
 }
@@ -441,14 +456,14 @@ pub fn elementReserve(owner: *runtime.Instance, comptime field: node_rare_data.F
 
 /// `child` was just made for `owner`'s [SameObject] `attribute`, whose
 /// `field` `elementReserve` gave its bit: the element keeps it as `made`
-/// (or, a live collection, `madeCollection`) does - the edge first - and
+/// (or, a child that holds it, `madeHolder`) does - the edge first - and
 /// only then names it there, in place (the holder is read now - making the
 /// child may have moved the block). On a failed keep nothing is named and
 /// the child goes back by `how`. The store never allocates.
 pub fn elementMade(owner: *runtime.Instance, comptime field: node_rare_data.Field, child: *runtime.Instance, comptime attribute: []const u8, comptime how: Made) engine.Error!void {
-    if (comptime holdsItsOwner(field)) return nodeMade(owner, field, child, attribute, how);
+    if (comptime isCollectionOf(field)) return nodeMade(owner, field, child, attribute, how);
     // Kept first, and named only once kept (`made`).
-    try made(owner, child, attribute, how);
+    if (comptime holdsElement(field)) try madeHolder(owner, child, attribute, how) else try made(owner, child, attribute, how);
     const access = node_rare_data.access(owner).?;
     nameIn(access.holder, field, child);
 }
@@ -468,7 +483,7 @@ pub const ElementCache = struct {
 pub fn endElement(owner: *runtime.Instance, comptime caches: []const ElementCache) void {
     const holder = node_rare_data.of(owner);
     if (holder.block() == null) return;
-    inline for (caches) |cache| if (comptime !holdsItsOwner(cache.field)) {
+    inline for (caches) |cache| if (comptime !isCollectionOf(cache.field)) {
         if (node_rare_data.get(holder, cache.field) != null) engine.forgetTracedChild(owner, slotOf(cache.attribute));
     };
 }
@@ -485,7 +500,7 @@ pub inline fn nodeGet(owner: *runtime.Instance, comptime field: node_rare_data.F
     const child = keptIn(node.rare, field) orelse return null;
     // A list a native read made of a node no script had seen: from the first read
     // by one on it is the walk's. Without the memory the binding draws the edges.
-    if (comptime holdsItsOwner(field)) if (!node.traces_held.child_lists) keepByWalk(owner, node, child, field) catch {};
+    if (comptime isCollectionOf(field)) if (!node.traces_held.child_lists) keepByWalk(owner, node, child, field) catch {};
     return child;
 }
 
@@ -504,7 +519,7 @@ pub fn nodeReserve(owner: *runtime.Instance, comptime field: node_rare_data.Fiel
 pub fn nodeMade(owner: *runtime.Instance, comptime field: node_rare_data.Field, child: *runtime.Instance, comptime attribute: []const u8, comptime how: Made) engine.Error!void {
     const node = instance_bridge.getNodeBase(owner).?;
     // Kept first, named only once kept (`made`).
-    if (comptime holdsItsOwner(field)) {
+    if (comptime isCollectionOf(field)) {
         keepByWalk(owner, node, child, field) catch |err| return giveBack(child, how, err);
     } else try made(owner, child, attribute, how);
     nameIn(&node.rare, field, child);
@@ -517,7 +532,7 @@ pub fn nodeMade(owner: *runtime.Instance, comptime field: node_rare_data.Field, 
 pub fn endNode(owner: *runtime.Instance, comptime caches: []const ElementCache) void {
     const node = instance_bridge.getNodeBase(owner) orelse return;
     if (node.rare.block() == null) return;
-    inline for (caches) |cache| if (comptime !holdsItsOwner(cache.field)) {
+    inline for (caches) |cache| if (comptime !isCollectionOf(cache.field)) {
         if (node_rare_data.get(node.rare, cache.field) != null) engine.forgetTracedChild(owner, slotOf(cache.attribute));
     };
 }

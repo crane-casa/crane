@@ -1499,6 +1499,7 @@ test "position: relative on an inline box moves its fragments and what is in it:
     const deep = try f.tree.text(nested, "X");
     var out_of_flow = sized(test_tree.block(), 5, 5);
     out_of_flow.position = .absolute;
+    out_of_flow.display.was_inline = true;
     const absolute = try f.tree.element(nested, "u", out_of_flow);
     const tail = try f.tree.text(p, "X");
     f.start();
@@ -2493,5 +2494,195 @@ test "an absolutely positioned box counts in the scroll size of its containing b
     for ([_]struct { u64, f64 }{ .{ clipping, 20 }, .{ wrapper, 20 }, .{ far, 120 }, .{ html, 2120 } }) |case| {
         const box = f.layout.layoutBox(TestTree.document, .{ .id = case[0] }).?;
         try testing.expectEqual(case[1], box.scroll_height);
+    }
+}
+
+/// `style` with lines of 10 px, whose baseline is 8 px down in Ahem at 10 px, where a letter is 10 px wide.
+fn onALine(style: platform.LayoutStyle) platform.LayoutStyle {
+    var s = style;
+    s.line_height = .{ .kind = .length, .value = 10 };
+    return s;
+}
+
+test "an inline-block stands on its last line, a flex container on its first (CSS 2 10.8.1; GitHub #1058)" {
+    for ([_]platform.LayoutDisplay.Inner{ .flow_root, .flex }, [_]f64{ 10, 0 }) |inner, text_y| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const line = try f.tree.element(body, "p", onALine(test_tree.block()));
+        const beside = try f.tree.element(line, "b", onALine(test_tree.inlineBox()));
+        _ = try f.tree.text(beside, "X");
+        var style = onALine(test_tree.inlineBlock());
+        style.display.inner = inner;
+        const two = try f.tree.element(line, "span", style);
+        for (0..2) |_| {
+            const one = try f.tree.element(two, "p", onALine(test_tree.block()));
+            _ = try f.tree.text(one, "XX");
+        }
+        f.start();
+        try testing.expectEqual(@as(f64, 20), (try f.rect(two)).height);
+        try testing.expectEqual(text_y, (try f.rect(beside)).y);
+    }
+}
+
+test "a button's contents are in the middle of it, whatever its height is (HTML 15.5.3; GitHub #1029)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const line = try f.tree.element(body, "p", onALine(test_tree.block()));
+    const beside = try f.tree.element(line, "b", onALine(test_tree.inlineBox()));
+    _ = try f.tree.text(beside, "X");
+    var style = onALine(test_tree.inlineBox());
+    style.height = LayoutLength.fixed(50);
+    const button = try f.tree.element(line, "button", style);
+    const says = try f.tree.element(button, "i", onALine(test_tree.inlineBox()));
+    _ = try f.tree.text(says, "XXX");
+    var out = sized(test_tree.block(), 5, 5);
+    out.position = .absolute;
+    out.display.was_inline = true;
+    const absolute = try f.tree.element(button, "u", out);
+    // A field beside it, as high, with nothing in it.
+    style.width = LayoutLength.fixed(40);
+    const field = try f.tree.element(line, "input", style);
+    f.start();
+    try expectRect(.{ .x = 10, .y = 0, .width = 30, .height = 50 }, try f.rect(button));
+    try expectRect(.{ .x = 10, .y = 20, .width = 30, .height = 10 }, try f.rect(says));
+    try expectRect(.{ .x = 40, .y = 0, .width = 40, .height = 50 }, try f.rect(field));
+    try testing.expectEqual(@as(f64, 20), (try f.rect(beside)).y);
+    // What is out of the flow there stands where the flow is.
+    try testing.expectEqual(@as(f64, 20), (try f.rect(absolute)).y);
+    try testing.expectEqual(@as(?u64, says), try f.hit(15, 25));
+    try testing.expectEqual(@as(?u64, button), try f.hit(15, 15));
+}
+
+test "a button made with <input> is as large as what it says (HTML 15.5.12; GitHub #1049)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const line = try f.tree.element(body, "p", onALine(test_tree.block()));
+    const button = try f.tree.element(line, "input", onALine(test_tree.inlineBlock()));
+    try f.tree.setAttribute(button, "type", "submit");
+    f.tree.at(button).text = "XXXXX";
+    const silent = try f.tree.element(line, "input", onALine(test_tree.inlineBlock()));
+    try f.tree.setAttribute(silent, "type", "BUTTON");
+    // (A child of an <input> has no box.)
+    const child = try f.tree.element(button, "b", test_tree.block());
+    f.start();
+    try expectRect(.{ .x = 0, .y = 0, .width = 50, .height = 10 }, try f.rect(button));
+    try expectRect(.{ .x = 50, .y = 0, .width = 0, .height = 10 }, try f.rect(silent));
+    try testing.expectError(error.NoBox, f.rect(child));
+    try testing.expectEqual(@as(?u64, button), try f.hit(25, 5));
+}
+
+test "boxes that white-space keeps on one line are on one line, and count as one in the width of what is around them (CSS Text 3 5.1, CSS Sizing 3 5.1)" {
+    for ([_]bool{ false, true }) |wraps| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const outer = try f.tree.element(body, "div", sized(test_tree.block(), 100, null));
+        var style = onALine(test_tree.block());
+        style.float = .left;
+        if (!wraps) style.text_wrap_mode = .nowrap;
+        const row = try f.tree.element(outer, "div", style);
+        const a = try f.tree.element(row, "b", sized(test_tree.inlineBlock(), 60, 10));
+        _ = try f.tree.text(row, "XX");
+        const b = try f.tree.element(row, "b", sized(test_tree.inlineBlock(), 60, 10));
+        f.start();
+        try testing.expectEqual(@as(f64, if (wraps) 100 else 140), (try f.rect(row)).width);
+        try testing.expectEqual(@as(f64, 0), (try f.rect(a)).x);
+        try testing.expectEqual(@as(f64, if (wraps) 0 else 80), (try f.rect(b)).x);
+    }
+}
+
+test "an inline-block of long text wraps in a float as it wraps in a block (CSS Sizing 3 5.2)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const outer = try f.tree.element(body, "div", sized(test_tree.block(), 100, null));
+    var style = onALine(test_tree.block());
+    style.float = .left;
+    const around = try f.tree.element(outer, "div", style);
+    const inner = try f.tree.element(around, "span", onALine(test_tree.inlineBlock()));
+    _ = try f.tree.text(inner, "XXXX XXXX XXXX");
+    f.start();
+    try expectRect(.{ .x = 0, .y = 0, .width = 100, .height = 20 }, try f.rect(around));
+    try expectRect(.{ .x = 0, .y = 0, .width = 100, .height = 20 }, try f.rect(inner));
+}
+
+test "an absolutely positioned box that was a block's stands under what its line has before it, one that was inline on the line (CSS 2 10.3.7, 10.6.4; GitHub #1073)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var out = sized(test_tree.block(), 5, 5);
+    out.position = .absolute;
+    var was_inline = out;
+    was_inline.display.was_inline = true;
+    // Of each line: what is on it before the two, and how far down the first is.
+    const Before = struct { *const fn (*TestTree, u64) anyerror!void, f64 };
+    const cases = [_]Before{
+        .{ struct {
+            fn text(tree: *TestTree, line: u64) !void {
+                _ = try tree.text(line, "XX");
+            }
+        }.text, 10 },
+        .{ struct {
+            fn nothing(tree: *TestTree, line: u64) !void {
+                _ = try tree.element(line, "i", test_tree.inlineBox());
+                _ = try tree.text(line, " ");
+            }
+        }.nothing, 0 },
+        .{ struct {
+            fn padded(tree: *TestTree, line: u64) !void {
+                var style = test_tree.inlineBox();
+                style.padding[3] = LayoutLength.fixed(20);
+                _ = try tree.element(line, "i", style);
+            }
+        }.padded, 10 },
+    };
+    var places: [cases.len][2]u64 = undefined;
+    for (cases, &places) |case, *place| {
+        const line = try f.tree.element(body, "p", sized(test_tree.block(), 200, null));
+        try case[0](&f.tree, line);
+        place.* = .{ try f.tree.element(line, "u", out), try f.tree.element(line, "u", was_inline) };
+        _ = try f.tree.text(line, "XX");
+    }
+    f.start();
+    for (cases, places, 0..) |case, place, i| {
+        const top: f64 = @floatFromInt(i * 10);
+        const x: f64 = if (case[1] == 0) 0 else 20;
+        try expectRect(.{ .x = 0, .y = top + case[1], .width = 5, .height = 5 }, try f.rect(place[0]));
+        try expectRect(.{ .x = x, .y = top, .width = 5, .height = 5 }, try f.rect(place[1]));
+    }
+}
+
+test "an absolutely positioned box without insets stands from the right in a right-to-left block, and one that was inline where text-align leaves an empty line (CSS 2 10.3.7)" {
+    for ([_]platform.LayoutStyle.Direction{ .ltr, .rtl }) |direction| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var out = sized(test_tree.block(), 20, 5);
+        out.position = .absolute;
+        var was_inline = out;
+        was_inline.display.was_inline = true;
+        var around = sized(test_tree.block(), 200, 50);
+        around.direction = direction;
+        const block_in = try f.tree.element(try f.tree.element(body, "div", around), "u", out);
+        const words = try f.tree.element(body, "div", around);
+        _ = try f.tree.text(words, "XXX");
+        const after = try f.tree.element(words, "u", was_inline);
+        // Beside a float, in the middle, after the indent.
+        around.text_align = .center;
+        around.text_indent = LayoutLength.fixed(10);
+        const middle = try f.tree.element(body, "div", around);
+        var float = sized(test_tree.block(), 50, 20);
+        float.float = .left;
+        _ = try f.tree.element(middle, "i", float);
+        const alone = try f.tree.element(middle, "u", was_inline);
+        f.start();
+        const ltr = direction == .ltr;
+        try expectRect(.{ .x = if (ltr) 0 else 180, .y = 0, .width = 20, .height = 5 }, try f.rect(block_in));
+        try expectRect(.{ .x = if (ltr) 30 else 150, .y = 50, .width = 20, .height = 5 }, try f.rect(after));
+        // The line is 150 wide, from 50 on: 10 of it for the indent, and half of the rest.
+        try expectRect(.{ .x = if (ltr) 130 else 100, .y = 100, .width = 20, .height = 5 }, try f.rect(alone));
     }
 }

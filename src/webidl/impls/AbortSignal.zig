@@ -6,6 +6,7 @@
 //! When an AbortController's abort() method is called, its signal becomes aborted.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
@@ -275,17 +276,26 @@ fn listenersChanged(target: *runtime.Instance) void {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     // Nobody can hold a signal to add an algorithm to before one exists.
-    abort_algorithms.install(.{ .add = addAlgorithm, .remove = removeAlgorithm, .remove_listed = removeListedAlgorithm, .create_dependent = createDependentAbortSignal, .signal_abort = signalAbortHook });
+    abort_algorithms.install(.{ .add = addAlgorithm, .remove = removeAlgorithm, .remove_listed = removeListedAlgorithm, .create_dependent = createDependentAbortSignal, .signal_abort = signalAbort });
     event_listener_changes.installStep(&listenersChanged);
 }
 
 /// AbortSignal's own construction steps: the generated chain runs
 /// EventTarget's first (an AbortSignal is an EventTarget: `abort` is fired at
 /// it and heard).
+///
+/// The bytes of a new State are zeros, and so is a new signal's but for what is
+/// written here: all of it was copied from the program's memory each time.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = allocator;
     _ = args;
-    Registry.createFor(StateType, instance).* = .{};
+    const internal = Registry.createFor(StateType, instance);
+    if (comptime !runtime.newIsZeroed(InternalState, &.{ "reason", "abort_algorithms", "source_signals", "dependent_signals" })) @compileError("a new AbortSignal's state is not zeros any more: write what differs");
+    if (comptime builtin.mode == .debug) invariant.assert(std.mem.allEqual(u8, std.mem.asBytes(internal), 0), @src());
+    internal.reason = .undefined;
+    internal.abort_algorithms = .{};
+    internal.source_signals = .{};
+    internal.dependent_signals = .{};
 }
 
 /// A new AbortSignal in `ctx`'s realm.
@@ -355,14 +365,16 @@ pub fn call_static_any(instance: *runtime.Instance, signals: []const *runtime.In
     return createDependentAbortSignal(instance.ctx, signals);
 }
 
-// The default reasons' messages: DOM leaves them to the implementation. Probed
-// 2026-11-22 (lane react1): abort() - Chrome "signal is aborted without reason",
-// Firefox "The operation was aborted. ", Safari "The operation was aborted.";
-// golden rule 2 with all three differing, mechanism by mechanism (the wording
-// Firefox's and Safari's, no trailing space Chrome's and Safari's): Safari's
-// string. timeout() - Chrome "signal timed out", Firefox and Safari "The
+/// The same, answered from the call's own words where a page's script passes an Array of a few signals (codegen direct_members.zig
+/// `statics`): the binding read them where the Array has them. The iterator's steps, a handle for each signal and a block for the list of
+/// them were 2,000 of the 6,900 instructions of `AbortSignal.any([signal])` (GitHub #927).
+pub fn direct_static_any(realm: runtime.Context, signals: []const *runtime.Instance) error{AskGeneric}!*runtime.Instance {
+    return createDependentAbortSignal(realm, signals) catch error.AskGeneric;
+}
+
+// The message of timeout()'s reason, as abort()'s is chosen (dom.abort_algorithms
+// `default_message`): Chrome "signal timed out", Firefox and Safari "The
 // operation timed out.": theirs. tests/wpt/crane/react1-abort-reason-messages.html.
-const default_abort_message = "The operation was aborted.";
 const default_timeout_message = "The operation timed out.";
 
 /// End the pending-activity hold that `keepByTimer` took of `signal`.
@@ -377,10 +389,9 @@ fn releasePendingActivity(signal: *runtime.Instance) void {
 /// DOMException. 3. Return signal."
 pub fn call_static_abort(instance: *runtime.Instance, reason: webidl.Opt(runtime.JSValue)) anyerror!*runtime.Instance {
     const signal = try newSignal(instance.ctx);
+    errdefer runtime.gc.releaseOwned(signal);
     const internal = getInternal(signal).?;
-    const kept = try reasonOrDefault(signal, if (reason.was_passed) reason.value else runtime.JSValue.jsUndefined, "AbortError", default_abort_message);
-    defer kept.release();
-    keepReason(signal, internal, kept.value);
+    keepReason(signal, internal, try reasonOrDefault(signal, if (reason.was_passed) reason.value else runtime.JSValue.jsUndefined));
     internal.aborted = true;
     return signal;
 }
@@ -515,9 +526,9 @@ fn timeIsOver(signal: *runtime.Instance) void {
 /// Signal abort given signal and a new "TimeoutError" DOMException.
 fn abortTimedOut(data: ?*anyopaque) void {
     const signal = signalOf(data orelse return);
-    const reason = engine.createDOMException(signal.ctx, "TimeoutError", default_timeout_message) catch return;
-    defer reason.release();
-    signalAbortWith(signal, reason.value);
+    // (`timeIsOver` keeps the signal meanwhile.)
+    const reason = engine.newDOMException(signal.ctx, "TimeoutError", default_timeout_message) catch return;
+    signalAbortWith(signal, .{ .instance = reason }, .by_caller);
 }
 
 /// The signal is going: its timer must not fire into it, and nothing holds it
@@ -556,46 +567,44 @@ pub fn direct_throwIfAborted(state: *const State) error{AskGeneric}!void {
 // DOM § 3.3 algorithms other types reach (AbortController, Fetch, Streams)
 // ============================================================================
 
-/// `reason` held by the signal, or a new `name` DOMException of its realm
-/// when it is undefined - an optional `any` argument not given. OWNED.
-fn reasonOrDefault(signal: *runtime.Instance, reason: runtime.JSValue, name: []const u8, message: []const u8) !engine.Owned {
-    if (!reason.isUndefined()) return engine.retainValue(signal.ctx, reason);
-    return engine.createDOMException(signal.ctx, name, message);
+/// `reason`, or a new "AbortError" DOMException of `signal`'s realm when it is
+/// undefined - an optional `any` argument not given. BORROWED: an exception's
+/// wrapper is held by nothing until the signal keeps it (`keepReason`), which
+/// is to be next.
+fn reasonOrDefault(signal: *runtime.Instance, reason: runtime.JSValue) !runtime.JSValue {
+    if (!reason.isUndefined()) return reason;
+    return .{ .instance = try engine.newDOMException(signal.ctx, "AbortError", abort_algorithms.default_message) };
 }
 
-/// `dom.abort_algorithms.signalAbort`: `signalAbort`, with the error set a
-/// function pointer needs.
-fn signalAbortHook(signal: *runtime.Instance, reason: runtime.JSValue) anyerror!void {
-    return signalAbort(signal, reason);
-}
-
-/// DOM § 3.3 "signal abort", given an optional reason (undefined: not
-/// given). AbortController.abort() (through dom.abort_algorithms) and the
+/// `dom.abort_algorithms.signalAbort`: DOM § 3.3 "signal abort", given an
+/// optional reason (undefined: not given). AbortController.abort() and the
 /// Streams AbortSteps reach it. The reason is borrowed.
-pub fn signalAbort(instance: *runtime.Instance, reason: runtime.JSValue) ImplError!void {
+fn signalAbort(instance: *runtime.Instance, reason: runtime.JSValue, kept: abort_algorithms.Kept) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidState;
     // Step 1: If signal is aborted, then return.
     if (internal.aborted) return;
     // Step 2: Set signal's abort reason to reason if it is given; otherwise
     // to a new "AbortError" DOMException.
-    const owned = reasonOrDefault(instance, reason, "AbortError", default_abort_message) catch return error.OutOfMemory;
-    defer owned.release();
-    signalAbortWith(instance, owned.value);
+    signalAbortWith(instance, reasonOrDefault(instance, reason) catch return error.OutOfMemory, kept);
 }
 
 /// "Signal abort" steps 2-6 with the reason decided. `reason` is borrowed;
-/// every signal that takes it takes its own handle.
-fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue) void {
+/// every signal that takes it takes its own handle. `kept`: whether the caller
+/// keeps the signal to the end of the steps.
+fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue, kept: abort_algorithms.Kept) void {
     const internal = getInternal(signal) orelse return;
     if (internal.aborted) return;
+    const listed = internal.dependent_signals.len != 0 or internal.abort_algorithms.count() != 0;
     // Nobody waits for it: no step below runs script, or does anything that
     // script can tell.
-    if (internal.dependent_signals.len == 0 and internal.abort_algorithms.count() == 0 and !isHeard(signal)) return setReason(signal, internal, reason);
+    if (!listed and !isHeard(signal)) return setReason(signal, internal, reason);
     // Held to the end of the steps, which run script: it may let go of the
     // signal, and an aborted one is kept by nothing else.
-    const held = runtime.ObjectHold.take(signal) catch null;
+    const held = if (kept == .by_caller) null else runtime.ObjectHold.take(signal) catch null;
     defer if (held) |hold| hold.give();
     setReason(signal, internal, reason);
+    // Its listeners alone: step 5's last one.
+    if (!listed) return fireAbort(signal);
 
     // Step 3: Let dependentSignalsToAbort be a new list. Held as the signal is:
     // the steps of one may let go of the next, whose own are still to come.
@@ -614,8 +623,8 @@ fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue) void {
         if (dependent_internal.aborted) continue;
         const hold = runtime.ObjectHold.take(dependent) catch null;
         setReason(dependent, dependent_internal, reason);
-        const kept = hold orelse continue;
-        to_abort.append(allocator, kept) catch kept.give();
+        const taken = hold orelse continue;
+        to_abort.append(allocator, taken) catch taken.give();
     }
 
     // Step 5: Run the abort steps for signal.
@@ -657,16 +666,13 @@ fn runAbortSteps(signal: *runtime.Instance) void {
 
     // Step 3: Fire an event named abort at signal. With nobody to hear it
     // there is no event to make.
-    if (!isHeard(signal)) return;
-    const event = interfaces.Event.call_constructor(
-        signal.ctx,
-        runtime.DOMString.initInterned("abort"),
-        webidl.Opt(dictionaries.EventInit).notPassed(),
-    ) catch return;
-    const generation = runtime.SlabAllocator.generationOf(event);
-    // "Signal abort" step 5 fires an event: trusted (DOM 2.10).
-    _ = @import("dom").fire_event.dispatchTrusted(signal, event) catch {};
-    event.releaseIfUnwrapped(generation);
+    if (isHeard(signal)) fireAbort(signal);
+}
+
+/// "Fire an event named abort at signal", which has a listener for it: trusted
+/// (DOM 2.10).
+fn fireAbort(signal: *runtime.Instance) void {
+    _ = @import("dom").fire_event.fireHeard(signal, "abort", .{}) catch {};
 }
 
 /// DOM § 3.3 "create a dependent abort signal" from `signals`, using

@@ -495,7 +495,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_in1(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_in1(instance);
-        try @import("dom").same_object_cache.made(instance, value, "in1", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "in1", .per_miss);
         state.own.cached_in1 = value;
         state.own.cached_in1_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -513,7 +513,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_orderX(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_orderX(instance);
-        try @import("dom").same_object_cache.made(instance, value, "orderX", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "orderX", .per_miss);
         state.own.cached_orderX = value;
         state.own.cached_orderX_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -531,7 +531,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_orderY(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_orderY(instance);
-        try @import("dom").same_object_cache.made(instance, value, "orderY", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "orderY", .per_miss);
         state.own.cached_orderY = value;
         state.own.cached_orderY_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -549,7 +549,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_kernelMatrix(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_kernelMatrix(instance);
-        try @import("dom").same_object_cache.made(instance, value, "kernelMatrix", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "kernelMatrix", .per_miss);
         state.own.cached_kernelMatrix = value;
         state.own.cached_kernelMatrix_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -567,7 +567,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_divisor(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_divisor(instance);
-        try @import("dom").same_object_cache.made(instance, value, "divisor", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "divisor", .per_miss);
         state.own.cached_divisor = value;
         state.own.cached_divisor_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -585,7 +585,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_bias(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_bias(instance);
-        try @import("dom").same_object_cache.made(instance, value, "bias", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "bias", .per_miss);
         state.own.cached_bias = value;
         state.own.cached_bias_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -603,7 +603,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_targetX(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_targetX(instance);
-        try @import("dom").same_object_cache.made(instance, value, "targetX", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "targetX", .per_miss);
         state.own.cached_targetX = value;
         state.own.cached_targetX_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -621,7 +621,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_targetY(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_targetY(instance);
-        try @import("dom").same_object_cache.made(instance, value, "targetY", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "targetY", .per_miss);
         state.own.cached_targetY = value;
         state.own.cached_targetY_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -639,7 +639,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_edgeMode(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_edgeMode(instance);
-        try @import("dom").same_object_cache.made(instance, value, "edgeMode", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "edgeMode", .per_miss);
         state.own.cached_edgeMode = value;
         state.own.cached_edgeMode_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -657,7 +657,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_kernelUnitLengthX(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_kernelUnitLengthX(instance);
-        try @import("dom").same_object_cache.made(instance, value, "kernelUnitLengthX", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "kernelUnitLengthX", .per_miss);
         state.own.cached_kernelUnitLengthX = value;
         state.own.cached_kernelUnitLengthX_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -675,7 +675,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_kernelUnitLengthY(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_kernelUnitLengthY(instance);
-        try @import("dom").same_object_cache.made(instance, value, "kernelUnitLengthY", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "kernelUnitLengthY", .per_miss);
         state.own.cached_kernelUnitLengthY = value;
         state.own.cached_kernelUnitLengthY_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -693,7 +693,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_preserveAlpha(state)) |cached| return cached;
         const value = try SVGFEConvolveMatrixElementImpl.get_preserveAlpha(instance);
-        try @import("dom").same_object_cache.made(instance, value, "preserveAlpha", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "preserveAlpha", .per_miss);
         state.own.cached_preserveAlpha = value;
         state.own.cached_preserveAlpha_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -710,7 +710,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_x(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x", .per_miss);
         state.own.cached_x = value;
         state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -727,7 +727,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_y(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y", .per_miss);
         state.own.cached_y = value;
         state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -744,7 +744,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_width(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_width(instance);
-        try @import("dom").same_object_cache.made(instance, value, "width", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "width", .per_miss);
         state.own.cached_width = value;
         state.own.cached_width_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -761,7 +761,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_height(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_height(instance);
-        try @import("dom").same_object_cache.made(instance, value, "height", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "height", .per_miss);
         state.own.cached_height = value;
         state.own.cached_height_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -778,7 +778,7 @@ pub const SVGFEConvolveMatrixElement = struct {
         // [SameObject] - Return cached instance
         if (kept_result(state)) |cached| return cached;
         const value = try mixins.SVGFilterPrimitiveStandardAttributes.get_result(instance);
-        try @import("dom").same_object_cache.made(instance, value, "result", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "result", .per_miss);
         state.own.cached_result = value;
         state.own.cached_result_generation = runtime.SlabAllocator.generationOf(value);
         return value;

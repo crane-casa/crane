@@ -44,21 +44,22 @@ const world =
     \\document.body.innerHTML = '<div id=root></div><div id=pop popover>pop<div class="a b" id=p1 tabindex=0>in it</div></div><dialog id=dialog>dialog<input id=d1></dialog>';
     \\const nodes = () => [...root.querySelectorAll('*')];
     \\for (let i = 0; i < 24; i++) { const at = pick([root, ...nodes().filter(e => e.localName !== 'input')]); at.append(element()); }
+    \\const does = script => { (0, eval)(script); return script; };
     \\globalThis.next = () => {
     \\  const all = nodes(), at = pick(rand() < 0.2 ? [pop, p1, dialog, d1] : all.length ? all : [root]), r = rand();
     \\  if (r < 0.34) return 'hover ' + at.id;
     \\  if (r < 0.42) return 'press ' + at.id;
     \\  if (r < 0.5) return 'release';
     \\  if (r < 0.54) return 'key';
-    \\  if (r < 0.66) at.focus();
-    \\  else if (r < 0.7) document.activeElement.blur();
-    \\  else if (r < 0.77) location.hash = at.id;
-    \\  else if (r < 0.82) pop.togglePopover();
-    \\  else if (r < 0.87) { if (dialog.open) dialog.close(); else dialog.showModal(); }
-    \\  else if (r < 0.92) at.classList.toggle(pick(['a', 'b', 'c']));
-    \\  else if (r < 0.95 && all.includes(at)) at.remove();
-    \\  else if (all.includes(at)) pick([root, ...all.filter(e => e.localName !== 'input' && !at.contains(e))]).prepend(at);
-    \\  return 'done';
+    \\  if (r < 0.66) return does(`${at.id}.focus()`);
+    \\  if (r < 0.7) return does('document.activeElement.blur()');
+    \\  if (r < 0.77) return does(`location.hash = '${at.id}'`);
+    \\  if (r < 0.82) return does('pop.togglePopover()');
+    \\  if (r < 0.87) return does('dialog.open ? dialog.close() : dialog.showModal()');
+    \\  if (r < 0.92) return does(`${at.id}.classList.toggle('${pick(['a', 'b', 'c'])}')`);
+    \\  if (!all.includes(at)) return 'nothing';
+    \\  if (r < 0.95) return does(`${at.id}.remove()`);
+    \\  return does(`${pick([root, ...all.filter(e => e.localName !== 'input' && !at.contains(e))]).id}.prepend(${at.id})`);
     \\};
     \\globalThis.boxes = () => [...document.querySelectorAll('body *')].map(e => { const r = e.getBoundingClientRect(); return e.id + ' ' + [r.x, r.y, r.width, r.height].map(v => Math.round(v * 100) / 100).join(); });
     \\// What the kept layout says, and how the one made anew differs.
@@ -89,7 +90,7 @@ fn walk() !void {
         for (1..91) |step| {
             const action = try page.evaluate("next()");
             defer allocator.free(action);
-            try done.print(allocator, "{s}, ", .{action});
+            try done.print(allocator, "{s}\n", .{action});
             const space = std.mem.indexOfScalar(u8, action, ' ') orelse action.len;
             const what = action[0..space];
             if (std.mem.eql(u8, what, "hover") or std.mem.eql(u8, what, "press")) {
@@ -115,7 +116,7 @@ fn walk() !void {
             if (wrong.len == 0) continue;
             const told = try page.evaluate("told()");
             defer allocator.free(told);
-            std.debug.print("seed {d}: {s}\nafter {s}\n{s}\n", .{ seed, wrong, done.items, told });
+            std.debug.print("seed {d}: {s}\nafter\n{s}{s}\n", .{ seed, wrong, done.items, told });
             return error.KeptLayoutIsStale;
         }
     }

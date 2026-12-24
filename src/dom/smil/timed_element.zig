@@ -134,7 +134,9 @@ pub const Events = packed struct(u8) {
 /// Where the simple time is: the fraction of the simple duration played, and
 /// the (0-based) iteration.
 pub const Progress = struct {
-    fraction: f32 = 0,
+    /// The key time that it is compared with, to the last bit, where it is
+    /// one: both are the nearest f64 of the same quotient.
+    fraction: f64 = 0,
     repeat: u32 = 0,
 };
 
@@ -617,7 +619,7 @@ pub const TimedElement = struct {
             repeat = active_time.intDiv(simple);
             simple_time = active_time.rem(simple);
         }
-        const fraction: f32 = @floatCast(@as(f64, @floatFromInt(simple_time.us)) / @as(f64, @floatFromInt(simple.us)));
+        const fraction = @as(f64, @floatFromInt(simple_time.us)) / @as(f64, @floatFromInt(simple.us));
         return .{ .fraction = std.math.clamp(fraction, 0, 1), .repeat = std.math.cast(u32, @max(repeat, 0)) orelse std.math.maxInt(u32) };
     }
 

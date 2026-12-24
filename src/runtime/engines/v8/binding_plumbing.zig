@@ -88,8 +88,8 @@ pub const Constructor = struct {
     makes_nodes_directly: bool,
     /// The Worker and MutationObserver constructors log their steps at debug.
     traces_construction: bool,
-    /// DOMException: its instance gets a `stack` (`captureDOMExceptionStack`).
-    dom_exception: bool,
+    /// Its objects are exceptions, and get a `stack` (`interface.instancesHaveAStack`).
+    gets_a_stack: bool,
     /// The interface's own steps: convert the arguments in the call's
     /// `frame` and call its constructor in `ctx`, the realm the object is
     /// made in (`V8Interface.callConstructorWithArgs`).
@@ -394,9 +394,7 @@ pub const Construction = struct {
             if (interface.adoptExistingWrapperIn(self.info, self.handle(), instance, self.constructor_context, self.realm)) return;
             self.bind(instance) catch |err| return self.failed(instance, current_context, err);
         }
-        // For DOMException: add stack property per WebIDL spec
-        // If the implementation has a stack property on normal errors, DOMException must too
-        if (self.constructor.dom_exception) interface.captureDOMExceptionStack(self.handle(), self.isolate, self.constructor_context);
+        if (self.constructor.gets_a_stack) v8.v8_FunctionCallbackInfo_CaptureStack(self.info);
     }
 
     /// A receiver that cannot be bound - no API object, which V8 never makes
@@ -1339,16 +1337,9 @@ fn isPoisoned(address: usize) bool {
         (address & 0xFFFF000000000000) == 0xaaaa000000000000;
 }
 
-/// A getter's failure: thrown in the getter's realm (`error_realm`), but
-/// NotImplemented reads undefined.
+/// A getter's failure: thrown in the getter's realm (`error_realm`).
 pub fn getterFailed(info: *const v8.FunctionCallbackInfo, err: anyerror, error_realm: *ErrorRealm) void {
     const isolate_inner = info.getIsolate();
-    if (err == error.NotImplemented) {
-        // For WPT constructor tests, don't throw for unimplemented properties
-        // when they are accessed during global object enumeration
-        conv.setReturnUndefined(info);
-        return;
-    }
     // The error is the getter's realm's - a SecurityError
     // too (throwMemberError says why): the cross-origin
     // checks are V8's [cross_origin_objects]. Without them,
@@ -1879,7 +1870,7 @@ pub fn setDirectResult(info: *const v8.FunctionCallbackInfo, comptime T: type, v
 /// Set the String of the code units the WTF-8 `bytes` encode as the call's
 /// return value (WebIDL 3.2.10: "the String value that represents the same
 /// sequence of code units"). ASCII is made with NewFromOneByte (a copy, no
-/// decode), well-formed UTF-8 with NewFromUtf8, both in V8's callback scope;
+/// decode), well-formed UTF-8 by v8_wrapper.cpp's stringOfUtf8, both in V8's callback scope;
 /// bytes with a surrogate code point keep `conv.newStringFromWtf8`'s two-byte
 /// path and its Global, the one the result had before (rare: a lone
 /// surrogate in a DOM string).

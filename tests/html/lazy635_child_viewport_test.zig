@@ -161,7 +161,7 @@ test "elementFromPoint on a scrolled page finds a fixed box at its viewport plac
     try onFreshThread(hitTestFollowsTheScroll);
 }
 
-fn observerRootIsTheDocumentsViewport() !void {
+fn observerRootIsTheTopViewport() !void {
     const page = try Page.open(frame_page ++
         \\<div id=watched style="width:10px;height:10px"></div>
         \\<script>
@@ -176,13 +176,13 @@ fn observerRootIsTheDocumentsViewport() !void {
         \\new child.IntersectionObserver(entries => { for (const e of entries) roots.push('child:' + e.rootBounds.width + 'x' + e.rootBounds.height); }).observe(f.contentDocument.getElementById('m'));
     );
     try page.until("roots.length === 2");
-    // The implicit root is the target's document's viewport: the top-level
-    // one, and the iframe's content box for the child [ruling lazy635-16].
-    try page.expectEval("roots.slice().sort().join() === ['child:300x150', 'top:' + innerWidth + 'x' + innerHeight].sort().join() ? 'ok' : roots.join()", "ok");
+    // The implicit root is the top-level page's, whatever page the target is in
+    // (GitHub #1021).
+    try page.expectEval("roots.slice().sort().join() === ['child', 'top'].map(name => name + ':' + innerWidth + 'x' + innerHeight).join() ? 'ok' : roots.join()", "ok");
 }
 
-test "an IntersectionObserver's implicit root is the target's document's viewport: the window's size at the top, the iframe's content box in a child" {
-    try onFreshThread(observerRootIsTheDocumentsViewport);
+test "an IntersectionObserver's implicit root is the top-level page's viewport, for a target in a frame too" {
+    try onFreshThread(observerRootIsTheTopViewport);
 }
 
 /// An iframe inside a canvas: fallback content, which the renderer gives no

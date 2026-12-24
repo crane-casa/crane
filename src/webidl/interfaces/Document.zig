@@ -1492,7 +1492,7 @@ pub const Document = struct {
         // [SameObject] - Return cached instance
         if (kept_images(state)) |cached| return cached;
         const value = try DocumentImpl.get_images(instance);
-        try @import("dom").same_object_cache.madeCollection(instance, value, "images", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "images", .per_miss);
         state.own.cached_images = value;
         state.own.cached_images_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -1510,7 +1510,7 @@ pub const Document = struct {
         // [SameObject] - Return cached instance
         if (kept_embeds(state)) |cached| return cached;
         const value = try DocumentImpl.get_embeds(instance);
-        try @import("dom").same_object_cache.madeCollection(instance, value, "embeds", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "embeds", .per_miss);
         state.own.cached_embeds = value;
         state.own.cached_embeds_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -1546,7 +1546,7 @@ pub const Document = struct {
         // [SameObject] - Return cached instance
         if (kept_links(state)) |cached| return cached;
         const value = try DocumentImpl.get_links(instance);
-        try @import("dom").same_object_cache.madeCollection(instance, value, "links", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "links", .per_miss);
         state.own.cached_links = value;
         state.own.cached_links_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -1564,7 +1564,7 @@ pub const Document = struct {
         // [SameObject] - Return cached instance
         if (kept_forms(state)) |cached| return cached;
         const value = try DocumentImpl.get_forms(instance);
-        try @import("dom").same_object_cache.madeCollection(instance, value, "forms", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "forms", .per_miss);
         state.own.cached_forms = value;
         state.own.cached_forms_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -1582,7 +1582,7 @@ pub const Document = struct {
         // [SameObject] - Return cached instance
         if (kept_scripts(state)) |cached| return cached;
         const value = try DocumentImpl.get_scripts(instance);
-        try @import("dom").same_object_cache.madeCollection(instance, value, "scripts", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "scripts", .per_miss);
         state.own.cached_scripts = value;
         state.own.cached_scripts_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -1735,7 +1735,7 @@ pub const Document = struct {
         // [SameObject] - Return cached instance
         if (kept_anchors(state)) |cached| return cached;
         const value = try DocumentImpl.get_anchors(instance);
-        try @import("dom").same_object_cache.madeCollection(instance, value, "anchors", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "anchors", .per_miss);
         state.own.cached_anchors = value;
         state.own.cached_anchors_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -1771,7 +1771,7 @@ pub const Document = struct {
         // [SameObject] - Return cached instance
         if (kept_all(state)) |cached| return cached;
         const value = try DocumentImpl.get_all(instance);
-        try @import("dom").same_object_cache.made(instance, value, "all", .impl_keeps);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "all", .per_miss);
         state.own.cached_all = value;
         state.own.cached_all_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -3325,7 +3325,7 @@ pub const Document = struct {
         .call_getElementsByClassName = @hasDecl(DocumentImpl, "call_getElementsByClassName"),
         .call_convertQuadFromNode = mixins.GeometryUtils.implemented.call_convertQuadFromNode,
         .call_createEvent = @hasDecl(DocumentImpl, "call_createEvent"),
-        .call_exitPictureInPicture = false, // DocumentImpl.call_exitPictureInPicture is a NotImplemented stub
+        .call_exitPictureInPicture = @hasDecl(DocumentImpl, "call_exitPictureInPicture"),
         .call_createElement = @hasDecl(DocumentImpl, "call_createElement"),
         .call_hasRedemptionRecord = false, // DocumentImpl.call_hasRedemptionRecord is a NotImplemented stub
         .call_startViewTransition = @hasDecl(DocumentImpl, "call_startViewTransition"),

@@ -3258,9 +3258,11 @@ pub extern fn v8_Exception_SyntaxErrorInContext(context: *Context, message: *Str
 /// Create Error in a specific context (for cross-realm errors).
 pub extern fn v8_Exception_ErrorInContext(context: *Context, message: *String) ?*Value;
 
-/// A `stack` own property on `object` from the current stack, in `context`'s realm
-/// (v8::Exception::CaptureStackTrace; Blink V8ThrowDOMException::AttachStackProperty). Both borrowed.
-pub extern fn v8_Exception_CaptureStackTrace(context: *Context, object: *Object) bool;
+/// The `stack` of a DOMException: an own property of `wrapper` from the stack as it is now, in `context`'s realm
+/// (v8::Exception::CaptureStackTrace; Blink V8ThrowDOMException::AttachStackProperty). Both BORROWED.
+pub extern fn v8_PlatformWrapper_CaptureStack(isolate: *Isolate, context: *Context, wrapper: *Value) void;
+/// The same for the object that the construct call `info` makes, in the constructor's realm.
+pub extern fn v8_FunctionCallbackInfo_CaptureStack(info: *const FunctionCallbackInfo) void;
 
 /// Get the creation context of an object's prototype.
 /// This walks up the prototype chain to find the context where the method/property
@@ -4245,7 +4247,8 @@ pub extern fn v8_Isolate_NodeWrappers(isolate: *Isolate) ?*anyopaque;
 /// it writes the slot empty and records the release), `dropped` of each a young
 /// collection drops, its slot emptied (whether the release was recorded there
 /// too, and did not go in place), `drain` releases what was recorded (after the
-/// collection), `end` is the registry's end at the
+/// collection; `in_script`, a step of it, and says whether more is left for
+/// another: `v8_Isolate_OweNodeWrappersDrain`), `end` is the registry's end at the
 /// start of v8_Isolate_Dispose, `instance_of` the instance of the node whose
 /// slot it is given (a node wrapper's unwrap). False for an isolate with no
 /// record or no C++ heap.
@@ -4254,10 +4257,13 @@ pub extern fn v8_Isolate_SetNodeWrappers(
     registry: *anyopaque,
     collected: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
     dropped: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
-    drain: *const fn (registry: ?*anyopaque) callconv(.c) void,
+    drain: *const fn (registry: ?*anyopaque, in_script: bool) callconv(.c) bool,
     end: *const fn (registry: ?*anyopaque) callconv(.c) void,
     instance_of: *const fn (slot: ?*anyopaque) callconv(.c) ?*anyopaque,
 ) bool;
+/// The next binding exit runs another step of the releases that the last one
+/// left (`v8_Isolate_SetNodeWrappers`'s `drain`). Only stores.
+pub extern fn v8_Isolate_OweNodeWrappersDrain(isolate: *Isolate) void;
 /// After `v8_Isolate_SetNodeWrappers` took the isolate's registry: where a
 /// young collection leaves the slots of the node wrappers it drops (`dropped`,
 /// the registry's: node_wrappers.DroppedSlots), who makes room there for one
@@ -5142,12 +5148,17 @@ pub extern fn v8_Value_ObjectKind(value: *Value) c_int;
 /// wrapper stays the unmodified API object V8 may drop. False, and nothing
 /// written, for an object with no such field.
 pub extern fn v8_Object_SetTracedField(isolate: *Isolate, owner: *Object, field: c_int, child: ?*Value) bool;
-/// What `v8_Object_SetTracedField` keeps there, a Global the caller owns; null
-/// for nothing, or no such field. For tests.
-pub extern fn v8_test_Object_GetTracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
+/// What is kept there, a Global the caller owns; null for nothing, or no such
+/// field.
+pub extern fn v8_Object_TracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
 /// The receiver of the call `info` keeps `object`, the wrapper just made of what one of its [SameObject] attributes is, in its internal field
 /// `owner_field`, and `object` the receiver in `object_field`, or with -1 not. Inside a callback; both have the fields.
 pub extern fn v8_FunctionCallbackInfo_KeepInFields(info: *const FunctionCallbackInfo, owner_field: c_int, object: *Object, object_field: c_int) void;
+/// The items of argument `index` of the call `info`, an Array that iterates by default and has `room` of them at most, each a value of its
+/// own: tagged addresses, valid until the next thing that can collect. How many, or -1 for any other value. Runs nothing.
+pub extern fn v8_FunctionCallbackInfo_ArgumentItems(info: *const FunctionCallbackInfo, index: c_int, items: [*]usize, room: c_int) c_int;
+/// The receiver of the call `info` keeps the call's argument `index`, which it has, in its internal field `field`.
+pub extern fn v8_FunctionCallbackInfo_KeepArgument(info: *const FunctionCallbackInfo, field: c_int, index: c_int) void;
 /// `v8_Object_SetTracedField` both ways between two wrappers, in one call. `same_object_owner`: `a`'s Instance, when `b` is the object of a
 /// [SameObject] attribute of its: the pair is noted as tied then, as `v8_Object_LinkSameObject` notes one.
 pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int, same_object_owner: ?*const anyopaque) bool;
