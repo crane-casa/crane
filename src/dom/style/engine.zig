@@ -2265,8 +2265,9 @@ pub const StyleEngine = struct {
     /// into `edited`: their places among the others move no style but those that
     /// they match.
     /// False - the generation moves, every cached style is keyed again - for
-    /// a sheet that is another in more than that, a change of the document's layer order, an added or removed
-    /// sheet with a global rule (@property, @keyframes and the rest:
+    /// a sheet that is another in more than that, a change of the document's
+    /// layer order, an added or removed sheet with a global rule (@property,
+    /// @keyframes and the rest:
     /// `localRules`; @font-face in a shadow tree only when the document's face
     /// set changes, [ruling load119-27]) or with rules a subject cannot name, or a
     /// mark that cannot be made ([ruling load119-26]).
@@ -2324,14 +2325,15 @@ pub const StyleEngine = struct {
         }
     }
 
-    /// The sheets in `old` and not `new` (removed), in `new` and not `old`
-    /// (added) and, in the document tree, the kept sheets whose cascade
-    /// order may have moved (a reorder) appended to `changed`; false when
-    /// the change reaches
-    /// every style: a sheet in both whose contents or, in the document tree
-    /// (`document_tree`), whose layer order changed, or an added or removed
-    /// sheet with a global rule. A removed sheet's contents are read only
-    /// while its record still has them (a sheet edited since was rebuilt).
+    /// The sheets in `was` and not `now` (removed), in `now` and not `was`
+    /// (added), the rules that came, went or were written to in one that is in
+    /// both (`edited`) and, in the document tree, the kept sheets whose cascade
+    /// order may have moved (a reorder), appended to `changed`; false when the
+    /// change reaches every style: a sheet in both that is another in more than
+    /// such rules or, in the document tree (`document_tree`), whose layer order
+    /// changed, or an added or removed sheet with a global rule. A removed sheet's
+    /// contents are read only while its record still has them (a sheet edited
+    /// since was rebuilt).
     fn sheetDiff(self: *StyleEngine, was: []const ActiveSheet, now: []const ActiveSheet, changed: *std.ArrayList(*const Contents), faces: ?*FaceDelta, edited: *EditedRules) bool {
         const document_tree = faces == null;
         // Nearly always one sheet came, went or was edited among many that are as
