@@ -708,8 +708,8 @@ pub fn createDictionaryObject(_: Context, _: []const engine.DictionaryMember) Er
 pub fn createObservableArray(_: Context, _: engine.ObservableArrayOptions) Error!*engine.ObservableArray {
     return error.NotSupported;
 }
-pub fn observableArrayValue(_: *engine.ObservableArray) JSValue {
-    return .undefined;
+pub fn observableArrayValue(_: *engine.ObservableArray) Error!Owned {
+    return error.NotSupported;
 }
 pub fn observableArrayItems(_: *engine.ObservableArray, _: std.mem.Allocator, _: *std.ArrayList(*Instance)) Error!void {
     return error.NotSupported;

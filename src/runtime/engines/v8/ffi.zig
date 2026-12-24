@@ -6169,10 +6169,13 @@ pub extern fn v8_ReplSession_Dispatch(session: *ReplSession, group: c_int, json:
 /// Array target, a null-prototype handler with the eight `traps` (in order:
 /// defineProperty, deleteProperty, get, getOwnPropertyDescriptor, has,
 /// ownKeys, preventExtensions, set) - the isolate's handler template's,
-/// shared by its realm's arrays - and with an empty list and `state` in its
-/// fields. `made_traps`: this call made the template. The Proxy, and in
-/// `handler` its handler, each OWNED (a new Global); null on failure.
-pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool, handler: *?*Object) ?*Object;
+/// shared by its realm's arrays - and with an empty list, `state` and the
+/// Proxy in its fields. `made_traps`: this call made the template. The
+/// handler, OWNED (a new Global); null on failure.
+pub extern fn v8_ObservableArray_New(context: *Context, state: ?*anyopaque, traps: *const [8]FunctionCallback, made_traps: *bool) ?*Object;
+/// The Proxy of the array whose handler is `handler`, a handle that is not
+/// empty. OWNED (a new Global).
+pub extern fn v8_ObservableArray_Value(handler: *Object) *Value;
 /// The state of the array whose trap this is (its handler's, the this
 /// value); null once forgotten. No handle.
 pub extern fn v8_ObservableArray_State(info: *const FunctionCallbackInfo) ?*anyopaque;

@@ -154,6 +154,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
+const engine = @import("engine");
 const dom = @import("dom");
 const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
@@ -168,6 +169,7 @@ const world_members = @import("world_members.zig");
 const plain_node_wrap = @import("plain_node_wrap.zig");
 const plain_object_wrap = @import("plain_object_wrap.zig");
 const young_objects = @import("young_objects.zig");
+const observable_array = @import("observable_array.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
@@ -313,7 +315,7 @@ pub inline fn answer(comptime Interface: type, comptime checked: Receiver, compt
     const left = tryAnswer(Interface, checked, read, info) catch |why| switch (why) {
         error.AskGeneric => return rest(info),
         // An isolated world's call of the page's own Location and global is the generic callback's.
-        error.Elsewhere => return if (comptime checked == .own_location or checked.isGlobal() or Payload(read) == runtime.JSValue) rest(info) else world_members.Member(Interface, checked, read, rest).call(info),
+        error.Elsewhere => return if (comptime checked == .own_location or checked.isGlobal() or isScripts(Payload(read))) rest(info) else world_members.Member(Interface, checked, read, rest).call(info),
     };
     if (left == .nothing) return;
     return returnNewWrapper(info, @ptrFromInt(@backingInt(left)), &rest);
@@ -957,7 +959,7 @@ inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, compti
     else object: {
         const object = try objectReceiver(Interface, checked, isolate, info, returnsWrapper(function.return_type.?));
         // A value a script gave the object is an object of that script's world, and each world has its own of it.
-        if (comptime Payload(read) == runtime.JSValue) if (protocol_worlds.realmMayHaveWorlds(object.instance.ctx)) return error.AskGeneric;
+        if (comptime isScripts(Payload(read))) if (protocol_worlds.realmMayHaveWorlds(object.instance.ctx)) return error.AskGeneric;
         break :object partOf(Of, object);
     };
     return answerWith(read, receiver, isolate, info);
@@ -2205,9 +2207,15 @@ fn Payload(comptime read: anytype) type {
     return if (@typeInfo(Result) == .error_union) @typeInfo(Result).error_union.payload else Result;
 }
 
+/// Whether a direct member's result `T` is one world's script's own, which no other world is answered with: a value that the
+/// script gave, or an observable array.
+fn isScripts(comptime T: type) bool {
+    return T == runtime.JSValue or T == *engine.ObservableArray;
+}
+
 /// Whether a direct member's result is one world's: a platform object, by its wrapper, or a value of script's.
 fn returnsWrapper(comptime Result: type) bool {
-    if (Result == runtime.JSValue) return true;
+    if (isScripts(Result)) return true;
     return switch (@typeInfo(Result)) {
         .error_union => |failable| returnsWrapper(failable.payload),
         .optional => |nullable| returnsWrapper(nullable.child),
@@ -2274,6 +2282,8 @@ pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallback
             .handle => |held| if (!layout.returnHandle(info, @ptrCast(@alignCast(held.ptr)))) return error.AskGeneric,
             .instance => |instance| return setObject(info, instance),
         },
+        // An observable array that the object has made (WebIDL 3.10), by the engine's name of it: its Proxy.
+        *engine.ObservableArray => if (!observable_array.returnTo(info, value)) return error.AskGeneric,
         []const u8 => binding_plumbing.returnText(isolate, info, value),
         ?[]const u8 => if (value) |text| binding_plumbing.returnText(isolate, info, text) else layout.returnNull(isolate, info),
         dom.JoinedText => {

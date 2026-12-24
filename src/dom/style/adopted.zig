@@ -190,23 +190,34 @@ pub const slot: engine.TracedSlot = .{ .name = "adoptedStyleSheets" };
 /// `owner`'s array, made when it is first asked for and kept as long as the
 /// owner's wrapper (engine.traceValue).
 fn array(owner: *runtime.Instance) !*engine.ObservableArray {
-    const adopted = hooks.adoptedSheetsOf(owner) orelse return error.InvalidStateError;
-    if (adopted.array) |there| return there;
-    const new = try engine.createObservableArray(owner.ctx, arrayOptions(owner));
-    try engine.traceValueChecked(owner, engine.observableArrayValue(new), slot);
-    adopted.array = new;
+    if (existing(owner)) |there| return there;
+    const new, const value = try make(owner);
+    value.release();
     return new;
+}
+
+/// The array of `owner`, which has none, and a hold of it as script has it: until
+/// the owner's wrapper keeps it nothing else does.
+fn make(owner: *runtime.Instance) !struct { *engine.ObservableArray, engine.Owned } {
+    const adopted = hooks.adoptedSheetsOf(owner) orelse return error.InvalidStateError;
+    const new = try engine.createObservableArray(owner.ctx, arrayOptions(owner));
+    const value = try engine.observableArrayValue(new);
+    errdefer value.release();
+    try engine.traceValueChecked(owner, value.value, slot);
+    adopted.array = new;
+    return .{ new, value };
 }
 
 /// adoptedStyleSheets' getter for `owner`, for the binding. OWNED: a hold of
 /// the caller's own.
 pub fn get(owner: *runtime.Instance) !runtime.JSValue {
-    return (try engine.retainValue(owner.ctx, engine.observableArrayValue(try array(owner)))).take();
+    const value = if (existing(owner)) |there| try engine.observableArrayValue(there) else (try make(owner))[1];
+    return value.take();
 }
 
-/// The same of an owner whose array is made, BORROWED; null for any other.
-pub fn made(owner: *runtime.Instance) ?runtime.JSValue {
-    return engine.observableArrayValue(existing(owner) orelse return null);
+/// The array of an owner that has one made; null for any other.
+pub fn made(owner: *runtime.Instance) ?*engine.ObservableArray {
+    return existing(owner);
 }
 
 /// adoptedStyleSheets' setter for `owner`: WebIDL's, for an observable array
