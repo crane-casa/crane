@@ -636,9 +636,9 @@ subtree with an element that was scrolled in it (`setScrollPosition`), whose pos
 An attribute is told where the renderer has read what an attribute
 decides of an element of the same name in the document. Blink returns at the bits of a parent that is
 marked (LayoutObject::SetChildNeedsLayout), as Gecko and WebKit do; each marks up to the root and walks
-down the marks, where here the source's read ends them. In Debug builds the HTML headless renderer asks
-after each incremental layout, through the optional `heldBack`, that no node whose boxes it keeps is
-marked still.
+down the marks, where here the source's read ends them; the `text` of a select, its labels, reads
+everything in it. In Debug builds the HTML headless renderer asks after each incremental layout, through
+the optional `heldBack`, that no node whose boxes it keeps is marked still.
 
 The page picks how deep it is, so a renderer that goes one call deeper for each
 level of boxes makes none past a depth of its own - html_layout's is 1,024 (GitHub #830) - and an

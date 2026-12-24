@@ -2302,9 +2302,9 @@ pub const LayoutSource = extern struct {
     /// the renderer said that it reads it again anyway (`invalidateLayout`;
     /// GitHub #1125): false from the read on. For a renderer's own checks:
     /// after a layout no node may say so whose children, or whose text, have
-    /// a box. A select says so of everything in it, which its `text` is made
-    /// of. Optional.
-    heldBack: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) bool = null,
+    /// a box. `all`: of the lists and texts of everything in it, which a select's
+    /// `text` is made of. Optional.
+    heldBack: ?*const fn (context: ?*anyopaque, node: LayoutNode, all: bool) callconv(.c) bool = null,
     /// The elements in `document`'s top layer (CSS Position 4 3), the lowest
     /// first: the count, of which the first `capacity` are written to `out`. A
     /// renderer asks for their order alone, once it has the boxes of more than

@@ -225,10 +225,10 @@ pub const TestTree = struct {
         };
     }
 
-    fn heldBackOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) bool {
+    fn heldBackOf(context: ?*anyopaque, node: LayoutNode, all: bool) callconv(.c) bool {
         const self = of(context);
         const n = self.nodeOf(node) orelse return false;
-        return n.marked or isSelect(n) and self.marksIn(n);
+        return n.marked or all and self.marksIn(n);
     }
 
     fn isSelect(n: *const Node) bool {

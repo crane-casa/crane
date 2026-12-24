@@ -195,20 +195,21 @@ pub const DocumentLayout = struct {
         const ask = src.heldBack orelse return null;
         for (self.tree.boxes.items, 0..) |*box, index| {
             if (box.flags.free or box.node.id == 0) continue;
+            const is_select = box.replaced == .select;
             const reads = switch (box.node_kind) {
                 .text => true,
-                .element => if (box.replaced == .select)
+                .element => if (is_select)
                     // Its labels, once they were measured.
                     if (self.tree.naturals.get(@intCast(index))) |own| own.has_width else false
                 else
                     !box.isChildless() and !box.more.waits and (!box.style.content_visibility_hidden or self.tree.lays_out_skipped),
                 else => continue,
             };
-            if (reads and ask(src.context, box.node)) return box.node;
+            if (reads and ask(src.context, box.node, is_select)) return box.node;
             // It is in the lists of the display: contents elements around it, too.
             var at = src.parent(src.context, box.node);
             while (at.id != 0 and at.id != document.id and self.tree.of(at) == null) : (at = src.parent(src.context, at)) {
-                if (ask(src.context, at)) return at;
+                if (ask(src.context, at, false)) return at;
             }
         }
         return null;

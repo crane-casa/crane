@@ -743,13 +743,13 @@ fn listOf(node: *Instance, base: *NodeBase) List {
 }
 
 /// Protocol 6.9 LayoutSource.heldBack: whether the next change of the child list that `children` reads for `id`, or of a Text's data, would be
-/// told nobody (`tell`); of a select, of anything in it (`labelsRead`).
-fn heldBack(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
+/// told nobody (`tell`); with `all`, of anything in it (`labelsRead`).
+fn heldBack(context: ?*anyopaque, id: LayoutNode, all: bool) callconv(.c) bool {
     const resolved = sourceOf(context).resolveRead(id) orelse return false;
     if (resolved.pseudo != .none) return false;
     const base = resolved.nodeBase() orelse return false;
     if (base.node_type != NodeBase.ELEMENT_NODE) return base.child_facts.layout_told;
-    if (option_list.isSelect(base)) {
+    if (all) {
         var at: ?*NodeBase = base;
         while (at) |node| : (at = refcount.nextInTree(base, node)) if (node.child_facts.layout_told) return true;
         return false;
