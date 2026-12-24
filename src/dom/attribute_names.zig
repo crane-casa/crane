@@ -52,6 +52,7 @@ const builtin = @import("builtin");
 const infra = @import("infra");
 const runtime = @import("runtime");
 const element_name = @import("element_name.zig");
+const CallText = @import("call_text.zig").CallText;
 
 /// Debug-only checks (node-memory-plan-v2.md B8: `std.debug.assert` runs in
 /// ReleaseSafe too). Count overflow and a release of nothing are production
@@ -756,6 +757,9 @@ pub const Table = struct {
     resting: usize = 0,
     /// How many records nothing names now: each of them rests.
     unnamed: usize = 0,
+    /// The number that the text of a call has while it knows which name it was found to be (`ofCall`): one of the agent's stamps
+    /// (dom.CallText.found_stamp). 0 before the first text, and again when a record goes, whose number the next one made may have.
+    calls_stamp: u64 = 0,
     /// How often the module's `intern` looked for a name by its characters (a Debug build's count, for tests).
     asked: if (debug_checks) u64 else u0 = 0,
 
@@ -886,6 +890,7 @@ pub const Table = struct {
         if (debug_checks and !removed) @panic("a released attribute name record was not in its Browser's table");
         self.ids.give(id.slot());
         self.changes += 1;
+        self.calls_stamp = 0;
         self.unnamed -= 1;
         destroy(self.allocator, name);
         self.afterRemove();
@@ -1014,6 +1019,49 @@ pub fn find(scope: *runtime.BrowserScope, namespace_uri: ?[]const u8, prefix: ?[
     if (staticId(namespace_uri, prefix, local_name)) |id| return id;
     const table = tableOf(scope) orelse return null;
     return table.find(namespace_uri, prefix, local_name);
+}
+
+/// How the text of a call is a name: `whole`, the local name of one in no namespace, whatever characters it has (`createAttribute`),
+/// or the qualified name of one in the namespace that the call gives (`createAttributeNS`).
+pub const ReadAs = enum(u8) {
+    whole = 0xff,
+    _,
+
+    pub inline fn in(namespace: element_name.Namespace) ReadAs {
+        return @fromBackingInt(@backingInt(namespace));
+    }
+};
+
+/// What a text was found to be, as it is kept in the text (dom.CallText.found).
+const Found = packed struct(u64) { id: u32, read_as: u8, _: u24 = 0 };
+
+/// The id of the name that `text`, of a direct member's call, is when it is read as `read_as`, a COUNTED reference as `intern` gives: known
+/// from the last call with this text (`keepAtCall`), which a page that makes one attribute after another gives again and again. Null for a
+/// text that says nothing of it, or that says it of a time before some record went.
+///
+/// Blink, Gecko and WebKit find an attribute's name so as well: V8's string keeps the AtomicString that it was made into, whose hash is
+/// known, and the QualifiedName is found by that (StringCache; QualifiedName::QualifiedNameImpl); Gecko's atom is kept beside its string.
+pub inline fn ofCall(scope: *runtime.BrowserScope, text: *const CallText, read_as: ReadAs) ?NameId {
+    const table = scope.existingTable(.attribute_names, Table) orelse return null;
+    if (text.found_stamp != table.calls_stamp or table.calls_stamp == 0) return null;
+    const found: Found = @bitCast(@as(u64, text.found.place));
+    if (found.read_as != @backingInt(read_as)) return null;
+    const id: NameId = @fromBackingInt(found.id);
+    if (debug_checks and read_as == .whole) invariant.assert(id == find(scope, null, null, text.bytes()).?, @src());
+    if (!id.isStatic()) table.retain(id);
+    return id;
+}
+
+/// `text`, of a call in `realm`, a realm of `scope`'s window agent, is the name `id` when it is read as `read_as`.
+pub fn keepAtCall(realm: runtime.Context, scope: *runtime.BrowserScope, text: *CallText, read_as: ReadAs, id: NameId) void {
+    const table = scope.table(.attribute_names, Table) catch return;
+    if (table.calls_stamp == 0) {
+        const last = @import("agent_hosts.zig").stampsOf(realm) orelse return;
+        last.* += 1;
+        table.calls_stamp = last.*;
+    }
+    text.found_stamp = table.calls_stamp;
+    text.found = .{ .place = @as(u64, @bitCast(Found{ .id = @backingInt(id), .read_as = @backingInt(read_as) })) };
 }
 
 /// One more reference to `id` (nothing for a static id): a holder that
