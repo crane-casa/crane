@@ -269,9 +269,37 @@ pub const Drawing = struct {
     boxes: std.AutoHashMapUnmanaged(*const NodeBase, css.used_transform.Reference) = .empty,
     /// While one of them is being found.
     finding: bool = false,
+    /// What the computed styles of its elements are read through, made for the first one.
+    styles: ?*Styles = null,
+
+    /// One reader for all of them: it looks once at what every style depends on, and knows the elements above the one that it read last
+    /// (style.engine.TreeStyleReader). No script runs in a read.
+    const Styles = struct {
+        reader: style_engine.TreeStyleReader,
+        /// Null where the document is gone.
+        scope: ?style_engine.ReadScope,
+    };
 
     pub fn deinit(self: *Drawing) void {
+        self.closeStyles();
         self.boxes.deinit(self.allocator);
+    }
+
+    fn openStyles(self: *Drawing) Error!*Styles {
+        const styles = try self.allocator.create(Styles);
+        styles.reader = .init(self.allocator);
+        const document = if (self.svg.documentIsLive()) self.svg.documentInstance() else null;
+        styles.scope = if (document) |its| styles.reader.open(its) else null;
+        self.styles = styles;
+        return styles;
+    }
+
+    fn closeStyles(self: *Drawing) void {
+        const styles = self.styles orelse return;
+        self.styles = null;
+        if (styles.scope) |scope| scope.close();
+        styles.reader.deinit();
+        self.allocator.destroy(styles);
     }
 
     pub fn of(allocator: Allocator, svg: *NodeBase, place: Rect, prefersLanguage: *const fn (svg: *runtime.Instance, tag: []const u8) bool) ?Drawing {
@@ -449,7 +477,7 @@ pub const Drawing = struct {
     fn nextDrawn(self: *Drawing, level: *Level, comptime order: enum { first_last, last_first }) Error!?*NodeBase {
         while (true) {
             const child = switch (level.kind) {
-                .use => if (level.child == null) svg_use_shadow.instanceRootOf(level.node) else null,
+                .use => if (level.child == null) try self.shownBy(level.node) else null,
                 .@"switch" => if (level.child == null) try self.chosenOf(level.node) else null,
                 else => switch (order) {
                     .first_last => if (level.child) |seen| seen.next_sibling else level.node.firstChild(),
@@ -521,9 +549,21 @@ pub const Drawing = struct {
     }
 
     /// The computed style of `node`, HELD.
-    fn styleOf(self: *const Drawing, node: *NodeBase) Error!?style_engine.HeldStyle {
-        _ = self;
-        return style_engine.computedStyle(node.instance(), null);
+    fn styleOf(self: *Drawing, node: *NodeBase) Error!?style_engine.HeldStyle {
+        const styles = self.styles orelse try self.openStyles();
+        const reader = if (styles.scope) |scope| scope.reader() else null;
+        return if (reader) |its| its.computedStyle(node.instance()) else style_engine.computedStyle(node.instance(), null);
+    }
+
+    /// The root of what the `use` element `use` shows. A tree that is made only now changes the document, which no reader of styles outlives:
+    /// a walk of somebody else's that asks from inside sees what is there now, as it does everywhere.
+    fn shownBy(self: *Drawing, use: *NodeBase) Error!?*NodeBase {
+        if (svg_use_shadow.waits(use)) {
+            const styles = self.styles orelse try self.openStyles();
+            if (styles.scope) |scope| if (scope.reader()) |reader| if (reader != &styles.reader) return svg_use_shadow.presentRootOf(use);
+            self.closeStyles();
+        }
+        return svg_use_shadow.instanceRootOf(use);
     }
 
     // ------------------------------------------------------------------------------------------------------------------------------------
@@ -1112,7 +1152,7 @@ pub const Drawing = struct {
         const kind = self.kindOf(one);
         if (!try self.isDrawn(one, kind)) return null;
         if (kind != .use) return if (kind.hasChildren()) null else one;
-        const shown = svg_use_shadow.instanceRootOf(one) orelse return null;
+        const shown = (try self.shownBy(one)) orelse return null;
         const shown_kind = self.kindOf(shown);
         return if (shown_kind.hasChildren() or !try self.isDrawn(shown, shown_kind)) null else shown;
     }

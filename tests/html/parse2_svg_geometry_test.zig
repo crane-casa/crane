@@ -4,6 +4,10 @@
 //! parse2_svg_geometry_cases.js holds the drawings and what Chrome 160 said of each, and says how many answers are others.
 const std = @import("std");
 const testing = std.testing;
+const runtime = @import("runtime");
+const interfaces = @import("interfaces");
+const dom = @import("dom");
+const html = @import("html");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 const cases = @embedFile("parse2_svg_geometry_cases.js");
@@ -73,4 +77,44 @@ fn pictures() !void {
 
 test "an image element in a drawing is as large as its picture (GitHub #721)" {
     try helpers.onFreshThread(pictures);
+}
+
+/// How often what every style depends on was looked at for one read of the box of the group `id`, and for one hit test in it (a count of Debug
+/// builds: StyleEngine.Rare.prepares).
+fn lookedFor(document: *runtime.Instance, id: []const u8) ![2]u64 {
+    const group = (try interfaces.Document.call_getElementById(document, runtime.DOMString.initInterned(id))) orelse return error.NoElement;
+    const rare = dom.style.hooks.engineOf(document).?.rare orelse return error.NoRareState;
+    // Once before: everything that this read finds changed is asked of the first.
+    var rect: html.layout_reads.Rect = undefined;
+    var before: u64 = 0;
+    for (0..2) |_| {
+        before = rare.prepares;
+        const rects = try html.layout_reads.clientRects(group, testing.allocator);
+        defer testing.allocator.free(rects);
+        rect = rects[0];
+    }
+    const boxes = rare.prepares - before;
+    before = rare.prepares;
+    const found = try html.layout_reads.hitTest(document, rect.x + 1, rect.y + 1, testing.allocator);
+    defer testing.allocator.free(found);
+    try testing.expectEqualStrings("rect", dom.element_data.of(found[0]).?.localName());
+    return .{ boxes, rare.prepares - before };
+}
+
+fn lookedOnce() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\const group = (id, n) => `<svg width=300 height=100><g id=${id} transform="translate(5 5)">${Array.from({ length: n }, (_, i) => `<rect x=${i % 40} y=${i} width=10 height=10 fill=red />`).join('')}</g></svg>`;
+        \\document.body.innerHTML = group('few', 5) + group('many', 90); few.getBoundingClientRect();
+    );
+    const document = page.browser.current_context.?.document_instance.?;
+    const few = try lookedFor(document, "few");
+    try testing.expectEqual(few, try lookedFor(document, "many"));
+    try testing.expect(few[0] <= 2);
+}
+
+test "a read of a drawing looks once at what its elements' styles depend on, however many it asks (GitHub #1096)" {
+    if (@import("builtin").mode != .debug) return error.SkipZigTest;
+    try helpers.onFreshThread(lookedOnce);
 }

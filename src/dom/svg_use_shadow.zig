@@ -477,10 +477,20 @@ pub fn instanceRootOf(use: *NodeBase) ?*NodeBase {
         task.cancel();
         rebuild(element, reason) catch |err| log.debug("use shadow tree not built: {}", .{err});
     }
-    const shadow = custom_elements.shadowRootOf(element) orelse return null;
+    return presentRootOf(use);
+}
+
+/// `instanceRootOf`, of the tree that is there now.
+pub fn presentRootOf(use: *NodeBase) ?*NodeBase {
+    const shadow = custom_elements.shadowRootOf(use.registeredInstance() orelse return null) orelse return null;
     var child = (instance_bridge.getNodeBase(shadow) orelse return null).firstChild();
     while (child) |one| : (child = one.next_sibling) if (one.node_type == NodeBase.ELEMENT_NODE) return one;
     return null;
+}
+
+/// Whether the tree of `use` is still to be made or made again, which `instanceRootOf` does at once.
+pub fn waits(use: *NodeBase) bool {
+    return RebuildTask.pending(use.registeredInstance() orelse return false) != null;
 }
 
 /// The use element whose user-agent shadow root `root` is, if it is one.
