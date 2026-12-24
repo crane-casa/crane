@@ -40,7 +40,7 @@
 //! OBJECTS", which says when V8 asks and what stops the process if it ever does not):
 //! - in a YOUNG one, once it has copied what lives, `judge` reads of each young object where it went, or that it is dead. A dead one's
 //!   record is from there what the record of any wrapper is that V8 found dead: it leaves its object and waits on the agent's queue for
-//!   its end (wrapper_cache.zig `diedInRow`). A living one is settled at the collection's end (`survived`), once.
+//!   its end (wrapper_cache.zig `diedInRow`). A living one is settled at the collection's end (`collectionOver`), once.
 //! - before a FULL one none is young (`settleAll`), and that is before V8 begins to MARK for it: an object that gets its anchor while V8
 //!   marks is marked with all that it leads to, so that what is dead would live until the collection after. Those made while V8 marks
 //!   are settled before it moves things, and live through that collection, as every new object does then.
@@ -147,8 +147,16 @@ pub const Names = struct {
     free: u32 = none,
     /// How many young objects lived through the young collection under way.
     lived: usize = 0,
+    /// The objects that were found by their names last, the last one first: a loop over a new list asks for one object again and again,
+    /// and most such loops are short. An address is one object's from one collection to the next, and an object's record is its own until
+    /// the cache lets go of the wrapper: both empty this (`collectionOver`, `forget`).
+    asked: [2]Asked = @splat(.{}),
 
     const none = std.math.maxInt(u32);
+
+    /// An object with no anchor, by its address, and what a member called on it knows it by (v8_layout_reads.zig `PlatformLink.word`).
+    /// `left`: how often it is asked before it gets its anchor.
+    const Asked = struct { object: layout.Tagged = 0, link: usize = 0, left: u32 = 0 };
 
     /// A chunk, or - its low bit set - the next free number.
     const Slot = extern union { chunk: *Chunk, word: usize };
@@ -312,12 +320,12 @@ pub inline fn recordOf(isolate: *ffi.Isolate, object: layout.Tagged) ?*const Cel
     return if (record.bits.named and word.* == object) record else null;
 }
 
-/// How much the wrappers of one chunk are asked by name before the one that is asked then gets its anchor: most are asked a few times and
-/// dropped, and ten times each is what the chunk's have.
+/// How often an object is asked, or the objects of one chunk by their names, before the one that is asked then gets its anchor: most are
+/// asked a few times and dropped, and ten times each is what a chunk's have. An anchor and its end cost what a hundred of these do more.
 const most_asked = 256;
 
-/// `recordOf` for a member that is called on `object`, or takes it. An object that is asked again and again has an anchor from here: its
-/// members find that in half the instructions. Nothing on V8's heap is allocated for it, so a fast call may do it too.
+/// `recordOf` for a member that is called on `object`, or takes it. An object that is asked again and again has an anchor from here, which
+/// its members find in half the instructions. Nothing on V8's heap is allocated for it, so a fast call may do it too.
 pub inline fn recordAsked(isolate: *ffi.Isolate, object: layout.Tagged) ?*const Cell {
     const record = recordOf(isolate, object) orelse return null;
     protocol_agents.countReadPath(isolate, "young_name_reads");
@@ -329,6 +337,41 @@ pub inline fn recordAsked(isolate: *ffi.Isolate, object: layout.Tagged) ?*const 
         settle(@constCast(record));
     }
     return record;
+}
+
+/// What the object that was asked last is known by, when it is `object`; null for any other, and for one whose turn it is to get its
+/// anchor.
+pub inline fn askedLast(isolate: *ffi.Isolate, object: layout.Tagged) ?usize {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
+    const last = &storage.young.asked[0];
+    if (last.object != object) return null;
+    last.left -= 1;
+    return if (last.left != 0) last.link else null;
+}
+
+/// ... of any object with no anchor: its record's address and `mark`, or 0 for one that is no wrapper.
+pub inline fn askedByName(isolate: *ffi.Isolate, object: layout.Tagged, comptime mark: usize) usize {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return 0;
+    const asked = &storage.young.asked;
+    // Two that a loop asks by turns stay where they are.
+    for (asked) |*one| if (one.object == object) {
+        if (one.left > 1) {
+            one.left -= 1;
+            return one.link;
+        }
+        const link = one.link;
+        one.* = .{};
+        settle(@ptrFromInt(link - mark));
+        return link;
+    };
+    const record = recordAsked(isolate, object) orelse return 0;
+    const link = @intFromPtr(record) + mark;
+    // (It may have its anchor by now.)
+    if (record.bits.named) {
+        const before = asked[0];
+        asked.* = .{ .{ .object = object, .link = link, .left = most_asked }, before };
+    }
+    return link;
 }
 
 /// Whether nothing but its record stands beside `record`'s wrapper.
@@ -361,8 +404,10 @@ inline fn holdsForScript(record: *const Cell) bool {
 }
 
 /// The cache lets go of the wrapper of `record`, which reaches nothing from here (wrapper_cache.zig `letGo`). Of a young one the record
-/// says what one says whose handle a collection emptied, and the name leads nowhere. Nothing for any other.
+/// says what one says whose handle a collection emptied, and the name leads nowhere. Nothing for one that has an anchor.
 pub inline fn forget(record: *Cell) void {
+    if ((comptime !enabled) or !record.bits.named) return;
+    if (record.cache().names) |names| names.asked = @splat(.{});
     if (!isYoung(record)) return;
     leaveShadow(record);
     empty(record);
@@ -441,13 +486,14 @@ const Dead = struct {
     }
 };
 
-/// A young collection is over, and every cache has looked for its dead (wrapper_cache.zig `collectionOver`): what lived through it is
-/// settled.
-pub fn survived(isolate: *ffi.Isolate) void {
+/// A collection is over, a `full` one or a young one, and every cache has looked for its dead (wrapper_cache.zig `collectionOver`). What
+/// lived through a young one is settled.
+pub fn collectionOver(isolate: *ffi.Isolate, full: bool) void {
     if (comptime !enabled) return;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
     const names = &storage.young;
-    if (names.lived == 0) return;
+    names.asked = @splat(.{});
+    if (full or names.lived == 0) return;
     names.lived = 0;
     each(names, 1, {}, struct {
         inline fn visit(_: void, record: *Cell) void {

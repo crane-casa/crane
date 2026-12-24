@@ -1568,7 +1568,7 @@ fn changed(_: ?*anyopaque, raw: *v8.WrapperCell) callconv(.c) void {
 fn collectionOver(data: ?*anyopaque, full: bool) callconv(.c) void {
     const caches: *Caches = @ptrCast(@alignCast(data orelse return));
     for (caches.items) |cache| cache.sweepReset(full);
-    if (!full) young_objects.survived(recordOfCaches(caches).isolate);
+    young_objects.collectionOver(recordOfCaches(caches).isolate, full);
 }
 
 /// The hooks of an agent that ended: its caches are gone.
