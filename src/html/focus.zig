@@ -1045,20 +1045,29 @@ pub fn unfocusingSteps(old_focus_target_in: *Instance) void {
         if (entry == old_focus_target) break true;
     } else false;
     if (!in_chain) return;
-    // Browsers over step 6: an explicit blur still unfocuses a designated
-    // element whose tabindex was just removed. All three pass 15/15 in
+    // Not asked: whether it is a focusable area still. An explicit blur
+    // unfocuses a designated element whose tabindex was just removed. All
+    // three pass 15/15 in
     // shadow-dom/focus/focus-method-delegatesFocus.html at WPT ffc4686d11.
     // Blink Element::blur (8d5ba1795f0c50b90072399d0403389df6eebbd6) checks
     // AdjustedFocusedElementInTreeScope, without checking IsFocusable.
     // Step 5 above already established membership in the current chain.
-    // Step 7: "Let topDocument be old chain's last entry."
-    const top_document = old_chain.last() orelse return;
-    // Step 8: "If topDocument's node navigable has system focus, then run the
-    // focusing steps for topDocument's viewport. Otherwise, ... run the focus
-    // update steps given old chain, an empty list, and null" - which fire
-    // nothing in a traversable without system focus.
-    if (hasSystemFocus(top_document)) return focusingSteps(top_document, null, .other);
-    focusUpdateSteps(old_chain, .{}, null, .other, false);
+    // Step 6: "Let topDocument be old chain's last entry."
+    // Step 7: "If topDocument's node navigable has system focus, then run the focusing steps for
+    // topDocument's viewport." No browser gives the focus to the page around a frame because an
+    // element in the frame lost it, and here too it goes to the viewport of old focus target's own
+    // document: the page in the frame keeps the keys, its shortcuts among them (GitHub #1031;
+    // docs/deviations.md). Blink's Element::blur and WebKit's clear the focused element of the
+    // frame that the element is in, which stays the focused frame; Gecko's nsFocusManager::
+    // ClearFocus, the element of its window.
+    if (hasSystemFocus(document)) return focusingSteps(document, null, .other);
+    // "Otherwise, ... run the focus update steps given old chain, an empty list, and null" - which
+    // fire nothing in a traversable without system focus - given what is in that document.
+    var leaving = old_chain;
+    leaving.len = for (old_chain.items[0..old_chain.len], 0..) |entry, i| {
+        if (entry == document) break i;
+    } else old_chain.len;
+    focusUpdateSteps(leaving, .{}, null, .other, false);
 }
 
 /// Selection's editing-host focus side effect uses the supplied boundary
