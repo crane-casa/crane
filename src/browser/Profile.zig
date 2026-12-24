@@ -219,16 +219,33 @@ pub const Profile = struct {
         invariant.assert(before > 0, @src());
     }
 
-    /// `release` of a holder whose process ends right behind it.
-    /// TODO(#1106): it does nothing yet.
-    pub fn leave(_: *Profile) void {}
-
     /// A holder lets go. The last ends the Profile: what it owns ends with
     /// its scope - no Browser reaches it any more.
     pub fn release(self: *Profile) void {
+        if (!self.letGo()) return;
+        self.writeWhatItKeeps();
+        self.scope.deinit();
+        self.allocator.destroy(self.scope);
+        if (self.profile_dir) |dir| self.allocator.free(dir);
+        self.allocator.destroy(self);
+    }
+
+    /// `release` of a holder whose process ends right behind it
+    /// (Browser.leave): the last one's writes what the Profile keeps, and
+    /// nothing of it is freed.
+    pub fn leave(self: *Profile) void {
+        if (self.letGo()) self.writeWhatItKeeps();
+    }
+
+    /// A holder less: whether it was the last.
+    fn letGo(self: *Profile) bool {
         const before = self.refs.fetchSub(1, .acq_rel);
         invariant.assert(before > 0, @src());
-        if (before != 1) return;
+        return before == 1;
+    }
+
+    /// The Profile's end as far as somebody sees it who opens it again.
+    fn writeWhatItKeeps(self: *Profile) void {
         // The workers it hosts end first - terminated, then joined - while
         // its thread still hears their ends (SharedWorkerManager.Home): no
         // Browser is left to own one, and the scope's memory must outlive
@@ -246,9 +263,5 @@ pub const Profile = struct {
         // and the storage sequence runs it all and stops, before the scope
         // ends the stores and lets the directory go.
         @import("profile_stores.zig").flush(self.scope);
-        self.scope.deinit();
-        self.allocator.destroy(self.scope);
-        if (self.profile_dir) |dir| self.allocator.free(dir);
-        self.allocator.destroy(self);
     }
 };
