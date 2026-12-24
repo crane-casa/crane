@@ -2242,6 +2242,49 @@ pub extern fn v8_WrapperCell_Attach(isolate: *Isolate, box: *Object, cell: *Wrap
 /// (severed). Nothing for an empty reference. On `isolate`'s thread; it is
 /// entered for the call if it is not current.
 pub extern fn v8_WrapperCell_Detach(isolate: *Isolate, cell: *WrapperCell, keep_link: bool) void;
+/// The object of `cell`, a young one's record (young_objects.zig), gets its
+/// handle, a weak one in the record's word. It has no anchor, and keeps its name.
+/// Nothing collects. On `isolate`'s thread; it is entered for the call if it is
+/// not current.
+pub extern fn v8_WrapperCell_Ground(isolate: *Isolate, cell: *WrapperCell) void;
+/// The object of `cell`, a record with no anchor, young or with its handle, gets
+/// one - which traces what it holds when `holds_nodes` - with its entry in V8's
+/// pointer table, and is held by a droppable traced reference (`traced`: the
+/// record is of that kind from here) or by a weak handle. As v8_WrapperCell_Ground
+/// for the rest.
+pub extern fn v8_WrapperCell_Settle(isolate: *Isolate, cell: *WrapperCell, holds_nodes: bool, traced: bool) void;
+/// `cell`, a record with a weak handle that names its wrapper's anchor, holds the
+/// wrapper by a droppable traced reference from here. False for an empty handle.
+/// As v8_WrapperCell_Ground for the rest.
+pub extern fn v8_WrapperCell_ToTraced(isolate: *Isolate, cell: *WrapperCell) bool;
+/// `isolate`'s caches have young objects from here (young_objects.zig, whose
+/// structs these are): its collections ask `hooks`, and `shared` is filled with
+/// what the caches read and write in the isolate's record. False for an isolate
+/// with no record.
+pub extern fn v8_Isolate_SetYoungObjects(isolate: *Isolate, hooks: *const @import("young_objects.zig").Hooks, shared: *@import("young_objects.zig").Shared) bool;
+/// They ask nothing any more, and no object is young.
+pub extern fn v8_Isolate_EndYoungObjects(isolate: *Isolate) void;
+/// The next young collection asks about the agent's young objects. It may
+/// collect. False when nothing can be made for it.
+pub extern fn v8_YoungObjects_Arm(isolate: *Isolate) bool;
+/// Every object of the agent's has its anchor and its handle, and the next one
+/// is young again.
+pub extern fn v8_YoungObjects_SettleAll(isolate: *Isolate) void;
+/// The tagged address of a copy of `prepared`'s object, which the next young
+/// collection asks about, good until the next thing that can collect; 0 when
+/// none would ask. It may collect.
+pub extern fn v8_YoungObjects_Copy(isolate: *Isolate, prepared: *const Object) usize;
+/// The young collection under way found the wrappers of `cells`, `n` records with
+/// no anchor, dead: they have left their objects (wrapper_cache.zig `diedInRow`),
+/// and wait on the agent's queue from here. `share` bytes leave the figure. No
+/// call of V8's.
+pub extern fn v8_YoungObjects_Died(isolate: *Isolate, cells: [*]const *WrapperCell, n: usize, share: usize) void;
+/// Builds whose adapter is Debug: a weak handle of V8's in `shadow`, a word of
+/// the caller's, beside the object of `cell`, a young one's record; its end; and
+/// whether V8 says by it that the object is at `address`, or - 0 - dead.
+pub extern fn v8_YoungObjects_Shadow(isolate: *Isolate, cell: *WrapperCell, shadow: *usize) void;
+pub extern fn v8_YoungObjects_Unshadow(shadow: *usize) void;
+pub extern fn v8_YoungObjects_ShadowIs(shadow: *const usize, address: usize) bool;
 /// The cache holds `cell`'s wrapper strongly from here (`strong`: a strong
 /// handle beside the record's reference, kept by the isolate's record), or
 /// no more. On `isolate`'s thread; it is entered for the call if it is not

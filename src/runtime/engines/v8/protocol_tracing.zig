@@ -51,6 +51,7 @@ const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 const mainRecordOf = @import("wrapper_cache.zig").mainRecordOf;
 const plain_node_wrap = @import("plain_node_wrap.zig");
 const plain_object_wrap = @import("plain_object_wrap.zig");
+const young_objects = @import("young_objects.zig");
 
 const Instance = engine.Instance;
 const Context = engine.Context;
@@ -123,6 +124,7 @@ fn drawInField(owner: *Instance, slot: TracedSlot, field: u8, child: *Instance) 
     const made = child_cache.get(child) orelse try makeWrapper(isolate, child, wrapper) orelse return false;
     if (!ffi.v8_Object_SetTracedField(isolate, wrapper, field, @ptrCast(made))) return false;
     if (slot.same_object) if (mainRecordOf(child)) |record| {
+        young_objects.ground(record);
         record.same_object_owner = owner;
     };
     return true;
