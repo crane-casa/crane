@@ -383,12 +383,12 @@ fn whole(arena: Allocator, m: Measure, values: []const f64) !f64 {
 // ---------------------------------------------------------------------------
 // Numbers
 
-const powers = [_]u128{ 1, 10, 100, 1000 };
+const powers = [_]u128{ 1, 10, 100, 1000, 10_000, 100_000, 1_000_000, 10_000_000, 100_000_000, 1_000_000_000 };
 
 /// `x` times ten to the `decimals`, as the nearest whole number, a tie as the
 /// even one: from the exact value of `x`, as printf rounds. (`{d:.2}` rounds
 /// the shortest digits that name `x`, a tie always up.)
-fn rounded(x: f64, decimals: u2) u128 {
+fn rounded(x: f64, decimals: usize) u128 {
     const bits: u64 = @bitCast(@max(x, 0));
     const exponent = @as(i32, @intCast(bits >> 52)) - 1075;
     // Nothing on the page is near either end: 1e-300 of a unit is none, and no figure has 30 digits.
@@ -402,16 +402,22 @@ fn rounded(x: f64, decimals: u2) u128 {
     return if (rest > half or (rest == half and down % 2 == 1)) down + 1 else down;
 }
 
-/// `x` with `decimals` places and a comma between the thousands: "4,143.21".
+/// `x` with `decimals` places and a comma between the thousands: "4,143.21". A number above zero never reads as none: one
+/// below one has the places that its first digit needs, "0.3", "0.004" (GitHub #1161).
 fn num(w: W, x: f64, decimals: u2) !void {
-    const n = rounded(x, decimals);
+    var places: usize = decimals;
+    if (x > 0) {
+        var digit = x * @as(f64, @floatFromInt(powers[places]));
+        while (digit < 1 and places + 1 < powers.len) : (places += 1) digit *= 10;
+    }
+    const n = rounded(x, places);
     var buf: [48]u8 = undefined;
-    const before = std.fmt.bufPrint(&buf, "{d}", .{n / powers[decimals]}) catch unreachable;
+    const before = std.fmt.bufPrint(&buf, "{d}", .{n / powers[places]}) catch unreachable;
     for (before, 0..) |d, i| {
         if (i > 0 and (before.len - i) % 3 == 0) try w.writeByte(',');
         try w.writeByte(d);
     }
-    if (decimals > 0) try w.print(".{d:0>[1]}", .{ n % powers[decimals], @as(usize, decimals) });
+    if (places > 0) try w.print(".{d:0>[1]}", .{ n % powers[places], places });
 }
 
 /// `x` in as many places as say its size: "136", "24.3", "1.82", "0.004".
@@ -948,7 +954,16 @@ fn writeTests(w: W, p: *const Page, m: Measure) anyerror!void {
         // How far behind Chrome Crane is, for the script's own filter and its order.
         try w.writeAll("<tr");
         if (p.value(m, .crane, row.workload)) |a| if (p.value(m, .chrome, row.workload)) |b| try w.print(" data-gap=\"{d:.4}\"", .{(a / calls(p.cell(.crane, row.workload).?, m)) / (b / calls(p.cell(.chrome, row.workload).?, m))});
-        try w.writeAll("><th scope=\"row\"><code>");
+        // Its plain words, for a pointer and for the script's filter.
+        try w.writeAll("><th scope=\"row\"");
+        if (try words.of(p.arena, row.workload)) |plain| {
+            try w.writeAll(" data-tip=\"");
+            try html.text(w, row.workload);
+            try w.writeByte('|');
+            try html.text(w, plain);
+            try w.writeByte('"');
+        }
+        try w.writeAll("><code>");
         try html.text(w, row.workload);
         try w.print("</code></th><td class=\"u\">{s}</td>", .{u.name});
         for (p.engines, values) |e, value| {
@@ -1120,16 +1135,41 @@ fn hasFlag(c: *const Cell, flag: []const u8) bool {
     return listHas(c.engine_info.flags, flag);
 }
 
+/// "once", "twice", "three times".
+fn timesText(arena: Allocator, n: usize) ![]const u8 {
+    return if (n == 1) "once" else if (n == 2) "twice" else std.fmt.allocPrint(arena, "{s} times", .{try countWord(arena, n)});
+}
+
+/// How often a test ran: as often in each browser, or in Crane and in the others, where these are not as many. A round of
+/// Crane alone takes more runs than the one from which the others' rows stand.
+fn runsText(p: *const Page) ![]const u8 {
+    var crane: usize = 0;
+    var least: usize = std.math.maxInt(usize);
+    var most: usize = 0;
+    var others: usize = 0;
+    for (shown) |e| {
+        var runs: usize = 0;
+        for (p.tests) |t| if (p.cell(e, t)) |c| {
+            runs = @max(runs, c.runs);
+        };
+        if (e == .crane) crane = runs else if (runs > 0) {
+            others += 1;
+            least = @min(least, runs);
+            most = @max(most, runs);
+        }
+    }
+    if (others == 0) return std.fmt.allocPrint(p.arena, "Crane runs every test {s}", .{try timesText(p.arena, crane)});
+    if (least == crane and most == crane) return std.fmt.allocPrint(p.arena, "Each browser runs every test {s}", .{try timesText(p.arena, crane)});
+    const often = if (least == most) try timesText(p.arena, most) else try std.fmt.allocPrint(p.arena, "{s} to {s} times", .{ try countWord(p.arena, least), try countWord(p.arena, most) });
+    return std.fmt.allocPrint(p.arena, "Crane runs every test {s}, the other browser{s} {s},", .{ try timesText(p.arena, crane), if (others == 1) "" else "s", often });
+}
+
 /// 5. How it is measured.
 fn writeMethod(w: W, p: *const Page) !void {
     const arena = p.arena;
     try w.writeAll("<section id=\"method\"><h2>How it is measured</h2>\n<ul class=\"facts\">\n");
     if (buildOf(p.rows.m, p.round, .crane)) |c| {
-        var runs: usize = 0;
-        for (p.tests) |t| if (p.cell(.crane, t)) |row| {
-            runs = @max(runs, row.runs);
-        };
-        try w.print("<li>Each browser runs every test {s} on one idle machine: ", .{if (runs == 1) "once" else if (runs == 2) "twice" else try std.fmt.allocPrint(arena, "{s} times", .{try countWord(arena, runs)})});
+        try w.print("<li>{s} on one idle machine: ", .{try runsText(p)});
         try html.text(w, c.host.cpu);
         try w.print(", {d} cores, ", .{c.host.cores});
         try html.text(w, c.host.os);
