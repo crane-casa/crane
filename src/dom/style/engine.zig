@@ -1429,18 +1429,18 @@ pub const StyleEngine = struct {
 
     /// The sheets of the tree whose root is `root`, in `document`, whose engine
     /// this is, may be others than the active ones: a sheet came to it or left it.
-    /// The next read of a style makes that tree's again, and no other's.
+    /// The next read of a style makes that tree's again, and no other's. (An image
+    /// or a font of one of its sheets is looked for where a style is made with it,
+    /// resource_loading's `State.touch`, or everywhere once every style is stale:
+    /// `sheetsRebuilt`.)
     pub fn sheetsChangedIn(self: *StyleEngine, document: *runtime.Instance, root: *NodeBase) void {
         if (isShadowRoot(root)) return self.treeSheetsChanged(document, root);
         if (self.rare) |rare| rare.changed.document_tree = true;
         self.sheets_version +%= 1;
-        self.resourcesChanged();
         self.askForUpdate(document);
     }
 
-    /// `sheetsChangedIn` for a shadow tree. (An image or a font of one of its
-    /// sheets is looked for where a style is made with it, resource_loading's
-    /// `State.touch`.)
+    /// `sheetsChangedIn` for a shadow tree.
     fn treeSheetsChanged(self: *StyleEngine, document: *runtime.Instance, root: *NodeBase) void {
         // Neither in the document nor in what was built: one that is made before it
         // comes, or that came since the last build and is gone. No style is of it.
@@ -1861,7 +1861,6 @@ pub const StyleEngine = struct {
     pub fn sheetsChanged(self: *StyleEngine, document: *runtime.Instance) void {
         if (self.rare) |rare| rare.changed.all = true;
         self.sheets_version +%= 1;
-        self.resourcesChanged();
         self.askForUpdate(document);
     }
 
@@ -1885,7 +1884,6 @@ pub const StyleEngine = struct {
     /// turned on or off, is for other media, or was given an import's sheet.
     pub fn flagsChanged(self: *StyleEngine, document: *runtime.Instance, record: *SheetRecord) void {
         self.contentsChanged(record);
-        self.resourcesChanged();
         self.askForUpdate(document);
     }
 
@@ -2041,10 +2039,7 @@ pub const StyleEngine = struct {
         if (instance_bridge.getNodeBase(document)) |base| if (base.node_type == NodeBase.DOCUMENT_NODE) {
             base.documentBits().styles_read = true;
         };
-        if (!scoped) {
-            self.moveGeneration(.sheets_rebuilt);
-            self.recountFaces(active);
-        }
+        if (!scoped) self.sheetsRebuilt(active);
         // The net for sheets that join without addOwner (adopted and
         // constructed sheets): an active sheet that declares a transition or
         // an animation opens the gate.
@@ -2139,10 +2134,7 @@ pub const StyleEngine = struct {
         active.sheets_version = self.sheets_version;
         changed.clear(allocator);
         if (rules_go) rare.blocks_epoch +%= 1;
-        if (!scoped) {
-            self.moveGeneration(.sheets_rebuilt);
-            self.recountFaces(active);
-        }
+        if (!scoped) self.sheetsRebuilt(active);
         if (builtin.mode == .debug) self.checkAgainstWhole(document, active);
         return true;
     }
@@ -2190,6 +2182,14 @@ pub const StyleEngine = struct {
         }
         if (active.scopes.count() != whole.scopes.count()) invariant.fail(@src(), "a shadow tree has no sheets any more, and nobody said that they left");
         if (active.own_reported != whole.own_reported or active.scopes.unreported() != whole.scopes.unreported()) invariant.fail(@src(), "whether the sheets report their changes is not what it was");
+    }
+
+    /// `active`, the sheets that were just built, may give any element another style,
+    /// and any text another font.
+    fn sheetsRebuilt(self: *StyleEngine, active: *const Active) void {
+        self.moveGeneration(.sheets_rebuilt);
+        self.recountFaces(active);
+        self.resourcesChanged();
     }
 
     /// Whether this document declares CSS transitions or CSS animations

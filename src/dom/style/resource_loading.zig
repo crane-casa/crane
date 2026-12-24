@@ -857,12 +857,9 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
     else
         root.constructorDocument() orelse return;
     const engine = hooks.engineOf(document) orelse return;
-    if (engine.resourceState()) |state| {
-        // A sheet change can apply resources to styles it does not re-key
-        // (a CSSOM edit, an @font-face): the next step reads everything.
-        state.touchAll();
-        if (state.css_interested) return state.invalidate();
-    }
+    // Whose styles it reaches is known where the sheets are built again: each is
+    // touched there as it is made anew, or all are (StyleEngine.sheetsRebuilt).
+    if (engine.resourceState()) |state| if (state.css_interested) return state.invalidate();
     if (!record.mayLoad()) return;
     const state = engine.ensureResourceState(document) catch return;
     state.noteInterest();
