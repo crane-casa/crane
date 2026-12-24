@@ -728,7 +728,7 @@ const Told = union(enum) {
         if (!node.is_connected and node.node_type != NodeBase.DOCUMENT_NODE and !counts.left) return .outside;
         return switch (reason) {
             .tree, .inserted, .removed, .text => if (node.child_facts.layout_told) .{ .already = reason } else .{ .report = reason },
-            .style, .attribute, .inherited => .{ .report = reason },
+            .style, .attribute, .inherited, .adopted => .{ .report = reason },
         };
     }
 };
@@ -2290,15 +2290,17 @@ pub fn nodesChangedDocument(node: *NodeBase, nodes: u32, old: ?*DocumentCounts, 
         addTo(&counts.referencing_nodes, -@as(i64, nodes), "referencing_nodes");
         if (connected or counts.version.forms_elsewhere) counts.formsMoved(forms);
         counts.listsMoved(connected);
-        bumpTreeVersion(counts, .{ .node = node }, .of(counts, node, .tree), lists);
+        // (The layout of it hears that the tree went: `rootChangedDocument`.)
+        bumpTreeVersion(counts, .{ .node = node }, if (connected) .of(counts, node, .tree) else .outside, lists);
     }
     if (new) |counts| {
         addTo(&counts.referencing_nodes, nodes, "referencing_nodes");
         if (old != null) {
             if (connected or counts.version.forms_elsewhere) counts.formsMoved(forms);
             counts.listsMoved(connected);
-            // The layout has no box of it, or was told when it left, so its place is all that is new, which its insertion says. New content that
-            // was parsed in a document of its own was told of each time, as a node that nobody asks for (GitHub #1125).
+            // The layout has no box of it that is of use, or was told so when it left (`rootChangedDocument`): its place is all that is new, which
+            // its insertion says. New content that was parsed in a document of its own was told of each time, as a node that nobody asks for
+            // (GitHub #1125).
             bumpTreeVersion(counts, .{ .node = node }, if (connected) .of(counts, node, .tree) else .outside, lists);
         }
     }
@@ -2308,6 +2310,9 @@ pub fn nodesChangedDocument(node: *NodeBase, nodes: u32, old: ?*DocumentCounts, 
 /// takes its holds along, and its place among the detached trees of its document.
 pub fn rootChangedDocument(node: *NodeBase, old: ?*DocumentCounts, new: ?*DocumentCounts, old_document: ?*NodeBase) void {
     if (node.parent_node != null or node.rc_flags.hosted) return;
+    // The layout of the document that it leaves has the boxes that it had there until it is made again, and is told nothing of what changes in
+    // it from here on: they are of no use where it comes back.
+    if (old) |counts| if (counts.version.layout_watch and counts.left) if (old_document) |document| @import("layout_source.zig").wentElsewhere(document, node);
     const held: i64 = @intFromBool(node.subtree_holds != 0);
     const was_foreign = node.rc_flags.foreign;
     if (was_foreign) if (old) |counts| {

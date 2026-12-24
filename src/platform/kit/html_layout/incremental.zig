@@ -90,6 +90,9 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     // read in the same pass - or one more than are kept (`allKept`).
     try pass.planChildChanges();
     if (doc.tree.containers != 0) try pass.beginLevel();
+    // A node that went to another document has no box of its own any more, and is
+    // made again where it is now: nobody told what changed in it there.
+    for (doc.reports.items) |report| if (report.reason == .adopted) try pass.remade.put(scratch, report.node);
     var i: usize = 0;
     while (i < doc.reports.items.len) : (i += 1) {
         const report = doc.reports.items[i];
@@ -192,6 +195,8 @@ const Pass = struct {
             .style => try self.recheck(report.node),
             .attribute => try self.attributeChanged(report.node),
             .inherited => try self.inheritedChanged(report.node),
+            // Its box goes when its level is generated again (`relayout`).
+            .adopted => {},
         }
     }
 
@@ -425,7 +430,8 @@ const Pass = struct {
         }
         var inside = switch (report.reason) {
             .tree, .inserted, .removed, .inherited => true,
-            .style, .attribute, .text => false,
+            // (`.adopted`: where its own box still stands.)
+            .style, .attribute, .text, .adopted => false,
         };
         while (true) {
             if (tree.of(node)) |boxed| {

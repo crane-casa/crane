@@ -2437,7 +2437,7 @@ pub inline fn cssEnvironmentRevision(browser: *BrowserPlatform, tab: TabId) u64 
 /// what the report reaches; one that does not lays out again.
 pub const InvalidationReason = enum(u8) {
     /// The node's flat-tree children changed: one moved, a slot's
-    /// assignment, a shadow root attached, an adoption.
+    /// assignment, a shadow root attached.
     tree,
     /// The element's computed style, or its pseudo-elements', may have
     /// changed (a style invalidation reached it, or a dynamic state of its
@@ -2465,6 +2465,11 @@ pub const InvalidationReason = enum(u8) {
     /// generation), so a renderer that keeps boxes finds the removed node's
     /// by the id it kept, never through the source.
     removed,
+    /// The node, which was taken out of the document before, went to another
+    /// one with everything in it. What changes in it there is not told here, so
+    /// what a renderer keeps of it, and of what is in it, is of no use wherever it
+    /// is by the time that this is read - it may be back where it was.
+    adopted,
 };
 
 /// The node's box metrics; null: no layout box (offsetWidth 0, offsetParent

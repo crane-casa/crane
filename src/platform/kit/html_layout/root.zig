@@ -227,7 +227,7 @@ pub const DocumentLayout = struct {
         if (self.in_pass) return false;
         const of_list = switch (reason) {
             .tree, .inserted, .removed => true,
-            .text, .style, .attribute, .inherited => false,
+            .text, .style, .attribute, .inherited, .adopted => false,
         };
         var i = self.reports.items.len;
         const end = i -| looked_back;
@@ -345,9 +345,19 @@ pub const Layout = struct {
         if (reason == .removed and doc.positions.count() != 0) self.forgetIn(doc, child);
         const read_again = switch (reason) {
             .tree, .inserted, .removed, .text => true,
-            .style, .attribute, .inherited => false,
+            .style, .attribute, .inherited, .adopted => false,
         };
         if (doc.reports_overflowed) return read_again;
+        if (reason == .adopted) {
+            const index = doc.tree.of(node) orelse {
+                // The boxes of what is in a `display: contents` one stand among
+                // others, and none says whose they are.
+                if (doc.tree.contents.contains(node.id)) self.overflow(doc);
+                return false;
+            };
+            // (A text's box is made anew each time.)
+            if (doc.tree.get(index).node_kind != .element) return false;
+        }
         if (doc.reading_contents and (reason == .style or reason == .inherited)) return false;
         const single = reason == .inserted or reason == .removed;
         // A child that makes no box changes nothing, and any other report says

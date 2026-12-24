@@ -620,7 +620,7 @@ fn tell(document: *Instance, base: *NodeBase, node: *Instance, reason: platform.
         // is connected.)
         .tree, .inserted, .removed => if (base.child_facts.leaf or base.node_type == NodeBase.DOCUMENT_NODE) return,
         .text => if (!base.child_facts.leaf) return,
-        .style, .attribute, .inherited => return,
+        .style, .attribute, .inherited, .adopted => return,
     }
     base.child_facts.layout_told = true;
 }
@@ -670,6 +670,13 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     if (!parent.child_facts.layout_told) return false;
     childChanged(parent, node, .removed);
     return true;
+}
+
+/// `node`, a root, went from `document_base`, which is laid out, to another document, with everything in it (`.adopted`).
+pub fn wentElsewhere(document_base: *NodeBase, node: *NodeBase) void {
+    const document = document_base.registeredInstance() orelse return;
+    const send = style_hooks.layoutChanged() orelse return;
+    _ = send(document, node.registeredInstance() orelse return, .adopted, null);
 }
 
 /// `changed` for a node the caller has as a NodeBase.
