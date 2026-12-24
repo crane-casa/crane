@@ -48,13 +48,33 @@ pub const BlockText = struct {
         unknown,
     };
 
+    /// The next thing of the block: a declaration as far as its `:`, or what `next` says of any other.
+    pub const Begun = union(enum) {
+        /// Its name, and where its value may begin.
+        declaration: struct { name: []const u8, value: usize },
+        rule,
+        at_rule,
+        end,
+        unknown,
+    };
+
     pub fn next(self: *BlockText) Item {
+        return switch (self.begin()) {
+            .declaration => |begun| self.finish(begun.name, begun.value),
+            .rule => .rule,
+            .at_rule => .at_rule,
+            .end => .end,
+            .unknown => .unknown,
+        };
+    }
+
+    pub inline fn begin(self: *BlockText) Begun {
         const text = self.text;
         while (true) {
             // White space and `;` between the things of a block are discarded, and comments everywhere. (In most sheets a `;` alone.)
             var start = self.at;
-            if (start < text.len and text[start] == ';') start += 1;
-            if (start >= text.len or marks[text[start]] != .name) start = afterSpace(text, start, true) orelse return .unknown;
+            while (start < text.len and (marks[text[start]] == .semicolon or marks[text[start]] == .space)) start += 1;
+            if (start < text.len and text[start] == '/') start = afterSpace(text, start, true) orelse return .unknown;
             self.at = start;
             if (start == text.len) return .unknown;
             switch (marks[text[start]]) {
@@ -66,7 +86,7 @@ pub const BlockText = struct {
                     if (tokenizer.startsPlainIdent(name)) {
                         while (at < text.len and marks[text[at]] == .space) at += 1;
                         if (at < text.len) switch (text[at]) {
-                            ':' => return self.declarationOf(name, at + 1),
+                            ':' => return .{ .declaration = .{ .name = name, .value = at + 1 } },
                             '/' => return .unknown,
                             else => {},
                         };
@@ -85,7 +105,25 @@ pub const BlockText = struct {
         }
     }
 
-    inline fn declarationOf(self: *BlockText, name: []const u8, from: usize) Item {
+    /// The value that begins at `from`, where it is one word, one number with its unit or one `#` colour and nothing else, as most are: found by the word's
+    /// own end. Null, and nothing is done, for any other.
+    pub inline fn oneWord(self: *BlockText, from: usize) ?[]const u8 {
+        const text = self.text;
+        var start = from;
+        while (start < text.len and marks[text[start]] == .space) start += 1;
+        if (start == text.len) return null;
+        var end = nameEnd(text, start + @intFromBool(text[start] == '#' or text[start] == '+'));
+        if (end < text.len and text[end] == '.') end = nameEnd(text, end + 1);
+        if (end < text.len and text[end] == '%') end += 1;
+        var at = end;
+        while (at < text.len and marks[text[at]] == .space) at += 1;
+        if (end == start or at == text.len or (text[at] != ';' and text[at] != '}')) return null;
+        self.at = at;
+        return text[start..end];
+    }
+
+    /// The declaration of `name` whose value may begin at `from`; a rule, `a:hover {`; or `unknown`.
+    pub inline fn finish(self: *BlockText, name: []const u8, from: usize) Item {
         const found = find(self.text, from, .value) orelse return .unknown;
         var value = withoutSpace(self.text, from, found.at);
         // `a:hover {` is a rule's. A block alone is a value, and a custom property's may have one beside others.

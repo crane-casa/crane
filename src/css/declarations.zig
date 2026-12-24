@@ -129,7 +129,7 @@ pub const DeclarationBlock = struct {
     /// directly (page descriptors, font faces, font requests, animation
     /// effect blocks) never writes an element's own block, the only blocks
     /// whose hash is read; Debug builds recompute every cached hash read.
-    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "addWritten", "moveTo", "moveOut", "setProperty", "setSupportedProperty", "setPlain", "setPlainText", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText", "setPlainCssText" };
+    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "addWritten", "addTexts", "moveTo", "moveOut", "setProperty", "setSupportedProperty", "setPlain", "setPlainText", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText", "setPlainCssText" };
 
     pub const Kind = packed struct(u8) {
         /// Anchor Position 1 §6.4 limits position-try descriptors at every
@@ -509,6 +509,41 @@ pub const DeclarationBlock = struct {
         const text = try rules.serializeComponentValues(options.allocator, written.value);
         defer options.allocator.free(text);
         return self.addParsed(options, std.ascii.lowerString(&lowered, name), text, written.important);
+    }
+
+    /// The declarations that stand in `inside` from where it is, up to the first thing that is none: what that is. (`addWritten` of each, and one whose value
+    /// is one word, number or colour - `top: 1px; margin: 0` -, as most are, goes from the text to its place.) `seen` as there.
+    pub fn addTexts(self: *DeclarationBlock, options: properties.ParseOptions, inside: *BlockText, seen: *Seen) Allocator.Error!enum { end, rule, at_rule, unknown } {
+        self.contentChanged();
+        while (true) {
+            const begun = switch (inside.begin()) {
+                .declaration => |begun| begun,
+                .end => return .end,
+                .rule => return .rule,
+                .at_rule => return .at_rule,
+                .unknown => return .unknown,
+            };
+            const written: BlockText.Declaration = if (inside.oneWord(begun.value)) |word| one: {
+                if (self.kind.context == .style) if (properties.lookup(begun.name)) |property| switch (property) {
+                    .longhand => |l| if (plain_values.readHere(l, word)) |value| {
+                        try self.put(l, .{ .value = value }, false, seen);
+                        continue;
+                    },
+                    .shorthand => |s| if (try plain_values.readSet(self.allocator, s, word)) |set| {
+                        defer set.release();
+                        try self.putSet(s, &set, false, seen);
+                        continue;
+                    },
+                };
+                break :one .{ .name = begun.name, .value = word, .important = false };
+            } else switch (inside.finish(begun.name, begun.value)) {
+                .declaration => |written| written,
+                .rule => return .rule,
+                .unknown => return .unknown,
+                .end, .at_rule => invariant.fail(@src(), "a declaration's value is no block's end"),
+            };
+            try self.addWritten(options, written, seen);
+        }
     }
 
     /// This block with its declarations in `room`, which is as long as they are many and good for as long as the block is (`initIn`). This one has

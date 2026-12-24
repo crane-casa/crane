@@ -159,3 +159,54 @@ test "whatever is put together, a sheet's text says of the resources in it what 
     // Most of them are said with no token made.
     try testing.expect(said > 5_000);
 }
+
+test "the declarations of a block read in one go are those that are read one by one, and those of its tokens" {
+    const DeclarationBlock = css.declarations.DeclarationBlock;
+    const names = [_][]const u8{ "color", "COLOR", "top", "left", "margin", "margin-top", "padding", "border", "border-top-color", "display", "opacity", "z-index", "background", "background-color", "width", "transform", "content", "transition", "font-family", "flex", "colour", "--x", "-webkit-transform", "all", "font", "border-radius" };
+    const values = [_][]const u8{ "red", "RED", "0", "1px", "-1.5em", ".5", "+3px", "50%", "1.25", "#fff", "#0af8", "auto", "none", "block", "inherit", "initial", "bold", "1px solid red", "0 auto", "1px 2px 3px 4px", "var(--y)", "rgba(1,2,3,.5)", "calc(1px + 2%)", "translate(1px)", "'a;b}'", "\"\"", "1px\\9", "url(a.png)", "x", "1x", "1.", ".", "#", "+", "-", "", "red blue", "10px/2" };
+    const ends = [_][]const u8{ ";", " ;", ";;", "; ", "\n;\n\t", " !important;", "!ie;", "/* c */;", ";/* c */" };
+    var random = std.Random.DefaultPrng.init(testing.random_seed);
+    const r = random.random();
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    const options: css.properties.ParseOptions = .{ .allocator = testing.allocator };
+    var whole: usize = 0;
+    for (0..4_000) |_| {
+        text.clearRetainingCapacity();
+        for (0..r.uintLessThan(usize, 7)) |_| {
+            try text.appendSlice(testing.allocator, names[r.uintLessThan(usize, names.len)]);
+            try text.appendSlice(testing.allocator, if (r.boolean()) ":" else " : ");
+            try text.appendSlice(testing.allocator, values[r.uintLessThan(usize, values.len)]);
+            try text.appendSlice(testing.allocator, ends[r.uintLessThan(usize, ends.len)]);
+        }
+        const tail = [_][]const u8{ "}", "}", "}", " }", "color:red}", "a:hover{", "@media", "", "\\" };
+        try text.appendSlice(testing.allocator, tail[r.uintLessThan(usize, tail.len)]);
+        errdefer std.debug.print("{f}\n", .{std.json.fmt(text.items, .{})});
+
+        var together: DeclarationBlock = .init(testing.allocator);
+        defer together.deinit();
+        var seen: DeclarationBlock.Seen = .empty;
+        var inside: BlockText = .{ .text = text.items };
+        const stop = try together.addTexts(options, &inside, &seen);
+
+        var single: DeclarationBlock = .init(testing.allocator);
+        defer single.deinit();
+        var beside: BlockText = .{ .text = text.items };
+        const last = while (true) switch (beside.next()) {
+            .declaration => |written| try single.addWritten(options, written, null),
+            else => |other| break other,
+        };
+        try testing.expectEqualStrings(@tagName(last), @tagName(stop));
+        try testing.expectEqual(beside.at, inside.at);
+        try testing.expectEqual(single.length(), together.length());
+        try testing.expect(together.interchangeable(&single));
+        try testing.expectEqual(single.kind, together.kind);
+        try testing.expectEqual(together.seenIn(), seen);
+        if (stop != .end) continue;
+        whole += 1;
+        var tokens = try DeclarationBlock.parse(options, text.items[0..inside.at]);
+        defer tokens.deinit();
+        try testing.expect(together.interchangeable(&tokens));
+    }
+    try testing.expect(whole > 1_000);
+}

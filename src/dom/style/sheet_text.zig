@@ -275,8 +275,7 @@ const Reader = struct {
         var found: ?Tokens.Item = null;
         defer if (found) |*item| item.free(self.tokens.parser.allocator);
         self.seen = .empty;
-        const more = while (true) switch (inside.next()) {
-            .declaration => |written| try self.declared.addWritten(options.parse, written, &self.seen),
+        const more = while (true) switch (try self.declared.addTexts(options.parse, &inside, &self.seen)) {
             .end => {
                 inside.at += 1;
                 break false;
@@ -330,8 +329,7 @@ const Reader = struct {
     fn declarationsAt(self: *Reader, options: *const css.properties.ParseOptions, from: usize) Allocator.Error!usize {
         var inside: BlockText = .{ .text = self.text, .at = from };
         self.seen = .empty;
-        while (true) switch (inside.next()) {
-            .declaration => |written| try self.declared.addWritten(options.*, written, &self.seen),
+        while (true) switch (try self.declared.addTexts(options.*, &inside, &self.seen)) {
             .end => return inside.at,
             .rule, .at_rule => invariant.fail(@src(), "a block with a rule in it is read with its sheet"),
             .unknown => {
