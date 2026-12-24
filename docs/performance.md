@@ -240,6 +240,7 @@ touched: both its sides run the harness of one tree.
 | `dom.build-tree` | a 1,000-node tree built with createElement/appendChild/createTextNode, attached and removed | |
 | `dom.insert-remove` | `removeChild` + `insertBefore` in a 100-item list | |
 | `dom.text-content` | reading a subtree's `textContent` and replacing a child's | |
+| `dom.text-typographic` | `p.textContent =` one of sixteen paragraphs of 300 characters with a curly quote or a dash in each sentence (GitHub #1065) | |
 | `dom.clone-node` | `cloneNode(true)` of a 1,000-node tree | |
 | `dom.insert-remove-used` | `dom.insert-remove` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, a style sheet has a `url()`, an observer watches another subtree, a `<use>` draws an icon (`workloads/used-page.html`, GitHub #653). A document keeps each of these facts for good and none is about the nodes that change, so the row's bar is the clean row's | |
 | `dom.text-content-used` | `dom.text-content` in that page | |

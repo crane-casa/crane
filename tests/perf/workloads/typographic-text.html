@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>DOM: texts with typographic quotes</title>
+<script src="../harness.js"></script>
+<body>
+<div id="host"></div>
+<script>
+// Paragraphs of 300 characters as people write them, with a curly apostrophe or a dash in each sentence: V8 keeps such a text in two bytes a
+// character, and it goes to the DOM as UTF-8 (GitHub #1065).
+perf.add('dom.text-typographic', {
+  ops: 20000,
+  setup() {
+    this.items = Array.from({ length: 16 }, () => document.createElement('p'));
+    document.getElementById('host').append(...this.items);
+    const long = 'It\u2019s a paragraph of a page \u2013 with a quote or a dash in each sentence. '.repeat(5);
+    // Whole strings, as a page's own are, each with an end of its own.
+    this.texts = Array.from({ length: 16 }, (_, i) => [...(long.slice(0, 299) + String.fromCharCode(97 + i))].join(''));
+  },
+  run(n) { const items = this.items, texts = this.texts; for (let i = 0; i < n; i++) items[i & 15].textContent = texts[(i + (i >> 4)) & 15]; this.sink = items[3].textContent.length; },
+  teardown() { document.getElementById('host').textContent = ''; },
+});
+</script>
