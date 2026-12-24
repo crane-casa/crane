@@ -15,7 +15,7 @@ fn open() !Fixture {
     var f = try Fixture.init();
     errdefer f.deinit();
     _, const body = try test_tree.page(&f.tree);
-    std.debug.assert(body == 3);
+    try testing.expectEqual(3, body);
     return f;
 }
 
