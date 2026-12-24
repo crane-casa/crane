@@ -416,12 +416,17 @@ test "node650: a realm that ends with young objects lets go of them, and a membe
     }
 }
 
-/// One agent on a thread of its own, with a realm that has no document, and nothing of another's.
+/// One agent on a thread of its own: a page that is navigated again and again, its frames, which come and go, and objects that one realm
+/// has of another. No realm has a document, and nothing is of another agent's.
 const Agent = struct {
     allocator: std.mem.Allocator,
     seed: u64,
     rounds: u32,
+    /// The page gets an isolated world, halfway: from then on every object of the Browser has all that stands beside one from the start.
+    worlds: bool = false,
     failure: ?anyerror = null,
+    /// How often each of these came about.
+    seen: struct { frames: u32 = 0, detached: u32 = 0, ended: u32 = 0, navigations: u32 = 0, shared: u32 = 0, worlds: u32 = 0 } = .{},
 
     const Host = struct {
         fn window(r: runtime.Context, _: runtime.JSValue, host: ?*anyopaque) ?*runtime.Instance {
@@ -438,7 +443,8 @@ const Agent = struct {
         };
     }
 
-    fn eval(self: *Agent, realm: runtime.Context, source: []const u8) !void {
+    /// `source`'s answer in `realm`. OWNED.
+    fn answerOf(self: *Agent, realm: runtime.Context, source: []const u8) ![]u8 {
         const Said = struct {
             count: usize = 0,
 
@@ -450,13 +456,156 @@ const Agent = struct {
         };
         var said: Said = .{};
         const answer = try engine.evaluateClassicScriptToString(realm, .{ .utf8 = source }, "", null, self.allocator, .{ .report = Said.report, .host = &said });
-        defer self.allocator.free(answer);
-        if (said.count != 0) return error.ScriptThrew;
-        if (!std.mem.eql(u8, "ok", answer)) {
-            std.debug.print("seed {d}: {s}\n", .{ self.seed, answer });
-            return error.WrongAnswer;
-        }
+        if (said.count == 0) return answer;
+        self.allocator.free(answer);
+        return error.ScriptThrew;
     }
+
+    fn eval(self: *Agent, realm: runtime.Context, source: []const u8) !void {
+        const answer = try self.answerOf(realm, source);
+        defer self.allocator.free(answer);
+        if (std.mem.eql(u8, "ok", answer)) return;
+        std.debug.print("seed {d}: {s}\n", .{ self.seed, answer });
+        return error.WrongAnswer;
+    }
+
+    /// The realms of the agent's one tab as they are now.
+    const Tab = struct {
+        owner: *Agent,
+        agent: *engine.Agent,
+        scope: *runtime.BrowserScope,
+        page: runtime.Context,
+        frames: [3]?runtime.Context = @splat(null),
+        /// Which frame an object of a frame is said to be from: never the same twice.
+        frame_ids: [3]u32 = @splat(0),
+        world: ?runtime.Context = null,
+
+        fn open(owner: *Agent, agent: *engine.Agent, scope: *runtime.BrowserScope) !Tab {
+            var tab: Tab = .{ .owner = owner, .agent = agent, .scope = scope, .page = undefined };
+            tab.page = try tab.windowRealm(null, .new_window_proxy);
+            errdefer tab.close();
+            try owner.eval(tab.page, the_walk);
+            return tab;
+        }
+
+        /// The page's end is that of all that ever was in the tab.
+        fn close(tab: *Tab) void {
+            engine.destroyWindowRealm(tab.page, .global_detached);
+        }
+
+        fn windowRealm(tab: *Tab, parent: ?runtime.Context, global_this: engine.GlobalThis) !runtime.Context {
+            return engine.createWindowRealm(&.{
+                .agent_cluster_cross_origin_isolated = true,
+                .agent = tab.agent,
+                .allocator = tab.owner.allocator,
+                .from_snapshot = false,
+                .timer = null,
+                .origin = "https://walk.test",
+                .browser_scope = tab.scope,
+                .parent = parent,
+                .create_global_object = Host.window,
+                .host = tab.owner,
+                .global_this = global_this,
+            });
+        }
+
+        /// One of the realms that a script may run in.
+        fn any(tab: *const Tab, random: std.Random) runtime.Context {
+            const which = random.uintLessThan(usize, tab.frames.len + 3);
+            if (which < tab.frames.len) if (tab.frames[which]) |frame| return frame;
+            if (which == tab.frames.len) if (tab.world) |world| return world;
+            return tab.page;
+        }
+
+        /// A frame comes, or one goes: with what script holds of it still, or whole, at once.
+        fn changeFrames(tab: *Tab, random: std.Random) !void {
+            const at = random.uintLessThan(usize, tab.frames.len);
+            const seen = &tab.owner.seen;
+            const gone = tab.frames[at] orelse {
+                const made = try tab.windowRealm(tab.page, .new_window_proxy);
+                tab.frames[at] = made;
+                seen.frames += 1;
+                tab.frame_ids[at] = seen.frames;
+                // (No listener is called in a frame that has no document.)
+                try tab.owner.eval(made, "globalThis.silent = true; 'ok'");
+                return tab.owner.eval(made, the_walk);
+            };
+            tab.frames[at] = null;
+            if (random.boolean()) {
+                seen.detached += 1;
+                return engine.destroyWindowRealm(gone, .navigable_destroyed);
+            }
+            seen.ended += 1;
+            engine.destroyWindowRealm(gone, .global_detached);
+            var source: [32]u8 = undefined;
+            try tab.owner.eval(tab.page, try std.fmt.bufPrint(&source, "gone({d})", .{tab.frame_ids[at]}));
+        }
+
+        const Given = struct {
+            value: *ffi.Value,
+            kind_and_number: []u8,
+
+            fn release(given: Given, owner: *Agent) void {
+                ffi.v8_Global_Dispose(given.value);
+                owner.allocator.free(given.kind_and_number);
+            }
+        };
+
+        /// One object of `from`'s, or null where the walk has none to give. The caller's to release.
+        fn give(tab: *Tab, from: runtime.Context, random: std.Random) !?Given {
+            var source: [32]u8 = undefined;
+            const what = try tab.owner.answerOf(from, try std.fmt.bufPrint(&source, "give({d})", .{random.int(u31)}));
+            errdefer tab.owner.allocator.free(what);
+            if (std.mem.eql(u8, what, "none")) {
+                tab.owner.allocator.free(what);
+                return null;
+            }
+            const given: Given = .{ .value = try page_mod.global(from, "given"), .kind_and_number = what };
+            errdefer ffi.v8_Global_Dispose(given.value);
+            try page_mod.dropGlobal(from, "given");
+            return given;
+        }
+
+        /// `to` keeps `given` (BORROWED), an object of the frame `id`, or 0 for one of the page.
+        fn take(tab: *Tab, to: runtime.Context, given: Given, id: u32) !void {
+            try page_mod.setGlobal(to, "given", given.value);
+            var source: [96]u8 = undefined;
+            try tab.owner.eval(to, try std.fmt.bufPrint(&source, "take({s}, {d})", .{ given.kind_and_number, id }));
+            tab.owner.seen.shared += 1;
+        }
+
+        /// The page gets an object of a frame, or a frame one of the page.
+        fn share(tab: *Tab, random: std.Random) !void {
+            const at = random.uintLessThan(usize, tab.frames.len);
+            const its = tab.frames[at] orelse return;
+            const inwards = random.boolean();
+            const given = (try tab.give(if (inwards) tab.page else its, random)) orelse return;
+            defer given.release(tab.owner);
+            try tab.take(if (inwards) its else tab.page, given, if (inwards) 0 else tab.frame_ids[at]);
+        }
+
+        /// A new page has the tab, and maybe an object of the old one, which lives for as long as that is held. Its frames go with it.
+        fn navigate(tab: *Tab, random: std.Random) !void {
+            const old = tab.page;
+            // (Before the new page has the global that a script finds the old one's names on.)
+            const given = if (random.boolean()) try tab.give(old, random) else null;
+            defer if (given) |one| one.release(tab.owner);
+            tab.page = try tab.windowRealm(null, .{ .window_proxy_of = old });
+            defer engine.destroyWindowRealm(old, .global_detached);
+            tab.frames = @splat(null);
+            tab.world = null;
+            tab.owner.seen.navigations += 1;
+            try tab.owner.eval(tab.page, the_walk);
+            if (given) |one| try tab.take(tab.page, one, 0);
+        }
+
+        fn makeWorld(tab: *Tab) !void {
+            if (tab.world != null) return;
+            tab.world = try engine.createWorldRealm(tab.page, &.{ .world = 1, .name = "the walk's" });
+            tab.owner.seen.worlds += 1;
+            try tab.owner.eval(tab.world.?, the_walk);
+        }
+    };
 
     fn steps(self: *Agent) !void {
         var scope = runtime.BrowserScope.init(self.allocator);
@@ -466,69 +615,91 @@ const Agent = struct {
         const agent = try engine.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &no_hooks, .host = null, .deferred_teardown = &queue, .allocator = self.allocator });
         defer engine.destroyAgent(agent);
         const isolate: *ffi.Isolate = @ptrCast(@alignCast(agent));
-        const realm = try engine.createWindowRealm(&.{
-            .agent_cluster_cross_origin_isolated = true,
-            .agent = agent,
-            .allocator = self.allocator,
-            .from_snapshot = false,
-            .timer = null,
-            .origin = "https://walk.test",
-            .browser_scope = &scope,
-            .create_global_object = Host.window,
-            .host = self,
-        });
-        defer engine.destroyWindowRealm(realm, .global_detached);
-        try self.eval(realm, the_walk);
-        var random = std.Random.DefaultPrng.init(self.seed);
+        var tab = try Tab.open(self, agent, &scope);
+        defer tab.close();
+        var generator = std.Random.DefaultPrng.init(self.seed);
+        const random = generator.random();
         for (0..self.rounds) |round| {
+            errdefer std.debug.print("seed {d}, round {d}\n", .{ self.seed, round });
             var source: [64]u8 = undefined;
-            try self.eval(realm, try std.fmt.bufPrint(&source, "walk({d}, 160)", .{random.random().int(u31)}));
-            switch (random.random().uintLessThan(u8, 10)) {
-                0...4 => ffi.v8_test_Isolate_MinorGC(isolate, random.random().intRangeAtMost(u32, 1, 3)),
+            try self.eval(tab.any(random), try std.fmt.bufPrint(&source, "walk({d}, 160)", .{random.int(u31)}));
+            switch (random.uintLessThan(u8, 16)) {
+                0...3 => try tab.changeFrames(random),
+                4...7 => try tab.share(random),
+                8 => try tab.navigate(random),
+                9, 10 => if (self.worlds and round > self.rounds / 2) try tab.makeWorld(),
+                else => {},
+            }
+            switch (random.uintLessThan(u8, 10)) {
+                0...4 => ffi.v8_test_Isolate_MinorGC(isolate, random.intRangeAtMost(u32, 1, 3)),
                 5 => ffi.v8_test_Isolate_CollectWithoutDrain(isolate),
                 6 => _ = ffi.v8_test_Isolate_StartIncrementalMarking(isolate),
                 else => {},
             }
-            if (random.random().boolean()) _ = ffi.v8_Isolate_RunQueuedFinalizers(isolate);
-            errdefer std.debug.print("seed {d}, round {d}\n", .{ self.seed, round });
+            if (random.boolean()) _ = ffi.v8_Isolate_RunQueuedFinalizers(isolate);
+            if (random.boolean()) _ = queue.runSlice(DeferredTeardown.slice_budget);
         }
-        // The last one's objects are young when the realm ends.
+        // The last ones' objects are young when their realms end.
     }
 
-    /// `walk(seed, steps)`: a page's worth of objects of a dozen kinds, each with what is to be true of it.
+    /// `walk(seed, steps)`: a page's worth of objects of a dozen kinds, each with what is to be true of it. `give` has one of them ready for
+    /// another realm as `given`, which that one's `take` keeps; `gone` lets go of those of a frame that has ended, which answer nothing.
     const the_walk =
         \\(() => {
         \\  const same = (a, b, what) => { if (!Object.is(a, b)) throw new Error(`${what}: ${String(a)} is not ${String(b)}`); };
+        \\  const reads = (type, name) => { const get = Object.getOwnPropertyDescriptor(type.prototype, name).get; return (o) => get.call(o); };
         \\  const kinds = [
-        \\    { make: (n) => new Event('t' + n, { cancelable: n % 2 === 0 }), check: (o, n) => { same(o.type, 't' + n, 'type'); same(o.cancelable, n % 2 === 0, 'cancelable'); } },
-        \\    { make: (n) => new CustomEvent('c' + n, { detail: { n } }), check: (o, n) => { same(o.type, 'c' + n, 'type'); same(o.detail.n, n, 'detail'); } },
-        \\    { make: (n) => { const t = new EventTarget(); t.heard = 0; t.addEventListener('e', (e) => { t.heard += n; same(e.target, t, 'target'); }); return t; }, check: (o, n) => { const had = o.heard; o.dispatchEvent(new Event('e')); same(o.heard, had + n, 'heard'); } },
-        \\    { make: (n) => { const f = new FormData(); f.append('n', String(n)); return f; }, check: (o, n) => same(o.get('n'), String(n), 'a form') },
-        \\    { make: (n) => new Headers({ n: String(n) }), check: (o, n) => same(o.get('n'), String(n), 'headers') },
-        \\    { make: (n) => new URLSearchParams('n=' + n), check: (o, n) => same(o.get('n'), String(n), 'params') },
-        \\    { make: (n) => new URL('https://walk.test/?n=' + n), check: (o, n) => { same(o.searchParams, o.searchParams, 'searchParams'); same(o.searchParams.get('n'), String(n), 'a URL'); } },
-        \\    { make: (n) => { const c = new AbortController(); if (n % 3 === 0) c.kept = c.signal; if (n % 5 === 0) c.abort(n); return c; }, check: (o, n) => { same(o.signal.aborted, n % 5 === 0, 'aborted'); if (n % 5 === 0) same(o.signal.reason, n, 'reason'); if (n % 3 === 0) same(o.kept, o.signal, 'signal'); } },
+        \\    { make: (n) => new Event('t' + n, { cancelable: n % 2 === 0 }), check: (o, n) => { same(o.type, 't' + n, 'type'); same(o.cancelable, n % 2 === 0, 'cancelable'); }, ask: reads(Event, 'type') },
+        \\    { make: (n) => new CustomEvent('c' + n, { detail: { n } }), check: (o, n) => { same(o.type, 'c' + n, 'type'); same(o.detail.n, n, 'detail'); }, ask: reads(CustomEvent, 'detail') },
+        \\    { make: (n) => { const f = new FormData(); f.append('n', String(n)); return f; }, check: (o, n) => same(o.get('n'), String(n), 'a form'), ask: (o) => FormData.prototype.get.call(o, 'n') },
+        \\    { make: (n) => new Headers({ n: String(n) }), check: (o, n) => same(o.get('n'), String(n), 'headers'), ask: (o) => Headers.prototype.get.call(o, 'n') },
+        \\    { make: (n) => new URLSearchParams('n=' + n), check: (o, n) => same(o.get('n'), String(n), 'params'), ask: (o) => URLSearchParams.prototype.get.call(o, 'n') },
+        \\    { make: (n) => new URL('https://walk.test/?n=' + n), check: (o, n) => { same(o.searchParams, o.searchParams, 'searchParams'); same(o.searchParams.get('n'), String(n), 'a URL'); }, ask: reads(URL, 'href') },
+        \\    { make: (n) => { const c = new AbortController(); if (n % 3 === 0) c.kept = c.signal; if (n % 5 === 0) c.abort(n); return c; }, check: (o, n) => { same(o.signal.aborted, n % 5 === 0, 'aborted'); if (n % 5 === 0) same(o.signal.reason, n, 'reason'); if (n % 3 === 0) same(o.kept, o.signal, 'signal'); }, ask: reads(AbortController, 'signal') },
+        \\    { make: (n) => { const d = new DataTransfer(); if (n % 3) d.items.add('n' + n, 'text/plain'); if (n % 2) d.kept = d.files; return d; }, check: (o, n) => { same(o.getData('text'), n % 3 ? 'n' + n : '', 'a transfer'); same(o.items, o.items, 'items'); if (n % 2) same(o.kept, o.files, 'files'); }, ask: reads(DataTransfer, 'items') },
+        \\    { make: (n) => new TextDecoder(n % 2 ? 'utf-8' : 'utf-16le'), check: (o, n) => same(o.encoding, n % 2 ? 'utf-8' : 'utf-16le', 'encoding'), ask: reads(TextDecoder, 'encoding') },
+        \\    { make: (n) => new MouseEvent('m', { clientX: n }), check: (o, n) => same(o.clientX, n, 'clientX'), ask: reads(MouseEvent, 'clientX') },
+        \\    // Its numbers are in the object: it answers as long as it is there.
         \\    { make: (n) => new DOMMatrix([n, 0, 0, 1, 0, n + 1]), check: (o, n) => { same(o.a, n, 'a'); same(o.f, n + 1, 'f'); } },
-        \\    { make: (n) => new TextDecoder(n % 2 ? 'utf-8' : 'utf-16le'), check: (o, n) => same(o.encoding, n % 2 ? 'utf-8' : 'utf-16le', 'encoding') },
-        \\    { make: (n) => new MouseEvent('m', { clientX: n }), check: (o, n) => same(o.clientX, n, 'clientX') },
-        \\    { make: (n) => class extends EventTarget { n = n; }, check: (o, n) => { const t = new o(); same(t.n, n, 'an heir'); t.dispatchEvent(new Event('x')); } },
+        \\    // These call what their own realm's script gave them, which is over with their frame: they stay where they are.
+        \\    { stays: true, make: (n) => { const t = new EventTarget(); t.heard = 0; t.addEventListener('e', (e) => { t.heard += n; same(e.target, t, 'target'); }); return t; }, check: (o, n) => { const had = o.heard; o.dispatchEvent(new Event('e')); same(o.heard, globalThis.silent ? 0 : had + n, 'heard'); } },
+        \\    { stays: true, make: (n) => class extends EventTarget { n = n; }, check: (o, n) => { const t = new o(); same(t.n, n, 'an heir'); t.dispatchEvent(new Event('x')); } },
         \\  ];
         \\  const slots = new Array(96).fill(null); const ages = new WeakMap();
+        \\  let s = 0; const upTo = (n) => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return (s >>> 8) % n; };
+        \\  const check = (slot) => { slot.kind.check(slot.o, slot.n); same(ages.get(slot.o), slot.n, 'a WeakMap'); };
         \\  globalThis.walk = (seed, steps) => {
-        \\    let s = seed >>> 0; const upTo = (n) => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return (s >>> 8) % n; };
+        \\    s = seed >>> 0;
         \\    for (let i = 0; i < steps; i++) {
         \\      const at = upTo(slots.length), slot = slots[at], n = upTo(100000);
         \\      switch (upTo(9)) {
         \\        case 0: case 1: case 2: { const kind = kinds[upTo(kinds.length)], o = kind.make(n); slots[at] = { kind, n, o }; ages.set(o, n); break; }
         \\        case 3: slots[at] = null; break;
         \\        case 4: for (let j = upTo(12); j >= 0; j--) kinds[upTo(kinds.length)].make(j); break;
-        \\        case 5: if (slot) { slot.kind.check(slot.o, slot.n); same(ages.get(slot.o), slot.n, 'a WeakMap'); } break;
+        \\        case 5: if (slot) check(slot); break;
         \\        case 6: if (slot && typeof slot.o === 'object') { slot.o['p' + upTo(4)] = slot; if (upTo(4) === 0) Object.setPrototypeOf(slot.o, Object.create(Object.getPrototypeOf(slot.o))); } break;
         \\        case 7: { let garbage = []; for (let j = upTo(400); j >= 0; j--) garbage.push({ j, a: [j] }); break; }
         \\        case 8: { const other = slots[upTo(slots.length)]; if (slot && other) slot.other = other; break; }
         \\      }
         \\    }
-        \\    for (const slot of slots) if (slot) { slot.kind.check(slot.o, slot.n); same(ages.get(slot.o), slot.n, 'a WeakMap'); }
+        \\    for (const slot of slots) if (slot) check(slot);
+        \\    return 'ok';
+        \\  };
+        \\  globalThis.give = (seed) => {
+        \\    s = seed >>> 0; const mine = slots.filter((slot) => slot && !slot.kind.stays && slot.from === undefined);
+        \\    if (!mine.length) return 'none';
+        \\    const slot = mine[upTo(mine.length)]; globalThis.given = slot.o; return kinds.indexOf(slot.kind) + ', ' + slot.n;
+        \\  };
+        \\  globalThis.take = (kind, n, from) => {
+        \\    const slot = slots[(kind * 31 + n) % slots.length] = { kind: kinds[kind], n, o: given, from }; globalThis.given = undefined; ages.set(slot.o, n); check(slot); return 'ok';
+        \\  };
+        \\  globalThis.gone = (from) => {
+        \\    slots.forEach((slot, at) => {
+        \\      if (!slot || slot.from !== from) return;
+        \\      slots[at] = null; let answered = !!slot.kind.ask;
+        \\      if (answered) try { slot.kind.ask(slot.o); } catch (e) { if (e.name !== 'TypeError') throw e; answered = false; }
+        \\      if (answered) throw new Error(`an object of a frame that has ended answered: kind ${kinds.indexOf(slot.kind)}`);
+        \\    });
         \\    return 'ok';
         \\  };
         \\  return 'ok';
@@ -536,7 +707,7 @@ const Agent = struct {
     ;
 };
 
-test "node650: a walk of thousands of steps makes, keeps, drops and changes young objects through young and full collections, in three agents at once" {
+test "node650: a walk of thousands of steps makes, keeps, drops and changes young objects through young and full collections, frames that come and go, navigations and an isolated world, in three agents at once" {
     test_process.start();
     interfaces.process_hooks.startHooksForTest();
     var allocators: [3]poisoning.DebugAllocator(.{}) = @splat(.init);
@@ -544,7 +715,7 @@ test "node650: a walk of thousands of steps makes, keeps, drops and changes youn
     var threads: [allocators.len]std.Thread = undefined;
     const seed = testing.random_seed;
     errdefer std.debug.print("the test's seed: {d}\n", .{seed});
-    for (&agents, &allocators, 0..) |*agent, *allocator, i| agent.* = .{ .allocator = allocator.allocator(), .seed = @as(u64, seed) +% i * 7919, .rounds = 40 };
+    for (&agents, &allocators, 0..) |*agent, *allocator, i| agent.* = .{ .allocator = allocator.allocator(), .seed = @as(u64, seed) +% i * 7919, .rounds = 80, .worlds = i == 0 };
     for (&threads, &agents) |*thread, *agent| thread.* = try std.Thread.spawn(.{ .stack_size = 16 * 1024 * 1024 }, Agent.run, .{agent});
     for (threads) |thread| thread.join();
     for (agents) |agent| if (agent.failure) |err| return err;
