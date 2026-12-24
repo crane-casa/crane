@@ -125,6 +125,27 @@ test "evt657 r37: what is left of a collection's dead when the next one's begin 
     };
 }
 
+test "evt657 r37: slices that leave a page's storage nothing leave the count of what it made" {
+    var page: Page(Node) = undefined;
+    try page.start(heap.Config.production);
+    var ended = false;
+    defer if (!ended) page.end() catch {};
+    var busy: Node.Storage.Busy = .{};
+    page.storage.busy = &busy;
+    var made: [many]*runtime.Instance = undefined;
+    // The dead of a collection before end a few at a time while the page makes these, and none was the page's.
+    for (0..4) |quarter| {
+        _ = try page.make(made[quarter * many / 4 ..][0 .. many / 4]);
+        busy.openMore();
+        if (quarter < 3) busy.closeForNow() else busy.close();
+    }
+    // The next collection finds all of them dead: as many stay as it made.
+    busy.openFor(many, many);
+    try testing.expectEqual(@as(usize, many), page.endThem(&made));
+    ended = true;
+    try page.end();
+}
+
 test "evt657 r37: what a page did not take of the dead before goes back to the heap, whatever came with them" {
     inline for (.{ Node, Object }) |Kind| {
         var page: Page(Kind) = undefined;
