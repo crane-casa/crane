@@ -78,6 +78,8 @@ pub const Pending = struct {
     /// CSSOM View §13.2 step 1: scrolling boxes whose scroll completed since
     /// the last scroll steps ran (emit `scrollend` at step 1).
     completed: std.ArrayListUnmanaged(CompletedBox) = .empty,
+    /// How many scrolls there have been (`count`).
+    scrolls: u64 = 0,
 
     pub fn init(allocator: Allocator) Pending {
         return .{ .allocator = allocator };
@@ -124,6 +126,7 @@ pub fn queueViewportScroll(document: *Instance) void {
     const scope = runtime.BrowserScope.ofInstance(document);
     const state = scope.of(Pending) catch return;
     const doc_link = same_object.Link.to(document);
+    state.scrolls +%= 1;
     // Steps 3–4: deduplicated append of (doc, "scroll").
     state.appendEventUnique(doc_link, .document, .scroll);
     // Instant viewport scroll completes immediately: record for step 1's
@@ -140,9 +143,16 @@ pub fn queueTargetScroll(document: *Instance, target: *Instance, completed: bool
     const state = scope.of(Pending) catch return;
     const doc_link = same_object.Link.to(document);
     const target_ref: Target = if (target == document) .document else .{ .other = same_object.Link.to(target) };
+    state.scrolls +%= 1;
     state.appendEventUnique(doc_link, target_ref, .scroll);
     if (completed) state.appendCompletedUnique(doc_link, target_ref);
     update_the_rendering.requestFrame(document);
+}
+
+/// How many times something has scrolled in the pages of `document`'s Browser:
+/// a number that is another one after a scroll.
+pub fn count(document: *Instance) u64 {
+    return (runtime.BrowserScope.ofInstance(document).existing(Pending) orelse return 0).scrolls;
 }
 
 /// Read-only: whether `document` has any pending scroll or scrollend events.

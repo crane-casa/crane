@@ -50,6 +50,8 @@ pub const Implementation = struct {
     get_all: *const fn (document: *runtime.Instance) [3]?*runtime.Instance,
     /// Not Document's: what the layout of a document hears of (`install`).
     moved: ?*const fn (document: *runtime.Instance, state: State, was: ?*runtime.Instance, is: ?*runtime.Instance) void = null,
+    /// Nor this: what the pointer over `from` hears of its leaving the page, where `to` was around it.
+    passed_on: ?*const fn (document: *runtime.Instance, from: *runtime.Instance, to: ?*runtime.Instance) void = null,
 };
 
 // process-wide: immutable function pointers Document installs once at process start (crane.Process); they read only the document they are given, so one serves every Browser and thread
@@ -60,6 +62,7 @@ pub fn install(impl: Implementation) void {
     var whole = impl;
     // A pointer, since the tests below are linked without the style engine.
     whole.moved = &@import("style/designations.zig").pointed;
+    whole.passed_on = &@import("html").still_pointer.passedOn;
     implementation.install(whole);
 }
 
@@ -130,7 +133,9 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
         const element = maybe orelse continue;
         const designated = instance_bridge.getNodeBase(element) orelse continue;
         if (!isShadowIncludingInclusiveDescendant(designated, node)) continue;
-        set(document, state, successor(parent));
+        const next = successor(parent);
+        if (state == .hovered) if (impl.passed_on) |tell| tell(document, element, next);
+        set(document, state, next);
         acted = true;
     }
     if (@import("pointer_capture.zig").removingSteps(document, node)) acted = true;
@@ -161,7 +166,9 @@ pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     const element = impl.get(document, .hovered) orelse return false;
     const designated = instance_bridge.getNodeBase(element) orelse return false;
     if (!isShadowIncludingInclusiveDescendant(designated, node)) return false;
-    set(document, .hovered, successor(parent));
+    const next = successor(parent);
+    if (impl.passed_on) |tell| tell(document, element, next);
+    set(document, .hovered, next);
     return true;
 }
 

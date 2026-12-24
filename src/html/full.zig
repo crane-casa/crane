@@ -329,6 +329,8 @@ pub const pseudo_classes = @import("pseudo_classes.zig");
 /// actions (UI Events, Pointer Events, Input Events).
 pub const user_input = @import("user_input.zig");
 pub const pointer_point = @import("pointer_point.zig");
+/// What a page hears when it moves under a mouse that stands still.
+pub const still_pointer = @import("still_pointer.zig");
 /// What a press in a field selects.
 pub const field_press = @import("field_press.zig");
 /// ... and one on the text of a page.

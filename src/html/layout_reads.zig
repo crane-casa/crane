@@ -252,6 +252,20 @@ fn currentLayout(document: *runtime.Instance) u32 {
     }
 }
 
+/// Which layouts say now what is at a point of the page around every frame, where that is in `document`, and how far
+/// their pages are scrolled: a number that is another one when one of them is. 0 where one of the layouts is due.
+pub fn boxesAround(document: *runtime.Instance) u64 {
+    var number: u64 = dom.scroll_events.count(document);
+    var at = document;
+    while (true) {
+        const layout = currentLayout(at);
+        if (layout == 0) return 0;
+        number = number *% 0x9e37_79b9_7f4a_7c15 +% layout;
+        const container = @import("focus.zig").containerOf(at) orelse return @max(number, 1);
+        at = (interfaces.Node.get_ownerDocument(container) catch null) orelse return 0;
+    }
+}
+
 /// Tell the platform's layout that `element`'s box changed with nothing
 /// in the DOM or the style moving (protocol 6.9 invalidateLayout): an
 /// image's natural size arriving, an object deciding what it represents.

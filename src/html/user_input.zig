@@ -55,6 +55,7 @@ const user_scroll = @import("user_scroll.zig");
 const field_caret = @import("field_caret.zig");
 const field_press = @import("field_press.zig");
 const page_press = @import("page_press.zig");
+const still_pointer = @import("still_pointer.zig");
 const range_control = @import("forms/range_control.zig");
 const date_parts = @import("forms/date_parts.zig");
 const undo = @import("execcommand/undo.zig");
@@ -693,6 +694,17 @@ pub const Pointer = struct {
     /// event (Pointer Lock 2: "movementX/Y must be zero for all mouse events
     /// except mousemove and pointermove").
     movement: [2]f64 = .{ 0, 0 },
+    /// It is where its embedder put it until it is `pointerGone`, which the
+    /// embedder says: a page that moves under it hears of what comes there
+    /// (still_pointer.zig).
+    stays: bool = false,
+    /// The list of such pointers that it is in, BORROWED.
+    standing: ?*still_pointer.Standing = null,
+    /// Which layouts and scroll positions `hit` was found in.
+    found_in: u64 = 0,
+    /// Pointer Events 4, 3.1.3 "needsOverEvent": the element that it was over
+    /// has left the page, and `hit` is what was around that.
+    needs_over: bool = false,
     /// HTML 6.11.5: the node a primary press that was not canceled went down
     /// on - what a move past the drag threshold may begin to drag - and the
     /// drag-and-drop operation in progress, OWNED (html/drag_and_drop.zig).
@@ -816,6 +828,27 @@ pub const Pointer = struct {
     pub fn placeOver(self: *Pointer, target: *Instance) void {
         var buffer: [frame_depth]*Instance = undefined;
         self.setOver(elementsAround(target, &buffer));
+    }
+
+    /// Whether `document` is a page that it is over: the innermost one, or one around that.
+    pub fn isOverPage(self: *const Pointer, document: *Instance) bool {
+        if (self.hit_document) |weak| if (weak.get() == document) return true;
+        for (self.around[0..self.around_count]) |weak| if (nodeDocument(weak.get() orelse continue) == document) return true;
+        return false;
+    }
+
+    /// `from` leaves its page, and `to` was around it.
+    pub fn loses(self: *Pointer, from: *Instance, to: *Instance) void {
+        const frame = for (self.around[0..self.around_count], 0..) |weak, i| {
+            if (weak.get() == from) break i;
+        } else null;
+        if (frame) |i| {
+            // It is in that frame, which goes with every page there.
+            self.around_count = @intCast(i);
+            self.hit_document = Weak.of(nodeDocument(to) orelse return);
+        } else if ((self.hit orelse return).get() != from) return;
+        self.hit = Weak.of(to);
+        self.needs_over = true;
     }
 
     fn setOver(self: *Pointer, elements: []const *Instance) void {
@@ -1069,20 +1102,27 @@ fn moveOver(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
     // already, and enters the one that it is over now from nowhere.
     const resumes = pointer.stream_ended;
     pointer.stream_ended = false;
-    for (new, 0..) |element, i| if (i >= same or old[i] != element or resumes) {
+    // What it was over there has left the page, and `old` has what was around it:
+    // that heard of no over, and hears of no out.
+    const lost = pointer.needs_over;
+    pointer.needs_over = false;
+    for (new, 0..) |element, i| if (i >= same or old[i] != element or resumes or lost) {
         if (nodeDocument(element)) |document| dom.pointer_states.set(document, .hovered, element);
     };
     pointer.setOver(new);
-    if (resumes) firePointerBoundaries(pointer, null, target, modifiers);
+    still_pointer.placed(pointer, target);
+    if (resumes) firePointerBoundaries(pointer, null, target, modifiers, false);
     var i = old.len;
     while (i > same) {
         i -= 1;
-        fireBoundaries(pointer, old[i], null, modifiers, resumes and i + 1 == old.len);
+        const is_innermost = i + 1 == old.len;
+        fireBoundaries(pointer, old[i], null, modifiers, resumes and is_innermost, lost and is_innermost);
     }
     // Of the pages that it stays in, the innermost alone can have it over
     // another element: in the others it is over the same frame.
-    if (same != 0 and old[same - 1] != new[same - 1]) fireBoundaries(pointer, old[same - 1], new[same - 1], modifiers, resumes);
-    for (new[same..], same + 1..) |element, count| fireBoundaries(pointer, null, element, modifiers, resumes and count == new.len);
+    const lost_here = lost and same == old.len;
+    if (same != 0 and (old[same - 1] != new[same - 1] or lost_here)) fireBoundaries(pointer, old[same - 1], new[same - 1], modifiers, resumes, lost_here);
+    for (new[same..], same + 1..) |element, count| fireBoundaries(pointer, null, element, modifiers, resumes and count == new.len, false);
 }
 
 /// How deep frames go here, as in `focus.topLevelDocumentOf`.
@@ -1104,10 +1144,11 @@ fn elementsAround(target: *Instance, buffer: *[frame_depth]*Instance) []*Instanc
 
 /// The boundary events of one page whose element under the pointer was `old`
 /// and is `new` (null: the pointer comes into the page, or goes out of it): the
-/// pointer's, unless it was told of those (`mouse_only`), then the mouse's.
-fn fireBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, mouse_only: bool) void {
-    if (!mouse_only) firePointerBoundaries(pointer, old, new, modifiers);
-    if (!pointer.compatibility_suppressed) fireMouseBoundaries(pointer, old, new, modifiers);
+/// pointer's, unless it was told of those (`mouse_only`), then the mouse's. With
+/// `lost` the pointer was over something in `old` that has left the page.
+fn fireBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, mouse_only: bool, lost: bool) void {
+    if (!mouse_only) firePointerBoundaries(pointer, old, new, modifiers, lost);
+    if (!pointer.compatibility_suppressed) fireMouseBoundaries(pointer, old, new, modifiers, lost);
 }
 
 /// Out and leave at the old element, innermost first, over and enter at the new,
@@ -1137,11 +1178,11 @@ const Boundaries = struct {
     }
 };
 
-fn firePointerBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers) void {
+fn firePointerBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, lost: bool) void {
     var way: Boundaries = .{ .old_len = 0, .new_len = 0 };
     way.between(old, new);
     if (old) |element| {
-        _ = firePointerEvent(element, "pointerout", pointer, modifiers, -1, 0, new);
+        if (!lost) _ = firePointerEvent(element, "pointerout", pointer, modifiers, -1, 0, new);
         for (way.left()) |each| _ = firePointerEvent(each, "pointerleave", pointer, modifiers, -1, 0, new);
     }
     if (new) |element| {
@@ -1151,11 +1192,11 @@ fn firePointerBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, mo
     }
 }
 
-fn fireMouseBoundaries(pointer: *const Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers) void {
+fn fireMouseBoundaries(pointer: *const Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, lost: bool) void {
     var way: Boundaries = .{ .old_len = 0, .new_len = 0 };
     way.between(old, new);
     if (old) |element| {
-        _ = fireMouseEvent(element, "mouseout", modifiers, 0, pointer, 0, new);
+        if (!lost) _ = fireMouseEvent(element, "mouseout", modifiers, 0, pointer, 0, new);
         for (way.left()) |each| _ = fireMouseEvent(each, "mouseleave", modifiers, 0, pointer, 0, new);
     }
     if (new) |element| {
@@ -1185,6 +1226,13 @@ pub fn pointerFound(pointer: *Pointer, hit: *Instance, modifiers: Modifiers) voi
     const task = beginInputTask(hit);
     defer dom.script_timing.endInputTask(task);
     pointerMoveSteps(pointer, hit, modifiers, .found);
+}
+
+/// `hit` is under `pointer`, which did not move: the page did
+/// (still_pointer.zig).
+pub fn pointerIsOver(pointer: *Pointer, hit: *Instance) void {
+    if (pointer.currentTarget() == hit and !pointer.needs_over) return still_pointer.placed(pointer, hit);
+    pointerMoveSteps(pointer, hit, .{}, .found);
 }
 
 fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, comptime how: enum { moved, found }) void {
@@ -1896,6 +1944,7 @@ fn implicitlyReleaseCapture(pointer: *Pointer, target: *Instance, modifiers: Mod
 /// session): it is no active pointer of the traversable it was acting on
 /// any more, and holds no capture there. No event fires.
 pub fn pointerGone(pointer: *Pointer) void {
+    still_pointer.gone(pointer);
     // A drag in progress ends with its device, without events.
     drag_and_drop.abandon(pointer);
     pointer.drag_press = null;
