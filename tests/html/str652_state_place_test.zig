@@ -37,7 +37,7 @@ const body =
     \\<div id=under></div><div id=away class=row style="top: 200px">away</div><div id=pop popover style="inset: auto; left: 0; top: 230px">pop <i id=inner>inner</i></div>
 ;
 
-const Action = enum { hover_button, hover_label, hover_away, press_button, let_go, focus_field, blur, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
+const Action = enum { hover_button, hover_label, hover_away, press_button, press_label, remove_label, let_go, focus_field, blur, target, no_target, key, press_field, show, hide, hover_inner, focus_inner };
 
 const Hand = struct {
     page: helpers.Page,
@@ -58,6 +58,11 @@ const Hand = struct {
                 try self.over("button");
                 user_input.pointerDown(&self.mouse, 0, .{});
             },
+            .press_label => {
+                try self.over("label");
+                user_input.pointerDown(&self.mouse, 0, .{});
+            },
+            .remove_label => try self.page.run("label.remove()"),
             .press_field => {
                 try self.over("field");
                 user_input.pointerDown(&self.mouse, 0, .{});
@@ -117,6 +122,11 @@ test "what a hover shows is at its place at once, and gone at once, however the 
 test "the states that go with a hover show their boxes: a press's, and a label's at its control" {
     try inPages(&.{ "#button:active ~ #sub", "#outer:active #sub" }, &.{ .{ .hover_button, false }, .{ .press_button, true }, .{ .let_go, false }, .{ .press_button, true }, .{ .let_go, false } });
     try inPages(&.{"#check:hover ~ #sub"}, &.{ .{ .hover_label, true }, .{ .hover_button, false }, .{ .hover_label, true }, .{ .hover_away, false } });
+}
+
+test "a label that leaves the page takes the hover and the press from its control" {
+    try inPages(&.{"#check:hover ~ #sub"}, &.{ .{ .hover_label, true }, .{ .remove_label, false }, .{ .hover_away, false } });
+    try inPages(&.{"#check:active ~ #sub"}, &.{ .{ .press_label, true }, .{ .remove_label, false }, .{ .let_go, false } });
 }
 
 test "what the focus shows is at its place at once" {
