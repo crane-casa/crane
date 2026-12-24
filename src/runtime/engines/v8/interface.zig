@@ -6198,7 +6198,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // The names, when there is an index to list them behind (with
             // none, no supported name either: each names an indexed one).
             var names: VisibleNames = if (comptime lists_names_behind_indices)
-                (if (length > 0) VisibleNames.of(instance, info, isolate) else .{})
+                (if (length > 0) VisibleNames.of(instance, info, isolate, @intCast(length)) else .{})
             else
                 .{};
             defer names.deinit();
@@ -6824,6 +6824,17 @@ pub fn V8Interface(comptime Interface: type) type {
 
             fn of(self: *IndexName, index: u32) []const u8 {
                 return std.fmt.bufPrint(&self.buffer, "{d}", .{index}) catch |err| invariant.unexpected(err, @src());
+            }
+
+            /// The array index (ES 6.1.7) that `text` is the name of; null for another name.
+            fn parse(text: []const u8) ?u32 {
+                if (text.len == 0 or text.len > 10 or (text[0] == '0' and text.len > 1)) return null;
+                var index: u64 = 0;
+                for (text) |c| {
+                    if (!std.ascii.isDigit(c)) return null;
+                    index = index * 10 + (c - '0');
+                }
+                return if (index < std.math.maxInt(u32)) @intCast(index) else null;
             }
         };
 
@@ -7721,7 +7732,12 @@ pub fn V8Interface(comptime Interface: type) type {
                 if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.listed_names.end();
             }
 
-            var names = VisibleNames.of(instance, info, isolate);
+            // A name that is an array index is listed there or nowhere: V8 has
+            // it as a number then, and a string here would be another key
+            // (GitHub #966). One past the indices is no property of O's
+            // (LegacyPlatformObjectGetOwnProperty step 1.3), so nothing is
+            // missing where V8 asks here alone: it wants enumerable keys then.
+            var names = VisibleNames.of(instance, info, isolate, if (comptime lists_names_behind_indices) std.math.maxInt(u32) else 0);
             defer names.deinit();
             const result_arr = v8.v8_Array_New(isolate, @intCast(names.keys.items.len));
             defer v8.v8_Array_Dispose(result_arr);
@@ -7732,12 +7748,14 @@ pub fn V8Interface(comptime Interface: type) type {
         }
 
         /// O's visible supported property names (WebIDL 3.9.6 step 3), in
-        /// order, as V8 strings: none when the list could not be made.
+        /// order, as V8 strings: none when the list could not be made. Not
+        /// the name of an array index below `indices`: the indexed property
+        /// is O's own, and hides it (3.9.7 "visible" step 2).
         const VisibleNames = struct {
             keys: std.ArrayListUnmanaged(*v8.Value) = .empty,
             allocator: std.mem.Allocator = undefined,
 
-            fn of(instance: *runtime.Instance, info: *const anyopaque, isolate: *v8.Isolate) VisibleNames {
+            fn of(instance: *runtime.Instance, info: *const anyopaque, isolate: *v8.Isolate, indices: u32) VisibleNames {
                 const alloc = runtime.allocatorOf(instance);
                 var found: VisibleNames = .{ .allocator = alloc };
                 const names = Interface.getSupportedPropertyNames(instance, alloc) catch return found;
@@ -7747,6 +7765,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 }
                 for (names) |prop_name| {
                     const text = prop_name.asSlice();
+                    if (IndexName.parse(text)) |index| if (index < indices) continue;
                     const state = NameState.of(instance, info, text);
                     if (state.own) continue;
                     if (!named_properties_mask and state.in_prototype_chain) continue;
