@@ -25,14 +25,15 @@
 //!   periods over (WillCommitLoad).
 //!
 //! One request that Blink counts is not counted here: the document's icon
-//! (GitHub #572). Nothing that a page shows or does waits for it, and one
-//! that comes slowly, or never, held the milestone back for as long. Of a
-//! page whose icon takes 4 s (asked on 2026-12-24) Chrome 160 says
-//! networkIdle after 4.7 s, and its headless shell of the same version after
-//! 1.0 s, because that asks for no icon. Playwright leaves `/favicon.ico` out
-//! of its own count of a page's requests (playwright-core frames.ts,
-//! `_isFavicon`). Firefox and Safari have no such milestone. The request
-//! itself is told to every observer as before.
+//! (GitHub #572, [ruling perfpage-7], docs/deviations.md). Nothing that a
+//! page shows or does waits for it, and one that comes slowly, or never,
+//! held the milestone back for as long. Of a page whose icon takes 4 s
+//! (asked on 2026-12-24) Chrome 160 says networkIdle after 4.7 s, and its
+//! headless shell of the same version after 1.0 s, because that asks for no
+//! icon. Playwright leaves `/favicon.ico` out of its own count of a page's
+//! requests (playwright-core frames.ts, `_isFavicon`). Firefox and Safari
+//! have no such milestone. The request itself is told to every observer as
+//! before.
 //!
 //! Here, every fetch of the Browser's window thread reaches the Browser's
 //! fetch observer (fetch_dispatch.zig), whose start and end are fetch's own
