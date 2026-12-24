@@ -9180,7 +9180,7 @@ pub fn maySetScrollSides(target: *runtime.Instance) bool {
     const engine = hooks.engineOf(document) orelse return true;
     const active = engine.ensureActive(document) catch return true;
     for (active.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
-    for (active.scopes.items) |scope| for (scope.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
+    for (active.scopes.values()) |scope| for (scope.sheets.items) |sheet| if (sheet.record.maySetScrollSides()) return true;
     const registry = @import("../animations/registry.zig").of(document.ctx) orelse return true;
     if (registry.animations.items.len != 0) return true;
     const state = element_style.existingOfNode(node) orelse return element_style.hasStyleAttribute(target);
