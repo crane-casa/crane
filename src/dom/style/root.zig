@@ -72,9 +72,10 @@ pub const ComputedFor = struct {
     no_object: bool = false,
 };
 
-/// A sheet of `document` was made, removed or changed one of its flags.
-pub fn sheetsChanged(document: *@import("runtime").Instance) void {
-    if (hooks.engineOf(document)) |e| e.sheetsChanged(document);
+/// `record`, a sheet of an element of `document`, was turned on or off, is for
+/// other media, or was given an import's sheet.
+pub fn sheetFlagsChanged(document: *@import("runtime").Instance, record: *sheet.SheetRecord) void {
+    if (hooks.engineOf(document)) |e| e.flagsChanged(document, record);
 }
 
 /// A style sheet a load fetched (src/html/style_sheet_loading.zig): `text`
@@ -107,7 +108,7 @@ pub fn deliverImport(owner: *@import("runtime").Instance, root: *SheetRecord, pa
     var url_context = parent.urlContext(owner);
     parent.attachImport(parent.parseOptions(&url_context), path[path.len - 1], child) catch return;
     const document = (@import("interfaces").Node.get_ownerDocument(owner) catch null) orelse return;
-    sheetsChanged(document);
+    sheetFlagsChanged(document, parent);
 }
 
 /// Metadata of the response just delivered above, before the lazy rule

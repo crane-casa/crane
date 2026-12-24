@@ -664,16 +664,19 @@ pub fn createLocationObject(_: Context, _: JSValue) Error!Owned {
 pub fn createDictionaryObject(_: Context, _: []const engine.DictionaryMember) Error!Owned {
     return error.NotSupported;
 }
-pub fn createObservableArray(_: Context, _: engine.ObservableArrayOptions) Error!JSValue {
+pub fn createObservableArray(_: Context, _: engine.ObservableArrayOptions) Error!*engine.ObservableArray {
     return error.NotSupported;
 }
-pub fn observableArrayItems(_: JSValue, _: std.mem.Allocator, _: *std.ArrayList(*Instance)) Error!void {
+pub fn observableArrayValue(_: *engine.ObservableArray) Error!Owned {
     return error.NotSupported;
 }
-pub fn assignObservableArray(_: JSValue, _: Context, _: JSValue) Error!void {
+pub fn observableArrayItems(_: *engine.ObservableArray, _: std.mem.Allocator, _: *std.ArrayList(*Instance)) Error!void {
     return error.NotSupported;
 }
-pub fn replaceObservableArrayItems(_: JSValue, _: []const JSValue) Error!void {
+pub fn assignObservableArray(_: *engine.ObservableArray, _: JSValue) Error!void {
+    return error.NotSupported;
+}
+pub fn replaceObservableArrayItems(_: *engine.ObservableArray, _: []const JSValue) Error!void {
     return error.NotSupported;
 }
 pub fn createFrozenArray(_: Context, _: []const JSValue) Error!Owned {

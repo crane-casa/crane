@@ -164,6 +164,15 @@ pub const SheetRecord = struct {
     /// arriving, a CSSOM edit, its media or disabled flag): the engine
     /// compares it with what it built from.
     contents_version: u64 = 1,
+    /// The style engine that has the sheet among its document's active ones, and in
+    /// how many of the document's trees: a sheet of a component library is in each
+    /// component's (engine.zig `countUse`). Compared, never read. Not counted for a
+    /// second document (a template's shadow root keeps its sheets there).
+    active_in: ?*const anyopaque = null,
+    active_uses: u32 = 0,
+    /// What changed since a build of the active sheets read `compiled`, as long as
+    /// it is known rule by rule (`Edits`).
+    edits: ?*Edits = null,
     /// The CSSStyleSheet object made for this sheet.
     object: ObjectLink = .{},
     /// A walk names that object's wrapper to the collector (objects.zig `View.enterSheet`).
@@ -182,6 +191,79 @@ pub const SheetRecord = struct {
     /// Blink's sheet owned by the document): a raw back link, the
     /// document's engine holds the sheet. Null for every other sheet.
     inspector_document: ?*runtime.Instance = null,
+
+    /// The rules that came, went or were written to since the contents of one
+    /// version were compiled: what the next build restyles for, and not for the
+    /// whole sheet (engine.zig `sheetDiff`; GitHub #1136). Libraries that write CSS
+    /// from script insert each rule of a page into one sheet. Any other change
+    /// drops the list: another selector, whose old one is gone, a sheet's text, a
+    /// rule out of another one.
+    ///
+    /// Blink's RuleSetDiff is the same list, from the old RuleSet to the new one,
+    /// and "unrepresentable" where a rule is no StyleRule (core/css/
+    /// rule_set_diff.h); Gecko invalidates by each rule as it changes
+    /// (StylesheetInvalidationSet::rule_changed, servo/components/style/
+    /// invalidation/stylesheets.rs); WebKit resets the scope of a sheet with other
+    /// contents (Style::Scope::didChangeStyleSheetContents). Read for the design.
+    pub const Edits = struct {
+        /// The version that was compiled, and the one that the last edit left.
+        from: u64,
+        to: u64,
+        /// Rules of the sheet's own list, or that were. Each held: one that went
+        /// is asked for what it named.
+        rules: std.ArrayList(*Rule) = .empty,
+        /// Every one of them came: no block of declarations went, or was written to.
+        only_came: bool = true,
+
+        /// For more than so many every style is made again.
+        const most = 512;
+    };
+
+    fn dropEdits(self: *SheetRecord) void {
+        const edits = self.edits orelse return;
+        for (edits.rules.items) |rule| rule.unref();
+        edits.rules.deinit(self.allocator);
+        self.allocator.destroy(edits);
+        self.edits = null;
+    }
+
+    /// `rule` came to the sheet, or has other declarations, or `rule`, of the
+    /// sheet's own list, went: the version has not moved for it yet.
+    fn noteEdit(self: *SheetRecord, rule: *Rule, came: bool) void {
+        const version = self.contents_version;
+        if (self.edits) |edits| if (edits.to != version or self.compiled_version == version) self.dropEdits();
+        // Nobody read the sheet as it was before: there is nothing to compare with.
+        if (self.edits == null and (self.compiled == null or self.compiled_version != version)) return;
+        var own = rule;
+        while (own.parent_rule) |around| own = around;
+        switch (own.kind()) {
+            .style, .media, .supports, .container => {},
+            else => return self.dropEdits(),
+        }
+        const edits = self.edits orelse made: {
+            @import("hooks.zig").sheetAboutToChange(self);
+            const made = self.allocator.create(Edits) catch return;
+            made.* = .{ .from = version, .to = version };
+            self.edits = made;
+            break :made made;
+        };
+        edits.to = version +% 1;
+        if (!came) edits.only_came = false;
+        // Script writes to one rule over and over. (One that is there twice does no
+        // harm.)
+        const noted = edits.rules.items;
+        for (noted[noted.len -| 8..]) |known| if (known == own) return;
+        if (edits.rules.items.len == Edits.most) return self.dropEdits();
+        edits.rules.append(self.allocator, own) catch return self.dropEdits();
+        own.ref();
+    }
+
+    /// The rules that make the difference between the contents of `version` and
+    /// those there are, or null where it is more than that.
+    pub fn editsSince(self: *const SheetRecord, version: u64) ?*const Edits {
+        const edits = self.edits orelse return null;
+        return if (edits.from == version and edits.to == self.contents_version) edits else null;
+    }
 
     pub const Options = struct {
         owner_node: ?*runtime.Instance = null,
@@ -256,6 +338,7 @@ pub const SheetRecord = struct {
     pub fn unref(self: *SheetRecord) void {
         self.refs -= 1;
         if (self.refs > 0) return;
+        self.dropEdits();
         self.dropCompiled();
         // (Each object of the sheet's held it.)
         invariant.assert(self.views.items.len == 0 and self.list == null, @src());
@@ -292,6 +375,14 @@ pub const SheetRecord = struct {
         return rule.sheet();
     }
 
+    /// The sheet that this one is of, by the @import rules around it: itself, for
+    /// one that no rule imports.
+    pub fn outermost(self: *SheetRecord) *SheetRecord {
+        var record = self;
+        while (record.parentSheet()) |parent| record = parent;
+        return record;
+    }
+
     /// The constructor document, while it lives.
     pub fn constructorDocument(self: *const SheetRecord) ?*runtime.Instance {
         const document = self.constructor_document orelse return null;
@@ -304,6 +395,7 @@ pub const SheetRecord = struct {
         self.loads_nothing = false;
         self.animates_nothing = false;
         self.no_scroll_sides = false;
+        self.dropEdits();
         self.tellOfChange();
     }
 
@@ -312,15 +404,62 @@ pub const SheetRecord = struct {
     /// twice at every one of these: the last rule of 500 took 168,000
     /// instructions to come and go, and Chrome's 7,000 (GitHub #1011).
     pub fn ruleChanged(self: *SheetRecord, rule: *Rule) void {
-        if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
-        if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
-        if (self.no_scroll_sides and @import("engine.zig").ruleSetsScrollSides(rule)) self.no_scroll_sides = false;
+        self.noteEdit(rule, false);
+        self.askAlone(rule);
         self.tellOfChange();
     }
 
-    /// `changed` where a rule went, and nothing came: deleteRule().
-    pub fn ruleWent(self: *SheetRecord) void {
+    /// `ruleChanged` for one that was not there: insertRule().
+    pub fn ruleCame(self: *SheetRecord, rule: *Rule) void {
+        self.noteEdit(rule, true);
+        self.askAlone(rule);
         self.tellOfChange();
+    }
+
+    /// `rule` has another selector.
+    pub fn selectorChanged(self: *SheetRecord, rule: *Rule) void {
+        self.dropEdits();
+        self.askAlone(rule);
+        self.tellOfChange();
+    }
+
+    fn askAlone(self: *SheetRecord, rule: *Rule) void {
+        if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
+        if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
+        if (self.no_scroll_sides and @import("engine.zig").ruleSetsScrollSides(rule)) self.no_scroll_sides = false;
+    }
+
+    /// `changed` where a rule went, and nothing came: deleteRule(). `rule` is that
+    /// one, of the sheet's own list; null for one out of another rule.
+    pub fn ruleWent(self: *SheetRecord, rule: ?*Rule) void {
+        self.noteGone(rule);
+        self.tellOfChange();
+    }
+
+    fn noteGone(self: *SheetRecord, rule: ?*Rule) void {
+        const own = rule orelse return self.dropEdits();
+        if (!mayBeWritten(own)) return self.noteEdit(own, false);
+        // Script has its object, and may give it another selector now, of which the
+        // sheet would not hear: one with the selector that it has is noted.
+        const same = self.withSelectorOf(own) orelse return self.dropEdits();
+        defer same.unref();
+        self.noteEdit(same, false);
+    }
+
+    /// A rule of the same selector as `rule` and nothing else; null for a rule that is
+    /// more than one style rule.
+    fn withSelectorOf(self: *SheetRecord, rule: *Rule) ?*Rule {
+        if (rule.data != .style or rule.data.style.children.items.len != 0) return null;
+        const text = std.mem.concat(self.allocator, u8, &.{ rule.prelude, " {}" }) catch return null;
+        defer self.allocator.free(text);
+        return @import("sheet_text.zig").one(.{ .parse = .{ .allocator = self.allocator, .quirks = self.mode.quirks } }, text) catch null;
+    }
+
+    /// Whether script has the object of `rule`, or of one in it.
+    fn mayBeWritten(rule: *Rule) bool {
+        if (rule.object.get() != null) return true;
+        if (rule.children()) |children| for (children.items) |child| if (mayBeWritten(child)) return true;
+        return false;
     }
 
     fn tellOfChange(self: *SheetRecord) void {
@@ -515,6 +654,7 @@ pub const SheetRecord = struct {
         for (new_rules.items) |r| r.parent_sheet = self;
         self.rules = new_rules;
         self.noteAsks(asks);
+        self.dropEdits();
         self.tellOfChange();
     }
 
@@ -836,8 +976,10 @@ pub const Contents = struct {
     /// A global at-rule the sheet keeps no list of - @font-feature-values,
     /// @counter-style, @font-palette-values, @view-transition, @position-try,
     /// @page: a change of this sheet reaches every style
-    /// (StyleEngine.scopedRebuild, [ruling load119-26]).
+    /// (StyleEngine.restyleChanged, [ruling load119-26]).
     other_global_rules: bool = false,
+    /// `facts`, once asked.
+    known_facts: ?Facts = null,
     /// The rules that can match, by a key of the element. Which of `rules` are in them `filed` says.
     buckets: Buckets,
     filed: Filed = .not_yet,
@@ -1146,9 +1288,63 @@ pub const Contents = struct {
     }
 
     /// Whether another size of the viewport may choose other rules of the sheet, or of one that it imports.
-    pub fn readsViewport(self: *const Contents) bool {
+    fn readsViewport(self: *const Contents) bool {
         for (self.conditions.items) |*c| if (c.media) |media| if (media.readsViewport()) return true;
         for (self.imports.items) |*import| if (import.media.readsViewport()) return true;
+        return false;
+    }
+
+    /// What a document's sheets are asked together. A sheet's answers are kept
+    /// beside it in each tree that has it (engine.zig `ActiveSheet.facts`), where
+    /// they are read when it has left, and its rules may be freed.
+    pub const Facts = packed struct(u8) {
+        /// A rule styles ::before, ::after or ::marker.
+        generated: bool = false,
+        /// Another size of the viewport may choose other rules.
+        viewport: bool = false,
+        /// A style rule is inside an @starting-style rule.
+        starting: bool = false,
+        /// A selector names the style attribute.
+        style_attribute: bool = false,
+        /// An @container asks for the value of a custom property.
+        container_styles: bool = false,
+        properties: bool = false,
+        fonts: bool = false,
+        /// A rule is found by a name (@keyframes, @font-face, @property,
+        /// @function), or is of a kind that no list is kept of
+        /// (`other_global_rules`).
+        named: bool = false,
+
+        pub fn both(a: Facts, b: Facts) Facts {
+            return @bitCast(@as(u8, @bitCast(a)) | @as(u8, @bitCast(b)));
+        }
+    };
+
+    pub fn facts(self: *Contents) Facts {
+        if (self.known_facts) |known| return known;
+        var container_styles = false;
+        _ = self.asksContainersFor(&.{}, &container_styles);
+        const known: Facts = .{
+            .generated = self.stylesGenerated(),
+            .viewport = self.readsViewport(),
+            .starting = self.starting_rules,
+            .style_attribute = self.names_style,
+            .container_styles = container_styles,
+            .properties = self.property_rules.items.len != 0,
+            .fonts = self.font_rules.items.len != 0,
+            .named = self.keyframes_rules.items.len != 0 or self.font_rules.items.len != 0 or self.property_rules.items.len != 0 or
+                self.function_rules.items.len != 0 or self.other_global_rules,
+        };
+        self.known_facts = known;
+        return known;
+    }
+
+    fn stylesGenerated(self: *const Contents) bool {
+        const b = &self.buckets;
+        for ([_][]const u32{ b.pseudo.items, b.slotted.items, b.part.items }) |indices| for (indices) |index| {
+            const p = self.rules.items[index].pseudo orelse continue;
+            if (std.ascii.eqlIgnoreCase(p, "before") or std.ascii.eqlIgnoreCase(p, "after") or std.ascii.eqlIgnoreCase(p, "marker")) return true;
+        };
         return false;
     }
 

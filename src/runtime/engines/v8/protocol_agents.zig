@@ -297,8 +297,9 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: the iterator objects whose fields a step asked the C++ API
     /// for (iterator_objects.zig).
     iterator_api_reads: DebugCount = debug_zero,
-    /// GitHub #621: callback arguments read where the call's frame keeps them
-    /// (interface.zig frameCallback), and the callbacks kept as a script
+    /// GitHub #621: callback arguments, and the objects that a setter of `any`
+    /// is given, read where the call's frame keeps them (interface.zig
+    /// frameCallback, frameObject), and the callbacks kept as a script
     /// function of their own realm, with no walk of the stack for the
     /// incumbent (protocol_callbacks.callbackContext).
     callback_frame_reads: DebugCount = debug_zero,

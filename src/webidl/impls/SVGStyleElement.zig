@@ -189,7 +189,7 @@ fn mediaChanged(element: *runtime.Instance, local_name: []const u8, old_value: ?
     const internal = getInternal(element) orelse return;
     const record = internal.sheet orelse return;
     record.setMedia(value orelse "") catch {};
-    if (internal.sheet_document) |document| dom_module.style.sheetsChanged(document);
+    if (internal.sheet_document) |document| dom_module.style.sheetFlagsChanged(document, record);
 }
 
 // ============================================================================
@@ -214,5 +214,5 @@ pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
     const record = internal.sheet orelse return;
     if (record.disabled == value) return;
     record.disabled = value;
-    if (internal.sheet_document) |document| dom_module.style.sheetsChanged(document);
+    if (internal.sheet_document) |document| dom_module.style.sheetFlagsChanged(document, record);
 }

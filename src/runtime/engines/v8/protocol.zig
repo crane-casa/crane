@@ -1129,11 +1129,12 @@ pub fn createDictionaryObject(realm: Context, members: []const engine.Dictionary
     return owned(value_construction.createDictionaryObject(realm, relevant_members) catch |err| return protocolError(err));
 }
 
-pub fn createObservableArray(realm: Context, options: engine.ObservableArrayOptions) Error!JSValue {
+pub fn createObservableArray(realm: Context, options: engine.ObservableArrayOptions) Error!*engine.ObservableArray {
     return observable_array.createObservableArray(realm, options) catch |err| protocolError(err);
 }
 
 pub const observableArrayItems = observable_array.observableArrayItems;
+pub const observableArrayValue = observable_array.observableArrayValue;
 /// Each is entered in a realm of the array's agent by its caller's binding (a
 /// setter runs in script).
 pub const assignObservableArray = observable_array.assignObservableArray;
