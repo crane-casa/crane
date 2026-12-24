@@ -32,7 +32,7 @@ fn rules() !void {
     try page.run("own.insertRule('#field:focus + #box { height: 40px }', own.cssRules.length); is('one more', both(), '40 5'); own.deleteRule(own.cssRules.length - 1); is('without it', both(), '5 5');");
     // Components with rules for the state, which leave before the state moves.
     try page.run("for (let i = 0; i < 20; i++) { const e = component('input:focus { color: rgb(' + i + ', 0, 0) }'), f = component('input:focus { height: 9px }'); if (i & 1) field.focus(); e.remove(); f.remove(); } collectNow(); field.blur(); is('they are gone', both(), '5 5');");
-    try page.run("const e = component('input:focus { height: 9px }'), inside = e.shadowRoot.lastChild; const tall = () => Math.round(inside.getBoundingClientRect().height); tall(); inside.focus(); getComputedStyle(inside).color; is('in its tree', tall(), 9); e.remove(); collectNow(); is('the page', both(), '5 5');");
+    try page.run("const e = component('input { border: 0; padding: 0 } input:focus { height: 9px }'), inside = e.shadowRoot.lastChild; const tall = () => Math.round(inside.getBoundingClientRect().height); tall(); inside.focus(); getComputedStyle(inside).color; is('in its tree', tall(), 9); e.remove(); collectNow(); is('the page', both(), '5 5');");
 }
 
 test "bst598 state rules: the layout hears of a state by the rules there are when it moves, whatever sheets came, left or were edited" {
