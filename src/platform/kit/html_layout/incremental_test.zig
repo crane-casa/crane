@@ -2397,6 +2397,10 @@ test "fuzz (version 12): boxes that scroll, clip and are right-to-left, with det
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 12);
 }
 
+test "a fuzz round that once differed (version 12): a relatively positioned block in a details element that had no box is moved by the side its new container says (GitHub #640)" {
+    try fuzzRound(0x99250075ca1ecfda, 12);
+}
+
 test "fuzz rounds that once differed (versions 13 and 9): a fixed box is made again when a box around it comes to hold it, or holds it no more (GitHub #959)" {
     try fuzzRound(0xf8340112340dd00a, 13);
     try fuzzRound(0xfa304fed8297e5c6, 9);
@@ -2479,6 +2483,37 @@ test "a relatively positioned float with both sides set is moved by the other on
     try f.expectWhole();
     try testing.expectEqual(full, f.layout.full_passes);
     try testing.expectEqual(@as(f64, -30), (try f.rect(moved)).x);
+}
+
+test "a relatively positioned block with both sides set, in a details element that comes to have a box with another direction, is moved by the other one (GitHub #640)" {
+    // The box that holds the element's contents is made again, and the new one may have the old one's place in the tree's list: it has beside one
+    // of these numbers of anonymous blocks.
+    for (0..4) |others| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const level = try f.tree.element(body, "div", sized(test_tree.block(), 300, null));
+        var style = test_tree.contents();
+        style.details = true;
+        style.details_open = true;
+        const details = try f.tree.element(level, "details", style);
+        const moved = try f.tree.element(details, "p", movedBySide(test_tree.block()));
+        for (0..others) |_| {
+            _ = try f.tree.text(details, "XX");
+            _ = try f.tree.element(details, "div", sized(test_tree.block(), null, 10));
+        }
+        try f.start();
+        const full = f.layout.full_passes;
+        try testing.expectEqual(@as(f64, 10), (try f.rect(moved)).x);
+        style.display = test_tree.block().display;
+        style.direction = .rtl;
+        f.tree.at(details).style = style;
+        f.restyled(details);
+        try f.expectWhole();
+        try testing.expectEqual(full, f.layout.full_passes);
+        // At the right edge, 280, then 30 to the left.
+        try testing.expectEqual(@as(f64, 250), (try f.rect(moved)).x);
+    }
 }
 
 test "a fuzz round that once differed (version 5): relatively positioned boxes under an element that is a block with its own direction now (GitHub #647; launch seed 0xe938f34f3cad8a86)" {
