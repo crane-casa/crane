@@ -725,13 +725,25 @@ const Told = union(enum) {
     /// cannot keep it lays out whole (GitHub #918). But what left the document has its
     /// boxes until the layout is made again, and may come back to them before.
     inline fn of(counts: *const DocumentCounts, node: *const NodeBase, reason: LayoutChange) Told {
-        if (!node.is_connected and node.node_type != NodeBase.DOCUMENT_NODE and !counts.left) return .outside;
+        if (!node.is_connected and node.node_type != NodeBase.DOCUMENT_NODE and !(counts.left and mayHaveBoxes(node))) return .outside;
         return switch (reason) {
             .tree, .inserted, .removed, .text => if (node.child_facts.layout_told) .{ .already = reason } else .{ .report = reason },
             .style, .attribute, .inherited, .adopted => .{ .report = reason },
         };
     }
 };
+
+/// Whether a layout may still have boxes of `node`, which is in no document now, or of what is in it: only of an element whose style was asked
+/// for once (NodeBase.ChildFacts.styled), and of the shadow tree of one. What a page makes and fills before it puts it in has none, whatever
+/// left the page before: five hundred new lists were told of one by one (GitHub #1125).
+fn mayHaveBoxes(node: *const NodeBase) bool {
+    return switch (node.node_type) {
+        NodeBase.ELEMENT_NODE => node.child_facts.styled,
+        NodeBase.DOCUMENT_FRAGMENT_NODE => if (!node.rc_flags.hosted) false else if (hostOf(@constCast(node))) |host| host.is_shadow_host and host.child_facts.styled else false,
+        // A Text has no word that says so.
+        else => true,
+    };
+}
 
 inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Told, query: QueryChange) void {
     counts.version.move();

@@ -90,11 +90,14 @@ pub const Fixture = struct {
     }
 
     /// `node` changed (`reason`, `child`): the layout is told, unless it said
-    /// that it reads what changed anyway. A change that nobody is told of moves
-    /// no revision (refcount.DocumentCounts.outside).
+    /// that it reads what changed anyway, and as Crane tells it (`marks`) of no
+    /// element that is in no document and never had a style: it has no boxes
+    /// (refcount.mayHaveBoxes). A change that nobody is told of moves no
+    /// revision (refcount.DocumentCounts.outside).
     fn tell(self: *Fixture, node: u64, reason: platform.InvalidationReason, child: u64) void {
         if (self.elsewhere) return self.note("(in another document) ", .{});
         const n = self.tree.at(node);
+        if (self.marks and n.kind == .element and !n.styled and !self.tree.isIn(node)) return self.note("(new) ", .{});
         const of_node = switch (reason) {
             .tree, .inserted, .removed => n.kind != .text and n.kind != .document,
             .text => n.kind == .text,

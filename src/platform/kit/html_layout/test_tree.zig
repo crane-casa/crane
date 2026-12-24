@@ -35,6 +35,10 @@ pub const Node = struct {
     /// anyway (protocol 6.9 invalidateLayout), and it has not since: as Crane,
     /// the test tells it of no other change there (`Fixture.tell`).
     marked: bool = false,
+    /// The incremental layout has had its style once, so it may have boxes: one
+    /// that nobody ever asked for has none, and in no document it is told of
+    /// nothing (`Fixture.tell`; NodeBase.ChildFacts.styled in Crane).
+    styled: bool = false,
     /// Its width is so many percent of the content box of the size container
     /// (LayoutStyle.size_container) that it is in, as the layout said last.
     of_container: ?f64 = null,
@@ -182,6 +186,13 @@ pub const TestTree = struct {
     }
 
     /// The node itself, to change it between layouts (then `touch`).
+    /// Whether `node` is in the document's tree.
+    pub fn isIn(self: *TestTree, node: u64) bool {
+        var up = node;
+        while (up != 0) : (up = self.at(up).parent) if (up == document.id) return true;
+        return false;
+    }
+
     pub fn at(self: *TestTree, node: u64) *Node {
         return &self.nodes.items[node - 1];
     }
@@ -437,6 +448,7 @@ pub const TestTree = struct {
         if (!n.has_style) return false;
         if (self.waits(node, n)) return false;
         self.styles_read += 1;
+        if (!self.keeps_marks) n.styled = true;
         self.resolve(node, n);
         out.* = self.valueOf(n);
         self.gives(n);
