@@ -31,6 +31,9 @@ pub const AdoptedSheets = struct {
     /// WebKit's has its array in a member (adopted_style_sheets_,
     /// m_adoptedStyleSheets), whose list both of them keep natively.
     array: ?*engine.ObservableArray = null,
+    /// There was no memory for a change of the backing list: these are not its
+    /// records, of which no change says that any stayed.
+    behind: bool = false,
 
     pub fn init(allocator: std.mem.Allocator) AdoptedSheets {
         return .{ .allocator = allocator };
@@ -43,28 +46,34 @@ pub const AdoptedSheets = struct {
     }
 
     /// The backing list's sheets are those of `values` (CSSStyleSheet objects)
-    /// from here on. False when they are the ones it had, in order: nothing a
-    /// style reads changed. `left` is told of the lists, the old one and the
-    /// new, while both are held. The list's buffer is kept (GitHub #659: a set
-    /// allocated a new one every time): the new records are held first, after
-    /// the old ones, so a sheet in both never drops to no reference; then the
-    /// old ones are let go and the new moved down.
-    fn replace(self: *AdoptedSheets, owner: *runtime.Instance, values: []const *runtime.Instance, left: *const fn (owner: *runtime.Instance, old: []const *SheetRecord, new: []const *SheetRecord) void) bool {
+    /// from here on, of which it had the first `first` there. False when it had
+    /// all of them, in order: nothing a style reads changed. `left` is told of the
+    /// sheets that were in the other places, and of all that there are, while both
+    /// are held. The list's buffer is kept (GitHub #659: a set allocated a new one
+    /// every time): the new records are held first, after the old ones, so a sheet
+    /// in both never drops to no reference; then the old ones are let go and the
+    /// new moved down.
+    fn replace(self: *AdoptedSheets, owner: *runtime.Instance, values: []const *runtime.Instance, first: usize, left: *const fn (owner: *runtime.Instance, old: []const *SheetRecord, now: [2][]const *SheetRecord) void) bool {
         const old_len = self.records.items.len;
-        self.records.ensureUnusedCapacity(self.allocator, values.len) catch return false;
+        const stay = if (self.behind) 0 else @min(first, old_len, values.len);
+        self.records.ensureUnusedCapacity(self.allocator, values.len - stay) catch {
+            self.behind = true;
+            return false;
+        };
+        self.behind = false;
         // Each sheet's record is found once (GitHub #678).
-        for (values) |value| if (hooks.sheetRecordOf(value)) |record| self.records.appendAssumeCapacity(record);
-        const old = self.records.items[0..old_len];
+        for (values[stay..]) |value| if (hooks.sheetRecordOf(value)) |record| self.records.appendAssumeCapacity(record);
+        const old = self.records.items[stay..old_len];
         const new = self.records.items[old_len..];
         if (std.mem.eql(*SheetRecord, old, new)) {
             self.records.items.len = old_len;
             return false;
         }
         for (new) |record| record.ref();
-        left(owner, old, new);
+        left(owner, old, .{ self.records.items[0..stay], new });
         for (old) |record| record.unref();
-        std.mem.copyForwards(*SheetRecord, self.records.items[0..new.len], new);
-        self.records.items.len = new.len;
+        std.mem.copyForwards(*SheetRecord, self.records.items[stay..][0..new.len], new);
+        self.records.items.len = stay + new.len;
         return true;
     }
 };
@@ -89,10 +98,9 @@ fn existing(owner: *runtime.Instance) ?*engine.ObservableArray {
     return (hooks.adoptedSheetsOf(owner) orelse return null).array;
 }
 
-/// The array's element type: a CSSStyleSheet (every StyleSheet object is
-/// one).
+/// The array's element type: a CSSStyleSheet, which every StyleSheet object is.
 pub fn isStyleSheet(instance: *runtime.Instance) bool {
-    return hooks.sheetRecordOf(instance) != null;
+    return instance.vtable == &interfaces.CSSStyleSheet.vtable;
 }
 
 /// The node document of `owner`, a Document or a ShadowRoot.
@@ -115,9 +123,9 @@ fn setIndexedValue(owner: *runtime.Instance, index: usize, value: *runtime.Insta
     if (document != owner and document != nodeDocumentOf(owner)) return error.NotAllowedError;
 }
 
-/// The backing list changed: the owner's view follows, and its document's
-/// sheets change.
-fn changed(owner: *runtime.Instance, values: []const *runtime.Instance) void {
+/// The backing list changed, from the value at `first` on: the owner's view
+/// follows, and its document's sheets change.
+fn changed(owner: *runtime.Instance, values: []const *runtime.Instance, first: usize) void {
     const adopted = hooks.adoptedSheetsOf(owner) orelse return;
     // GitHub #659: the list it held, set again (the delete and set steps
     // ran, and their checks): no sheet was removed, none added, none moved -
@@ -125,19 +133,19 @@ fn changed(owner: *runtime.Instance, values: []const *runtime.Instance) void {
     // is disconnected (adoptedSheetsChanged disconnects only a sheet that
     // left). Blink's CompareActiveStyleSheets answers kNoActiveSheetsChanged
     // for it at the next update; this skips the update's rebuild as well.
-    const others = adopted.replace(owner, values, &@import("font_loading.zig").adoptedSheetsChanged);
+    const others = adopted.replace(owner, values, first, &@import("font_loading.zig").adoptedSheetsChanged);
     // CDP's DOM agents (dom.inspector_probes; one load while none is
     // enabled): Blink's TreeScope::StyleSheetWasAdded / Removed ->
     // probe::DidModifyAdoptedStyleSheets - which fire for a set of the list
     // it held as well.
     if (inspector_probes.active()) inspector_probes.didModifyAdoptedStyleSheets(owner);
     if (!others) return;
-    const document = nodeDocumentOf(owner) orelse return;
     const root = instance_bridge.getNodeBase(owner) orelse return;
+    if (root.node_type == NodeBase.DOCUMENT_NODE) return (hooks.engineOf(owner) orelse return).sheetsChangedIn(owner, root);
+    const document = nodeDocumentOf(owner) orelse return;
     const some = adopted.records.items.len != 0;
-    if (some and owner != document) if (instance_bridge.getNodeBase(document)) |base| base.noteInDocument("adopting_roots_seen");
-    const e = hooks.engineOf(document) orelse return;
-    if (owner == document) e.sheetsChangedIn(document, root) else e.adoptedSheetsChanged(document, root, some);
+    if (some) if (instance_bridge.getNodeBase(document)) |base| base.noteInDocument("adopting_roots_seen");
+    (hooks.engineOf(document) orelse return).adoptedSheetsChanged(document, root, some);
 }
 
 /// DOM insertion steps for a shadow root, in a document where one adopted a

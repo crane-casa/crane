@@ -108,9 +108,16 @@ comptime {
 pub const iterator_target_field: u32 = constant("iterator_target_field");
 pub const iterator_place_field: u32 = constant("iterator_place_field");
 
-/// The fields of an observable array's handler that have its list and its Proxy (observable_array.zig).
-pub const observable_array_list_field: u32 = constant("observable_array_list_field");
-pub const observable_array_proxy_field: u32 = constant("observable_array_proxy_field");
+/// The fields of an observable array's handler (observable_array.zig): its list where it is an Array, its number, its Proxy, and the
+/// values of a list that there is room for, `room` of them.
+pub const observable_array_fields = struct {
+    pub const list: u32 = constant("observable_array_list_field");
+    pub const number: u32 = constant("observable_array_number_field");
+    pub const proxy: u32 = constant("observable_array_proxy_field");
+    pub const first_item: u32 = constant("observable_array_first_item_field");
+    pub const room: u32 = constant("observable_array_room");
+    pub const count: u32 = constant("observable_array_field_count");
+};
 
 /// How many pieces a text may be put together of, for `flatPieces`: `translate(${x}px, ${y}px)` has four or five.
 pub const most_pieces = 8;
@@ -385,6 +392,16 @@ pub fn Reads(comptime moved: ?Moved) type {
             return value;
         }
 
+        /// `receiverField` when that is a small integer and `this` an API object with `fields` internal fields, for a call that V8 asks no
+        /// question of; null for any other `this`. An object of another template may have as many fields, with a number in that one: the
+        /// caller finds out by what the number names.
+        pub inline fn receiverNumber(info: *const FunctionCallbackInfo, comptime index: u32, comptime fields: u32) ?i32 {
+            comptime std.debug.assert(index < fields);
+            const object = frameOf(info)[receiver_index];
+            if (!isHeapObject(object) or !isApiObject(object) or wordsOf(object) != comptime wordsWithFields(fields)) return null;
+            return smiOf(receiverField(info, index));
+        }
+
         /// `receiverField` of the object of a fast call (`objectOfLocal`), for whose map V8 compiled it.
         pub inline fn objectField(object: Tagged, comptime index: u32) Tagged {
             return taggedField(object, placed("internal_fields_offset") + index * placed("internal_field_size"));
@@ -395,13 +412,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             return load(Tagged, load(usize, @intFromPtr(handle), 0), 0);
         }
 
-        /// The items of the value `array`, compressed, when it is an Array just like `like`, one that `v8::Array::New` made of
-        /// the items it was given: of the same map, so of the same realm, with that realm's Array.prototype as its
-        /// prototype, no property of its own but its items, and each of them there (V8's PACKED_ELEMENTS). Then `Array::Get` reads each
+        /// The items of the value `array`, compressed, when it is an Array of the map `map`, which is that of one that `v8::Array::New`
+        /// makes of the items it is given (v8_Isolate_PlainArrayMap; 0 for none): so of one realm, with that realm's Array.prototype as
+        /// its prototype, no property of its own but its items, and each of them there (V8's PACKED_ELEMENTS). Then `Array::Get` reads each
         /// from the one block they are in, and asks nobody. Null for any other value. In V8's heap: valid until the next
         /// thing that can collect.
-        pub inline fn packedItems(isolate: *Isolate, array: Tagged, like: Tagged) ?[]align(1) const u32 {
-            if (!isHeapObject(array) or mapOf(array) != mapOf(like)) return null;
+        pub inline fn packedItems(isolate: *Isolate, array: Tagged, map: u32) ?[]align(1) const u32 {
+            if (!isHeapObject(array) or map == 0 or mapOf(array) != map) return null;
             const items = itemsOf(array);
             if (comptime compared) for (0..@max(items.len, 1)) |i| {
                 var length: u32 = 0;
@@ -420,6 +437,14 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// What the word `compressed` of an object in `object`'s cage names (`taggedField`).
         pub inline fn expand(object: Tagged, compressed: u32) Tagged {
             return (object & ~@as(usize, placed("cage_base_alignment") - 1)) +% compressed;
+        }
+
+        /// `ReturnValue::Set` of what field `first + index` of `this` has (`returnReceiverField`), one of `room` that begin with `first`.
+        pub inline fn returnReceiverItem(info: *const FunctionCallbackInfo, comptime first: u32, comptime room: u32, index: u32) void {
+            invariant.assert(index < room, @src());
+            const value = taggedField(frameOf(info)[receiver_index], placed("internal_fields_offset") + (first + index) * placed("internal_field_size"));
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugReceiverField(info, first + index) == value, @src());
+            setReturn(info, value);
         }
 
         /// `ReturnValue::Set` of the item at `index` of the Array in field `field` of `this`, one of `packedItems`' kind whose items are

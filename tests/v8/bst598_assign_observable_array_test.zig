@@ -1,5 +1,6 @@
 //! Lane bst598 (GitHub #678): engine.assignObservableArray, the setter steps of an attribute of an observable array type (WebIDL
-//! 4.5.10.10), and what an array's handler has of its own: its list and its state, in fields.
+//! 4.5.10.10), and what an array's handler has of its own, in fields: the number of its state, and its list, value by value while there
+//! is room for all of them.
 //!
 //! The steps are two halves. The page's value is converted to sequence<T> whole, an item before the next is asked for, and the array is
 //! as it was until then; an Array that iterates by default and holds nothing but objects of T is read where its items are. Then the
@@ -58,8 +59,9 @@ const Steps = struct {
     fn delete(_: *runtime.Instance, index: usize, value: *runtime.Instance) void {
         say("delete {d}={d},", .{ index, sizeOf(value) });
     }
-    fn changed(_: *runtime.Instance, values: []const *runtime.Instance) void {
-        say("now", .{});
+    /// From which value on, where that is not the first.
+    fn changed(_: *runtime.Instance, values: []const *runtime.Instance, first: usize) void {
+        if (first == 0) say("now", .{}) else say("from {d}", .{first});
         for (values) |value| say(" {d}", .{sizeOf(value)});
         say(",", .{});
     }
@@ -129,7 +131,7 @@ var noticed: bool = false;
 fn moved(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     const array = layout.heapObjectArgument(info, 0).?;
     const Moved = layout.MovedReads(.{ .constant = "elements_header_size", .noticed = &noticed });
-    const items = Moved.packedItems(layout.isolateOf(info), array, array).?;
+    const items = Moved.packedItems(layout.isolateOf(info), array, layout.mapOf(array)).?;
     layout.returnInteger(info, @as(u32, @intCast(items.len)));
 }
 
@@ -435,6 +437,18 @@ test "bst598 assign: 1,000 arrays take 1,000 handles of V8's, and what is not ke
     // The engine has handles of its own that a collection ends or a script begins.
     try testing.expect(with_all - ffi.v8_Debug_GlobalHandleCounter(isolate) >= Many.count - 50);
     try page.expectOk("text(array0) === '1' && text(array999) === '2' && array999.its === array0 ? 'ok' : 'no'");
+}
+
+test "bst598 assign: an owner hears from which value on its list is another one" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expectOk("assign(0, [b[1], b[2]]); told() === 'set 0=1,set 1=2,now 1 2,' ? 'ok' : 'no'");
+    try page.expectOk("list.push(b[3]); const push = told(); push === 'set 2=3,from 2 1 2 3,' ? 'ok' : push");
+    try page.expectOk("list[1] = b[4]; const write = told(); write === 'delete 1=2,set 1=4,from 1 1 4 3,' ? 'ok' : write");
+    try page.expectOk("list.pop(); const pop = told(); pop === 'delete 2=3,from 2 1 4,' ? 'ok' : pop");
+    // Its own length again changes nothing, and one of another list all of it.
+    try page.expectOk("list.length = 2; told() === '' ? 'ok' : 'no'");
+    try page.expectOk("list.length = 0; const none = told(); none === 'delete 1=4,delete 0=1,now,' ? 'ok' : none");
 }
 
 /// The bytes of V8's heap that objects have.
