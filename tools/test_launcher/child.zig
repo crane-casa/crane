@@ -521,6 +521,7 @@ fn tsanOptions(gpa: Allocator, tsan: EnvironmentOptions.SanitizeThread, own: ?[]
     const w = &aw.writer;
     w.writeAll("halt_on_error=1:second_deadlock_stack=1") catch return error.OutOfMemory;
     if (tsan.suppressions) |path| w.print(":suppressions={s}", .{path}) catch return error.OutOfMemory;
+    if (tsan.symbolizer) |path| w.print(":external_symbolizer_path={s}", .{path}) catch return error.OutOfMemory;
     if (own) |text| if (text.len != 0) w.print(":{s}", .{text}) catch return error.OutOfMemory;
     return aw.toOwnedSlice();
 }
