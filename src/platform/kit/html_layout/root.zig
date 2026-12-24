@@ -321,13 +321,9 @@ pub const Layout = struct {
         // box in this document's layout, which this change may move before
         // any pass of it (GitHub #585).
         self.inputsMoved();
-        const positioned = doc.positions.count() != 0;
-        if (reason == .removed and positioned) self.forgetIn(doc, child);
+        if (reason == .removed and doc.positions.count() != 0) self.forgetIn(doc, child);
         const read_again = switch (reason) {
-            // While an element has a scroll position each one that leaves is
-            // asked for it (`forgetIn`).
-            .tree, .inserted, .removed => !positioned,
-            .text => true,
+            .tree, .inserted, .removed, .text => true,
             .style, .attribute, .inherited => false,
         };
         if (doc.reports_overflowed) return read_again;

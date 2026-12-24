@@ -89,8 +89,8 @@ pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instanc
     @import("update_the_rendering.zig").changed(document);
 }
 
-/// `element` is named by a designation of `document`, or by a pointer capture: what dom.focused_area
-/// and dom.pointer_capture say too. NodeBase.DocumentBits.designations_seen on the document and
+/// `element` is named by a designation of `document`, or by a pointer capture, or was scrolled: what dom.focused_area,
+/// dom.pointer_capture and html.layout_reads say too. NodeBase.DocumentBits.designations_seen on the document and
 /// NodeBase.ChildFacts.designated on the element, neither ever cleared: the removal of a node with
 /// neither bit, that holds no other, ends no designation (dom.node_steps).
 pub fn markDesignation(document: *runtime.Instance, element: *runtime.Instance) void {

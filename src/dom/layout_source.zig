@@ -588,6 +588,16 @@ pub fn childChanged(parent: *NodeBase, child: *NodeBase, reason: platform.Invali
     tell(document, parent, instance, reason, boxed);
 }
 
+/// DOM "remove", for a subtree with an element in it that something had named (NodeBase.ChildFacts.designated), as a place that it was scrolled
+/// to does (html.layout_reads setScrollPosition): that ends when it leaves the document (GitHub #640), so the layout hears of it, though the
+/// children of `old_parent` are ones that it reads again anyway (`tell`).
+pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
+    const parent = old_parent orelse return false;
+    if (!parent.child_facts.layout_told) return false;
+    childChanged(parent, node, .removed);
+    return true;
+}
+
 /// `changed` for a node the caller has as a NodeBase.
 pub fn changedNode(node: *NodeBase, reason: platform.InvalidationReason) void {
     const document_base = if (node.node_type == NodeBase.DOCUMENT_NODE) node else node.getNodeDocument() orelse return;

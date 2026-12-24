@@ -2504,10 +2504,11 @@ pub inline fn viewport(browser: *BrowserPlatform, tab: TabId) Viewport {
 /// change of the same list or text until it has read it (GitHub #1125): a page
 /// that puts a thousand rows into one list has the list reported, not each
 /// row. Another change of the same node is still told (its style, an
-/// attribute), and so is one of a node in it. False is always right, and an
-/// implementation that has something to do for each change - for each node
-/// that leaves, say - answers it. For any other reason the answer says
-/// nothing.
+/// attribute), and so is one of a node in it, and the removal of a subtree
+/// that holds an element with a scroll position (`setScrollPosition`), which
+/// ends with it. False is always right, and an implementation that has
+/// something else to do for each change answers it. For any other reason the
+/// answer says nothing.
 pub inline fn invalidateLayout(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, reason: InvalidationReason, child: LayoutNode) bool {
     comptime gate(.layout, "invalidateLayout");
     return impl.invalidateLayout(browser, document, node, reason, child);

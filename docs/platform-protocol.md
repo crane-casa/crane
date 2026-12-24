@@ -631,8 +631,9 @@ then marks the node and tells nobody of its next changes, and ends the mark wher
 list or the text (`LayoutSource.children`, `text`): nothing has to be walked to end it, and a node that
 the renderer does not read - it is not displayed, or its slot has other nodes - has no boxes made from
 its list either. The HTML headless renderer answers so from a list's second change on, which it reads
-whole, and for a text at once; it answers no while an element of the document has a scroll position,
-which ends when the element leaves. An attribute is told where the renderer has read what an attribute
+whole, and for a text at once. One change of a marked node is told all the same: the removal of a
+subtree with an element that was scrolled in it (`setScrollPosition`), whose position ends when it leaves.
+An attribute is told where the renderer has read what an attribute
 decides of an element of the same name in the document. Blink returns at the bits of a parent that is
 marked (LayoutObject::SetChildNeedsLayout), as Gecko and WebKit do; each marks up to the root and walks
 down the marks, where here the source's read ends them. In Debug builds the HTML headless renderer asks
