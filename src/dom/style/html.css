@@ -408,6 +408,10 @@ input:is([type=radio i], [type=checkbox i], [type=reset i], [type=button i],
 
 textarea { white-space: pre-wrap; }
 
+/* Not in the text: it scrolls what it has no room for, and breaks a word that no
+ * line has room for, in the style sheets of all three browsers. */
+textarea { overflow: auto; overflow-wrap: break-word; }
+
 input:not([type=file i], [type=range i], [type=checkbox i], [type=radio i]) {
  align-content: unsafe center;
 }
