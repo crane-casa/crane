@@ -3411,6 +3411,21 @@ pub const TemplateFunction = extern struct {
     /// the answer. Null for none.
     fast: ?*const anyopaque = null,
 };
+
+/// What a member's function is beside the addresses in its TemplateFunction, in one word that a call hands over in a register
+/// (binding_plumbing.zig registerAttribute, registerMethod).
+///
+/// A TemplateFunction is written there, on the stack. As the constant that it is where each member is registered it has addresses in it, and
+/// the system writes every page of such constants when a process starts: 5,500 functions' were 190 kB of what each crane held on a Mac, for
+/// templates that a start from the snapshot makes none of (GitHub #916).
+pub const FunctionKind = packed struct(u16) {
+    accepts_any_receiver: bool = true,
+    /// Whether the function has a v8::Signature, its interface's template (TemplateFunction.receiver).
+    signed: bool = false,
+    _: u6 = 0,
+    fast_answer: FastAnswer = .boolean,
+};
+
 /// The template of a member's `function`. OWNED (v8_FunctionTemplate_Dispose).
 pub extern fn v8_FunctionTemplate_NewMember(isolate: *Isolate, function: *const TemplateFunction) ?*FunctionTemplate;
 pub extern fn v8_FunctionTemplate_GetFunction(function_template: *FunctionTemplate, context: *Context) ?*Function;
