@@ -221,6 +221,15 @@ pub fn keepRecords(exe: *std.Build.Step.Compile) void {
     if (exe.root_module.resolved_target.?.result.ofmt == .macho) exe.link_gc_sections = false;
 }
 
+/// What the link of `program`'s objects is called in the build. Not the
+/// program's name, which its compile has: a build host learns by a name what
+/// the step takes, and the two take very different amounts. A Mach-O program
+/// has it all the same: the linker writes the name into the program's signature,
+/// and its debug information is a bundle of that name (`<name>.dSYM`).
+pub fn linkName(b: *std.Build, target: std.Target, program: []const u8) []const u8 {
+    return if (target.ofmt == .macho) program else b.fmt("{s}-linked", .{program});
+}
+
 /// The name of `target` among the counted profiles: `<architecture>-<system>`.
 /// The programs of two targets with one name have the same functions, but for
 /// what the compiler makes of them on another processor of the kind.

@@ -9424,9 +9424,7 @@ fn linkWhole(b: *std.Build, engine: *const engine_build.Engine, request: Program
     const program = request.program;
     var link = request.link;
     const exe = b.addExecutable(.{
-        // Not the program's name, which the compile has: a build host learns by
-        // it what the compile takes, and what the link takes by this one.
-        .name = b.fmt("{s}-linked", .{name}),
+        .name = kit_build.linkName(b, program.resolved_target.?.result, name),
         .root_module = b.createModule(.{
             .target = program.resolved_target,
             .optimize = program.optimize,
