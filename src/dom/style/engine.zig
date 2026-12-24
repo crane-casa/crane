@@ -359,9 +359,6 @@ pub const StyleEngine = struct {
         environment_revision: u64 = 0,
         /// The last observed Document-owned top-layer entry revision.
         top_layer_revision: u64 = 0,
-        /// The last observed revision of :focus-visible's inputs
-        /// (`observeFocusVisible`).
-        focus_visible_revision: u64 = 0,
         /// The moves of the generation of which the layout hears element by element,
         /// less the times that it is to read every style and the generation stays
         /// (`layoutGeneration`, `layoutReadsAll`).
@@ -757,8 +754,7 @@ pub const StyleEngine = struct {
         const active = if (self.active) |*a| a else return false;
         return active.sheets_version == self.sheets_version and !rare.viewport_moved and
             rare.environment_revision == hooks.environmentRevision(document) and
-            rare.top_layer_revision == @import("../top_layer.zig").revisionOf(document) and
-            rare.focus_visible_revision == @import("../focus_matching.zig").focusVisibleRevision(document);
+            rare.top_layer_revision == @import("../top_layer.zig").revisionOf(document);
     }
 
     /// The inputs of the whole document that its styles are made from now.
@@ -1301,7 +1297,7 @@ pub const StyleEngine = struct {
         self.generation +%= 1;
         const rare = self.rare orelse return;
         // The layout has heard of each element that these reach (designations.zig).
-        if (cause == .top_layer or cause == .focus_visible) rare.generations_told +%= 1;
+        if (cause == .top_layer) rare.generations_told +%= 1;
         rare.animations.generation_causes.insert(cause);
         if (rare.animations.trace) update_counts.traceGeneration(@intFromPtr(self), cause);
     }
@@ -1340,34 +1336,6 @@ pub const StyleEngine = struct {
         if (revision == seen) return;
         (try self.ensureRare()).top_layer_revision = revision;
         self.moveGeneration(.top_layer);
-    }
-
-    /// Selectors 4 9.4: :focus-visible reads the user agent's heuristic - the
-    /// last input modality, what a focus() call's focusVisible decided, and
-    /// whether the element takes text input (designMode included) - none of
-    /// which moves the tree version, and the focused element itself is in
-    /// every key already (`singletonKey`). Its inputs' revision
-    /// (dom.focus_matching.focusVisibleRevision) is pulled like the top
-    /// layer's, and a moved revision recomputes every style - Blink likewise
-    /// invalidates a focused element's style when its :focus-visible state
-    /// changes rather than resolving it on every read - so a focused
-    /// element's style is cached like any other. Before, matching marked it volatile, which made every style
-    /// read inside a focused editing host resolve again (lane tpc).
-    pub fn observeFocusVisible(self: *StyleEngine, revision: u64) Error!void {
-        const seen: u64 = if (self.rare) |r| r.focus_visible_revision else 0;
-        if (revision == seen) return;
-        (try self.ensureRare()).focus_visible_revision = revision;
-        self.moveGeneration(.focus_visible);
-    }
-
-    /// The page around the frame that this document is in has given it the focus, or taken it
-    /// back. What is designated here is what it was, and is :focus now, or is no more: the
-    /// key of a style names it (`singletonKey`) and does not say which. The layout hears of
-    /// the elements (designations.focused).
-    pub fn focusCrossed(self: *StyleEngine, document: *runtime.Instance) void {
-        if (self.active == null) return;
-        self.moveGeneration(.focus_visible);
-        self.askForUpdate(document);
     }
 
     /// Fullscreen 5.2's user-agent rules (ua_sheet's fullscreen sheet) are
@@ -1523,14 +1491,13 @@ pub const StyleEngine = struct {
         if (active.sheets_version != self.sheets_version or !active.reported or active.quirks != (state.mode == .quirks) or self.page_color_schemes_dirty) return false;
         // What `ensureActive` observes.
         const top_layer: u64 = if (state.interaction_state) |shared| (if (shared.top_layer) |layer| layer.revision else 0) else 0;
-        if (top_layer != rare.top_layer_revision or environment.focus_visible_revision.* != rare.focus_visible_revision or
-            environment.variablesRevision() != rare.environment_revision) return false;
+        if (top_layer != rare.top_layer_revision or environment.variablesRevision() != rare.environment_revision) return false;
         // The singleton states: usually none, and then nothing to look up.
         const none = state.active_element == null and (if (state.rareData()) |links|
             links.hovered_element == null and links.pointed_element == null and links.activated_element == null and links.target_element == null
         else
             true);
-        const singletons: SingletonState = if (none) .{ .key = @splat(0), .focused = null } else singletonState(document);
+        const singletons: SingletonState = if (none) .{ .key = @splat(0), .focused = null } else singletonStateWith(document, environment.focus_visible_revision);
         if (singletons.focused != stamp.focused or !std.mem.eql(u64, &singletons.key, &stamp.key.singletons)) return false;
         const focused = singletons.focused orelse return true;
         return @import("../focus_matching.zig").matchesFocus(focused) == stamp.focus_matches;
@@ -1543,7 +1510,6 @@ pub const StyleEngine = struct {
         };
         try self.observeEnvironment(hooks.environmentRevision(document));
         try self.observeTopLayer(@import("../top_layer.zig").revisionOf(document));
-        try self.observeFocusVisible(@import("../focus_matching.zig").focusVisibleRevision(document));
         self.observeFullscreen(document);
         const media = hooks.mediaValues(document);
         if (self.rare) |rare| rare.viewport_moved = false;
@@ -2351,10 +2317,25 @@ const SingletonState = struct {
 /// the designated focused element (if live) so `Resolution.isFocused` checks
 /// focus in O(1) for non-focused elements.
 fn singletonState(document: *runtime.Instance) SingletonState {
+    return singletonStateWith(document, null);
+}
+
+/// ... `focus_visible_revision`: where that is kept, when it is known
+/// (read_environment.ReadEnvironment).
+fn singletonStateWith(document: *runtime.Instance, focus_visible_revision: ?*const u64) SingletonState {
     var key: [5]u64 = @splat(0);
     var focused: ?*runtime.Instance = null;
     if (focused_area.get(document)) |d| if (d.isLive()) {
-        key[0] = @intFromPtr(d.element) ^ d.generation;
+        // Selectors 4 9.4: whether the focus is to be seen is the user agent's to say - by the last
+        // input, what a focus() call's focusVisible decided, and whether the element takes text
+        // input (designMode included) - and whether the focus is in this document at all is its
+        // frame's (HTML 4.16.3). Neither moves the tree or the element: their revision
+        // (dom.focus_matching.focusVisibleRevision) has a part in its place, so that a style which
+        // asked for the focus is stale by it, and no other (GitHub #1108). The browsers have a bit
+        // on the element (Blink's Element::FocusVisibleStateChanged, Gecko's
+        // ElementState::FOCUSRING), and restyle what its pseudo-class reaches.
+        const revision = if (focus_visible_revision) |kept| kept.* else @import("../focus_matching.zig").focusVisibleRevision(document);
+        key[0] = (@intFromPtr(d.element) ^ d.generation) +% revision *% 0x9e3779b97f4a7c15;
         focused = d.element;
     };
     for (std.enums.values(pointer_states.State)) |state| key[singletonOf(state)] = designationKey(pointer_states.get(document, state));
@@ -8041,11 +8022,10 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
 fn recalculateWith(document: *runtime.Instance, engine: *StyleEngine, caller: update_counts.Caller) void {
     const rare = engine.rare orelse return;
     // Pull pulled revisions before comparing AnimationGate.Inputs so top-layer
-    // (:modal, :popover-open, :fullscreen), environment, and :focus-visible
-    // changes always trigger step-16 transitions even with no volatile styles.
+    // (:modal, :popover-open, :fullscreen) and environment changes always
+    // trigger step-16 transitions even with no volatile styles.
     engine.observeEnvironment(hooks.environmentRevision(document)) catch {};
     engine.observeTopLayer(@import("../top_layer.zig").revisionOf(document)) catch {};
-    engine.observeFocusVisible(@import("../focus_matching.zig").focusVisibleRevision(document)) catch {};
     // The active sheets first when they are missing or behind the sheets,
     // as Blink's Document::UpdateStyleAndLayoutTree updates the active
     // style before it recalculates (StyleEngine::UpdateActiveStyle): a build

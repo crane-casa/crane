@@ -2317,9 +2317,9 @@ fn stateReaches(features: *Features, node: *NodeBase, groups: PseudoGroups) bool
 
 /// What the sheets of a document ask of a state that something designates an element to
 /// (`Designation`), for its layout. A style that asked for the state is found stale by its
-/// key whenever it is read (element_style.Key.singletons, StyleEngine.observeTopLayer,
-/// observeFocusVisible), and no mark is put on it: a mark would say that a style may be
-/// another where only the pointer has been there and gone (GitHub #1090). The layout keeps
+/// key whenever it is read (element_style.Key.singletons, StyleEngine.observeTopLayer),
+/// and no mark is put on it: a mark would say that a style may be another where only the
+/// pointer has been there and gone (GitHub #1090). The layout keeps
 /// what it has read, and has to hear of each element that may be styled otherwise: a menu
 /// that `.menu:hover > ul` shows had no box until something else changed (GitHub #1053).
 /// Who tells it, and when: dom/style/designations.zig.

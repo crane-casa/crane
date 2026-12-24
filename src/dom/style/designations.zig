@@ -215,9 +215,10 @@ pub fn focused(document: *Instance, was: ?*Instance, is: ?*Instance) void {
     if (is) |container| if (inner(container)) |its| crossed(its, null, its.area);
 }
 
-/// The focus has left the frame that shows the document of `its`, or has come to it.
+/// The focus has left the frame that shows the document of `its`, or has come to it. What is
+/// designated there is what it was, and is :focus now, or is no more.
 fn crossed(its: Inner, was: ?*Instance, is: ?*Instance) void {
-    if (invalidation.engineOfNode(documentNode(its.document) orelse return)) |engine| engine.focusCrossed(its.document);
+    @import("html").focus.focusCrossed(its.document);
     focused(its.document, was, is);
 }
 
