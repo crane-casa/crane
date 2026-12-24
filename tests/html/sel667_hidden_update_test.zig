@@ -47,7 +47,8 @@ fn leavesOut() !void {
         \\document.head.innerHTML = '<style>.gone { display: none } .on * { outline-offset: 1px } .part { transition: opacity 0.2s } .part b { color: rgb(1, 2, 3) } .on .part b { color: rgb(4, 5, 6) }</style>';
         \\const items = '<p><b>x</b><i>y</i></p>'.repeat(100);
         \\document.body.innerHTML = '<div id=a class="part gone">' + items + '</div><details id=b class=part><summary>s</summary>' + items + '</details><div class=gone><details open id=c class=part><summary>s</summary>' + items +
-        \\  '</details></div><div id=host class=part><div slot=none>' + items + '</div></div><p class=part><b id=seen>x</b></p>'.repeat(20);
+        \\  '</details></div><div id=host class=part><div slot=none>' + items + '</div></div>' + '<p class=part><b class=seen>x</b></p>'.repeat(20);
+        \\globalThis.seen = document.querySelector('.seen');
         \\host.attachShadow({ mode: 'open' }).innerHTML = '<div style="display: none"><slot name=none></slot></div>';
     );
     try visited(page, "document.body.clientHeight;", 120);
@@ -70,7 +71,7 @@ fn shownAgain() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try check(page,
-        \\document.head.innerHTML = '<style>.gone { display: none } p { color: rgb(0, 0, 0); transition: color 100s } .red { color: rgb(255, 0, 0) } @keyframes turn { to { rotate: 1turn } } .turns { animation: turn 100s infinite } .turns::before { content: "x"; animation: turn 100s infinite }</style>';
+        \\document.head.innerHTML = '<style>.gone { display: none } p { color: rgb(0, 0, 0); transition: color 100s } .red { color: rgb(255, 0, 0) } @keyframes turn { to { rotate: 1turn } } .turns { transition: none; animation: turn 100s infinite } .turns::before { content: "x"; animation: turn 100s infinite }</style>';
         \\document.body.innerHTML = '<div id=box><section><p id=one>x</p><p id=two>y</p></section></div><details id=more open><summary id=first>s</summary><summary id=second>t<p id=three>u</p></summary><p id=four>z</p></details>';
         \\document.body.clientHeight;
         \\globalThis.colour = (e) => { document.body.clientHeight; return getComputedStyle(e).color + (e.getAnimations().length ? ' moves' : ''); };
@@ -85,7 +86,7 @@ fn shownAgain() !void {
         \\fresh.firstChild.className = 'red'; document.body.clientHeight; fresh.className = '';
         \\if (colour(fresh.firstChild) !== 'rgb(255, 0, 0)') return 'fresh: ' + colour(fresh.firstChild);
         \\// The next summary is shown when the first one goes.
-        \\more.open = false; document.body.clientHeight; document.head.append(Object.assign(document.createElement('style'), { textContent: '#three { color: rgb(0, 0, 255) }' })); document.body.clientHeight;
+        \\more.open = false; document.body.clientHeight; document.head.append(Object.assign(document.createElement('style'), { textContent: '#three { color: rgb(0, 0, 255); transition: none }' })); document.body.clientHeight;
         \\first.remove(); if (colour(three) !== 'rgb(0, 0, 255)') return 'three: ' + colour(three);
         \\more.open = true; if (colour(four) !== 'rgb(0, 0, 0)') return 'four: ' + colour(four);
     );

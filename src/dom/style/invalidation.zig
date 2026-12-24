@@ -108,6 +108,7 @@ const selector = @import("selector");
 const NodeBase = @import("../node_base.zig").NodeBase;
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
+const details_contents = @import("../details_contents.zig");
 const attribute_names = @import("../attribute_names.zig");
 const attribute_values = @import("../attribute_values.zig");
 const invariant = @import("invariant");
@@ -3285,6 +3286,18 @@ fn markInserted(node: *NodeBase) bool {
     return true;
 }
 
+/// The summary that `parent`, a closed details, shows once `removed`, a
+/// summary, is not among its children.
+fn summaryNowShown(parent: *NodeBase, removed: *NodeBase) ?*NodeBase {
+    if (removed.node_type != NodeBase.ELEMENT_NODE or !element_data.ofElement(removed).name.is(.html, "summary")) return null;
+    if (!details_contents.isDetails(parent) or details_contents.isOpen(parent)) return null;
+    var child = parent.firstChild();
+    while (child) |node| : (child = node.next_sibling) {
+        if (node != removed and node.node_type == NodeBase.ELEMENT_NODE and element_data.ofElement(node).name.is(.html, "summary")) return node;
+    }
+    return null;
+}
+
 /// Whether inserting or removing `node` (and its subtree) can change what
 /// a :has() argument matches: an argument reads positions or matches any
 /// element, or names a class, id, attribute or type an element of the
@@ -3623,6 +3636,11 @@ fn childListInvalidation(features: *Features, parent: *NodeBase, of_parent: OfPa
     if (node.node_type == NodeBase.ELEMENT_NODE and inserted) {
         if (!markInserted(node)) return false;
     }
+    // A summary that goes from a closed details leaves the next one shown,
+    // below which no update resolved a style (engine.updateSubtreeWith).
+    if (!inserted) if (summaryNowShown(parent, node)) |shown| {
+        if (!markInserted(shown)) return false;
+    };
     // :empty: the parent's state flips when the node was its only element
     // or text with data (Blink's Element::CheckForEmptyStyleChange).
     if (flags.empty and isContent(node) and !hasContentChild(parent, if (inserted) node else null)) {

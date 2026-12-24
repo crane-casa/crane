@@ -8470,7 +8470,9 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
             reader.?.in_update = true;
             walk.reader = &reader.?;
         }
-        if (try walk.update(node)) any_volatile = true;
+        const done = try walk.update(node);
+        if (done.@"volatile") any_volatile = true;
+        if (done.below == .still_hidden) continue;
         if (keep_candidate and cachedSerialOf(node) == serial) {
             try collectMarked(lists, node, false, &subtrees);
             continue;
@@ -8478,7 +8480,9 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         // Its subtree below it: it was resolved just above (GitHub #586: the
         // walk resolved each such element twice, once here and once as its
         // subtree's root).
-        if (try updateSubtreeWith(allocator, node, &filter, &reader.?, .below_root)) any_volatile = true;
+        if (done.below == .shown) if (try updateSubtreeWith(allocator, node, &filter, &reader.?, .below_root)) {
+            any_volatile = true;
+        };
         // Bounded: past it the rest resolve when read, or at the next full
         // update.
         if (subtrees.items.len < max_slotted_subtrees) try appendSlotted(lists, &subtrees, node);
@@ -8490,7 +8494,9 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
 /// whole subtree the update resolves (`ElementStyle.walk.subtree`, or no
 /// style state at all), found through the marks on their shadow-including
 /// ancestors (`walk.descendants`), which it clears as it passes; appended
-/// to `out` in tree order.
+/// to `out` in tree order. Not those below an element that is not displayed,
+/// nor in a closed details: their marks stay where they are, until the walk of
+/// all that is below when that is shown (`UpdateWalk.update`).
 fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *std.ArrayList(*NodeBase)) Allocator.Error!void {
     var room: [32 * @sizeOf(*NodeBase)]u8 align(@alignOf(*NodeBase)) = undefined;
     var first: std.heap.BufferFirstAllocator = .init(&room, allocator);
@@ -8500,11 +8506,12 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
     if (inclusive) try stack.append(general, from) else try pushChildren(general, &stack, from);
     while (stack.pop()) |node| {
         if (node.node_type == NodeBase.ELEMENT_NODE) {
+            if (isSkippedContent(node)) continue;
             const element = instanceOf(node) orelse continue;
             // An element never styled under a marked ancestor - no style
             // state, or one with no style in it (made since for something
             // else: its inline declaration block, element_style.of): inserted
-            // since the last update (a full update leaves every connected
+            // since the last update (a full update leaves every displayed
             // element a style, and an insertion makes no state -
             // invalidation's markInserted, [ruling stylerecalc1-18]). Its
             // whole subtree is resolved, as Blink's recalc resolves a node
@@ -8519,14 +8526,14 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
                 continue;
             }
             const walk = state.walk;
-            // `resolved` stays for updateInvalidated, whose walk.update
-            // clears it.
-            state.walk = .{ .resolved = walk.subtree and walk.resolved };
+            // `resolved` and `below_hidden` stay for updateInvalidated, whose
+            // walk.update reads and clears them.
+            state.walk = .{ .resolved = walk.subtree and walk.resolved, .below_hidden = walk.below_hidden };
             if (walk.subtree) {
                 try out.append(allocator, node);
                 continue;
             }
-            if (!walk.descendants) continue;
+            if (!walk.descendants or (walk.below_hidden and !state.cached.?.rendered)) continue;
         } else if (node.node_type != NodeBase.DOCUMENT_NODE and !isShadowRoot(node)) continue;
         try pushChildren(general, &stack, node);
     }
@@ -8577,8 +8584,15 @@ fn shadowIncludingInclusiveAncestor(ancestor: *NodeBase, node: *NodeBase) bool {
     return false;
 }
 
+/// Whether `node` is of the contents that its parent, a closed details, does
+/// not show (dom.details_contents).
+inline fn isSkippedContent(node: *const NodeBase) bool {
+    return details_contents.skips(node.parent_node orelse return false, node);
+}
+
 /// Resolve every connected element of the shadow-including subtree of
-/// `root` (and the pseudo-element styles each has cached). Returns whether
+/// `root` that is displayed, and each that is not where its parent is (and
+/// the pseudo-element styles each has cached). Returns whether
 /// any resolved style is volatile. `begun`: the caller began the style
 /// recalculation this is (`TreeStyleReader.in_update`).
 fn updateSubtree(allocator: Allocator, root: *NodeBase, begun: bool) !bool {
@@ -8600,17 +8614,23 @@ const SubtreeStart = enum { inclusive, below_root };
 /// re-syncs to each subtree's root (ancestor_filter.Walk.enter; [ruling
 /// load119-42]), and one reader (`UpdateWalk.reader`).
 fn updateSubtreeWith(allocator: Allocator, root: *NodeBase, filter: *ancestor_filter.Walk, reader: *TreeStyleReader, start: SubtreeStart) !bool {
-    var nodes = try @import("../tree_helpers.zig").getShadowIncludingInclusiveDescendants(allocator, root);
-    defer nodes.deinit();
     // In tree order: the ancestor filter follows the walk down and up, from
-    // where it pays on (ancestor_filter.Walk.pays).
+    // where it pays on (ancestor_filter.Walk.pays). A style that is resolved
+    // changes no tree (the reader's inputs hold for the whole update).
+    var nodes = @import("../tree_helpers.zig").ShadowIncludingWalk.init(root);
+    if (start == .below_root) _ = nodes.next();
     var walk: UpdateWalk = .{ .allocator = allocator, .filter = filter, .reader = reader };
     defer walk.deinit();
     var any_volatile = false;
-    for (nodes.items(), 0..) |node, index| {
-        if (index == 0 and start == .below_root) continue;
+    while (nodes.next()) |node| {
         if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) continue;
-        if (try walk.update(node)) any_volatile = true;
+        if (isSkippedContent(node)) {
+            nodes.passOver(node);
+            continue;
+        }
+        const done = try walk.update(node);
+        if (done.@"volatile") any_volatile = true;
+        if (done.below != .shown) nodes.passOver(node);
     }
     return any_volatile;
 }
@@ -8655,19 +8675,60 @@ const UpdateWalk = struct {
         self.names.deinit(self.allocator);
     }
 
+    /// What `update` leaves to its caller.
+    const Done = struct {
+        /// The element's style is volatile.
+        @"volatile": bool = false,
+        below: enum {
+            /// What is below the element is to be updated too.
+            shown,
+            /// The element is not displayed, so nothing below it is: that was
+            /// noted there (`hideBelow`).
+            hidden,
+            /// And was noted by an update before this one.
+            still_hidden,
+        } = .shown,
+    };
+
     /// Resolve `node`'s style, the pseudo-element styles it has cached, and
     /// the pseudo-elements a browser makes a box for without a read; clear
-    /// its walk marks. Returns whether its style is volatile.
-    fn update(self: *UpdateWalk, node: *NodeBase) !bool {
-        const allocator = self.allocator;
-        const element = instanceOf(node) orelse return false;
+    /// its walk marks.
+    ///
+    /// Of an element that is not displayed - it, or what it is slotted into,
+    /// has `display: none` - nothing below has a box, and no style there is
+    /// resolved before script reads it (`getComputedStyle`), or the element is
+    /// displayed: its display is another then, so its serial is, and all that
+    /// is below it is walked. So the browsers do: Blink's
+    /// Element::RecalcStyle leaves the children of an element without a box
+    /// alone, WebKit's Style::TreeResolver and Gecko's traversal do not go
+    /// below `display: none` either. On a page of a web reference four
+    /// elements of five are in the closed parts of its side bar or below one
+    /// that is hidden (GitHub #1101).
+    fn update(self: *UpdateWalk, node: *NodeBase) !Done {
+        const element = instanceOf(node) orelse return .{};
         if (builtin.mode == .debug) countWalkVisit(element);
-        // Walked: no mark of the invalidation's is left on it.
-        if (element_style.existingOf(element)) |state| state.walk = .{};
-        _ = resolvedStyleWith(element, null, self.filter, self.reader) catch return false;
+        // Walked: no mark of the invalidation's is left on it. A read may have
+        // found it hidden since the last update, so what it has cached does not
+        // say that what is below it was noted.
+        var noted = false;
+        if (element_style.existingOf(element)) |state| {
+            noted = state.walk.below_hidden and if (state.cached) |*cached| !cached.rendered else false;
+            state.walk = .{};
+        }
+        _ = resolvedStyleWith(element, null, self.filter, self.reader) catch return .{};
         if (self.generated == null) self.generated = generatedPseudoRules(node);
-        const state = element_style.existingOf(element) orelse return false;
-        const any_volatile = if (state.cached) |cached| cached.@"volatile" else false;
+        const state = element_style.existingOf(element) orelse return .{};
+        const cached = if (state.cached) |*cached| cached.* else return .{};
+        if (cached.rendered or !noted) try self.updatePseudos(node, element, state);
+        if (cached.rendered) return .{ .@"volatile" = cached.@"volatile" };
+        if (!noted) try self.hideBelow(node);
+        state.walk.below_hidden = true;
+        return .{ .@"volatile" = cached.@"volatile", .below = if (noted) .still_hidden else .hidden };
+    }
+
+    /// Resolve the styles of `element`'s pseudo-elements, whose own is `state`'s.
+    fn updatePseudos(self: *UpdateWalk, node: *NodeBase, element: *runtime.Instance, state: *ElementStyle) !void {
+        const allocator = self.allocator;
         // The pseudo-element styles already cached, by name: resolving one
         // may replace the list's entries.
         for (self.names.items) |n| allocator.free(n);
@@ -8691,7 +8752,28 @@ const UpdateWalk = struct {
         if (selectKind(element) == .drop_down) try addPseudo(allocator, &self.names, "picker");
         try addViewTransitionPseudos(allocator, &self.names, node);
         for (self.names.items) |n| _ = resolvedStyleWith(element, n, self.filter, self.reader) catch continue;
-        return any_volatile;
+    }
+
+    /// Note below `node`, which is not displayed, that nothing there is: no
+    /// style there is one that a transition starts from when the element is
+    /// displayed again (CSS Transitions 2 section 3), as none of an element that
+    /// left the document is. The animations and the transitions that run there
+    /// end (CSS Animations 2 2.1, "If the display property of an element is set
+    /// to none", and for an element below one; css_animations.styleChangeEvent),
+    /// at a resolution of each element that has any.
+    fn hideBelow(self: *UpdateWalk, node: *NodeBase) !void {
+        var nodes = @import("../tree_helpers.zig").ShadowIncludingWalk.init(node);
+        _ = nodes.next();
+        while (nodes.next()) |below| {
+            if (below.node_type != NodeBase.ELEMENT_NODE or !below.child_facts.styled) continue;
+            const state = element_style.existingOfNode(below) orelse continue;
+            state.walk = .{};
+            if (state.animations != null) if (instanceOf(below)) |element| {
+                _ = resolvedStyleWith(element, null, self.filter, self.reader) catch continue;
+                try self.updatePseudos(below, element, state);
+            };
+            state.markRemoved();
+        }
     }
 };
 
