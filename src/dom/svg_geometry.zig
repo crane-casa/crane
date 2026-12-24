@@ -804,10 +804,17 @@ pub const Drawing = struct {
     }
 
     /// A computed length in px, a percentage of `whole`; null for `auto`.
-    fn used(value: Value, whole: Whole) Error!?f64 {
-        if (value == .keyword) return null;
-        const length = layout_source.size(value);
-        return if (length.percent == 0) length.px else length.px + length.percent / 100 * try whole.get();
+    fn used(self: *const Drawing, value: Value, whole: Whole) Error!?f64 {
+        _ = self;
+        return switch (value) {
+            .keyword => null,
+            .number => |n| n,
+            .length => |length| if (length.unit == .percent) length.value / 100 * try whole.get() else length.value,
+            else => {
+                const length = layout_source.size(value);
+                return length.px + length.percent / 100 * try whole.get();
+            },
+        };
     }
 
     /// What a percentage of a length that is neither across nor down is of: "the normalized diagonal" (8.9).
@@ -822,7 +829,7 @@ pub const Drawing = struct {
     /// The property `name` of a shape in px, a percentage of `whole`: as computed, or as the attribute has it for an element that has no
     /// style, in no document. Null for `auto`.
     fn propertyOf(self: *const Drawing, node: *NodeBase, style: ?*const ComputedStyle, comptime name: css.properties.Longhand, whole: Whole) Error!?f64 {
-        return if (style) |computed| used(computed.get(name), whole) else self.attribute(node, @tagName(name), whole);
+        return if (style) |computed| self.used(computed.get(name), whole) else self.attribute(node, @tagName(name), whole);
     }
 
     /// The outline of `node` in its own coordinates ("equivalent path", 9.4 and 10), into `path`; false where it is not rendered, such as a
@@ -945,7 +952,7 @@ pub const Drawing = struct {
     /// `strokeOf`, painted or not.
     fn lineOf(self: *Drawing, node: *NodeBase, style: *const ComputedStyle) Error!?canvas_path.LineStyle {
         var around: Around = .{ .drawing = self, .node = node };
-        const width = try strokeLength(style.get(.stroke_width), .{ .diagonal = &around });
+        const width = try self.strokeLength(style.get(.stroke_width), .{ .diagonal = &around });
         if (!(width > 0)) return null;
         return .{
             .width = width,
@@ -966,10 +973,10 @@ pub const Drawing = struct {
         };
     }
 
-    fn strokeLength(value: Value, whole: Whole) Error!f64 {
+    fn strokeLength(self: *const Drawing, value: Value, whole: Whole) Error!f64 {
         return switch (value) {
             .number => |n| n,
-            else => try used(value, whole) orelse 0,
+            else => try self.used(value, whole) orelse 0,
         };
     }
 
@@ -1253,7 +1260,7 @@ pub const Drawing = struct {
                         side.* = linear.px + linear.percentage / 100 * whole[1 - i % 2];
                     },
                     .specified, .computed_values => |q| for (&inset, q, 0..) |*side, value, i| {
-                        side.* = try used(value, .{ .length = whole[1 - i % 2] }) orelse 0;
+                        side.* = try self.used(value, .{ .length = whole[1 - i % 2] }) orelse 0;
                     },
                 }
                 try build.rect(inset[3], inset[0], @max(box.width - inset[1] - inset[3], 0), @max(box.height - inset[0] - inset[2], 0));
@@ -1261,12 +1268,12 @@ pub const Drawing = struct {
             .round => |r| {
                 var at: [2]f64 = .{ box.width / 2, box.height / 2 };
                 if (r.position) |position| if (position.data == .computed) {
-                    for (&at, position.data.computed, whole) |*side, offset, length| side.* = try used(offset.value, .{ .length = length }) orelse side.*;
+                    for (&at, position.data.computed, whole) |*side, offset, length| side.* = try self.used(offset.value, .{ .length = length }) orelse side.*;
                 };
                 const far: [4]f64 = .{ @abs(at[0]), @abs(box.width - at[0]), @abs(at[1]), @abs(box.height - at[1]) };
                 var radii: [2]f64 = undefined;
                 for (&radii, r.radii, 0..) |*radius, given, i| radius.* = switch (given) {
-                    .value => |value| try used(value, .{ .length = if (r.ellipse) whole[i] else diagonalOf(whole) }) orelse 0,
+                    .value => |value| try self.used(value, .{ .length = if (r.ellipse) whole[i] else diagonalOf(whole) }) orelse 0,
                     .extent => |extent| if (r.ellipse) switch (extent) {
                         .farthest_side, .farthest_corner => @max(far[2 * i], far[2 * i + 1]),
                         else => @min(far[2 * i], far[2 * i + 1]),
@@ -1285,8 +1292,8 @@ pub const Drawing = struct {
             },
             .polygon => |p| {
                 for (p.points, 0..) |point, i| {
-                    const x = try used(point[0], .{ .length = whole[0] }) orelse 0;
-                    const y = try used(point[1], .{ .length = whole[1] }) orelse 0;
+                    const x = try self.used(point[0], .{ .length = whole[0] }) orelse 0;
+                    const y = try self.used(point[1], .{ .length = whole[1] }) orelse 0;
                     if (i == 0) try build.moveTo(x, y) else try build.lineTo(x, y);
                 }
                 try build.closePath();
@@ -1354,8 +1361,8 @@ pub const Drawing = struct {
         var stroke = (try self.lineOf(node, style)) orelse return false;
         var around: Around = .{ .drawing = self, .node = node };
         var dashes: [16]f64 = undefined;
-        stroke.dash = try dashesOf(style, .{ .diagonal = &around }, &dashes);
-        stroke.dash_offset = try strokeLength(style.get(.stroke_dashoffset), .{ .diagonal = &around });
+        stroke.dash = try self.dashesOf(style, .{ .diagonal = &around }, &dashes);
+        stroke.dash_offset = try self.strokeLength(style.get(.stroke_dashoffset), .{ .diagonal = &around });
         if (style.keyword(.vector_effect) != .non_scaling_stroke)
             return canvas_path.strokeContains(self.allocator, path.commands.items, own_point, stroke, canvas_path.flatteningUnder(matrix));
         path.transformBy(matrix);
@@ -1364,13 +1371,13 @@ pub const Drawing = struct {
 
     /// `stroke-dasharray`, "if the list has an odd number of values, then it is repeated"; none for one that is longer than `room` has
     /// place for, whose gaps then count as painted.
-    fn dashesOf(style: *const ComputedStyle, whole: Whole, room: *[16]f64) Error![]const f64 {
+    fn dashesOf(self: *const Drawing, style: *const ComputedStyle, whole: Whole, room: *[16]f64) Error![]const f64 {
         const value = style.get(.stroke_dasharray);
         if (value != .text_values) return &.{};
         const items = value.text_values.items;
         const count = if (items.len % 2 == 0) items.len else 2 * items.len;
         if (count > room.len) return &.{};
-        for (room[0..count], 0..) |*dash, i| dash.* = try strokeLength(items[i % items.len], whole);
+        for (room[0..count], 0..) |*dash, i| dash.* = try self.strokeLength(items[i % items.len], whole);
         return room[0..count];
     }
 
@@ -1413,7 +1420,7 @@ pub const Drawing = struct {
         const vertices = try canvas_path.verticesOf(self.allocator, path.commands.items);
         defer self.allocator.free(vertices);
         var around: Around = .{ .drawing = self, .node = node };
-        const width = try strokeLength(style.get(.stroke_width), .{ .diagonal = &around });
+        const width = try self.strokeLength(style.get(.stroke_width), .{ .diagonal = &around });
         for (vertices, 0..) |vertex, i| {
             const marker = (if (i == 0) markers[0] else if (i + 1 == vertices.len) markers[2] else markers[1]) orelse continue;
             try self.oneMarker(box, marker, vertex, width, i == 0, matrix, parts);
