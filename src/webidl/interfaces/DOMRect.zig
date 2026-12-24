@@ -75,6 +75,14 @@ pub const DOMRect = struct {
         pub const has_constructor = implemented.call_constructor;
     };
 
+    /// Its constructor's steps make an object and write it, no more: the binding runs them outside its
+    /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).
+    pub const constructs_plainly = true;
+
+    /// An object's whole state, in the order the constructor takes it, and what each number is when a call has none:
+    /// the engine's own object can keep it (codegen direct_members.zig `of_numbers`).
+    pub const numbers = .{ .{ "x", 0 }, .{ "y", 0 }, .{ "width", 0 }, .{ "height", 0 } };
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,

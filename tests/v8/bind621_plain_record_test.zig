@@ -5,7 +5,7 @@
 //! (plain_object_wrap.zig), and that wrote the record twice over: as one that waits for its wrapper, and then word by word as one that has it.
 //!
 //! What this file pins: the record of a wrapper that was made in one entry says what the long way's says, of an object whose wrapper V8 would
-//! keep (an event's, held by a weak handle) and of one it drops itself (a rectangle's), made by a constructor that script calls and by native
+//! keep (an event's, held by a weak handle) and of one it drops itself (a walker's), made by a constructor that script calls and by native
 //! code, in the script of a task and in a callback; a collection finds each dead alike; and with no memory for a record nothing is done.
 const std = @import("std");
 const testing = std.testing;
@@ -58,7 +58,7 @@ const kinds = [_]Kind{
     .{ .make = "new Event('x')", .weak = true },
     .{ .make = "new CustomEvent('x', { bubbles: true })", .weak = true },
     .{ .make = "document.createEvent('MouseEvent')", .weak = true },
-    .{ .make = "document.documentElement.getBoundingClientRect()", .weak = false },
+    .{ .make = "document.createTreeWalker(document)", .weak = false },
     .{ .make = "document.querySelectorAll('html')", .weak = false },
     .{ .make = "document.createRange()", .weak = false },
 };
@@ -98,12 +98,12 @@ test "a collection finds the objects of both ways dead, and their records are th
     defer page.end();
     const cache: *v8.WrapperCache = @ptrCast(@alignCast(page.realm.getV8WrapperCacheStorage() orelse return error.NoCache));
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(page.agent));
-    try ok(page.realm, "for (let i = 0; i < 2; i++) { new Event('x'); document.createEvent('Event'); document.documentElement.getBoundingClientRect(); } 'ok'");
+    try ok(page.realm, "for (let i = 0; i < 2; i++) { new Event('x'); document.createEvent('Event'); document.createTreeWalker(document); } 'ok'");
     for ([_]bool{ true, false }) |young| {
         if (young) ffi.v8_test_Isolate_MinorGC(isolate, 4) else ffi.v8_Isolate_RequestGarbageCollection(isolate);
         _ = ffi.v8_Isolate_RunQueuedFinalizers(isolate);
         const before = cache.size();
-        try ok(page.realm, "for (let i = 0; i < 700; i++) { new Event('x'); document.createEvent('Event'); document.documentElement.getBoundingClientRect(); } 'ok'");
+        try ok(page.realm, "for (let i = 0; i < 700; i++) { new Event('x'); document.createEvent('Event'); document.createTreeWalker(document); } 'ok'");
         if (young) ffi.v8_test_Isolate_MinorGC(isolate, 4) else {
             ffi.v8_Isolate_RequestGarbageCollection(isolate);
             ffi.v8_Isolate_RequestGarbageCollection(isolate);

@@ -31,6 +31,9 @@
 //! name, and each copy counts itself in both. The class that a script wrote runs around that, as it does for the first
 //! (html custom_elements/construction.zig), so what is prepared is what super() gives, before the class has seen it.
 //!
+//! A FRAGMENT (GitHub #963) has no name, and is made so too, from the document's last one that `createDocumentFragment` made by its
+//! steps (`makeFragment`, `learnFragment`). A page makes one for each list it puts in.
+//!
 //! WHEN it ends: with the document; when the document's custom element registry changes, which moves where a new element's
 //! registry is (`forget`); and with every other document's of its Browser when the event loop is idle or the system is
 //! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`, or when nobody used it for several
@@ -79,6 +82,8 @@ pub const PreparedElements = struct {
     /// Those of custom element definitions, in no order. A definition and a text say which is theirs, with this document's stamp
     /// beside it (Definition.prepared_stamp, CallText.found_stamp): 0 before the first.
     constructed: std.ArrayListUnmanaged(*Constructed) = .empty,
+    /// What its fragments are made from (`makeFragment`); null before the first.
+    fragment: ?*const Prepared = null,
     stamp: u64 = 0,
     /// The storage of dead nodes, one for each interface the document prepared elements of, or made copies of
     /// (`storageForCopies`). OWNED.
@@ -119,6 +124,7 @@ pub const PreparedElements = struct {
             for (list) |prepared| if (prepared) |one| one.destroy(self.allocator, one);
             self.allocator.free(list);
         }
+        if (self.fragment) |prepared| prepared.destroy(self.allocator, prepared);
         for (self.constructed.items) |one| one.destroy(self);
         self.constructed.deinit(self.allocator);
         while (self.storage) |storage| {
@@ -199,6 +205,8 @@ const named = [_]Named{
     .{ .Owner = NodeBase, .field = "child_or_leaf", .null_when_new = true },
     // The name's one static record (isAsMade asks that it is static: an interned one counts its elements).
     .{ .Owner = ElementData, .field = "name" },
+    // A fragment's: the template whose contents it is, which a new one is not (dom.template_contents.setHost).
+    .{ .Owner = @FieldType(interfaces.DocumentFragment.State, "_embedded"), .field = "host_generation", .null_when_new = true },
 };
 
 /// Where a State keeps the pointers that are null in a new element, in bytes from its start; null when a field of it is
@@ -256,7 +264,7 @@ fn madeLater(comptime State: type) bool {
     comptime {
         // hasdecl: an impl's state kept in its interface's State (runtime.OwnState); one made on first use declares `plain_teardown` (plain_teardown.Level)
         if (@typeInfo(State) != .@"struct" or !@hasDecl(State, "plain_teardown")) return false;
-        return State.plain_teardown == .nothing_until_made;
+        return State.plain_teardown.madeLater();
     }
 }
 
@@ -335,7 +343,9 @@ inline fn another(comptime State: type, prepared: *const Prepared, elements: *co
     @as(*Bytes, @ptrCast(instance.state)).* = @as(*const Bytes, @ptrCast(prepared.state)).*;
     const node = node_base.ofState(instance.state);
     node.setOwnerInstance(instance);
-    if (comptime builtin.mode == .debug) if (node.rare.loneDefinition() == null) audit(node, document);
+    if (comptime builtin.mode == .debug) {
+        if (node.node_type == NodeBase.DOCUMENT_FRAGMENT_NODE) auditFragment(node, document) else if (node.rare.loneDefinition() == null) audit(node, document);
+    }
     return node;
 }
 
@@ -463,6 +473,31 @@ pub fn learn(document: *runtime.Instance, place: Place, comptime Interface: type
     const elements = field.* orelse PreparedElements.create(document, field) orelse return;
     const slot = slotOf(elements, place) orelse return;
     if (slot.* == null) slot.* = Like(Interface).keep(elements, element);
+}
+
+/// Another fragment, as `createDocumentFragment` makes it in `document`, a live Document's node: the root of a detached tree, held by its
+/// creator's reference, in every figure. Null, with nothing done, before the document's first (`learnFragment`), and without memory.
+///
+/// Counted as one that may live long: its wrapper says that it is as young (instance_bridge.youngFromHere).
+pub inline fn makeFragment(document: *const NodeBase) ?*NodeBase {
+    const elements = of(document) orelse return null;
+    const prepared = elements.fragment orelse return null;
+    const node = another(interfaces.DocumentFragment.State, prepared, elements, document) orelse return null;
+    instance_bridge.registerCopies(elements.bridge, elements.scope, 1, prepared.bytes);
+    refcount.detachedNodeMade(elements.counts);
+    return node;
+}
+
+/// `createDocumentFragment` just made `fragment` in `document`, by its steps, and nothing has touched it: the next one is made like it.
+/// Without memory, the one after.
+pub fn learnFragment(document: *const NodeBase, fragment: *const NodeBase) void {
+    const State = interfaces.DocumentFragment.State;
+    const instance = fragment.instance();
+    invariant.assert(instance.vtable == &interfaces.DocumentFragment.vtable, @src());
+    if (!allNull(instance.state, comptime nullsOf(State, 0).?) or !plain_teardown.isNewFragment(fragment)) return;
+    const field = fieldOf(document);
+    const elements = field.* orelse PreparedElements.create(document.instance(), field) orelse return;
+    if (elements.fragment == null) elements.fragment = Like(interfaces.DocumentFragment).keep(elements, instance);
 }
 
 // ============================================================================
@@ -721,4 +756,10 @@ fn audit(node: *const NodeBase, document: *const NodeBase) void {
     invariant.assert(name.is_static and custom_elements.lookup(registry, name.namespace_uri, name.local_name, null) == null, @src());
 }
 
-// Tests: tests/html/node650_prepared_elements_test.zig, tests/html/node650_direct_create_test.zig, tests/html/bind621_named_elements_test.zig.
+/// The same of `node`, a fragment, which `createDocumentFragment` makes.
+fn auditFragment(node: *const NodeBase, document: *const NodeBase) void {
+    invariant.assert(plain_teardown.isNewFragment(node) and @import("template_contents.zig").host(node.instance()) == null, @src());
+    invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and node.instance().ctx == document.instance().ctx, @src());
+}
+
+// Tests: tests/html/node650_prepared_elements_test.zig, tests/html/ins653_prepared_fragment_test.zig, tests/html/node650_direct_create_test.zig, tests/html/bind621_named_elements_test.zig.
