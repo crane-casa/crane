@@ -954,7 +954,9 @@ test "SelectorQueryCache parses a text once and keeps only valid selectors" {
     try testing.expectEqual(@as(usize, 1), cache.count());
 }
 
-test "Narrowing reads what a query's candidates can be found by, as its document's mode allows" {
+test "Narrowing reads what a query's candidates can be found by" {
+    // The same in both modes of a document: the index of one in quirks mode
+    // lists the lower case of its classes, and its IDs are not asked for.
     const Wanted = struct {
         id: ?[]const u8 = null,
         id_subject: bool = false,
@@ -965,57 +967,55 @@ test "Narrowing reads what a query's candidates can be found by, as its document
         /// The place of `root` among the combinators.
         root: ?usize = null,
     };
-    const cases = [_]struct { text: []const u8, standards: Wanted, quirks: ?Wanted = null }{
-        .{ .text = "*", .standards = .{} },
-        .{ .text = "li", .standards = .{ .tag = "li" } },
-        .{ .text = "li:first-child", .standards = .{ .tag = "li" } },
+    const cases = [_]struct { text: []const u8, wanted: Wanted }{
+        .{ .text = "*", .wanted = .{} },
+        .{ .text = "li", .wanted = .{ .tag = "li" } },
+        .{ .text = "li:first-child", .wanted = .{ .tag = "li" } },
         // An HTML element compares the lowercase name, any other this one.
-        .{ .text = "LI", .standards = .{} },
-        .{ .text = "Li:not(.a)", .standards = .{} },
+        .{ .text = "LI", .wanted = .{} },
+        .{ .text = "Li:not(.a)", .wanted = .{} },
         // A list's selectors share no candidates.
-        .{ .text = "li, .a", .standards = .{} },
-        .{ .text = ".a", .standards = .{ .subject = true }, .quirks = .{} },
-        .{ .text = "li.a", .standards = .{ .subject = true }, .quirks = .{ .tag = "li" } },
-        .{ .text = "[k]", .standards = .{ .subject = true } },
-        .{ .text = "li[k='v']", .standards = .{ .subject = true } },
-        .{ .text = "li:nth-child(2 of .a)", .standards = .{ .subject = true }, .quirks = .{ .tag = "li" } },
-        .{ .text = "li:nth-last-child(odd of [k])", .standards = .{ .subject = true } },
-        .{ .text = "li:nth-child(2 of .a, .b)", .standards = .{ .tag = "li" } },
-        .{ .text = "li:nth-child(2 of .a > .b)", .standards = .{ .tag = "li" } },
+        .{ .text = "li, .a", .wanted = .{} },
+        .{ .text = ".a", .wanted = .{ .subject = true } },
+        .{ .text = "li.a", .wanted = .{ .subject = true } },
+        .{ .text = "[k]", .wanted = .{ .subject = true } },
+        .{ .text = "li[k='v']", .wanted = .{ .subject = true } },
+        .{ .text = "li:nth-child(2 of .a)", .wanted = .{ .subject = true } },
+        .{ .text = "li:nth-last-child(odd of [k])", .wanted = .{ .subject = true } },
+        .{ .text = "li:nth-child(2 of .a, .b)", .wanted = .{ .tag = "li" } },
+        .{ .text = "li:nth-child(2 of .a > .b)", .wanted = .{ .tag = "li" } },
         // `:is()` and `:not()` may match by another branch.
-        .{ .text = "li:is(.a)", .standards = .{ .tag = "li" } },
-        .{ .text = ".a li", .standards = .{ .tag = "li", .root = 0 }, .quirks = .{ .tag = "li" } },
-        .{ .text = "[k] > ul li", .standards = .{ .tag = "li", .root = 1 } },
-        .{ .text = ".a .b", .standards = .{ .subject = true, .root = 0 }, .quirks = .{} },
-        .{ .text = ".a > ul > li", .standards = .{ .tag = "li", .root = 1 }, .quirks = .{ .tag = "li" } },
-        .{ .text = "[k] .a li", .standards = .{ .tag = "li", .root = 0 }, .quirks = .{ .tag = "li", .root = 1 } },
+        .{ .text = "li:is(.a)", .wanted = .{ .tag = "li" } },
+        .{ .text = ".a li", .wanted = .{ .tag = "li", .root = 0 } },
+        .{ .text = "[k] > ul li", .wanted = .{ .tag = "li", .root = 1 } },
+        .{ .text = ".a .b", .wanted = .{ .subject = true, .root = 0 } },
+        .{ .text = ".a > ul > li", .wanted = .{ .tag = "li", .root = 1 } },
+        .{ .text = "[k] .a li", .wanted = .{ .tag = "li", .root = 0 } },
         // Left of a sibling combinator: beside an ancestor, not above.
-        .{ .text = ".a + li", .standards = .{ .tag = "li" } },
-        .{ .text = ".a ~ ul li", .standards = .{ .tag = "li" } },
-        .{ .text = ".a ul ~ .b li", .standards = .{ .tag = "li", .root = 0 }, .quirks = .{ .tag = "li" } },
-        .{ .text = "#x", .standards = .{ .id = "x", .id_subject = true }, .quirks = .{} },
-        .{ .text = "li#x.a", .standards = .{ .id = "x", .id_subject = true, .subject = true }, .quirks = .{ .tag = "li" } },
-        .{ .text = "#x li", .standards = .{ .id = "x", .tag = "li" }, .quirks = .{ .tag = "li" } },
-        .{ .text = "#y .a + #x ~ li", .standards = .{ .id = "x", .id_sibling = true, .tag = "li" }, .quirks = .{ .tag = "li" } },
-        .{ .text = "#y #x > li", .standards = .{ .id = "x", .tag = "li" }, .quirks = .{ .tag = "li" } },
-        .{ .text = "li:not(#x)", .standards = .{ .tag = "li" } },
+        .{ .text = ".a + li", .wanted = .{ .tag = "li" } },
+        .{ .text = ".a ~ ul li", .wanted = .{ .tag = "li" } },
+        .{ .text = ".a ul ~ .b li", .wanted = .{ .tag = "li", .root = 0 } },
+        .{ .text = "#x", .wanted = .{ .id = "x", .id_subject = true } },
+        .{ .text = "li#x.a", .wanted = .{ .id = "x", .id_subject = true, .subject = true } },
+        .{ .text = "#x li", .wanted = .{ .id = "x", .tag = "li" } },
+        .{ .text = "#y .a + #x ~ li", .wanted = .{ .id = "x", .id_sibling = true, .tag = "li" } },
+        .{ .text = "#y #x > li", .wanted = .{ .id = "x", .tag = "li" } },
+        .{ .text = "li:not(#x)", .wanted = .{ .tag = "li" } },
     };
     for (cases) |case| {
         errdefer std.log.err("{s}", .{case.text});
         var list = try parser.parseSelectorList(testing.allocator, case.text);
         defer list.deinit();
         const fast = FastPath.of(&list);
-        for ([_]bool{ false, true }) |quirks| {
-            const wanted = if (quirks) case.quirks orelse case.standards else case.standards;
-            const got = Narrowing.of(&list, fast, quirks);
-            try testing.expectEqualDeep(wanted.id, got.id);
-            try testing.expectEqual(wanted.id_subject, got.id_subject);
-            try testing.expectEqual(wanted.id_sibling, got.id_sibling);
-            try testing.expectEqual(wanted.subject, got.subject);
-            try testing.expectEqualDeep(wanted.tag, got.tagOf(fast));
-            const root: ?*const parser.CompoundSelector = if (wanted.root) |i| &list.selectors[0].combinators[i].compound else null;
-            try testing.expectEqual(root, got.root);
-        }
+        const wanted = case.wanted;
+        const got = Narrowing.of(&list, fast);
+        try testing.expectEqualDeep(wanted.id, got.id);
+        try testing.expectEqual(wanted.id_subject, got.id_subject);
+        try testing.expectEqual(wanted.id_sibling, got.id_sibling);
+        try testing.expectEqual(wanted.subject, got.subject);
+        try testing.expectEqualDeep(wanted.tag, got.tagOf(fast));
+        const root: ?*const parser.CompoundSelector = if (wanted.root) |i| &list.selectors[0].combinators[i].compound else null;
+        try testing.expectEqual(root, got.root);
     }
 }
 
