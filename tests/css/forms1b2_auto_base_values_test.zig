@@ -218,7 +218,7 @@ test "each -internal-auto-base() of the UA sheet gives its chosen argument's val
         const lineage: ?Lineage = if (case.parent_select) |author| try Lineage.init(allocator, author) else null;
         defer if (lineage) |l| l.deinit();
         const parent: ?*const ComputedStyle = if (lineage) |l|
-            (if (case.support == .select) l.grandparent else l.select)
+            (if (case.support == .drop_down or case.support == .list_box) l.grandparent else l.select)
         else
             null;
         for (declarations) |declaration| try checkDeclaration(allocator, case, parent, declaration);
