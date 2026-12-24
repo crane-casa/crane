@@ -664,7 +664,7 @@ pub const StyleEngine = struct {
         /// (`designationMoved`): the layout hears of those one by one.
         designation_moves: u64 = 0,
         /// How often what is above an element that the pointer designates became something else, and the element
-        /// did not (`designationCarried`). In the key of a style that asked for it, with the element's generation
+        /// did not (`designationWaysMoved`). In the key of a style that asked for it, with the element's generation
         /// (`pointerKey`).
         pointer_ways: u64 = 0,
         /// The element whose own style the layout heard of last, with nothing
@@ -730,10 +730,9 @@ pub const StyleEngine = struct {
         };
     }
 
-    /// The pointer designates the element that it did, and other elements are above it: DOM "move" took it along,
-    /// or a slot has it now, or has it no more (designations.zig `carried`, `slotMoved`). A style that asked for
-    /// :hover or :active is stale.
-    pub fn designationCarried(self: *StyleEngine) void {
+    /// The pointer designates the element that it did, and other elements are above it: a slot has it now, or has it no
+    /// more (designations.zig `slotMoved`; GitHub #1142). A style that asked for :hover or :active is stale.
+    pub fn designationWaysMoved(self: *StyleEngine) void {
         if (self.rare) |rare| rare.invalidation.pointer_ways +%= 1;
     }
 

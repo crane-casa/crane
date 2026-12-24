@@ -146,8 +146,9 @@ pub fn removingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
 
 /// DOM moving steps (Document registers them), for the moved subtree's root:
 /// the hovered designation in the moved subtree passes to the old parent,
-/// as at a removal; :active's designations stay, as the focus does, and have
-/// other elements above them (designations.zig `carried`).
+/// as at a removal; :active's designations stay, as the focus does. (What is
+/// around the old and the new place needs no word of it: a move makes every
+/// style of the document again, style/invalidation.zig, GitHub #1109.)
 ///
 /// A stated stand-in for a hit test Crane cannot do (no layout): the
 /// browsers keep the hover chain through a move - Blink's atomic move skips
@@ -166,7 +167,6 @@ pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
     if (!designationsSeen(parent)) return false;
     const impl = implementation.get() orelse return false;
     const document = documentOf(parent) orelse return false;
-    if (impl.moved != null) @import("style/designations.zig").carried(document, node, parent);
     const element = impl.get(document, .hovered) orelse return false;
     const designated = instance_bridge.getNodeBase(element) orelse return false;
     if (!isShadowIncludingInclusiveDescendant(designated, node)) return false;

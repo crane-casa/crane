@@ -122,14 +122,9 @@ pub fn abovePointed(layer: ?*top_layer.State, element: *Instance) ?*Instance {
     return flatTreeParentElement(element);
 }
 
-/// :focus-within, for whoever matches it too (html/focus.zig `matchesFocusWithin`): the
-/// shadow-including ancestors, as far. An open customizable select's picker is a popover in
-/// the top layer too (HTML's select picker; its entry is the select's), so the focus of an
-/// option stops at the select: Chrome 157 passes
-/// css/selectors/user-action-pseudo-top-layer.html's customizable-select case at "container
-/// should not have :focus-within for top layer elements" (Firefox has no base-select; Safari
-/// no showPicker on it).
-pub fn aboveFocused(layer: ?*top_layer.State, element: *Instance) ?*Instance {
+/// :focus-within (html/focus.zig `matchesFocusWithin`): the shadow-including ancestors, as
+/// far, a customizable select's open picker among the bounds.
+fn aboveFocused(layer: ?*top_layer.State, element: *Instance) ?*Instance {
     if (layer) |top| if (top.find(element) != null or top.findKind(element, true) != null or top.findModal(element) != null) return null;
     const node = instance_bridge.getNodeBase(element) orelse return null;
     return elementOf(node.parent_node orelse return null);
@@ -137,11 +132,7 @@ pub fn aboveFocused(layer: ?*top_layer.State, element: *Instance) ?*Instance {
 
 /// :focus and :focus-visible (`matchesFocus`): the hosts of the shadow trees it is in.
 fn hostOf(_: ?*top_layer.State, element: *Instance) ?*Instance {
-    return hostAround(instance_bridge.getNodeBase(element) orelse return null);
-}
-
-/// The host of the shadow tree that `node` is in, or is the root of.
-fn hostAround(node: *NodeBase) ?*Instance {
+    const node = instance_bridge.getNodeBase(element) orelse return null;
     const root = retarget.rootOf(node);
     if (!retarget.isShadowRoot(root)) return null;
     return (retarget.hostOf(root) orelse return null).registeredInstance();
@@ -235,7 +226,7 @@ pub fn focused(document: *Instance, was: ?*Instance, is: ?*Instance) void {
 /// The focus has left the frame that shows the document of `its`, or has come to it. What is
 /// designated there is what it was, and is :focus now, or is no more.
 fn crossed(its: Inner, was: ?*Instance, is: ?*Instance) void {
-    @import("html").focus.focusAroundMoved(its.document);
+    @import("html").focus.focusCrossed(its.document);
     focused(its.document, was, is);
 }
 
@@ -244,49 +235,16 @@ fn crossed(its: Inner, was: ?*Instance, is: ?*Instance) void {
 pub fn focusedLeft(document: *Instance, parent: *NodeBase) void {
     counted(document);
     const base = laidOut(document) orelse return;
-    movedAround(document, base, parent, null);
-}
-
-/// The focus that was somewhere in a child of `was`, a node of `document`, which is laid out, is in
-/// a child of `is` now, or in none: the elements above those places, and the hosts of the shadow
-/// trees that they are in.
-fn movedAround(document: *Instance, base: *NodeBase, was: *NodeBase, is: ?*NodeBase) void {
-    move(document, base, .focus_within, elementOf(was), if (is) |parent| elementOf(parent) else null, &aboveFocused);
-    const from, const to = .{ hostAround(was), if (is) |parent| hostAround(parent) else null };
-    move(document, base, .focus, from, to, &hostOf);
-    move(document, base, .focus_visible, from, to, &hostOf);
-}
-
-/// DOM "move" (dom.pointer_states.movingSteps): `node`, which was a child of `old_parent`, has
-/// another place in `document`, and the focus and the press that are in it have come along. No
-/// designation names another element, so the styles that asked for :focus-within, or for the
-/// :active of what is around a pressed element, hear of it by a count that is in their key too.
-///
-/// The browsers have the focus around the new place at once. Of the press they keep what was
-/// around the old place: Chrome 160 leaves it :active even when the button is up again, and
-/// Firefox 162 takes the press from the element. Here the element keeps it, for a list that is
-/// sorted by dragging, and what is above it now is :active, by the definition: it "also matches
-/// flat tree ancestors of elements that are being activated" (HTML 4.16.3).
-pub fn carried(document: *Instance, node: *NodeBase, old_parent: *NodeBase) void {
-    const parent = node.parent_node orelse return;
-    const base = laidOut(document);
-    if (focused_area.get(document)) |area| if (area.isLive() and isIn(area.element, node)) {
-        counted(document);
-        @import("html").focus.focusAroundMoved(document);
-        if (base) |laid_out| movedAround(document, laid_out, old_parent, parent);
-    };
-    // What is under the mouse stays there too when it is in a slot that is in `node`; when it is in
-    // `node` itself, the mouse is over the old parent next.
-    const above = flatTreeParentElement(node.registeredInstance() orelse return);
-    inline for (.{ .{ .hovered, .hover }, .{ .pointed, .active } }) |pair| if (pointer_states.get(document, pair[0])) |element| if (comesUpTo(element, node)) {
-        waysMoved(document);
-        if (base) |laid_out| move(document, laid_out, pair[1], elementOf(old_parent), above, &abovePointed);
-    };
+    const outer = elementOf(parent) orelse return;
+    move(document, base, .focus_within, outer, null, &aboveFocused);
+    const host = if (retarget.isShadowRoot(parent)) outer else hostOf(null, outer);
+    move(document, base, .focus, host, null, &hostOf);
+    move(document, base, .focus_visible, host, null, &hostOf);
 }
 
 /// `node` has come to `slot`, or has left it (engine.SlotChange): what the pointer designates in
-/// it is what it was, and the elements around the slot have the state with it, or no more. A
-/// removal says it here before the designation goes on to another element.
+/// it is what it was, and the elements around the slot have the state with it, or no more
+/// (GitHub #1142). A removal says it here before the designation goes on to another element.
 pub fn slotMoved(base: *NodeBase, slot: *NodeBase, node: *NodeBase) void {
     if (!base.documentBits().designations_seen or !mayHoldDesignated(node)) return;
     const document = base.registeredInstance() orelse return;
@@ -308,7 +266,7 @@ fn mayHoldDesignated(node: *const NodeBase) bool {
 fn waysMoved(document: *Instance) void {
     counted(document);
     const engine = invalidation.engineOfNode(documentNode(document) orelse return) orelse return;
-    engine.designationCarried();
+    engine.designationWaysMoved();
     @import("../update_the_rendering.zig").changed(document);
 }
 

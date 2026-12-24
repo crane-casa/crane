@@ -1,11 +1,15 @@
-//! What moveBefore() takes along (GitHub #1109): the element that it moves keeps the focus and the press, so what stands around its
-//! new place is :focus-within and :active, and what stands around the old one no more. The styles heard nothing of it. Nor did they
-//! where another slot has the element that the mouse is over, or none: what is around a slot is :hover with what is in it.
+//! What is above a designated element, and becomes something else while the element is what it was.
+//!
+//! What is around a slot is :hover with what is in it, and the styles heard nothing where another slot had the element that the mouse
+//! is over, or none (GitHub #1142). An element that moveBefore() moves keeps the focus and the press, so what stands around its new
+//! place is :focus-within and :active, and what stands around the old one no more: that was right, since a move makes every style
+//! again, and is pinned here for whoever makes less of it (GitHub #1109).
 //!
 //! What has the focus around it is Chrome 160's answer, at once (wpt-results/lanes/str652/1109-evidence/movestates.txt; and
-//! dom/nodes/moveBefore/focus-within.html). The press is by the definition of :active, as `matches` has it (dom/style/
-//! designations.zig `carried`), and so is what is around a slot: the browsers look again at what is under the mouse in the next
-//! frame.
+//! dom/nodes/moveBefore/focus-within.html). The press goes along as :active is defined, which "also matches flat tree ancestors of
+//! elements that are being activated" (HTML 4.16.3): Chrome leaves it at the old place, even when the button is up again, and Firefox
+//! takes it from the element. What is around a slot is by the same words: the browsers look again at what is under the mouse in the
+//! next frame.
 
 const std = @import("std");
 const testing = std.testing;
@@ -90,7 +94,7 @@ fn intoAShadowTree() !void {
     try page.run("inner.moveBefore(field, null)");
     try expect(page, "hosts()", "1,2,0");
     try expect(page, "document.activeElement.id + ' ' + host.shadowRoot.activeElement.id", "host field");
-    try page.run("one.moveBefore(field, m1)");
+    try page.run("one.moveBefore(host.shadowRoot.activeElement, m1)");
     try expect(page, "hosts()", "0,auto,1");
 }
 
