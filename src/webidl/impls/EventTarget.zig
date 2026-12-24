@@ -450,7 +450,9 @@ const Listeners = struct {
                 // `list` names, does not.
                 const made = !node.hasEventListenerBlock();
                 try node.reserveEventListeners();
-                try list.ensureUnusedCapacity(node.satelliteAllocator(), count, numbers);
+                // One that a dead node's first listener was in, or the heap's.
+                const waited = if (made and count == 1) dom_module.listener_blocks.take(runtime.BrowserScope.ofInstance(node.instance())) else null;
+                if (waited) |block| list = .inBlock(block) else try list.ensureUnusedCapacity(node.satelliteAllocator(), count, numbers);
                 node.setEventListeners(list);
                 // Its first block: the walk traces it from here.
                 if (made) dom_module.wrapper_tracing.noteNodeHoldsValues(node);
@@ -483,13 +485,18 @@ const Listeners = struct {
             const listener = list.removeAt(list.len() - 1);
             releaseListener(allocator, registry, listener, engine_alive);
         }
-        list.deinit(switch (self.place) {
-            .own => allocator,
-            .node => |node| node.satelliteAllocator(),
-        });
         switch (self.place) {
-            .own => |own| own.* = list,
-            .node => |node| node.setEventListeners(list),
+            .own => |own| {
+                list.deinit(allocator);
+                own.* = list;
+            },
+            .node => |node| {
+                // The first block stays for another node's first listener.
+                if (list.leaveFirstBlock()) |block| {
+                    if (!dom_module.listener_blocks.keep(runtime.BrowserScope.ofInstance(node.instance()), block)) node.satelliteAllocator().free(block);
+                } else list.deinit(node.satelliteAllocator());
+                node.setEventListeners(list);
+            },
         }
     }
 };
@@ -2147,7 +2154,7 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
     // isActivationEvent - "event is a MouseEvent object and
     // event's type attribute is click"; the behaviours are the element
     // types' own (dom.activation).
-    const is_activation_event = std.mem.eql(u8, event_type, "click") and event.stateAs(interfaces.MouseEvent.State) != null;
+    const is_activation_event = type_key.isOneOf(&.{"click"}) and event.stateAs(interfaces.MouseEvent.State) != null;
     const built = try dom_module.event_path.build(state, dispatch_path, target, .{
         .event_type = event_type,
         .composed = interfaces.Event.get_composed(event) catch false,
