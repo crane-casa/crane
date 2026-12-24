@@ -343,7 +343,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
     var left = dead.len;
     while (left != 0) : (left -= 1) {
         if (frees and slice.alike) {
-            // No more of them than the step has room for.
+            // No more of them than the step has room for wrappers: in the loop a node goes in little more time than a wrapper whose node lives on.
             const turn = if (paced) @min(left, (most -| slice.bytes) / of_a_wrapper + 1) else left;
             left -= slice.freeAlike(dead[left - turn .. left]);
             if (left == 0) break;
