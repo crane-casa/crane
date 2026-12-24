@@ -268,17 +268,17 @@ test "the fingerprint: one value per toolchain, another when any part differs, a
     var other_zig = chat3;
     other_zig.zig_sha256 = "3333333333333333333333333333333333333333333333333333333333333333";
     try testing.expect(!std.mem.eql(u8, &fingerprint(chat3), &fingerprint(other_zig)));
-    try testing.expectEqualStrings("toolchain=bb55164c8d4d9856 zig_sha=b5e0cf979f1e v8_files=61d71d051ad9 target=aarch64-macos.27.2.1...27.2.1-none sdk=27.2 ld=27106.1 v8_root=- tools_cpu=-", try tokens(a, chat3));
+    try testing.expectEqualStrings("toolchain=bb55164c8d4d9856 zig_sha=b5e0cf979f1e v8_files=61d71d051ad9 target=aarch64-macos.27.2.1...27.2.1-none sdk=27.2 ld=27106.1 v8_root=- tools_cpu=- link=-", try tokens(a, chat3));
     // The root's name rides along for a copy's check; it is not part of the fingerprint.
     var named = chat3;
     named.engine_root = "15.7.112.43-icu";
     try testing.expectEqualStrings(&fingerprint(chat3), &fingerprint(named));
-    try testing.expect(std.mem.endsWith(u8, try tokens(a, named), " v8_root=15.7.112.43-icu tools_cpu=-"));
+    try testing.expect(std.mem.endsWith(u8, try tokens(a, named), " v8_root=15.7.112.43-icu tools_cpu=- link=-"));
     // The harness's own CPU rides along too, outside the fingerprint: a copy checks that its destination runs it.
     var harness = named;
     harness.tools_cpu = "apple_m5";
     try testing.expectEqualStrings(&fingerprint(chat3), &fingerprint(harness));
-    try testing.expect(std.mem.endsWith(u8, try tokens(a, harness), " tools_cpu=apple_m5"));
+    try testing.expect(std.mem.endsWith(u8, try tokens(a, harness), " tools_cpu=apple_m5 link=-"));
 }
 
 test "a tree's digest: its files' names and bytes, whatever order they were made in" {
