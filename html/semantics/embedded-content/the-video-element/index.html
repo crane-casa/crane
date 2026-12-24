@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../../">Crane WPT results</a></li><li><a href="../../../../html/"><code>html/</code></a></li><li><a href="../../../../html/semantics/"><code>semantics/</code></a></li><li><a href="../../../../html/semantics/embedded-content/"><code>embedded-<wbr>content/</code></a></li><li aria-current="page"><code>the-<wbr>video-<wbr>element/</code></li></ol></nav>
 <h1 class="page-title"><code>html/<wbr>semantics/<wbr>embedded-<wbr>content/<wbr>the-<wbr>video-<wbr>element/</code></h1>
 <div class="figures" role="group" aria-label="html/semantics/embedded-content/the-video-element/">
-<p class="figures-main"><span class="fg-pass">13</span><span class="fg-of"> / 24</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>9</dd></div><div><dt>Timed out</dt><dd>2</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>18</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">14</span><span class="fg-of"> / 24</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>8</dd></div><div><dt>Timed out</dt><dd>2</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>18</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">18 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of html/semantics/embedded-content/the-video-element/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">18 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="11 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, 7 exempt, of 18 files"><span class="m-clean" style="width:61.111%"></span><span class="m-exempt" style="width:38.889%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>11</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>7</dd></div></dl>
+<div class="meter" role="img" aria-label="11 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, 6 exempt, of 18 files"><span class="m-clean" style="width:61.111%"></span><span class="m-partial" style="width:5.556%"></span><span class="m-exempt" style="width:33.333%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>11</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>6</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -39,10 +39,10 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="intrinsic_sizes.htm" data-gate="exempt" data-pass="0" data-of="5" data-failed="5"><summary><span class="tf-name"><code>intrinsic_<wbr>sizes.<wbr>htm</code></span><span class="tf-n"><b>0</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">5</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="intrinsic_sizes.htm" data-gate="partial" data-pass="1" data-of="5" data-failed="4"><summary><span class="tf-name"><code>intrinsic_<wbr>sizes.<wbr>htm</code></span><span class="tf-n"><b>1</b> / 5<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/html/semantics/embedded-content/the-video-element/intrinsic_sizes.htm"><code>html/<wbr>semantics/<wbr>embedded-<wbr>content/<wbr>the-<wbr>video-<wbr>element/<wbr>intrinsic_<wbr>sizes.<wbr>htm</code></a></dd></div>
 </dl>
@@ -52,12 +52,12 @@
 </div>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-c6aaa218da07"><details><summary><span class="mark">FAIL</span><span class="sub-name">default object size is 300x150</span></summary><pre class="msg">assert_equals: expected &quot;300px&quot; but got &quot;auto&quot;</pre></details><a class="self" href="#s-c6aaa218da07" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-3bcb9e29926f"><details><summary><span class="mark">FAIL</span><span class="sub-name">default height is still 150</span></summary><pre class="msg">assert_equals: expected &quot;150px&quot; but got &quot;auto&quot;</pre></details><a class="self" href="#s-3bcb9e29926f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-aa788c7aabb0"><details><summary><span class="mark">FAIL</span><span class="sub-name">default width is still 300</span></summary><pre class="msg">assert_equals: expected &quot;300px&quot; but got &quot;auto&quot;</pre></details><a class="self" href="#s-aa788c7aabb0" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-3bcb9e29926f"><details><summary><span class="mark">FAIL</span><span class="sub-name">default height is still 150</span></summary><pre class="msg">assert_equals: expected &quot;150px&quot; but got &quot;200px&quot;</pre></details><a class="self" href="#s-3bcb9e29926f" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-aa788c7aabb0"><details><summary><span class="mark">FAIL</span><span class="sub-name">default width is still 300</span></summary><pre class="msg">assert_equals: expected &quot;300px&quot; but got &quot;200px&quot;</pre></details><a class="self" href="#s-aa788c7aabb0" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-94f37e3d7927"><details><summary><span class="mark">FAIL</span><span class="sub-name">default object size after src is removed</span></summary><pre class="msg">assert_unreached: Reached unreachable code</pre></details><a class="self" href="#s-94f37e3d7927" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9806944321d3"><details><summary><span class="mark">FAIL</span><span class="sub-name">default object size after poster is removed</span></summary><pre class="msg">assert_equals: expected &quot;102px&quot; but got &quot;auto&quot;</pre></details><a class="self" href="#s-9806944321d3" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-9806944321d3"><details><summary><span class="mark">FAIL</span><span class="sub-name">default object size after poster is removed</span></summary><pre class="msg">assert_equals: expected &quot;102px&quot; but got &quot;300px&quot;</pre></details><a class="self" href="#s-9806944321d3" aria-label="Link to this subtest">&para;</a></li>
 </ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>default object size is 300x150</li></ol></details>
 </div>
 </div>
 </details>

@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of dom/nodes/moveBefore/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">70 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="68 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, 1 exempt, of 70 files"><span class="m-clean" style="width:97.143%"></span><span class="m-partial" style="width:1.429%"></span><span class="m-exempt" style="width:1.429%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>68</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>1</dd></div></dl>
+<div class="meter" role="img" aria-label="69 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, of 70 files"><span class="m-clean" style="width:98.571%"></span><span class="m-partial" style="width:1.429%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>69</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -585,10 +585,10 @@
 </div>
 </div>
 </details>
-<details class="tf" id="moveBefore-range-iframe-crash.html" data-gate="exempt" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>moveBefore-<wbr>range-<wbr>iframe-<wbr>crash.<wbr>html</code></span><span class="tf-n"><span class="quiet">none reported</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="moveBefore-range-iframe-crash.html" data-gate="clean" data-pass="0" data-of="0" data-failed="0"><summary><span class="tf-name"><code>moveBefore-<wbr>range-<wbr>iframe-<wbr>crash.<wbr>html</code></span><span class="tf-n"><span class="quiet">none reported</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>TIMEOUT</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/dom/nodes/moveBefore/moveBefore-range-iframe-crash.html"><code>dom/<wbr>nodes/<wbr>moveBefore/<wbr>moveBefore-<wbr>range-<wbr>iframe-<wbr>crash.<wbr>html</code></a></dd></div>
 </dl>
@@ -596,10 +596,8 @@
 <p>the test ends only in the slider&#39;s input event, which a test_driver pointer drag from 40% of the &lt;input type=range&gt;&#39;s width (origin: slider, its in-view center point) fires only by changing the value; the value a drag sets comes from the pointer&#39;s position along the range&#39;s track box, which no renderer answers (getBoundingClientRect is 0x0), so no input event and the crashtest never finishes (Chrome PASS, Firefox PASS, Safari TIMEOUT at 2358bd4835)</p>
 <dl class="evidence"><div><dt>Failing assertion</dt><dd>TIMEOUT: Crashtest did not finish (load, then test-wait) within 10000ms</dd></div></dl>
 </div>
-<div class="harness"><p class="harness-label">Harness message</p><pre class="msg">Crashtest did not finish (load, then test-wait) within 10000ms</pre></div>
 <div class="run">
-<h3 class="run-head"><code>/dom/nodes/moveBefore/moveBefore-range-iframe-crash.html</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><span class="quiet">none reported</span></span></h3>
-<pre class="msg harness-msg">Crashtest did not finish (load, then test-wait) within 10000ms</pre>
+<h3 class="run-head"><code>/dom/nodes/moveBefore/moveBefore-range-iframe-crash.html</code> <span class="gate g-block">PASS</span> <span class="fcount"><span class="quiet">none reported</span></span></h3>
 <p class="omitted">No subtests were reported.</p>
 </div>
 </div>

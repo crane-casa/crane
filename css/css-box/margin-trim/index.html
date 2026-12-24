@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-box/"><code>css-<wbr>box/</code></a></li><li aria-current="page"><code>margin-<wbr>trim/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>box/<wbr>margin-<wbr>trim/</code></h1>
 <div class="figures" role="group" aria-label="css/css-box/margin-trim/">
-<p class="figures-main"><span class="fg-pass">7</span><span class="fg-of"> / 9</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>1</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">8</span><span class="fg-of"> / 9</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>1</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>1</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>9</b> / 9 WPT subtests passing on the same files, <span class="quiet">none blocking</span></p>
 </header>
@@ -39,7 +39,7 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="margin-trim-computed-value.html" data-gate="partial" data-pass="7" data-of="9" data-failed="2" data-ref-pass="9" data-ref-of="9"><summary><span class="tf-name"><code>margin-<wbr>trim-<wbr>computed-<wbr>value.<wbr>html</code></span><span class="tf-n"><b>7</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>9</b> / 9</span><span class="tf-fail"><span class="fail">2</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="margin-trim-computed-value.html" data-gate="partial" data-pass="8" data-of="9" data-failed="1" data-ref-pass="9" data-ref-of="9"><summary><span class="tf-name"><code>margin-<wbr>trim-<wbr>computed-<wbr>value.<wbr>html</code></span><span class="tf-n"><b>8</b> / 9<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>9</b> / 9</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
 <div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
@@ -48,10 +48,9 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-9bce1d327fa8"><details><summary><span class="mark">FAIL</span><span class="sub-name">percentage block-start margin of a trimmed first child resolves against the containing block</span></summary><pre class="msg">assert_equals: resolved value expected &quot;20px&quot; but got &quot;10%&quot;</pre></details><a class="self" href="#s-9bce1d327fa8" aria-label="Link to this subtest">&para;</a></li>
 <li class="sub s-fail" id="s-c9c098641601"><details><summary><span class="mark">FAIL</span><span class="sub-name">block-start margin of a trimmed first child in vertical-lr is still the used value</span></summary><pre class="msg">assert_equals: margin is trimmed for layout expected 1 but got 21</pre></details><a class="self" href="#s-c9c098641601" aria-label="Link to this subtest">&para;</a></li>
 </ol>
-<details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>block-start margin of a trimmed first child is still the used value</li><li>block-end margin of a trimmed last child is still the used value</li><li>block-start margin that collapses through to a trimmed edge is still the used value</li><li>both margins of a trimmed self-collapsing last child are still the used values</li><li>collapsed block-start margin is still the used value</li><li>trimmed margins of a self-collapsing last child do not grow a container that cannot collapse with its children</li><li>block-end margin that collapses through to a trimmed edge is still the used value</li></ol></details>
+<details class="passing"><summary>8 passing subtests</summary><ol class="pass-list"><li>block-start margin of a trimmed first child is still the used value</li><li>block-end margin of a trimmed last child is still the used value</li><li>percentage block-start margin of a trimmed first child resolves against the containing block</li><li>block-start margin that collapses through to a trimmed edge is still the used value</li><li>both margins of a trimmed self-collapsing last child are still the used values</li><li>collapsed block-start margin is still the used value</li><li>trimmed margins of a self-collapsing last child do not grow a container that cannot collapse with its children</li><li>block-end margin that collapses through to a trimmed edge is still the used value</li></ol></details>
 </div>
 </div>
 </details>

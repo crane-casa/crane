@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../web-animations/"><code>web-<wbr>animations/</code></a></li><li aria-current="page"><code>responsive/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">64.4</span><code>web-<wbr>animations/<wbr>responsive/</code></h1>
 <div class="figures" role="group" aria-label="web-animations/responsive/">
-<p class="figures-main"><span class="fg-pass">92</span><span class="fg-of"> / 98</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>6</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>39</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">95</span><span class="fg-of"> / 98</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>3</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>39</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>91</b> / 98 WPT subtests passing on the same files, <span class="quiet">none blocking</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of web-animations/responsive/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">39 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="34 clean, 5 with failures, 0 blocking, 0 with no subtests, 0 not run, of 39 files"><span class="m-clean" style="width:87.179%"></span><span class="m-partial" style="width:12.821%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>34</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>5</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="37 clean, 2 with failures, 0 blocking, 0 with no subtests, 0 not run, of 39 files"><span class="m-clean" style="width:94.872%"></span><span class="m-partial" style="width:5.128%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>37</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>2</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -51,18 +51,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="assorted-lengths.html" data-gate="partial" data-pass="9" data-of="10" data-failed="1" data-ref-pass="10" data-ref-of="10"><summary><span class="tf-name"><code>assorted-<wbr>lengths.<wbr>html</code></span><span class="tf-n"><b>9</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>10</b> / 10</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="assorted-lengths.html" data-gate="clean" data-pass="10" data-of="10" data-failed="0" data-ref-pass="10" data-ref-of="10"><summary><span class="tf-name"><code>assorted-<wbr>lengths.<wbr>html</code></span><span class="tf-n"><b>10</b> / 10<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>10</b> / 10</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>10</b> / 10 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/web-animations/responsive/assorted-lengths.html"><code>web-<wbr>animations/<wbr>responsive/<wbr>assorted-<wbr>lengths.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-05d72d2326fd"><details><summary><span class="mark">FAIL</span><span class="sub-name">marginRight allows percentages</span></summary><pre class="msg">assert_equals: expected &quot;180px&quot; but got &quot;calc(25% + 30px)&quot;</pre></details><a class="self" href="#s-05d72d2326fd" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>bottom responsive to style changes</li><li>height responsive to style changes</li><li>letterSpacing responsive to style changes</li><li>letterSpacing can be normal</li><li>marginRight responsive to style changes</li><li>outlineOffset responsive to style changes</li><li>perspective responsive to style changes</li><li>perspective can be none</li><li>wordSpacing responsive to style changes</li></ol></details>
+<details class="passing"><summary>10 passing subtests</summary><ol class="pass-list"><li>bottom responsive to style changes</li><li>height responsive to style changes</li><li>letterSpacing responsive to style changes</li><li>letterSpacing can be normal</li><li>marginRight responsive to style changes</li><li>marginRight allows percentages</li><li>outlineOffset responsive to style changes</li><li>perspective responsive to style changes</li><li>perspective can be none</li><li>wordSpacing responsive to style changes</li></ol></details>
 </div>
 </div>
 </details>
@@ -457,18 +454,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="to-style-change.html" data-gate="partial" data-pass="2" data-of="3" data-failed="1" data-ref-pass="3" data-ref-of="3"><summary><span class="tf-name"><code>to-<wbr>style-<wbr>change.<wbr>html</code></span><span class="tf-n"><b>2</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>3</b> / 3</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="to-style-change.html" data-gate="clean" data-pass="3" data-of="3" data-failed="0" data-ref-pass="3" data-ref-of="3"><summary><span class="tf-name"><code>to-<wbr>style-<wbr>change.<wbr>html</code></span><span class="tf-n"><b>3</b> / 3<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>3</b> / 3</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>3</b> / 3 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/web-animations/responsive/to-style-change.html"><code>web-<wbr>animations/<wbr>responsive/<wbr>to-<wbr>style-<wbr>change.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-7a5c5d6823b3"><details><summary><span class="mark">FAIL</span><span class="sub-name">Percentages responsive to width style changes</span></summary><pre class="msg">assert_equals: expected &quot;280px&quot; but got &quot;40%&quot;</pre></details><a class="self" href="#s-7a5c5d6823b3" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>2 passing subtests</summary><ol class="pass-list"><li>Lengths responsive to style changes</li><li>Numbers responsive to style changes</li></ol></details>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Lengths responsive to style changes</li><li>Percentages responsive to width style changes</li><li>Numbers responsive to style changes</li></ol></details>
 </div>
 </div>
 </details>
@@ -508,18 +502,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="width.html" data-gate="partial" data-pass="3" data-of="4" data-failed="1" data-ref-pass="3" data-ref-of="4"><summary><span class="tf-name"><code>width.<wbr>html</code></span><span class="tf-n"><b>3</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>3</b> / 4</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="width.html" data-gate="clean" data-pass="4" data-of="4" data-failed="0" data-ref-pass="3" data-ref-of="4"><summary><span class="tf-name"><code>width.<wbr>html</code></span><span class="tf-n"><b>4</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>3</b> / 4</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-partial">With failures</span> <b>3</b> / 4 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/web-animations/responsive/width.html"><code>web-<wbr>animations/<wbr>responsive/<wbr>width.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-eb35a6e29d8b"><details><summary><span class="mark">FAIL</span><span class="sub-name">width responsive to inherited changes from keyword</span></summary><pre class="msg">assert_equals: expected &quot;500px&quot; but got &quot;auto&quot;</pre></details><a class="self" href="#s-eb35a6e29d8b" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>width responsive to style changes</li><li>width clamped to 0px on keyframes</li><li>width responsive to inherited changes from length</li></ol></details>
+<details class="passing"><summary>4 passing subtests</summary><ol class="pass-list"><li>width responsive to style changes</li><li>width clamped to 0px on keyframes</li><li>width responsive to inherited changes from keyword</li><li>width responsive to inherited changes from length</li></ol></details>
 </div>
 </div>
 </details>

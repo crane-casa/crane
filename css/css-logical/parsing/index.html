@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../../">Crane WPT results</a></li><li><a href="../../../css/"><code>css/</code></a></li><li><a href="../../../css/css-logical/"><code>css-<wbr>logical/</code></a></li><li aria-current="page"><code>parsing/</code></li></ol></nav>
 <h1 class="page-title"><code>css/<wbr>css-<wbr>logical/<wbr>parsing/</code></h1>
 <div class="figures" role="group" aria-label="css/css-logical/parsing/">
-<p class="figures-main"><span class="fg-pass">499</span><span class="fg-of"> / 517</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>18</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>54</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">507</span><span class="fg-of"> / 517</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>10</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>54</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>517</b> / 517 WPT subtests passing on the same files, <span class="quiet">none blocking</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-logical/parsing/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">54 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="48 clean, 6 with failures, 0 blocking, 0 with no subtests, 0 not run, of 54 files"><span class="m-clean" style="width:88.889%"></span><span class="m-partial" style="width:11.111%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>48</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>6</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="50 clean, 4 with failures, 0 blocking, 0 with no subtests, 0 not run, of 54 files"><span class="m-clean" style="width:92.593%"></span><span class="m-partial" style="width:7.407%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>50</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -39,21 +39,15 @@
 <div class="tf-list has-ref">
 <p class="tf-hint">Each test file opens in place to its subtests, and each subtest that did not pass to its message.</p>
 <div class="tf-head"><span>Test file</span><span>Subtests passing</span><span>Chrome</span><span>Failed</span><span>Standing</span></div>
-<details class="tf" id="block-size-computed.html" data-gate="partial" data-pass="3" data-of="7" data-failed="4" data-ref-pass="7" data-ref-of="7"><summary><span class="tf-name"><code>block-<wbr>size-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>3</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>7</b> / 7</span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="block-size-computed.html" data-gate="clean" data-pass="7" data-of="7" data-failed="0" data-ref-pass="7" data-ref-of="7"><summary><span class="tf-name"><code>block-<wbr>size-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>7</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>7</b> / 7</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>7</b> / 7 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-logical/parsing/block-size-computed.html"><code>css/<wbr>css-<wbr>logical/<wbr>parsing/<wbr>block-<wbr>size-<wbr>computed.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-03894cba3ac5"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property block-size value &#39;auto&#39;</span></summary><pre class="msg">assert_equals: expected &quot;80px&quot; but got &quot;auto&quot;</pre></details><a class="self" href="#s-03894cba3ac5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a3816db4ed7e"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property block-size value &#39;20%&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;20%&quot;</pre></details><a class="self" href="#s-a3816db4ed7e" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-9c61e2c5533f"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property block-size value &#39;min-content&#39;</span></summary><pre class="msg">assert_equals: expected &quot;80px&quot; but got &quot;min-content&quot;</pre></details><a class="self" href="#s-9c61e2c5533f" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-8d869fc547ea"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property block-size value &#39;max-content&#39;</span></summary><pre class="msg">assert_equals: expected &quot;80px&quot; but got &quot;max-content&quot;</pre></details><a class="self" href="#s-8d869fc547ea" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Property block-size value &#39;10px&#39;</li><li>Property block-size value &#39;calc(0.5em + 10px)&#39;</li><li>Property block-size value &#39;calc(-0.5em + 10px)&#39;</li></ol></details>
+<details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>Property block-size value &#39;auto&#39;</li><li>Property block-size value &#39;10px&#39;</li><li>Property block-size value &#39;20%&#39;</li><li>Property block-size value &#39;calc(0.5em + 10px)&#39;</li><li>Property block-size value &#39;calc(-0.5em + 10px)&#39;</li><li>Property block-size value &#39;min-content&#39;</li><li>Property block-size value &#39;max-content&#39;</li></ol></details>
 </div>
 </div>
 </details>
@@ -321,21 +315,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="inline-size-computed.html" data-gate="partial" data-pass="3" data-of="7" data-failed="4" data-ref-pass="7" data-ref-of="7"><summary><span class="tf-name"><code>inline-<wbr>size-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>3</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>7</b> / 7</span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="inline-size-computed.html" data-gate="clean" data-pass="7" data-of="7" data-failed="0" data-ref-pass="7" data-ref-of="7"><summary><span class="tf-name"><code>inline-<wbr>size-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>7</b> / 7<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>7</b> / 7</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>7</b> / 7 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-logical/parsing/inline-size-computed.html"><code>css/<wbr>css-<wbr>logical/<wbr>parsing/<wbr>inline-<wbr>size-<wbr>computed.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-b104e8796495"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property inline-size value &#39;auto&#39;</span></summary><pre class="msg">assert_equals: expected &quot;200px&quot; but got &quot;auto&quot;</pre></details><a class="self" href="#s-b104e8796495" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-d77f337b0e28"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property inline-size value &#39;20%&#39;</span></summary><pre class="msg">assert_equals: expected &quot;40px&quot; but got &quot;20%&quot;</pre></details><a class="self" href="#s-d77f337b0e28" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-c2112c98d2c2"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property inline-size value &#39;min-content&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;min-content&quot;</pre></details><a class="self" href="#s-c2112c98d2c2" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2f207f6f5216"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property inline-size value &#39;max-content&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;max-content&quot;</pre></details><a class="self" href="#s-2f207f6f5216" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>Property inline-size value &#39;10px&#39;</li><li>Property inline-size value &#39;calc(0.5em + 10px)&#39;</li><li>Property inline-size value &#39;calc(-0.5em + 10px)&#39;</li></ol></details>
+<details class="passing"><summary>7 passing subtests</summary><ol class="pass-list"><li>Property inline-size value &#39;auto&#39;</li><li>Property inline-size value &#39;10px&#39;</li><li>Property inline-size value &#39;20%&#39;</li><li>Property inline-size value &#39;calc(0.5em + 10px)&#39;</li><li>Property inline-size value &#39;calc(-0.5em + 10px)&#39;</li><li>Property inline-size value &#39;min-content&#39;</li><li>Property inline-size value &#39;max-content&#39;</li></ol></details>
 </div>
 </div>
 </details>
@@ -468,9 +456,9 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-077374aeeba5"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property margin-block-end value &#39;10%&#39;</span></summary><pre class="msg">assert_equals: expected &quot;20px&quot; but got &quot;10%&quot;</pre></details><a class="self" href="#s-077374aeeba5" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-436569397898"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property margin-block-start value &#39;calc(10% + 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;calc(10% + 40px)&quot;</pre></details><a class="self" href="#s-436569397898" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-ec202360b807"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property margin-inline-end value &#39;calc(10% + 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;calc(10% + 40px)&quot;</pre></details><a class="self" href="#s-ec202360b807" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-077374aeeba5"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property margin-block-end value &#39;10%&#39;</span></summary><pre class="msg">assert_equals: expected &quot;20px&quot; but got &quot;80px&quot;</pre></details><a class="self" href="#s-077374aeeba5" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-436569397898"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property margin-block-start value &#39;calc(10% + 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;120px&quot;</pre></details><a class="self" href="#s-436569397898" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-ec202360b807"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property margin-inline-end value &#39;calc(10% + 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;120px&quot;</pre></details><a class="self" href="#s-ec202360b807" aria-label="Link to this subtest">&para;</a></li>
 </ol>
 <details class="passing"><summary>9 passing subtests</summary><ol class="pass-list"><li>Property margin-block-start value &#39;10px&#39;</li><li>Property margin-inline-start value &#39;30px&#39;</li><li>Property margin-inline-end value &#39;1em&#39;</li><li>Property margin-block-end value &#39;calc(10px + 0.5em)&#39;</li><li>Property margin-inline-start value &#39;calc(10px + 0.5em)&#39;</li><li>Property margin-block value &#39;10px&#39;</li><li>Property margin-block value &#39;10px 20px&#39;</li><li>Property margin-inline value &#39;30px&#39;</li><li>Property margin-inline value &#39;30px 40px&#39;</li></ol></details>
 </div>
@@ -671,11 +659,11 @@
 </dl>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-41c2bb93fbea"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property padding-block-end value &#39;10%&#39;</span></summary><pre class="msg">assert_equals: expected &quot;20px&quot; but got &quot;10%&quot;</pre></details><a class="self" href="#s-41c2bb93fbea" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-42b3ad15929a"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property padding-block-start value &#39;calc(10% + 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;calc(10% + 40px)&quot;</pre></details><a class="self" href="#s-42b3ad15929a" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-e5799f33b947"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property padding-block-end value &#39;calc(10% - 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;0px&quot; but got &quot;calc(10% - 40px)&quot;</pre></details><a class="self" href="#s-e5799f33b947" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-03199441fab4"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property padding-inline-start value &#39;calc(10% - 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;0px&quot; but got &quot;calc(10% - 40px)&quot;</pre></details><a class="self" href="#s-03199441fab4" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-36ddb2d1f605"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property padding-inline-end value &#39;calc(10% + 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;calc(10% + 40px)&quot;</pre></details><a class="self" href="#s-36ddb2d1f605" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-41c2bb93fbea"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property padding-block-end value &#39;10%&#39;</span></summary><pre class="msg">assert_equals: expected &quot;20px&quot; but got &quot;80px&quot;</pre></details><a class="self" href="#s-41c2bb93fbea" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-42b3ad15929a"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property padding-block-start value &#39;calc(10% + 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;120px&quot;</pre></details><a class="self" href="#s-42b3ad15929a" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-e5799f33b947"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property padding-block-end value &#39;calc(10% - 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;0px&quot; but got &quot;40px&quot;</pre></details><a class="self" href="#s-e5799f33b947" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-03199441fab4"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property padding-inline-start value &#39;calc(10% - 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;0px&quot; but got &quot;40px&quot;</pre></details><a class="self" href="#s-03199441fab4" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-36ddb2d1f605"><details><summary><span class="mark">FAIL</span><span class="sub-name">Property padding-inline-end value &#39;calc(10% + 40px)&#39;</span></summary><pre class="msg">assert_equals: expected &quot;60px&quot; but got &quot;120px&quot;</pre></details><a class="self" href="#s-36ddb2d1f605" aria-label="Link to this subtest">&para;</a></li>
 </ol>
 <details class="passing"><summary>11 passing subtests</summary><ol class="pass-list"><li>Property padding-block-start value &#39;10px&#39;</li><li>Property padding-inline-start value &#39;30px&#39;</li><li>Property padding-inline-end value &#39;1em&#39;</li><li>Property padding-block-start value &#39;calc(10px - 0.5em)&#39;</li><li>Property padding-block-end value &#39;calc(10px + 0.5em)&#39;</li><li>Property padding-inline-start value &#39;calc(10px + 0.5em)&#39;</li><li>Property padding-inline-end value &#39;calc(10px - 0.5em)&#39;</li><li>Property padding-block value &#39;10px&#39;</li><li>Property padding-block value &#39;10px 20px&#39;</li><li>Property padding-inline value &#39;30px&#39;</li><li>Property padding-inline value &#39;30px 40px&#39;</li></ol></details>
 </div>

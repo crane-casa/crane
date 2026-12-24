@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>css-<wbr>fonts/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">16.22</span><code>css/<wbr>css-<wbr>fonts/</code></h1>
 <div class="figures" role="group" aria-label="css/css-fonts/">
-<p class="figures-main"><span class="fg-pass">4,829</span><span class="fg-of"> / 4,849</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>20</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>106</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">4,830</span><span class="fg-of"> / 4,849</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>19</dd></div><div><dt>Timed out</dt><dd>0</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>106</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>4,621</b> / 4,849 WPT subtests passing on the same files, <span class="blk">2 blocking</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/css-fonts/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">106 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="97 clean, 9 with failures, 0 blocking, 0 with no subtests, 0 not run, of 106 files"><span class="m-clean" style="width:91.509%"></span><span class="m-partial" style="width:8.491%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>97</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>9</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
+<div class="meter" role="img" aria-label="98 clean, 8 with failures, 0 blocking, 0 with no subtests, 0 not run, of 106 files"><span class="m-clean" style="width:92.453%"></span><span class="m-partial" style="width:7.547%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>98</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>8</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -131,18 +131,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="font-size-computed.html" data-gate="partial" data-pass="24" data-of="25" data-failed="1" data-ref-pass="25" data-ref-of="25"><summary><span class="tf-name"><code>font-<wbr>size-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>24</b> / 25<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>25</b> / 25</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="font-size-computed.html" data-gate="clean" data-pass="25" data-of="25" data-failed="0" data-ref-pass="25" data-ref-of="25"><summary><span class="tf-name"><code>font-<wbr>size-<wbr>computed.<wbr>html</code></span><span class="tf-n"><b>25</b> / 25<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>25</b> / 25</span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>25</b> / 25 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/css-fonts/font-size-computed.html"><code>css/<wbr>css-<wbr>fonts/<wbr>font-<wbr>size-<wbr>computed.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-25297c01be5a"><details><summary><span class="mark">FAIL</span><span class="sub-name">box3</span></summary><pre class="msg">assert_equals: expected &quot;24px&quot; but got &quot;50%&quot;</pre></details><a class="self" href="#s-25297c01be5a" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>24 passing subtests</summary><ol class="pass-list"><li>root</li><li>Root percentages resolve against the initial font size</li><li>div1</li><li>div2</li><li>div3</li><li>div4</li><li>div5</li><li>div6</li><li>div7</li><li>div8</li><li>The lh font size resolves to a length larger than the root font size</li><li>A child inherits its parent&#39;s lh-resolved font size</li><li>div9</li><li>div10</li><li>div11</li><li>div12</li><li>box1</li><li>box2</li><li>inline initial</li><li>inline 2em</li><li>inline 0.9em</li><li>inline 90%</li><li>parent 50%, inline width:1em</li><li>parent 200%, inline width:1em</li></ol></details>
+<details class="passing"><summary>25 passing subtests</summary><ol class="pass-list"><li>root</li><li>Root percentages resolve against the initial font size</li><li>div1</li><li>div2</li><li>div3</li><li>div4</li><li>div5</li><li>div6</li><li>div7</li><li>div8</li><li>The lh font size resolves to a length larger than the root font size</li><li>A child inherits its parent&#39;s lh-resolved font size</li><li>div9</li><li>div10</li><li>div11</li><li>div12</li><li>box1</li><li>box2</li><li>box3</li><li>inline initial</li><li>inline 2em</li><li>inline 0.9em</li><li>inline 90%</li><li>parent 50%, inline width:1em</li><li>parent 200%, inline width:1em</li></ol></details>
 </div>
 </div>
 </details>
