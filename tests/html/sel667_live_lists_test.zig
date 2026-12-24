@@ -81,7 +81,9 @@ test "a change that a live list is not of leaves it as it was found" {
         var others: std.Io.Writer = .fixed(&source);
         try others.print("globalThis.list = {s}; globalThis.others = [", .{list});
         for (changes) |change| if (!isOneOf(change, touched)) try others.print("'{s}', ", .{change});
-        try others.writeAll("]; globalThis.found = [...list]; found.length ? 'ok' : 'empty'");
+        // The lists before this one stand until something changes that they are of, or they are collected, and one such change ends every
+        // list that is of an attribute: each change once, before any walk is counted.
+        try others.writeAll("]; for (const name of others) changes[name](10); globalThis.found = [...list]; found.length ? 'ok' : 'empty'");
         try fixture.expectOk(others.buffered());
         var made: dom.work_counts.Counts = .{};
         const counting = dom.work_counts.overrideForTest(&made);
