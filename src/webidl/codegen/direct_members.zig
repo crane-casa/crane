@@ -30,6 +30,7 @@
 //!     fn (target: *runtime.Instance, own: ?*const State, event: dom.WithState(Event.State), script: anytype) error{AskGeneric}!bool
 //!                                                                  dispatchEvent, which runs script, in the bracket of
 //!                                                                  the generic callback, `script` (`dispatches`)
+//!     fn (node: *NodeBase, script: anytype) error{AskGeneric}!void click(), which has no argument and runs script too
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first; and for a
 //! mixin of several of those, `object: *const runtime.Instance`.
@@ -95,6 +96,14 @@
 //!                                                                                 boundary point
 //!     fn (state: *State, given: ?bool) error{AskGeneric}!void                     one optional `boolean`, null where the call has
 //!                                                                                 none
+//!     fn (object: dom.ToWrite(State), node: *NodeBase, options: *const Options) error{AskGeneric}!void    a `Node` and an
+//!                                                                                 optional options object, whose members are
+//!                                                                                 all data, of `options_after_a_node`: with no
+//!                                                                                 member where the call has none (GitHub #947)
+//!     fn (object: dom.ToWrite(State), target: *NodeBase) error{AskGeneric}!void    one `Element`, given as its node: the member asks
+//!                                                                                 whether it is one's
+//!     fn (object: dom.ToWrite(State), target: *NodeBase, options: dom.Omitted) error{AskGeneric}!void    ... with an optional argument
+//!                                                                                 after it, called without
 //!
 //! The setter of an attribute that reflects a content attribute has no entry: codegen writes it from the IDL (writer.zig
 //! writeReflectingSetters, dom.reflection.directSetter), with an integer for its value too.
@@ -128,7 +137,12 @@
 //! `error.AskGeneric` with nothing made. The binding ties the object V8 made to it as the call's last step. `Init` is the
 //! dictionary its second, optional argument converts to, all of whose members are booleans, numbers and `any`s; null when it
 //! was not passed. What an `any` holds is lent for the call. An impl whose dictionary has others leaves the parameter out: a
-//! call that has options is then the generic callback's.
+//! call that has options is then the generic callback's. One whose one argument is a callback function of
+//! `constructor_callbacks` declares
+//!
+//!     fn (realm: runtime.Context, callback: runtime.BorrowedCallbackFunction) error{AskGeneric}!*runtime.Instance
+//!
+//! and is given a callable, lent for the call (GitHub #947).
 //!
 //! A CONSTRUCTOR is answered so too when its interface is in `plain_constructors`, with no function of the impl's own: the
 //! binding calls the generated `call_constructor` outside its bracket, for a call that gives it strings for strings, integers
@@ -262,6 +276,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "title", .setter = true },
     .{ .definer = "HTMLElement", .member = "dir" },
     .{ .definer = "HTMLElement", .member = "hidden" },
+    .{ .definer = "HTMLElement", .member = "click" },
     .{ .definer = "HTMLOrSVGOrMathMLElement", .member = "tabIndex" },
     .{ .definer = "HTMLInputElement", .member = "checked" },
     .{ .definer = "HTMLInputElement", .member = "indeterminate" },
@@ -330,10 +345,17 @@ pub const entries = [_]Entry{
     .{ .definer = "Event", .member = "stopImmediatePropagation" },
     .{ .definer = "Event", .member = "preventDefault" },
 } ++
+    // Where an element is, and how large. A read that has to bring style up to date first is the generic callback's.
+    [_]Entry{ .{ .definer = "Element", .member = "getClientRects", .makes = true }, .{ .definer = "Element", .member = "getBoundingClientRect", .makes = true } } ++
+    of("Element", &.{ "scrollWidth", "scrollHeight", "clientTop", "clientLeft", "clientWidth", "clientHeight" }) ++
+    of("HTMLElement", &.{ "offsetParent", "offsetTop", "offsetLeft", "offsetWidth", "offsetHeight" }) ++
+    of("DOMRectList", &.{"length"}) ++
+    of("ResizeObserver", &.{ "observe", "unobserve", "disconnect" }) ++
+    of("IntersectionObserver", &.{ "observe", "unobserve", "disconnect" }) ++
     // The nodes and the words of what a page observes and walks.
     [_]Entry{.{ .definer = "TreeWalker", .member = "currentNode", .setter = true }} ++
     of("MutationRecord", &.{ "type", "target" }) ++
-    of("MutationObserver", &.{"takeRecords"}) ++
+    of("MutationObserver", &.{ "observe", "takeRecords" }) ++
     of("Event", &.{ "composedPath", "initEvent" }) ++
     of("TreeWalker", &.{ "root", "currentNode", "parentNode", "firstChild", "lastChild", "previousSibling", "nextSibling", "previousNode", "nextNode" }) ++
     of("NodeIterator", &.{ "root", "referenceNode", "pointerBeforeReferenceNode", "nextNode", "previousNode" }) ++
@@ -404,14 +426,19 @@ pub const entries = [_]Entry{
 
 /// The interfaces whose constructor the binding answers with their impl's `direct_constructor`.
 pub const constructors = [_][]const u8{
-    "Event",         "CustomEvent",
+    "Event",            "CustomEvent",
     // Those whose attributes are 0, false, null and "" of themselves, which their State is made with.
-    "FocusEvent",    "WheelEvent",
-    "KeyboardEvent", "InputEvent",
-    "ProgressEvent", "CompositionEvent",
+    "FocusEvent",       "WheelEvent",
+    "KeyboardEvent",    "InputEvent",
+    "ProgressEvent",    "CompositionEvent",
     // Nodes, of their data.
-    "Comment",       "Text",
+    "Comment",          "Text",
+    // Of the function they call.
+    "MutationObserver", "ResizeObserver",
 };
+
+/// The callback functions that a direct constructor may be given for its one argument.
+const constructor_callbacks = [_][]const u8{ "MutationCallback", "ResizeObserverCallback" };
 
 /// The interfaces whose constructor the binding answers with their generated `call_constructor` when what it is given is plain.
 pub const plain_constructors = [_][]const u8{
@@ -449,6 +476,8 @@ pub fn constructorRefusal(own: []const types.Constructor) ?[]const u8 {
     for (own[0].extAttrs) |ext| if (std.mem.eql(u8, ext.name, "HTMLConstructor")) return "its constructor's steps are HTML's";
     const arguments = own[0].arguments;
     if (arguments.len == 0) return "its constructor takes no argument";
+    for (constructor_callbacks) |name| if (takesPlain(arguments[0], name) and !arguments[0].optional and !arguments[0].variadic)
+        return if (arguments.len == 1) null else "it takes another argument after its callback";
     for (arguments, 0..) |argument, i| {
         if (i == 0) {
             if (argument.variadic or argument.idlType.nullable or argument.extAttrs.len != 0 or !std.mem.eql(u8, argument.idlType.type, "DOMString")) return "its first argument is not a `DOMString`";
@@ -604,7 +633,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (overloads != 1) return "it is overloaded";
     // [NewObject] says of an array of bytes what the engine does for a `dom.Utf8`.
     if (refusedAttribute(op.extAttrs)) |name| if (!std.mem.eql(u8, name, "NewObject") or !std.mem.eql(u8, op.idlType.type, "Uint8Array")) return "its extended attribute asks for a step the direct path does not run";
-    if (madeWithOptions(op)) return null;
+    if (madeWithOptions(op) or takesNodeAndOptions(op)) return null;
     // A second one, optional, after a string: the member's is the call that leaves it out.
     const one_more = op.arguments.len == 2 and op.arguments[1].optional and !op.arguments[1].variadic;
     if (dispatches(op) or encodesInto(op)) return null;
@@ -614,11 +643,12 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         const string = takesText(argument) or (plain and isString(argument.idlType.type));
         // Its member is given the bytes: TextDecoder.decode.
         const buffer = plain and std.mem.eql(u8, argument.idlType.type, "AllowSharedBufferSource");
-        if (one_more and !string and !buffer) return "it takes a second argument after one that is neither a string nor a buffer";
+        const element = plain and std.mem.eql(u8, argument.idlType.type, "Element");
+        if (one_more and !string and !buffer and !element) return "it takes a second argument after one that is neither a string, a buffer nor an element";
         const index = plain and std.mem.eql(u8, argument.idlType.type, "unsigned long");
         // An optional argument's member is the call's that leaves it out, or is told so; one of any number is the call's that passes one.
-        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else argument.optional or takesNode(argument) or string or index or buffer;
-        if (!taken) return "its argument is not optional, nor a `Node`, a string or an `unsigned long`, nor any number of `DOMString`s or of `(Node or DOMString)`s";
+        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else argument.optional or takesNode(argument) or element or string or index or buffer;
+        if (!taken) return "its argument is not optional, nor a `Node`, an `Element`, a string or an `unsigned long`, nor any number of `DOMString`s or of `(Node or DOMString)`s";
     } else if (op.arguments.len == 2) {
         const first = op.arguments[0];
         const second = op.arguments[1];
@@ -649,6 +679,19 @@ const made_with_options = [_][2][]const u8{.{ "ShadowRootInit", "ShadowRoot" }};
 fn madeWithOptions(op: types.Operation) bool {
     if (op.arguments.len != 1 or op.arguments[0].optional or op.arguments[0].variadic or op.idlType.nullable) return false;
     for (made_with_options) |pair| if (takesPlain(op.arguments[0], pair[0]) and std.mem.eql(u8, op.idlType.type, pair[1])) return true;
+    return false;
+}
+
+/// The dictionaries a writer of an object that is no node is given after a node, its first argument.
+const options_after_a_node = [_][]const u8{"MutationObserverInit"};
+
+/// Whether `op` is `undefined observe(Node target, optional MutationObserverInit options = {})`, or like it.
+fn takesNodeAndOptions(op: types.Operation) bool {
+    if (op.arguments.len != 2 or op.idlType.nullable or !std.mem.eql(u8, op.idlType.type, "undefined")) return false;
+    const target = op.arguments[0];
+    const options = op.arguments[1];
+    if (!takesNode(target) or target.idlType.nullable or target.optional or target.variadic or !options.optional) return false;
+    for (options_after_a_node) |name| if (takesPlain(options, name)) return true;
     return false;
 }
 
@@ -732,7 +775,7 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event", "DOMRect", "DOMRectList" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
 /// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - for a namespace and a name,
@@ -748,13 +791,14 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         if (std.mem.eql(u8, ext.name, "LegacyLenientThis")) return "its extended attribute asks for a step the direct path does not run";
     }
     const evaluates = std.mem.eql(u8, op.idlType.type, "XPathResult");
-    // (DOM Level 3 XPath lets evaluate() answer with the result that it is given. No browser does, nor does Crane.)
-    if (!new_object and !evaluates) return "it makes no [NewObject]";
+    // (DOM Level 3 XPath lets evaluate() answer with the result that it is given. No browser does, nor does Crane. CSSOM View's IDL says
+    // [NewObject] of getBoundingClientRect() and not of getClientRects(), whose steps return a new list too.)
+    if (!new_object and !evaluates and !std.mem.eql(u8, op.idlType.type, "DOMRectList")) return "it makes no [NewObject]";
     if (op.idlType.nullable) return "its result can be null";
     const made = for (made_types) |name| {
         if (std.mem.eql(u8, op.idlType.type, name)) break true;
     } else false;
-    if (!made) return "its result is not a node, a Range, a NodeList, a MediaQueryList, a walker of nodes, an XPathResult or an Event";
+    if (!made) return "its result is not a node, a Range, a NodeList, a MediaQueryList, a walker of nodes, an XPathResult, an Event, nor a rect or a list of them";
     if (evaluates) {
         if (op.arguments.len < 2) return "it takes no text and no `Node`";
         const text = op.arguments[0];
@@ -1114,7 +1158,17 @@ test "an operation that makes an object is a direct member of its own kind: a [N
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &maybe_name }, 1) != null);
     try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made }, 1));
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Element", .nullable = true }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
-    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRect" }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMQuad" }, .extAttrs = &made }, 1) != null);
+    // A rect, and a list of them, of which CSSOM View's IDL does not say [NewObject].
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRect" }, .extAttrs = &made }, 1));
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRect" } }, 1) != null);
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRectList" } }, 1));
+    // What is told of an element, which its member is given as a node, with options or without.
+    var target = [_]types.Argument{ .{ .name = "target", .idlType = .{ .type = "Element" } }, options };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &target }, 1));
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = target[0..1] }, 1));
+    target[0].idlType.nullable = true;
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &target }, 1) != null);
     try check("Box", &.{}, &.{op}, &.{.{ .definer = "Box", .member = "make", .makes = true }}, Typed{ .answer = "" });
 }
 
@@ -1170,6 +1224,32 @@ test "an entry is checked against its definer's own member, and one that names n
     try check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "firstElementChild" }}, Typed{ .answer = "EventHandler" });
     // Another definer's entries are not this one's.
     try check("Box", &attributes, &.{}, &.{.{ .definer = "Other", .member = "missing" }}, Typed{ .answer = "u16" });
+}
+
+test "a constructor is direct when its one argument is a callback function it is listed with" {
+    var callback = [_]types.Argument{.{ .name = "callback", .idlType = .{ .type = "MutationCallback" } }};
+    var other = [_]types.Argument{.{ .name = "callback", .idlType = .{ .type = "ReportingObserverCallback" } }};
+    var more = [_]types.Argument{ callback[0], .{ .name = "init", .idlType = .{ .type = "BoxInit" }, .optional = true } };
+    var maybe = [_]types.Argument{.{ .name = "callback", .idlType = .{ .type = "MutationCallback" }, .optional = true }};
+    try testing.expectEqual(@as(?[]const u8, null), constructorRefusal(&.{.{ .arguments = &callback }}));
+    try testing.expect(constructorRefusal(&.{.{ .arguments = &other }}) != null);
+    try testing.expect(constructorRefusal(&.{.{ .arguments = &more }}) != null);
+    try testing.expect(constructorRefusal(&.{.{ .arguments = &maybe }}) != null);
+}
+
+test "an operation is direct that takes a node and an options object it is listed with" {
+    var observe = [_]types.Argument{ .{ .name = "target", .idlType = .{ .type = "Node" } }, .{ .name = "options", .idlType = .{ .type = "MutationObserverInit" }, .optional = true } };
+    const op: types.Operation = .{ .name = "observe", .idlType = .{ .type = "undefined" }, .arguments = &observe };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(op, 1));
+    try testing.expect(operationRefusal(op, 2) != null);
+    observe[1].optional = false;
+    try testing.expect(operationRefusal(op, 1) != null);
+    observe[1].optional = true;
+    observe[0].idlType.nullable = true;
+    try testing.expect(operationRefusal(op, 1) != null);
+    observe[0].idlType.nullable = false;
+    observe[1].idlType.type = "GetRootNodeOptions";
+    try testing.expect(operationRefusal(op, 1) != null);
 }
 
 test "a constructor is direct when its first argument is a string and it asks for no other" {

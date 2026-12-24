@@ -5,6 +5,8 @@
 //! the FormData that is its value under that one's own end in 13 of 960 runs of a test. What waits for its end is told in one row
 //! since a collection's dead go together, so what came first most of the time may come last now. Here is an owner of each kind with
 //! what hangs from it, dropped together and one after the other, and every collection's dead end in an order that a number draws.
+//! (A custom element is constructed by the browser, which is not here: its internals have tests/html/internals_form_data_end_test.zig,
+//! with enough of them for either order.)
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
@@ -14,11 +16,8 @@ const ffi = @import("v8").ffi;
 
 /// Each makes an owner, and answers it with what it made or was given.
 const pairs =
-    \\customElements.define('x-field', class extends HTMLElement {
-    \\  static formAssociated = true;
-    \\  constructor() { super(); this.internals = this.attachInternals(); }
-    \\});
-    \\globalThis.data = () => { const data = new FormData(); data.append('name', 'value'); data.append('file', new File(['text'], 'name.txt')); return data; };
+    \\globalThis.at = '';
+    \\globalThis.data = () => { at = 'a FormData'; const data = new FormData(); data.append('name', 'value'); at = 'a File'; const file = new File(['text'], 'name.txt'); at = 'an entry'; data.append('file', file); return data; };
     \\globalThis.pairs = {
     \\  controller() { const c = new AbortController(); return [c, c.signal]; },
     \\  'aborted controller'() { const c = new AbortController(); c.signal.onabort = () => 0; c.abort(new Error('why')); return [c, c.signal, c.signal.reason]; },
@@ -31,8 +30,6 @@ const pairs =
     \\  channel() { const c = new MessageChannel(); return [c, c.port1, c.port2]; },
     \\  quad() { const q = new DOMQuad({ x: 1 }, { x: 2 }, { x: 3 }, { x: 4 }); return [q, q.p1, q.p3, q.getBounds()]; },
     \\  transfer() { const t = new DataTransfer(); t.items.add('text', 'text/plain'); return [t, t.items, t.files, t.items[0]]; },
-    \\  internals() { const e = document.createElement('x-field'); const d = data(); e.internals.setFormValue(d, d); return [e, e.internals, e.internals.states, e.internals.validity, e.internals.labels, d]; },
-    \\  'internals of two values'() { const e = document.createElement('x-field'); const d = data(); e.internals.setFormValue(d); e.internals.setFormValue(data(), d); return [e.internals, d]; },
     \\  'mutation observer'() { const e = document.createElement('p'); const m = new MutationObserver(() => 0); m.observe(e, { attributes: true, childList: true }); e.title = 't'; e.append('x'); return [m, e, ...m.takeRecords()]; },
     \\  'resize observer'() { const e = document.createElement('p'); const r = new ResizeObserver(() => 0); r.observe(e); return [r, e]; },
     \\  'readable stream'() { const s = new ReadableStream({ start(c) { c.enqueue('x'); globalThis.kept = c; } }); const c = kept; kept = null; const r = s.getReader(); return [s, c, r]; },
@@ -95,17 +92,18 @@ const Test = struct {
         var source: [1024]u8 = undefined;
         try fixture.ok(self.page.realm, try std.fmt.bufPrint(&source,
             \\(() => {{
-            \\  let held = [];
+            \\  let held = [], wrong = [];
             \\  for (let i = 0; i < 6; i++) for (const name in pairs) {{
             \\    let all;
-            \\    try {{ all = pairs[name](); }} catch (e) {{ return name + ': ' + e; }}
+            \\    at = '';
+            \\    try {{ all = pairs[name](); }} catch (e) {{ if (i === 0) wrong.push(name + (at && ' at ' + at) + ': ' + e); continue; }}
             \\    held.push({s});
             \\  }}
             \\  collect({}); document.createTextNode('');
             \\  held = null;
             \\  collect({}); document.createTextNode('');
             \\  collect(false); document.createTextNode('');
-            \\  return 'ok';
+            \\  return wrong.join('; ') || 'ok';
             \\}})()
         , .{ shape, young, young }));
         self.queue.drainAll();
@@ -133,7 +131,10 @@ test "an owner and what it made end in any order, each once" {
     try self.begin();
     defer self.end();
     // The first of each kind makes what stands for good: the interfaces, the first copies.
-    for (shapes) |shape| try self.round(shape, false);
+    for (shapes) |shape| {
+        errdefer std.debug.print("the first of each kind, held: {s}\n", .{shape});
+        try self.round(shape, false);
+    }
     const first = self.page.browser.slab.stats().currently_allocated;
     for (0..4) |_| for (shapes) |shape| {
         errdefer std.debug.print("held: {s}, at draw {x}\n", .{ shape, self.seed });

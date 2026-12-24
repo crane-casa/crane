@@ -51,9 +51,87 @@ pub const Parsed = union(enum) {
     failure: ParseFailure,
 };
 
+/// A message's value. A string in it may hold a lone surrogate (`\udc00`), as
+/// Chrome's reader takes it (crdtp json.cc, JsonParser::DecodeString: UTF-16
+/// code units as they come) and std.json does not: it is that code unit, in
+/// WTF-8 as each string of the DOM has it (infra.wtf8). A member's name keeps
+/// U+FFFD in its place: no command knows such a one. In `arena`.
+pub fn parseValue(arena: Allocator, raw: []const u8) !json.Value {
+    return json.parseFromSliceLeaky(json.Value, arena, raw, .{}) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return (try parseLoneSurrogates(arena, raw)) orelse err;
+    };
+}
+
+/// `raw` read with U+FFFD in the place of each lone surrogate, and each of them
+/// put back, which is as long in WTF-8; null where there is none.
+fn parseLoneSurrogates(arena: Allocator, raw: []const u8) !?json.Value {
+    const text = try arena.dupe(u8, raw);
+    // One for each U+FFFD that `text`'s strings hold, in order: the surrogate
+    // it stands for, or 0 where the message has that character itself.
+    var units: std.ArrayList(u16) = .empty;
+    var found = false;
+    var i: usize = 0;
+    while (i < text.len) {
+        if (std.mem.startsWith(u8, text[i..], replacement)) {
+            try units.append(arena, 0);
+            i += replacement.len;
+        } else if (text[i] != '\\') {
+            i += 1;
+        } else if (escapedUnit(text[i..])) |unit| {
+            const paired = std.unicode.utf16IsHighSurrogate(unit) and
+                if (escapedUnit(text[i + escape_len ..])) |next| std.unicode.utf16IsLowSurrogate(next) else false;
+            if (std.unicode.isSurrogateCodepoint(unit) and !paired) {
+                found = true;
+                try units.append(arena, unit);
+                @memcpy(text[i + 2 ..][0..4], "fffd");
+            } else if (unit == 0xFFFD) try units.append(arena, 0);
+            i += if (paired) 2 * escape_len else escape_len;
+        } else i += 2;
+    }
+    if (!found) return null;
+    const value = try json.parseFromSliceLeaky(json.Value, arena, text, .{});
+    var rest: []const u16 = units.items;
+    putBack(value, &rest);
+    return value;
+}
+
+const replacement = "\u{FFFD}";
+const escape_len = "\\u0000".len;
+
+/// The code unit of the `\u` escape that `text` begins with.
+fn escapedUnit(text: []const u8) ?u16 {
+    if (text.len < escape_len or text[0] != '\\' or text[1] != 'u') return null;
+    return std.fmt.parseInt(u16, text[2..escape_len], 16) catch null;
+}
+
+/// The surrogates of `units` in the strings of `value`, which are the arena's
+/// own, in the order in which the message has them.
+fn putBack(value: json.Value, units: *[]const u16) void {
+    switch (value) {
+        .string => |text| {
+            var at: usize = 0;
+            while (std.mem.indexOfPos(u8, text, at, replacement)) |found| : (at = found + replacement.len) {
+                const unit = units.*[0];
+                units.* = units.*[1..];
+                if (unit != 0) @constCast(text)[found..][0..3].* = .{ 0xED, @intCast(0x80 | (unit >> 6 & 0x3F)), @intCast(0x80 | (unit & 0x3F)) };
+            }
+        },
+        .array => |array| for (array.items) |item| putBack(item, units),
+        .object => |object| {
+            var it = object.iterator();
+            while (it.next()) |entry| {
+                units.* = units.*[std.mem.count(u8, entry.key_ptr.*, replacement)..];
+                putBack(entry.value_ptr.*, units);
+            }
+        },
+        else => {},
+    }
+}
+
 /// Parse one message (crdtp Dispatchable's checks, in its order).
 pub fn parse(arena: Allocator, raw: []const u8) Allocator.Error!Parsed {
-    const root = json.parseFromSliceLeaky(json.Value, arena, raw, .{}) catch |err| switch (err) {
+    const root = parseValue(arena, raw) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return .{ .failure = .{ .code = .parse_error, .message = "Message must be a valid JSON" } },
     };
@@ -155,9 +233,10 @@ fn reportDifference(compiled: []const u8, reference: []const u8) void {
 /// What it does not specialize goes to Stringify for that value, so its
 /// rules are std's: a type with its own jsonStringify, an untagged union, a
 /// comptime_float, a value of a non-exhaustive enum with no name. Like
-/// Stringify, a []const u8 that is not valid UTF-8 is an array of numbers.
-/// One rule is not Stringify's: a NaN or an infinity is null, as Chrome's
-/// CDP encoder writes it (`number`, GitHub #629).
+/// Stringify, a []const u8 that is not valid WTF-8 is an array of numbers.
+/// Two rules are not Stringify's, but those of Chrome's CDP encoder: a NaN or
+/// an infinity is null (`number`, GitHub #629), and a lone surrogate, WTF-8 in
+/// the DOM's strings, is its escape (`surrogates`, GitHub #729).
 pub const Compiled = struct {
     allocator: Allocator,
     out: std.ArrayList(u8) = .empty,
@@ -166,6 +245,9 @@ pub const Compiled = struct {
     /// Debug builds: where in `out` a non-finite number was written as null
     /// (`number`), for `crossCheck`.
     nonfinite: if (builtin.mode == .debug) std.ArrayList(usize) else void = if (builtin.mode == .debug) .empty else {},
+    /// Debug builds: a lone surrogate was written, for which Stringify has no
+    /// string at all (`stringifies`).
+    wrote_surrogate: if (builtin.mode == .debug) bool else void = if (builtin.mode == .debug) false else {},
 
     pub fn deinit(self: *Compiled) void {
         self.out.deinit(self.allocator);
@@ -186,6 +268,7 @@ pub const Compiled = struct {
     /// 256 of them, and traps at the next one: the description of a page of
     /// 130 elements in one another has more (GitHub #796).
     fn stringifies(self: *const Compiled) bool {
+        if (self.wrote_surrogate) return false;
         var open: usize = 0;
         var in_string = false;
         var escape = false;
@@ -334,7 +417,10 @@ pub const Compiled = struct {
                 },
                 .many, .slice => {
                     const slice = if (info.size == .many) std.mem.span(value) else value;
-                    if (info.child == u8 and std.unicode.utf8ValidateSlice(slice)) return self.escaped(slice);
+                    if (info.child == u8) {
+                        if (std.unicode.utf8ValidateSlice(slice)) return self.escaped(slice);
+                        if (std.unicode.wtf8ValidateSlice(slice)) return self.surrogates(slice);
+                    }
                     try self.byte('[');
                     for (slice, 0..) |item, i| {
                         if (i != 0) try self.byte(',');
@@ -437,6 +523,24 @@ pub const Compiled = struct {
             start = i;
         }
         try self.bytes(text[start..]);
+        try self.byte('"');
+    }
+
+    /// `text`, which has a lone surrogate, with its escape for each: what
+    /// Chrome's encoder writes (crdtp json.cc, JSONEncoderHandler::
+    /// HandleString16) and JSON.stringify() does.
+    fn surrogates(self: *Compiled, text: []const u8) Allocator.Error!void {
+        if (builtin.mode == .debug) self.wrote_surrogate = true;
+        try self.byte('"');
+        var i: usize = 0;
+        while (i < text.len) : (i += 1) switch (text[i]) {
+            0...0x1F, '"', '\\' => |c| try self.bytes(escapeOf(c)),
+            0xED => if (text[i + 1] < 0xA0) try self.byte(0xED) else {
+                try self.print("\\u{x:0>4}", .{0xD000 | @as(u16, text[i + 1] & 0x3F) << 6 | (text[i + 2] & 0x3F)});
+                i += 2;
+            },
+            else => |c| try self.byte(c),
+        };
         try self.byte('"');
     }
 };
@@ -595,6 +699,35 @@ test "parse: crdtp's errors for malformed messages" {
     try std.testing.expectEqual(Code.invalid_request, (try parse(a, "{\"id\":1,\"method\":\"X.y\",\"params\":[]}")).failure.code);
 }
 
+test "parse: a lone surrogate is itself, in WTF-8, wherever it stands (GitHub #729)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const message = "{\"id\":1,\"method\":\"X.y\",\"params\":{\"\\udc00\\ufffd\":\"\\uFFFD\\uDC00a\",\"b\":[\"\u{FFFD}\\ud83d\\ude00\\\\udc00\",\"\\ud83dz\\ude00\",\"\\ud83d\\ud83d\\ude00\"]},\"sessionId\":\"S\"}";
+    const command = (try parse(a, message)).command;
+    try std.testing.expectEqualStrings("S", command.session_id);
+    try std.testing.expectEqualStrings("\u{FFFD}\xED\xB0\x80a", command.params.object.values()[0].string);
+    const items = command.params.object.get("b").?.array.items;
+    // A pair is its character, and a backslash of its own begins no escape.
+    try std.testing.expectEqualStrings("\u{FFFD}\u{1F600}\\udc00", items[0].string);
+    try std.testing.expectEqualStrings("\xED\xA0\xBDz\xED\xB8\x80", items[1].string);
+    try std.testing.expectEqualStrings("\xED\xA0\xBD\u{1F600}", items[2].string);
+    // What is no JSON besides is none.
+    try std.testing.expectEqual(Code.parse_error, (try parse(a, "{\"id\":1,\"method\":\"\\udc00\"")).failure.code);
+    try std.testing.expectEqual(Code.parse_error, (try parse(a, "{\"id\":1,\"method\":\"\\udc0\"}")).failure.code);
+}
+
+test "encode: a lone surrogate is its escape, a pair its character, and what is no WTF-8 numbers (GitHub #729)" {
+    const allocator = std.testing.allocator;
+    const Result = struct { text: []const u8 };
+    const answer = try encodeResult(allocator, 1, Result{ .text = "a\xED\xB0\x80\"\n\u{1F600}\u{D7FF}\xED\xA0\xBD" }, "S");
+    defer allocator.free(answer);
+    try std.testing.expectEqualStrings("{\"id\":1,\"result\":{\"text\":\"a\\udc00\\\"\\n\u{1F600}\u{D7FF}\\ud83d\"},\"sessionId\":\"S\"}", answer);
+    const numbers = try encodeResult(allocator, 1, Result{ .text = "\xFF\xED\xB0\x80" }, "");
+    defer allocator.free(numbers);
+    try std.testing.expectEqualStrings("{\"id\":1,\"result\":{\"text\":[255,237,176,128]}}", numbers);
+}
+
 test "parse: \"params\": null is a command with no params (crdtp MaybeParseParams)" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -733,8 +866,8 @@ test "Compiled writes what std.json.Stringify writes: random strings of control 
     var prng = std.Random.DefaultPrng.init(0x5eed0618);
     const random = prng.random();
     const pieces = [_][]const u8{
-        "a",        "Z",         " ",    "\"",   "\\",           "/",        "\x00",             "\x01", "\x1f", "\x7f", "\n", "\t", "\x08", "\x0c", "\r",
-        "\xc3\xa9", "\u{1F600}", "\xff", "\xc3", "\xed\xa0\x80", "\xf0\x9f", "0123456789abcdef",
+        "a",        "Z",         " ",    "\"",   "\\",       "/",                "\x00", "\x01", "\x1f", "\x7f", "\n", "\t", "\x08", "\x0c", "\r",
+        "\xc3\xa9", "\u{1F600}", "\xff", "\xc3", "\xf0\x9f", "0123456789abcdef",
     };
     const allocator = std.testing.allocator;
     var text: std.ArrayList(u8) = .empty;

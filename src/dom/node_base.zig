@@ -491,6 +491,12 @@ pub const NodeBase = extern struct {
         /// Until it has, an insertion, a removal or an attribute change resets no
         /// form owner ([ruling ins653-30]).
         form_owners_seen: bool = false,
+        /// Whether something in a frame of the document hears of the size of
+        /// that frame's viewport at a rendering opportunity
+        /// (dom.update_the_rendering, `watchAround`), as the last update found
+        /// it: a change of the document's boxes is then looked at for it. About
+        /// the document's own frames, so not carried on adopt.
+        frame_viewports_heard: bool = false,
         /// Whether a static list counts on a tree of the document to keep its nodes (node_holds.TreeLists, which sets the two and
         /// clears them): while none does, an element that leaves its tree is no list's to hold first. Not a fact of the nodes, so not
         /// carried on adopt: the lists hold each of their nodes first (dom.mutation carryDocumentBits).
@@ -499,7 +505,7 @@ pub const NodeBase = extern struct {
         /// leaves the document's own tree has each list hold its nodes.
         detached_tree_lists: bool = false,
 
-        _unused: u49 = 0,
+        _unused: u48 = 0,
 
         /// The generic steps' six facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u6;
@@ -642,11 +648,12 @@ pub const NodeBase = extern struct {
         /// dom.wrapper_tracing.noteWrapWaits, for every source; never
         /// cleared: such a node is wrapped the long way for its life.
         waits: bool = false,
-        /// An IntersectionObserver or a ResizeObserver observes the node, or
-        /// did: they hold it weakly and are told when it goes, so its teardown
-        /// runs whole (dom.plain_teardown). Set by dom.intersection_targets.
-        /// noteObserved; never cleared.
-        observed: bool = false,
+        /// How many IntersectionObservers and ResizeObservers observe the
+        /// node: they hold it weakly and are told when it goes, so its
+        /// teardown runs whole while there is one (dom.plain_teardown). A
+        /// count that reached the most it can say stays there. Kept by
+        /// dom.intersection_targets.
+        observed: u2 = 0,
         /// The node keeps an object for script that the engine alone has
         /// (one of node_rare_data's `object_holds`), traced from it
         /// (dom.wrapper_tracing.keepsObject). Never cleared. The object keeps
@@ -660,7 +667,6 @@ pub const NodeBase = extern struct {
         /// not come to it (dom.wrapper_tracing.stay). A tree's root is where
         /// the walk begins, so one is dropped like any other's. Never cleared.
         stays: bool = false,
-        _: u1 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {
@@ -958,7 +964,7 @@ pub const NodeBase = extern struct {
     /// The satellite allocator of this node's Browser (allocator-hardening
     /// batch B2): allocates node-linked satellites in the cage's `.satellite`
     /// partition (window agent's thread only, lock-free).
-    pub fn satelliteAllocator(self: *const NodeBase) Allocator {
+    pub inline fn satelliteAllocator(self: *const NodeBase) Allocator {
         const owner = self.registeredInstance() orelse @panic("a NodeBase with no Instance allocates: not registered yet, or released");
         return runtime.satelliteAllocatorOf(owner);
     }
@@ -1094,7 +1100,7 @@ pub const NodeBase = extern struct {
     /// grown, so that keeping it after (`setEventListeners`) cannot fail: a
     /// step that must change nothing when it fails reserves first.
     pub fn reserveEventListeners(self: *NodeBase) error{OutOfMemory}!void {
-        try rare_data.reserve(self.rareContext(), &self.rare, .event_listeners);
+        try rare_data.reserveIn(self.instance(), &self.rare, .event_listeners);
     }
 
     /// Keep `list` - the node's list after it was made or grew (its block

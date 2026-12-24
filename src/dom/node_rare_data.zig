@@ -454,6 +454,12 @@ pub const Holder = extern struct {
         return @intFromPtr(self.word);
     }
 
+    /// Where what the word names lies, the block or what stands alone, for one who asks the processor for it: the
+    /// marks are all in the low four bits, and without them the address is in the same line of the cache.
+    pub inline fn placeOf(self: Holder) ?*const u8 {
+        return @ptrFromInt(self.address() & ~(lone | no_hold | whose));
+    }
+
     /// The block, or null.
     pub inline fn block(self: Holder) ?*Block {
         if (@as(isize, @bitCast(self.address())) <= 0) return null;

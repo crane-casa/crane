@@ -401,7 +401,9 @@ pub const Longhand = enum(u16) {
     // CSS Overflow 3–5: parsing/computation, independent of used geometry.
     overflow_block,
     overflow_inline,
-    overflow_clip_margin,
+    // Here for its value group alone, in the place of overflow_clip_margin
+    // below: nothing else in this one is read by a layout.
+    box_decoration_break,
     scrollbar_gutter,
     text_overflow,
     max_lines,
@@ -433,7 +435,12 @@ pub const Longhand = enum(u16) {
     break_before,
     break_after,
     break_inside,
-    box_decoration_break,
+
+    // CSS Overflow 3 3.2. In container_type's value group, which a layout
+    // compares for every element whose style is made again
+    // (dom.layout_source.layoutValuesDiffer): it has no group of its own to
+    // compare besides.
+    overflow_clip_margin,
     orphans,
     widows,
 

@@ -51,6 +51,40 @@ pub fn deinit(instance: *runtime.Instance) void {
     interfaces.MouseEvent.deinit(instance);
 }
 
+/// The hooks this type owns (src/dom), installed once, at process start,
+/// by crane.Process through the generated interface (docs/instances.md).
+pub fn installHooks() void {
+    event_construction.installPointerEvent(.{ .new_synthetic = &newSynthetic });
+}
+
+/// dom.event_construction.newSyntheticPointerEvent. The State comes from the
+/// heap all zero, which is what a PointerEventInit with no member gives nearly
+/// every attribute: the constructor's steps read each of them from a
+/// dictionary that was made for the call, one instruction in seven of a click
+/// that is heard (GitHub #947).
+fn newSynthetic(realm: runtime.Context, event_type: []const u8, view: ?*runtime.Instance) error{OutOfMemory}!*runtime.Instance {
+    const event = PointerEvent.init(realm.allocator, realm) catch return error.OutOfMemory;
+    const state = event.getState(State);
+    // DOM "inner event creation steps" 2 to 4, and the type.
+    const base = event_construction.start(interfaces.Event.State, State, realm, event);
+    base.own.type = runtime.DOMString.initInterned(event_type);
+    base.own.bubbles = true;
+    base.own.cancelable = true;
+    base.own.composed = true;
+    // UIEventInit's view; another realm's is kept as its WindowProxy.
+    if (view) |window| if (window.ctx == realm) {
+        state.base.base.own.view = window;
+    } else event_construction.initializeUIEvent(event, .{ .view = window, .detail = 0, .which = 0 });
+    // MouseEventInit's coordinates, which are 0: where that is on the page.
+    event_construction.placeMouseEvent(&state.base.own, 0, 0, view);
+    // PointerEventInit's members whose default is not 0, false or null.
+    state.own.width = 1.0;
+    state.own.height = 1.0;
+    state.own.altitudeAngle = std.math.pi / 2.0;
+    state.own.pointerType = runtime.DOMString.initInterned("");
+    return event;
+}
+
 /// What the JavaScript value undefined converts to: no member of the five dictionaries.
 const nothing_passed: dictionaries.PointerEventInit = .{ .base = .{ .base = .{ .base = .{ .base = .{} } } } };
 

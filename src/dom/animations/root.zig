@@ -139,6 +139,11 @@ pub fn animate(target: *runtime.Instance, keyframe_input: ?JSValue, options_valu
     // 4.
     const animation_instance = try interfaces.Animation.init(allocator, realm);
     errdefer animation_instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(animation_instance));
+    // Script is handed the animation when this call returns, and what an
+    // animation keeps hangs from its wrapper (model.zig): the timeline, the
+    // effect, and itself while it plays. Made first, the wrapper has each at
+    // once; without it each would wait for the wrapper in a table (GitHub #968).
+    _ = engine.keepInNativeFrame(animation_instance);
     try constructAnimation(animation_instance, effect, timeline);
     const animation = hooks.animationOf(animation_instance) orelse return error.InvalidStateError;
     // 5.
