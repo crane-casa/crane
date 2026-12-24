@@ -40,7 +40,7 @@ const Object = struct {
     }
 };
 
-const many = 4000;
+const many = 8000;
 
 fn Page(comptime Kind: type) type {
     return struct {
@@ -99,21 +99,23 @@ test "evt657 r37: what is left of a collection's dead when the next one's begin 
         var first: [many]*runtime.Instance = undefined;
         var second: [many]*runtime.Instance = undefined;
         var third: [many]*runtime.Instance = undefined;
+        // The newest, which are never issued, and those that fill no run.
+        const young = page.storage.leastAge() + Kind.Storage.run_length;
         try testing.expectEqual(@as(usize, 0), try page.make(&first));
-        // The first collection: its safe point ends a quarter of its dead, and the page goes on.
+        // The first collection: its safe point ends some of its dead, and the page goes on.
         Kind.open(&page.storage, many);
-        try testing.expectEqual(@as(usize, 1000), page.endThem(first[0..1000]));
-        try testing.expect(try page.make(&second) > 100);
+        try testing.expectEqual(@as(usize, 3000), page.endThem(first[0..3000]));
+        try testing.expect(try page.make(&second) >= 3000 - young);
         // The safe point after the next one: first the rest of the first one's dead, then some of its own.
         page.storage.openMore();
-        try testing.expectEqual(@as(usize, 3000), page.endThem(first[1000..]));
+        try testing.expectEqual(@as(usize, 5000), page.endThem(first[3000..]));
         Kind.open(&page.storage, many);
-        _ = page.endThem(second[0..100]);
-        // What the page makes next is nearly all written where those were, and the newest are not among them.
+        try testing.expectEqual(@as(usize, 100), page.endThem(second[0..100]));
+        // What the page makes next is written where those were, and the newest are not among them.
         const again = try page.make(&third);
         errdefer std.debug.print("{s}: {d} of {d} written again\n", .{ Kind.vtable.name, again, many });
-        try testing.expect(again > 2800);
-        for (second[0..100]) |young| for (third[0..again]) |made| try testing.expect(young != made);
+        try testing.expect(again >= 5100 - young);
+        for (second[0..100]) |newest| for (third[0..again]) |made| try testing.expect(newest != made);
         Kind.open(&page.storage, 2 * many);
         _ = page.endThem(second[100..]);
         page.storage.openMore();
@@ -133,12 +135,12 @@ test "evt657 r37: what a page did not take of the dead before goes back to the h
         var second: [700]*runtime.Instance = undefined;
         _ = try page.make(&first);
         Kind.open(&page.storage, many);
-        try testing.expectEqual(@as(usize, 3500), page.endThem(first[0..3500]));
-        try testing.expectEqual(@as(usize, 3500), page.storage.waiting());
+        try testing.expectEqual(@as(usize, many - 500), page.endThem(first[0 .. many - 500]));
+        try testing.expectEqual(@as(usize, many - 500), page.storage.waiting());
         // It makes few from here: most of what waits is what it did not take.
         try testing.expectEqual(@as(usize, 700), try page.make(&second));
         page.storage.openMore();
-        try testing.expectEqual(@as(usize, 500), page.endThem(first[3500..]));
+        try testing.expectEqual(@as(usize, 500), page.endThem(first[many - 500 ..]));
         Kind.open(&page.storage, second.len);
         _ = page.endThem(&second);
         try testing.expect(page.storage.waiting() <= second.len);
