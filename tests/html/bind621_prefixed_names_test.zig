@@ -30,3 +30,25 @@ test "a prefixed name is an attribute of a style, is supported, and writes and r
         \\})()
     );
 }
+
+test "-webkit-box-flex and flex stand beside each other, whichever comes first" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // As the prefixing tools write them ([ruling bind621-38]: each of the five names of the old flexible box is a property of its own).
+    try fixture.expectOk(
+        \\(() => {
+        \\  const bad = [], sheet = document.head.appendChild(document.createElement('style'));
+        \\  for (const text of ['-webkit-box-flex: 1; flex: 2', 'flex: 2; -webkit-box-flex: 1']) {
+        \\    const e = document.body.appendChild(document.createElement('div')), is = (what, got, wanted) => { if (got !== wanted) bad.push(text + ', ' + what + ': ' + got + ', not ' + wanted); };
+        \\    const both = (what, style, old, now) => { is(what + ' webkitBoxFlex', style.webkitBoxFlex, old); is(what + ' -webkit-box-flex', style.getPropertyValue('-webkit-box-flex'), old); is(what + ' flex-grow', style.flexGrow, now); };
+        \\    e.setAttribute('style', text); both('the attribute', e.style, '1', '2'); both('computed', getComputedStyle(e), '1', '2');
+        \\    sheet.textContent = '.both { ' + text + ' }'; both('the rule', sheet.sheet.cssRules[0].style, '1', '2');
+        \\    e.removeAttribute('style'); e.className = 'both'; both('computed of the rule', getComputedStyle(e), '1', '2');
+        \\    e.setAttribute('style', text); e.style.webkitBoxFlex = '3'; both('the old one written', e.style, '3', '2');
+        \\    e.style.flex = '4'; both('the new one written', e.style, '3', '4'); e.style.removeProperty('flex'); both('the new one gone', e.style, '3', '');
+        \\    is('what is left', e.getAttribute('style'), '-webkit-box-flex: 3;'); e.remove();
+        \\  }
+        \\  return bad.length ? bad.join('; ') : 'ok';
+        \\})()
+    );
+}
