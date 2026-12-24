@@ -9170,6 +9170,7 @@ fn releaseCounts(b: *std.Build, tool: *std.Build.Step.Compile, target: std.Targe
     if (!modes.counted_profile or std.mem.eql(u8, said, "none")) return .none;
     // Only a program that is optimized as one can be told.
     if (modes.linkTimeOptimization(kit_build.linkTimeOptimization(target)) == null) return .none;
+    _ = b; // TODO before it lands: the pinned one, build.zig.zon's
     if (std.mem.eql(u8, said, "pinned")) return .none;
     return .{ .profile = .{ .file = .{ .cwd_relative = said }, .tool = tool } };
 }
