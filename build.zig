@@ -6469,7 +6469,7 @@ pub fn build(b: *std.Build) void {
     // ========================================================================
     // tools/crash_lines.zig names each frame of a crash log's entry - the
     // function, the file, the line - from the program and its symbols, and
-    // from the list of V8's checks where one of those ended the process.
+    // from the list of the engine's checks where one of those ended the process.
     const crash_lines_module = b.createModule(.{
         .root_source_file = b.path("tools/crash_lines.zig"),
         .target = b.graph.host,
@@ -6480,7 +6480,7 @@ pub fn build(b: *std.Build) void {
     // What it is given is no input of the build.
     run_crash_lines.has_side_effects = true;
     run_crash_lines.addPassthruArgs();
-    b.step("crash-symbols", "Name the frames of a crash entry (-- <program> [--checks=<v8-checks.tsv>] [<entry>]; docs/crash-reports.md)").dependOn(&run_crash_lines.step);
+    b.step("crash-symbols", "Name the frames of a crash entry (-- <program> [--checks=<list>] [<entry>]; docs/building.md, \"A crash of a release\")").dependOn(&run_crash_lines.step);
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = crash_lines_module }), "tools-crash_lines", null).step);
 
     // ========================================================================

@@ -413,7 +413,7 @@ test "parseEntry: Crane's own frames, those of the system, and those of nobody" 
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const entry = try parseEntry(arena_state.allocator(),
-        \\2026-12-23T22:56:18Z pid=15964 crane 0.2.0-dev (unknown) ReleaseSafe macos-aarch64 signal: SIGTRAP (Trace/breakpoint trap) at 0x102312514
+        \\2026-12-23T22:56:18Z pid=15964 crane 9.8.7 (unknown) ReleaseSafe macos-aarch64 signal: SIGTRAP (Trace/breakpoint trap) at 0x102312514
         \\Context: entry=cli thread=main uptime=lt10s tabs=1
         \\Images:
         \\  0 macho aarch64 63b8c294d6793a5ca8f77a24b17d8a54 0x55ea00c crane
