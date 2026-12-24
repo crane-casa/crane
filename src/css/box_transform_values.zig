@@ -160,6 +160,14 @@ pub const List = struct {
     pub fn needsBox(self: *const List) bool {
         return matrixOf(self.items) == null;
     }
+    /// Its matrix for an element whose reference box is `box`, across and down;
+    /// null where a calculation cannot be settled.
+    pub fn usedMatrix(self: *const List, allocator: Allocator, box: [2]f64) Allocator.Error!?Matrix {
+        if (matrixOf(self.items)) |matrix| return matrix;
+        const settled = try self.computeIn(allocator, .{}, box);
+        defer settled.unref();
+        return matrixOf(settled.items);
+    }
     /// `serializeResolved` for an element whose reference box is `box`, across
     /// and down.
     pub fn serializeUsed(self: *const List, box: [2]f64, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
@@ -439,6 +447,17 @@ pub const Origin = struct {
         }
         try self.serializeDepth(true, out, allocator);
     }
+    /// Its three lengths in px, for an element whose reference box is `box`,
+    /// across and down.
+    pub fn usedLengths(self: *const Origin, allocator: Allocator, box: [2]f64) Allocator.Error![3]f64 {
+        var out: [3]f64 = .{ 0, 0, if (self.z) |z| if (z == .literal) z.literal.value else 0 else 0 };
+        for (self.xy, box, out[0..2]) |part, size, *length| {
+            const settled = try part.compute(allocator, .{ .percentage_basis = size });
+            defer settled.unref();
+            if (settled == .number and settled.number == .literal) length.* = settled.number.literal.value;
+        }
+        return out;
+    }
     fn serializeComponents(self: *const Origin, resolved: bool, has_box: bool, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         for (self.xy, 0..) |part, i| {
             if (i != 0) try out.append(allocator, ' ');
@@ -607,7 +626,7 @@ pub fn matrixOf(items: []const functions.Function) ?Matrix {
 fn identity() Matrix {
     return .{ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 }
-fn multiply(left: Matrix, right: Matrix) Matrix {
+pub fn multiply(left: Matrix, right: Matrix) Matrix {
     var result: Matrix = @splat(0);
     for (0..4) |column| for (0..4) |row| {
         for (0..4) |k| result[column * 4 + row] += left[k * 4 + row] * right[column * 4 + k];

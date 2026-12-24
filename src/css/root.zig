@@ -121,6 +121,7 @@ pub const path_values = @import("path_values.zig");
 // The style system's pure layer (tmp/plans/style-design.md section 3.1):
 // values, the supported properties, declaration blocks.
 pub const style_values = @import("style_values.zig");
+pub const shape_values = @import("shape_values.zig");
 pub const math_values = @import("math_values.zig");
 pub const typed_om = @import("typed_om/root.zig");
 pub const properties = @import("properties.zig");
@@ -133,6 +134,7 @@ pub const container_values = @import("container_values.zig");
 pub const container_queries = @import("container_queries.zig");
 pub const computed_style = @import("computed_style.zig");
 pub const used_values = @import("used_values.zig");
+pub const used_transform = @import("used_transform.zig");
 pub const cascade = @import("cascade.zig");
 pub const text_transform = @import("text_transform.zig");
 pub const color_scheme = @import("color_scheme.zig");
