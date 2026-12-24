@@ -427,6 +427,10 @@ pub const StyleEngine = struct {
         /// (matchContents) while this Rare exists. A test reads it
         /// (tests/html/load119_ancestor_filter_walk_test.zig).
         ancestor_filter_rejections: usize = 0,
+        /// Debug builds (GitHub #1087): the candidate rules that a sheet's
+        /// buckets gave for an element while this Rare exists. A test reads
+        /// it (tests/html/sel667_quirks_candidates_test.zig).
+        candidate_rules: usize = 0,
         /// Debug builds (lane sel667, GitHub #667, [rulings sel667-1, -2]
         /// B2c): the candidate rules bucket coverage took without matching
         /// their subject compound (matchContents, sheet.Cover) while this
@@ -7149,6 +7153,7 @@ fn generatedIn(comptime recording: bool, res: *Resolution, matcher: *selector_ma
     if (contents.buckets.generated.filed == 0) return;
     res.candidates.items.len = 0; // no ReleaseSafe fill (R3-1)
     try contents.buckets.generated.collect(keys, quirks, &res.candidates, res.allocator);
+    noteCandidates(res, res.candidates.items);
     for (res.candidates.items) |index| {
         const rule = &contents.rules.items[index];
         const name = rule.pseudo orelse continue;
@@ -7227,6 +7232,7 @@ fn matchHostRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, ho
         const shadow = custom_elements.shadowRootOf(host) orelse return;
         try beginScopes(res, contents, active_sheet, instance_bridge.getNodeBase(shadow) orelse return);
     }
+    noteCandidates(res, candidates);
     for (candidates) |index| {
         const rule = &contents.rules.items[index];
         // CSS Transitions 2 3.3: "Style rules in @starting-style do not
@@ -7283,6 +7289,7 @@ fn matchAroundRules(res: *Resolution, matcher: *selector_matching.StyleMatcher, 
             };
         }
     };
+    noteCandidates(res, candidates);
     for (candidates) |index| {
         const rule = &contents.rules.items[index];
         // CSS Transitions 2 3.3: "Style rules in @starting-style do not
@@ -7334,6 +7341,13 @@ fn checkArgumentKeyed(matcher: *selector_matching.StyleMatcher, element: *runtim
     }
 }
 
+/// Debug: `candidates`, rules that a sheet's buckets gave for an element, are looked at.
+inline fn noteCandidates(res: *Resolution, candidates: []const u32) void {
+    if (builtin.mode == .debug) if (res.engine.rare) |rare| {
+        rare.candidate_rules += candidates.len;
+    };
+}
+
 fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_matching.StyleMatcher, element: *runtime.Instance, node: *NodeBase, keys: *const sheet_mod.ElementKeys, contents: *const Contents, pseudo: ?[]const u8, is_html: bool, quirks: bool, base: css.cascade.Source, active_sheet: ?*const ActiveSheet, specificity: ?SpecificityOverride, in_place: *sheet_mod.CandidateLists) Error!void {
     if (contents.html_only and !is_html) return;
     // The candidates: an element's (no pseudo-element, no quirks mode) read
@@ -7349,6 +7363,7 @@ fn matchContents(comptime recording: bool, res: *Resolution, matcher: *selector_
         _ = in_place.add(res.candidates.items);
     }
     if (builtin.mode == .debug) checkArgumentKeyed(matcher, element, keys, contents, pseudo, quirks);
+    for (in_place.lists()) |candidates| noteCandidates(res, candidates);
     // Cascade 6 3.5: only a sheet with @scope rules pays for scoping - a
     // length test here, and one null test per candidate below.
     var subject: ScopeRoot = undefined;
