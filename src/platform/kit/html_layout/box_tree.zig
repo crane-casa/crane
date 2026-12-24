@@ -15,9 +15,10 @@
 //!   generates nothing: its line boxes would be zero-height (CSS 2 9.4.2,
 //!   CSS Text 3 4.1.1).
 //! - An inline box that contains a block-level box (block-in-inline,
-//!   CSS 2 9.2.1.1's example) is laid out as a block box around it: its
-//!   rects then cover the block, as Blink LayoutNG's block-in-inline
-//!   fragments do. APPROXIMATION: the inline box is not split.
+//!   CSS 2 9.2.1.1's example) stays one: the block stands among the lines
+//!   that the inline box is on, one of its own (inline.zig), as in Blink
+//!   LayoutNG. The inline box is not split, nor are blocks made around the
+//!   lines.
 //! - ::before and ::after are the boxes Crane hands as children (CSS
 //!   Pseudo 4); their text is their `content`. ::marker boxes of inside
 //!   markers join the inline content; outside markers take no space in their
@@ -174,6 +175,11 @@ pub const Cache = struct {
     bottom: Strut = .{},
 };
 
+/// How far down the content of a box goes in the flow, from its content box's
+/// top: all of it, the margins that end it too, and its last line, which none
+/// of the blocks in its inline boxes is.
+pub const ContentEnd = struct { all: f64, lines: f64 };
+
 pub const Flags = packed struct(u16) {
     /// Laid out at least once: `cache` holds what it was laid out in.
     laid_out: bool = false,
@@ -182,9 +188,6 @@ pub const Flags = packed struct(u16) {
     needs_layout: bool = false,
     /// `extent_right`/`extent_bottom` hold its subtree's extent.
     overflow_valid: bool = false,
-    /// An inline box laid out as a block because it holds a block-level box
-    /// (block-in-inline): an inline box again once it holds none.
-    promoted: bool = false,
     /// Its last layout placed floats in its parent's formatting context.
     placed_floats: bool = false,
     /// It establishes a block formatting context that holds floats.
@@ -221,6 +224,9 @@ pub const Flags = packed struct(u16) {
     /// above it, so that box counts there (fragments.escaped). Known while
     /// `overflow_valid`.
     escapes: bool = false,
+    /// An inline box that has a block's line among its own: `Tree.line_areas`
+    /// has where those are.
+    block_line: bool = false,
 };
 
 pub const Box = struct {
@@ -386,7 +392,12 @@ pub const Tree = struct {
     /// scrolled to there (fragments.extent; CSS Overflow 3 3.3). Beside the
     /// boxes, as `offsets`: few boxes are lower than what is in them. Each
     /// layout of the box sets it or drops it (`setContentEnd`).
-    content_ends: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
+    content_ends: std.AutoArrayHashMapUnmanaged(Index, ContentEnd) = .empty,
+    /// The rectangle of an inline box without the lines that the blocks in it
+    /// have to themselves, for one that has such a line (`Flags.block_line`):
+    /// there it has no box of its own (CSS 2 9.2.1.1), though its rectangle and
+    /// its fragments are as wide as the line.
+    line_areas: std.AutoArrayHashMapUnmanaged(Index, platform.Rect) = .empty,
     /// How far left each box's contents reach, by box, from its border box's
     /// origin (fragments.leftReach), while `Flags.overflow_valid`: what a
     /// right-to-left box is scrolled to. Kept from the first such box on
@@ -444,6 +455,7 @@ pub const Tree = struct {
         self.naturals.deinit(allocator);
         self.offsets.deinit(allocator);
         self.content_ends.deinit(allocator);
+        self.line_areas.deinit(allocator);
         self.lefts.deinit(allocator);
         self.boxes.deinit(allocator);
         self.free.deinit(allocator);
@@ -466,6 +478,7 @@ pub const Tree = struct {
         self.naturals.clearRetainingCapacity();
         self.offsets.clearRetainingCapacity();
         self.content_ends.clearRetainingCapacity();
+        self.line_areas.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
         self.has_rtl = false;
         self.has_fixed = false;
@@ -631,6 +644,7 @@ pub const Tree = struct {
         if (box.flags.free) return;
         if (box.replaced != .no) _ = self.naturals.swapRemove(index);
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
+        if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
         self.dropContentEnd(index);
         self.styles.release(allocator, box.style);
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
@@ -815,7 +829,7 @@ pub const Tree = struct {
     /// `content_ends` of `index`, which is laid out: `end` when its content is
     /// higher than its content box, else null. A box that never was laid out
     /// has none to drop.
-    pub fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?f64) Allocator.Error!void {
+    pub fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?ContentEnd) Allocator.Error!void {
         if (end) |below| return self.content_ends.put(allocator, index, below);
         if (self.get(index).flags.laid_out) self.dropContentEnd(index);
     }
@@ -825,9 +839,19 @@ pub const Tree = struct {
     }
 
     /// `content_ends` of `index`; null when its content box holds its content.
-    pub fn contentEnd(self: *const Tree, index: Index) ?f64 {
+    pub fn contentEnd(self: *const Tree, index: Index) ?ContentEnd {
         if (self.content_ends.count() == 0) return null;
         return self.content_ends.get(index);
+    }
+
+    /// `line_areas` of inline box `index`: `area`, or null when it has no
+    /// block's line.
+    pub fn setLineArea(self: *Tree, allocator: Allocator, index: Index, area: ?platform.Rect) Allocator.Error!void {
+        const box = self.get(index);
+        if (area) |own| {
+            try self.line_areas.put(allocator, index, own);
+        } else if (box.flags.block_line) _ = self.line_areas.swapRemove(index);
+        box.flags.block_line = area != null;
     }
 
     /// The absolute position of frame `frame`'s content box: (0, 0) for
@@ -1647,25 +1671,20 @@ pub const Builder = struct {
         return @floatFromInt(parsed);
     }
 
-    /// CSS 2 9.2.1.1's anonymous block boxes, and block-in-inline, through
-    /// the subtree of `index`: its children's first, then its own level.
+    /// CSS 2 9.2.1.1's anonymous block boxes through the subtree of `index`.
     pub fn fixup(self: *Builder, index: Index) Allocator.Error!void {
-        // Children first: an inline box that turns out to hold a block is a
-        // block before its parent decides what it holds.
         var it = self.tree.children(index);
         while (it.next()) |child| try self.fixup(child);
-        _ = try self.fixupLevel(index);
+        try self.fixupLevel(index);
     }
 
-    /// `fixup`'s work at `index`'s own level, its children's done: whether
-    /// an inline box holding a block is laid out as one, and the anonymous
-    /// blocks around its inline runs. Answers whether the box's kind moved
-    /// (inline box <-> block): its parent's level is then to be fixed up
-    /// again (incremental.zig).
-    pub fn fixupLevel(self: *Builder, index: Index) Allocator.Error!bool {
+    /// `fixup`'s work at `index`'s own level: the anonymous blocks around the
+    /// inline runs of a block container that holds blocks too. An inline box
+    /// that does has none (inline.zig).
+    pub fn fixupLevel(self: *Builder, index: Index) Allocator.Error!void {
         const tree = self.tree;
         const box = tree.get(index);
-        if (box.kind == .text or box.kind == .line_break or box.replaced != .no) return false;
+        if (box.kind == .text or box.kind == .line_break or box.replaced != .no) return;
         var has_block = false;
         var has_inline = false;
         var it = tree.children(index);
@@ -1674,28 +1693,10 @@ pub const Builder = struct {
             if (!c.inFlow()) continue;
             if (c.isBlockLevel()) has_block = true else has_inline = true;
         }
-        var moved = false;
-        if (box.kind == .inline_box or box.flags.promoted) {
-            // Block-in-inline: laid out as a block around its contents.
-            const promote = has_block;
-            if (promote != box.flags.promoted) moved = true;
-            box.flags.promoted = promote;
-            box.kind = if (promote) .block else .inline_box;
-            if (!promote) {
-                // Its content is on its block's lines from now on: what it was
-                // laid out as is gone, and a change in it is its block's to lay
-                // out (incremental.zig `climb`).
-                box.flags.laid_out = false;
-                tree.dropContentEnd(index);
-                setLevelShape(tree, index);
-                return moved;
-            }
-        }
         if (box.kind == .atomic_inline or box.kind == .block or box.kind == .anonymous_block) {
             if (has_block and has_inline) try self.wrapInlineRuns(index);
         }
         setLevelShape(tree, index);
-        return moved;
     }
 
     /// `index`'s level flags (`Flags.level_block`, `level_inline`) from its
