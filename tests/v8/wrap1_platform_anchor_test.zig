@@ -131,6 +131,17 @@ const Page = struct {
         ffi.v8_Isolate_RequestGarbageCollection(self.isolate());
     }
 
+    /// All that nobody holds goes, as handle_rounds.zig has it: a critical memory notice, which ends the compiles under way
+    /// and lets go of what is kept between calls, then a collection that takes no word of the stack for a reference, then the
+    /// one that a host may ask for. Two of `fullGC`'s left an array that the page had dropped, twice (GitHub #85, #1092).
+    fn collectAll(self: Page) void {
+        protocol.notifyMemoryPressure(self.agent, .critical);
+        const entered = self.enter();
+        ffi.v8_test_Isolate_CollectWithoutDrain(self.isolate());
+        self.leave(entered);
+        protocol.requestGarbageCollection(self.agent);
+    }
+
     /// V8's used heap bytes after full collections.
     fn heapUsed(self: Page) usize {
         self.fullGC();
@@ -366,25 +377,36 @@ test "a kept holder of nodes costs one cppgc object, as a plain platform object 
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
-test "a kept non-node wrapper is a 16-byte object on V8's heap, and an Event's one of 24" {
+test "a kept non-node wrapper is a 16-byte object on V8's heap, an Event's one of 24, and a rectangle one of 56 with nothing beside it" {
     // 12 B of header and the 4 B CppHeap pointer handle (Blink's wrapper: design 1.1); an internal field is 8
-    // more, which an Event has for its target and a URLSearchParams for its URL (above). Kept in an array made at its full length before the first
-    // reading, so the difference between the readings is the wrappers alone.
+    // more, which an Event has for its target and a URLSearchParams for its URL (above). A DOMRect has five: what says that it is
+    // one, and its four numbers, which are its whole state (GitHub #1041, engines/v8 number_objects.zig). Kept in an array made at
+    // its full length before the first reading, so the difference between the readings is the wrappers alone.
     const page = try Page.open();
     defer page.close();
     const n = 20000;
-    const kinds = [_]struct { make: []const u8, bytes: f64 }{
-        .{ .make = "new DOMRect()", .bytes = if (non_node_wrappers_use_object_wrap) 16 else 24 },
+    const kinds = [_]struct { make: []const u8, bytes: f64, alone: bool = false }{
+        .{ .make = "new EventTarget()", .bytes = if (non_node_wrappers_use_object_wrap) 16 else 24 },
         .{ .make = "new URLSearchParams('a=b')", .bytes = 24 },
         .{ .make = "new Event('x')", .bytes = 24 },
+        // Small integers: another number is a box of 12 B more.
+        .{ .make = "new DOMRect(1, 2, 3, 4)", .bytes = 56, .alone = true },
     };
     var wrong: usize = 0;
     for (kinds) |kind| {
         var source: [200]u8 = undefined;
         try page.run(try std.fmt.bufPrint(&source, "globalThis.keep = new Array({d}); for (let i = 0; i < 64; i++) void {s}; 0", .{ n, kind.make }));
         const before = page.heapUsed();
+        const anchors = page.cppHeapUsed();
+        const cache: *@import("v8").WrapperCache = @ptrCast(@alignCast(page.realm.getV8WrapperCacheStorage() orelse return error.NoCache));
+        const records = cache.size();
         try page.run(try std.fmt.bufPrint(&source, "for (let i = 0; i < {d}; i++) keep[i] = {s}; keep.length", .{ n, kind.make }));
         const after = page.heapUsed();
+        // An instance, a record of its wrapper and an anchor are beside every other one.
+        if (kind.alone) {
+            try testing.expect(cache.size() <= records + 8);
+            try testing.expect(page.cppHeapUsed() <= anchors + 4096);
+        } else try testing.expect(cache.size() >= records + n);
         const per = @as(f64, @floatFromInt(after -| before)) / @as(f64, n);
         std.debug.print("a kept {s}: {d:.1} B of V8 heap per wrapper ({d} -> {d})\n", .{ kind.make, per, before, after });
         if (@abs(per - kind.bytes) > 4) wrong += 1;
@@ -1262,7 +1284,7 @@ test "what the instances behind live non-node wrappers hold is in the figure V8 
         try testing.expect(reported >= 128 * 1024 and reported <= base + live + dead);
         try testing.expect(base + live + dead - reported < 128 * 1024 + 4096);
         try page.run("globalThis.keep = null; 0");
-        page.fullGC();
+        page.collectAll();
         // Dropped and collected, they are out of it, and V8 holds no more than a step over the figure.
         try testing.expect(try page.counter("wrapped_instance_bytes_live") < base + 4096);
         try testing.expect(try page.counter("wrapped_instance_bytes_reported") < base + 4096 + 128 * 1024);

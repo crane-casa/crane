@@ -40,31 +40,23 @@ pub const ImplError = error{
 /// with it once script holds neither. Blink: Event::Trace visits the related
 /// target (FocusEvent is a UIEvent); WebKit: FocusEvent's
 /// RefPtr<EventTarget> m_relatedTarget.
-pub const InternalState = struct {};
-
-/// Initialize instance: the UIEvent part.
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    return interfaces.UIEvent.initWithState(allocator, StateType, vtable, ctx);
-}
-
-/// Deinitialize instance: the UIEvent part, whose Event teardown ends the
-/// relatedTarget's edge.
-pub fn deinit(instance: *runtime.Instance) void {
-    interfaces.UIEvent.deinit(instance);
-}
+pub const InternalState = struct {
+    /// Nothing to end (runtime.VTable.ends_plainly).
+    pub const endsPlainly = runtime.HoldsNothing(&.{}).endsPlainly;
+};
 
 /// Constructor: inner event creation steps, UIEventInit's members, then
 /// relatedTarget.
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.FocusEventInit)) !void {
-    const dict: dictionaries.FocusEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{ .base = .{} } };
-    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(dict.base.base));
-    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(dict.base));
+    const dict = event_construction.optionsOf(&eventInitDict);
+    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(&dict.base.base));
+    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(&dict.base));
     setRelatedTarget(instance, dict.relatedTarget);
+}
+
+/// `new FocusEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(FocusEvent, realm, event_type);
 }
 
 /// Initialize the event's relatedTarget to `target`, and keep it: the edge

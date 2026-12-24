@@ -2474,8 +2474,13 @@ pub fn set_designMode(instance: *runtime.Instance, value: runtime.DOMString) any
     const is_on = std.mem.eql(u8, internal.design_mode.asSlice(), "on");
     // A switch makes the document an editing host or not, which
     // :focus-visible (a focused element that takes text input) and
-    // :read-write read with no tree mutation: cached styles are stale.
-    if (was_on != is_on) @import("html").focus.focusVisibleInputsChanged(instance);
+    // :read-write read with no tree mutation: cached styles are stale. The
+    // second is every element's, and the layout keeps an empty editing host
+    // a line, so it reads them all again.
+    if (was_on != is_on) {
+        @import("html").focus.focusVisibleInputsChanged(instance);
+        internal.style_engine.notifyDynamicStateChanged(instance);
+    }
     if (!was_on and is_on) placeInitialCaret(instance);
 }
 
@@ -6112,7 +6117,10 @@ fn updateVisibilityState(document: *runtime.Instance, state: enums.DocumentVisib
     // (html.screen_orientation: a document that is visible again hears the
     // orientation it missed).
     @import("html").screen_orientation.changeSteps(document);
-    // W3C Geolocation §6.5 step 5: resume position requests suspended while
+    // Step 5: "Run the view transition page visibility change steps with
+    // document."
+    @import("dom").view_transitions.pageVisibilityChanged(document);
+    // Step 6, W3C Geolocation §6.5 step 5: resume position requests suspended while
     // document's visibility state was "hidden".
     @import("html").geolocation.visibilityChanged(document);
     // Step 7: "Fire an event named visibilitychange at document, with its

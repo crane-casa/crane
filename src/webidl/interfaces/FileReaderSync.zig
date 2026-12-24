@@ -64,6 +64,10 @@ pub const FileReaderSync = struct {
         pub const has_constructor = implemented.call_constructor;
     };
 
+    /// Its objects have no state: an object of the engine's is all there is to one, and one instance in
+    /// each realm stands for all of them (codegen direct_members.zig `stateless`).
+    pub const stateless = true;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,

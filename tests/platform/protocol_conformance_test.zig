@@ -117,8 +117,9 @@ test "conformance: the bound platform matches every operation" {
     // GitHub #875); 274 since currentLayout (6.9: which layout a
     // geometry read would answer from; GitHub #59); 275 since usedBox (6.9: a
     // box's used margins, paddings and insets, what getComputedStyle()
-    // answers; GitHub #710).
-    try testing.expectEqual(@as(usize, 275), count);
+    // answers; GitHub #710); 276 since clipAround (6.9: the box around a node
+    // that shows only a part of what is in it; GitHub #640).
+    try testing.expectEqual(@as(usize, 276), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {

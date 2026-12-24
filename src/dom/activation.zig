@@ -19,6 +19,9 @@ const runtime = @import("runtime");
 
 /// One element type's activation behaviour.
 pub const Behavior = struct {
+    /// The interface that each target it is for has: no other target is asked `has`. A click asks of every node on its path, and
+    /// eight calls to be told no were 100 instructions a node (GitHub #947). Null: any may have it.
+    only_of: ?*const runtime.VTable = null,
     /// Whether `target` is of this type AND has activation behaviour now.
     has: *const fn (target: *runtime.Instance) bool,
     /// The activation behaviour, given the event and the node it was dispatched at - which the event's own target is not
@@ -54,8 +57,9 @@ pub fn install(behavior: Behavior) void {
 
 /// The activation behaviour `target` has, or null.
 pub fn of(target: *runtime.Instance) ?Behavior {
-    for (behaviors.read().slice()) |behavior| {
-        if (behavior.has(target)) return behavior;
+    for (behaviors.read().slice()) |*behavior| {
+        if (behavior.only_of) |interface| if (target.vtable != interface) continue;
+        if (behavior.has(target)) return behavior.*;
     }
     return null;
 }

@@ -82,7 +82,20 @@ const pagehide_xhr_page = "<!doctype html><title>pagehide xhr</title><script>" +
     " x.send('sent-in-pagehide'); }); });" ++
     "</script>";
 
+/// The same page with a timeout of a millisecond: the request is over while the
+/// page is cached.
+const pagehide_timeout_page = "<!doctype html><title>pagehide timeout</title><script>" ++
+    "var log = []; var loads = (globalThis.loads || 0) + 1; var outcome = 'pending'; var events = [];" ++
+    "addEventListener('pageshow', e => log.push('pageshow:' + e.persisted));" ++
+    "addEventListener('pagehide', e => { log.push('pagehide:' + e.persisted);" ++
+    " Promise.resolve().then(() => { const x = new XMLHttpRequest(); x.open('POST', '/held-post.txt'); x.timeout = 1;" ++
+    " for (const type of ['readystatechange', 'load', 'error', 'abort', 'timeout', 'loadend'])" ++
+    " x.addEventListener(type, () => { events.push(type + ':' + x.readyState + ':' + document.visibilityState); if (outcome === 'pending' && type !== 'readystatechange') outcome = type; });" ++
+    " x.send('sent-in-pagehide'); }); });" ++
+    "</script>";
+
 const routes = [_]http.Route{
+    .{ .path = "/pagehide-timeout.html", .content_type = "text/html", .body = pagehide_timeout_page },
     .{ .path = "/pagehide-fetch.html", .content_type = "text/html", .body = pagehide_fetch_page },
     .{ .path = "/pagehide-xhr.html", .content_type = "text/html", .body = pagehide_xhr_page },
     // The POST the pagehide listener sends, answered only once the test
@@ -397,4 +410,28 @@ test "an XMLHttpRequest its pagehide listener sends as the page is kept goes on 
     const outcome = try fixture.awaitOutcome(realm_a);
     defer testing.allocator.free(outcome);
     try testing.expectEqualStrings("load:held-post-body", outcome);
+}
+
+// GitHub #144: the timeout ran its steps from the event loop's native timer, a
+// task of no document. Its events were fired at the cached page, whose listeners
+// do not run, and the page never heard of the request again.
+test "an XMLHttpRequest its pagehide listener sends times out while the page is cached: the page has its timeout once shown again" {
+    const fixture = try Fixture.start();
+    defer fixture.stop();
+    const bc = try fixture.openPopup("/pagehide-timeout.html");
+    const realm_a = activeRealm(bc).?;
+
+    try fixture.goTo(bc, "location.href = '/b.html'", "/b.html");
+    try testing.expectEqual(@as(usize, 1), fixture.cached());
+    try fixture.turn(100);
+    try expectIn(realm_a, "outcome", "pending");
+
+    try fixture.goTo(bc, "history.back()", "/pagehide-timeout.html");
+    try testing.expectEqual(realm_a, activeRealm(bc).?);
+    const outcome = try fixture.awaitOutcome(realm_a);
+    defer testing.allocator.free(outcome);
+    try testing.expectEqualStrings("timeout", outcome);
+    // XHR "request error steps": readyState DONE, then the event, then loadend.
+    try expectIn(realm_a, "events.slice(-3).join()", "readystatechange:4:visible,timeout:4:visible,loadend:4:visible");
+    fixture.server.release("/held-post.txt");
 }
