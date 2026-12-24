@@ -2424,12 +2424,17 @@ pub const StyleEngine = struct {
     /// The sheets' owners in shadow trees - in those of `among` alone, where that
     /// is not null - to `out`: a tree's stand together, in its tree order.
     fn ownersOfShadowTrees(self: *const StyleEngine, among: ?*const TreeRefs, out: *std.ArrayList(SheetOwner)) Error!void {
-        // Most often one component came or went.
-        const alone: ?*NodeBase = if (among) |trees| switch (trees.count()) {
-            0 => return,
-            1 => trees.keys()[0],
-            else => null,
-        } else null;
+        // Most often one component came, or came where another went.
+        var alone: ?*NodeBase = null;
+        if (among) |trees| {
+            var there: usize = 0;
+            for (trees.values()) |ref| if (ref.get()) |root| if (root.is_connected) {
+                there += 1;
+                alone = root;
+            };
+            if (there == 0) return;
+            if (there != 1) alone = null;
+        }
         for (self.owners.items) |owner| {
             if (alone) |root| {
                 if (owner.root != root) continue;
