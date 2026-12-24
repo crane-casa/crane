@@ -555,19 +555,10 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         // A table's auto width is its content's (CSS Tables 3 3.9.2,
         // approximated): shrink-to-fit.
         const width_mode: WidthMode = if (style.display.inner == .table) .shrink else if (stretched != null) .normal else mode;
-        content_width = switch (width_mode) {
-            .normal => switch (style.width.kind) {
-                .min_content, .max_content, .fit_content => ofContents(sizes orelse try intrinsicContent(ctx, index), fill, style.width.kind),
-                else => fill,
-            },
-            .shrink => ofContents(sizes orelse try intrinsicContent(ctx, index), fill, .fit_content),
-        };
         // From its content: a change inside it may change its width
         // (incremental.zig lays it out again).
-        box.flags.shrink = width_mode == .shrink or switch (style.width.kind) {
-            .min_content, .max_content, .fit_content => true,
-            else => false,
-        };
+        box.flags.shrink = width_mode == .shrink or isNamed(style.width);
+        content_width = if (box.flags.shrink) ofContents(sizes orelse try intrinsicContent(ctx, index), fill, if (isNamed(style.width)) style.width.kind else .fit_content) else fill;
         content_width = within(style, content_width, cb_width, extra_h, sizes, fill);
     }
     if (sizes != null) box.flags.shrink = true;
@@ -1154,8 +1145,17 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     const tree = ctx.tree;
     const box = tree.get(index);
     if (box.replaced != .no) {
-        const size = replaced.contentSize(box, tree.naturals.get(index), 0, null, 0, 0, false);
-        return .{ .min = size[0], .max = size[0] };
+        // CSS Sizing 3 5.2.2: a percentage of its container's width is of none for
+        // the least width, down to which such a box can be pressed, and says
+        // nothing of the largest.
+        const own = tree.naturals.get(index);
+        const pad = style_mod.paddings(box.style, 0);
+        const extra_h = style_mod.sizingExtra(box.style, pad, box.style.border, true);
+        const extra_v = style_mod.sizingExtra(box.style, pad, box.style.border, false);
+        return .{
+            .min = replaced.contentSize(box, own, 0, null, extra_h, extra_v, false)[0],
+            .max = replaced.contentSize(box, own, null, null, extra_h, extra_v, false)[0],
+        };
     }
     // CSS Contain 2 3.2, 3.3: under size or inline-size containment the
     // inline size is the empty box's - contain-intrinsic-width (CSS Sizing
@@ -1205,7 +1205,11 @@ pub fn intrinsicOuter(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
         const specified = style_mod.contentSize(style, style.width, null, extra);
         const held = isHeldByContents(style);
         const sizes: ?Intrinsic = if (specified == null or held) try intrinsicContent(ctx, index) else null;
-        inner = if (specified) |w| .{ .min = w, .max = w } else sizes.?;
+        inner = if (specified) |w| .{ .min = w, .max = w } else switch (style.width.kind) {
+            .min_content => .{ .min = sizes.?.min, .max = sizes.?.min },
+            .max_content => .{ .min = sizes.?.max, .max = sizes.?.max },
+            else => sizes.?,
+        };
         const by = if (held) sizes else null;
         inner.min = within(style, inner.min, null, extra, by, 0);
         inner.max = within(style, inner.max, null, extra, by, std.math.inf(f64));
