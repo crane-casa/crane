@@ -88,7 +88,8 @@ pub const RetrieveOptions = struct {
     is_secure: bool = false,
     /// The same-site mode of the retrieval.
     same_site: SameSiteMode = .strict_or_less,
-    /// Partition key for CHIPS (null for unpartitioned access)
+    /// The partition whose cookies are among those retrieved, beside the ones
+    /// that are in none (CHIPS 2.5; same_site.partitionOf). BORROWED.
     partition_key: ?PartitionKey = null,
     /// Filter by cookie name (null for all)
     name: ?[]const u8 = null,
@@ -368,7 +369,7 @@ pub const CookieJar = struct {
                 self.notify(.changed, &self.cookies.items[self.cookies.items.len - 1]);
             }
         }
-        self.garbageCollect(cookie.domain orelse "");
+        self.collectFor(cookie.domain orelse "", cookie.partition_key);
     }
 
     /// The index of the cookie with `cookie`'s identity - its name, host
@@ -545,8 +546,16 @@ pub const CookieJar = struct {
     /// Layered cookies "Garbage Collect Cookies" given `host`: the expired
     /// cookies, then the host's excess, then the store's.
     pub fn garbageCollect(self: *Self, host: []const u8) void {
+        self.collectFor(host, null);
+    }
+
+    /// `garbageCollect` after a cookie of `host` came into `partition`, or into
+    /// none. "Partitioned cookies must not be subject to the 180 global
+    /// per-domain cookie limit, otherwise they risk introducing a side channel for
+    /// cross-site tracking" (CHIPS 3.6): each partition has a limit of its own.
+    fn collectFor(self: *Self, host: []const u8, partition: ?PartitionKey) void {
         self.removeExpired();
-        self.removeExcessForHost(host);
+        self.removeExcessForHost(host, partition);
         self.removeGlobalExcess();
     }
 
@@ -641,7 +650,7 @@ pub const CookieJar = struct {
     /// Layered cookies "Remove Excess Cookies for a Host": while the host
     /// has more than the per-host limit, drop its least recently accessed
     /// cookie - a non-secure one while there is one.
-    fn removeExcessForHost(self: *Self, host: []const u8) void {
+    fn removeExcessForHost(self: *Self, host: []const u8, partition: ?PartitionKey) void {
         while (true) {
             var host_count: usize = 0;
             var victim: ?usize = null;
@@ -650,6 +659,7 @@ pub const CookieJar = struct {
             for (self.cookies.items, 0..) |cookie, index| {
                 const domain = cookie.domain orelse continue;
                 if (!std.ascii.eqlIgnoreCase(domain, host)) continue;
+                if (if (partition) |own| cookie.partition_key == null or !own.eql(cookie.partition_key.?) else cookie.partition_key != null) continue;
                 host_count += 1;
                 // Insecure before secure; within each, earliest access.
                 const better = if (cookie.secure != victim_secure)

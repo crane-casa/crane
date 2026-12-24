@@ -191,6 +191,20 @@ pub fn hasCrossSiteAncestorOf(global: *runtime.Instance) error{OutOfMemory}!?boo
     return key.has_cross_site_ancestor;
 }
 
+/// The partition of the cookies that script of `global` reads and writes
+/// (CHIPS 2.2: "the site of the top-document of the document associated with
+/// the non-HTTP API"): the site at the top and whether `global` has a cross-site
+/// ancestor, which its key for non-storage purposes records. Null below an
+/// opaque origin, and where the global's kind keeps no key. BORROWS the site
+/// from the global.
+pub fn cookiePartitionOf(global: *runtime.Instance) error{OutOfMemory}!?cookiestore.PartitionKey {
+    const key = (try storageKeyForNonStoragePurposesOf(global)) orelse return null;
+    if (std.mem.eql(u8, key.top_level_site, "null")) return null;
+    var partition: cookiestore.PartitionKey = .initBorrowed(key.top_level_site);
+    partition.has_cross_site_ancestor = key.has_cross_site_ancestor;
+    return partition;
+}
+
 /// Storage "obtain a storage key", given `global`'s settings object: its key
 /// for non-storage purposes, or null - failure - for an opaque origin, or an
 /// opaque top-level site Crane cannot tell apart from another

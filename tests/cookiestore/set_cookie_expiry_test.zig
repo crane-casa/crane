@@ -34,7 +34,7 @@ fn storedCookie(jar: *CookieJar, name: []const u8) ?cookiestore.Cookie {
 }
 
 fn countNamed(allocator: std.mem.Allocator, jar: *CookieJar, name: []const u8) !usize {
-    var items = try queryCookies(allocator, jar, "example.com", "/", name, .strict_or_less);
+    var items = try queryCookies(allocator, jar, "example.com", "/", name, .strict_or_less, null);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);

@@ -35,6 +35,9 @@ pub fn requestCookieHeader(allocator: Allocator, request: *const InternalRequest
     // 5. Let cookies be the result of running retrieve cookies given
     //    isSecure, request's current URL's host and path, httpOnlyAllowed,
     //    and sameSite.
+    // Those of request's partition among them (CHIPS 2.5), where the host has any that is partitioned.
+    var partition = if (cookiestore.http_integration.hasPartitionedCookiesForHost(jar, url.host)) try partitionOf(allocator, request) else null;
+    defer if (partition) |*own| own.deinit();
     // 6-7. If cookies is empty, return; otherwise serialize them.
     const value = try cookiestore.http_integration.generateCookieHeader(allocator, jar, .{
         .host = url.host,
@@ -42,6 +45,7 @@ pub fn requestCookieHeader(allocator: Allocator, request: *const InternalRequest
         .is_http = true,
         .is_secure = url.secure,
         .same_site = same_site,
+        .partition_key = partition,
     });
     if (value.len == 0) {
         allocator.free(value);
@@ -68,11 +72,20 @@ pub fn storeResponseCookies(allocator: Allocator, request: *const InternalReques
     // create every SameSite kind even when its request could not send it.
     // Chromium ComputeSameSiteContextForResponse does the same (Q6).
     const top_level = isTopLevelNavigation(request);
+    // Where a cookie that says Partitioned goes (CHIPS 2.3): a comparison of sites, which few responses need.
+    var partition: ?cookiestore.PartitionKey = null;
+    defer if (partition) |*own| own.deinit();
+    for (headers.iterator()) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, "Set-Cookie") or std.ascii.findIgnoreCase(header.value, "partitioned") == null) continue;
+        partition = try partitionOf(allocator, request);
+        break;
+    }
     const options: cookiestore.StoreOptions = .{
         .is_secure = url.secure,
         .host = url.host,
         .http_only_allowed = true,
         .same_site_strict_or_lax_allowed = top_level or try sameSiteMode(allocator, request) == .strict_or_less,
+        .partition = partition,
         // The stored cookie's source scheme and port: the response's URL,
         // as Chromium's CanonicalCookie::Create records them.
         .source = url.source(.network),
@@ -87,6 +100,14 @@ pub fn storeResponseCookies(allocator: Allocator, request: *const InternalReques
         if (!std.ascii.eqlIgnoreCase(header.name, "Set-Cookie")) continue;
         _ = try cookiestore.http_integration.parseAndStoreCookie(allocator, jar, header.value, url.path, options);
     }
+}
+
+/// The partition of `request`'s cookies: of the site at the top that it is made below (`network_partition_key`), and whether its client, or its
+/// own URL, is of another. A page that is navigated to is at the top itself, whoever goes there. The key OWNS its site where it had to make one.
+fn partitionOf(allocator: Allocator, request: *const InternalRequest) !?cookiestore.PartitionKey {
+    const url = request.currentUrl();
+    if (!isTopLevelNavigation(request)) return cookiestore.partitionOf(allocator, request.network_partition_key, url, request.client_has_cross_site_ancestor);
+    return .{ .top_level_site = (try cookiestore.siteOf(allocator, url)) orelse return null, .allocator = allocator };
 }
 
 /// A top-level navigation request, for SameSite cookies: mode "navigate"

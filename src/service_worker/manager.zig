@@ -2676,8 +2676,12 @@ pub const Manager = struct {
             if (registration.active == null) continue;
             // 2.1-2.3. A registration a frame with a cross-site ancestor made
             // hears of what its worker's cookieStore reads (GitHub #472).
-            const cross_site = if (html_core.web_storage.StorageKey.parse(registration.storage_key)) |key| key.has_cross_site_ancestor else false;
-            if (!cookiestore.registrationObserves(registration.scope_url, registration.cookie_subscriptions.items, cookie, if (cross_site) .none else .strict_or_less)) continue;
+            const key = html_core.web_storage.StorageKey.parse(registration.storage_key);
+            const cross_site = if (key) |own| own.has_cross_site_ancestor else false;
+            // Its partition, as its worker's cookieStore has it (dom.global_settings.cookiePartitionOf).
+            var partition: ?cookiestore.PartitionKey = if (key) |own| if (std.mem.eql(u8, own.top_level_site, "null")) null else .initBorrowed(own.top_level_site) else null;
+            if (partition) |*own| own.has_cross_site_ancestor = cross_site;
+            if (!cookiestore.registrationObserves(registration.scope_url, registration.cookie_subscriptions.items, cookie, if (cross_site) .none else .strict_or_less, partition)) continue;
             // 2.4.
             var lists = try CookieChangeLists.ofChange(self.allocator, change_type, cookie);
             const event = FunctionalEvent.create(self.allocator, registration.id, .{ .cookie_change = lists }) catch |err| {

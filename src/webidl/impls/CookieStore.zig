@@ -58,6 +58,8 @@ const Client = struct {
     /// ComputeSameSiteContextForScriptGet and ...ForScriptSet), Firefox whether
     /// the window is a third party's (CookieStoreParent.cpp).
     cross_site: bool,
+    /// Its partition (dom.global_settings.cookiePartitionOf).
+    partition: ?cookiestore.PartitionKey,
 
     fn sameSiteMode(self: Client) cookiestore.SameSiteMode {
         return if (self.cross_site) .none else .strict_or_less;
@@ -83,6 +85,7 @@ fn clientOf(instance: *runtime.Instance) ?Client {
         .url = url,
         .opaque_origin = std.mem.eql(u8, origin, "null"),
         .cross_site = (global_settings.hasCrossSiteAncestorOf(global) catch true) orelse false,
+        .partition = global_settings.cookiePartitionOf(global) catch null,
     };
 }
 
@@ -255,6 +258,7 @@ fn fireChangeEvent(instance: *runtime.Instance, internal: *InternalState, change
         .path = url.path,
         .is_secure = url.secure,
         .same_site = client.sameSiteMode(),
+        .partition_key = client.partition,
     };
 
     // "Prepare lists from changes": borrowed from the recorded changes,
@@ -344,7 +348,7 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.USVString) anyerror!r
 
     // Step 6.1: query with the given name, even when it is empty. Only the
     // dictionary overload can omit the filter (get(options) step 8.1).
-    var items = queryItems(internal.allocator, client.jar, client.url, name, client.sameSiteMode()) catch
+    var items = queryItems(internal.allocator, client.jar, client.url, name, client.sameSiteMode(), client.partition) catch
         return cookie_values.rejectedInTaskWithTypeError(realm, "Failed to read cookies");
     defer freeItems(internal.allocator, &items);
 
@@ -372,7 +376,7 @@ pub fn call_getAll(instance: *runtime.Instance, name: runtime.USVString) anyerro
 
     // Step 6.1: an empty string selects nameless cookies. getAll() without
     // arguments uses the dictionary overload's null name (step 7.1).
-    var items = queryItems(internal.allocator, client.jar, client.url, name, client.sameSiteMode()) catch
+    var items = queryItems(internal.allocator, client.jar, client.url, name, client.sameSiteMode(), client.partition) catch
         return cookie_values.rejectedInTaskWithTypeError(realm, "Failed to read cookies");
     defer freeItems(internal.allocator, &items);
 
@@ -506,7 +510,7 @@ fn queryWithOptions(instance: *runtime.Instance, realm: runtime.Context, options
 
     // Step 8.1 (getAll: 7.1): query cookies with url and options["name"],
     // default null. Query cookies normalizes a provided name.
-    var items = queryItems(allocator, client.jar, chosen orelse client.url, options.name, client.sameSiteMode()) catch
+    var items = queryItems(allocator, client.jar, chosen orelse client.url, options.name, client.sameSiteMode(), client.partition) catch
         return cookie_values.rejectedInTaskWithTypeError(realm, "Failed to read cookies");
     defer freeItems(allocator, &items);
 
@@ -599,6 +603,7 @@ pub fn call_set__1(instance: *runtime.Instance, options: dictionaries.CookieInit
             ._none_ => .none,
         } else .strict,
         .partitioned = options.partitioned orelse false,
+        .partition_key = client.partition,
         .cross_site = client.cross_site,
         // Its source scheme and port: the client's URL, as a script's cookie
         // records them (cookiestore.CookieSource `script`).
@@ -633,6 +638,7 @@ pub fn call_delete__1(instance: *runtime.Instance, options: dictionaries.CookieS
         .domain = options.domain,
         .path = options.path orelse "/",
         .partitioned = options.partitioned orelse false,
+        .partition_key = client.partition,
         .cross_site = client.cross_site,
     }) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,

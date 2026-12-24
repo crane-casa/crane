@@ -18,6 +18,7 @@ const RetrieveOptions = jar_mod.RetrieveOptions;
 const domain_matching = @import("domain_matching.zig");
 const clock = @import("clock");
 const SourceScheme = @import("cookie.zig").SourceScheme;
+const PartitionKey = @import("cookie.zig").PartitionKey;
 const isPotentiallyTrustworthyOrigin = @import("referrer_policy").determine_referrer.isPotentiallyTrustworthyOrigin;
 
 /// The user agent's cookie age limit: 400 days.
@@ -34,6 +35,9 @@ pub const ParsedCookie = struct {
     /// The last Domain attribute did not host-parse: the cookie's host is
     /// "failure", and "Store a Cookie" stores nothing.
     host_failure: bool = false,
+    /// It has a Partitioned attribute (CHIPS 2.3): "Store a Cookie" puts it in
+    /// the partition that it arrived in.
+    partitioned: bool = false,
 
     pub fn deinit(self: *ParsedCookie) void {
         self.cookie.deinit();
@@ -169,6 +173,10 @@ pub fn parseCookie(allocator: std.mem.Allocator, input: []const u8, request_path
             if (std.ascii.eqlIgnoreCase(attribute_value, "None")) cookie.same_site = .none;
             if (std.ascii.eqlIgnoreCase(attribute_value, "Strict")) cookie.same_site = .strict;
             if (std.ascii.eqlIgnoreCase(attribute_value, "Lax")) cookie.same_site = .lax;
+        } else if (std.ascii.eqlIgnoreCase(attribute_name, "Partitioned")) {
+            // CHIPS 2.3: "If an attribute-name case-insensitively matches the
+            // string "Partitioned"", whatever its value.
+            parsed.partitioned = true;
         }
     }
     // setDomain marks a cookie not host-only; whether it is, is Store a
@@ -243,6 +251,9 @@ pub const StoreOptions = struct {
     allow_non_host_only_cookie_for_public_suffix: bool = false,
     /// Received same-site, or via an HTTP top-level navigation (5.7.18).
     same_site_strict_or_lax_allowed: bool = true,
+    /// Where a cookie that says Partitioned goes (same_site.partitionOf): null
+    /// for a use that has no partition, which stores none. BORROWED.
+    partition: ?PartitionKey = null,
     /// The URL the cookie arrives from, which the stored cookie records as
     /// its source scheme and port (Cookie.source_scheme). Null: not known -
     /// the cookie keeps what it has (`unset` and -1 for a parsed one; a
@@ -352,6 +363,16 @@ pub fn storeCookie(allocator: std.mem.Allocator, jar: *CookieJar, parsed: *Parse
     if (cookie.same_site != .none and !options.same_site_strict_or_lax_allowed) return .ignored;
     // 12. SameSite=None needs Secure.
     if (cookie.same_site == .none and !cookie.secure) return .ignored;
+    // CHIPS 2.3: "If the cookie-attribute-list does contain an attribute with
+    // an attribute-name of "Partitioned" and the secure-only-flag is false,
+    // abort these steps and ignore the cookie entirely. Otherwise, set
+    // partition-key to cookie-partition-key". One that has no partition to go
+    // to is ignored too: kept with the others, it would be sent below every
+    // site, which is what it asked not to be.
+    if (parsed.partitioned) {
+        if (!cookie.secure) return .ignored;
+        try cookie.setPartitionKey(options.partition orelse return .ignored);
+    }
     // 13-16. The name prefixes (byte-lowercased).
     if (startsWithLower(cookie.name, "__secure-") and !cookie.secure) return .ignored;
     if (startsWithLower(cookie.name, "__host-") and !hostPrefixCompatible(cookie.*)) return .ignored;
@@ -469,6 +490,19 @@ pub fn hasCookiesForHost(jar: *CookieJar, host: []const u8) bool {
     return false;
 }
 
+/// Whether one of the cookies for `host` is partitioned: whether the partition
+/// of a request, a comparison of sites, makes a difference to what is sent.
+pub fn hasPartitionedCookiesForHost(jar: *CookieJar, host: []const u8) bool {
+    jar.lock();
+    defer jar.unlock();
+    for (jar.cookies.items) |cookie| {
+        if (cookie.partition_key == null) continue;
+        const domain = cookie.domain orelse continue;
+        if (if (cookie.host_only) std.ascii.eqlIgnoreCase(host, domain) else domain_matching.domainMatches(host, domain)) return true;
+    }
+    return false;
+}
+
 /// "Retrieve Cookies" with `options`, then "Serialize Cookies": the
 /// cookie-string - a `Cookie` header's value, or document.cookie's. Empty
 /// when no cookie matches. OWNED.
@@ -497,10 +531,11 @@ pub fn generateCookieHeader(
 /// serialized URL): the cookies RFC 6265's cookie-string step 1 selects for
 /// an HTTP API - its host's, whose path the URL's path-matches, a Secure one
 /// only for a URL deemed secure, HttpOnly ones included, no same-site filter -
-/// only those named `name` when it is given. Copies, sorted; the list and
+/// only those named `name` when it is given. Those of the document's
+/// `partition` among them, as in Chrome and Firefox. Copies, sorted; the list and
 /// its cookies are the caller's. Empty for a URL cookies are not kept for.
-pub fn webdriverAssociatedCookies(jar: *CookieJar, url: []const u8, name: ?[]const u8) !std.ArrayListUnmanaged(Cookie) {
-    const options = webdriverOptions(url, name) orelse return .empty;
+pub fn webdriverAssociatedCookies(jar: *CookieJar, url: []const u8, name: ?[]const u8, partition: ?PartitionKey) !std.ArrayListUnmanaged(Cookie) {
+    const options = webdriverOptions(url, name, partition) orelse return .empty;
     jar.lock();
     defer jar.unlock();
     return jar.retrieve(options);
@@ -509,14 +544,14 @@ pub fn webdriverAssociatedCookies(jar: *CookieJar, url: []const u8, name: ?[]con
 /// WebDriver "delete cookies" for the document whose URL is `url`: every one
 /// of its associated cookies (only those named `name` when it is given) gets
 /// an expiry time in the past, and so leaves the store. Returns how many.
-pub fn webdriverDeleteCookies(jar: *CookieJar, url: []const u8, name: ?[]const u8) usize {
-    const options = webdriverOptions(url, name) orelse return 0;
+pub fn webdriverDeleteCookies(jar: *CookieJar, url: []const u8, name: ?[]const u8, partition: ?PartitionKey) usize {
+    const options = webdriverOptions(url, name, partition) orelse return 0;
     jar.lock();
     defer jar.unlock();
     return jar.expireMatching(options);
 }
 
-fn webdriverOptions(url: []const u8, name: ?[]const u8) ?RetrieveOptions {
+fn webdriverOptions(url: []const u8, name: ?[]const u8, partition: ?PartitionKey) ?RetrieveOptions {
     const parts = RequestUrl.of(url) orelse return null;
     return .{
         .host = parts.host,
@@ -524,6 +559,7 @@ fn webdriverOptions(url: []const u8, name: ?[]const u8) ?RetrieveOptions {
         .is_http = true,
         .is_secure = parts.secure,
         .same_site = .strict_or_less,
+        .partition_key = partition,
         .name = name,
     };
 }
