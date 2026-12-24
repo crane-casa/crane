@@ -6,6 +6,11 @@
 //! task has its place from that moment, before the task of a timer that is due after it, and where its priority puts it. Nothing is
 //! queued on the timer task source for it first.
 //!
+//! Asked on 2026-12-24, with a page that is busy until all of its waits are over: Chrome 160 gives all of these answers, but for waits
+//! less than 8 ms apart, which it rounds; Firefox 162 gives those of the timers and the default priority to the millisecond, and has a
+//! user-blocking task in front of the timers that are due after it and behind those before. (Where a raised task goes among tasks that
+//! wait already is each browser's to say: 4.1.3.)
+//!
 //! On a clock that only the page's script moves (platform `virtual_clock`): each case has all of its waits over at one look of the loop.
 
 const std = @import("std");
