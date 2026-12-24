@@ -292,6 +292,30 @@ pub fn toolchainOf(build_info: []const u8) ?[]const u8 {
     return null;
 }
 
+/// What BUILD_INFO's `<name>=` says, or null. `v8_lib`: the first digits of the
+/// SHA-256 of the V8 library the console links. `built_for`: the target it was
+/// built for. `made_on`: the host whose compiler made it, and that host's kind.
+fn saidOf(build_info: []const u8, name: []const u8) ?[]const u8 {
+    var it = std.mem.tokenizeAny(u8, build_info, " \t\r\n,;");
+    while (it.next()) |tok| {
+        const value = std.mem.cutPrefix(u8, tok, name) orelse continue;
+        if (value.len > 1 and value[0] == '=') return value[1..];
+    }
+    return null;
+}
+
+/// What a pair's log says of what its consoles were made of, or null: who made
+/// them, where that is said, and which of them does not say what V8 it links.
+/// The first is no condition: the compiler makes the same program on either
+/// kind of host (GitHub #805).
+fn madeNote(arena: Allocator, tip: Console, base: Console) !?[]const u8 {
+    const tm, const bm = .{ saidOf(tip.build_info, "made_on"), saidOf(base.build_info, "made_on") };
+    const tv, const bv = .{ saidOf(tip.build_info, "v8_lib"), saidOf(base.build_info, "v8_lib") };
+    if (tm == null and bm == null and tv == null and bv == null) return null;
+    const unsaid: []const u8 = if (tv != null and bv != null) "" else if (tv == null and bv == null) "; neither BUILD_INFO names a v8_lib=, so which V8 they link was not compared" else if (tv == null) "; the tip's BUILD_INFO names no v8_lib=, so which V8 the two link was not compared" else "; the base's BUILD_INFO names no v8_lib=, so which V8 the two link was not compared";
+    return try std.fmt.allocPrint(arena, "check: made on: the tip {s}, the base {s}{s}", .{ tm orelse "(not said)", bm orelse "(not said)", unsaid });
+}
+
 /// Whether BUILD_INFO says the console was copied to `host`: a
 /// `copied_to=<host>` token, which `crane-pool.sh copy` appends after the
 /// copy's SHA256SUMS held on that host (the window checks them again).
@@ -675,6 +699,13 @@ pub fn pairProblem(arena: Allocator, tip: Console, base: Console, same_commit: b
     const bt = toolchainOf(base.build_info);
     if (tt != null and bt != null and !std.mem.eql(u8, tt.?, bt.?))
         return try std.fmt.allocPrint(arena, "the tip was built with toolchain {s} (on {s}) and the base with {s} (on {s}): two toolchains are two build environments, never one pair (two layouts)", .{ tt.?, hostOf(tip.build_info) orelse "?", bt.?, hostOf(base.build_info) orelse "?" });
+    // One V8 and one target on both sides, whichever host compiled them: two
+    // of either are two programs before a line of Crane differs.
+    for ([_][2][]const u8{ .{ "v8_lib", "V8 library" }, .{ "built_for", "target" } }) |input| {
+        const t = saidOf(tip.build_info, input[0]) orelse continue;
+        const b = saidOf(base.build_info, input[0]) orelse continue;
+        if (!std.mem.eql(u8, t, b)) return try std.fmt.allocPrint(arena, "the tip's {s} is {s} and the base's {s} (BUILD_INFO's {s}=): a pair's consoles are built from one", .{ input[1], t, b, input[0] });
+    }
     if (hostOf(tip.build_info)) |th| if (hostOf(base.build_info)) |bh| if (!sameHost(th, bh) and (tt == null or bt == null))
         return try std.fmt.allocPrint(arena, "the tip was built on {s} and the base on {s}: a pair's consoles are built on one host, never two hosts (two layouts), unless both BUILD_INFOs name one toolchain= (the {s} names none)", .{ th, bh, if (tt == null and bt == null) "two" else if (tt == null) "tip" else "base" });
     // Two builds of one program ([ruling norepl1-1] Q8): the retired console
@@ -1211,6 +1242,7 @@ pub fn run(gpa: Allocator, arena: Allocator, io: Io, opts: Options, s: suite_mod
         if (opts.verdict.linux()) if (hostOf(tip.build_info)) |built| if (!sameHost(built, host_name))
             w.say("check: both consoles were built on {s} and are timed on {s}: byte copies of that build (their SHA256SUMS hold here)", .{ built, host_name });
         if (try pairKindNote(arena, tip, base.?, opts.same_commit, opts.same_console)) |n| w.say("{s}", .{n});
+        if (try madeNote(arena, tip, base.?)) |n| w.say("{s}", .{n});
     }
     // The mirror's tree is the tip's: the pages it serves are the tip's.
     if (opts.tree_head) |path| {
@@ -3373,6 +3405,38 @@ test "a pair's consoles from two hosts are one build environment when both name 
     var rebuilt = base;
     rebuilt.build_info = "host=chat toolchain=0123456789abcdef v8=15.7.112.43 commit=1111111aa";
     try testing.expectEqual(@as(?[]const u8, null), try pairProblem(a, rebuilt, base, true));
+}
+
+test "a pair's consoles link one V8 and are built for one target, whichever host made them; what a BUILD_INFO does not say is not compared, and said" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const from = "host=linux-1 toolchain=0123456789abcdef v8=15.7.112.43";
+    const inputs = " v8_lib=b5b47411728e built_for=x86_64-linux-gnu.2.31";
+    const here = from ++ " made_on=linux-1:x86_64" ++ inputs;
+    const spark = from ++ " made_on=spark-1:aarch64" ++ inputs;
+    const Pair = struct { tip: []const u8, base: []const u8, problem: ?[]const u8 = null, note: ?[]const u8 = null };
+    for ([_]Pair{
+        .{ .tip = here, .base = here, .note = "check: made on: the tip linux-1:x86_64, the base linux-1:x86_64" },
+        // Made on two kinds of host: the same program, and only said.
+        .{ .tip = spark, .base = here, .note = "check: made on: the tip spark-1:aarch64, the base linux-1:x86_64" },
+        .{ .tip = here, .base = from ++ " v8_lib=a979324c959b built_for=x86_64-linux-gnu.2.31", .problem = "the tip's V8 library is b5b47411728e and the base's a979324c959b" },
+        .{ .tip = from ++ " v8_lib=b5b47411728e built_for=x86_64-linux-gnu.2.43", .base = here, .problem = "the tip's target is x86_64-linux-gnu.2.43 and the base's x86_64-linux-gnu.2.31" },
+        // A console from before these were written down.
+        .{ .tip = here, .base = from, .note = "check: made on: the tip linux-1:x86_64, the base (not said); the base's BUILD_INFO names no v8_lib=, so which V8 the two link was not compared" },
+        .{ .tip = from, .base = from },
+    }) |pair| {
+        const tip: Console = .{ .dir = "/b/tip", .commit = "2222222bb", .binary_sha256 = "b", .optimize = "", .target_cpu = "", .v8 = "", .build_info = pair.tip };
+        const base: Console = .{ .dir = "/b/base", .commit = "1111111aa", .binary_sha256 = "a", .optimize = "", .target_cpu = "", .v8 = "", .build_info = pair.base };
+        const problem = try pairProblem(a, tip, base, false);
+        if (pair.problem) |want| {
+            try testing.expect(std.mem.startsWith(u8, problem.?, want));
+            continue;
+        }
+        try testing.expectEqual(@as(?[]const u8, null), problem);
+        const note = try madeNote(a, tip, base);
+        if (pair.note) |want| try testing.expectEqualStrings(want, note.?) else try testing.expectEqual(@as(?[]const u8, null), note);
+    }
 }
 
 // ---------------------------------------------------------------------------

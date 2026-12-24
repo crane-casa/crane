@@ -430,10 +430,17 @@ pub fn isOnlyText(context: *runtime.Instance, markup: []const u8) bool {
 }
 
 /// What the children of a fragment parsed for `context` start in, or null for a context the fast
-/// fragment parser does not take: any but an HTML element with no prefix of a tag it knows.
+/// fragment parser does not take: any but an HTML element with no prefix, of a tag it knows or of
+/// none of HTML's. The second is a custom element nearly always. The parser asks of a context's
+/// name which tokenizer state it begins in and which insertion mode (HTML 13.4, steps 10 and 15),
+/// and each name with an answer of its own is one of HTML's: another gives the data state and "in
+/// body", as a div does.
 fn fastModel(context: *const dom.NodeBase) ?html_core.parser.fast_fragment.Model {
     if (context.node_type != dom.NodeBase.ELEMENT_NODE) return null;
-    return html_core.parser.fast_fragment.contextModel(html_core.parser.tag_name_intern.htmlTagId(dom.element_data.ofElement(context).name));
+    const name = dom.element_data.ofElement(context).name;
+    const tag = html_core.parser.tag_name_intern.htmlTagId(name);
+    if (tag == html_core.parser.tag_name_intern.unknown_tag and name.namespace == .html and name.prefix == null) return .flow;
+    return html_core.parser.fast_fragment.contextModel(tag);
 }
 
 /// Where the sink of `parseFragmentForInsertion` puts what the parse made.
@@ -741,7 +748,7 @@ const ForInsertion = union(enum) {
     in_place,
     /// The markup is not the fast parser's.
     refused,
-    /// Not looked at: a context another parse takes - a shadow root, an element of an XML document or
+    /// Not looked at: a context another parse takes - an element of an XML document or
     /// of no tag the fast parser knows - or nodes that are created one by one.
     untried,
 };
@@ -756,14 +763,18 @@ fn listForInsertion(ctx: runtime.Context, html: []const u8, context: *runtime.In
 fn listForInsertionIn(room: *ListRoom, ctx: runtime.Context, html: []const u8, context: *runtime.Instance, into: Into) ParseError!ForInsertion {
     const context_base = dom.instance_bridge.getNodeBase(context) orelse return .untried;
     if (html.len == 0) return .untried;
-    const model = fastModel(context_base) orelse return .untried;
+    // "The fragment parsing algorithm steps" step 1: a shadow root's text is read as its host's children are. That is all its
+    // host says: the nodes are the shadow root's, in its registry.
+    const is_shadow = context.stateAs(interfaces.ShadowRoot.State) != null;
+    const read_for = if (is_shadow) dom.instance_bridge.getNodeBase(interfaces.ShadowRoot.get_host(context) catch return .untried) orelse return .untried else context_base;
+    const model = fastModel(read_for) orelse return .untried;
     const document = (context_base.documentBase() orelse return .untried).registeredInstance() orelse return .untried;
     // HTML 8.5 "the fragment parsing algorithm steps" step 2: the XML fragment parsing algorithm's.
     if (document_internals.getDocumentType(document) == .xml) return .untried;
     var parser = html_core.parser.fast_fragment.Parser.initWith(ctx.allocator, &room.scratch);
     defer parser.deinit();
     if (!(parser.parseIn(html, model) catch return error.OutOfMemory)) return .refused;
-    if (!room.births.beginFor(context_base, document)) return .untried;
+    if (!(if (is_shadow) room.births.begin(document, .{ .explicit = interfaces.ShadowRoot.get_customElementRegistry(context) catch return .untried }) else room.births.beginFor(context_base, document))) return .untried;
     var attribute_run = dom.element_attributes.ParserRun.begin(document, .fragment);
     defer attribute_run.end();
     if (into == .context) if (room.births.linksUnderUnheard(context_base)) |links| {

@@ -1,5 +1,5 @@
-//! A hyperlink's URL getters read the url "set the url" makes, kept parsed on
-//! the element (GitHub #656, lane quick1): what each getter answers must
+//! A hyperlink's URL getters read the url "set the url" makes, kept parsed by
+//! the Browser (GitHub #656, #963): what each getter answers must
 //! follow everything the spec's "reinitialize url" would see - an href
 //! change, a <base> inserted, changed or removed, the document's URL
 //! changed, adoption into a document with another base URL (and, through
@@ -145,6 +145,30 @@ test "a blob URL keeps its url after it is revoked" {
         \\check('protocol after revoke', a.protocol, 'blob:');
         \\check('pathname after revoke', a.pathname, path);
         \\check('href after revoke', a.href, url);
+        \\done()
+    );
+}
+
+test "many links, asked by turns, in documents of different base URLs, each answer for themselves" {
+    var fixture = try Fixture.start("<!doctype html><body>");
+    defer fixture.stop();
+    try fixture.expectOk(helpers ++
+        \\const other = document.implementation.createHTMLDocument('');
+        \\other.head.appendChild(other.createElement('base')).href = 'https://other.example/deep/down/';
+        \\const none = new DOMParser().parseFromString('<a href=rel>x</a>', 'text/html');
+        \\// More than are kept, whose ends are alike and whose ends are not, and the same href in each document.
+        \\const ends = (i) => ['item/' + i, i + '/the-same-end-of-it', '?q=' + i, '#' + i, 'https://h' + i + '.example:8' + i + '/p', '', 'x'][i % 7];
+        \\const links = [];
+        \\for (let i = 0; i < 300; i++) for (const d of [document, other]) { const a = d.createElement('a'); a.setAttribute('href', ends(i)); links.push(a); }
+        \\const bases = new Map([[document, document.baseURI], [other, 'https://other.example/deep/down/']]);
+        \\for (let round = 0; round < 3; round++) links.forEach((a, i) => {
+        \\  const want = new URL(a.getAttribute('href'), bases.get(a.ownerDocument));
+        \\  for (const part of ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin', 'href']) check(round + ' ' + i + ' ' + part, a[part], want[part]);
+        \\  if (round === 1 && i % 5 === 0) a.setAttribute('href', ends(i + 3));
+        \\});
+        \\check('parsed elsewhere', none.querySelector('a').pathname, new URL('rel', document.baseURI).pathname);
+        \\// A url that does not parse is none, whatever stood in its place.
+        \\const broken = document.createElement('a'); broken.href = 'https://exa mple/'; check('broken', broken.pathname + '|' + broken.protocol + '|' + broken.href, '|:|https://exa mple/');
         \\done()
     );
 }

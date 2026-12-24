@@ -16,6 +16,7 @@ extern fn crane_c_case_events_same_document_navigations(why: [*]u8, len: usize) 
 extern fn crane_c_case_events_same_document_intercept(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_events_ready_outcomes(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_events_aborted_superseded_by_the_page(why: [*]u8, len: usize) c_int;
+extern fn crane_c_case_events_embedders_navigation_and_the_pages_script(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_events_aborted_superseded_by_the_embedder(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_events_aborted_superseded_by_a_traversal(why: [*]u8, len: usize) c_int;
 extern fn crane_c_case_events_aborted_stopped(why: [*]u8, len: usize) c_int;
@@ -75,6 +76,11 @@ test "NAVIGATION_READY's outcomes: no document for a 204, a download, a network 
 test "NAVIGATION_ABORTED superseded: the page navigates again while a navigation waits for its response" {
     // GitHub #531: a replaced navigation was reported stopped.
     try run(&crane_c_case_events_aborted_superseded_by_the_page);
+}
+
+test "no NAVIGATION_ABORTED of the embedder's navigation for what the page does on its own; superseded for what the user makes it do" {
+    // GitHub #985.
+    try run(&crane_c_case_events_embedders_navigation_and_the_pages_script);
 }
 
 test "NAVIGATION_ABORTED superseded: the embedder navigates again while a navigation waits for its response" {

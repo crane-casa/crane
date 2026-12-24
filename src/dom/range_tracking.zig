@@ -13,7 +13,7 @@ const Node = interfaces.Node;
 const Document = interfaces.Document;
 
 /// Update ranges after text node split
-/// Spec: Text.splitText() steps 6.2-6.5 (DOM Standard §4.9)
+/// Spec: Text.splitText() steps 6.2-6.5 (DOM Standard §4.11)
 /// Also needs parent node index for steps 6.4-6.5
 pub fn updateRangesAfterSplit(document: *Document, node: *Node, new_node: *Node, offset: u32, parent: *Node, node_index: u32) void {
     document.ranges_mutex.lock();

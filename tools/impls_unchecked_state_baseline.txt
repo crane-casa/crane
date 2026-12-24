@@ -62,7 +62,6 @@ src/webidl/impls/Crypto.zig get_subtle 1
 src/webidl/impls/CryptoKey.zig createKey 1
 src/webidl/impls/CryptoKey.zig deserializationSteps 1
 src/webidl/impls/CustomStateSet.zig internalOf 1
-src/webidl/impls/DOMException.zig serializationSteps 1
 src/webidl/impls/DecompressionStream.zig call_constructor 1
 src/webidl/impls/ElementInternals.zig getInternal 1
 src/webidl/impls/EventSource.zig getInternal 1
@@ -120,7 +119,6 @@ src/webidl/impls/IDBCursor.zig get_primaryKey 1
 src/webidl/impls/IDBCursor.zig get_request 1
 src/webidl/impls/IDBCursor.zig get_source 1
 src/webidl/impls/IDBCursor.zig usable 1
-src/webidl/impls/IDBCursor.zig valueRealm 1
 src/webidl/impls/IDBDatabase.zig attachDatabase 1
 src/webidl/impls/IDBDatabase.zig beginUpgrade 1
 src/webidl/impls/IDBDatabase.zig call_createObjectStore 1
@@ -147,7 +145,6 @@ src/webidl/impls/IDBObjectStore.zig usable 1
 src/webidl/impls/IDBRecord.zig attachSnapshot 1
 src/webidl/impls/IDBRecord.zig snapshotFor 1
 src/webidl/impls/IDBRequest.zig completeRequest 1
-src/webidl/impls/IDBRequest.zig completeSerialized 1
 src/webidl/impls/IDBRequest.zig getParent 1
 src/webidl/impls/IDBRequest.zig get_error 1
 src/webidl/impls/IDBRequest.zig get_readyState 1
@@ -157,7 +154,6 @@ src/webidl/impls/IDBRequest.zig get_transaction 1
 src/webidl/impls/IDBRequest.zig setPending 1
 src/webidl/impls/IDBRequest.zig setSource 1
 src/webidl/impls/IDBRequest.zig setTransaction 1
-src/webidl/impls/IDBTransaction.zig abortWithName 1
 src/webidl/impls/IDBTransaction.zig associateUpgradeRequest 1
 src/webidl/impls/IDBTransaction.zig attachTransaction 1
 src/webidl/impls/IDBTransaction.zig cancel 1
@@ -226,12 +222,10 @@ src/webidl/impls/WorkerGlobalScope.zig settingsTimeOrigin 1
 src/webidl/impls/WorkerGlobalScope.zig settingsTopLevelOrigin 1
 src/webidl/impls/WorkerGlobalScope.zig settingsTopLevelSite 1
 src/webidl/impls/WorkerGlobalScope.zig settingsTrustedTypes 1
-src/webidl/impls/WorkerLocation.zig recordOf 1
 src/webidl/impls/Worklet.zig call_addModule 1
 src/webidl/impls/XMLHttpRequest.zig alive 1
 src/webidl/impls/XMLHttpRequest.zig nativeOwnerLive 1
 src/webidl/impls/XPathExpression.zig call_evaluate 1
-src/webidl/impls/XPathResult.zig data 1
 tests/dom/origin_api_test.zig run 2
 tests/html/style_font_face_state_test.zig workerExclusion 1
 tests/v8/window_finalized_in_teardown_test.zig (test) 1

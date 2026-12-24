@@ -2033,6 +2033,8 @@ Global<Value>* v8_Function_CallCatchingNativeStep(
     return v8_Function_CallCatching(context, function, recv, argc, argv, threw);
 }
 
+static MaybeLocal<String> propertyKey(Isolate* isolate, const char* text, int length);
+
 /// Get(object, key) under a TryCatch, returning the completion the way
 /// v8_Function_CallCatching does: the property's value with `*threw` false, or
 /// the thrown value with `*threw` true. WebIDL's "call a user object's
@@ -2058,7 +2060,7 @@ Global<Value>* v8_Object_GetCatching(
     Local<Context> ctx = context->Get(isolate);
     Context::Scope context_scope(ctx);
     Local<String> name;
-    if (!String::NewFromUtf8(isolate, key, NewStringType::kInternalized, key_len).ToLocal(&name)) return nullptr;
+    if (!propertyKey(isolate, key, key_len).ToLocal(&name)) return nullptr;
 
     TryCatch try_catch(isolate);
     MaybeLocal<Value> maybe_value = obj_value.As<Object>()->Get(ctx, name);
@@ -4316,6 +4318,25 @@ struct DictionaryShape {
     uint32_t prototype_map = 0;
 };
 
+/// A name that native code reads objects by, as V8 has it (propertyKey).
+struct PropertyKey {
+    /// The hash of the name last asked for at this place and not kept.
+    uint64_t seen = 0;
+    std::string text;
+    /// Internalized, for as long as it is here.
+    Global<String> key;
+};
+
+/// The names that the objects of one V8 map have (v8_Object_NamesByMap), known
+/// as long as a DictionaryShape is.
+struct NamesShape {
+    uint32_t map = 0;
+    uint32_t collection = 0;
+    /// The names' texts, one behind the other, and where each ends.
+    std::string text;
+    std::vector<uint16_t> ends;
+};
+
 /// What an isolate keeps for a dictionary type it converts, from the type's
 /// first conversion to the isolate's end.
 struct DictionaryType {
@@ -5929,6 +5950,18 @@ struct IsolateData {
     /// Whether this V8 keeps two facts of a map where the adapter reads them
     /// (readsMapFacts): asked of three objects once.
     enum class MapFacts : uint8_t { kNotAsked, kRead, kElsewhere } map_facts = MapFacts::kNotAsked;
+    /// What an object with no property by index has where others have their
+    /// elements, compressed: known with `map_facts`.
+    uint32_t no_elements = 0;
+    /// The names of properties that were read lately, each at a place its text
+    /// says. Reset by v8_Isolate_Dispose while the isolate lives.
+    static constexpr size_t kPropertyKeys = 64;
+    PropertyKey property_keys[kPropertyKeys];
+    /// The names of the objects read lately, each at a place its map says.
+    static constexpr size_t kNamesShapes = 4;
+    NamesShape names_shapes[kNamesShapes];
+    /// How often V8 was asked for them (v8_Debug_NamesLearned, for tests).
+    uint64_t names_learned = 0;
     /// The reads readDictionary made: the tests' proof that a dictionary's
     /// members are read in one call (v8_Debug_DictionaryReads).
     uint64_t dictionary_reads = 0;
@@ -6196,6 +6229,41 @@ static void adoptCppHeap(IsolateData* record) {
 /// snapshot creator's).
 static IsolateData* isolateData(Isolate* isolate) {
     return isolate ? static_cast<IsolateData*>(isolate->GetData(kIsolateDataSlot)) : nullptr;
+}
+
+/// The internalized String of the property name `text`. V8 finds it by its
+/// text: it decodes that, hashes it and looks in the table of all such Strings,
+/// a fifth of a Get. A name that is read again is kept from then on.
+static MaybeLocal<String> propertyKey(Isolate* isolate, const char* text, int length) {
+    const auto make = [&] { return String::NewFromUtf8(isolate, text, NewStringType::kInternalized, length); };
+    IsolateData* record = isolateData(isolate);
+    if (!record || length <= 0 || length > 64) return make();
+    // The bytes at both ends, which overlap in a short one.
+    uint64_t head = 0;
+    uint64_t tail = 0;
+    const size_t size = static_cast<size_t>(length);
+    if (size >= 8) {
+        memcpy(&head, text, 8);
+        memcpy(&tail, text + size - 8, 8);
+    } else {
+        for (size_t i = 0; i < size; i++) head = head << 8 | static_cast<uint8_t>(text[i]);
+    }
+    uint64_t hash = (head ^ size) * 0x9E3779B97F4A7C15u;
+    hash = (hash ^ hash >> 32 ^ tail) * 0x9E3779B97F4A7C15u;
+    static_assert(IsolateData::kPropertyKeys == 64);
+    PropertyKey& kept = record->property_keys[hash >> 58];
+    if (kept.text.size() == size && memcmp(kept.text.data(), text, size) == 0) [[likely]] return kept.key.Get(isolate);
+    MaybeLocal<String> made = make();
+    if (kept.seen != hash) {
+        kept.seen = hash;
+        return made;
+    }
+    Local<String> key;
+    if (made.ToLocal(&key)) {
+        kept.text.assign(text, size);
+        kept.key.Reset(isolate, key);
+    }
+    return made;
 }
 
 static void countWeakData(const WeakCallbackData* data) {
@@ -11045,6 +11113,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->dictionary_templates.clear();
             record->dictionary_shapes = {};
             record->iterator_result.Reset();
+            for (PropertyKey& kept : record->property_keys) kept.key.Reset();
         }
 
         // Records that a dispose detached from their Global while V8 still had
@@ -14170,6 +14239,8 @@ static bool readMember(Isolate* isolate, Local<Context> context, Local<Object> o
 /// The names an object may have to be asked for them: each costs what looking for
 /// one member does.
 static constexpr uint32_t kMostNames = 64;
+/// ... and how much text, to be kept (NamesShape).
+static constexpr size_t kMostNameText = 1024;
 
 /// A type of so few members is asked for a new map's objects one by one the first
 /// time: learning a shape takes what reading some eight absent members does.
@@ -14199,9 +14270,18 @@ V8_INLINE static internal::Address mapOf(internal::Address object) {
     return internal::Internals::ReadTaggedPointerField(object, internal::Internals::kHeapObjectMapOffset);
 }
 
-/// Whether MapFacts reads this V8's maps, asked once an isolate of three objects
-/// whose facts are known: one with nothing, one with three properties, and one
-/// that V8 makes with a dictionary.
+/// What `object`, a JSObject, has its properties by index in, compressed: the
+/// last of the three words every one begins with (its map, its properties by
+/// name that have no place in it, and these).
+V8_INLINE static uint32_t elementsOf(internal::Address object) {
+    static_assert(internal::Internals::kJSObjectHeaderSize == 3 * internal::kApiTaggedSize);
+    return internal::Internals::ReadRawField<uint32_t>(object, internal::Internals::kJSObjectHeaderSize - internal::kApiTaggedSize);
+}
+
+/// Whether MapFacts reads this V8's maps, and elementsOf its objects, asked once
+/// an isolate of objects whose facts are known: one with nothing, one with three
+/// properties, one that V8 makes with a dictionary, and one with a property by
+/// index.
 static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData* record) {
     using Answer = IsolateData::MapFacts;
     if (record->map_facts != Answer::kNotAsked) [[likely]] return record->map_facts == Answer::kRead;
@@ -14213,9 +14293,14 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
         if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized).ToLocal(&key) || !three->CreateDataProperty(context, key, key).FromMaybe(false)) return false;
     }
     const MapFacts dictionary = factsOf(Object::New(isolate, Null(isolate), nullptr, nullptr, 0));
+    Local<Object> indexed = Object::New(isolate);
+    if (!indexed->CreateDataProperty(context, 0u, three).FromMaybe(false)) return false;
+    const uint32_t no_elements = elementsOf(taggedAddress(three));
     const bool right = none.ownNames() == 0 && !none.inDictionary() && factsOf(three).ownNames() == 3 &&
-                       !factsOf(three).inDictionary() && dictionary.inDictionary();
+                       !factsOf(three).inDictionary() && dictionary.inDictionary() && no_elements != 0 &&
+                       elementsOf(taggedAddress(Object::New(isolate))) == no_elements && elementsOf(taggedAddress(indexed)) != no_elements;
     record->map_facts = right ? Answer::kRead : Answer::kElsewhere;
+    record->no_elements = no_elements;
     // Elsewhere, an object is asked member by member, which is right too.
 #if CRANE_FOR_TESTS
     if (!right) {
@@ -24916,6 +25001,101 @@ Global<Value>* v8_Object_OwnPropertyKeysCatching(Global<Context>* context, Globa
     if (keys.IsEmpty()) return nullptr;
     *threw = false;
     return trackHandle(new Global<Value>(isolate, keys.ToLocalChecked().As<Value>()));
+}
+
+/// The names that EnumerableOwnProperties(O, key) (ECMA-262 7.3.24) lists, as Strings in
+/// order, asked at once: of an object whose [[OwnPropertyKeys]] and [[GetOwnProperty]]
+/// nobody can hear, no Proxy and no platform object with members of its own by name or by
+/// index. V8 has them beside the shape of an object that a page wrote. A new Global of an
+/// Array, which the caller owns; null for any other object, and where V8 throws: the steps
+/// one by one are the caller's then (GitHub #968).
+Global<Value>* v8_Object_EnumerableOwnNames(Global<Context>* context, Global<Value>* object) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    if (!context || !object || object->IsEmpty()) return nullptr;
+    Local<Value> value = object->Get(isolate);
+    if (!value->IsObject() || value->IsProxy()) return nullptr;
+    Local<Object> owner = value.As<Object>();
+    if (owner->HasNamedLookupInterceptor() || owner->HasIndexedLookupInterceptor()) return nullptr;
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    TryCatch try_catch(isolate);
+    const auto enumerable = static_cast<PropertyFilter>(PropertyFilter::ONLY_ENUMERABLE | PropertyFilter::SKIP_SYMBOLS);
+    Local<Array> names;
+    if (!owner->GetOwnPropertyNames(ctx, enumerable, KeyConversionMode::kConvertToString).ToLocal(&names)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, names.As<Value>()));
+}
+
+/// names_shapes' place for the map whose field is `map`.
+V8_INLINE static NamesShape& namesShapeAt(IsolateData* record, uint32_t map) {
+    static_assert(IsolateData::kNamesShapes == 4);
+    return record->names_shapes[(map * 0x9E3779B1u) >> 30];
+}
+
+/// The names of `object`, a JSObject with no property by index, kept for the
+/// objects of its map; null when its map does not say them, or one is not ASCII.
+static const NamesShape* learnNames(Isolate* isolate, Local<Context> context, IsolateData* record, Local<Object> object) {
+    if (!readsMapFacts(isolate, context, record)) return nullptr;
+    const MapFacts facts = MapFacts::of(mapOf(taggedAddress(object)));
+    if (facts.inDictionary() || facts.ownNames() > kMostNames || elementsOf(taggedAddress(object)) != record->no_elements) return nullptr;
+    const auto enumerable = static_cast<PropertyFilter>(PropertyFilter::ONLY_ENUMERABLE | PropertyFilter::SKIP_SYMBOLS);
+    Local<Array> names;
+    if (!object->GetOwnPropertyNames(context, enumerable, KeyConversionMode::kConvertToString).ToLocal(&names)) return nullptr;
+    std::string text;
+    std::vector<uint16_t> ends;
+    for (uint32_t n = 0; n < names->Length(); n++) {
+        Local<Value> name;
+        if (!names->Get(context, n).ToLocal(&name) || !name->IsString()) return nullptr;
+        Local<String> string = name.As<String>();
+        const size_t length = static_cast<size_t>(string->Length());
+        const size_t start = text.size();
+        if (string->Utf8Length(isolate) != length || start + length > kMostNameText) return nullptr;
+        text.resize(start + length);
+        string->WriteUtf8(isolate, text.data() + start, length, String::WriteFlags::kNone, nullptr);
+        ends.push_back(static_cast<uint16_t>(text.size()));
+    }
+    // Those steps allocate: a collection may have moved the map.
+    const uint32_t now = static_cast<uint32_t>(mapOf(taggedAddress(object)));
+    NamesShape& shape = namesShapeAt(record, now);
+    shape = {.map = now, .collection = record->collection_serial, .text = std::move(text), .ends = std::move(ends)};
+    record->names_learned++;
+    return &shape;
+}
+
+uint64_t v8_Debug_NamesLearned(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->names_learned : 0;
+}
+
+/// The names that EnumerableOwnProperties(O, key) (ECMA-262 7.3.24) lists of an
+/// object that a page wrote, read from what is known of its map ("WHAT AN OPTIONS
+/// OBJECT GIVES": V8 gives the objects a page makes alike one map, which has their
+/// names, in order, and which of them are enumerable). Their texts, all ASCII, one
+/// behind the other in `text`, and where each ends in `ends`; how many there are,
+/// or -1 for any other object, and for more than there is room for (GitHub #968).
+int v8_Object_NamesByMap(Global<Context>* context, Global<Value>* object, char* text, size_t room, uint16_t* ends, size_t most) {
+    Isolate* isolate = Isolate::GetCurrent();
+    IsolateData* record = isolateData(isolate);
+    if (!record || !context || !object || object->IsEmpty()) return -1;
+    HandleScope handle_scope(isolate);
+    Local<Value> value = object->Get(isolate);
+    // V8's JS_OBJECT_TYPE: a literal's object, or an instance of a class of the page's own.
+    if (!value->IsObject() || internal::Internals::GetInstanceType(taggedAddress(value)) != internal::Internals::kJSObjectType) return -1;
+    const uint32_t map = static_cast<uint32_t>(mapOf(taggedAddress(value)));
+    const NamesShape* shape = &namesShapeAt(record, map);
+    if (shape->map != map || shape->collection != record->collection_serial) {
+        NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+        Local<Context> ctx = context->Get(isolate);
+        Context::Scope context_scope(ctx);
+        shape = learnNames(isolate, ctx, record, value.As<Object>());
+        if (!shape) return -1;
+    } else if (elementsOf(taggedAddress(value)) != record->no_elements) {
+        return -1;
+    }
+    if (shape->text.size() > room || shape->ends.size() > most) return -1;
+    std::copy(shape->text.begin(), shape->text.end(), text);
+    std::copy(shape->ends.begin(), shape->ends.end(), ends);
+    return static_cast<int>(shape->ends.size());
 }
 
 /// O.[[GetOwnProperty]](key), answering what the record conversion asks of

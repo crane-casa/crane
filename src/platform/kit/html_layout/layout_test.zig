@@ -57,7 +57,7 @@ const Fixture = struct {
     }
 
     fn hit(self: *Fixture, x: f64, y: f64) !?u64 {
-        const hits = try self.layout.hitTest(TestTree.document, .{ .x = x, .y = y }, testing.allocator);
+        const hits = try self.layout.hitTest(TestTree.document, .{ .x = x, .y = y }, .pointer, testing.allocator);
         defer testing.allocator.free(hits);
         if (hits.len == 0) return null;
         return hits[0].id;
@@ -308,7 +308,7 @@ test "a point hits the topmost box: a child over its parent, a positioned box ov
     _ = invisible;
     try testing.expectEqual(@as(?u64, html), try f.hit(5, 300));
     try testing.expectEqual(@as(?u64, null), try f.hit(-1, 5));
-    const all = try f.layout.hitTest(TestTree.document, .{ .x = 5, .y = 5 }, testing.allocator);
+    const all = try f.layout.hitTest(TestTree.document, .{ .x = 5, .y = 5 }, .pointer, testing.allocator);
     defer testing.allocator.free(all);
     try testing.expectEqual(@as(usize, 4), all.len);
     try testing.expectEqual(child, all[0].id);
@@ -702,6 +702,68 @@ test "a box's content box is its own, less its borders and padding, and placed i
     }
 }
 
+test "a box's used values are its sides as they were laid out, a percentage of what it is in and an automatic one (protocol 6.9 usedBox; GitHub #710)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var around = relative(sized(test_tree.block(), 400, 200), .{ null, null, null, null });
+    around.padding = @splat(LayoutLength.fixed(10));
+    around.border = @splat(5);
+    const outer = try f.tree.element(body, "div", around);
+    const auto: LayoutLength = .{};
+    const percent = LayoutLength.percentage;
+    const px = LayoutLength.fixed;
+
+    var flow = sized(test_tree.block(), 100, 50);
+    flow.margin = .{ percent(10), auto, auto, auto };
+    flow.padding = .{ percent(1), px(2), px(3), px(4) };
+    flow.border = .{ 1, 2, 3, 4 };
+    const centred = try f.tree.element(outer, "div", flow);
+    // Over-constrained: the right margin is what was asked for.
+    flow.margin = .{ auto, percent(10), px(0), px(7) };
+    const over = try f.tree.element(outer, "div", flow);
+    var moved = relative(sized(test_tree.block(), 10, 10), .{ null, percent(25), percent(10), null });
+    moved.margin = @splat(px(0));
+    const pushed = try f.tree.element(outer, "div", moved);
+    var stuck = sized(test_tree.block(), 10, 10);
+    stuck.position = .sticky;
+    stuck.inset = .{ percent(10), auto, auto, px(3) };
+    const sticky = try f.tree.element(outer, "div", stuck);
+    var placed = sized(test_tree.block(), 100, 50);
+    placed.position = .absolute;
+    placed.inset = .{ percent(10), auto, auto, px(20) };
+    placed.margin = @splat(percent(5));
+    const absolute = try f.tree.element(outer, "div", placed);
+    placed.inset = @splat(px(0));
+    placed.margin = @splat(auto);
+    const middle = try f.tree.element(outer, "div", placed);
+    const span = try f.tree.element(outer, "span", test_tree.inlineBox());
+    f.tree.at(span).style.margin = .{ percent(10), auto, px(3), percent(5) };
+    f.tree.at(span).style.padding = @splat(percent(10));
+    _ = try f.tree.text(span, "XX");
+    f.start();
+    const Expected = struct { node: u64, width: f64, height: f64, margin: [4]f64, padding: [4]f64 = @splat(0), inset: [4]f64 = @splat(0), inline_box: bool = false };
+    for ([_]Expected{
+        .{ .node = centred, .width = 100, .height = 50, .margin = .{ 40, 144, 0, 144 }, .padding = .{ 4, 2, 3, 4 } },
+        .{ .node = over, .width = 100, .height = 50, .margin = .{ 0, 40, 0, 7 }, .padding = .{ 4, 2, 3, 4 } },
+        .{ .node = pushed, .width = 10, .height = 10, .margin = @splat(0), .inset = .{ -20, 100, 20, -100 } },
+        // Nothing around it scrolls: of the viewport, 800 by 600.
+        .{ .node = sticky, .width = 10, .height = 10, .margin = @splat(0), .inset = .{ 60, 0, 0, 3 } },
+        // Of the padding box, 420 by 220.
+        .{ .node = absolute, .width = 100, .height = 50, .margin = @splat(21), .inset = .{ 22, 258, 106, 20 } },
+        .{ .node = middle, .width = 100, .height = 50, .margin = .{ 85, 160, 85, 160 } },
+        .{ .node = span, .width = 0, .height = 0, .margin = .{ 40, 0, 3, 20 }, .padding = @splat(40), .inline_box = true },
+    }) |case| {
+        errdefer std.debug.print("node {d}\n", .{case.node});
+        const used = f.layout.usedBox(TestTree.document, .{ .id = case.node }) orelse return error.NoBox;
+        try testing.expectEqual(platform.Size{ .width = case.width, .height = case.height }, used.content);
+        try testing.expectEqual(case.margin, used.margin);
+        try testing.expectEqual(case.padding, used.padding);
+        try testing.expectEqual(case.inset, used.inset);
+        try testing.expectEqual(case.inline_box, used.inline_box);
+    }
+}
+
 test "quirks mode: an auto-height root fills the viewport and the body fills the root, less their margins (Quirks Mode 3.6, 3.7)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -1060,6 +1122,8 @@ test "contents that are skipped take no room and are not hit, and have their geo
     skips.content_visibility_hidden = true;
     skips.size_containment = .size;
     skips.contained = true;
+    skips.paint_containment = true;
+    skips.layout_containment = true;
     const outer = try f.tree.element(body, "div", skips);
     const part = try f.tree.element(outer, "div", withMargins(sized(test_tree.block(), 100, 50), .{ 10, 0, 0, 5 }));
     var far_style = sized(test_tree.block(), 7, 2000);
@@ -1578,6 +1642,60 @@ test "a box's scroll size is the same whatever its overflow says, when its conte
     };
     try expectScrollSize(&f, inside, 0, 2000);
     try expectScrollSize(&f, around, 200, 100);
+}
+
+test "a box clips at its overflow clip edge: an edge of it, moved out, on the axes that clip; paint containment on both, whatever the viewport takes (CSS Overflow 3 3.2, CSS Contain 2 3.4; GitHub #898, #958)" {
+    const Style = platform.LayoutStyle;
+    const Case = struct { overflow: [2]Style.Overflow = .{ .clip, .clip }, paint: bool = false, box: Style.ClipBox = .padding_box, margin: f32 = 0, edge: [2]f64 };
+    // A 10x10 content box, 2 of padding and 3 of border around it, and 100x100 in it: its border box ends at 20.
+    const cases = [_]Case{
+        .{ .edge = .{ 17, 17 } },
+        .{ .margin = 7, .edge = .{ 24, 24 } },
+        .{ .box = .content_box, .margin = 7, .edge = .{ 22, 22 } },
+        .{ .box = .border_box, .margin = 7, .edge = .{ 27, 27 } },
+        .{ .overflow = .{ .clip, .visible }, .margin = 7, .edge = .{ 24, 105 } },
+        .{ .overflow = .{ .visible, .clip }, .margin = 7, .edge = .{ 105, 24 } },
+        .{ .overflow = .{ .hidden, .hidden }, .margin = 7, .edge = .{ 17, 17 } },
+        .{ .overflow = .{ .visible, .visible }, .margin = 7, .edge = .{ 105, 105 } },
+        .{ .overflow = .{ .visible, .visible }, .paint = true, .margin = 7, .edge = .{ 24, 24 } },
+        .{ .overflow = .{ .clip, .visible }, .paint = true, .margin = 7, .edge = .{ 24, 24 } },
+    };
+    for (cases, 0..) |case, i| {
+        errdefer std.debug.print("case {d}\n", .{i});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const around = try scrollBox(&f, body, .hidden);
+        // Its border box ends where the container's padding box does.
+        var style = relative(sized(test_tree.block(), 10, 10), .{ fixed(80), null, null, fixed(180) });
+        style.padding = @splat(fixed(2));
+        style.border = @splat(3);
+        style.overflow_x, style.overflow_y = case.overflow;
+        style.paint_containment = case.paint;
+        style.overflow_clip_box = case.box;
+        style.overflow_clip_margin = case.margin;
+        const box = try f.tree.element(around, "div", style);
+        const inner = try f.tree.element(box, "p", sized(test_tree.block(), 100, 100));
+        f.start();
+        // The box's own border edge is at 20 whatever is clipped.
+        try expectScrollSize(&f, around, 180 + @max(20, case.edge[0]), 80 + @max(20, case.edge[1]));
+        // A scroll container's end padding counts in its own.
+        const own: f64 = if (case.overflow[0] == .hidden) 104 else 102;
+        try expectScrollSize(&f, box, own, own);
+        // Hits, in a tree where nothing clips but the box: 5 is its content's corner.
+        var g = try Fixture.init();
+        defer g.deinit();
+        _, const page = try test_tree.page(&g.tree);
+        style.inset = @splat(.{});
+        const alone = try g.tree.element(page, "div", style);
+        const child = try g.tree.element(alone, "p", sized(test_tree.block(), 100, 100));
+        g.start();
+        try testing.expectEqual(@as(?u64, child), try g.hit(case.edge[0] - 1, 6));
+        try testing.expect((try g.hit(case.edge[0], 6)) != child);
+        try testing.expectEqual(@as(?u64, child), try g.hit(6, case.edge[1] - 1));
+        try testing.expect((try g.hit(6, case.edge[1])) != child);
+        _ = inner;
+    }
 }
 
 test "a line box counts in the scrollable overflow where the flow put it, whatever moves what is on it (CSS Overflow 3 3.3, as Chrome, Firefox and Safari; GitHub #647)" {

@@ -73,6 +73,8 @@ pub const Easing = struct {
 /// Parse `text` with the <easing-function> production (Web Animations 6.5.4
 /// step 4): null when it does not parse - the caller's TypeError.
 pub fn parse(allocator: Allocator, text: []const u8) Allocator.Error!?Easing {
+    // What a keyframe with no easing of its own has.
+    if (std.mem.eql(u8, text, "linear")) return .{};
     var stream = css.properties.Stream.init(text);
     const value = (try CssEasing.consume(.{ .allocator = allocator }, &stream)) orelse return null;
     errdefer value.unref();

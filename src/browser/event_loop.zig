@@ -219,6 +219,10 @@ pub const EventLoop = struct {
     /// deadline and its end (rendering.loopEnded). Each one's timer is one
     /// of this loop's.
     frame_clocks: std.ArrayListUnmanaged(*rendering.Frames) = .empty,
+    /// Something changed, in the task that runs or outside of any, that
+    /// somebody may wait for (rendering.noteChange): the end of the task looks
+    /// at it (`endOfTask`).
+    changes_noted: bool = false,
     /// The refresh grid's origin (monotonic ns, the loop's creation on its
     /// clock): every tab's frame clock is on the one grid of the display -
     /// one vsync for every tab, as Chrome's per-display BeginFrameSource.
@@ -951,7 +955,9 @@ pub const EventLoop = struct {
             // A task left for the next turn is work waiting now: poll, but
             // do not block. So is one another thread posted meanwhile, and a
             // tree still waiting for its teardown.
-            if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) break :blk 0;
+            // And a change that was made outside of any task, which the next
+            // turn looks at first (`endOfTask`).
+            if (self.runnableQueued() or self.sink.hasPosted() or self.deferredPending() or self.changes_noted) break :blk 0;
             var wait = max_wait_ms;
             // A window waiting for an idle period: wake when one can start.
             if (self.idleWaitMs(now)) |idle_wait| wait = @min(idle_wait, wait);
@@ -1005,7 +1011,7 @@ pub const EventLoop = struct {
         // clock's turn that worked waits a millisecond at most (step 4's
         // cap), never for it.
         if (!self.browser_clock.isReal() and max_wait_ms > 0 and
-            !(self.runnableQueued() or self.sink.hasPosted() or self.deferredPending()) and
+            !(self.runnableQueued() or self.sink.hasPosted() or self.deferredPending() or self.changes_noted) and
             self.fastForwardToNextWakeUp(now, !did_work and self.goal_spins > 0))
         {
             wait_time = 0;
@@ -1473,6 +1479,9 @@ pub const EventLoop = struct {
     /// it (allocator-hardening design 3.5).
     fn endOfTask(self: *Self) void {
         self.checkpoint();
+        // Whether an update of the rendering is needed for what the task and
+        // its microtasks changed: one word where nobody waits for a change.
+        if (self.changes_noted) rendering.lookAtChanges(self);
         // The task's localStorage writes reach the Profile's shared areas
         // now, after its microtask checkpoint: Firefox's stable state, where
         // CycleCollectedJSContext::AfterProcessTask runs LSSnapshot::Run
@@ -2069,6 +2078,8 @@ pub const EventLoop = struct {
         if (self.runnableQueued()) return true;
         // Collected trees waiting for their teardown.
         if (self.deferredPending()) return true;
+        // A change that no task's end has looked at yet.
+        if (self.changes_noted) return true;
         // Posted by another thread, and not taken yet.
         if (self.sink.hasPosted()) return true;
         // A worker this loop owns is running: it may post at any time.

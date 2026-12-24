@@ -258,6 +258,21 @@ pub const Condition = union(enum) {
     all_of: []const Condition,
     /// `<media-in-parens> [ or <media-in-parens> ]+`
     any_of: []const Condition,
+
+    /// Whether what it answers may be another for another size of the viewport.
+    fn readsViewport(self: *const Condition) bool {
+        return switch (self.*) {
+            .feature => |feature| switch (feature.id) {
+                .width, .height, .aspect_ratio, .orientation, .unanswered_range => true,
+                else => false,
+            },
+            .general_enclosed => false,
+            .group, .not => |inner| inner.readsViewport(),
+            .all_of, .any_of => |terms| for (terms) |*term| {
+                if (term.readsViewport()) break true;
+            } else false,
+        };
+    }
 };
 
 /// One <media-query> (section 3).
@@ -1354,6 +1369,12 @@ pub const MediaQueryList = struct {
         return false;
     }
 
+    /// Whether another size of the viewport may give another answer (Blink's MediaQueryResultFlags, is_viewport_dependent).
+    pub fn readsViewport(self: *const MediaQueryList) bool {
+        for (self.queries) |*query| if (query.condition) |*condition| if (condition.readsViewport()) return true;
+        return false;
+    }
+
     /// Values 5 §8.3, if()'s `media()` test (Codex row 123): `text` - a
     /// <media-feature> body such as `width > 10px`, or a <media-condition> -
     /// evaluated once. error.Invalid when it does not match the grammar or
@@ -2364,4 +2385,27 @@ test "matchesQuery" {
     try testing.expect(try MediaQueryList.matchesQuery(testing.allocator, "screen and (min-width: 1000px)", &v));
     try testing.expect(!try MediaQueryList.matchesQuery(testing.allocator, "print", &v));
     try testing.expect(try MediaQueryList.matchesQuery(testing.allocator, "", &v));
+}
+
+test "readsViewport: whether another size of the viewport may answer otherwise" {
+    const cases = [_]struct { []const u8, bool }{
+        .{ "", false },
+        .{ "screen", false },
+        .{ "print, (prefers-color-scheme: dark)", false },
+        .{ "(resolution: 2dppx) and (device-width: 100px)", false },
+        .{ "foo(width)", false },
+        .{ "(min-width: 100px)", true },
+        .{ "(400px < height)", true },
+        .{ "(orientation: portrait)", true },
+        .{ "(max-aspect-ratio: 16/9)", true },
+        .{ "not screen and (min-width: 5px)", true },
+        .{ "(hover) and ((pointer: fine) or (not (width)))", true },
+        .{ "print, (hover) or (width > 3px)", true },
+    };
+    for (cases) |case| {
+        var list = try MediaQueryList.parse(testing.allocator, case[0]);
+        defer list.deinit();
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        try testing.expectEqual(case[1], list.readsViewport());
+    }
 }

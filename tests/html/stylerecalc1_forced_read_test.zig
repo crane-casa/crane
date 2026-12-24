@@ -130,24 +130,29 @@ fn classChangeResolvesItsSubtree() !void {
         \\if (getComputedStyle($('card0')).borderTopColor !== 'rgb(0, 0, 200)') throw new Error('card0: ' + getComputedStyle($('card0')).borderTopColor);
         \\if (getComputedStyle($('title1')).color !== 'rgb(10, 20, 30)') throw new Error('title1: ' + getComputedStyle($('title1')).color);
     );
-    // A class no rule names: still only card0's subtree.
+    // A class no rule names reaches no style, card0's own included (GitHub
+    // #59; before, card0 and its subtree were resolved again).
     const unused = try resolutionsDuring(page, "$('card0').classList.add('no-rule-names-this'); $('card20').clientHeight;");
-    try std.testing.expect(unused <= 48);
+    try std.testing.expectEqual(@as(u64, 0), unused);
     // The style attribute: the same.
     const inline_style = try resolutionsDuring(page, "$('card0').style.marginLeft = '7px'; $('card20').clientHeight;");
     try std.testing.expect(inline_style <= 48);
     try page.run(
         \\if (getComputedStyle($('card0')).marginLeft !== '7px') throw new Error('card0 margin-left: ' + getComputedStyle($('card0')).marginLeft);
     );
-    // data-*, aria-* and id: the same.
+    // A data attribute that a rule names: card0's subtree.
+    const kind = try resolutionsDuring(page, "$('card0').dataset.kind = 'news'; $('card20').clientHeight;");
+    if (kind == 0 or kind > 48) std.debug.print("data-kind resolved {d} styles\n", .{kind});
+    try std.testing.expect(kind > 0 and kind <= 48);
+    // Those, an ARIA attribute and an ID that none names: nothing.
     for ([_][]const u8{
         "$('card0').dataset.state = 'open'; $('card20').clientHeight;",
         "$('card0').setAttribute('aria-expanded', 'true'); $('card20').clientHeight;",
         "$('card0').id = 'renamed'; $('card20').clientHeight;",
     }) |change| {
         const count = try resolutionsDuring(page, change);
-        if (count == 0 or count > 48) std.debug.print("{s} resolved {d} styles\n", .{ change, count });
-        try std.testing.expect(count > 0 and count <= 48);
+        if (count != 0) std.debug.print("{s} resolved {d} styles\n", .{ change, count });
+        try std.testing.expectEqual(@as(u64, 0), count);
     }
     // lang, which :lang() and the inherited language read: the element's
     // subtree, not the document ([ruling stylerecalc1-13]'s reader table:
@@ -737,8 +742,10 @@ fn hasArgumentsReachTheirAnchors() !void {
         \\if (getComputedStyle($('card11').querySelector('ul')).color !== 'rgb(4, 5, 6)') throw new Error('card11 ul: ' + getComputedStyle($('card11').querySelector('ul')).color);
         \\if (getComputedStyle($('card12').querySelector('ul')).color === 'rgb(4, 5, 6)') throw new Error('card12 ul matched');
     );
-    // A class no :has() argument names: the element and its subtree.
-    try expectResolutions(page, "class other added", "$('title8').classList.add('other'); $('card20').clientHeight;", 1, 15);
+    // A class that a rule names, for the element itself, and no :has()
+    // argument does: the element and its subtree. One that nothing names: no style.
+    try expectResolutions(page, "class btn added", "$('title8').classList.add('btn'); $('card20').clientHeight;", 1, 15);
+    try expectResolutions(page, "class other added", "$('title8').classList.add('other'); $('card20').clientHeight;", 0, 0);
 }
 
 test "under sheets that use :has(), a change reaches only the :has() anchors above it, and only when a :has() argument names what changed" {
@@ -2192,7 +2199,7 @@ const snapshot_script =
     \\      const s = getComputedStyle(e);
     \\      const b = getComputedStyle(e, '::before'), a = getComputedStyle(e, '::after');
     \\      out.push((e.dataset.n || e.localName) + ':' + s.color + '|' + s.backgroundColor + '|' + s.display + '|' +
-    \\        s.borderTopColor + '|' + s.opacity + '|' + s.width + '|' + b.content + ';' + b.color + '|' + a.content + ';' + a.color);
+    \\        s.borderTopColor + '|' + s.opacity + '|' + s.maxWidth + '|' + b.content + ';' + b.color + '|' + a.content + ';' + a.color);
     \\      if (e.shadowRoot) visit(e.shadowRoot);
     \\    }
     \\  };
@@ -2271,7 +2278,7 @@ const exactness_fixture =
     \\  span + span { color: rgb(66, 0, 0); }
     \\  .x ~ span { background-color: rgb(67, 0, 0); }
     \\  div:nth-child(2) i { color: rgb(68, 0, 0); }
-    \\  li { width: calc(sibling-index() * 1px); }
+    \\  li { max-width: calc(sibling-index() * 1px); }
     \\  :dir(rtl) { border-top-color: rgb(69, 0, 0); }
     \\  textarea:placeholder-shown { color: rgb(70, 0, 0); }
     \\  form:invalid { background-color: rgb(71, 0, 0); }
@@ -2560,7 +2567,7 @@ fn parseSnapshot(text: []const u8) !std.StringHashMap(Values) {
         const label = line[0..colon];
         if (label.len == 0 or !std.ascii.isDigit(label[0])) continue;
         const fields = line[colon + 1 ..];
-        // color|background|display|border|opacity|width|::before content;color|::after content;color
+        // color|background|display|border|opacity|max-width|::before content;color|::after content;color
         var bars: [7]usize = undefined;
         var found: usize = 0;
         for (fields, 0..) |c, i| if (c == '|' and found < bars.len) {
@@ -2670,7 +2677,7 @@ const frame_snapshot_script =
     \\    const s = fw.getComputedStyle(e);
     \\    const b = fw.getComputedStyle(e, '::before'), a = fw.getComputedStyle(e, '::after');
     \\    out.push((e.dataset.n || e.localName) + ':' + s.color + '|' + s.backgroundColor + '|' + s.display + '|' +
-    \\      s.borderTopColor + '|' + s.opacity + '|' + s.width + '|' + b.content + ';' + b.color + '|' + a.content + ';' + a.color);
+    \\      s.borderTopColor + '|' + s.opacity + '|' + s.maxWidth + '|' + b.content + ';' + b.color + '|' + a.content + ';' + a.color);
     \\  }
     \\  return out.join('\n');
     \\})()

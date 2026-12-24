@@ -24,6 +24,12 @@ pub const Shadow = struct {
         if (self.color) |color| color.release();
         for (self.lengths[0..self.count]) |length| length.release();
     }
+    /// Whether nothing in it is counted: it can be written over.
+    fn holdsNothing(self: *const Shadow) bool {
+        if (self.color) |color| if (color == .expression) return false;
+        for (self.lengths[0..self.count]) |length| if (length != .length) return false;
+        return true;
+    }
     fn eql(self: Shadow, other: Shadow) bool {
         if (self.count != other.count) return false;
         if (self.color) |color| {
@@ -46,6 +52,14 @@ pub const Shadows = struct {
         self.* = .{ .allocator = allocator, .items = owned, .computed = computed };
         for (owned) |item| item.retain();
         return self;
+    }
+    /// `items`, which hold nothing, over this value's own (BoxShadow.writeOver).
+    pub fn writeOver(self: *Shadows, items: []const Shadow) ?bool {
+        if (self.refs.load(.acquire) != 1 or self.computed or self.items.len != items.len) return null;
+        for (self.items) |*item| if (!item.holdsNothing()) return null;
+        for (self.items, items) |own, new| if (!own.eql(new)) break else return false;
+        @memcpy(@constCast(self.items), items);
+        return true;
     }
     pub fn ref(self: *Shadows) void {
         _ = self.refs.fetchAdd(1, .monotonic);

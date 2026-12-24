@@ -61,6 +61,10 @@ pub const MutationObserver = struct {
         pub const has_constructor = implemented.call_constructor;
     };
 
+    /// The object the constructor steps make for one callback (codegen
+    /// direct_members.zig `constructors`).
+    pub const direct_constructor = MutationObserverImpl.direct_constructor;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,
@@ -203,6 +207,7 @@ pub const MutationObserver = struct {
 
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
+    pub const direct_observe = MutationObserverImpl.direct_observe;
     pub const direct_takeRecords = MutationObserverImpl.direct_takeRecords;
 
     /// WebIDL interface types: the interface each interface-typed argument

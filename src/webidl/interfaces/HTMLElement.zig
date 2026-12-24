@@ -1318,28 +1318,23 @@ pub const HTMLElement = struct {
     }
 
     pub fn get_offsetParent(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_offsetParent) @compileError("HTMLElementImpl declares no get_offsetParent: HTMLElement.offsetParent is not implemented");
-        return try HTMLElementImpl.get_offsetParent(instance);
+        return if (comptime @hasDecl(HTMLElementImpl, "get_offsetParent")) try HTMLElementImpl.get_offsetParent(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_offsetParent);
     }
 
     pub fn get_offsetTop(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_offsetTop) @compileError("HTMLElementImpl declares no get_offsetTop: HTMLElement.offsetTop is not implemented");
-        return try HTMLElementImpl.get_offsetTop(instance);
+        return if (comptime @hasDecl(HTMLElementImpl, "get_offsetTop")) try HTMLElementImpl.get_offsetTop(instance) else try @import("dom").direct_getter.value(i32, instance, direct_offsetTop);
     }
 
     pub fn get_offsetLeft(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_offsetLeft) @compileError("HTMLElementImpl declares no get_offsetLeft: HTMLElement.offsetLeft is not implemented");
-        return try HTMLElementImpl.get_offsetLeft(instance);
+        return if (comptime @hasDecl(HTMLElementImpl, "get_offsetLeft")) try HTMLElementImpl.get_offsetLeft(instance) else try @import("dom").direct_getter.value(i32, instance, direct_offsetLeft);
     }
 
     pub fn get_offsetWidth(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_offsetWidth) @compileError("HTMLElementImpl declares no get_offsetWidth: HTMLElement.offsetWidth is not implemented");
-        return try HTMLElementImpl.get_offsetWidth(instance);
+        return if (comptime @hasDecl(HTMLElementImpl, "get_offsetWidth")) try HTMLElementImpl.get_offsetWidth(instance) else try @import("dom").direct_getter.value(i32, instance, direct_offsetWidth);
     }
 
     pub fn get_offsetHeight(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_offsetHeight) @compileError("HTMLElementImpl declares no get_offsetHeight: HTMLElement.offsetHeight is not implemented");
-        return try HTMLElementImpl.get_offsetHeight(instance);
+        return if (comptime @hasDecl(HTMLElementImpl, "get_offsetHeight")) try HTMLElementImpl.get_offsetHeight(instance) else try @import("dom").direct_getter.value(i32, instance, direct_offsetHeight);
     }
 
     pub fn get_editContext(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -1776,7 +1771,13 @@ pub const HTMLElement = struct {
     pub const direct_dir = HTMLElementImpl.direct_dir;
     pub const direct_hidden = HTMLElementImpl.direct_hidden;
     pub const direct_set_hidden = HTMLElementImpl.direct_set_hidden;
+    pub const direct_offsetParent = HTMLElementImpl.direct_offsetParent;
+    pub const direct_offsetTop = HTMLElementImpl.direct_offsetTop;
+    pub const direct_offsetLeft = HTMLElementImpl.direct_offsetLeft;
+    pub const direct_offsetWidth = HTMLElementImpl.direct_offsetWidth;
+    pub const direct_offsetHeight = HTMLElementImpl.direct_offsetHeight;
     pub const direct_tabIndex = mixins.HTMLOrSVGOrMathMLElement.direct_tabIndex;
+    pub const direct_click = HTMLElementImpl.direct_click;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
@@ -1996,11 +1997,11 @@ pub const HTMLElement = struct {
         .get_containerTimingIgnore = true,
         .set_containerTimingIgnore = true,
         .get_scrollParent = @hasDecl(HTMLElementImpl, "get_scrollParent"),
-        .get_offsetParent = @hasDecl(HTMLElementImpl, "get_offsetParent"),
-        .get_offsetTop = @hasDecl(HTMLElementImpl, "get_offsetTop"),
-        .get_offsetLeft = @hasDecl(HTMLElementImpl, "get_offsetLeft"),
-        .get_offsetWidth = @hasDecl(HTMLElementImpl, "get_offsetWidth"),
-        .get_offsetHeight = @hasDecl(HTMLElementImpl, "get_offsetHeight"),
+        .get_offsetParent = true,
+        .get_offsetTop = true,
+        .get_offsetLeft = true,
+        .get_offsetWidth = true,
+        .get_offsetHeight = true,
         .get_editContext = @hasDecl(HTMLElementImpl, "get_editContext"),
         .set_editContext = @hasDecl(HTMLElementImpl, "set_editContext"),
         .get_style = mixins.ElementCSSInlineStyle.implemented.get_style,

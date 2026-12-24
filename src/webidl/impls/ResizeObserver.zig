@@ -260,6 +260,15 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.ResizeO
     getInternal(instance).callback = callback.keepTraced();
 }
 
+/// `new ResizeObserver(callback)`, answered from the call's own words
+/// (engines/v8 direct_members.zig `tryConstruct`): what `call_constructor`
+/// makes for it.
+pub fn direct_constructor(realm: runtime.Context, callback: callbacks.ResizeObserverCallback) error{AskGeneric}!*runtime.Instance {
+    const instance = ResizeObserver.init(realm.allocator, realm) catch return error.AskGeneric;
+    getInternal(instance).callback = callback.keepTraced();
+    return instance;
+}
+
 /// observe(target, options)
 pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, options: webidl.Opt(dictionaries.ResizeObserverOptions)) anyerror!void {
     const internal = getInternal(instance);
@@ -279,7 +288,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
     dom.intersection_targets.noteObserved(target);
     // An observer that could not be kept observes nothing (lane traceerr1).
     keepWhileObserving(instance, internal) catch |err| {
-        _ = internal.observations.orderedRemove(internal.observations.len - 1);
+        endObservation(internal, internal.observations.len - 1);
         holdWhileObserving(instance, internal);
         return err;
     };
@@ -296,17 +305,39 @@ pub fn call_unobserve(instance: *runtime.Instance, target: *runtime.Instance) an
     holdWhileObserving(instance, internal);
 }
 
+// The same as direct members (codegen/direct_members.zig): of an element, and observe() with no options. One that fails has
+// left what it found, and the generic call says why.
+
+pub fn direct_observe(observer: dom.ToWrite(State), target: *dom.NodeBase, _: dom.Omitted) error{AskGeneric}!void {
+    if (target.node_type != dom.NodeBase.ELEMENT_NODE) return error.AskGeneric;
+    call_observe(observer.instance, target.instance(), .notPassed()) catch return error.AskGeneric;
+}
+
+pub fn direct_unobserve(observer: dom.ToWrite(State), target: *dom.NodeBase) error{AskGeneric}!void {
+    if (target.node_type != dom.NodeBase.ELEMENT_NODE) return error.AskGeneric;
+    call_unobserve(observer.instance, target.instance()) catch return error.AskGeneric;
+}
+
+pub fn direct_disconnect(observer: dom.ToWrite(State)) error{AskGeneric}!void {
+    observeNothing(observer.instance, getInternal(observer.instance));
+}
+
 /// Take the observation of `target` off [[observationTargets]]; whether there
 /// was one. What the observer holds while it observes is the caller's
 /// (`holdWhileObserving`).
 fn removeObservation(internal: *InternalState, target: *runtime.Instance) bool {
     for (internal.observations.items(), 0..) |observation, i| {
         if (observation.target.instance == target and observation.target.isLive()) {
-            _ = internal.observations.orderedRemove(i);
+            endObservation(internal, i);
             return true;
         }
     }
     return false;
+}
+
+/// The observation at `i` ends, and its target hears that it does.
+fn endObservation(internal: *InternalState, i: usize) void {
+    dom.intersection_targets.noteUnobserved(internal.observations.orderedRemove(i).target);
 }
 
 /// disconnect(): 1. Clear [[observationTargets]]. 2. Clear [[activeTargets]].
@@ -317,6 +348,7 @@ pub fn call_disconnect(instance: *runtime.Instance) anyerror!void {
 /// The observer observes nothing from now on: no observation, no active or
 /// skipped target, and nothing it held while it observed.
 fn observeNothing(instance: *runtime.Instance, internal: *InternalState) void {
+    for (internal.observations.items()) |observation| dom.intersection_targets.noteUnobserved(observation.target);
     internal.observations.len = 0;
     internal.active.clearRetainingCapacity();
     internal.skipped = false;
@@ -442,9 +474,25 @@ fn runSteps(document: *runtime.Instance) void {
         // 3. Gather active resize observations at depth depth for doc.
         gather(document, allocator, depth);
     }
+    // What a change has to be news to (html.layout_reads.boxesMoved).
+    noteAsked(document, allocator);
     // 16.3. If doc has skipped resize observations, then deliver resize loop
-    // error given doc.
-    if (hasSkipped(document, allocator)) deliverLoopError(document);
+    // error given doc. They wait for the next rendering opportunity, asked for
+    // here, as nothing else need change for them: Blink's LocalFrameView::
+    // NotifyResizeObservers ("Ensure notifications will get delivered in next
+    // cycle"), Gecko's ScheduleResizeObserversNotification after the same
+    // error and WebKit's Document::updateResizeObservations do.
+    if (hasSkipped(document, allocator)) {
+        deliverLoopError(document);
+        dom.update_the_rendering.requestFrame(document);
+    }
+}
+
+/// Every observer of `document` was asked about its targets' boxes as they stand.
+fn noteAsked(document: *runtime.Instance, allocator: std.mem.Allocator) void {
+    const observers = observersOf(document, allocator) orelse return;
+    defer allocator.free(observers);
+    for (observers) |held| if (held.live()) |internal| @import("html").layout_reads.askedOf(internal.observations.items());
 }
 
 /// 3.4.1 Gather active resize observations at depth.
