@@ -95,7 +95,7 @@ test "a change that a live list is not of leaves it as it was found" {
             made = .{};
             try fixture.expectOk(try std.fmt.bufPrint(&source, "(() => {{ list.length; for (let i = 0; i < 10; i++) {{ changes.{s}(i); list.length; }} return 'ok'; }})()", .{change}));
             if (made.lists_filled != 0) std.debug.print("{s} was walked {d} times in ten changes that it is not of: {s}\n", .{ list, made.lists_filled, change });
-        };
+        } else std.debug.print("{s} was walked again in all of the changes together\n", .{list});
         // It is walked again after one that it is of. What it is then is the third test's.
         for (touched) |change| {
             made = .{};
@@ -259,5 +259,45 @@ test "live lists are what a walk in script finds after any changes, in any order
         try fixture.expectOk(play);
         var source: [64]u8 = undefined;
         try fixture.expectOk(try std.fmt.bufPrint(&source, "play({d}, 1500)", .{seed + 1}));
+    }
+}
+
+/// Lists of a page of 100 rows, and the place of the first element of each among the elements below its root.
+const firsts = [_]struct { []const u8, u64 }{
+    .{ "document.getElementsByTagName('p')", 5 },
+    .{ "document.getElementsByTagName('html')", 1 },
+    .{ "document.getElementsByTagName('*')", 1 },
+    .{ "document.getElementsByTagNameNS('*', 'b')", 7 },
+    .{ "document.getElementsByClassName('k')", 5 },
+    .{ "document.images", 8 },
+    .{ "document.links", 6 },
+    .{ "document.body.getElementsByTagName('p')", 1 },
+};
+
+test "a live list is walked for as far as script asks" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // html, head, title, body, p, a, b, img, ...
+    try fixture.expectOk(
+        \\document.body.innerHTML = '<p class=k><a href=#x><b>1</b></a><img></p>'.repeat(100);
+        \\globalThis.extra = document.createElement('i'); globalThis.all = document.querySelectorAll('*').length;
+        \\all === 404 ? 'ok' : 'another page: ' + all
+    );
+    var source: [512]u8 = undefined;
+    for (firsts) |first| {
+        const list, const place = first;
+        errdefer std.debug.print("{s}\n", .{list});
+        var made: dom.work_counts.Counts = .{};
+        const counting = dom.work_counts.overrideForTest(&made);
+        defer counting.restore();
+        // An element comes, so what the list had is nothing to it.
+        try fixture.expectOk(try std.fmt.bufPrint(&source, "globalThis.list = {s}; document.body.append(extra); list[0].nodeType === 1 && list.item(0) === list[0] ? 'ok' : 'no'", .{list}));
+        try testing.expectEqual(place, made.list_elements);
+        // One after another: no element is come to twice, whatever is asked in between.
+        try fixture.expectOk("(() => { extra.remove(); let k = 0; while (list[k]) k++; return list.length === k && list[k] === undefined && list[0] && [...list].length === k ? 'ok' : 'no'; })()");
+        try testing.expect(made.list_elements <= place + 404);
+        made = .{};
+        try fixture.expectOk("extra.isConnected ? extra.remove() : document.body.append(extra); [...list].length === list.length ? 'ok' : 'no'");
+        try testing.expect(made.list_elements <= 405);
     }
 }

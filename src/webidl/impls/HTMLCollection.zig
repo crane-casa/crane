@@ -17,7 +17,8 @@ const name_answers = dom.name_answers;
 const NodeBase = dom.NodeBase;
 const Link = live_collections.Link;
 const KeptName = kept_lists.KeptName;
-const debug_checks = @import("builtin").mode == .debug;
+const builtin = @import("builtin");
+const debug_checks = builtin.mode == .debug;
 
 pub const State = interfaces.HTMLCollection.State;
 const Own = runtime.OwnState(State, InternalState);
@@ -313,6 +314,11 @@ const Taken = struct {
     waiting: usize = 0,
     failed: bool = false,
 
+    /// The walk came to one more element, for a test's counts.
+    inline fn came(_: *const Taken) void {
+        if (comptime builtin.is_test) dom.work_counts.add(.list_elements);
+    }
+
     inline fn take(self: *Taken, node: *NodeBase) bool {
         self.batch[self.waiting] = .to(node.instance());
         self.waiting += 1;
@@ -355,6 +361,7 @@ fn fill(internal: *InternalState, node: *NodeBase) bool {
             taken: *Taken,
 
             pub inline fn visit(self: *const @This(), one: *NodeBase) bool {
+                self.taken.came();
                 return self.taken.take(one);
             }
         }{ .taken = &taken }),
@@ -392,6 +399,7 @@ fn takeNamed(taken: *Taken, node: *NodeBase, filter: anytype) void {
         taken: *Taken,
 
         pub inline fn visit(self: *@This(), one: *NodeBase) bool {
+            self.taken.came();
             return if (self.judged.passes(self.reader.viewOf(one).name)) self.taken.take(one) else true;
         }
     };
@@ -445,6 +453,7 @@ fn takeClasses(taken: *Taken, node: *NodeBase, names: []const u8) void {
         taken: *Taken,
 
         pub inline fn visit(self: *@This(), one: *NodeBase) bool {
+            self.taken.came();
             // Most elements have no class, and are asked nothing more.
             if (self.reader.classIdOf(one) == .empty) return true;
             return if (self.wanted.matches(self.reader.viewOf(one))) self.taken.take(one) else true;
@@ -467,6 +476,7 @@ fn takeOfDocument(taken: *Taken, node: *NodeBase, filter: live_collections.Docum
         taken: *Taken,
 
         pub inline fn visit(self: *@This(), one: *NodeBase) bool {
+            self.taken.came();
             const data = self.reader.viewOf(one);
             if (!self.judged.passes(data.name)) return true;
             // HTML's link and anchor filters ask for PRESENCE, including an empty
