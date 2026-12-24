@@ -2147,7 +2147,7 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
     // isActivationEvent - "event is a MouseEvent object and
     // event's type attribute is click"; the behaviours are the element
     // types' own (dom.activation).
-    const is_activation_event = std.mem.eql(u8, event_type, "click") and event.stateAs(interfaces.MouseEvent.State) != null;
+    const is_activation_event = type_key.isOneOf(&.{"click"}) and event.stateAs(interfaces.MouseEvent.State) != null;
     const built = try dom_module.event_path.build(state, dispatch_path, target, .{
         .event_type = event_type,
         .composed = interfaces.Event.get_composed(event) catch false,

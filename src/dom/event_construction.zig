@@ -319,13 +319,27 @@ pub fn placeMouseEvent(own: anytype, client_x: i32, client_y: i32, view: ?*runti
     own.clientY = client_y;
     own.x = @floatFromInt(client_x);
     own.y = @floatFromInt(client_y);
-    own.pageX = own.x;
-    own.pageY = own.y;
-    if (view) |window| if (window.stateAs(interfaces.Window.State) != null) {
-        own.pageX += interfaces.Window.get_scrollX(window) catch 0;
-        own.pageY += interfaces.Window.get_scrollY(window) catch 0;
-    };
+    const scrolled = scrollOf(view);
+    own.pageX = own.x + scrolled[0];
+    own.pageY = own.y + scrolled[1];
     relateMouseEventToPage(own);
+}
+
+/// `placeMouseEvent` at the origin of the viewport, for an event whose coordinates are all still 0, as its State is made: a
+/// synthetic click's. Only on a page that is scrolled is there one to write.
+pub inline fn placeMouseEventAtOrigin(own: anytype, view: ?*runtime.Instance) void {
+    const scrolled = scrollOf(view);
+    if (scrolled[0] == 0 and scrolled[1] == 0) return;
+    own.pageX = scrolled[0];
+    own.pageY = scrolled[1];
+    relateMouseEventToPage(own);
+}
+
+/// How far the page that `view` shows is scrolled: nowhere without a Window.
+fn scrollOf(view: ?*runtime.Instance) [2]f64 {
+    const window = view orelse return .{ 0, 0 };
+    if (window.stateAs(interfaces.Window.State) == null) return .{ 0, 0 };
+    return @import("window_globals.zig").scrollPosition(window);
 }
 
 /// offsetX, offsetY, layerX and layerY for an event with no target that has a box.
