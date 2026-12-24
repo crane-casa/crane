@@ -5691,9 +5691,12 @@ noinline fn carryCustoms(res: *Resolution, element: *runtime.Instance, node: *No
     var names: std.ArrayList(u32) = .empty;
     defer names.deinit(lists);
     css.custom_reads.differing(lists, old.style.custom, style.custom, &names) catch return false;
-    // Another record of the same values.
+    // Another record of the same values. The styles below have them in the old one, which is
+    // the element's again if it stands over the parent's values of now as it did over the
+    // ones before: a value that the element declares may have been its parent's then, and
+    // no value of the element's own in that record.
     if (names.items.len == 0) {
-        style.takeSameCustom(old.style.custom);
+        if (old.style.custom) |record| if (style.custom) |now| if (record.declaresAll(now)) style.takeSameCustom(record);
         return true;
     }
     if (containersAskFor(res.active, names.items)) return false;

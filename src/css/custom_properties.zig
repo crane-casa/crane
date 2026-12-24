@@ -584,6 +584,18 @@ pub const CustomProperties = struct {
         self.allocator.destroy(self);
     }
 
+    /// Whether every name among `other`'s own entries is among this one's. Of two records
+    /// that answer each name alike this one can then stand where `other` does, over the
+    /// same parent's: what it does not say itself `other` does not either, and has from
+    /// the parent. (Whoever writes a parent's new value into a record, custom_carry.zig,
+    /// takes what is under its entries for the parent's.)
+    pub fn declaresAll(self: *const CustomProperties, other: *const CustomProperties) bool {
+        if (self == other) return true;
+        if (self.entries.len < other.entries.len) return false;
+        for (other.entries) |*entry| if (self.find(entry.name.bytes, entry.name.hash) == null) return false;
+        return true;
+    }
+
     pub const Lookup = union(enum) {
         /// No record in the chain sets the name: its initial value, the
         /// guaranteed-invalid value.
