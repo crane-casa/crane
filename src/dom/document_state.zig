@@ -214,6 +214,17 @@ pub const ParsedBaseUrl = struct {
     }
 };
 
+/// The slots that the children a document hands out as the same objects hang from on its wrapper, and a shadow root's list of style
+/// sheets on that one's (`KeptChild.handOut`, and `endHandOut` in the owner's teardown).
+pub const kept_slots = struct {
+    const Slot = @import("engine").TracedSlot;
+
+    pub const style_sheets: Slot = .{ .name = "styleSheets" };
+    pub const selection: Slot = .{ .name = "selection" };
+    pub const fonts: Slot = .{ .name = "fonts" };
+    pub const sequential_start: Slot = .{ .name = "sequentialFocusStart" };
+};
+
 pub const InternalState = struct {
     /// Kept by value in the Document's own State (runtime.OwnState, the
     /// State's `_embedded`; `Registry`): a Document and its state are one
@@ -590,12 +601,6 @@ pub const InternalState = struct {
     /// Spec: https://drafts.csswg.org/css-font-loading/#dom-fontfacesource-fonts
     fonts_kept: KeptChild = .{},
 
-    /// The HTMLAllCollection ([SameObject]; its [[IsHTMLDDA]] slot makes it
-    /// undetectable) and its wrapper, for as long as this document lives:
-    /// see `KeptChild`, the one pointer to it (`get()`).
-    /// Spec: https://html.spec.whatwg.org/multipage/dom.html#dom-document-all
-    all_collection_kept: KeptChild = .{},
-
     /// The default view (window) associated with this document.
     /// This is the Window whose document is this Document.
     /// Set via setDefaultView() when the document is associated with a window.
@@ -713,6 +718,14 @@ pub const InternalState = struct {
         };
     }
 
+    /// `owner`, whose state this is, is going (`deinit` is next): the edges to the children it handed out end (`KeptChild.endHandOut`).
+    pub fn endHandOuts(self: *InternalState, owner: *runtime.Instance) void {
+        self.style_sheets_kept.endHandOut(owner, kept_slots.style_sheets);
+        self.selection_kept.endHandOut(owner, kept_slots.selection);
+        self.fonts_kept.endHandOut(owner, kept_slots.fonts);
+        if (self.rare) |rare| rare.sequential_start.endHandOut(owner, kept_slots.sequential_start);
+    }
+
     pub fn deinit(self: *InternalState) void {
         const interaction = self.interaction_state;
         const permissions = if (interaction) |shared| shared.permissions_policy else null;
@@ -828,7 +841,6 @@ pub const InternalState = struct {
 
         // The objects this document handed out as the same object for its
         // whole life: each is severed from it here (see `KeptChild`).
-        if (self.all_collection_kept.get()) |all| self.all_collection_kept.releaseOwned(all);
         if (self.fonts_kept.get()) |fonts_inst| self.fonts_kept.releaseOwned(fonts_inst);
         if (self.selection_kept.get()) |sel| self.selection_kept.releaseOwned(sel);
         if (self.style_sheets_kept.get()) |ss| self.style_sheets_kept.releaseOwned(ss);

@@ -462,7 +462,7 @@ pub fn focusingSteps(subject: *Instance) void {
     // Popover focusing steps 1–6; focusingSteps checks allow-focus itself.
     // TODO(dialog/CloseWatcher row after row 61): dialog focusing delegate.
     const control = if (forms.hasAttribute(subject, "autofocus")) subject else focus.autofocusDelegate(subject, .other) orelse return;
-    focus.focusingSteps(control, null, .other);
+    focus.focusInView(control, null, .other);
     // TODO(autofocus owner, row55 Q1 / row61 Q10): steps 7–10 require
     // the general autofocus queue and processed flag.
 }

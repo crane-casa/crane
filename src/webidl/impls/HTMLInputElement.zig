@@ -2443,10 +2443,11 @@ pub fn get_capture(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return reflection.get(runtime.DOMString, instance, .{ .name = "capture" });
 }
 
-/// Getter for webkitdirectory
+/// File and Directory Entries API 5: "The webkitdirectory IDL attribute must
+/// reflect the content attribute", which says that a file chooser picks a
+/// directory (html file_selection.zig).
 pub fn get_webkitdirectory(instance: *runtime.Instance) anyerror!bool {
-    _ = instance;
-    return error.NotImplemented;
+    return reflection.get(bool, instance, .{ .name = "webkitdirectory" });
 }
 
 /// Getter for webkitEntries
@@ -2489,11 +2490,9 @@ pub fn set_capture(instance: *runtime.Instance, value: runtime.DOMString) anyerr
     try reflection.set(runtime.DOMString, instance, .{ .name = "capture" }, value);
 }
 
-/// Setter for webkitdirectory
+/// Setter for webkitdirectory: see its getter.
 pub fn set_webkitdirectory(instance: *runtime.Instance, value: bool) anyerror!void {
-    _ = instance;
-    _ = value;
-    return error.NotImplemented;
+    return reflection.set(bool, instance, .{ .name = "webkitdirectory" }, value);
 }
 
 /// Operation: showPicker
@@ -2563,8 +2562,7 @@ pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
 
 /// Operation: reportValidity
 pub fn call_reportValidity(instance: *runtime.Instance) anyerror!bool {
-    // HTML reportValidity steps 1–2; a headless host has no validation UI.
-    return forms.checkValidity(instance, try get_willValidate(instance), constraintFlags(instance));
+    return forms.reportValidity(instance, try get_willValidate(instance), constraintFlags(instance));
 }
 
 // ============================================================================
@@ -2581,13 +2579,14 @@ fn selectionchangeScheduled(instance: *runtime.Instance) ?*bool {
     return &(internal.restOf() catch return null).selectionchange_scheduled;
 }
 
-/// "Set the selection range": changes queue selectionchange and select.
+/// "Set the selection range": changes queue select and selectionchange, in the
+/// order in which Chrome 160 and Firefox 162 fire them (no text orders the two).
 fn setSelectionRange(instance: *runtime.Instance, start: ?u32, end: ?u32, direction: ?[]const u8) void {
     const internal = getInternal(instance) orelse return;
     const length = relevantValueLength(instance);
     if (internal.selection.setRange(start, end, direction, length)) {
-        dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
         form_associated.queueSelectEvent(instance, &pendingSelectTasks);
+        dom.selection.scheduleTextControlSelectionchange(instance, &selectionchangeScheduled) catch {};
     }
 }
 

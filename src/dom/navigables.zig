@@ -1189,7 +1189,7 @@ pub fn containerLoadEventSteps(container: *runtime.Instance, integration: *IFram
 
 /// DOM "fire an event" named `event_type` at `target`: an Event made in its
 /// relevant realm, not bubbling, not cancelable, trusted.
-pub fn fireSimpleEvent(target: *runtime.Instance, event_type: []const u8) void {
+pub fn fireSimpleEvent(target: *runtime.Instance, comptime event_type: []const u8) void {
     _ = fire_event.fire(target, event_type, .{}) catch {};
 }
 

@@ -120,7 +120,7 @@ pub fn expectedSanitizer(library: []const u8, as_shipped: bool) ?std.zig.Sanitiz
 /// `RunnerModes.linkTimeOptimization`) gets there - or null: not at all. A
 /// list of the targets it works on: any other gets none until it is tried.
 ///
-/// - x86_64 Linux: as one program.
+/// - x86_64 Linux: as one program, by a step of its own (`optimizeAtLink`).
 /// - arm64 Linux: null. LLVM's loop vectorizer stops the toolchain on an
 ///   assertion of its own while it optimizes the linked program (LLVM 22,
 ///   llvm/lib/Transforms/Vectorize/LoopVectorize.cpp, computeBestVF: "VPlan
@@ -138,6 +138,64 @@ pub fn linkTimeOptimization(target: std.Target) ?std.zig.LtoMode {
         .x86_64 => .full,
         else => null,
     };
+}
+
+/// How many parts `optimizeAtLink` makes a program's machine code in. Eight is
+/// measured on the release crane (GitHub #805): four held 19.2 GB at their most
+/// where eight held 17.3, took no less time, and gave a program of the same
+/// speed.
+pub const link_time_parts = 8;
+
+/// A program `optimizeAtLink` optimizes.
+pub const LinkedCode = struct {
+    name: []const u8,
+    target: std.Target,
+    /// Its LLVM code: the engine adapter's own C++, and Crane's Zig as the
+    /// compiler's -O3 leaves it for a link (`lto`).
+    code: []const std.Build.LazyPath,
+    /// Every archive of machine code it is linked with. What they use of the
+    /// code, or define as well (a function of a C++ header), stays a symbol the
+    /// link can choose between; all the rest becomes private to the program, as
+    /// in any link of an executable. An archive left out here fails the link:
+    /// its copy of a header's function is taken, and the program's own, private
+    /// by then, is thrown away under the code that calls it ("relocation refers
+    /// to a symbol in a discarded section").
+    archives: []const std.Build.LazyPath,
+};
+
+/// The machine code of a program optimized as a whole (`linkTimeOptimization`),
+/// in `link_time_parts` objects, each made by a thread of its own (GitHub
+/// #805). It is the optimization a compile step's `lto` asks of the linker, the
+/// same passes over the same code; the build system has no word for the
+/// linker's `--lto-partitions`, and without it one thread makes the machine
+/// code. `--disable-verify` leaves out LLVM's check of itself, that the code
+/// between its passes is well formed (half a minute here): nothing in the
+/// program goes with it.
+///
+/// The step is a link of the executable that lacks its libraries: only the
+/// objects it makes on the way are kept, and the program's own link takes them
+/// with everything else.
+pub fn optimizeAtLink(b: *std.Build, linked: LinkedCode) []const std.Build.LazyPath {
+    const run = std.Build.Step.Run.create(b, b.fmt("optimize {s} as one program", .{linked.name}));
+    run.addFileArg(.zig_exe);
+    run.addArgs(&.{ "ld.lld", "--lto-O3", "-O3", "--disable-verify" });
+    run.addArg(b.fmt("--lto-partitions={d}", .{link_time_parts}));
+    // What the compiler itself tells the linker about the target.
+    if (linked.target.cpu.arch == .x86_64) run.addArgs(&.{ "-mllvm", "-float-abi=hard" });
+    run.addArgs(&.{ "--entry=main", "--unresolved-symbols=ignore-all", "-o", "/dev/null" });
+    // The linker writes one object a part: "<name>.o", "<name>.o1", "<name>.o2".
+    const first = run.addPrefixedOutputFileArg("--lto-obj-path=", b.fmt("{s}.o", .{linked.name}));
+    for (linked.code) |file| run.addFileArg(file);
+    for (linked.archives) |file| run.addFileArg(file);
+
+    const objects = b.allocator.alloc(std.Build.LazyPath, link_time_parts) catch @panic("OOM");
+    // Each under a name that says what it is.
+    const named = b.addWriteFiles();
+    for (objects, 0..) |*object, part| {
+        const written = if (part == 0) first else first.dirname().path(b, b.fmt("{s}.o{d}", .{ linked.name, part }));
+        object.* = named.addCopyFile(written, b.fmt("{s}-{d}.o", .{ linked.name, part }));
+    }
+    return objects;
 }
 
 /// Whether an unoptimized program for `target` is compiled with a section for

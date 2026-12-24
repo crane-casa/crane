@@ -397,7 +397,7 @@ pub const SVGFESpotLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_x(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_x(instance);
-        try @import("dom").same_object_cache.made(instance, value, "x", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "x", .per_miss);
         state.own.cached_x = value;
         state.own.cached_x_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -415,7 +415,7 @@ pub const SVGFESpotLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_y(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_y(instance);
-        try @import("dom").same_object_cache.made(instance, value, "y", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "y", .per_miss);
         state.own.cached_y = value;
         state.own.cached_y_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -433,7 +433,7 @@ pub const SVGFESpotLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_z(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_z(instance);
-        try @import("dom").same_object_cache.made(instance, value, "z", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "z", .per_miss);
         state.own.cached_z = value;
         state.own.cached_z_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -451,7 +451,7 @@ pub const SVGFESpotLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_pointsAtX(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_pointsAtX(instance);
-        try @import("dom").same_object_cache.made(instance, value, "pointsAtX", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "pointsAtX", .per_miss);
         state.own.cached_pointsAtX = value;
         state.own.cached_pointsAtX_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -469,7 +469,7 @@ pub const SVGFESpotLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_pointsAtY(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_pointsAtY(instance);
-        try @import("dom").same_object_cache.made(instance, value, "pointsAtY", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "pointsAtY", .per_miss);
         state.own.cached_pointsAtY = value;
         state.own.cached_pointsAtY_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -487,7 +487,7 @@ pub const SVGFESpotLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_pointsAtZ(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_pointsAtZ(instance);
-        try @import("dom").same_object_cache.made(instance, value, "pointsAtZ", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "pointsAtZ", .per_miss);
         state.own.cached_pointsAtZ = value;
         state.own.cached_pointsAtZ_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -505,7 +505,7 @@ pub const SVGFESpotLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_specularExponent(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_specularExponent(instance);
-        try @import("dom").same_object_cache.made(instance, value, "specularExponent", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "specularExponent", .per_miss);
         state.own.cached_specularExponent = value;
         state.own.cached_specularExponent_generation = runtime.SlabAllocator.generationOf(value);
         return value;
@@ -523,7 +523,7 @@ pub const SVGFESpotLightElement = struct {
         // [SameObject] - Return cached instance
         if (kept_limitingConeAngle(state)) |cached| return cached;
         const value = try SVGFESpotLightElementImpl.get_limitingConeAngle(instance);
-        try @import("dom").same_object_cache.made(instance, value, "limitingConeAngle", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "limitingConeAngle", .per_miss);
         state.own.cached_limitingConeAngle = value;
         state.own.cached_limitingConeAngle_generation = runtime.SlabAllocator.generationOf(value);
         return value;

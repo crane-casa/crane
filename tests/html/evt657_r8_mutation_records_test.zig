@@ -10,9 +10,11 @@
 //! its nodes are held in place, and the notify step allocates nothing for the
 //! few observers a page has.
 //!
-//! - The count: observed changes, each delivered before the next, allocate
-//!   what the same changes allocate with nobody observing, and a block now and
-//!   then for many (a slab of objects, a chunk of wrapper cells).
+//! - The count: observed changes, each delivered before the next, ask for no
+//!   block that the same changes do not ask for with nobody observing. A block
+//!   now and then for many (a span of the heap's, a chunk of the wrappers'
+//!   records) is none of a record's: blocks are counted by their size, and one
+//!   that belonged to a record would be asked for at every delivery.
 //! - What a record says stays, whatever becomes of the attribute, its value
 //!   and its element after it: names known and unknown to the engine, a
 //!   namespace, an empty and a missing old value, a text's old data.
@@ -25,7 +27,7 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
 const Browser = @import("browser").Browser;
-const AgentThreadFailures = @import("agent_thread_failures.zig").AgentThreadFailures;
+const AgentThreadOnly = @import("agent_thread_failures.zig").AgentThreadOnly;
 const h = @import("refcount_holders_helpers.zig");
 
 /// `source`'s completion value in the page, as a string, checked.
@@ -47,33 +49,69 @@ fn expectAnswer(realm: runtime.Context, source: []const u8, expected: []const u8
 // The count
 // ----------------------------------------------------------------------------
 
-const Counted = struct {
-    memory: *AgentThreadFailures,
-    browser: *Browser,
+/// An allocator that counts, by their sizes, the blocks it is asked for.
+const Sizes = struct {
+    parent: std.mem.Allocator,
+    counts: Counts = @splat(0),
 
-    /// The allocations the Browser's general memory made on this thread
-    /// while `source` ran, its microtask checkpoint included.
-    fn allocations(self: Counted, source: []const u8) !usize {
-        const page = self.browser.current_context orelse return error.NoPage;
-        const before = self.memory.failing.allocations;
-        try page.runScript(source);
-        return self.memory.failing.allocations - before;
+    /// The last place is for every larger one.
+    const Counts = [4097]i32;
+
+    fn allocator(self: *Sizes) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
     }
 
-    /// The allocations of 200 more changes: a long run less a short one, each
-    /// run once before so that what a first one makes is made.
-    fn ofTwoHundred(self: Counted, long: []const u8, short: []const u8) !isize {
-        _ = try self.allocations(long);
-        _ = try self.allocations(short);
-        const all: isize = @intCast(try self.allocations(long));
-        return all - @as(isize, @intCast(try self.allocations(short)));
+    fn alloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, ret: usize) ?[*]u8 {
+        const self: *Sizes = @ptrCast(@alignCast(ctx));
+        self.counts[@min(len, self.counts.len - 1)] += 1;
+        return self.parent.rawAlloc(len, alignment, ret);
+    }
+
+    fn resize(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret: usize) bool {
+        const self: *Sizes = @ptrCast(@alignCast(ctx));
+        return self.parent.rawResize(memory, alignment, new_len, ret);
+    }
+
+    fn remap(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret: usize) ?[*]u8 {
+        const self: *Sizes = @ptrCast(@alignCast(ctx));
+        return self.parent.rawRemap(memory, alignment, new_len, ret);
+    }
+
+    fn free(ctx: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret: usize) void {
+        const self: *Sizes = @ptrCast(@alignCast(ctx));
+        self.parent.rawFree(memory, alignment, ret);
+    }
+};
+
+const Counted = struct {
+    sizes: *Sizes,
+    browser: *Browser,
+
+    /// The blocks that the Browser's general memory was asked for on this
+    /// thread while `source` ran, its microtask checkpoint included.
+    fn blocks(self: Counted, source: []const u8) !Sizes.Counts {
+        const page = self.browser.current_context orelse return error.NoPage;
+        self.sizes.counts = @splat(0);
+        try page.runScript(source);
+        return self.sizes.counts;
+    }
+
+    /// The blocks of 200 more changes: a long run less a short one, each run
+    /// once before so that what a first one makes is made.
+    fn ofTwoHundred(self: Counted, long: []const u8, short: []const u8) !Sizes.Counts {
+        _ = try self.blocks(long);
+        _ = try self.blocks(short);
+        var more = try self.blocks(long);
+        for (&more, try self.blocks(short)) |*count, fewer| count.* -= fewer;
+        return more;
     }
 };
 
 fn deliveriesAllocateNothing() !void {
     var debug: @import("root").poisoning.DebugAllocator(.{ .stack_trace_frames = 0 }) = .init;
     defer testing.expect(debug.deinit() == .ok) catch @panic("leak");
-    var memory: AgentThreadFailures = .init(debug.allocator(), .{});
+    var sizes: Sizes = .{ .parent = debug.allocator() };
+    var memory: AgentThreadOnly = .init(sizes.allocator(), debug.allocator());
     const browser = try Browser.init(memory.allocator(), .{ .snapshot_path = "", .general_memory = .host });
     defer browser.deinit();
     try browser.navigateWithOptions("https://evt657.test/page.html", .window, .{ .skip_load = true });
@@ -103,7 +141,7 @@ fn deliveriesAllocateNothing() !void {
         \\};
         \\globalThis.unheard = (n, step) => { for (let i = 0; i < n; i++) step(i); };
     );
-    const counted: Counted = .{ .memory = &memory, .browser = browser };
+    const counted: Counted = .{ .sizes = &sizes, .browser = browser };
     // A change that an observer hears is the generic member's, whose arguments take a block; the binding's direct writer, which
     // makes the change nobody hears, takes none (GitHub #653). The two are compared as the generic member makes them.
     const generic = dom.node_steps.overrideDirectForTest(false);
@@ -118,12 +156,12 @@ fn deliveriesAllocateNothing() !void {
     }) |case| {
         const alone = try counted.ofTwoHundred("unheard(300, " ++ case[1] ++ ")", "unheard(100, " ++ case[1] ++ ")");
         const observed = try counted.ofTwoHundred("heard(300, " ++ case[1] ++ ", " ++ case[2] ++ ")", "heard(100, " ++ case[1] ++ ", " ++ case[2] ++ ")");
-        // Blocks many records share are left: a slab of objects, a chunk of
-        // wrapper cells.
-        if (observed - alone >= 20) {
-            std.debug.print("200 deliveries of {s} made {d} allocations, the changes alone {d}\n", .{ case[0], observed, alone });
+        // A block of a record's, of its name's or of its delivery's is asked for 200 times more; what many share, seldom,
+        // whether a collection came before either run or not.
+        for (observed, alone, 0..) |heard, unheard, size| if (heard - unheard >= 100) {
+            std.debug.print("200 deliveries of {s} ask for {d} blocks of {d} bytes, the changes alone for {d}\n", .{ case[0], heard, size, unheard });
             wrong += 1;
-        }
+        };
     }
     const realm = browser.getRealm() orelse return error.NoRealm;
     try expectAnswer(realm, "String(delivered)", "4000");

@@ -670,6 +670,9 @@ pub fn createObservableArray(_: Context, _: engine.ObservableArrayOptions) Error
 pub fn observableArrayItems(_: JSValue, _: std.mem.Allocator, _: *std.ArrayList(*Instance)) Error!void {
     return error.NotSupported;
 }
+pub fn assignObservableArray(_: JSValue, _: Context, _: JSValue) Error!void {
+    return error.NotSupported;
+}
 pub fn replaceObservableArrayItems(_: JSValue, _: []const JSValue) Error!void {
     return error.NotSupported;
 }
@@ -685,6 +688,9 @@ pub fn createSimpleException(_: Context, _: engine.SimpleExceptionKind, _: []con
     return error.NotSupported;
 }
 pub fn createDOMException(_: Context, _: []const u8, _: []const u8) Error!Owned {
+    return error.NotSupported;
+}
+pub fn newDOMException(_: Context, _: []const u8, _: []const u8) Error!*Instance {
     return error.NotSupported;
 }
 
@@ -870,6 +876,10 @@ pub fn traceChildFromWrappers(_: *Instance, _: *Instance, _: engine.TracedSlot) 
 /// No traced values kept (the protocol's contract): the slot reads empty.
 /// Nothing to record, so nothing can fail (engine.traceValueChecked).
 pub fn traceValueChecked(_: *Instance, _: JSValue, _: engine.TracedSlot) Error!void {}
+/// None is kept in a place of a wrapper's.
+pub fn valueInPlace(_: *Instance, _: u8) ?Owned {
+    return null;
+}
 pub fn tracedValue(_: *Instance, _: engine.TracedSlot) ?Owned {
     return null;
 }

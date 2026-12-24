@@ -865,7 +865,7 @@ fn selectSequentialStart(document: *runtime.Instance, element: *runtime.Instance
     };
     // Out of memory for its edge, likewise (lane traceerr1): the range stays
     // the document's, unwrapped, and the next start draws the edge again.
-    rare.sequential_start.handOut(document, range, .{ .name = "sequentialFocusStart" }) catch return;
+    rare.sequential_start.handOut(document, range, document_state.kept_slots.sequential_start) catch return;
     interfaces.Range.call_selectNodeContents(range, element) catch {};
     rare.sequential_start_unset = false;
 }
@@ -1026,6 +1026,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         }
         // Off the module loaders' walk before the deinit disposes the loader.
         document_state.ModuleLoaderDocuments.remove(instance);
+        internal.endHandOuts(instance);
         internal.deinit();
     }
     Registry.remove(instance);
@@ -2091,18 +2092,12 @@ pub fn get_applets(instance: *runtime.Instance) anyerror!*runtime.Instance {
 pub fn get_all(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
 
-    // One HTMLAllCollection for the document's whole life ([SameObject]),
-    // made on first use: "an HTMLAllCollection rooted at the Document node,
-    // whose filter matches all elements" (HTML 16.3.3). The HTMLAllCollection
+    // "An HTMLAllCollection rooted at the Document node, whose filter matches
+    // all elements" (HTML 16.3.3), made on first use; the generated
+    // [SameObject] cache keeps it. The HTMLAllCollection
     // template is marked undetectable by the V8Interface binding code (see
     // interface.zig HTMLAllCollection handling).
-    const all = internal.all_collection_kept.get() orelse blk: {
-        const made = try interfaces.HTMLAllCollection.initWith(internal.allocator, instance.ctx, .{ .all_root = instance });
-        internal.all_collection_kept.made(made);
-        break :blk made;
-    };
-    try internal.all_collection_kept.handOut(instance, all, .{ .name = "all" });
-    return all;
+    return interfaces.HTMLAllCollection.initWith(internal.allocator, instance.ctx, .{ .all_root = instance });
 }
 
 /// CSSOM View 4.1: the scrollingElement attribute's getter steps.
@@ -2846,10 +2841,13 @@ fn globalOfRealm(realm: runtime.Context) ?*runtime.Instance {
     return @ptrCast(@alignCast(engine_realm.global_object orelse return null));
 }
 
-/// Operation: exitPictureInPicture
-pub fn call_exitPictureInPicture(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+/// Picture-in-Picture 4.2: "run the exit Picture-in-Picture algorithm", whose
+/// step 1 is "If pictureInPictureElement is null, throw a InvalidStateError and
+/// abort these steps" (the binding rejects the promise with it). It is null in
+/// every document: no request is granted
+/// (HTMLVideoElement.requestPictureInPicture).
+pub fn call_exitPictureInPicture(_: *runtime.Instance) anyerror!runtime.JSValue {
+    return error.InvalidStateError;
 }
 
 /// Operation: elementFromPoint (CSSOM View 5): "1. If either argument is
@@ -4434,7 +4432,7 @@ pub fn call_getSelection(instance: *runtime.Instance) anyerror!?*runtime.Instanc
     };
     // It is this document's for the document's whole life, whatever script
     // keeps of it (`KeptChild`).
-    try internal.selection_kept.handOut(instance, selection, .{ .name = "selection" });
+    try internal.selection_kept.handOut(instance, selection, document_state.kept_slots.selection);
     @import("dom").selection.bindDocument(selection, instance);
     return selection;
 }
@@ -6439,6 +6437,8 @@ fn completeLoading(document: *runtime.Instance) void {
     updateReadiness(document, ._complete_);
     // Steps 9.2-9.3: no browsing context, nothing more.
     const window = (get_defaultView(document) catch null) orelse return;
+    // What its fragment names may have moved since the parser ended.
+    @import("dom").fragment_scroll.loaded(document);
     // Step 9.4: the load event start time.
     @import("dom").performance_timeline.recordLoadTiming(document.ctx, .load_event_start);
     // Step 9.5: "Fire an event named load at window, with legacy target

@@ -35,6 +35,9 @@ const big_rule_script =
     \\globalThis.cprop1BigRule = ':root, :where(:root *) { ' + decls.join('; ') + ' }';
 ;
 
+// Rows that each run the cascade have a declaration that is important in their style attribute: what others declare is computed over
+// the style that the rules make, which the rows share (GitHub #1084).
+
 fn manyRowsResolveOnce() !void {
     const page = try helpers.Page.open();
     defer page.close();
@@ -45,7 +48,7 @@ fn manyRowsResolveOnce() !void {
         \\const list = document.getElementById('list');
         \\for (let i = 0; i < 200; i++) {
         \\  const e = document.createElement('div');
-        \\  e.setAttribute('style', 'margin-left: ' + i + 'px');
+        \\  e.setAttribute('style', 'margin-left: ' + i + 'px !important');
         \\  list.append(e);
         \\}
         \\const got = [...list.children].map((e) => getComputedStyle(e).paddingLeft + '|' + getComputedStyle(e).getPropertyValue('--v71') + '|' + getComputedStyle(e).marginLeft);
@@ -151,7 +154,7 @@ fn ruleRewriteInPlace() !void {
     defer page.close();
     // A CSSOM write to the rule rewrites its block at the same address; the
     // rules epoch it moves clears the store before any lookup.
-    try rowsPage(page, ".row { --w: 3px; --x: calc(var(--w) + 1px); padding-left: var(--x); }", 20, "style=margin-left: Npx");
+    try rowsPage(page, ".row { --w: 3px; --x: calc(var(--w) + 1px); padding-left: var(--x); }", 20, "style=margin-left: Npx !important");
     try page.run(
         \\const rows = [...document.getElementById('list').children];
         \\const pads = () => rows.map((e) => getComputedStyle(e).getPropertyValue('--x')).join();
@@ -175,7 +178,7 @@ fn nonInheritedInherit() !void {
     // record: a hit records that read too, so a change of the parent's value
     // reaches every row.
     try page.run("CSS.registerProperty({ name: '--n', syntax: '*', inherits: false, initialValue: 'init' });");
-    try rowsPage(page, "#list { --n: P; } .row { --n: inherit; --m: 1; }", 10, "style=margin-left: Npx");
+    try rowsPage(page, "#list { --n: P; } .row { --n: inherit; --m: 1; }", 10, "style=margin-left: Npx !important");
     try page.run(
         \\const list = document.getElementById('list');
         \\const rows = [...list.children];

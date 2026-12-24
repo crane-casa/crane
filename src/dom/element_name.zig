@@ -229,6 +229,31 @@ pub const NamedType = enum(u8) {
     }
 };
 
+/// What an element of the name is to the HTML fragment serialization algorithm (HTML 13.3; html/markup.zig), which asks it of each
+/// element it writes and of the parent of a text: worked out where the record is made, so that no text is compared there.
+/// Whatever the prefix, for the algorithm goes by the local name and the namespace.
+pub const Markup = enum(u8) {
+    ordinary,
+    /// It "serializes as void": it has no end tag, and nothing in it is written.
+    empty,
+    /// A text in it is written as it is.
+    raw,
+    /// `raw`, where scripting is enabled for the text.
+    noscript,
+    /// A template: what is written in it is its contents.
+    template,
+
+    const empty_names = [_][]const u8{ "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link", "meta", "param", "source", "track", "wbr" };
+    const raw_names = [_][]const u8{ "style", "script", "xmp", "iframe", "noembed", "noframes", "plaintext" };
+
+    fn of(namespace: Namespace, local_name: []const u8) Markup {
+        if (namespace != .html) return .ordinary;
+        if (Styling.isOneOf(local_name, &empty_names)) return .empty;
+        if (Styling.isOneOf(local_name, &raw_names)) return .raw;
+        return if (std.mem.eql(u8, local_name, "noscript")) .noscript else if (std.mem.eql(u8, local_name, "template")) .template else .ordinary;
+    }
+};
+
 /// Where a name is in the table of names a walk keeps, one of `places`.
 pub const Place = u6;
 pub const places = std.math.maxInt(Place) + 1;
@@ -283,6 +308,8 @@ pub const ElementName = struct {
     styling: Styling = .{},
     /// What it says to the tree scope's maps.
     named_type: NamedType = .other,
+    /// What it says to the serialization of markup.
+    markup: Markup = .ordinary,
     /// Whether an element of this name can be one a form holds, or a form
     /// (dom.form_watch, which asks it of every element that comes to a
     /// watched page or leaves it): a listed element (HTML 4.10.2), an image,
@@ -360,6 +387,7 @@ pub const ElementName = struct {
             .is_static = true,
             .styling = comptime .of(namespaceOf(namespace_uri), local_name),
             .named_type = comptime .of(namespaceOf(namespace_uri), local_name),
+            .markup = comptime .of(namespaceOf(namespace_uri), local_name),
             .of_forms = comptime namespaceOf(namespace_uri) == .html and isFormName(local_name),
             .number = comptime numberOf(namespaceOf(namespace_uri), local_name),
         };
@@ -694,6 +722,7 @@ fn create(allocator: std.mem.Allocator, namespace_uri: ?[]const u8, prefix: ?[]c
         .is_static = false,
         .styling = .of(namespaceOf(own_namespace), local),
         .named_type = .of(namespaceOf(own_namespace), local),
+        .markup = .of(namespaceOf(own_namespace), local),
         .of_forms = namespaceOf(own_namespace) == .html,
         .number = number,
     };

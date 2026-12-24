@@ -27,7 +27,6 @@ const Allocator = std.mem.Allocator;
 const tokenizer_mod = @import("tokenizer.zig");
 const Tokenizer = tokenizer_mod.Tokenizer;
 const Token = tokenizer_mod.Token;
-const AncestorHashes = infra.AncestorHashes;
 const context = @import("context.zig");
 const MatchResult = context.MatchResult;
 
@@ -110,7 +109,7 @@ pub const SelectorList = struct {
         // Its owner's block goes with all of it (plain.zig).
         if (self.allocator.vtable == owners_memory.vtable) return;
         for (self.selectors) |*selector| {
-            selector.deinit();
+            selector.deinit(self.allocator);
         }
         self.allocator.free(self.selectors);
         for (self.strings) |s| self.allocator.free(s);
@@ -162,20 +161,12 @@ pub const Specificity = struct {
 ///
 /// Determines optimal restart points when matching fails, following
 /// Firefox's Stylo computeBacktrackingInformation() approach.
-pub const BacktrackingInfo = struct {
+pub const BacktrackingInfo = packed struct(u8) {
     /// Whether descendant combinators exist (enables descendant restart).
     has_descendant_combinator: bool = false,
 
     /// Whether sibling combinators exist (enables sibling restart).
     has_sibling_combinator: bool = false,
-
-    /// Index of first descendant combinator (for restart position).
-    /// null if no descendant combinator exists.
-    first_descendant_index: ?usize = null,
-
-    /// Index of first sibling combinator (for restart position).
-    /// null if no sibling combinator exists.
-    first_sibling_index: ?usize = null,
 
     /// Whether the selector can potentially benefit from ID fast-rejection.
     /// True if there's an ID selector in ancestor compounds.
@@ -195,6 +186,8 @@ pub const BacktrackingInfo = struct {
     /// (dom.selector_matching `QueryChain.holdsBeside`; lane sel667 round 7,
     /// GitHub #689).
     beside: bool = false,
+
+    _: u3 = 0,
 };
 
 /// Complex selector (combinator chain)
@@ -211,6 +204,9 @@ pub const BacktrackingInfo = struct {
 /// For matching, iterate `combinators` forward:
 /// 1. Match element against `compound`
 /// 2. For each combinator pair, find ancestor/sibling matching the compound
+///
+/// What it is made of is its list's, whose allocator frees it (`SelectorList.allocator`): a sheet has thousands of these, and most of a rule's memory
+/// was in allocators, one in each of its parts (GitHub #1042; tests/dom/bind621_rule_sizes_test.zig pins the sizes).
 pub const ComplexSelector = struct {
     /// The rightmost (subject) compound selector.
     /// This is what we match first against the target element.
@@ -219,8 +215,6 @@ pub const ComplexSelector = struct {
     /// Combinator chain going right-to-left (toward ancestors).
     /// Each pair is {combinator, compound} where compound is to the LEFT of combinator.
     combinators: []CombinatorPair,
-
-    allocator: Allocator,
 
     /// A relative selector (Selectors 4 3.4, in :has()): anchored at an
     /// element by `initial_combinator`, the descendant combinator when none
@@ -242,19 +236,15 @@ pub const ComplexSelector = struct {
     /// For relative selectors, the initial combinator
     initial_combinator: ?Combinator = null,
 
-    /// Precomputed hashes from ancestor selector components.
-    /// Used for O(1) bloom filter rejection before tree traversal.
-    ancestor_hashes: AncestorHashes = AncestorHashes.init(),
-
     /// Precomputed backtracking analysis for optimized failure recovery.
     backtracking: BacktrackingInfo = BacktrackingInfo{},
 
-    pub fn deinit(self: *ComplexSelector) void {
-        self.compound.deinit();
+    pub fn deinit(self: *ComplexSelector, allocator: Allocator) void {
+        self.compound.deinit(allocator);
         for (self.combinators) |*pair| {
-            pair.compound.deinit();
+            pair.compound.deinit(allocator);
         }
-        self.allocator.free(self.combinators);
+        allocator.free(self.combinators);
     }
 
     /// Calculate specificity of this complex selector
@@ -278,37 +268,6 @@ pub const ComplexSelector = struct {
         return spec;
     }
 
-    /// Compute ancestor hashes from the combinator chain.
-    /// Call this after parsing to enable bloom filter fast-rejection.
-    pub fn computeAncestorHashes(self: *ComplexSelector) void {
-        self.ancestor_hashes = AncestorHashes.init();
-
-        // Collect hashes from ancestor compounds (not the subject compound)
-        for (self.combinators) |*pair| {
-            self.collectHashesFromCompound(&pair.compound);
-            if (self.ancestor_hashes.len >= 4) break; // Max 4 hashes
-        }
-    }
-
-    /// Collect hashes from a compound selector's simple selectors.
-    fn collectHashesFromCompound(self: *ComplexSelector, compound: *const CompoundSelector) void {
-        for (compound.simple_selectors) |*simple| {
-            switch (simple.*) {
-                .Type => |type_sel| {
-                    self.ancestor_hashes.addTagName(type_sel.tag_name);
-                },
-                .Id => |id_sel| {
-                    self.ancestor_hashes.addId(id_sel.id);
-                },
-                .Class => |class_sel| {
-                    self.ancestor_hashes.addClass(class_sel.class_name);
-                },
-                else => {},
-            }
-            if (self.ancestor_hashes.len >= 4) return;
-        }
-    }
-
     /// Compute backtracking information for optimized failure recovery.
     ///
     /// Analyzes the combinator chain to determine:
@@ -320,20 +279,10 @@ pub const ComplexSelector = struct {
     pub fn computeBacktrackingInfo(self: *ComplexSelector) void {
         self.backtracking = BacktrackingInfo{};
 
-        for (self.combinators, 0..) |*pair, i| {
+        for (self.combinators) |*pair| {
             switch (pair.combinator) {
-                .Descendant => {
-                    self.backtracking.has_descendant_combinator = true;
-                    if (self.backtracking.first_descendant_index == null) {
-                        self.backtracking.first_descendant_index = i;
-                    }
-                },
-                .NextSibling, .SubsequentSibling => {
-                    self.backtracking.has_sibling_combinator = true;
-                    if (self.backtracking.first_sibling_index == null) {
-                        self.backtracking.first_sibling_index = i;
-                    }
-                },
+                .Descendant => self.backtracking.has_descendant_combinator = true,
+                .NextSibling, .SubsequentSibling => self.backtracking.has_sibling_combinator = true,
                 .Child => {
                     // Child combinator doesn't allow restart - must match exactly
                 },
@@ -384,6 +333,12 @@ pub const ComplexSelector = struct {
         return true;
     }
 
+    /// Index of the first descendant combinator (for a restart there), or null.
+    fn firstDescendantIndex(self: *const ComplexSelector) ?usize {
+        for (self.combinators, 0..) |*pair, i| if (pair.combinator == .Descendant) return i;
+        return null;
+    }
+
     /// Determine what kind of retry is appropriate after a match failure.
     ///
     /// Returns the appropriate MatchResult hint based on where the failure occurred
@@ -397,7 +352,7 @@ pub const ComplexSelector = struct {
                 .NextSibling, .SubsequentSibling => return .not_matched_restart_later_sibling,
                 .Child => {
                     // Child combinator - check if there's a descendant combinator earlier
-                    if (self.backtracking.first_descendant_index) |desc_idx| {
+                    if (self.firstDescendantIndex()) |desc_idx| {
                         if (desc_idx < failed_at_index) {
                             return .not_matched_restart_descendant;
                         }
@@ -436,7 +391,6 @@ pub const Combinator = enum {
 /// Compound selector (multiple simple selectors for same element)
 pub const CompoundSelector = struct {
     simple_selectors: []SimpleSelector,
-    allocator: Allocator,
     /// Quirks Mode 4.1, "the :active and :hover quirk": a compound outside
     /// any functional pseudo-class's argument that uses :active or :hover
     /// and no type, attribute, ID or class selector, no other pseudo-class
@@ -444,11 +398,11 @@ pub const CompoundSelector = struct {
     /// match :any-link. Decided here, so matching reads one flag.
     active_hover_quirk: bool = false,
 
-    pub fn deinit(self: *CompoundSelector) void {
+    pub fn deinit(self: *CompoundSelector, allocator: Allocator) void {
         for (self.simple_selectors) |*selector| {
-            selector.deinit(self.allocator);
+            selector.deinit(allocator);
         }
-        self.allocator.free(self.simple_selectors);
+        allocator.free(self.simple_selectors);
     }
 
     /// Calculate specificity of this compound selector
@@ -490,7 +444,8 @@ pub const SimpleSelector = union(enum) {
     Type: struct { tag_name: []const u8, lower_name: []const u8, namespace: NamespaceConstraint = .any },
     Class: ClassSelector,
     Id: struct { id: []const u8 },
-    Attribute: AttributeSelector,
+    /// Boxed, and a pseudo-element too: they are twice the size of what most selectors are made of, classes and names.
+    Attribute: *AttributeSelector,
     /// CSS Namespaces 3: only namespaced selectors use these extra arms.
     /// The URI belongs to the outer SelectorList's strings; the old
     /// any/none representations and their matcher paths stay unchanged.
@@ -501,13 +456,19 @@ pub const SimpleSelector = union(enum) {
     /// CSSOM keeps this unresolved; nesting.zig resolves it before matching.
     Nesting,
     PseudoClass: PseudoClassSelector,
-    PseudoElement: PseudoElementSelector,
+    /// One with no argument is nobody's to free (`PseudoElementSelector.plain`).
+    PseudoElement: *const PseudoElementSelector,
 
     pub fn deinit(self: *SimpleSelector, allocator: Allocator) void {
         switch (self.*) {
+            .Attribute => |attribute| allocator.destroy(attribute),
             .NamespacedAttribute => |attribute| allocator.destroy(attribute),
             .PseudoClass => |*pseudo| pseudo.deinit(allocator),
-            .PseudoElement => |*pseudo| pseudo.deinit(allocator),
+            .PseudoElement => |pseudo| if (!pseudo.isStatic()) {
+                const own = @constCast(pseudo);
+                own.deinit(allocator);
+                allocator.destroy(own);
+            },
             else => {},
         }
     }
@@ -522,7 +483,7 @@ pub const SimpleSelector = union(enum) {
             .Attribute, .NamespacedAttribute => Specificity{ .class = 1 }, // 0,1,0
             .PseudoClass => |*pseudo| pseudo.calculateSpecificity(), // varies
             // 0,0,1; ::slotted() adds its argument's (CSS Scoping 3.2.2).
-            .PseudoElement => |*pseudo| pseudo.calculateSpecificity(),
+            .PseudoElement => |pseudo| pseudo.calculateSpecificity(),
         };
     }
 };
@@ -837,6 +798,42 @@ pub const PseudoElementSelector = struct {
     /// all contain. The array is OWNED, its names like part_names'.
     class_arguments: []const []const u8 = &.{},
 
+    /// The pseudo-elements that are a name and no more, one for all selectors.
+    const statics = blk: {
+        var out: [Parser.plain_pseudo_elements.len]PseudoElementSelector = undefined;
+        for (&out, Parser.plain_pseudo_elements) |*one, name| one.* = .{ .name = name };
+        break :blk out;
+    };
+
+    const by_name = blk: {
+        var entries: [statics.len]struct { []const u8, *const PseudoElementSelector } = undefined;
+        for (&entries, &statics) |*entry, *one| entry.* = .{ one.name, one };
+        break :blk std.StaticStringMap(*const PseudoElementSelector).initComptime(entries);
+    };
+
+    /// The pseudo-element that `name`, in lower case, is with nothing behind it, or null.
+    pub fn plain(name: []const u8) ?*const PseudoElementSelector {
+        return by_name.get(name);
+    }
+
+    pub fn isStatic(self: *const PseudoElementSelector) bool {
+        return @intFromPtr(self) -% @intFromPtr(&statics) < @sizeOf(@TypeOf(statics));
+    }
+
+    /// `self`, of `allocator`'s memory, as a simple selector; taken, whether it fails or not.
+    pub fn boxed(self: PseudoElementSelector, allocator: Allocator) Allocator.Error!SimpleSelector {
+        if (self.argument == null and self.part_names.len == 0 and self.name_argument == null and self.class_arguments.len == 0) {
+            if (plain(self.name)) |one| return .{ .PseudoElement = one };
+        }
+        const box = allocator.create(PseudoElementSelector) catch |err| {
+            var own = self;
+            own.deinit(allocator);
+            return err;
+        };
+        box.* = self;
+        return .{ .PseudoElement = box };
+    }
+
     pub fn deinit(self: *PseudoElementSelector, allocator: Allocator) void {
         if (self.argument) |list| {
             list.releaseBoxed();
@@ -1013,8 +1010,10 @@ fn parseCssomOwnedIn(stack_buffer: *[4096]u8, allocator: Allocator, source: []u8
     sorting.stable(AnBRewrite, rewrites.items, {}, struct {
         fn less(_: void, a: AnBRewrite, b: AnBRewrite) bool {
             // An insertion (start == end) goes before a replacement that
-            // starts where it is.
-            return a.start < b.start or (a.start == b.start and a.end < b.end);
+            // starts where it is, and the implicit `& ` before another.
+            if (a.start != b.start) return a.start < b.start;
+            if (a.end != b.end) return a.end < b.end;
+            return a.prefix and !b.prefix;
         }
     }.less);
     var out: std.ArrayList(u8) = .empty;
@@ -1025,7 +1024,8 @@ fn parseCssomOwnedIn(stack_buffer: *[4096]u8, allocator: Allocator, source: []u8
         // compoundArgument validates once, then parses its one-selector
         // list. Its duplicate successful spans are identical.
         if (rewrite.start < cursor) continue;
-        if (previous) |p| if (p.start == rewrite.start and p.end == rewrite.end) continue;
+        // (Two that insert at one place are the `& ` of a nested rule's selector and the second colon of its `:before`.)
+        if (previous) |p| if (p.start == rewrite.start and p.end == rewrite.end and p.prefix == rewrite.prefix) continue;
         previous = rewrite;
         try out.appendSlice(allocator, source[cursor..rewrite.start]);
         var buffer: [64]u8 = undefined;
@@ -1247,7 +1247,7 @@ pub const Parser = struct {
     fn parseList(self: *Parser, tokens: []const Token, ctx: Context, kind: ListKind) ParserError!SelectorList {
         var selectors: std.ArrayList(ComplexSelector) = .empty;
         defer selectors.deinit(self.scratch);
-        errdefer for (selectors.items) |*selector| selector.deinit();
+        errdefer for (selectors.items) |*selector| selector.deinit(self.allocator);
 
         var piece_start: usize = 0;
         var i: usize = 0;
@@ -1259,7 +1259,7 @@ pub const Parser = struct {
                 if (self.parseComplex(piece, ctx, kind.relative, kind.nesting)) |selector| {
                     selectors.append(self.scratch, selector) catch |err| {
                         var dropped = selector;
-                        dropped.deinit();
+                        dropped.deinit(self.allocator);
                         return err;
                     };
                 } else |err| switch (err) {
@@ -1358,7 +1358,7 @@ pub const Parser = struct {
         defer ltr_compounds.deinit(self.scratch);
         var ltr_combinators: std.ArrayList(Combinator) = .empty;
         defer ltr_combinators.deinit(self.scratch);
-        errdefer for (ltr_compounds.items) |*compound| compound.deinit();
+        errdefer for (ltr_compounds.items) |*compound| compound.deinit(self.allocator);
 
         // <relative-selector> = <combinator>? <complex-selector>: with no
         // combinator the descendant combinator is implied (3.4).
@@ -1387,7 +1387,7 @@ pub const Parser = struct {
             var compound = try self.parseCompound(&stream, ctx);
             const has_pseudo_element = compound.hasPseudoElement();
             ltr_compounds.append(self.scratch, compound) catch |err| {
-                compound.deinit();
+                compound.deinit(self.allocator);
                 return err;
             };
 
@@ -1429,11 +1429,10 @@ pub const Parser = struct {
         var result = ComplexSelector{
             .compound = subject,
             .combinators = pairs,
-            .allocator = self.allocator,
             .is_relative = relative,
             .initial_combinator = initial_combinator,
         };
-        errdefer result.deinit();
+        errdefer result.deinit(self.allocator);
         if (nesting) |context_kind| {
             const has_scope = context_kind == .scope and @import("nesting.zig").containsScope(&result);
             if (explicit_combinator or (!contains_nesting and !has_scope)) {
@@ -1452,7 +1451,7 @@ pub const Parser = struct {
                 result.combinators = try self.allocator.realloc(result.combinators, old_len + 1);
                 result.combinators[old_len] = .{
                     .combinator = initial_combinator orelse .Descendant,
-                    .compound = .{ .allocator = self.allocator, .simple_selectors = simples },
+                    .compound = .{ .simple_selectors = simples },
                 };
                 owns_simples = false;
                 // Scope's implicit anchor is omitted by CSSOM. A style
@@ -1463,7 +1462,6 @@ pub const Parser = struct {
             result.is_relative = false;
             result.initial_combinator = null;
         }
-        result.computeAncestorHashes();
         result.computeBacktrackingInfo();
         return result;
     }
@@ -1557,7 +1555,7 @@ pub const Parser = struct {
                         stream.pos += 2;
                         const parsed = try self.parsePseudoElement(stream, pseudo_element);
                         pseudo_element = parsed.name;
-                        break :blk .{ .PseudoElement = parsed };
+                        break :blk try parsed.boxed(self.allocator);
                     }
                     const colon = stream.peek();
                     stream.advance();
@@ -1607,7 +1605,6 @@ pub const Parser = struct {
         return CompoundSelector{
             .active_hover_quirk = !ctx.real and usesOnlyActiveOrHover(simples.items),
             .simple_selectors = try self.allocator.dupe(SimpleSelector, simples.items),
-            .allocator = self.allocator,
         };
     }
 
@@ -1709,7 +1706,11 @@ pub const Parser = struct {
     /// over the block's contents (whitespace allowed between the parts, not
     /// inside the name or the matcher).
     fn attributeSimple(self: *Parser, attribute: AttributeSelector, uri: ?[]const u8) ParserError!SimpleSelector {
-        const resolved = uri orelse return .{ .Attribute = attribute };
+        const resolved = uri orelse {
+            const plain = try self.allocator.create(AttributeSelector);
+            plain.* = attribute;
+            return .{ .Attribute = plain };
+        };
         const Box = @typeInfo(@FieldType(SimpleSelector, "NamespacedAttribute")).pointer.child;
         const boxed = try self.allocator.create(Box);
         boxed.* = .{ .uri = resolved, .attribute = attribute };
@@ -1819,7 +1820,7 @@ pub const Parser = struct {
                 // 16: <legacy-pseudo-element-selector> = ':' [before | after
                 // | first-line | first-letter], never a pseudo-class.
                 for ([_][]const u8{ "before", "after", "first-line", "first-letter" }) |legacy| {
-                    if (std.ascii.eqlIgnoreCase(name, legacy)) return .{ .PseudoElement = .{ .name = legacy } };
+                    if (std.ascii.eqlIgnoreCase(name, legacy)) return .{ .PseudoElement = PseudoElementSelector.plain(legacy).? };
                 }
                 const kind = simplePseudoClass(name) orelse return error.InvalidSelector;
                 // The UA-only pseudo-classes are unknown to author style.
@@ -2055,7 +2056,7 @@ pub const Parser = struct {
         const start = stream.pos;
         if (stream.atEnd()) return error.InvalidSelector;
         var compound = try self.parseCompound(&stream, ctx);
-        compound.deinit();
+        compound.deinit(self.allocator);
         _ = stream.skipWhitespace();
         if (!stream.atEnd()) return error.InvalidSelector;
         // Parsed once to validate; parse the same tokens as a complex
@@ -2448,7 +2449,7 @@ pub const Parser = struct {
     /// with the list's strings.
     fn attributeText(self: *Parser, span: []const u8, contents: []const Token, simple: *const SimpleSelector) ParserError![]const u8 {
         const attribute: *const AttributeSelector = switch (simple.*) {
-            .Attribute => |*plain| plain,
+            .Attribute => |plain| plain,
             .NamespacedAttribute => |boxed| &boxed.attribute,
             else => invariant.fail(@src(), "parseAttribute makes only attribute selectors"),
         };
@@ -2566,8 +2567,7 @@ test "BacktrackingInfo - no combinators" {
     const complex = &selector.selectors[0];
     try testing.expect(!complex.backtracking.has_descendant_combinator);
     try testing.expect(!complex.backtracking.has_sibling_combinator);
-    try testing.expect(complex.backtracking.first_descendant_index == null);
-    try testing.expect(complex.backtracking.first_sibling_index == null);
+    try testing.expect(complex.firstDescendantIndex() == null);
 }
 
 test "BacktrackingInfo - descendant combinator" {
@@ -2576,7 +2576,7 @@ test "BacktrackingInfo - descendant combinator" {
     const complex = &selector.selectors[0];
     try testing.expect(complex.backtracking.has_descendant_combinator);
     try testing.expect(!complex.backtracking.has_sibling_combinator);
-    try testing.expectEqual(@as(?usize, 0), complex.backtracking.first_descendant_index);
+    try testing.expectEqual(@as(?usize, 0), complex.firstDescendantIndex());
 }
 
 test "BacktrackingInfo - child combinator" {
@@ -2593,7 +2593,6 @@ test "BacktrackingInfo - sibling combinators" {
     const complex = &selector.selectors[0];
     try testing.expect(!complex.backtracking.has_descendant_combinator);
     try testing.expect(complex.backtracking.has_sibling_combinator);
-    try testing.expectEqual(@as(?usize, 0), complex.backtracking.first_sibling_index);
 }
 
 test "BacktrackingInfo - mixed combinators" {

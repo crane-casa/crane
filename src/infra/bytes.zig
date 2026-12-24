@@ -189,6 +189,48 @@ pub fn isomorphicDecodeToUtf8(allocator: Allocator, bytes: ByteSequence) ByteErr
     return text.toOwnedSlice(allocator);
 }
 
+/// The end of the ASCII letters, digits, `-` and `_` that stand in `text` from `from` on: what a name in a page's CSS is made of, but for few. Sixteen are
+/// looked at together where there are as many.
+pub inline fn nameEnd(text: []const u8, from: usize) usize {
+    const Bytes = @Vector(16, u8);
+    var at = from;
+    while (at + 16 <= text.len) : (at += 16) {
+        const bytes: Bytes = text[at..][0..16].*;
+        const letters = (bytes | @as(Bytes, @splat(0x20))) -% @as(Bytes, @splat('a')) <= @as(Bytes, @splat('z' - 'a'));
+        const digits = bytes -% @as(Bytes, @splat('0')) <= @as(Bytes, @splat(9));
+        const marks = (bytes == @as(Bytes, @splat('-'))) | (bytes == @as(Bytes, @splat('_')));
+        const others = ~@as(u16, @bitCast(letters | digits | marks));
+        if (others != 0) return at + @ctz(others);
+    }
+    while (at < text.len and (std.ascii.isAlphanumeric(text[at]) or text[at] == '-' or text[at] == '_')) at += 1;
+    return at;
+}
+
+/// `@memcpy` of a text that is most often a word or a few, without its call: up to 32 bytes by two copies that overlap.
+pub inline fn copyShort(to: []u8, from: []const u8) void {
+    invariant.assert(to.len == from.len, @src());
+    const len = from.len;
+    if (len > 32) {
+        @memcpy(to, from);
+    } else if (len >= 16) {
+        const last = from[len - 16 ..][0..16].*;
+        to[0..16].* = from[0..16].*;
+        to[len - 16 ..][0..16].* = last;
+    } else if (len >= 8) {
+        const last = from[len - 8 ..][0..8].*;
+        to[0..8].* = from[0..8].*;
+        to[len - 8 ..][0..8].* = last;
+    } else if (len >= 4) {
+        const last = from[len - 4 ..][0..4].*;
+        to[0..4].* = from[0..4].*;
+        to[len - 4 ..][0..4].* = last;
+    } else if (len != 0) {
+        to[0] = from[0];
+        to[len / 2] = from[len / 2];
+        to[len - 1] = from[len - 1];
+    }
+}
+
 test "isomorphic encode of a UTF-8 string" {
     const allocator = std.testing.allocator;
     const bytes = try isomorphicEncodeUtf8(allocator, "a\xc3\xbf");

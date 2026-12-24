@@ -18,6 +18,7 @@ const engine = @import("engine");
 const css = @import("css");
 const sheet_mod = @import("sheet.zig");
 const rules_mod = @import("rules.zig");
+const sheet_text = @import("sheet_text.zig");
 const objects = @import("objects.zig");
 const inspector_probes = @import("../inspector_probes.zig");
 
@@ -93,7 +94,7 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
             else
                 try rules_mod.build(build_options, &parsed, .imports_allowed)) orelse return error.SyntaxError;
         }
-        if (!in_function) if (try rules_mod.buildPlain(build_options, text)) |built| break :rule built;
+        if (!in_function) if (try sheet_text.one(build_options, text)) |built| break :rule built;
         if (try css.rules.parseRule(allocator, text)) |value| {
             var parsed = value;
             defer parsed.deinitOwned(allocator);
@@ -164,11 +165,12 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
     return index;
 }
 
-/// `insertRule` of a plain style rule (rules.zig `buildPlain`) in a sheet's own list, `list`: the steps with nothing asked that such a rule cannot
+/// `insertRule` of a style rule with no function in it, in a sheet's own list, `list`: the steps with nothing asked that such a rule cannot
 /// have - a url() to resolve, a rule around it - nor its sheet, a namespace. False, and nothing done, for any other (GitHub #1011).
 fn insertPlain(record: *SheetRecord, list: *std.ArrayList(*Rule), text: []const u8, index: u32) !bool {
     if (rules_mod.declaresNamespace(list.items)) return false;
-    const rule = try rules_mod.buildPlain(.{ .parse = .{ .allocator = record.allocator, .quirks = record.mode.quirks } }, text) orelse return false;
+    if (std.mem.indexOfScalar(u8, text, '(') != null) return false;
+    const rule = try sheet_text.one(.{ .parse = .{ .allocator = record.allocator, .quirks = record.mode.quirks } }, text) orelse return false;
     errdefer rule.unref();
     // "Insert a CSS rule" 1-2 and 6.
     if (index > list.items.len) return error.IndexSizeError;
@@ -294,7 +296,7 @@ pub fn replaceRules(object: *runtime.Instance, record: *SheetRecord, text: []con
         for (new_rules.items) |r| r.unref();
         new_rules.deinit(record.allocator);
     }
-    try rules_mod.parseSheet(.{ .parse = context.options() }, text, &new_rules, null);
+    const asks = try rules_mod.readSheet(.{ .parse = context.options() }, text, .borrowed, &new_rules, null);
     var i: usize = 0;
     while (i < new_rules.items.len) {
         if (new_rules.items[i].kind() == .import) {
@@ -307,9 +309,12 @@ pub fn replaceRules(object: *runtime.Instance, record: *SheetRecord, text: []con
     // data, with no parent).
     const old = try record.rulesOf(object);
     for (old.items) |r| objects.ruleRemoved(r);
-    record.setRules(new_rules);
+    record.setRules(new_rules, asks);
     if (inspector_probes.titlesObserved()) {
         record.text = record.allocator.dupe(u8, text) catch null;
+        // (Its text says more than its rules: one that CSS dropped may name a resource.)
+        record.loads_nothing = false;
+        record.animates_nothing = false;
     }
 }
 

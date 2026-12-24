@@ -19,7 +19,9 @@
 //!                                                               addEventListener, removeEventListener (`answerListener`), whose
 //!                                                               target is a *NodeBase or a dom.WithState(EventTarget.State)
 //!     fn (target: *runtime.Instance, own: ?*const EventTarget.State, event: dom.WithState(Event.State), script: anytype) AskGeneric!bool
-//!                                                               dispatchEvent, the one that runs script (`answerDispatch`)
+//!                                                               dispatchEvent, which runs script (`answerDispatch`)
+//!     fn (object: dom.ToWrite(State), given: anytype, script: anytype) AskGeneric!void
+//!                                                               abort(reason), which is given any value and runs script (`answerGiven`)
 //!
 //! or, for an interface whose objects are not nodes - a list, a signal, an event - of its generated State:
 //!
@@ -165,6 +167,7 @@ const binding_plumbing = @import("binding_plumbing.zig");
 const world_members = @import("world_members.zig");
 const plain_node_wrap = @import("plain_node_wrap.zig");
 const plain_object_wrap = @import("plain_object_wrap.zig");
+const young_objects = @import("young_objects.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
@@ -471,6 +474,45 @@ inline fn tryAnswerNameless(comptime Interface: type, comptime checked: Receiver
     teardown.returnToScript();
 }
 
+/// Answer the call `info` is, of a static operation whose argument is a sequence of objects that implement `Item`, with `make`
+/// (AbortSignal.direct_static_any): the object it makes of a few of them, in the realm the call runs in. The argument is an Array that
+/// iterates by default and holds main-world wrappers: nothing runs in reading it, no handle is made, and it keeps each of them for the
+/// length of the call - it is the calling frame's, and `make` runs no script. False, with nothing made, for any other.
+pub inline fn answerOfList(comptime Item: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) bool {
+    tryOfList(Item, make, info) catch return false;
+    return true;
+}
+
+fn tryOfList(comptime Item: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    // A test gives every such call to the generic callback, to compare with what that does.
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
+    const realm = &(context_manager.callRealm(info) orelse return error.AskGeneric).runtime_ctx;
+    // (A realm that has ended, or is detached, has no open table; an isolated world's has none.)
+    if (!plain_node_wrap.isOpen(isolate, realm)) return error.AskGeneric;
+    var items: [dom.call_lists.most]layout.Tagged = undefined;
+    const count = ffi.v8_FunctionCallbackInfo_ArgumentItems(info, 0, &items, items.len);
+    if (count < 0) return error.AskGeneric;
+    var objects: [dom.call_lists.most]*runtime.Instance = undefined;
+    for (items[0..@intCast(count)], objects[0..@intCast(count)]) |item, *object| switch (layout.wrappedValue(isolate, item)) {
+        .object => |link| object.* = @constCast((try mainWorldsObject(Item, link)).instance),
+        .node, .none => return error.AskGeneric,
+    };
+    const made = try make(realm, objects[0..@intCast(count)]);
+    // Its interface's first wrapper in this realm takes the long way, as the first of any object's does.
+    if (copyOfPrepared(isolate, made)) |wrapper| {
+        invariant.assert(layout.returnNodeWrapper(info, wrapper), @src());
+    } else if (!binding_plumbing.returnNewWrapper(info, made)) {
+        made.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(made));
+        return error.AskGeneric;
+    }
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    protocol_agents.countReadPath(isolate, "sequence_array_fast_reads");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
+}
+
 /// How many arguments a maker's call has to have.
 fn required(comptime takes: []const ?type) c_int {
     comptime {
@@ -742,13 +784,18 @@ pub inline fn construct(comptime Interface: type, comptime make: anytype, info: 
 /// is asked last: with something owed at a binding's return the generic callback answers, and pays it.
 ///
 /// Or one callback function, a callable, which is lent from the call's frame as a listener is (`answerListener`): the object
-/// makes the one hold it keeps.
+/// makes the one hold it keeps. Or two optional strings, of which the call has none, the first or both (`new DOMException('m',
+/// 'AbortError')`; GitHub #928).
 inline fn tryConstruct(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
-    const takes_options = comptime @typeInfo(@TypeOf(make)).@"fn".param_types.len == 3;
+    const takes = comptime @typeInfo(@TypeOf(make)).@"fn".param_types;
+    const takes_callback = comptime takes[1].? == runtime.BorrowedCallbackFunction;
+    const takes_texts = comptime takes[1].? == ?*const dom.CallText;
+    const takes_options = comptime takes.len == 3 and !takes_texts;
     const isolate = layout.isolateOf(info);
     const given = layout.argumentCount(info);
-    const takes_callback = comptime @typeInfo(@TypeOf(make)).@"fn".param_types[1].? == runtime.BorrowedCallbackFunction;
-    if (given != 1 and !(takes_options and given == 2)) return error.AskGeneric;
+    if (comptime takes_texts) {
+        if (given > 2) return error.AskGeneric;
+    } else if (given != 1 and !(takes_options and given == 2)) return error.AskGeneric;
     const object = layout.constructed(info) orelse return error.AskGeneric;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return error.AskGeneric;
     const known = storage.constructors.find(&Interface.vtable, object) orelse return error.AskGeneric;
@@ -757,6 +804,8 @@ inline fn tryConstruct(comptime Interface: type, comptime make: anytype, info: *
     if (comptime !is_node) if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
     const instance = if (comptime takes_callback)
         try makeCalling(make, info, known.realm)
+    else if (comptime takes_texts)
+        try makeOfTexts(make, isolate, info, known.realm)
     else if (comptime !takes_options)
         try make(known.realm, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric)
     else if (given == 1)
@@ -768,7 +817,25 @@ inline fn tryConstruct(comptime Interface: type, comptime make: anytype, info: *
         runtime.gc.releaseFailedConstruction(instance);
         return error.AskGeneric;
     };
+    if (comptime interface.instancesHaveAStack(Interface)) ffi.v8_FunctionCallbackInfo_CaptureStack(info);
     protocol_agents.countReadPath(isolate, "direct_member_calls");
+}
+
+/// `make` with the texts of the call's two arguments, null for one that is not given or undefined, which is an optional argument's not
+/// given (WebIDL 3.6, "convert ECMAScript arguments").
+inline fn makeOfTexts(comptime make: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, realm: runtime.Context) AskGeneric!*runtime.Instance {
+    const first = try optionalText(isolate, info, 0);
+    const second = try optionalText(isolate, info, 1);
+    // (One took the other's place in the table: `ask`.)
+    if (first != null and first == second and layout.heapObjectArgument(info, 0).? != layout.heapObjectArgument(info, 1).?) return error.AskGeneric;
+    return make(realm, first, second);
+}
+
+inline fn optionalText(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!?*const dom.CallText {
+    switch (layout.nullishArgument(isolate, info, index)) {
+        .missing, .undefined => return null,
+        .null, .other => return string_caches.textArgument(isolate, info, index) orelse error.AskGeneric,
+    }
 }
 
 /// `make` with the callback function that is the call's first argument.
@@ -1686,6 +1753,73 @@ pub fn activates(comptime direct: anytype) bool {
     return takes.len == 2 and takes[0] != null and takes[0].? == *NodeBase and takes[1] == null;
 }
 
+/// Answer the call `info` is, of `Interface`'s operation with one optional argument, any value, that runs script -
+/// `controller.abort(reason)` - with `steps` (AbortController.direct_abort), which is given its object, the value where the call has it
+/// (`Given`), and the bracket the generic callback would have run it in. Script passed the object's main-world wrapper, which is in the
+/// calling frame until the call returns. False, and nothing done, for any other receiver.
+pub inline fn answerGiven(comptime Interface: type, comptime checked: Receiver, comptime steps: anytype, info: *const ffi.FunctionCallbackInfo) bool {
+    tryGiven(Interface, checked, steps, info) catch return false;
+    return true;
+}
+
+inline fn tryGiven(comptime Interface: type, comptime checked: Receiver, comptime steps: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
+    // A test gives every such call to the generic callback, to compare with what that does.
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
+    const object = try objectReceiver(Interface, checked, isolate, info, true);
+    // A value that a script gives the object is an object of that script's world (`tryAnswer`).
+    if (protocol_worlds.realmMayHaveWorlds(object.instance.ctx)) return error.AskGeneric;
+    try steps(dom.ToWrite(Interface.State){ .instance = @constCast(object.instance), .state = @constCast(object.state) }, Given{ .isolate = isolate, .info = info }, Bracket{ .isolate = isolate });
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    leaveWriter(isolate, teardown);
+}
+
+/// Whether `direct`, a direct member, is an operation's that is given any value and runs script (`answerGiven`).
+pub fn takesAnyValue(comptime direct: anytype) bool {
+    const takes = @typeInfo(@TypeOf(direct)).@"fn".param_types;
+    return takes.len == 3 and takes[0] != null and takes[1] == null and takes[2] == null;
+}
+
+/// The call's one argument, any value, where the calling frame has it, for a direct member that keeps it or hands it on: no handle is
+/// made of it.
+const Given = struct {
+    isolate: *ffi.Isolate,
+    info: *const ffi.FunctionCallbackInfo,
+
+    /// Whether the call has it: an optional argument that is undefined is not given.
+    pub inline fn isGiven(self: Given) bool {
+        return switch (layout.nullishArgument(self.isolate, self.info, 0)) {
+            .missing, .undefined => false,
+            .null, .other => true,
+        };
+    }
+
+    /// The value, LENT for as long as both the call and `word`, which is its handle; undefined when it is not given.
+    pub inline fn value(self: Given, word: *usize) runtime.JSValue {
+        switch (layout.nullishArgument(self.isolate, self.info, 0)) {
+            .missing, .undefined => return .undefined,
+            .null => return .null,
+            .other => {},
+        }
+        if (layout.smiArgument(self.info, 0)) |integer| return .fromNumber(@floatFromInt(integer));
+        if (layout.booleanArgument(self.isolate, self.info, 0)) |boolean| return .fromBoolean(boolean);
+        return .{ .handle = .{ .ptr = @ptrCast(layout.argumentHandle(self.info, 0, word)) } };
+    }
+
+    /// The object's wrapper, the call's receiver, keeps the value, which is given, in its place `place` (engine.TracedSlot.field), whence
+    /// engine.valueInPlace takes it.
+    pub inline fn keepIn(self: Given, comptime place: u8) void {
+        ffi.v8_FunctionCallbackInfo_KeepArgument(self.info, place, 0);
+    }
+
+    /// The same of the wrapper of `object`, which has one.
+    pub inline fn keepObjectIn(self: Given, comptime place: u8, object: *runtime.Instance) void {
+        const record = wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object a member keeps has its wrapper");
+        ffi.v8_FunctionCallbackInfo_KeepInFields(self.info, place, record.handle(), -1);
+    }
+};
+
 /// The bracket of a DOM algorithm that a direct member opens itself, for what runs script (dom_algorithm.zig).
 const Bracket = struct {
     isolate: *ffi.Isolate,
@@ -1776,7 +1910,7 @@ noinline fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *cons
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const object = first.make(owner) catch return error.AskGeneric;
     // (One that has a wrapper though this owner did not hand it out.)
-    const wrapper = (if (wrapper_cache.mainRecordOf(object) == null) copyOfPrepared(isolate, object) else null) orelse {
+    const wrapper = (if (wrapper_cache.mainRecordOf(object) == null) plain_object_wrap.wrapSettled(isolate, object) else null) orelse {
         // One that is made anew for each read that finds none is this call's to free; the owner has the other already.
         if (comptime first.how == .per_miss) runtime.gc.releaseFreshResult(object);
         return error.AskGeneric;
@@ -1786,7 +1920,9 @@ noinline fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *cons
         if (first.object_field) |field| invariant.assert(object.vtable.traced_fields > field, @src());
     }
     ffi.v8_FunctionCallbackInfo_KeepInFields(info, first.owner_field, wrapper, if (first.object_field) |field| field else -1);
-    (wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object was given its wrapper above")).same_object_owner = owner;
+    const record = wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object was given its wrapper above");
+    young_objects.ground(record);
+    record.same_object_owner = owner;
     first.name(owner, object);
     invariant.assert(layout.returnNodeWrapper(info, wrapper), @src());
     protocol_agents.countReadPath(isolate, "direct_member_calls");

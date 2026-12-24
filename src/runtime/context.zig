@@ -421,6 +421,10 @@ pub const ContextData = struct {
     /// shared by every Browser, and a global nested ninth went unguarded.
     in_error_reporting_mode: bool = false,
 
+    /// The realm made an event target before: its Browser's table of them is
+    /// there and knows its scope (EventTarget's `noteScope`, whose own it is).
+    event_targets_noted: bool = false,
+
     /// The window operations this Window realm's timers and animation frames
     /// run (engine.installWindowOperations: the host's steps behind
     /// setTimeout and the rest), recorded by the engine adapter: a page's
@@ -632,6 +636,13 @@ pub const ContextData = struct {
     pub fn exposesTestUtils(self: *const Self) bool {
         const scope = self.browserScope() orelse return false;
         return scope.test_utils;
+    }
+
+    /// WebDriver's webdriver-active flag, for this realm's Browser
+    /// (`BrowserScope.automation_holds`); false for a realm with none.
+    pub fn isUnderRemoteControl(self: *const Self) bool {
+        const scope = self.browserScope() orelse return false;
+        return scope.automation_holds != 0;
     }
 
     /// Deinitialize context and cleanup resources

@@ -390,7 +390,7 @@ pub const HTMLDataListElement = struct {
         // [SameObject] - Return cached instance
         if (kept_options(state)) |cached| return cached;
         const value = try HTMLDataListElementImpl.get_options(instance);
-        try @import("dom").same_object_cache.madeCollection(instance, value, "options", .per_miss);
+        try @import("dom").same_object_cache.madeHolder(instance, value, "options", .per_miss);
         state.own.cached_options = value;
         state.own.cached_options_generation = runtime.SlabAllocator.generationOf(value);
         return value;

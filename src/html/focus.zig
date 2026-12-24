@@ -32,6 +32,7 @@ const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
 const dom = @import("dom");
 const form_associated = @import("form_associated.zig");
+const scrolling = @import("scrolling.zig");
 
 const Instance = runtime.Instance;
 const log = std.log.scoped(.focus);
@@ -367,6 +368,7 @@ pub fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     const designated = dom.instance_bridge.getNodeBase(designation.element) orelse return false;
     if (!dom.pointer_states.isShadowIncludingInclusiveDescendant(designated, node)) return false;
     dom.focused_area.set(document, null);
+    dom.style.designations.focusedLeft(document, parent);
     if (windowOf(document)) |window| dom.navigation_api.setFocusChanged(window, false);
     return true;
 }
@@ -384,7 +386,7 @@ pub fn focusedAreaOf(document: *Instance) ?*Instance {
     if (designatedAreaOf(document)) |element| {
         if (isFocusableArea(element)) return element;
         const generation = runtime.SlabAllocator.generationOf(document);
-        focusUpdateSteps(focusChain(element), focusChain(document), document, hasSystemFocus(document));
+        focusUpdateSteps(focusChain(element), focusChain(document), document, .other, hasSystemFocus(document), null);
         // A blur listener can navigate or choose a new focus target. The
         // existing update steps preserve that target; do not clear it here.
         if (runtime.SlabAllocator.generationOf(document) != generation) return null;
@@ -719,12 +721,49 @@ fn firstDocument(chain: Chain) ?*Instance {
     return null;
 }
 
+/// A page, for as long as its document is there.
+const Kept = struct {
+    instance: *Instance,
+    generation: u64,
+
+    fn of(document: ?*Instance) ?Kept {
+        const page = document orelse return null;
+        return .{ .instance = page, .generation = runtime.SlabAllocator.generationOf(page) };
+    }
+
+    fn window(self: Kept) ?*Instance {
+        return if (runtime.SlabAllocator.generationOf(self.instance) == self.generation) globalOf(self.instance) else null;
+    }
+};
+
+/// Tell the window of `page` that the focus has come to it. False where its
+/// listener gave the focus to an element of `document`, the page's: that stands.
+fn windowHasFocus(page: ?Kept, document: ?*Instance) bool {
+    const its = page orelse return true;
+    const before = if (document) |d| dom.focused_area.get(d) else null;
+    fireFocusEvent(its.window() orelse return true, "focus", null);
+    return its.window() != null and std.meta.eql(before, if (document) |d| dom.focused_area.get(d) else null);
+}
+
 /// HTML "focus update steps". `fire_events`: the top-level traversable has
 /// system focus - without it the steps designate, and fire nothing (no blur,
 /// no focus, no change, no client focus time): the browsers'
 /// (`designatedFocusedArea`).
-fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: ?*Instance, fire_events: bool) void {
+///
+/// Who hears of a focus that goes from one page to another is Chrome 160's and
+/// Firefox 162's, not the letter's, which fires at the elements of the frames
+/// between them and at no window that both chains have (GitHub #1078;
+/// docs/deviations.md): `blur` at the element that had the focus, then at the
+/// window of its page, `focus` at the window of the page that gets it, then at
+/// the element. A page that asks at its window whether a click went into a
+/// frame hears of it, and a frame's element hears of nothing. For frame.focus()
+/// Chrome fires at the element besides; here it is as every other way in.
+/// Neither page is told the other's element.
+fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: ?*Instance, trigger: Trigger, fire_events: bool, reveal: ?scrolling.Reveal) void {
     if (fire_events) reportFocusedDocuments(old_chain_in, new_chain_in);
+    const left: ?Kept = .of(firstDocument(old_chain_in));
+    const entered: ?Kept = .of(firstDocument(new_chain_in));
+    const crosses = (if (left) |page| page.instance else null) != (if (entered) |page| page.instance else null);
     var old_chain = old_chain_in;
     var new_chain = new_chain_in;
     // Step 1: "If the last entry in old chain and the last entry in new chain
@@ -762,16 +801,17 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
                 if (d == target_document) expected_target_focus = null;
             }
         }
-        // Step 2.2: the blur event target.
-        const blur_target: ?*Instance = if (isElement(entry)) entry else if (isDocument(entry)) globalOf(entry) else null;
-        // Step 2.3: the related blur target.
-        const related: ?*Instance = if (i == old_chain.len - 1 and isElement(entry) and new_last != null and isElement(new_last.?)) new_last else null;
-        // Step 2.4.
-        if (fire_events) if (blur_target) |target| fireFocusEvent(target, "blur", related);
+        // Steps 2.2-2.4: the first entry's, for the others are the frames around
+        // it. The related blur target: "the last entry in new chain", an element
+        // of the same page.
+        if (fire_events and i == 0 and isElement(entry)) {
+            fireFocusEvent(entry, "blur", if (!crosses and new_last != null and isElement(new_last.?)) new_last else null);
+        }
         if (document) |d| {
             if (runtime.SlabAllocator.generationOf(d) == document_generation and designatedAreaOf(d) != null) return;
         }
     }
+    if (fire_events and crosses) if (left) |page| if (page.window()) |window| fireFocusEvent(window, "blur", null);
     if (target_document) |document| {
         if (runtime.SlabAllocator.generationOf(document) != target_document_generation) return;
         const current = if (designatedAreaOf(document) != null) dom.focused_area.get(document) else null;
@@ -784,12 +824,19 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
         i -= 1;
         if (!new_chain.isLive(i)) continue;
         const entry = new_chain.items[i];
+        if (fire_events and crosses and i == 0 and isElement(entry)) {
+            if (!windowHasFocus(entered, target_document) or !new_chain.isLive(i)) return;
+        }
         // Step 4.1: designate a focusable area as its document's focused area.
         if (isElement(entry)) {
             if (nodeDocument(entry)) |document| {
                 if (designatedAreaOf(document) != entry) {
                     if (windowOf(document)) |window| dom.navigation_api.setFocusChanged(window, true);
                     dom.focused_area.set(document, entry);
+                    // The selection goes with the focus into a text field. The listeners of
+                    // `focus` find it there; those of `blur` have run, and one may have written
+                    // the field.
+                    if (entry == new_focus_target) @import("selection_focus.zig").intoTextControl(entry, trigger == .keyboard);
                 }
             }
         } else if (isDocument(entry)) {
@@ -798,13 +845,19 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
                 dom.focused_area.set(entry, null);
             }
         }
-        // Step 4.2: the focus event target.
-        const focus_target: ?*Instance = if (isElement(entry)) entry else if (isDocument(entry)) globalOf(entry) else null;
-        // Step 4.3: the related focus target.
-        const related: ?*Instance = if (i == new_chain.len - 1 and isElement(entry) and old_last != null and isElement(old_last.?)) old_last else null;
-        // Step 4.4.
-        if (fire_events) if (focus_target) |target| fireFocusEvent(target, "focus", related);
+        // focus() step 4, here (`focusInView`).
+        if (reveal) |how| if (entry == new_focus_target) {
+            _ = scrolling.reveal(entry, how);
+        };
+        // Steps 4.2-4.4, as 2.2-2.4.
+        if (fire_events and i == 0) {
+            if (isElement(entry)) {
+                fireFocusEvent(entry, "focus", if (!crosses and old_last != null and isElement(old_last.?)) old_last else null);
+            } else if (crosses) _ = windowHasFocus(entered, target_document);
+        }
     }
+    // It went to a page around the one that had it, and to no element there.
+    if (fire_events and crosses and new_chain.len == 0) _ = windowHasFocus(entered, target_document);
     // The viewport of a document whose chain entry step 1 popped (the
     // unfocusing steps focus the top document's viewport, which is always
     // in both chains): designate it all the same, or the element that lost
@@ -975,8 +1028,38 @@ pub fn autofocusDelegate(focus_target: *Instance, trigger: Trigger) ?*Instance {
 }
 
 /// HTML "focusing steps" for `new_focus_target`, an element or a Document
-/// (its viewport).
+/// (its viewport). They scroll nothing: what a pointer pressed is in view, and
+/// what gets the focus back, or takes a selection, stays where it is.
 pub fn focusingSteps(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigger: Trigger) void {
+    takeFocus(new_focus_target_in, fallback_target, trigger, false);
+}
+
+/// The same with the element that gets the focus brought into view: focus()'s
+/// step 4, "scroll a target into view given this, "auto", "center", and
+/// "center"", and what the browsers do for the keyboard's focus, a label's,
+/// `autofocus`, a dialog's or a popover's focusing steps and a form's first
+/// invalid field (Blink's Element::Focus, which each of them calls).
+///
+/// DEPARTURE from that text (docs/deviations.md) [ruling bugs808-14]. It centers
+/// the element wherever it is, once its focus events are fired, and for one that
+/// has the focus already. Here, as in Chrome (Blink's
+/// Element::UpdateSelectionOnFocus, from Document::SetFocusedElement):
+/// - Nothing moves on an axis where the element is in view, across where any part
+///   of it is; one that is in view by a part goes as far as shows the rest, any
+///   other to the middle (`scrolling.Align.if_needed`). That is the least that a
+///   page moves under its user, and a menu whose entries stand out of it at the
+///   side does not swing as they take the focus in turn. (Firefox centers what is
+///   in view by a small part; Safari does not scroll before focus() returns.)
+/// - The page has moved when the focus event is fired, after the blur event: a
+///   listener that puts something beside the element finds where it stays.
+///   (Firefox as well.)
+/// - A page that calls focus() each time it draws does not take its user back.
+///   (Firefox as well.)
+pub fn focusInView(new_focus_target: *Instance, fallback_target: ?*Instance, trigger: Trigger) void {
+    takeFocus(new_focus_target, fallback_target, trigger, true);
+}
+
+fn takeFocus(new_focus_target_in: *Instance, fallback_target: ?*Instance, trigger: Trigger, in_view: bool) void {
     var new_focus_target: ?*Instance = new_focus_target_in;
     var verified_not_inert = false;
     // Step 1: "If new focus target is not a focusable area, then set it to
@@ -1013,7 +1096,9 @@ pub fn focusingSteps(new_focus_target_in: *Instance, fallback_target: ?*Instance
     // Step 7: "Let new chain be the focus chain of new focus target."
     const new_chain = focusChain(resolved);
     // Step 8.
-    focusUpdateSteps(old_chain, new_chain, resolved, hasSystemFocus(document));
+    // A frame of another origin may move the page around it for its user alone.
+    const reveal: ?scrolling.Reveal = if (in_view and isElement(resolved)) .{ .x = .if_needed, .y = .if_needed, .enough_across = 0, .across_origins = trigger == .keyboard } else null;
+    focusUpdateSteps(old_chain, new_chain, resolved, trigger, hasSystemFocus(document), reveal);
 }
 
 /// HTML "unfocusing steps" for `old_focus_target`.
@@ -1042,20 +1127,29 @@ pub fn unfocusingSteps(old_focus_target_in: *Instance) void {
         if (entry == old_focus_target) break true;
     } else false;
     if (!in_chain) return;
-    // Browsers over step 6: an explicit blur still unfocuses a designated
-    // element whose tabindex was just removed. All three pass 15/15 in
+    // Not asked: whether it is a focusable area still. An explicit blur
+    // unfocuses a designated element whose tabindex was just removed. All
+    // three pass 15/15 in
     // shadow-dom/focus/focus-method-delegatesFocus.html at WPT ffc4686d11.
     // Blink Element::blur (8d5ba1795f0c50b90072399d0403389df6eebbd6) checks
     // AdjustedFocusedElementInTreeScope, without checking IsFocusable.
     // Step 5 above already established membership in the current chain.
-    // Step 7: "Let topDocument be old chain's last entry."
-    const top_document = old_chain.last() orelse return;
-    // Step 8: "If topDocument's node navigable has system focus, then run the
-    // focusing steps for topDocument's viewport. Otherwise, ... run the focus
-    // update steps given old chain, an empty list, and null" - which fire
-    // nothing in a traversable without system focus.
-    if (hasSystemFocus(top_document)) return focusingSteps(top_document, null, .other);
-    focusUpdateSteps(old_chain, .{}, null, false);
+    // Step 6: "Let topDocument be old chain's last entry."
+    // Step 7: "If topDocument's node navigable has system focus, then run the focusing steps for
+    // topDocument's viewport." No browser gives the focus to the page around a frame because an
+    // element in the frame lost it, and here too it goes to the viewport of old focus target's own
+    // document: the page in the frame keeps the keys, its shortcuts among them (GitHub #1031;
+    // docs/deviations.md). Blink's Element::blur and WebKit's clear the focused element of the
+    // frame that the element is in, which stays the focused frame; Gecko's nsFocusManager::
+    // ClearFocus, the element of its window.
+    if (hasSystemFocus(document)) return focusingSteps(document, null, .other);
+    // "Otherwise, ... run the focus update steps given old chain, an empty list, and null" - which
+    // fire nothing in a traversable without system focus - given what is in that document.
+    var leaving = old_chain;
+    leaving.len = for (old_chain.items[0..old_chain.len], 0..) |entry, i| {
+        if (entry == document) break i;
+    } else old_chain.len;
+    focusUpdateSteps(leaving, .{}, null, .other, false, null);
 }
 
 /// Selection's editing-host focus side effect uses the supplied boundary
@@ -1064,12 +1158,12 @@ pub const focusSelectionPosition = @import("selection_focus.zig").focusPosition;
 
 /// The HTMLOrSVGElement focus(options) method steps (6.6.6), for every
 /// element type that includes the mixin.
-pub fn focusMethod(element: *Instance, focus_visible: ?bool) void {
+pub fn focusMethod(element: *Instance, focus_visible: ?bool, prevent_scroll: bool) void {
     // Step 1: "If the allow focus steps given this's node document return
     // false, then return."
     const document = nodeDocument(element) orelse return;
     if (!allowFocusSteps(document)) return;
-    focusMethodSteps(element, document, focus_visible);
+    focusMethodSteps(element, document, focus_visible, prevent_scroll);
 }
 
 /// The focus() method steps for a user's gesture - CDP's DOM.focus: Blink's
@@ -1079,7 +1173,7 @@ pub fn focusMethod(element: *Instance, focus_visible: ?bool) void {
 /// step but "allow focus steps", with no focusVisible option.
 pub fn focusForUserGesture(element: *Instance) void {
     const document = nodeDocument(element) orelse return;
-    focusMethodSteps(element, document, null);
+    focusMethodSteps(element, document, null, false);
 }
 
 /// Whom focus() on `element` focuses: for a label that cannot have the focus, its
@@ -1095,7 +1189,7 @@ fn focusedInPlaceOf(element: *Instance) *Instance {
 }
 
 /// The focus() method steps after step 1.
-fn focusMethodSteps(this: *Instance, document: *Instance, focus_visible: ?bool) void {
+fn focusMethodSteps(this: *Instance, document: *Instance, focus_visible: ?bool, prevent_scroll: bool) void {
     const element = focusedInPlaceOf(this);
     // The browsers' selection side of focus(), BEFORE the focus events: a
     // root editable element about to take the focus gets the caret at its
@@ -1108,8 +1202,10 @@ fn focusMethodSteps(this: *Instance, document: *Instance, focus_visible: ?bool) 
     // Firefox 160 3/3). Selection.collapse's own editable focus step
     // focuses it; step 2 then finds it focused.
     @import("selection_focus.zig").caretOnFocus(element);
-    // Step 2: "Run the focusing steps for this."
-    focusingSteps(element, null, .other);
+    // Step 2: "Run the focusing steps for this", with step 4, "If
+    // options["preventScroll"] is false, then scroll a target into view given
+    // this" (`focusInView`).
+    takeFocus(element, null, .other, !prevent_scroll);
     // Step 3: "If options["focusVisible"] is true, or does not exist but in
     // an implementation-defined way the user agent determines it would be
     // best to do so, then indicate focus." Nothing is drawn, but
@@ -1117,7 +1213,7 @@ fn focusMethodSteps(this: *Instance, document: *Instance, focus_visible: ?bool) 
     // so a given focusVisible decides it for this element - until the next
     // focus() or user input - over the heuristic (matchesFocusVisible;
     // Chrome, Firefox and Safari: html/interaction/focus/processing-model/
-    // focusVisible.html). Step 4 (scroll into view): nothing is laid out.
+    // focusVisible.html).
     if (traversableOf(document)) |traversable| {
         const decided: @TypeOf(traversable.focus_visible) = if (focus_visible) |visible| .{ .element = element, .generation = runtime.SlabAllocator.generationOf(element), .visible = visible } else null;
         if (!sameDecision(traversable.focus_visible, decided)) focusVisibleMoved(document, traversable);
@@ -1558,7 +1654,7 @@ pub fn navigateSequentially(document: *Instance, direction: Direction) void {
             // position first (Blink's kReset, Gecko's InitializeSelection:
             // selection_focus.caretOnSequentialFocus).
             @import("selection_focus.zig").caretOnSequentialFocus(candidate);
-            focusingSteps(candidate, null, .keyboard);
+            focusInView(candidate, null, .keyboard);
             return;
         }
         // Step 7: "Otherwise, unset the sequential focus navigation starting

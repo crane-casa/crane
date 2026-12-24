@@ -170,7 +170,7 @@ fn runCommand(element: *Instance, click_modifiers: Modifiers) void {
     }
     // 4.11.3.7: "1. Run the focusing steps for the element. 2. Fire a click
     // event at the element."
-    focus.focusingSteps(element, null, .other);
+    focus.focusInView(element, null, .other);
     user_input.fireSyntheticClick(element, click_modifiers);
 }
 

@@ -54,11 +54,14 @@ test "node650: a controller's signal is tied to it by a place in the controller'
     );
     try testing.expectEqual(writes, ffi.v8_Isolate_GetSameObjectEdgeWrites(isolateOf(&page)));
     if (comptime builtin.mode == .debug) try testing.expectEqual(links, (try page.record()).read_path_counts.same_object_links);
-    // Neither was moved to another map: V8 may drop either in a young collection, as it drops an object nobody touched.
+    // Neither was moved to another map than its interface's objects have: V8 may drop either in a young collection, as it drops an
+    // object nobody touched.
     for ([_][]const u8{ "controller", "signal" }) |name| {
-        const record = wrapper_cache.mainRecordOf(try page_mod.platformObject(page.realm, name)) orelse return error.NoRecord;
         errdefer std.debug.print("{s}\n", .{name});
-        try testing.expect(!record.bits.weak_handle);
+        const record = wrapper_cache.mainRecordOf(try page_mod.platformObject(page.realm, name)) orelse return error.NoRecord;
+        const known = record.cache().plain_objects.find(record.instance.vtable) orelse return error.NotPrepared;
+        const object: *align(1) const v8.v8_layout.Tagged = @ptrCast(record.wrapper.?);
+        try testing.expect(v8.v8_layout.sameMap(known.prepared, object.*));
     }
 }
 

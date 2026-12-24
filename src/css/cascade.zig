@@ -50,6 +50,9 @@ const custom_mod = @import("custom_properties.zig");
 const custom_reads = @import("custom_reads.zig");
 const registered_mod = @import("registered_properties.zig");
 const substitution = @import("substitution.zig");
+const pending_values = @import("pending_values.zig");
+const Pending = pending_values.Pending;
+const owned_room = @import("owned_room.zig");
 const custom_store_cache = @import("custom_store_cache.zig");
 
 const Longhand = properties.Longhand;
@@ -206,7 +209,7 @@ pub const Context = struct {
     environment: ?@import("substitution.zig").Environment = null,
     /// CSS Variables 1 §2.1: resolves a url() that substitution brought into
     /// a value against the consuming declaration's base URL.
-    url_resolver: ?@import("pending_values.zig").BaseUrlResolver = null,
+    url_resolver: ?pending_values.BaseUrlResolver = null,
     /// The document's media values, for if()'s media() test (Codex row 123);
     /// borrowed for the call. Null: the defaults.
     media_values: ?*const @import("media_queries.zig").MediaValues = null,
@@ -299,6 +302,9 @@ pub const Dependencies = struct {
     /// non-inherited values too (Blink HasExplicitInheritance +
     /// NonInheritedEqual, WebKit hasExplicitlyInheritedProperties).
     parent_non_inherited: bool = false,
+    /// `adjust` gave a longhand another value than its declarations did: what
+    /// they gave cannot be read from the style any more. Not an input.
+    adjusted: bool = false,
 
     /// No element-specific input was read.
     pub fn cacheable(self: Dependencies) bool {
@@ -689,14 +695,16 @@ fn collectCustomCandidates(allocator: Allocator, matched: []const Matched) Alloc
 /// that property's head. Candidate order and borrowed Source identity stay
 /// unchanged; the separate links keep Candidate at 32 bytes.
 pub const CandidateIndex = struct {
-    const none = std.math.maxInt(usize);
-    heads: [Longhand.count]usize = @splat(none),
-    links: []usize,
+    /// A candidate's position. Written over the whole at every cascade.
+    pub const At = u32;
+    const none = std.math.maxInt(At);
+    heads: [Longhand.count]At = @splat(none),
+    links: []At,
     /// The longhands with a chain (a logical one until merge moves it).
     declared: LonghandSet = .empty,
 
-    fn init(candidates: []const Candidate, links: []usize) CandidateIndex {
-        invariant.assert(candidates.len == links.len, @src());
+    fn init(candidates: []const Candidate, links: []At) CandidateIndex {
+        invariant.assert(candidates.len == links.len and candidates.len < none, @src());
         var index: CandidateIndex = .{ .links = links };
         // Candidates are already strongest-first. Prepending backwards
         // preserves that order, including equal-priority declarations.
@@ -705,7 +713,7 @@ pub const CandidateIndex = struct {
             i -= 1;
             const property = @backingInt(candidates[i].decl.longhand);
             links[i] = index.heads[property];
-            index.heads[property] = i;
+            index.heads[property] = @intCast(i);
             index.declared.insert(candidates[i].decl.longhand);
         }
         return index;
@@ -772,19 +780,20 @@ const StoreKey = struct {
 fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomReport) Allocator.Error!*ComputedStyle {
     const allocator = ctx.allocator;
     if (ctx.custom_reads) |reads| reads.begin();
-    var candidates = try collectCandidates(allocator, matched, if (ctx.highlight) &highlight_settable else appliesTo(ctx.pseudo));
-    defer candidates.deinit(allocator);
-    var stack_links: [64]usize = undefined;
-    const links = if (candidates.items.len <= stack_links.len)
-        stack_links[0..candidates.items.len]
-    else
-        try allocator.alloc(usize, candidates.items.len);
-    defer if (links.len > stack_links.len) allocator.free(links);
+    // What only this cascade needs is on the stack as long as it fits: its
+    // lists were a third of the memory asked for by an element of few
+    // declarations, 750 instructions each to ask for and to give back.
+    var scratch: owned_room.Scratch(6 * 1024) = .init();
+    const lists = scratch.over(allocator);
+    var candidates = try collectCandidates(lists, matched, if (ctx.highlight) &highlight_settable else appliesTo(ctx.pseudo));
+    defer candidates.deinit(lists);
+    const links = try lists.alloc(CandidateIndex.At, candidates.items.len);
+    defer lists.free(links);
     // Custom properties: only when a matched block declares one - from the
     // store cache when an element with the same inputs resolved them already
     // (GH #426), else collected here.
     var custom_candidates: std.ArrayList(CustomCandidate) = .empty;
-    defer custom_candidates.deinit(allocator);
+    defer custom_candidates.deinit(lists);
     var declares_custom = false;
     for (matched) |*m| if (m.block.custom_count != 0) {
         declares_custom = true;
@@ -796,9 +805,10 @@ fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomRepo
         k.use.cache.find(k.use.generation, k.hash, ctx.parent.?, ctx.registered, matched)
     else
         null;
-    if (declares_custom and stored == null) custom_candidates = try collectCustomCandidates(allocator, matched);
+    if (declares_custom and stored == null) custom_candidates = try collectCustomCandidates(lists, matched);
     var builder: Builder = .{
         .ctx = ctx,
+        .lists = lists,
         .candidates = candidates.items,
         .index = CandidateIndex.init(candidates.items, links),
         .custom_candidates = custom_candidates.items,
@@ -854,6 +864,132 @@ fn cascadeReporting(ctx: Context, matched: []const Matched, report: ?*CustomRepo
         });
     };
     if (comptime builtin.mode == .debug) if (stored != null) storeCheck(ctx, matched, style);
+    return style;
+}
+
+/// The longhands of which a style attribute's declaration is computed by
+/// itself (`declareOver`): no child has the value, and no other longhand's
+/// computed value hangs on it but by the adjustments (`adjusting`).
+const over_rules: LonghandSet = blk: {
+    @setEvalBranchQuota(100_000);
+    var set: LonghandSet = .empty;
+    for (0..Longhand.count) |i| {
+        const l: Longhand = @fromBackingInt(@intCast(i));
+        if (!l.inherited() and !isHighPriority(l) and l != .appearance and l != .overlay) set.insert(l);
+    }
+    break :blk set;
+};
+
+/// What the adjustments read (`Builder.adjust`): one of these computed anew
+/// has them made anew.
+const adjusting: LonghandSet = .initMany(&.{ .display, .position, .float, .overflow_x, .overflow_y, .@"continue", ._webkit_box_orient, .contain, .content_visibility });
+
+/// Whether `own`, a style attribute, may be computed over the style that the
+/// rules alone make of its element (`declareOver`), as far as it says itself.
+pub fn standsOver(own: *const DeclarationBlock) bool {
+    if (own.custom_count != 0) return false;
+    var it = own.typed();
+    while (it.next()) |d| {
+        if (d.important or !over_rules.contains(d.longhand) or rollsBack(d.value)) return false;
+    }
+    return true;
+}
+
+/// Whether `assigned` is what the declarations below it say.
+fn rollsBack(assigned: properties.Assigned) bool {
+    return assigned == .css_wide and switch (assigned.css_wide) {
+        .initial, .inherit, .unset => false,
+        .revert, .revert_layer, .revert_rule => true,
+    };
+}
+
+/// What a style that rules alone made does not say of itself, for `declareOver`.
+pub const RulesFacts = struct {
+    /// `Dependencies.adjusted`.
+    adjusted: bool,
+    /// One of the rules' declarations is important.
+    important: bool,
+
+    pub fn of(matched: []const Matched, dependencies: Dependencies) RulesFacts {
+        return .{ .adjusted = dependencies.adjusted, .important = important: {
+            for (matched) |*m| {
+                var it = m.block.typed();
+                while (it.next()) |d| if (d.important) break :important true;
+            }
+            break :important false;
+        } };
+    }
+};
+
+/// The style that a cascade of `matched` and `own` gives, `own` the style
+/// attribute (which `standsOver`), where `rules` is the one that `matched` alone
+/// gives under the same parent: `rules` with what `own` declares computed over
+/// it. Null where the two are not known to be one, and the cascade has to run.
+///
+/// An element's rules are what it has in common with others, and their style is
+/// kept for them (dom/style/matched_properties_cache.zig); its style attribute is
+/// its own: where a script put it, how wide a bar is. A cascade of both computed
+/// every declaration of the rules again for each such element. Blink applies a
+/// style attribute over the element's own last style, where nothing else changed
+/// and no value depends on another (CanApplyStyleIncrementally,
+/// core/css/resolver/style_resolver.cc): the first style of each row, and what
+/// moves with another rule, is a cascade. Stylo keeps the values that no child
+/// takes by rule node, and passes over a style attribute only where that declares
+/// none of them (RuleCache::get_rule_node_for_cache, style/rule_cache.rs). WebKit
+/// does this for some presentation attributes: a style is kept for the other
+/// declarations, and theirs are applied over it (IsCacheable::Partially,
+/// Resolver::applyMatchedProperties, Source/WebCore/style/StyleResolver.cpp); a
+/// style attribute that a script wrote to makes a style nobody else's.
+pub fn declareOver(ctx: Context, rules: *const ComputedStyle, facts: RulesFacts, matched: []const Matched, own: *const Matched) Allocator.Error!?*ComputedStyle {
+    // Forced colors change values once all of them are computed.
+    if (rules.flags.forced_colors_active or ctx.highlight) return null;
+    // Cascade 5 §6.1: it wins over what the rules say, except where one is of an
+    // outer tree (::part()), or important.
+    const strength = priority(own.source, false);
+    for (matched) |*m| if (priority(m.source, false) > strength) return null;
+    var builder: Builder = .{
+        .ctx = ctx,
+        .candidates = &.{},
+        .index = .{ .links = &.{} },
+        .writing_mode = rules.keyword(.writing_mode),
+        .direction = rules.keyword(.direction),
+        .used_scheme = rules.flags.used_color_scheme,
+        .font_size_done = true,
+        .line_height_done = true,
+        .appearance_state = .done,
+        .custom_stored = true,
+    };
+    defer builder.deinit();
+    var declared: LonghandSet = .empty;
+    var it = own.block.typed();
+    while (it.next()) |d| declared.insert(builder.target(d.longhand));
+    const adjusts = !declared.intersectWith(adjusting).eql(.empty);
+    if (adjusts and facts.adjusted) return null;
+    if (facts.important) for (matched) |*m| {
+        var others = m.block.typed();
+        while (others.next()) |d| if (d.important and declared.contains(builder.target(d.longhand))) return null;
+    };
+    const style = try rules.clone(ctx.allocator);
+    var made = false;
+    defer if (!made) style.destroy();
+    builder.style = style;
+    if (ctx.dependencies != null) builder.track();
+    if (ctx.custom_reads) |reads| reads.begin();
+    // The last declaration of a longhand is the one that counts.
+    const entries = own.block.entries.items;
+    var i = entries.len;
+    while (i > 0) {
+        i -= 1;
+        const d = if (entries[i] == .typed) &entries[i].typed else continue;
+        const l = builder.target(d.longhand);
+        if (!declared.contains(l)) continue;
+        declared.remove(l);
+        if (!try builder.storeAlone(l, d, &own.source)) return null;
+    }
+    if (adjusts) try builder.adjust();
+    // The rules' custom properties are the element's: what a var() here asked for.
+    if (ctx.custom_reads) |reads| style.custom_reads = reads.end(rules.custom_reads);
+    made = true;
     return style;
 }
 
@@ -991,6 +1127,8 @@ pub const default_path: [Longhand.count]DefaultPath = blk: {
 
 const Builder = struct {
     ctx: Context,
+    /// For what goes when the cascade ends; null for the general allocator.
+    lists: ?Allocator = null,
     candidates: []const Candidate,
     index: CandidateIndex,
     style: *ComputedStyle = undefined,
@@ -1038,6 +1176,9 @@ const Builder = struct {
     /// Names given no state because their strongest declaration restates
     /// the parent's value (collectCustomStates).
     custom_restated: u32 = 0,
+    /// Where the custom properties that the value being substituted asks for
+    /// are written down, if what it comes out as may be kept.
+    asking: ?*Asking = null,
 
     const Original = struct {
         content_attributes: ?@import("generated_content.zig").AttributeLookup = null,
@@ -1167,16 +1308,67 @@ const Builder = struct {
     };
 
     const PendingResult = struct {
-        value: *const @import("pending_values.zig").Pending,
+        value: *Pending,
         source: ValueSource,
-        outcome: @import("pending_values.zig").Outcome,
+        outcome: pending_values.Outcome,
+        /// Whose `outcome` is, one reference; null for this cascade's own.
+        kept: ?*pending_values.Kept = null,
+
+        fn deinit(self: *const PendingResult, builder: *const Builder) void {
+            if (self.kept) |kept| kept.unref(self.value.allocator) else self.outcome.deinit(builder.allocatorFor(self.value));
+        }
+
+        fn become(self: *PendingResult, builder: *const Builder, outcome: pending_values.Outcome) void {
+            self.deinit(builder);
+            self.kept = null;
+            self.outcome = outcome;
+        }
     };
+
+    /// The custom properties that a value which `keeps` asks for (Kept.Asked), in the order that it asks for them.
+    const Asking = struct {
+        const most = 12;
+        /// The value's own text, which its names are written in.
+        text: []const u8,
+        count: u8,
+        /// It is not to be kept: too many names, one that is not written in the text as it is asked for, one that is being resolved.
+        lost: bool,
+        asked: [most]pending_values.Kept.Asked,
+
+        fn note(self: *Asking, name: []const u8, hash: u32, text: ?*custom_mod.Text) void {
+            if (self.lost) return;
+            for (self.asked[0..self.count]) |*before| if (before.hash == hash and std.mem.eql(u8, before.name, name)) return;
+            const own = self.within(name) orelse {
+                self.lost = true;
+                return;
+            };
+            if (self.count == most) {
+                self.lost = true;
+                return;
+            }
+            self.asked[self.count] = .{ .name = own, .hash = hash, .text = text };
+            self.count += 1;
+        }
+
+        fn within(self: *const Asking, name: []const u8) ?[]const u8 {
+            const start = @intFromPtr(self.text.ptr);
+            if (@intFromPtr(name.ptr) >= start and @intFromPtr(name.ptr) + name.len <= start + self.text.len) return name;
+            const at = std.mem.indexOf(u8, self.text, name) orelse return null;
+            return self.text[at..][0..name.len];
+        }
+    };
+
     fn deinit(self: *Builder) void {
-        for (self.pending.items) |entry| entry.outcome.deinit(self.ctx.allocator);
-        self.pending.deinit(self.ctx.allocator);
+        const lists = self.listAllocator();
+        self.guards.deinit(lists);
+        for (self.pending.items) |*entry| entry.deinit(self);
+        self.pending.deinit(lists);
         for (self.custom_states.items) |state| if (state.value) |v| v.release();
-        self.custom_states.deinit(self.ctx.allocator);
-        self.guards.deinit(self.ctx.allocator);
+        self.custom_states.deinit(lists);
+    }
+
+    fn listAllocator(self: *const Builder) Allocator {
+        return self.lists orelse self.ctx.allocator;
     }
 
     // ------------------------------------------------------------------------
@@ -1204,7 +1396,7 @@ const Builder = struct {
                 first = end;
                 continue;
             };
-            try self.custom_states.append(self.ctx.allocator, .{ .name = name, .first = first, .end = end });
+            try self.custom_states.append(self.listAllocator(), .{ .name = name, .first = first, .end = end });
             first = end;
         }
     }
@@ -1263,14 +1455,15 @@ const Builder = struct {
         // The records: the values this cascade changed over what the
         // element would take by default - the parent's inherited record, or
         // for an `inherits: false` registered property its initial value.
-        var changes: std.ArrayList(custom_mod.CustomProperties.Entry) = .empty;
-        defer changes.deinit(allocator);
+        const lists = self.listAllocator();
         var own: std.ArrayList(custom_mod.CustomProperties.Entry) = .empty;
-        defer own.deinit(allocator);
+        defer own.deinit(lists);
+        var changes: std.ArrayList(custom_mod.CustomProperties.Entry) = .empty;
+        defer changes.deinit(lists);
         for (self.custom_states.items) |state| {
             const reg = self.registration(state.name.bytes);
             if (reg != null and !reg.?.inherits) {
-                if (!sameText(state.value, reg.?.initial)) try own.append(allocator, .{ .name = state.name, .value = state.value });
+                if (!sameText(state.value, reg.?.initial)) try own.append(lists, .{ .name = state.name, .value = state.value });
                 continue;
             }
             const inherited: ?*custom_mod.Text = if (parent_record) |r| switch (r.lookupHashed(state.name.bytes, state.name.hash)) {
@@ -1278,7 +1471,7 @@ const Builder = struct {
                 .invalid => null,
                 .absent => if (reg) |g| g.initial else null,
             } else if (reg) |g| g.initial else null;
-            if (!sameText(state.value, inherited)) try changes.append(allocator, .{ .name = state.name, .value = state.value }) else self.noteParentRead(.customs, state.name.hash);
+            if (!sameText(state.value, inherited)) try changes.append(lists, .{ .name = state.name, .value = state.value }) else self.noteParentRead(.customs, state.name.hash);
         }
         // The states are in hash order (collectCustomCandidates); a record's
         // entries are in code-point order.
@@ -1310,7 +1503,7 @@ const Builder = struct {
     /// ConvertRegisteredPropertyVariableData; WebKit
     /// computeCustomPropertyValueForSyntax). A failed parse is invalid at
     /// computed-value time: unset. Retained.
-    fn typedCustom(self: *Builder, name: []const u8, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const @import("pending_values.zig").Pending, unavailable: *bool) Allocator.Error!?*custom_mod.Text {
+    fn typedCustom(self: *Builder, name: []const u8, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, unavailable: *bool) Allocator.Error!?*custom_mod.Text {
         // §2.5 / unit-cycles.html: font-relative units make font-size (and
         // lh line-height) a dependency. While that property is itself being
         // substituted - its var() reached here - both are in a cycle (Blink
@@ -1353,7 +1546,7 @@ const Builder = struct {
     /// `text` parsed against `reg`'s syntax and computed in this element's
     /// context, serialized (owned by `allocator`); null when the syntax
     /// does not match.
-    fn computeTyped(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const @import("pending_values.zig").Pending) Allocator.Error!?[]u8 {
+    fn computeTyped(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!?[]u8 {
         return (try self.computeTypedResult(allocator, reg, text, taint, pending)).bytes;
     }
 
@@ -1361,14 +1554,14 @@ const Builder = struct {
     // Invalid syntax defaults; unavailable input retries the next candidate.
     const TypedResult = struct { bytes: ?[]u8 = null, unavailable: bool = false };
 
-    fn computeTypedResult(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const @import("pending_values.zig").Pending) Allocator.Error!TypedResult {
+    fn computeTypedResult(self: *Builder, allocator: Allocator, reg: *const registered_mod.Snapshot.Entry, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending) Allocator.Error!TypedResult {
         return self.computeSyntaxResult(allocator, &reg.syntax, text, taint, pending, .width);
     }
 
     /// `text` parsed against `definition` and computed in this element's
     /// context - `math_longhand`'s math (.width: the element's own) - its
     /// computed value serialized in `allocator`.
-    fn computeSyntaxResult(self: *Builder, allocator: Allocator, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const @import("pending_values.zig").Pending, math_longhand: Longhand) Allocator.Error!TypedResult {
+    fn computeSyntaxResult(self: *Builder, allocator: Allocator, definition: *const @import("syntax_definitions.zig").Definition, text: []const u8, taint: []const substitution.TaintRange, pending: ?*const Pending, math_longhand: Longhand) Allocator.Error!TypedResult {
         // A declaration's own url()s resolve against its base (the
         // pending value keeps them); a query value's are left as written.
         var value = (if (pending) |p|
@@ -1457,8 +1650,11 @@ const Builder = struct {
     /// The parent's computed value of `name` ("inherit"); the initial value
     /// at the root. Borrowed.
     fn parentCustom(self: *const Builder, name: []const u8) ?*custom_mod.Text {
+        return self.parentCustomHashed(name, custom_mod.nameHash(name));
+    }
+
+    fn parentCustomHashed(self: *const Builder, name: []const u8, hash: u32) ?*custom_mod.Text {
         const parent = self.ctx.parent orelse return self.initialCustom(name);
-        const hash = custom_mod.nameHash(name);
         self.noteParentRead(if (self.custom_depth > 0) .customs else .longhands, hash);
         // An `inherits: false` property's parent value is the parent's own
         // (custom_own): a non-inherited input (Blink HasExplicitInheritance).
@@ -1470,8 +1666,12 @@ const Builder = struct {
     /// `unset`: the parent's value for an inherited property (every
     /// unregistered one), the initial value for an `inherits: false` one.
     fn defaultCustom(self: *const Builder, name: []const u8) ?*custom_mod.Text {
+        return self.defaultCustomHashed(name, custom_mod.nameHash(name));
+    }
+
+    fn defaultCustomHashed(self: *const Builder, name: []const u8, hash: u32) ?*custom_mod.Text {
         if (self.registration(name)) |reg| if (!reg.inherits) return reg.initial;
-        return self.parentCustom(name);
+        return self.parentCustomHashed(name, hash);
     }
 
     fn retained(text: ?*custom_mod.Text) ?*custom_mod.Text {
@@ -1481,9 +1681,7 @@ const Builder = struct {
 
     /// The state of `name`, by (hash, name): the order collectCustomCandidates
     /// sorts the candidates in.
-    fn findCustom(self: *const Builder, name: []const u8) ?usize {
-        if (self.custom_states.items.len == 0) return null;
-        const hash = custom_mod.nameHash(name);
+    fn findCustom(self: *const Builder, name: []const u8, hash: u32) ?usize {
         var lo: usize = 0;
         var hi = self.custom_states.items.len;
         while (lo < hi) {
@@ -1508,7 +1706,8 @@ const Builder = struct {
     fn guardOwned(self: *Builder, kind: GuardKind, name: []const u8, owner: usize) Allocator.Error!usize {
         self.markIfCyclicOwned(kind, name, owner);
         const at = self.guards.items.len;
-        try self.guards.append(self.ctx.allocator, .{ .kind = kind, .name = name, .owner = owner });
+        if (self.guards.capacity == 0) try self.guards.ensureTotalCapacityPrecise(self.listAllocator(), 8);
+        try self.guards.append(self.listAllocator(), .{ .kind = kind, .name = name, .owner = owner });
         return at;
     }
 
@@ -1562,6 +1761,10 @@ const Builder = struct {
         // custom properties are applied in; this makes it order-independent.
         const saved = try self.hideAttributeGuards();
         defer self.restoreGuards(saved);
+        // What this one asks for is its own.
+        const asking = self.asking;
+        self.asking = null;
+        defer self.asking = asking;
         try self.resolveCustomGuarded(i);
     }
 
@@ -1581,7 +1784,7 @@ const Builder = struct {
             hidden += 1;
         };
         if (hidden == 0) return .{};
-        const allocator = self.ctx.allocator;
+        const allocator = self.listAllocator();
         const kept = self.guards.items.len - hidden;
         const origin = try allocator.alloc(usize, kept);
         errdefer allocator.free(origin);
@@ -1600,9 +1803,9 @@ const Builder = struct {
         for (self.guards.items[0..saved.origin.len], saved.origin) |g, k| if (g.cyclic) {
             outer.items[k].cyclic = true;
         };
-        self.guards.deinit(self.ctx.allocator);
+        self.guards.deinit(self.listAllocator());
         self.guards = outer;
-        self.ctx.allocator.free(saved.origin);
+        self.listAllocator().free(saved.origin);
     }
 
     fn resolveCustomGuarded(self: *Builder, i: usize) Allocator.Error!void {
@@ -1657,25 +1860,9 @@ const Builder = struct {
                     return t;
                 },
                 .pending => |pending| blk: {
-                    // Q99: control math must not choose text using an
-                    // unavailable placeholder. Restore the candidate's note
-                    // before computing the selected typed value.
-                    var control_note: @import("math_values.zig").UnavailableNote = .{};
-                    const candidate_input = self.ctx.container;
-                    defer self.ctx.container = candidate_input;
-                    if (self.ctx.container) |*input| input.note = &control_note;
-                    var host = self.substitutionHost(self.mathContext(.width));
-                    host.tree_scope = c.source.tree_scope.serial;
-                    const outcome = try pending.substituteCustom(self.ctx.allocator, host, name);
-                    self.ctx.container = candidate_input;
-                    if (unavailableContainerInput(control_note, false)) {
-                        if (outcome == .substituted) {
-                            self.ctx.allocator.free(outcome.substituted.text);
-                            self.ctx.allocator.free(outcome.substituted.taint);
-                        }
-                        continue;
-                    }
+                    const outcome = if (pending.keeps) try self.customOfVariables(pending, c, name) else try self.substitutedCustom(pending, c, name);
                     switch (outcome) {
+                        .one, .resolved => invariant.fail(@src(), "a custom property's value has no grammar"),
                         // Values 5 "Invalid Substitution": an unregistered
                         // (or universal) custom property's computed value is
                         // the guaranteed-invalid value; a registered one with
@@ -1683,32 +1870,22 @@ const Builder = struct {
                         .invalid => return if (self.typedRegistration(name) != null) retained(self.defaultCustom(name)) else null,
                         // Q83: missing random input skips the candidate.
                         .unavailable => continue,
-                        .substituted => |result| {
+                        .text => |text| {
                             // "If a property value, after property
                             // replacement, contains only a single CSS-wide
                             // keyword ..., its value is determined as if
                             // that keyword were its specified value all
                             // along."
-                            if (substitution.soleKeyword(result.text)) |keyword| {
-                                self.ctx.allocator.free(result.text);
-                                self.ctx.allocator.free(result.taint);
+                            if (substitution.soleKeyword(text.bytes)) |keyword| {
+                                text.release();
                                 break :blk values.CssWide.parse(keyword).?;
                             }
-                            if (self.typedRegistration(name)) |reg| {
-                                defer {
-                                    self.ctx.allocator.free(result.text);
-                                    self.ctx.allocator.free(result.taint);
-                                }
-                                var unavailable = false;
-                                const typed = try self.typedCustom(name, reg, result.text, result.taint, pending, &unavailable);
-                                if (unavailable) continue;
-                                return typed;
-                            }
-                            errdefer {
-                                self.ctx.allocator.free(result.text);
-                                self.ctx.allocator.free(result.taint);
-                            }
-                            return try custom_mod.Text.adopt(self.ctx.allocator, result.text, result.taint);
+                            const reg = self.typedRegistration(name) orelse return text;
+                            defer text.release();
+                            var unavailable = false;
+                            const typed = try self.typedCustom(name, reg, text.bytes, text.taint, pending, &unavailable);
+                            if (unavailable) continue;
+                            return typed;
                         },
                     }
                 },
@@ -1734,35 +1911,149 @@ const Builder = struct {
         return retained(self.defaultCustom(name));
     }
 
-    /// substitution.Host's var() lookup: this element's custom property,
-    /// resolved now if it is declared here and not yet, else the inherited
-    /// value. A reference to one being resolved is a cycle.
+    /// substitution.Host's var() lookup.
     fn customValueCallback(context: *anyopaque, name: []const u8) substitution.Error!?substitution.Computed {
         const self: *Builder = @ptrCast(@alignCast(context));
-        // A store hit: the records are the element's computed values, every
-        // custom property resolved. One with another value than the parent's is
-        // the element's own; what that one read, the store's entry says.
-        if (self.custom_stored) {
-            const hash = custom_mod.nameHash(name);
-            const value = self.style.customValueHashed(name, hash, self.ctx.registered);
-            if (self.ctx.custom_reads != null and sameText(value, self.ctx.parent.?.customValueHashed(name, hash, self.ctx.registered))) self.noteParentRead(.longhands, hash);
-            return (value orelse return null).computed();
-        }
-        if (self.findCustom(name)) |i| {
+        const text = try self.customText(name, custom_mod.nameHash(name)) orelse return null;
+        return text.computed();
+    }
+
+    /// This element's custom property, resolved now if it is declared here and
+    /// not yet, else the inherited value; null is the guaranteed-invalid value.
+    /// Borrowed: a record or a state holds it as long as the cascade runs. A
+    /// reference to one being resolved is a cycle.
+    pub fn customText(self: *Builder, name: []const u8, hash: u32) Allocator.Error!?*custom_mod.Text {
+        const value = blk: {
+            // A store hit: the records are the element's computed values, every
+            // custom property resolved. One with another value than the parent's is
+            // the element's own; what that one read, the store's entry says.
+            if (self.custom_stored) {
+                const value = self.style.customValueHashed(name, hash, self.ctx.registered);
+                if (self.ctx.custom_reads != null and sameText(value, self.ctx.parent.?.customValueHashed(name, hash, self.ctx.registered))) self.noteParentRead(.longhands, hash);
+                break :blk value;
+            }
+            // No declaration here: the default (inherited or initial).
+            const i = self.findCustom(name, hash) orelse break :blk self.defaultCustomHashed(name, hash);
             switch (self.custom_states.items[i].status) {
                 .done => {},
                 .resolving => {
                     self.markIfCyclic(.property, name);
+                    if (self.asking) |asking| asking.lost = true;
                     return null;
                 },
                 .unresolved => try self.resolveCustom(i),
             }
-            const value = self.custom_states.items[i].value orelse return null;
-            return value.computed();
+            break :blk self.custom_states.items[i].value;
+        };
+        if (self.asking) |asking| asking.note(name, hash, value);
+        return value;
+    }
+
+    /// `pending`, a custom property's value, with its functions replaced: one
+    /// reference to the text (Outcome.text).
+    fn substitutedCustom(self: *Builder, pending: *const Pending, c: CustomCandidate, name: []const u8) Allocator.Error!pending_values.Outcome {
+        // Q99: control math must not choose text using an
+        // unavailable placeholder. Restore the candidate's note
+        // before computing the selected typed value.
+        var control_note: @import("math_values.zig").UnavailableNote = .{};
+        const candidate_input = self.ctx.container;
+        defer self.ctx.container = candidate_input;
+        if (self.ctx.container) |*input| input.note = &control_note;
+        var host = self.substitutionHost(self.mathContext(.width));
+        host.tree_scope = c.source.tree_scope.serial;
+        const outcome = try pending.substituteCustom(self.allocatorFor(pending), host, name);
+        if (!unavailableContainerInput(control_note, false)) return outcome;
+        outcome.deinit(self.allocatorFor(pending));
+        return .unavailable;
+    }
+
+    /// `substitutedCustom` of a value that `keeps`: with nothing replaced where it was
+    /// asked with the same texts last (pending_values.Kept).
+    fn customOfVariables(self: *Builder, pending: *Pending, c: CustomCandidate, name: []const u8) Allocator.Error!pending_values.Outcome {
+        if (try self.stillKept(pending)) |kept| {
+            defer kept.unref(pending.allocator);
+            if (builtin.mode == .debug) try self.checkOutcome(pending, kept.outcome, .{ .custom = .{ c, name } });
+            if (kept.outcome == .text) kept.outcome.text.retain();
+            return kept.outcome;
         }
-        // No declaration here: the default (inherited or initial).
-        const value = self.defaultCustom(name) orelse return null;
-        return value.computed();
+        var asking = owned_room.unfilled(Asking);
+        const outer = self.ask(pending, &asking);
+        defer self.asking = outer;
+        var room = owned_room.unfilled([composed_room]u8);
+        const outcome: pending_values.Outcome = switch (try pending.compose(self, &room)) {
+            .same => |text| same: {
+                text.retain();
+                break :same .{ .text = text };
+            },
+            .text => |bytes| .{ .text = try .ofValue(pending.allocator, bytes) },
+            .invalid => .invalid,
+            .at_length => try self.substitutedCustom(pending, c, name),
+        };
+        errdefer outcome.deinit(pending.allocator);
+        if (builtin.mode == .debug) try self.checkOutcome(pending, outcome, .{ .custom = .{ c, name } });
+        if (try self.keepOutcome(pending, &asking, outcome)) |kept| {
+            defer kept.unref(pending.allocator);
+            if (outcome == .text) outcome.text.retain();
+        }
+        return outcome;
+    }
+
+    /// The bytes that `Pending.compose` writes a value in, on the stack.
+    const composed_room = 1024;
+
+    /// What `pending` keeps, one reference, if this element's custom properties have the texts that it was given for it.
+    fn stillKept(self: *Builder, pending: *Pending) Allocator.Error!?*pending_values.Kept {
+        const kept = pending.kept orelse return null;
+        if (kept.resolves != (self.ctx.url_resolver != null)) return null;
+        const outer = self.asking;
+        self.asking = null;
+        defer self.asking = outer;
+        // Another may take its place while these are resolved.
+        kept.refs += 1;
+        var same = false;
+        defer if (!same) kept.unref(pending.allocator);
+        // In the order that the value asks for them, to the first that has another text, after which it may ask for others.
+        for (kept.asked()) |*asked| if (!sameText(try self.customText(asked.name, asked.hash), asked.text)) return null;
+        same = true;
+        return kept;
+    }
+
+    /// Before the functions of `pending` are replaced: what it asks for is written down if what comes out will be kept. The
+    /// caller puts the one before back.
+    fn ask(self: *Builder, pending: *Pending, asking: *Asking) ?*Asking {
+        const outer = self.asking;
+        asking.text = pending.text;
+        asking.count = 0;
+        asking.lost = !pending.came_out;
+        self.asking = if (asking.lost) null else asking;
+        pending.came_out = true;
+        if (builtin.mode == .debug) pending.times += 1;
+        return outer;
+    }
+
+    /// `outcome` for the next element, and for this one: a reference to what holds it now, null where it stays the caller's.
+    fn keepOutcome(self: *Builder, pending: *Pending, asking: *const Asking, outcome: pending_values.Outcome) Allocator.Error!?*pending_values.Kept {
+        if (asking.lost or outcome == .unavailable) return null;
+        return try pending.keep(asking.asked[0..asking.count], self.ctx.url_resolver != null, outcome);
+    }
+
+    /// Debug: `outcome`, taken as it was kept or put together without a tree, is what replacing the functions of `pending` and
+    /// parsing the text gives on this element.
+    fn checkOutcome(self: *Builder, pending: *const Pending, outcome: pending_values.Outcome, of: union(enum) { property: struct { Longhand, ValueSource }, custom: struct { CustomCandidate, []const u8 } }) Allocator.Error!void {
+        // What this asks for says nothing of the other way's: it tells nobody.
+        const before = .{ self.asking, self.ctx.custom_reads, self.ctx.dependencies, self.custom_shareable, self.custom_parent_non_inherited };
+        self.asking = null;
+        self.ctx.custom_reads = null;
+        self.ctx.dependencies = null;
+        defer {
+            self.asking, self.ctx.custom_reads, self.ctx.dependencies, self.custom_shareable, self.custom_parent_non_inherited = before;
+        }
+        const full = switch (of) {
+            .property => |asked| try self.substitutedProperty(pending, asked[0], asked[1]),
+            .custom => |asked| try self.substitutedCustom(pending, asked[0], asked[1]),
+        };
+        defer full.deinit(pending.allocator);
+        if (!outcome.same(full)) std.debug.panic("`{s}` comes out in another way than with its functions replaced: {any}, not {any}", .{ pending.text, outcome, full });
     }
 
     /// inherit() (Values 5 §8.6, Codex row 123): the parent's computed value
@@ -2013,35 +2304,24 @@ const Builder = struct {
             const outer = self.ctx.container;
             defer self.ctx.container = outer;
             if (self.ctx.container) |*input| input.note = &note;
-            // Pending key math may need counts; the selected assignment's
-            // normal dependency query still runs below after substitution.
-            var context = self.mathContext(l);
-            if (!source.tree_count_allowed) context.tree_counts = .{ .index = 0, .count = 0 } else context.tree_count_provider = .{ .context = self, .get = pendingTreeCounts };
-            var host = self.substitutionHost(context);
-            host.tree_scope = source.tree_scope.serial;
-            // CSS Mixins 1 §3: the calling context's property.
-            host.calling_longhand = l;
             // Values 5 "replace substitution functions in a property": the
             // property's own ("property", name) context is guarded.
             const guarded = try self.guard(.property, l.name());
-            var outcome = pending.resolve(self.ctx.allocator, host, self.ctx.url_resolver) catch |err| {
+            var made = self.outcomeOf(pending, l, source) catch |err| {
                 _ = self.unguard(guarded);
                 return err;
             };
-            if (self.unguard(guarded)) {
-                outcome.deinit(self.ctx.allocator);
-                outcome = .invalid;
-            }
-            if (unavailableContainerInput(note, false)) {
-                outcome.deinit(self.ctx.allocator);
-                outcome = .unavailable;
-            }
-            errdefer outcome.deinit(self.ctx.allocator);
+            errdefer made.deinit(self);
+            if (self.unguard(guarded)) made.become(self, .invalid);
+            if (unavailableContainerInput(note, false)) made.become(self, .unavailable);
             const at = self.pending.items.len;
-            try self.pending.append(self.ctx.allocator, .{ .value = pending, .source = source, .outcome = outcome });
+            if (self.pending.capacity == 0) try self.pending.ensureTotalCapacityPrecise(self.listAllocator(), 8);
+            try self.pending.append(self.listAllocator(), made);
             break :blk at;
         };
         return switch (self.pending.items[index].outcome) {
+            .one => |assigned| .{ .assigned = assigned },
+            .text => invariant.fail(@src(), "a longhand's value has a grammar"),
             .invalid => .{ .assigned = .{ .css_wide = .unset } },
             .unavailable => .{ .assigned = .{ .css_wide = .unset }, .unavailable = true },
             .resolved => |assignments| blk: {
@@ -2049,6 +2329,57 @@ const Builder = struct {
                 break :blk .{ .assigned = .{ .css_wide = .unset } };
             },
         };
+    }
+
+    /// What `pending`, a longhand's or a shorthand's value, comes out as for `l`.
+    fn outcomeOf(self: *Builder, pending: *Pending, l: Longhand, source: ValueSource) Allocator.Error!PendingResult {
+        var made: PendingResult = .{ .value = pending, .source = source, .outcome = .invalid };
+        errdefer made.deinit(self);
+        if (!pending.keeps) {
+            made.outcome = try self.substitutedProperty(pending, l, source);
+            return made;
+        }
+        // As the last element had it, with nothing replaced and nothing parsed.
+        if (try self.stillKept(pending)) |kept| {
+            made.kept = kept;
+            made.outcome = kept.outcome;
+            if (builtin.mode == .debug) try self.checkOutcome(pending, made.outcome, .{ .property = .{ l, source } });
+            return made;
+        }
+        var asking = owned_room.unfilled(Asking);
+        const outer = self.ask(pending, &asking);
+        defer self.asking = outer;
+        var room = owned_room.unfilled([composed_room]u8);
+        made.outcome = switch (try pending.compose(self, &room)) {
+            .same => |text| try pending.parse(pending.allocator, text.bytes, &.{}, self.ctx.url_resolver),
+            .text => |text| try pending.parse(pending.allocator, text, &.{}, self.ctx.url_resolver),
+            .invalid => .invalid,
+            .at_length => try self.substitutedProperty(pending, l, source),
+        };
+        if (builtin.mode == .debug) try self.checkOutcome(pending, made.outcome, .{ .property = .{ l, source } });
+        made.kept = try self.keepOutcome(pending, &asking, made.outcome);
+        return made;
+    }
+
+    /// Values 5 "replace substitution functions in a property", with a tree of the
+    /// tokens: any function, at any length.
+    fn substitutedProperty(self: *Builder, pending: *const Pending, l: Longhand, source: ValueSource) Allocator.Error!pending_values.Outcome {
+        // Pending key math may need counts; the selected assignment's
+        // normal dependency query still runs after substitution.
+        var context = self.mathContext(l);
+        if (!source.tree_count_allowed) context.tree_counts = .{ .index = 0, .count = 0 } else context.tree_count_provider = .{ .context = self, .get = pendingTreeCounts };
+        var host = self.substitutionHost(context);
+        host.tree_scope = source.tree_scope.serial;
+        // CSS Mixins 1 §3: the calling context's property.
+        host.calling_longhand = l;
+        return pending.resolve(self.allocatorFor(pending), host, self.ctx.url_resolver);
+    }
+
+    /// What `pending` comes out as is made by its own allocator where it may be
+    /// kept with it; a user agent sheet's value, which every thread has, by the
+    /// cascade's.
+    fn allocatorFor(self: *const Builder, pending: *const Pending) Allocator {
+        return if (pending.keeps) pending.allocator else self.ctx.allocator;
     }
 
     /// What substitution reads from this element (substitution.Host): its
@@ -2169,21 +2500,48 @@ const Builder = struct {
             // consumers. Only geometry lengths may remain unresolved; the
             // next retained candidate/default wins, with no hidden CSSOM history.
             const preflight = try self.resolvePending(c, l);
-            const assigned = preflight.assigned;
-            const geometry_length = geometryLength(l);
-            // Q25/Q83/Q88: this is the single unavailable-input decision,
-            // after pending substitution has selected just its live branch.
-            // Q59/Q92: a null font View is defensive; unavailable scalar
-            // inputs are already excluded by this same decision.
-            const unavailable = preflight.unavailable or (assigned == .value and
-                (assigned.value.needsUnavailableMetrics(geometry_length) or
-                    (self.ctx.random_base == null and assigned.value.needsRandomBase()) or
-                    (assigned.value == .font_size_adjust and assigned.value.font_size_adjust.fromFont() and
-                        (self.ctx.font_metric_ratios == null or @import("font_request.zig").fromComputed(self.style) == null))));
-            if (unavailable) continue;
-            return .{ .candidate = c, .assigned = assigned, .position = position };
+            if (preflight.unavailable or self.lacksInput(l, preflight.assigned)) continue;
+            return .{ .candidate = c, .assigned = preflight.assigned, .position = position };
         }
         return null;
+    }
+
+    /// Q25/Q83/Q88: this is the single unavailable-input decision,
+    /// after pending substitution has selected just its live branch.
+    /// Q59/Q92: a null font View is defensive; unavailable scalar
+    /// inputs are already excluded by this same decision.
+    inline fn lacksInput(self: *const Builder, l: Longhand, assigned: properties.Assigned) bool {
+        return assigned == .value and
+            (assigned.value.needsUnavailableMetrics(geometryLength(l)) or
+                (self.ctx.random_base == null and assigned.value.needsRandomBase()) or
+                (assigned.value == .font_size_adjust and assigned.value.font_size_adjust.fromFont() and
+                    (self.ctx.font_metric_ratios == null or @import("font_request.zig").fromComputed(self.style) == null)));
+    }
+
+    /// `declaration`, the one of `l` that wins, computed and stored. False where
+    /// the next one would win: it says so, or the element has not what it asks for.
+    fn storeAlone(self: *Builder, l: Longhand, declaration: *const Declaration, source: *const Source) Allocator.Error!bool {
+        const resolved_here = try self.resolvePending(.{ .decl = declaration, .priority = 0, .source = source }, l);
+        const assigned = resolved_here.assigned;
+        if (resolved_here.unavailable or self.lacksInput(l, assigned) or rollsBack(assigned)) return false;
+        var note: @import("math_values.zig").UnavailableNote = .{};
+        const outer = self.ctx.container;
+        defer self.ctx.container = outer;
+        if (self.ctx.container) |*input| input.note = &note;
+        const computed = try self.compute(l, switch (assigned) {
+            .value => |v| .{ .value = .{ .value = v, .position = 0, .source = .{ .tree_scope = source.tree_scope, .tree_count_allowed = source.tree_count_allowed } } },
+            .css_wide => |k| switch (k) {
+                .initial => .{ .initial = {} },
+                .inherit => .{ .inherit = {} },
+                else => self.unset(l),
+            },
+        });
+        if (unavailableContainerInput(note, geometryLength(l))) {
+            computed.release();
+            return false;
+        }
+        try self.style.set(l, computed);
+        return true;
     }
 
     fn mapLogicalChains(self: *Builder) void {
@@ -2856,7 +3214,14 @@ const Builder = struct {
         };
     }
 
-    /// The adjustments between computed values.
+    fn setAdjusted(self: *Builder, l: Longhand, v: Value) Allocator.Error!void {
+        if (computed_mod.identical(self.style.get(l), v)) return;
+        self.record("adjusted");
+        try self.style.set(l, v);
+    }
+
+    /// The adjustments between computed values. What they read, `adjusting`
+    /// holds.
     fn adjust(self: *Builder) Allocator.Error!void {
         const s = self.style;
         // Position 4 §3.1 "Top Layer Styling", for an element rendered in
@@ -2888,9 +3253,11 @@ const Builder = struct {
         // the table below" - blockified (Display 4 2.7).
         const position = s.keyword(.position);
         const out_of_flow = position == .absolute or position == .fixed;
-        if (out_of_flow) try s.set(.float, Value.kw(.none));
+        if (out_of_flow) try self.setAdjusted(.float, Value.kw(.none));
         const floated = s.keyword(.float) != .none;
         var display = s.display();
+        // What `inherit` took is a computed value, with nothing before it.
+        display.was_inline = out_of_flow and display.box == .normal and display.outer == .inline_;
         // "A parent with a grid or flex display value blockifies the box's
         // display type."
         const parent_blockifies = if (self.ctx.parent) |p| blockifiesChildren(p) else false;
@@ -2919,7 +3286,7 @@ const Builder = struct {
             display.inner = .flow_root;
             display.legacy_webkit_box = false;
         }
-        try s.set(.display, .{ .display = display });
+        try self.setAdjusted(.display, .{ .display = display });
 
         // Contain 2 §2: aliases share the computed flag set and shortest
         // serialization. No layout state or allocation is needed here.
@@ -2949,8 +3316,8 @@ const Builder = struct {
         const x_plain = ox == .visible or ox == .clip;
         const y_plain = oy == .visible or oy == .clip;
         if (!x_plain or !y_plain) {
-            try s.set(.overflow_x, Value.kw(fixOverflow(ox)));
-            try s.set(.overflow_y, Value.kw(fixOverflow(oy)));
+            try self.setAdjusted(.overflow_x, Value.kw(fixOverflow(ox)));
+            try self.setAdjusted(.overflow_y, Value.kw(fixOverflow(oy)));
         }
 
         // HTML 15.5.16: whether the element is rendered with base appearance
@@ -3495,7 +3862,7 @@ const cv1HasSourceApi = @hasDecl(Cv1Cascade, "TreeScopeRef") and
 fn cv1SourceSpecified(matched: []const Matched, longhand: Longhand, mode: Keyword, direction: Keyword) !Specified {
     var candidates = try Cv1Cascade.collectCandidates(testing.allocator, matched, null);
     defer candidates.deinit(testing.allocator);
-    const links = try testing.allocator.alloc(usize, candidates.items.len);
+    const links = try testing.allocator.alloc(CandidateIndex.At, candidates.items.len);
     defer testing.allocator.free(links);
     var builder = Builder{
         .ctx = .{ .allocator = testing.allocator, .parent = null },
@@ -3640,7 +4007,7 @@ fn cv1SourceInheritanceRoundTrip(allocator: Allocator) !void {
 test "cv1 index absent properties have empty heads without reading candidates" {
     if (comptime !@hasDecl(@This(), "CandidateIndex")) return error.CascadePropertyIndexMissing;
     const Index = @field(@This(), "CandidateIndex");
-    var no_links: [0]usize = .{};
+    var no_links: [0]CandidateIndex.At = .{};
     const index = Index.init(&.{}, &no_links);
     for (index.heads) |head| try testing.expectEqual(Index.none, head);
 }
@@ -3824,7 +4191,7 @@ test "ci1 nested component context copies its winning declaration source" {
     }};
     var candidates = try collectCandidates(allocator, &matched, null);
     defer candidates.deinit(allocator);
-    const links = try allocator.alloc(usize, candidates.items.len);
+    const links = try allocator.alloc(CandidateIndex.At, candidates.items.len);
     defer allocator.free(links);
     var builder = Builder{
         .ctx = .{ .allocator = allocator, .parent = null },
@@ -3874,7 +4241,7 @@ fn ci1NestedColorSource(allocator: Allocator, allowed: bool) !void {
     var probe: Probe = .{};
     var candidates = try collectCandidates(allocator, &matched, null);
     defer candidates.deinit(allocator);
-    const links = try allocator.alloc(usize, candidates.items.len);
+    const links = try allocator.alloc(CandidateIndex.At, candidates.items.len);
     defer allocator.free(links);
     var builder = Builder{
         .ctx = .{ .allocator = allocator, .parent = null, .tree_counts = .{ .context = &probe, .get = Probe.get } },
@@ -3921,7 +4288,7 @@ test "a defensive unavailable font-size-adjust computes as its inherited value" 
     // cascade's pick() normally excludes before computeValue is reached.
     const style = try ComputedStyle.initial(testing.allocator);
     defer style.destroy();
-    var no_links: [0]usize = .{};
+    var no_links: [0]CandidateIndex.At = .{};
     var builder: Builder = .{ .ctx = .{ .allocator = testing.allocator, .parent = parent }, .candidates = &.{}, .index = CandidateIndex.init(&.{}, &no_links), .style = style };
     defer builder.deinit();
     const v = try builder.computeValue(.font_size_adjust, from_font, .{});
@@ -3955,7 +4322,7 @@ fn withRegisteredHost(allocator: Allocator, registered: ?*registered_mod.Snapsho
     const matched = [_]Matched{.{ .block = &block, .source = .{ .origin = .author } }};
     var candidates = try collectCandidates(allocator, &matched, null);
     defer candidates.deinit(allocator);
-    const links = try allocator.alloc(usize, candidates.items.len);
+    const links = try allocator.alloc(CandidateIndex.At, candidates.items.len);
     defer allocator.free(links);
     var customs = try collectCustomCandidates(allocator, &matched);
     defer customs.deinit(allocator);
@@ -3997,7 +4364,7 @@ test "a referenced custom property resolves without the caller's attribute guard
     // property's computed value belongs to the element, so computing it on
     // demand starts WITHOUT the caller's attribute guards (attr-cycle.html
     // case 27); property guards still stack, so property cycles are caught.
-    var no_links: [0]usize = .{};
+    var no_links: [0]CandidateIndex.At = .{};
     var builder: Builder = .{ .ctx = .{ .allocator = testing.allocator, .parent = null }, .candidates = &.{}, .index = CandidateIndex.init(&.{}, &no_links) };
     defer builder.deinit();
     _ = try builder.guard(.property, "--x");
@@ -4226,7 +4593,7 @@ test "Host.attribute reads the element's attribute through content_attributes, n
     const matched = [_]Matched{.{ .block = &block, .source = .{ .origin = .author } }};
     var candidates = try collectCandidates(allocator, &matched, null);
     defer candidates.deinit(allocator);
-    const links = try allocator.alloc(usize, candidates.items.len);
+    const links = try allocator.alloc(CandidateIndex.At, candidates.items.len);
     defer allocator.free(links);
     var builder: Builder = .{
         .ctx = .{ .allocator = allocator, .parent = null, .content_attributes = .{ .context = &marker, .get = Attributes.get } },
