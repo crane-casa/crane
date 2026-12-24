@@ -1848,6 +1848,14 @@ pub const SheetBuilder = struct {
         self.position = .top;
     }
 
+    /// To `position`, where the sheet was before `leavePreamble`: what stands there is no rule.
+    pub fn goBack(self: *SheetBuilder, position: Position) void {
+        if (self.position == position) return;
+        if (self.options.parse.namespaces) |map| map.release();
+        self.options.parse.namespaces = null;
+        self.position = position;
+    }
+
     /// The rule that `item` is, unless CSS drops it.
     pub fn add(self: *SheetBuilder, item: *const css.rules.Rule) Allocator.Error!void {
         const a = self.options.parse.allocator;

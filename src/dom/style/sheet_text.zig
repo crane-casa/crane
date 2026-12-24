@@ -61,6 +61,7 @@ pub fn sheet(into: *rules.SheetBuilder, text: []const u8) Allocator.Error!void {
     while (true) {
         at = css.block_text.afterSpace(text, at, false) orelse at;
         if (at == text.len) return;
+        const position = into.position;
         // (`<!--` and `-->` are nothing between rules.)
         if (text[at] != '@' and text[at] != '<' and text[at] != '-') {
             try into.leavePreamble();
@@ -82,7 +83,8 @@ pub fn sheet(into: *rules.SheetBuilder, text: []const u8) Allocator.Error!void {
         at = reader.tokens.end();
         switch (item) {
             .end => return,
-            .nothing => {},
+            // (What is no rule to CSS Syntax does not end the preamble.)
+            .nothing => into.goBack(position),
             .declaration => unreachable,
             .rule => |*parsed| if (reader.tokens.leftOpen()) {
                 try into.leavePreamble();

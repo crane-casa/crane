@@ -130,8 +130,12 @@ const texts = [_][]const u8{
     "a{margin:1px 2px 3px 4px!important;margin-top:0;padding:0 calc(1px + 2px)}",                    "a{width:random(1px,2px);height:random(--a,1px,2px)}",
     ")a{top:0}b{top:0}",                                                                             "a(b{top:0}c{top:0}",
     "a[b{top:0}]c{top:0}d{top:0}",                                                                   "a{b:c)d;top:0}",
-    "a{top:0}@",                                                                                     "a{top:0}@media",
-    "@media print;a{top:0}",                                                                         "a{top:0;}}@media print{b{top:0}}}c{top:0}",
+    // What CSS Syntax takes for no rule leaves the sheet where it was: an @import may come.
+    "\\2d-x:hover{top:0}@import 'a';a{top:0}",                                                       "\\--x:hover{top:0}@import 'a';",
+    "--x:hover{top:0}@import 'a';",                                                                  "a:nope{top:0}@import 'a';",
+    "@namespace s url(b);\\2d-x:y{top:0}@namespace t url(c);t|a{top:0}s|a{top:0}",                   "a{top:0}@",
+    "a{top:0}@media",                                                                                "@media print;a{top:0}",
+    "a{top:0;}}@media print{b{top:0}}}c{top:0}",
 };
 
 test "a sheet's rules are the ones that its tokens make, whatever it holds" {
@@ -194,6 +198,18 @@ fn swept(allocator: std.mem.Allocator, text: []const u8) !void {
     var made: std.ArrayList(*Rule) = .empty;
     defer free(allocator, &made);
     try rules.parseSheet(.{ .parse = .{ .allocator = allocator } }, text, &made, null);
+}
+
+test "a selector of more brackets than blocks may be open is no rule, and an @import may come behind it" {
+    for ([_]usize{ 60, 74, 75, 76, 80 }) |depth| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(testing.allocator);
+        for (0..depth) |_| try text.appendSlice(testing.allocator, ":is(");
+        try text.appendSlice(testing.allocator, "a");
+        try text.appendNTimes(testing.allocator, ')', depth);
+        try text.appendSlice(testing.allocator, "{top:0}@import 'a';b{left:0}");
+        try bothWays(testing.allocator, text.items, .{});
+    }
 }
 
 test "a sheet whose reading runs out of memory anywhere keeps none of it" {
