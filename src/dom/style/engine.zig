@@ -499,6 +499,10 @@ pub const StyleEngine = struct {
         /// was prepared (`provenWalk`) - void in every other build. A test
         /// reads it (tests/html/bst598_unprepared_walk_test.zig).
         unprepared_walks: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (GitHub #1123): the shadow trees whose sheets were made
+        /// (`buildScopes`), each time they were. A test reads it
+        /// (tests/html/bst598_component_sheets_test.zig).
+        trees_built: usize = 0,
         /// Debug builds (GitHub #557): the checks of the active sheets
         /// (`ensureActive`) while this Rare exists. A test reads it
         /// (tests/html/mdperf1_dump_style_filter_test.zig): a dump's reader
@@ -1883,6 +1887,7 @@ pub const StyleEngine = struct {
             }
         }
         for (roots.items) |root| {
+            if (builtin.mode == .debug) (try self.ensureRare()).trees_built += 1;
             var layers = LayerTree.init(self.allocator);
             defer layers.deinit();
             var pending: std.ArrayList(Pending) = .empty;
