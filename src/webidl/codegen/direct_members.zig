@@ -451,15 +451,24 @@ pub const entries = [_]Entry{
 
 /// The interfaces whose constructor the binding answers with their impl's `direct_constructor`.
 pub const constructors = [_][]const u8{
-    "Event",            "CustomEvent",
-    // Those whose attributes are 0, false, null and "" of themselves, which their State is made with.
-    "FocusEvent",       "WheelEvent",
-    "KeyboardEvent",    "InputEvent",
-    "ProgressEvent",    "CompositionEvent",
+    "Event",
+    "CustomEvent",
+    // Those whose attributes are 0, false, null and "" of themselves, which their State is made with, or nearly all of them.
+    "UIEvent",
+    "MouseEvent",
+    "PointerEvent",
+    "FocusEvent",
+    "WheelEvent",
+    "KeyboardEvent",
+    "InputEvent",
+    "ProgressEvent",
+    "CompositionEvent",
     // Nodes, of their data.
-    "Comment",          "Text",
+    "Comment",
+    "Text",
     // Of the function they call.
-    "MutationObserver", "ResizeObserver",
+    "MutationObserver",
+    "ResizeObserver",
     // Of a message and a name.
     "DOMException",
 };
@@ -469,12 +478,12 @@ const constructor_callbacks = [_][]const u8{ "MutationCallback", "ResizeObserver
 
 /// The interfaces whose constructor the binding answers with their generated `call_constructor` when what it is given is plain.
 pub const plain_constructors = [_][]const u8{
-    "AbortController", "DataTransfer",              "DocumentFragment",     "DOMMatrix",     "DOMMatrixReadOnly", "DOMParser",  "DOMPoint",    "DOMPointReadOnly", "DOMRect",       "DOMRectReadOnly",
-    "EventTarget",     "FileReader",                "FormData",             "Headers",       "Path2D",            "Range",      "TextDecoder", "TextEncoder",      "XMLSerializer", "XPathEvaluator",
-    "StaticRange",     "ByteLengthQueuingStrategy", "CountQueuingStrategy", "CSSStyleSheet",
+    "AbortController", "DataTransfer",              "DocumentFragment",     "DOMMatrix",     "DOMMatrixReadOnly", "DOMParser", "DOMPoint",    "DOMPointReadOnly", "DOMRect",       "DOMRectReadOnly",
+    "EventTarget",     "FileReader",                "FormData",             "Headers",       "Path2D",            "Range",     "TextDecoder", "TextEncoder",      "XMLSerializer", "XPathEvaluator",
+    "StaticRange",     "ByteLengthQueuingStrategy", "CountQueuingStrategy", "CSSStyleSheet", "URLSearchParams",
     // Events with options: the ones with a type alone have a `direct_constructor`.
-    "UIEvent",           "FocusEvent", "MouseEvent",  "WheelEvent",       "PointerEvent",  "KeyboardEvent",
-    "InputEvent",      "CompositionEvent",          "ProgressEvent",
+      "UIEvent",   "FocusEvent",  "MouseEvent",       "WheelEvent",    "PointerEvent",
+    "KeyboardEvent",   "InputEvent",                "CompositionEvent",     "ProgressEvent",
 };
 
 /// The interfaces whose objects have no state (engines/v8 stateless_objects.zig, GitHub #1013): the constructor steps are to

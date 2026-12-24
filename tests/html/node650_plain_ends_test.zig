@@ -51,6 +51,8 @@ const holds_nothing = [_][]const u8{
     "new Path2D()",
     "new TextDecoder()",
     "new FileReader()",
+    "new URLSearchParams()",
+    "(() => { const p = new URLSearchParams(''); return p.size === 0 && !p.has('a') && p; })()",
     "new PerformanceObserver(() => {})",
     // A style sheet that nobody asked for a rule: its words go with it.
     "new CSSStyleSheet()",
@@ -149,6 +151,8 @@ const holds_something = [_][]const u8{
     "{ const h = new Headers(); h.append('a', 'b'); h.delete('a'); if ([...h].length === 0) k++; }",
     "if (new URLSearchParams('a=' + i).get('a') === String(i)) k++;",
     "{ const p = new URLSearchParams(); p.append('a', 'b'); if ([...p].length === 1) k++; }",
+    "{ const p = new URLSearchParams('a=1&b=2&c=3&d=4&e=5'); for (const n of ['a', 'b', 'c', 'd', 'e']) p.delete(n); if (p.size === 0) k++; }",
+    "{ const u = new URL('https://a.example/'); if (u.searchParams.size === 0 && u.searchParams === u.searchParams) k++; }",
     "{ const f = new FormData(); f.append('a', 'b' + i); if (f.get('a') === 'b' + i) k++; }",
     "{ const f = new FormData(); f.append('a', new Blob(['b']), 'c'); if ([...f][0][1].name === 'c') k++; }",
     "{ const p = new Path2D('M 0 0 L ' + i + ' 1'); p.lineTo(2, 3); k++; }",

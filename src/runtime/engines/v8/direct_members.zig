@@ -832,8 +832,8 @@ pub inline fn writeOfKept(comptime Interface: type, comptime change: anytype, co
 }
 
 /// Answer the construct call `info` is with `Interface`'s own `call_constructor`, when each argument it gives is a string where
-/// a `DOMString` is taken, an integer where a number is, or an options object that is plain data where a dictionary is
-/// (conversions.plainDictionaryArgument). The constructor's steps are ones codegen's list answers for
+/// a `DOMString` is taken, or one of ASCII where a `USVString` is among other things, an integer where a number is, or an options
+/// object that is plain data where a dictionary is (conversions.plainDictionaryArgument). The constructor's steps are ones codegen's list answers for
 /// (src/webidl/codegen/direct_members.zig `plain_constructors`): they make the object and write it, so there is nothing here
 /// that the bracket would have to end. False with nothing done for any other call, and where a step failed: the generic
 /// callback runs them again, and throws.
@@ -864,6 +864,12 @@ fn dictionaryParameter(comptime Argument: type) ?type {
 
 fn isOptional(comptime Argument: type) bool {
     return @typeInfo(Argument) == .@"struct" and @hasField(Argument, "was_passed") and @hasField(Argument, "value");
+}
+
+/// Whether the parameter type `Value` is a union that has a `USVString` (argument_unions.zig names its members).
+fn takesText(comptime Value: type) bool {
+    const info = @typeInfo(Value);
+    return info == .@"union" and @hasField(Value, "usvstring") and @FieldType(Value, "usvstring") == runtime.USVString;
 }
 
 /// Room for what a constructor's dictionary parameters read: `Parameters` are its `call_constructor`'s.
@@ -897,8 +903,11 @@ inline fn plainArguments(comptime Parameters: type, info: *const ffi.FunctionCal
                 @floatFromInt(layout.smiArgument(info, at - 1) orelse return false)
             else if (comptime Value == runtime.DOMString)
                 .initInterned((string_caches.textArgument(isolate, info, at - 1) orelse return false).bytes())
-            else
-                return false;
+            else if (comptime takesText(Value)) text: {
+                // Of a String the union's member is the one of the strings (WebIDL 3.2.25 step 14), and ASCII needs no conversion.
+                const text = string_caches.textArgument(isolate, info, at - 1) orelse return false;
+                break :text if (text.isAscii()) .{ .usvstring = text.bytes() } else return false;
+            } else return false;
             arguments[at] = if (comptime optional) .passed(value) else value;
         }
     };

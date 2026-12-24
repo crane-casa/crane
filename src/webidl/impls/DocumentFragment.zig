@@ -123,6 +123,10 @@ pub fn call_constructor(ctx: runtime.Context) !*runtime.Instance {
     const realm = ctx.realm orelse return error.InvalidStateError;
     const global: *runtime.Instance = @ptrCast(@alignCast(realm.global_object orelse return error.InvalidStateError));
     const document = try interfaces.Window.get_document(global);
+    // As the document's own factory makes one, from the last it made: what the steps below come to, where the document is of this realm.
+    if (document.ctx == ctx) {
+        if (interfaces.Document.direct_createDocumentFragment(dom.node_base.ofState(document.state))) |fragment| return fragment.instance() else |_| {}
+    }
     const instance = try DocumentFragment.init(ctx.allocator, ctx);
     // Until it is returned, the construction holds the node's creator's
     // reference: a failed step frees it - uninserted, unwrapped - through
