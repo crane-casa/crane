@@ -2104,6 +2104,23 @@ const SnapshotOptions = struct {
     about_base_url: bool = false,
 };
 
+/// The document whose settings say whether a navigation of `target` by
+/// `source` is mixed content.
+///
+/// Deviation, stated (golden rule 2; docs/deviations.md): Mixed Content 4.4
+/// asks the settings of the request's client, which are `source`'s (HTML
+/// "snapshot source snapshot params" step 2). For a frame Crane asks the
+/// document around it, and with it those around that one (4.3 step 2.2.1): the
+/// new page is shown in them, and `source` may be the very page that goes. An
+/// http page's frame could not leave an https page for an http one, which
+/// every browser lets it (WPT clear-site-data/resource.html), and an http
+/// page could send the frame of an https page to an http address. Blink:
+/// MixedContentNavigationThrottle, the parent and the outermost main frame.
+fn mixedContentJudge(source: *runtime.Instance, target: *const html_core.BrowsingContext) *runtime.Instance {
+    const container: *runtime.Instance = @ptrCast(@alignCast(target.container orelse return source));
+    return (interfaces.Node.get_ownerDocument(container) catch null) orelse source;
+}
+
 /// Take `source`'s snapshot for navigating `target` to `url` (serialized).
 /// What could not be read is left out and the snapshot is not `complete`:
 /// the navigation then does not start, at the step that records the source
@@ -2137,7 +2154,7 @@ fn fillSourceSnapshot(snapshot: *SourceSnapshot, source: *runtime.Instance, targ
         if ((options.has_transient_activation orelse false or options.by_activation) and snapshot.acted_at == null) snapshot.acted_at = dom_module.user_activation_state.currentTime(source_window);
     }
     if (options.has_transient_activation) |activated| snapshot.has_transient_activation = activated;
-    if (windowOfRealm(source.ctx)) |global| {
+    if (windowOfRealm(mixedContentJudge(source, target).ctx)) |global| {
         if (dom_module.global_settings.of(global)) |settings| {
             if (settings.prohibits_mixed_security_contexts) |prohibits| snapshot.prohibits_mixed_security_contexts = try prohibits(global);
         }
