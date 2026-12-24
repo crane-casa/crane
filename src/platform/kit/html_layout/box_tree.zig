@@ -790,6 +790,18 @@ pub const Tree = struct {
         return none;
     }
 
+    /// Whether nothing that is in the flow of `index`'s parent is before it there.
+    pub fn isFirstInFlow(self: *const Tree, index: Index) bool {
+        const parent = self.get(index).parent;
+        if (parent == none) return true;
+        var it = self.children(parent);
+        while (it.next()) |child| {
+            if (child == index) return true;
+            if (self.get(child).inFlow()) return false;
+        }
+        return true;
+    }
+
     /// The box whose overflow and whose clipping `index` is subject to first
     /// (CSS 2 10.1's containing block, CSS Overflow 3 2's "containing block
     /// chain"): its parent, for a box in the flow and a float; for an

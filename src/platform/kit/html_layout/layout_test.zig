@@ -269,6 +269,32 @@ test "text-align and text-indent place a line; line-height sets its height aroun
     try testing.expectEqual(@as(f64, 15), (try f.rect(span2)).x);
 }
 
+test "an indent is of the first line of a block, not of one after a block in it, and is in a width from its text (CSS Text 3 8.1; GitHub #1091)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var around = test_tree.block();
+    around.text_indent = LayoutLength.fixed(15);
+    const div = try f.tree.element(body, "div", around);
+    const first = try f.tree.element(div, "span", test_tree.inlineBox());
+    _ = try f.tree.text(first, "X");
+    _ = try f.tree.element(div, "p", sized(test_tree.block(), 10, 10));
+    const after = try f.tree.element(div, "span", test_tree.inlineBox());
+    _ = try f.tree.text(after, "X");
+    var float = around;
+    float.float = .left;
+    const wide = try f.tree.element(body, "div", float);
+    _ = try f.tree.text(wide, "XX X");
+    float.text_indent = LayoutLength.fixed(-35);
+    const narrow = try f.tree.element(body, "div", float);
+    _ = try f.tree.text(narrow, "XX X");
+    f.start();
+    try testing.expectEqual(@as(f64, 15), (try f.rect(first)).x);
+    try testing.expectEqual(@as(f64, 0), (try f.rect(after)).x);
+    try testing.expectEqual(@as(f64, 55), (try f.rect(wide)).width);
+    try testing.expectEqual(@as(f64, 5), (try f.rect(narrow)).width);
+}
+
 test "an inline-block shrinks to fit and sits on the baseline; an image takes its natural size (CSS 2 10.3.9, 10.8.1)" {
     var f = try Fixture.init();
     defer f.deinit();

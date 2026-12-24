@@ -1027,7 +1027,7 @@ pub fn layoutOutOfFlow(ctx: *Context, child: Index, parent: Index, available: Av
             // nor does it align its positioned children: CSS Flexbox 4.1).
             const box = tree.get(parent);
             const on_a_line = c.style.display.was_inline and box.style.display.inner != .flex and box.style.display.inner != .grid;
-            const x = if (on_a_line) inline_layout.aloneOnLine(box.style, available, static_y) else startSide(box.style, available.width);
+            const x = if (on_a_line) inline_layout.aloneOnLine(tree, parent, child, available, static_y) else startSide(box.style, available.width);
             try recordStatic(ctx, child, .{ .origin_box = parent, .x = x, .y = static_y, .from_right = box.style.direction == .rtl });
         },
     }

@@ -359,11 +359,21 @@ noinline fn inLines(collector: *const Collector, index: Index, top_separated: bo
         .stack = .{ .at_top = !top_separated },
         .parent_top = parent_top,
     };
-    try breaker.breakLines(pieces, &lines, style_mod.resolveOr(container.style, container.style.text_indent, breaker.width, 0));
+    try breaker.breakLines(pieces, &lines, indentOf(ctx.tree, index, breaker.width));
     for (lines.items) |*line| try place(ctx, index, breaker.width, pieces, line);
     try collectFragments(ctx, scratch, index, pieces, lines.items);
     if (collector.has_block) breaker.result.flow = breaker.stack.finish();
     return breaker.result;
+}
+
+/// The indent of the first line of `index`'s inline content, which is `width`
+/// wide. An indent is of the first line of a block (CSS Text 3 8.1), which is
+/// not that of an anonymous one after another block in it.
+fn indentOf(tree: *const Tree, index: Index, width: f64) f64 {
+    const box = tree.get(index);
+    const indent = style_mod.resolveOr(box.style, box.style.text_indent, width, 0);
+    if (indent == 0 or box.kind != .anonymous_block or tree.isFirstInFlow(index)) return indent;
+    return 0;
 }
 
 const Metrics = struct { above: f64, below: f64, ascent: f64, descent: f64 };
@@ -881,14 +891,16 @@ fn bandAt(available: block.Available, width: f64, height: f64, y: f64) struct { 
     return .{ l - x0, @max(l - x0, r - x0) };
 }
 
-/// Where an inline box is, from the content box of its block container of
-/// `style`, that is alone on a line at `y`: beside the floats, after the indent,
-/// where `text-align` has a line of no width. A box of no size, it is the static
-/// position of a positioned one: its left edge, or its right one in a
-/// right-to-left container.
-pub fn aloneOnLine(style: *const LayoutStyle, available: block.Available, y: f64) f64 {
+/// Where an inline box is, from the content box of block container `container`,
+/// that is alone on a line at `y` in the place of `child`: beside the floats,
+/// after the indent if it is the first line, where `text-align` has a line of no
+/// width. A box of no size, it is the static position of a positioned one: its
+/// left edge, or its right one in a right-to-left container.
+pub fn aloneOnLine(tree: *const Tree, container: Index, child: Index, available: block.Available, y: f64) f64 {
+    const style = tree.get(container).style;
     const band_left, const band_right = bandAt(available, available.width, style_mod.lineHeight(style, Font.of(style)), y);
-    const indent = style_mod.resolveOr(style, style.text_indent, available.width, 0);
+    var indent = style_mod.resolveOr(style, style.text_indent, available.width, 0);
+    if (indent != 0 and !tree.isFirstInFlow(child)) indent = 0;
     const at = band_left + aligned(style, band_right - band_left - indent);
     return if (style.direction == .rtl) at else at + indent;
 }
@@ -1128,7 +1140,6 @@ fn around(a: platform.Rect, b: platform.Rect) platform.Rect {
 /// (CSS Sizing 3 5.1): the widest unbreakable run, and the widest line
 /// with only forced breaks.
 pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrinsic {
-    const tree = ctx.tree;
     var out: block.Intrinsic = .{};
     // The pieces are the measurement's working list, in the arena of its
     // depth (block.Scratch).
@@ -1143,9 +1154,13 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
     // The space that ends the line, and the run: it hangs.
     var trailing_space: f64 = 0;
     var run_space: f64 = 0;
+    // A margin of the first line, once something is on it. A percentage of it
+    // counts for nothing here (CSS Text 3 8.1).
+    var indent = indentOf(ctx.tree, index, 0);
     for (flat.items) |p| {
         switch (p.kind) {
             .forced_break, .block => {
+                indent = 0;
                 out.max = @max(out.max, line - trailing_space);
                 line = 0;
                 trailing_space = 0;
@@ -1160,7 +1175,9 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
             },
             .space => {
                 if (p.collapsible and at_line_start) continue;
-                line += p.width;
+                line += indent + p.width;
+                run += indent;
+                indent = 0;
                 trailing_space = if (p.collapsible) p.width else 0;
                 if (p.break_after) {
                     out.min = @max(out.min, run - run_space);
@@ -1172,6 +1189,11 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
                 }
             },
             .word, .atomic, .open, .close => {
+                if (p.kind == .word or p.kind == .atomic or p.width != 0) {
+                    line += indent;
+                    run += indent;
+                    indent = 0;
+                }
                 line += p.width;
                 run += if (p.kind == .atomic) p.x else p.width;
                 if (p.kind == .word or p.kind == .atomic) {
@@ -1193,7 +1215,6 @@ pub fn intrinsic(ctx: *block.Context, index: Index) Allocator.Error!block.Intrin
     }
     out.max = @max(out.max, line - trailing_space);
     out.min = @max(out.min, run - run_space);
-    _ = tree;
     return out;
 }
 
