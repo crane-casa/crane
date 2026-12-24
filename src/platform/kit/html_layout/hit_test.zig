@@ -17,6 +17,7 @@ const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const fragments = @import("fragments.zig");
 const style_mod = @import("style.zig");
+const scroll_mod = @import("scroll.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -109,42 +110,59 @@ fn contains(tree: *const Tree, box: *const Box, origin: platform.Point, point: p
     return point.x >= x and point.x < x + box.width and point.y >= y and point.y < y + box.height;
 }
 
-/// Whether an ancestor of `index` clips `point` away: a scroll container at
-/// its padding box, one with `overflow: clip` or paint containment at its
-/// overflow clip edge. Its used overflow decides: the root's and a body's
-/// that is the viewport's (CSS Overflow 3 3.1.4) are visible, and clip
-/// nothing (GitHub #788).
-fn clipped(tree: *const Tree, at_origins: Origins, index: Index, point: platform.Point) bool {
+/// How far each box is from its place in the layout, by box (`scroll.moved`):
+/// null where nothing is scrolled.
+fn shifts(tree: *const Tree, frame: fragments.Frame, allocator: Allocator) Allocator.Error!?[]platform.Point {
+    const positions = frame.positions orelse return null;
+    const out = try allocator.alloc(platform.Point, tree.boxes.items.len);
+    if (tree.root != box_tree.none) shift(tree, positions, out, tree.root);
+    return out;
+}
+
+fn shift(tree: *const Tree, positions: *const scroll_mod.Positions, out: []platform.Point, index: Index) void {
+    // Its containing block is one of the boxes around it, which are visited.
+    const around = tree.containingBlock(index);
+    out[index] = if (around == box_tree.none) .{} else sum(out[around], scroll_mod.positionOf(tree, positions, around));
+    var it = tree.children(index);
+    while (it.next()) |child| shift(tree, positions, out, child);
+}
+
+fn sum(a: platform.Point, b: platform.Point) platform.Point {
+    return .{ .x = a.x + b.x, .y = a.y + b.y };
+}
+
+/// `point` in the layout's coordinates where `index`'s box is.
+fn seenFrom(moved: ?[]const platform.Point, index: Index, point: platform.Point) platform.Point {
+    return if (moved) |by| sum(point, by[index]) else point;
+}
+
+/// Whether an ancestor of `index` clips `point` away (`scroll.shows`).
+fn clipped(tree: *const Tree, at_origins: Origins, moved: ?[]const platform.Point, index: Index, point: platform.Point) bool {
     var at = tree.containingBlock(index);
     while (at != box_tree.none) : (at = tree.containingBlock(at)) {
         const a = tree.get(at);
         if (a.parent == box_tree.none and !a.style.paint_containment) break;
-        if (fragments.letsAllOut(a.style)) continue;
-        const x = point.x - at_origins[at].x - a.x;
-        const y = point.y - at_origins[at].y - a.y;
-        if (fragments.isScrollContainer(tree, at)) {
-            const border = a.border();
-            if (x < border[left] or x >= a.width - border[right] or y < border[top] or y >= a.height - border[bottom]) return true;
-        }
-        const clips_x, const clips_y = fragments.clipsAt(tree, at);
-        if (!clips_x and !clips_y) continue;
-        const edge = fragments.clipEdge(a);
-        if (clips_x and (x < edge.left or x >= edge.right)) return true;
-        if (clips_y and (y < edge.top or y >= edge.bottom)) return true;
+        const shown = scroll_mod.shows(tree, at) orelse continue;
+        const seen = seenFrom(moved, at, point);
+        const x = seen.x - at_origins[at].x - a.x;
+        const y = seen.y - at_origins[at].y - a.y;
+        if (x < shown.edges.left or x >= shown.edges.right or y < shown.edges.top or y >= shown.edges.bottom) return true;
     }
     return false;
 }
 
 /// The elements at `point` (in the initial containing block's coordinates),
 /// topmost first, each once: those of `targets`.
-pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targets: platform.HitTargets, scroll: platform.Point, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
+pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targets: platform.HitTargets, frame: fragments.Frame, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
     const at_origins = try origins(tree, allocator);
     defer allocator.free(at_origins);
+    const moved = try shifts(tree, frame, allocator);
+    defer if (moved) |by| allocator.free(by);
     // `point` is in viewport coordinates. A box is laid out in the
-    // document's, which the viewport's `scroll` moves - except a box in a
+    // document's, which the viewport's scroll moves - except a box in a
     // position: fixed subtree, placed against the viewport itself
     // (fragments.inFixedSubtree; CSS 2 9.6.1) [ruling lazy635-15].
-    const page: platform.Point = .{ .x = point.x + scroll.x, .y = point.y + scroll.y };
+    const page = sum(point, frame.scroll);
     var i = order.len;
     while (i > 0) {
         i -= 1;
@@ -152,10 +170,10 @@ pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targe
         if (box.style.visibility != .visible) continue;
         if (box.style.pointer_events_none and targets == .pointer) continue;
         const at = if (fragments.inFixedSubtree(tree, order[i])) point else page;
-        if (!contains(tree, box, at_origins[order[i]], at)) continue;
+        if (!contains(tree, box, at_origins[order[i]], seenFrom(moved, order[i], at))) continue;
         const element = tree.elementOf(order[i]);
         if (element.id == 0) continue;
-        if (clipped(tree, at_origins, order[i], at)) continue;
+        if (clipped(tree, at_origins, moved, order[i], at)) continue;
         if (has(out.items, element)) continue;
         try out.append(allocator, element);
     }
