@@ -18,8 +18,9 @@ const Fixture = @import("bind621_page.zig").Fixture;
 const taken = 50;
 
 /// What each element that waits may add to a step: nothing goes over them. A walk of them takes 8 instructions or more for each, which are few
-/// beside what a style element costs in a Debug build, so they are held to this and not to a share of it.
-const most_for_each = 6;
+/// beside what a style element costs in a Debug build, so they are held to this and not to a share of it. (A thread-checked build has a limit of its
+/// own, as for every number of instructions: `budget`.)
+const most_for_each = instruction_count.budget(6);
 
 /// What the sheets behind the one that goes add to a step beside that. A document has its sheets in one block, in their owners' order
 /// (dom/style/engine.zig `SheetOwner`): those behind move up by one place, in one copy of the memory. No element is looked at for it, and what the
