@@ -2550,7 +2550,7 @@ test "a button's contents are in the middle of it, whatever its height is (HTML 
     try expectRect(.{ .x = 40, .y = 0, .width = 40, .height = 50 }, try f.rect(field));
     try testing.expectEqual(@as(f64, 20), (try f.rect(beside)).y);
     // What is out of the flow there stands where the flow is.
-    try testing.expectEqual(@as(f64, 30), (try f.rect(absolute)).y);
+    try testing.expectEqual(@as(f64, 20), (try f.rect(absolute)).y);
     try testing.expectEqual(@as(?u64, says), try f.hit(15, 25));
     try testing.expectEqual(@as(?u64, button), try f.hit(15, 15));
 }
