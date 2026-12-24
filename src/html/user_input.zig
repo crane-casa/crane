@@ -4118,6 +4118,7 @@ test "the code point before or after a caret, in UTF-16 units" {
 }
 
 test {
-    // Its own tests run with these.
+    // Their own tests run with these.
     _ = @import("touch_pan.zig");
+    _ = @import("forms/date_parts.zig");
 }
