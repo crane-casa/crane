@@ -2639,7 +2639,7 @@ noinline fn scopedProximity(res: *Resolution, matcher: *selector_matching.StyleM
 /// flat tree, or before a Document installed its engine.
 pub fn computedStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldStyle {
     const style = (try resolvedStyle(element, pseudo)) orelse return null;
-    return try held_style.hold(element.ctx, style);
+    return held_style.hold(element.ctx, style);
 }
 
 /// `computedStyle` for script's own read of one element - a computed
@@ -2649,10 +2649,10 @@ pub fn computedStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?Hel
 /// again and again, where native code reads many elements once each, and
 /// asking cost those walks 1 to 3 percent for nothing.
 pub fn scriptStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldStyle {
-    if (pseudo == null) if (try provenStyle(element)) |style| return try held_style.hold(element.ctx, style);
+    if (pseudo == null) if (try provenStyle(element)) |style| return held_style.hold(element.ctx, style);
     if (!try hasComputedStyle(element)) return null;
     const style = (try resolvedStyle(element, pseudo)) orelse return null;
-    return try held_style.hold(element.ctx, style);
+    return held_style.hold(element.ctx, style);
 }
 
 /// The names of the custom properties `style`, a computed style of `element`
@@ -3367,7 +3367,7 @@ pub const TreeStyleReader = struct {
     /// inputs: HELD - `defer held.release()` at once.
     pub fn computedStyle(self: *TreeStyleReader, element: *runtime.Instance) Error!?HeldStyle {
         const style = (try resolvedStyleWith(element, null, &self.filter, self)) orelse return null;
-        return try held_style.hold(element.ctx, style);
+        return held_style.hold(element.ctx, style);
     }
 
     /// GitHub #655: a walk's read of `element` through this reader, the one
@@ -3725,9 +3725,9 @@ pub fn resolveStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!void 
 /// no effect applies.
 pub fn baseStyle(element: *runtime.Instance, pseudo: ?[]const u8) Error!?HeldStyle {
     const style = (try resolvedStyle(element, pseudo)) orelse return null;
-    const state = element_style.existingOf(element) orelse return try held_style.hold(element.ctx, style);
-    const cached: *const element_style.Cached = if (pseudo) |p| &(state.pseudoCached(p) orelse return try held_style.hold(element.ctx, style)).cached else &(state.cached orelse return try held_style.hold(element.ctx, style));
-    return try held_style.hold(element.ctx, cached.base orelse cached.style);
+    const state = element_style.existingOf(element) orelse return held_style.hold(element.ctx, style);
+    const cached: *const element_style.Cached = if (pseudo) |p| &(state.pseudoCached(p) orelse return held_style.hold(element.ctx, style)).cached else &(state.cached orelse return held_style.hold(element.ctx, style));
+    return held_style.hold(element.ctx, cached.base orelse cached.style);
 }
 
 /// The computed style of `element` (or of its pseudo-element), resolved now
@@ -4582,19 +4582,12 @@ fn sameForChildren(a: *const ComputedStyle, b: *const ComputedStyle, explicit: b
 
 /// Whether `new`, an element's style resolved again, has the inherited custom
 /// properties that `old`, its last one, has. It then has them in the record that
-/// the styles below hold: what is compared by address stays the same.
+/// the styles below hold, if it can: what is compared by address stays the same.
 fn sameCustoms(old: *const ComputedStyle, new: *ComputedStyle) bool {
     if (old.custom == new.custom) return true;
     if (!CustomProperties.eql(old.custom, new.custom)) return false;
-    takeCustoms(new, old.custom);
+    new.takeSameCustom(old.custom);
     return true;
-}
-
-fn takeCustoms(style: *ComputedStyle, record: ?*CustomProperties) void {
-    const was = style.custom;
-    if (record) |r| r.retain();
-    style.custom = record;
-    if (was) |r| r.release();
 }
 
 /// `element`'s style comes out as `style`, which differs from `old`'s in its custom
@@ -4615,7 +4608,7 @@ noinline fn carryCustoms(res: *Resolution, element: *runtime.Instance, node: *No
     css.custom_reads.differing(lists, old.style.custom, style.custom, &names) catch return false;
     // Another record of the same values.
     if (names.items.len == 0) {
-        takeCustoms(style, old.style.custom);
+        style.takeSameCustom(old.style.custom);
         return true;
     }
     if (containersAskFor(res.active, names.items)) return false;
@@ -5101,15 +5094,19 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         block.deinit();
         res.allocator.destroy(block);
     };
-    const base = blk: {
-        const cascaded = try cascadeOrHit(res, ctx, pseudo);
+    // One that an entry of the matched-properties cache has, and other elements, is
+    // written into by `ComputedStyle.writable` alone.
+    var base = blk: {
+        const had = if (pseudo) |p| (if (state.pseudoCached(p)) |kept| &kept.cached else null) else if (state.cached) |*c| c else null;
+        const cascaded = try cascadeOrHit(res, ctx, pseudo, if (had) |cached| cached.base orelse cached.style else null);
         if (pseudo != null or !res.smil_computed) break :blk cascaded;
-        errdefer cascaded.destroy();
+        errdefer cascaded.release();
         const animated = (try resolveSmil(res, element, ctx, &smil_block)) orelse break :blk cascaded;
-        cascaded.destroy();
+        cascaded.release();
+        noteMovedCustoms(animated);
         break :blk animated;
     };
-    errdefer base.destroy();
+    errdefer base.release();
     const rendered = change.parent_rendered and base.display().box != .none;
     var transitions_changed = false;
     if (change.event) |event| {
@@ -5137,10 +5134,10 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
             .generation = change.generation,
         }) or transitions_changed;
     }
-    // Which custom properties an effect's keyframes read or a transition moves, its
-    // cascade does not say (GitHub #1043).
+    // Which custom properties an effect's keyframes read, its cascade does not say
+    // (GitHub #1043).
     const effects = animationComponent(res, element, pseudo) != 0;
-    if (effects or (base.custom_reads != .all and animations.css_transitions.coversCustom(base))) base.custom_reads = .all;
+    if (effects and base.custom_reads != .all) (try ComputedStyle.writable(&base)).custom_reads = .all;
     // H-R3-ENGINE-RESOLVE.
     if (effects) {
         if (try resolveAnimated(res, element, pseudo, ctx, base)) |style| {
@@ -5148,6 +5145,12 @@ fn resolveOne(res: *Resolution, element: *runtime.Instance, node: *NodeBase, sta
         }
     }
     return .{ .style = base, .base = null, .rendered = rendered, .transitions_changed = transitions_changed };
+}
+
+/// Which custom properties a transition moves in `style`, just made, its cascade does
+/// not say (GitHub #1043).
+fn noteMovedCustoms(style: *ComputedStyle) void {
+    if (style.custom_reads != .all and animations.css_transitions.coversCustom(style)) style.custom_reads = .all;
 }
 
 /// CSS Transitions 2 3.3, the starting style of `element` (or its
@@ -5248,14 +5251,18 @@ fn containersAskFor(active: *Active, names: []const u32) bool {
 /// running the cascade (Blink StyleResolver::ApplyMatchedCache, WebKit
 /// Resolver::applyMatchedProperties; matched_properties_cache.zig). On a miss
 /// the cascade runs, records what it read, and the cache shares and keeps
-/// the result. The caller owns the style.
-fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8) Error!*ComputedStyle {
+/// the result. The caller is one more holder of the style: it lets go of it
+/// (`release`), and writes into it by `ComputedStyle.writable`.
+///
+/// `last` is the style that the element had, for the new one to share with.
+fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8, last: ?*const ComputedStyle) Error!*ComputedStyle {
     const cache = res.engine.matchedPropertiesCache() orelse {
         var deps: css.cascade.Dependencies = .{};
         var with_deps = ctx;
         with_deps.dependencies = &deps;
         const style = try css.cascade.cascade(with_deps, res.matched.items);
         if (deps.parent_non_inherited) res.parent_non_inherited = true;
+        noteMovedCustoms(style);
         return style;
     };
     // The entries' styles have numbers of these: a generation that moves lets go of
@@ -5269,6 +5276,7 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
         .matched = res.matched.items,
         .parent = ctx.parent,
         .inputs = .of(ctx),
+        .last = last,
     };
     // What no entry can stand for (design 3.2): the root and a select or its
     // picker (WebKit isCacheable: the document element, base appearance) and
@@ -5293,9 +5301,9 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
         var hit_inherits = false;
         if (cache.findReporting(lookup, &hit_inherits)) |held| {
             if (hit_inherits) res.parent_non_inherited = true;
-            const style = try held.clone(ctx.allocator);
-            if (comptime builtin.mode == .debug) selfCheck(ctx, res.matched.items, style);
-            return style;
+            held.retain();
+            if (comptime builtin.mode == .debug) selfCheck(ctx, res.matched.items, held);
+            return held;
         }
     }
     // Recorded for every resolution, cacheable or not: the parent's
@@ -5303,6 +5311,7 @@ fn cascadeOrHit(res: *Resolution, ctx: css.cascade.Context, pseudo: ?[]const u8)
     var dependencies: css.cascade.Dependencies = .{};
     const style = try css.cascade.cascade(recordingOf(ctx, cache, lookup.generation, &dependencies), res.matched.items);
     if (dependencies.parent_non_inherited) res.parent_non_inherited = true;
+    noteMovedCustoms(style);
     // A miss with an own block: `add` adopts and admits by its shape key
     // too (a hit never reads it, so it is made here).
     if (res.own_blocks) lookup.shape = rules_key orelse matched_properties_cache.shapeOf(res.matched.items, pseudo, ctx.parent);
@@ -5332,7 +5341,8 @@ noinline fn styleOver(res: *Resolution, cache: *matched_properties_cache.Matched
         if (!cache.rulesNext(rules)) return null;
         var dependencies: css.cascade.Dependencies = .{};
         const style = try css.cascade.cascade(recordingOf(ctx, cache, lookup.generation, &dependencies), rules.matched);
-        defer style.destroy();
+        defer style.release();
+        noteMovedCustoms(style);
         cache.add(rules, dependencies, style);
         break :made cache.rulesStyle(rules) orelse {
             cache.refuseRules(rules);
@@ -5343,6 +5353,7 @@ noinline fn styleOver(res: *Resolution, cache: *matched_properties_cache.Matched
     const computing = recordingOf(ctx, cache, lookup.generation, &dependencies);
     const style = try css.cascade.declareOver(computing, found.style, found.facts, rules.matched, own) orelse return null;
     if (found.parent_non_inherited or dependencies.parent_non_inherited) res.parent_non_inherited = true;
+    noteMovedCustoms(style);
     cache.addOver(rules, style);
     if (comptime builtin.mode == .debug) checkOver(ctx, matched, style);
     return style;
@@ -9101,7 +9112,7 @@ pub fn fontStyleForText(selection: ?*ResourceSelection, node: *NodeBase) Error!?
     if (!try isCssImageResourceOriginIn(selection, parent) or !try renderedInFlatTree(selection, parent, true, false)) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(parent, null)) orelse return null;
-    return if (contentsSkipped(parent, style)) null else try held_style.hold(parent.ctx, style);
+    return if (contentsSkipped(parent, style)) null else held_style.hold(parent.ctx, style);
 }
 
 /// Q62's control probe: only a rendered control's displayed text and
@@ -9111,7 +9122,7 @@ pub fn fontStyleForControl(selection: ?*ResourceSelection, element: *runtime.Ins
     if (!try isCssImageResourceOriginIn(selection, element) or !try renderedInFlatTree(selection, element, false, false)) return null;
     ResourceSelection.noteRead(selection);
     const style = (try resolvedStyle(element, null)) orelse return null;
-    return if (contentsSkipped(element, style)) null else try held_style.hold(element.ctx, style);
+    return if (contentsSkipped(element, style)) null else held_style.hold(element.ctx, style);
 }
 
 /// Whether the generated text of `element`'s pseudo-elements selects fonts:

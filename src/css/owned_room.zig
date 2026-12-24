@@ -18,10 +18,25 @@ const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
 
 /// Memory for a `T`, for the caller to write whole: std's `create` fills what it
-/// gives first, in every safe build. `Allocator.destroy` frees it.
+/// gives first, in every safe build. `destroy` or `Allocator.destroy` frees it.
 pub fn create(comptime T: type, allocator: Allocator) Allocator.Error!*T {
     const memory = allocator.rawAlloc(@sizeOf(T), .of(T), @returnAddress()) orelse return error.OutOfMemory;
     return @ptrCast(@alignCast(memory));
+}
+
+/// The end of `create`'s memory (`giveBack`).
+pub fn destroy(comptime T: type, allocator: Allocator, given: *T) void {
+    giveBack(allocator, std.mem.asBytes(given), .of(T));
+}
+
+/// Frees `memory`. std's `free` writes a pattern over it first, in every safe
+/// build, and the engine's heap writes zeros over that: a freed object is
+/// overwritten there whoever frees it, and found so when it is given again
+/// (runtime.heap `cacheFree`, `cacheAlloc`). A Debug build, whose tests run on
+/// other allocators, does as std does.
+pub fn giveBack(allocator: Allocator, memory: []u8, alignment: Alignment) void {
+    if (builtin.mode == .debug) @memset(memory, undefined);
+    allocator.rawFree(memory, alignment, @returnAddress());
 }
 
 /// A `T` and items of its own behind it, one block of memory.

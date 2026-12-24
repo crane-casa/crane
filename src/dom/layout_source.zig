@@ -235,7 +235,7 @@ pub const Source = struct {
             return style_engine.computedStyle(element, null);
         };
         if (pass.last) |last| {
-            if (last.id == id.id) return try held_style.hold(element.ctx, last.held.style);
+            if (last.id == id.id) return held_style.hold(element.ctx, last.held.style);
             last.held.release();
             pass.last = null;
         }
@@ -243,7 +243,7 @@ pub const Source = struct {
         // held-style: the caller releases it, as it does the other two answers
         const held = (try style_engine.computedStyle(element, null)) orelse return null;
         errdefer held.release();
-        const kept = try held_style.hold(element.ctx, held.style);
+        const kept = held_style.hold(element.ctx, held.style);
         pass.last = .{ .id = id.id, .held = kept };
         return held;
     }
@@ -784,11 +784,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const now = source.stateOf(id, element, held.style);
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
-        const kept = held_style.hold(element.ctx, held.style) catch {
-            pass.numbered.swapRemoveAt(entry.index);
-            return 0;
-        };
-        entry.key_ptr.* = .{ .held = kept, .state = now };
+        entry.key_ptr.* = .{ .held = held_style.hold(element.ctx, held.style), .state = now };
     }
     // The layout has it by its number (`styleChanged`).
     if (element_style.existingOf(element)) |state| state.layout.answered(now.bits());

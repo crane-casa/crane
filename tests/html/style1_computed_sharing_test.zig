@@ -13,9 +13,10 @@
 //! through its rule cache). Crane's dom.style engine does the same
 //! (matched_properties_cache.zig).
 //!
-//! The bytes are counted from the styles themselves: each element's header
-//! (@sizeOf(ComputedStyle)) and every distinct group the elements hold, once
-//! - requested bytes, before any allocator rounding.
+//! The bytes are counted from the styles themselves: every distinct header
+//! (@sizeOf(ComputedStyle); one for all the elements that come out with one
+//! style, GitHub #1086) and every distinct group the elements hold, once -
+//! requested bytes, before any allocator rounding.
 //!
 //! RED at 01edfb83b0a: the two byte pins (each sibling holds its own groups).
 //! The value and invalidation tests hold before and after.
@@ -76,7 +77,7 @@ fn account(page: helpers.Page) !Account {
         const state = dom.style.element_style.existingOf(element) orelse return error.NoStyleState;
         const cached = state.cached orelse return error.NoCachedStyle;
         a.elements += 1;
-        a.header_bytes += @sizeOf(ComputedStyle);
+        if (!(try seen.getOrPut(testing.allocator, @intFromPtr(cached.style))).found_existing) a.header_bytes += @sizeOf(ComputedStyle);
         var it = cached.style.held.iterator(.{});
         while (it.next()) |g| {
             a.group_refs += 1;
@@ -121,9 +122,9 @@ fn identicalRows() !void {
     const a = try account(page);
     a.print("1,000 siblings, one style");
     try testing.expectEqual(@as(usize, 1000), a.elements);
-    // Each element pays its header; the groups its cascade wrote are held
-    // once for all of them (at most a few copies in all, not one each).
-    try testing.expect(a.groupsPerElement() <= 16);
+    // The style is held once for all of them, and so are the groups that its
+    // cascade wrote (at most a few copies in all, not one each).
+    try testing.expect(a.perElement() <= 20);
 }
 
 test "1,000 siblings with identical styles share their computed-value groups" {
@@ -137,8 +138,8 @@ fn tenStyles() !void {
     const a = try account(page);
     a.print("1,000 siblings, ten styles");
     try testing.expectEqual(@as(usize, 1000), a.elements);
-    // Ten styles: about ten copies of each written group in all.
-    try testing.expect(a.groupsPerElement() <= 64);
+    // Ten styles: about ten copies of each written group in all, and of the header.
+    try testing.expect(a.perElement() <= 72);
 }
 
 test "1,000 siblings with ten distinct styles hold about ten copies of each group" {
