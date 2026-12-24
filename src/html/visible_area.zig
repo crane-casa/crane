@@ -86,7 +86,8 @@ pub fn shownOf(target: *Instance, area: Area, root: Root, margins: Margins) ?Sho
         const container = focus.containerOf(document) orelse return out;
         const width, const height = viewportOf(document) orelse return null;
         out.area = out.area.within(Area.size(width, height).grownBy(margins)) orelse return null;
-        const origin = pointer_point.contentBoxOrigin(container) orelse return null;
+        const inside = pointer_point.contentBoxOrigin(container) orelse return null;
+        const origin: platform.Point = .{ .x = inside.x, .y = inside.y };
         out.area = out.area.movedBy(origin);
         out.origin = .{ .x = out.origin.x + origin.x, .y = out.origin.y + origin.y };
         at = container;
