@@ -4,9 +4,10 @@
 //! list's, which went to the heap and came from there: 500 of the 3,460 instructions of an element made, listened to and dropped.
 //!
 //! The first test makes and drops such elements as a page does, in one long loop with the collections that V8 thinks of itself, and
-//! counts the blocks that the heap was asked for. The others hold the lists to what a page may see.
+//! counts the blocks that the heap was asked for. The others hold the lists to what a page may see and to what may wait.
 
 const h = @import("refcount_holders_helpers.zig");
+const dom = @import("dom");
 const std = h.std;
 const testing = h.testing;
 
@@ -55,6 +56,27 @@ fn askedOfTheHeap() !void {
 
 test "evt657 r41: the block of an element's first listener is one that a dead element's was in" {
     try h.onFreshThread(askedOfTheHeap);
+}
+
+fn whatWaitsGoes() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    try page.run("globalThis.f = () => {}; globalThis.make = (n) => { for (let i = 0; i < n; i++) document.createElement('div').addEventListener('click', f); };");
+    try page.run("make(9000); TestUtils.gc();");
+    try drain(page);
+    try page.run("make(9000); TestUtils.gc(); globalThis.kept = document.createElement('div'); kept.addEventListener('click', f);");
+    try testing.expect(dom.listener_blocks.resting(page.browser.scope) > 5000);
+    // The event loop has nothing to do: all of them go back to the heap.
+    try drain(page);
+    for (0..200) |_| {
+        if (dom.listener_blocks.resting(page.browser.scope) == 0) break;
+        _ = try page.browser.runEventLoopBlocking(20);
+    }
+    try testing.expectEqual(@as(usize, 0), dom.listener_blocks.resting(page.browser.scope));
+}
+
+test "evt657 r41: what waits of the listeners' blocks goes back to the heap when the page is at rest" {
+    try h.onFreshThread(whatWaitsGoes);
 }
 
 fn eachItsOwn() !void {
