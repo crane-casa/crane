@@ -474,7 +474,8 @@ pub const Drawing = struct {
     fn epochOf(element: *runtime.Instance) Error!?u32 {
         for (0..3) |_| {
             if (try style_engine.provenEpoch(element)) |epoch| return epoch;
-            ((try style_engine.computedStyle(element, null)) orelse return null).release();
+            const style = (try style_engine.computedStyle(element, null)) orelse return null;
+            defer style.release();
         }
         return null;
     }
