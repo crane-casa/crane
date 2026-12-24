@@ -41,6 +41,9 @@ pub const Node = struct {
 
 /// Node 1 is the document; ids are indexes + 1.
 pub const TestTree = struct {
+    /// How far down the stack was when a layout read a text (`textOf`): what the
+    /// tests of a deep page ask (depth_test.zig).
+    lowest_frame: usize = std.math.maxInt(usize),
     allocator: Allocator,
     nodes: std.ArrayList(Node) = .empty,
     viewport: platform.Size = .{ .width = 800, .height = 600 },
@@ -331,6 +334,7 @@ pub const TestTree = struct {
 
     fn textOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) platform.Str {
         const self = of(context);
+        self.lowest_frame = @min(self.lowest_frame, @frameAddress());
         const n = self.nodeOf(node) orelse return .empty;
         if (n.kind == .element and std.mem.eql(u8, n.name, "select")) return platform.Str.from(self.labelsOf(node.id));
         return platform.Str.from(n.text);

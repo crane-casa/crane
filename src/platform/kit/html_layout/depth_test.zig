@@ -4,6 +4,7 @@
 //! children.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const platform = @import("platform");
 const root = @import("root.zig");
 const test_tree = @import("test_tree.zig");
@@ -243,4 +244,50 @@ test "elements with display: contents in one another make no box and take no sta
     try expectNoBox(&f, first + count / 2);
     try testing.expectEqual(@as(f64, 0), (try f.rect(inside)).x);
     try testing.expectEqual(@as(f64, 40), (try f.rect(after)).x);
+}
+
+/// How much of the stack a layout takes for each of the elements of `styles` in one
+/// another, over and over: the difference between two depths, where it reads the
+/// text in the last one.
+fn stackOfALevel(styles: []const LayoutStyle) !usize {
+    var lowest: [2]usize = undefined;
+    const depths = [_]usize{ 60, 180 };
+    for (depths, &lowest) |depth, *at| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var inside = body;
+        for (0..depth) |i| inside = try f.tree.element(inside, "div", styles[i % styles.len]);
+        const text = try f.tree.text(inside, "XX");
+        try f.start();
+        _ = try f.rect(text);
+        at.* = f.tree.lowest_frame;
+    }
+    return (lowest[0] - lowest[1]) / (depths[1] - depths[0]);
+}
+
+test "a page as deep as a box can be fits in half of a thread's 8 MB, in a Debug build too, and in a release build in one" {
+    // Bytes for each box, in a Debug build and in one that is optimized. The frames
+    // are the same whatever the page is, so a function that takes more of the stack
+    // for each box around it is seen here, and not by the page that ends there
+    // (GitHub #830; block.Midway).
+    const kinds = [_]struct { what: []const u8, styles: []const LayoutStyle, debug: usize, release: usize }{
+        .{ .what = "blocks", .styles = &.{test_tree.block()}, .debug = 4096, .release = 1024 },
+        .{ .what = "inline boxes", .styles = &.{test_tree.inlineBox()}, .debug = 4096, .release = 1024 },
+        .{ .what = "inline-blocks", .styles = &.{test_tree.inlineBlock()}, .debug = 4096, .release = 1024 },
+        .{ .what = "blocks in inline boxes", .styles = &.{ test_tree.inlineBox(), test_tree.block() }, .debug = 4096, .release = 1024 },
+        .{ .what = "flex containers", .styles = &.{flex()}, .debug = 4096, .release = 1024 },
+        .{ .what = "floats", .styles = &.{floated()}, .debug = 4096, .release = 1024 },
+        .{ .what = "cells", .styles = &.{cell()}, .debug = 4096, .release = 1024 },
+        .{ .what = "widths by content", .styles = &.{fitted()}, .debug = 4096, .release = 1024 },
+    };
+    var over: usize = 0;
+    for (kinds) |kind| {
+        const bytes = try stackOfALevel(kind.styles);
+        const most = if (builtin.mode == .debug) kind.debug else kind.release;
+        if (bytes <= most) continue;
+        over += 1;
+        std.debug.print("{s} in one another take {d} bytes of the stack each, and {d} are for them\n", .{ kind.what, bytes, most });
+    }
+    try testing.expectEqual(@as(usize, 0), over);
 }
