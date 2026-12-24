@@ -201,12 +201,17 @@ fn readsNothing() !void {
     const browser = html.platform_state.of(realm) orelse return error.NoPlatform;
     const styles = dom.animations.registry.of(realm) orelse return error.NoRegistry;
     const before = platform.adapter.layoutStyleRechecks(browser);
-    const serial = styles.style_serial;
-    try page.run("around(); around();");
+    var made: [2]u64 = undefined;
+    for (&made, [_][]const u8{ "for (let i = 0; i < 5; i++) around();", "for (let i = 0; i < 50; i++) around();" }) |*count, source| {
+        const serial = styles.style_serial;
+        try page.run(source);
+        count.* = styles.style_serial - serial;
+    }
     const after = platform.adapter.layoutStyleRechecks(browser);
-    // What the rules for the focus set is painted: no layout is told, and no style is made for it.
+    // What the rules for the focus set is painted: no layout is told, and no focus() makes a style (the next update makes the one of the
+    // element that has it then).
     try testing.expectEqual(before, after);
-    try testing.expectEqual(serial, styles.style_serial);
+    try testing.expectEqual(made[0], made[1]);
     // A rule that sets a length: each of the two is read again, and the boxes are where it has them.
     try page.run("document.getElementById('s').textContent = ':focus { height: 60px }'; around();");
     try expect(page, "const tall = () => ['a', 'b', 'c', 'd'].map(id => document.getElementById(id).offsetHeight >= 60).join(); document.getElementById('b').focus(); const one = tall(); document.getElementById('d').focus(); one + ' ' + tall()", "false,true,false,false false,false,false,true");
