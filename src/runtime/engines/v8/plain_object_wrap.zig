@@ -203,24 +203,36 @@ noinline fn holdReceiver(cache: *WrapperCache, info: *const ffi.FunctionCallback
 /// The generic callback answered the construct call `info` is with `instance`: when nothing was special about it, the next
 /// one of its interface and realm is answered from the call's own words. Without memory, the one after.
 pub fn learnConstructor(cache: *WrapperCache, instance: *runtime.Instance, info: *const ffi.FunctionCallbackInfo, isolate: *ffi.Isolate) void {
-    const isolate_templates = @import("isolate_templates.zig");
-    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    const storage = @import("isolate_templates.zig").getTemplateStorage(isolate) orelse return;
     const object = layout.constructed(info) orelse return;
     if (storage.constructors.find(instance.vtable, object) != null) return;
+    if (prepare(cache, instance, isolate)) addConstructor(cache, instance.vtable, instance.ctx, info, isolate);
+}
+
+/// Whether `cache`'s realm has a prepared object of the interface of `instance`, one of its objects: made now if it had none. It is
+/// made with the first object that the binding makes of the interface, whose wrapper a constructor's is not.
+pub fn prepare(cache: *WrapperCache, instance: *runtime.Instance, isolate: *ffi.Isolate) bool {
+    const isolate_templates = @import("isolate_templates.zig");
+    if (cache.plain_objects.knows(instance.vtable)) return true;
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
+    const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx orelse return false));
+    const registered = isolate_templates.registeredFor(storage, instance.vtable) orelse return false;
+    const made = ffi.v8_FunctionTemplate_NewWrapper(registered.template, context, registered.index) orelse return false;
+    ffi.v8_Object_Dispose(made);
+    learn(cache, instance, registered.index, isolate, context);
+    return cache.plain_objects.knows(instance.vtable);
+}
+
+/// The constructor of the interface of `vtable` in `realm`, whose cache `cache` is and which has a prepared object of it, is known by the
+/// map of the object that V8 made for the construct call `info`, if that is the prepared one's: not a subclass's object, another
+/// NewTarget's, or one given another prototype.
+pub fn addConstructor(cache: *WrapperCache, vtable: *const runtime.VTable, realm: runtime.Context, info: *const ffi.FunctionCallbackInfo, isolate: *ffi.Isolate) void {
+    const storage = @import("isolate_templates.zig").getTemplateStorage(isolate) orelse return;
     const table = &cache.plain_objects;
-    if (!table.knows(instance.vtable)) {
-        // The realm's prepared object is made with the first object the binding makes of the interface.
-        const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx orelse return));
-        const registered = isolate_templates.registeredFor(storage, instance.vtable) orelse return;
-        const made = ffi.v8_FunctionTemplate_NewWrapper(registered.template, context, registered.index) orelse return;
-        ffi.v8_Object_Dispose(made);
-        learn(cache, instance, registered.index, isolate, context);
-        if (!table.knows(instance.vtable)) return;
-    }
-    const known = table.find(instance.vtable).?;
-    // A subclass's object, another NewTarget's, one given another prototype.
-    if (table.isolate != isolate or !layout.sameMap(known.prepared, layout.constructed(info).?)) return;
-    storage.constructors.add(.{ .vtable = instance.vtable, .prepared = known.prepared, .cache = cache, .realm = instance.ctx, .map = layout.mapOf(layout.constructed(info).?), .facts = known.facts });
+    const known = table.find(vtable) orelse return;
+    const object = layout.constructed(info) orelse return;
+    if (table.isolate != isolate or !layout.sameMap(known.prepared, object)) return;
+    storage.constructors.add(.{ .vtable = vtable, .prepared = known.prepared, .cache = cache, .realm = realm, .map = layout.mapOf(object), .facts = known.facts });
 }
 
 /// The realm leaves its agent's map or is detached, or its cache ends: its table closes and its constructors are the
@@ -275,6 +287,11 @@ noinline fn holdCopy(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const 
     if (known.facts.weak) cache.tookPlain(record, true) else cache.tookPlain(record, false);
 }
 
+/// Whether `cache`'s realm is one that `learn` leaves a prepared object in: the main world's, attached, with a table of its own.
+pub fn learns(cache: *const WrapperCache) bool {
+    return cache.in_realm_map and !cache.world and cache.detached_holder == null and cache.registered and cache.anchors;
+}
+
 /// Debug builds: what the long way would have found.
 fn audit(isolate: *ffi.Isolate, cache: *WrapperCache, instance: *runtime.Instance, facts: *const Facts) void {
     invariant.assert(ffi.v8_Isolate_GetCurrent() == isolate, @src());
@@ -288,7 +305,7 @@ fn audit(isolate: *ffi.Isolate, cache: *WrapperCache, instance: *runtime.Instanc
 /// template of the interface with registration index `index` and with no step after V8 made it: if it is an object of that
 /// realm, the next of its interface needs no more than a copy. Without memory the interface is learned another time.
 pub fn learn(cache: *WrapperCache, instance: *runtime.Instance, index: u16, isolate: *ffi.Isolate, context: *ffi.Context) void {
-    if (!cache.in_realm_map or cache.world or cache.detached_holder != null or !cache.registered or !cache.anchors) return;
+    if (!learns(cache)) return;
     // Wrapped in its own realm, not in the one that read it because its own has ended.
     if (instance.ctx.engine_ctx != @as(?*anyopaque, @ptrCast(context))) return;
     const table = &cache.plain_objects;

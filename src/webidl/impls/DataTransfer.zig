@@ -77,25 +77,63 @@ pub const InternalState = struct {
     /// or a drag-and-drop operation's, which made this object for one event
     /// (`makeForStore`).
     owns_store: bool = true,
-    /// The DataTransferItemList and the FileList, once asked for. With an
-    /// engine, the edges from this object own them (their wrappers do);
-    /// without one (engine-free tests), this object frees them.
+    /// The DataTransferItemList and the FileList, once asked for, and of each
+    /// whether this object has an edge to it (`keepList`). One with an edge
+    /// has a wrapper, which ends it; one that was made where no engine was to
+    /// wrap it is this object's to free. It is noted as the list is made: at
+    /// this object's end its realm cannot tell - a realm that the collector
+    /// took has no engine either, and has the lists' records still to end,
+    /// or has ended them.
     items: ?*runtime.Instance = null,
     files: ?*runtime.Instance = null,
+    traces_items: bool = false,
+    traces_files: bool = false,
     /// Static strings: an entry of drop_effects / allowed_effects.
     drop_effect: []const u8 = "none",
     effect_allowed: []const u8 = "none",
+    /// The types array, once script asked for it (`get_types`): a traced
+    /// hold, no root - this object keeps it, and nothing else does. `undefined`
+    /// before that, and once the array of an operation's store is over.
+    types: engine.TracedValueHold = .undefined,
+    /// What the store's `changes` were when the array was made; 0 without one.
+    types_of: u64 = 0,
 
-    /// runtime.VTable.ends_plainly: it has made no store. Its lists were
-    /// edges of its wrapper, and went with it; an operation's store is that
-    /// operation's.
+    /// runtime.VTable.trace_held_nodes: the collector keeps the types array
+    /// while this object is reached.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        if (Own.get(instance)) |internal| internal.types.trace(tracer);
+    }
+
+    /// runtime.VTable.ends_plainly: it has made no store, and no list that is
+    /// its own to free. The others were edges of its wrapper, and went with
+    /// it; an operation's store is that operation's.
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{ "cached_items", "cached_items_generation", "cached_files", "cached_files_generation" });
-            runtime.endKnowsFields(InternalState, &.{ "store", "owns_store", "items", "files", "drop_effect", "effect_allowed" });
+            runtime.endKnowsFields(InternalState, &.{ "store", "owns_store", "items", "files", "traces_items", "traces_files", "drop_effect", "effect_allowed", "types", "types_of" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.store == null or !self.owns_store;
+        if (self.store != null and self.owns_store) return false;
+        return (self.items == null or self.traces_items) and (self.files == null or self.traces_files);
+    }
+
+    /// The hold of its types array, a cell of its agent's that nothing else
+    /// names. (Script asked for the array, so the object was wrapped, and is
+    /// on no list of owners without a wrapper.)
+    pub fn letGo(state: anytype) void {
+        state._embedded.types.release();
+        state._embedded.types = .undefined;
+    }
+
+    /// The types array when it is that of the item list as it is. BORROWED.
+    fn typesNow(self: *const InternalState) ?runtime.JSValue {
+        if (self.types != .traced or self.types_of != self.changes() or self.types.isEmpty()) return null;
+        return self.types.value();
+    }
+
+    /// How often the item list has changed. One with no store yet has an empty list that never did.
+    fn changes(self: *const InternalState) u64 {
+        return if (self.store) |store| store.changes else 0;
     }
 };
 
@@ -116,16 +154,21 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     Own.createFor(StateType, instance).* = .{};
 }
 
-/// Its end: the store, and - engine-free - the lists this object made. With an
-/// engine the lists are their wrappers', and the edges to them went with this
-/// object's wrapper (or, for one freed unwrapped, are let go here).
+/// Its end: the store, and the lists that no wrapper ends. The edges to the
+/// others went with this object's wrapper, or, for one freed unwrapped, are
+/// let go here.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     if (internal.owns_store) if (internal.store) |store| store.destroy();
     internal.store = null;
-    for ([_]?*runtime.Instance{ internal.items, internal.files }, [_][]const u8{ "items", "files" }) |made, name| {
+    if (internal.types == .traced) {
+        engine.forgetUnwrappedTracedOwner(instance);
+        internal.types.release();
+        internal.types = .undefined;
+    }
+    for ([_]?*runtime.Instance{ internal.items, internal.files }, [_]bool{ internal.traces_items, internal.traces_files }, [_][]const u8{ "items", "files" }) |made, traced, name| {
         const list = made orelse continue;
-        if (instance.ctx.hasEngine()) engine.forgetTracedChild(instance, .{ .name = name }) else runtime.Instance.deinit(list);
+        if (traced) engine.forgetTracedChild(instance, .{ .name = name }) else runtime.Instance.deinit(list);
     }
     Own.remove(instance);
 }
@@ -144,11 +187,12 @@ fn storeFor(instance: *runtime.Instance, internal: *InternalState) error{OutOfMe
     return store;
 }
 
-/// `list`, just made, is this object's from here: with an engine by an edge, whose failure frees it (lane traceerr1).
-fn keepList(instance: *runtime.Instance, list: *runtime.Instance, name: []const u8) engine.Error!void {
-    if (!instance.ctx.hasEngine()) return;
+/// `list`, just made, is this object's from here: with an engine by an edge, whose failure frees it (lane traceerr1). Whether there is one.
+fn keepList(instance: *runtime.Instance, list: *runtime.Instance, name: []const u8) engine.Error!bool {
+    if (!instance.ctx.hasEngine()) return false;
     errdefer runtime.gc.releaseOwned(list);
     try engine.traceChildChecked(instance, list, .{ .name = name });
+    return true;
 }
 
 /// Getter for dropEffect: "On getting, it must return its current value."
@@ -195,7 +239,7 @@ pub fn get_items(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (internal.items) |items| return items;
     const items = try drag_data_store.makeItemList(instance, try storeFor(instance, internal));
-    try keepList(instance, items, "items");
+    internal.traces_items = try keepList(instance, items, "items");
     internal.items = items;
     return items;
 }
@@ -210,7 +254,7 @@ pub fn get_files(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (internal.files) |files| return files;
     const files = try interfaces.FileList.init(instance.ctx.allocator, instance.ctx);
-    try keepList(instance, files, "files");
+    internal.traces_files = try keepList(instance, files, "files");
     internal.files = files;
     if (internal.store) |store| store.setFiles(files);
     return files;
@@ -258,6 +302,9 @@ fn disassociate(instance: *runtime.Instance) void {
     if (internal.owns_store) return;
     internal.store = null;
     if (internal.files) |files| dom.file_lists.clear(files) catch {};
+    // And its types array is another, an empty one.
+    internal.types.release();
+    internal.types = .undefined;
 }
 
 fn effectsOf(instance: *runtime.Instance) drag_data_store.Effects {
@@ -301,27 +348,46 @@ fn removeItem(internal: *InternalState, store: *drag_data_store.Store, index: us
     try interfaces.DataTransferItemList.call_remove(items, @intCast(index));
 }
 
-/// Getter for types: the types array (HTML 6.11.3): each text item's type
-/// string, then "Files" when any item is a file; empty when no longer
-/// associated with a drag data store. A new frozen array per read.
-/// TODO(datatransfer-types-identity): HTML sets one array when the item
-/// list changes, so `types === types` holds between changes; keep it.
+/// Getter for types: "must return this DataTransfer object's types array"
+/// (HTML 6.11.3), the same one until the item list changes or the object
+/// loses its store. Chrome 160 and Firefox 162 give the same one just so;
+/// Safari 27.3 makes one at each read. It is made here when script asks for
+/// it first after a change, which nobody can tell.
 pub fn get_types(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const realm = engine.currentRealm() orelse instance.ctx;
-    const internal = getInternal(instance) orelse return (try engine.createFrozenArray(realm, &.{})).take();
-    // 1. Not associated with a drag data store: an empty list.
-    const store = internal.store orelse return (try engine.createFrozenArray(realm, &.{})).take();
+    const internal = getInternal(instance) orelse return (try engine.createFrozenArray(instance.ctx, &.{})).take();
+    if (internal.typesNow() == null) try makeTypes(instance, internal);
+    // The object keeps its array; the binding gets a hold of its own.
+    return (try engine.retainValue(instance.ctx, internal.types.value())).take();
+}
+
+/// `types`, answered from the object (codegen direct_members.zig) while its array is that of the item list as it is.
+pub fn direct_types(state: *const State) error{AskGeneric}!runtime.JSValue {
+    return (Own.ofState(state) orelse return error.AskGeneric).typesNow() orelse error.AskGeneric;
+}
+
+/// The steps that HTML runs when the item list changed: "set the DataTransfer object's types array to the result of creating a frozen
+/// array from L", in the object's own realm.
+fn makeTypes(instance: *runtime.Instance, internal: *InternalState) !void {
+    // 1. Let L be an empty sequence.
     const allocator = instance.ctx.allocator;
     var values: std.ArrayList(runtime.JSValue) = .empty;
     defer values.deinit(allocator);
-    // 2.1. Each text item's type string, in order.
-    for (store.items.items) |item| {
-        if (item.kind == .text) try values.append(allocator, runtime.JSValue.fromStringRef(item.type_string));
+    // 2. If the object is still associated with a drag data store:
+    if (internal.store) |store| {
+        // 2.1. Each text item's type string, in order.
+        for (store.items.items) |item| {
+            if (item.kind == .text) try values.append(allocator, runtime.JSValue.fromStringRef(item.type_string));
+        }
+        // 2.2. "Files" when any item is a file.
+        if (store.hasFiles()) try values.append(allocator, runtime.JSValue.fromStringRef("Files"));
     }
-    // 2.2. "Files" when any item is a file.
-    if (store.hasFiles()) try values.append(allocator, runtime.JSValue.fromStringRef("Files"));
     // 3. A frozen array of L.
-    return (try engine.createFrozenArray(realm, values.items)).take();
+    const array = try engine.createFrozenArray(instance.ctx, values.items);
+    defer array.release();
+    const kept = try engine.keepValueTracedFor(instance, instance.ctx, array.value);
+    internal.types.release();
+    internal.types = kept;
+    internal.types_of = internal.changes();
 }
 
 /// Operation: getData(format), HTML 6.11.3.

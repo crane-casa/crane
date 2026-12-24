@@ -683,11 +683,20 @@ pub const DictionaryShape = extern struct {
 
     /// The most members a shape has.
     pub const max_members = 8;
+    /// ... and one of the binding's own, whose values it has by itself: a
+    /// matrix's toJSON() names 24.
+    pub const max_own_members = 24;
 
     /// The shape of a dictionary with `members`, all present.
     pub fn of(comptime members: []const []const u8) DictionaryShape {
+        if (members.len > max_members) @compileError("a dictionary shape has 1 to 8 members");
+        return ofOwn(members);
+    }
+
+    /// The binding's own, which no call of the protocol's is given.
+    pub fn ofOwn(comptime members: []const []const u8) DictionaryShape {
         comptime {
-            if (members.len == 0 or members.len > max_members) @compileError("a dictionary shape has 1 to 8 members");
+            if (members.len == 0 or members.len > max_own_members) @compileError("a dictionary shape has 1 to 24 members");
             var names: [members.len]Name = undefined;
             for (members, 0..) |member, i| {
                 if (member.len == 0 or member.len > 255 or std.ascii.isDigit(member[0])) @compileError("no shape has a member named '" ++ member ++ "'");

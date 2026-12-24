@@ -58,6 +58,9 @@
 //!
 //! Those two are ratchets, which only go down: `-- --update` records a
 //! lowered baseline and refuses an increase.
+//!
+//! And it refuses, with no baseline, an object's end that asks whether there is
+//! an engine (see "What an end may not ask" below).
 
 const std = @import("std");
 // stdout as a stream: Zig 0.17's positional File.writer overwrites a shared log.
@@ -864,43 +867,66 @@ fn declaredFunction(trimmed: []const u8) ?[]const u8 {
     return name;
 }
 
+/// A file's lines without their comments, each with the function it is in
+/// (`(top level)` outside any). Functions are found by their `fn` line and
+/// closed by the `}` at that line's indentation (zig fmt's layout); a function
+/// inside another is its own.
+const FunctionLines = struct {
+    gpa: std.mem.Allocator,
+    lines: std.mem.SplitIterator(u8, .scalar),
+    number: u32 = 0,
+    open: std.ArrayList(Open) = .empty,
+    /// The function that the line before began and ended.
+    one_line: bool = false,
+
+    const Open = struct { indent: usize, name: []const u8 };
+    const Line = struct { number: u32, function: []const u8, code: []const u8, trimmed: []const u8 };
+
+    fn of(gpa: std.mem.Allocator, text: []const u8) FunctionLines {
+        return .{ .gpa = gpa, .lines = std.mem.splitScalar(u8, text, '\n') };
+    }
+
+    fn deinit(self: *FunctionLines) void {
+        self.open.deinit(self.gpa);
+    }
+
+    fn next(self: *FunctionLines) !?Line {
+        if (self.one_line) _ = self.open.pop();
+        self.one_line = false;
+        while (self.lines.next()) |raw| {
+            self.number += 1;
+            const code = codeOf(raw);
+            const trimmed = std.mem.trim(u8, code, " \t\r");
+            const indent = code.len - std.mem.trimStart(u8, code, " ").len;
+            if (self.open.items.len > 0 and std.mem.startsWith(u8, trimmed, "}") and indent == self.open.items[self.open.items.len - 1].indent) {
+                _ = self.open.pop();
+                continue;
+            }
+            if (declaredFunction(trimmed)) |name| {
+                // A declaration without a body (`fn f() void;`) opens nothing; a
+                // body on the same line closes on it.
+                if (!std.mem.endsWith(u8, trimmed, ";")) {
+                    try self.open.append(self.gpa, .{ .indent = indent, .name = name });
+                    self.one_line = std.mem.endsWith(u8, trimmed, "}");
+                }
+            }
+            const function = if (self.open.items.len > 0) self.open.items[self.open.items.len - 1].name else "(top level)";
+            return .{ .number = self.number, .function = function, .code = code, .trimmed = trimmed };
+        }
+        return null;
+    }
+};
+
 /// Each `.getState(T).own._internal` read in `text`, outside the own
-/// lifetime functions. Functions are found by their `fn` line and closed by
-/// the `}` at that line's indentation (zig fmt's layout); a function inside
-/// another is its own.
+/// lifetime functions.
 pub fn uncheckedStateReads(gpa: std.mem.Allocator, text: []const u8) !std.ArrayList(StateRead) {
     var out: std.ArrayList(StateRead) = .empty;
     errdefer out.deinit(gpa);
-    const Open = struct { indent: usize, name: []const u8 };
-    var open: std.ArrayList(Open) = .empty;
-    defer open.deinit(gpa);
-
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    var number: u32 = 0;
-    while (lines.next()) |raw| {
-        number += 1;
-        const code = codeOf(raw);
-        const trimmed = std.mem.trim(u8, code, " \t\r");
-        const indent = code.len - std.mem.trimStart(u8, code, " ").len;
-        if (open.items.len > 0 and std.mem.startsWith(u8, trimmed, "}") and indent == open.items[open.items.len - 1].indent) {
-            _ = open.pop();
-            continue;
-        }
-        var one_line = false;
-        if (declaredFunction(trimmed)) |name| {
-            // A declaration without a body (`fn f() void;`) opens nothing; a
-            // body on the same line closes on it.
-            if (!std.mem.endsWith(u8, trimmed, ";")) {
-                try open.append(gpa, .{ .indent = indent, .name = name });
-                one_line = std.mem.endsWith(u8, trimmed, "}");
-            }
-        }
-        defer if (one_line) {
-            _ = open.pop();
-        };
-
-        const function = if (open.items.len > 0) open.items[open.items.len - 1].name else "(top level)";
-        if (contains(&own_lifetime_functions, function)) continue;
+    var lines = FunctionLines.of(gpa, text);
+    defer lines.deinit();
+    while (try lines.next()) |line| {
+        const code = line.code;
+        if (contains(&own_lifetime_functions, line.function)) continue;
         var from: usize = 0;
         while (std.mem.indexOfPos(u8, code, from, ".getState(")) |at| {
             from = at + 1;
@@ -927,8 +953,43 @@ pub fn uncheckedStateReads(gpa: std.mem.Allocator, text: []const u8) !std.ArrayL
             // A write is not a read: `... = x`, not `... == x`.
             const rest = std.mem.trimStart(u8, code[end..], " ");
             if (rest.len > 0 and rest[0] == '=' and (rest.len == 1 or rest[1] != '=')) continue;
-            try out.append(gpa, .{ .line = number, .function = function, .code = trimmed });
+            try out.append(gpa, .{ .line = line.number, .function = line.function, .code = line.trimmed });
         }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// What an end may not ask
+// ---------------------------------------------------------------------------
+//
+// An object's end - a `deinit` or `deinitOwn` of src/ - may not ask
+// `hasEngine()`. The answer is "no" in a context that never had an engine,
+// where nothing has a wrapper and an owner frees what it made - and in a realm
+// that the collector took, where each child has a record that ends it, before
+// its owner or after. A DataTransfer that freed its lists by that answer freed
+// them a second time (docs/lessons/
+// architecture-an-end-asks-what-was-done-not-what-is-there.md).
+//
+// What an end needs to know was known when the child was made, and is noted
+// then: `traces_items` there, same_object.KeptChild's `traced`, the `traced` of
+// a DataTransferItemList. To let go of an edge it need know nothing:
+// engine.forgetTracedChild answers for every context. Where it is the realm
+// that matters, ContextData.everHadEngine tells the two apart.
+
+const end_functions = [_][]const u8{ "deinit", "deinitOwn" };
+
+/// Each `hasEngine()` in an end of `text`.
+pub fn engineAskedAtEnd(gpa: std.mem.Allocator, text: []const u8) !std.ArrayList(StateRead) {
+    var out: std.ArrayList(StateRead) = .empty;
+    errdefer out.deinit(gpa);
+    var lines = FunctionLines.of(gpa, text);
+    defer lines.deinit();
+    while (try lines.next()) |line| {
+        if (!contains(&end_functions, line.function)) continue;
+        const at = std.mem.indexOf(u8, line.code, ".hasEngine()") orelse continue;
+        if (inString(line.code, at)) continue;
+        try out.append(gpa, .{ .line = line.number, .function = line.function, .code = line.trimmed });
     }
     return out;
 }
@@ -1040,6 +1101,8 @@ pub fn main(init: std.process.Init) !void {
     // Unchecked state reads, per `path function`.
     var unchecked: Counts = .empty;
     var unchecked_sites = std.StringHashMapUnmanaged(std.ArrayList(Reference)).empty;
+    // Ends that ask whether there is an engine.
+    var asked_at_end: std.ArrayList(struct { path: []const u8, ask: StateRead }) = .empty;
     for ([_][]const u8{ "src", "tests", "tools" }) |root| {
         var src = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
         defer src.close(io);
@@ -1059,6 +1122,10 @@ pub fn main(init: std.process.Init) !void {
                 const site = try unchecked_sites.getOrPut(arena, key);
                 if (!site.found_existing) site.value_ptr.* = .empty;
                 try site.value_ptr.append(arena, .{ .line = read.line, .impl = "getState", .member = read.function, .code = read.code });
+            }
+            if (std.mem.startsWith(u8, path, "src/")) {
+                const asked = try engineAskedAtEnd(arena, text);
+                for (asked.items) |ask| try asked_at_end.append(arena, .{ .path = path, .ask = ask });
             }
             const refs = (try scanFile(arena, path, text)).?;
             for (refs.items) |ref| {
@@ -1156,6 +1223,25 @@ pub fn main(init: std.process.Init) !void {
             \\- mean "exposed to script" and nothing else (AGENTS.md "Names are the
             \\binding map"). Name a helper in camelCase; delete a function nothing
             \\binds; if the IDL says it should be bound, fix the codegen.
+            \\
+        , .{});
+        try out.flush();
+        std.process.exit(1);
+    }
+
+    // Strict too: the answer has two meanings, and an end needs one.
+    if (asked_at_end.items.len > 0) {
+        try out.print("ends: {d} ask(s) whether there is an engine.\n\n", .{asked_at_end.items.len});
+        for (asked_at_end.items) |a| try out.print("  {s}:{d}: {s}: {s}\n", .{ a.path, a.ask.line, a.ask.function, a.ask.code });
+        try out.print(
+            \\
+            \\`hasEngine()` is false in a context that never had an engine, where an
+            \\owner frees what it made, and in a realm that the collector took, where
+            \\each child has a record that ends it: an end that frees by the answer
+            \\frees a second time (src/AGENTS.md "Zig side"). Note what is done when it
+            \\is done - whether an edge was drawn to the child - and read that at the
+            \\end; let go of an edge without asking (engine.forgetTracedChild); ask
+            \\`everHadEngine()` where it is the context that decides.
             \\
         , .{});
         try out.flush();
@@ -2129,6 +2215,51 @@ test "unchecked state reads: a function ends at its brace, a nested one is its o
     var reads = try uncheckedStateReads(testing.allocator, text);
     defer reads.deinit(testing.allocator);
     try expectReads(reads.items, &.{ "4:later", "9:quick", "11:(top level)", "13:(test)" });
+}
+
+// ---------------------------------------------------------------------------
+// What an end may not ask
+// ---------------------------------------------------------------------------
+
+test "an end that asks whether there is an engine is named, whichever way it asks" {
+    const text =
+        \\pub fn deinitOwn(instance: *runtime.Instance) void {
+        \\    const internal = getInternal(instance) orelse return;
+        \\    if (instance.ctx.hasEngine()) engine.forgetTracedChild(instance, slot) else runtime.Instance.deinit(internal.list);
+        \\}
+        \\pub const Map = struct {
+        \\    pub fn deinit(self: *Map) void {
+        \\        const live = self.owner.ctx.hasEngine();
+        \\        for (self.entries.items) |entry| if (live) self.forget(entry.id);
+        \\    }
+        \\};
+        \\pub fn deinit(instance: *runtime.Instance) void { transition(instance).deinit(instance.ctx.hasEngine()); }
+    ;
+    var asked = try engineAskedAtEnd(testing.allocator, text);
+    defer asked.deinit(testing.allocator);
+    try expectReads(asked.items, &.{ "3:deinitOwn", "7:deinit", "11:deinit" });
+}
+
+test "an end may ask what it did, and whether there ever was an engine; steps that are no end may ask what is there" {
+    const text =
+        \\pub fn deinitOwn(instance: *runtime.Instance) void {
+        \\    if (internal.traces_items) engine.forgetTracedChild(instance, slot) else runtime.Instance.deinit(internal.items);
+        \\    // `instance.ctx.hasEngine()` is false in a realm that the collector took
+        \\    log.debug("ended, x.hasEngine() or not", .{});
+        \\    if (!instance.ctx.everHadEngine()) runtime.Instance.deinit(owner);
+        \\    const Later = struct {
+        \\        fn run(realm: runtime.Context) void {
+        \\            if (!realm.hasEngine()) return;
+        \\        }
+        \\    };
+        \\}
+        \\fn keepList(instance: *runtime.Instance, list: *runtime.Instance) !bool {
+        \\    if (!instance.ctx.hasEngine()) return false;
+        \\}
+    ;
+    var asked = try engineAskedAtEnd(testing.allocator, text);
+    defer asked.deinit(testing.allocator);
+    try expectReads(asked.items, &.{});
 }
 
 test {

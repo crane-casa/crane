@@ -53,6 +53,7 @@ const named_members = @import("named_members.zig");
 const stateless_objects = @import("stateless_objects.zig");
 const number_objects = @import("number_objects.zig");
 const young_objects = @import("young_objects.zig");
+const number_operations = @import("number_operations.zig");
 const list_arrays = @import("list_arrays.zig");
 const string_caches = @import("string_caches.zig");
 const iterator_objects = @import("iterator_objects.zig");
@@ -4062,7 +4063,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // them there (number_objects.zig). Any other one that is no node
             // has one more, behind those of its edges: where its record is
             // before a collection has seen it (young_objects.zig).
-            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else if (of_numbers) number_objects.fields else runtime.lifetime.tracedFieldsOf(Interface.State) + young_objects.fieldsFor(Interface));
+            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else if (of_numbers) number_objects.fieldsOf(Interface) else runtime.lifetime.tracedFieldsOf(Interface.State) + young_objects.fieldsFor(Interface));
             // hasdecl: codegen writes `held_views` and `kept_views` into the interfaces its held_results.zig lists
             if (comptime (@hasDecl(Interface, "held_views") or @hasDecl(Interface, "kept_views")) and runtime.lifetime.tracedFieldsOf(Interface.State) != 0) @compileError(Interface.Meta.name ++ " has held objects, which a member of it knows by the fields: v8_layout_reads.zig signedHeldOf takes the edge in its first field for a node's wrapper");
 
@@ -4668,7 +4669,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// [LegacyLenientThis], not promise-typed, not [ByteString],
                 /// FrozenArray or a fresh result per read - with a result
                 /// type the lean path converts (`leanGetterResult`).
-                const lean = node_interface and plain and !returnsByteString(Interface, getter_name) and binding_plumbing.leanGetterResult(LeanPayload);
+                const lean = node_interface and plain and !frozenArrayAttribute(prop_name) and !returnsByteString(Interface, getter_name) and binding_plumbing.leanGetterResult(LeanPayload);
 
                 /// An instance attribute with none of the generic callback's
                 /// own steps, of any interface.
@@ -4683,7 +4684,12 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// `stepless`, but that its reads may be reported.
                 const unreported = kind == .instance and !returns_promise and
                     !plumbing.answers_window and !plumbing.returns_global_this and !plumbing.lenient_this and
-                    !frozenArrayAttribute(prop_name) and !freshResultAttribute(prop_name);
+                    (!frozenArrayAttribute(prop_name) or answers_array) and !freshResultAttribute(prop_name);
+
+                /// A frozen array's attribute whose object keeps the array, which a direct member gives. The one step the generic callback
+                /// has for such an attribute is another world's array, and a direct member that gives a value asks the generic callback
+                /// wherever there may be another world (direct_members.answer).
+                const answers_array = LeanPayload == runtime.JSValue and direct_members.declares(Interface, prop_name);
 
                 /// The getter's result type, its error union unwrapped.
                 const LeanPayload = if (@typeInfo(ReturnType) == .error_union) @typeInfo(ReturnType).error_union.payload else ReturnType;
@@ -4988,6 +4994,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         inline for (kept_views, 0..) |View, at| if (held.kind == View.kept_number) return @call(viewCall(at), View.MethodCallback(zig_name).ofKept, .{ info, held.of });
                     };
                     if (comptime runs_default_to_json and of_numbers) if (number_objects.toJson(Interface, info)) return;
+                    if (comptime of_number_operation) if (number_operations.answer(Interface, @field(Interface, number_operations.declarationName(zig_name)), returnsNewObject(Interface, zig_name), info)) return;
                     if (comptime direct) {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
@@ -5071,10 +5078,17 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// CallFunctionTemplate_CheckCompatibleReceiver). That is 71
                 /// instructions of `collection.item(0)`; the member's own
                 /// question is 33.
-                pub const signed = signs_receivers and direct and !isUnforgeableMember(operation_name) and (!has_named_getter or shadows_as_own_properties);
+                pub const signed = signs_receivers and (direct or of_number_operation) and !isUnforgeableMember(operation_name) and (!has_named_getter or shadows_as_own_properties);
+
+                /// The operation is a function of its object's numbers too (number_operations.zig).
+                const of_number_operation = blk: {
+                    if (!number_operations.has(Interface, zig_name)) break :blk false;
+                    if (!stepless or is_global_interface or !signs_receivers) @compileError(interface_name ++ "." ++ operation_name ++ ": an operation of numbers must have no step of the generic callback's");
+                    break :blk true;
+                };
 
                 /// The operation's fast call (direct_members.fastOf), if it has one.
-                pub const fast: ?direct_members.FastCall = if (signed) direct_members.fastOf(Interface, direct_members.declarationName(operation_name)) else null;
+                pub const fast: ?direct_members.FastCall = if (signed and direct) direct_members.fastOf(Interface, direct_members.declarationName(operation_name)) else null;
 
                 /// Whether the operation takes the lean member path (lane
                 /// lean1): an instance operation of a node interface, none of
@@ -9674,6 +9688,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn StaticMethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    if (comptime number_operations.has(Interface, zig_name)) if (number_operations.answerStatic(Interface, @field(Interface, number_operations.declarationName(zig_name)), info)) return;
                     // One that makes an object of a list of its like (codegen's direct_members.zig, `statics`).
                     if (comptime @hasDecl(Interface, declared)) {
                         if (direct_members.answerOfList(argumentInterface(Interface, zig_name, 0).?, @field(Interface, declared), info)) return;

@@ -169,6 +169,30 @@ pub const DOMMatrix = struct {
     /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).
     pub const constructs_plainly = true;
 
+    /// The numbers that are an object's whole state, what each is in one that was given nothing, and the attribute that is
+    /// the same one: the engine's own object can keep them (codegen direct_members.zig `of_numbers`).
+    pub const numbers = .{ .{ "m11", 1, "a" }, .{ "m12", 0, "b" }, .{ "m21", 0, "c" }, .{ "m22", 1, "d" }, .{ "m41", 0, "e" }, .{ "m42", 0, "f" } };
+
+    /// Which ones the object of a constructor's call is, of what the call is given.
+    pub const numbers_constructor = DOMMatrixImpl.numbers_constructor;
+
+    /// What else its State has, in every object that is numbers alone.
+    pub const numbers_beside = .{ .{ "m13", 0 }, .{ "m14", 0 }, .{ "m23", 0 }, .{ "m24", 0 }, .{ "m31", 0 }, .{ "m32", 0 }, .{ "m33", 1 }, .{ "m34", 0 }, .{ "m43", 0 }, .{ "m44", 1 }, .{ "is2D", true } };
+
+    /// Its operations as functions of the numbers (codegen direct_members.zig `number_operations`).
+    pub const numbers_static_fromMatrix = DOMMatrixImpl.numbers_static_fromMatrix;
+    pub const numbers_multiplySelf = DOMMatrixImpl.numbers_multiplySelf;
+    pub const numbers_preMultiplySelf = DOMMatrixImpl.numbers_preMultiplySelf;
+    pub const numbers_translateSelf = DOMMatrixImpl.numbers_translateSelf;
+    pub const numbers_scaleSelf = DOMMatrixImpl.numbers_scaleSelf;
+    pub const numbers_scale3dSelf = DOMMatrixImpl.numbers_scale3dSelf;
+    pub const numbers_rotateSelf = DOMMatrixImpl.numbers_rotateSelf;
+    pub const numbers_rotateFromVectorSelf = DOMMatrixImpl.numbers_rotateFromVectorSelf;
+    pub const numbers_rotateAxisAngleSelf = DOMMatrixImpl.numbers_rotateAxisAngleSelf;
+    pub const numbers_skewXSelf = DOMMatrixImpl.numbers_skewXSelf;
+    pub const numbers_skewYSelf = DOMMatrixImpl.numbers_skewYSelf;
+    pub const numbers_invertSelf = DOMMatrixImpl.numbers_invertSelf;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,
@@ -388,8 +412,7 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_a(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_a) @compileError("DOMMatrixImpl declares no get_a: DOMMatrix.a is not implemented");
-        return try DOMMatrixImpl.get_a(instance);
+        return if (comptime @hasDecl(DOMMatrixImpl, "get_a")) try DOMMatrixImpl.get_a(instance) else try @import("dom").direct_getter.value(f64, instance, direct_a);
     }
 
     pub fn set_a(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -398,8 +421,7 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_b(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_b) @compileError("DOMMatrixImpl declares no get_b: DOMMatrix.b is not implemented");
-        return try DOMMatrixImpl.get_b(instance);
+        return if (comptime @hasDecl(DOMMatrixImpl, "get_b")) try DOMMatrixImpl.get_b(instance) else try @import("dom").direct_getter.value(f64, instance, direct_b);
     }
 
     pub fn set_b(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -408,8 +430,7 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_c(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_c) @compileError("DOMMatrixImpl declares no get_c: DOMMatrix.c is not implemented");
-        return try DOMMatrixImpl.get_c(instance);
+        return if (comptime @hasDecl(DOMMatrixImpl, "get_c")) try DOMMatrixImpl.get_c(instance) else try @import("dom").direct_getter.value(f64, instance, direct_c);
     }
 
     pub fn set_c(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -418,8 +439,7 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_d(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_d) @compileError("DOMMatrixImpl declares no get_d: DOMMatrix.d is not implemented");
-        return try DOMMatrixImpl.get_d(instance);
+        return if (comptime @hasDecl(DOMMatrixImpl, "get_d")) try DOMMatrixImpl.get_d(instance) else try @import("dom").direct_getter.value(f64, instance, direct_d);
     }
 
     pub fn set_d(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -428,8 +448,7 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_e(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_e) @compileError("DOMMatrixImpl declares no get_e: DOMMatrix.e is not implemented");
-        return try DOMMatrixImpl.get_e(instance);
+        return if (comptime @hasDecl(DOMMatrixImpl, "get_e")) try DOMMatrixImpl.get_e(instance) else try @import("dom").direct_getter.value(f64, instance, direct_e);
     }
 
     pub fn set_e(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -438,8 +457,7 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_f(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_f) @compileError("DOMMatrixImpl declares no get_f: DOMMatrix.f is not implemented");
-        return try DOMMatrixImpl.get_f(instance);
+        return if (comptime @hasDecl(DOMMatrixImpl, "get_f")) try DOMMatrixImpl.get_f(instance) else try @import("dom").direct_getter.value(f64, instance, direct_f);
     }
 
     pub fn set_f(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -448,8 +466,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m11(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m11) @compileError("DOMMatrixImpl declares no get_m11: DOMMatrix.m11 is not implemented");
-        return try DOMMatrixImpl.get_m11(instance);
+        return try DOMMatrixReadOnly.get_m11(instance);
+    }
+
+    pub inline fn direct_m11(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m11(&state.base);
     }
 
     pub fn set_m11(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -458,8 +479,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m12(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m12) @compileError("DOMMatrixImpl declares no get_m12: DOMMatrix.m12 is not implemented");
-        return try DOMMatrixImpl.get_m12(instance);
+        return try DOMMatrixReadOnly.get_m12(instance);
+    }
+
+    pub inline fn direct_m12(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m12(&state.base);
     }
 
     pub fn set_m12(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -468,8 +492,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m13(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m13) @compileError("DOMMatrixImpl declares no get_m13: DOMMatrix.m13 is not implemented");
-        return try DOMMatrixImpl.get_m13(instance);
+        return try DOMMatrixReadOnly.get_m13(instance);
+    }
+
+    pub inline fn direct_m13(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m13(&state.base);
     }
 
     pub fn set_m13(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -478,8 +505,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m14(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m14) @compileError("DOMMatrixImpl declares no get_m14: DOMMatrix.m14 is not implemented");
-        return try DOMMatrixImpl.get_m14(instance);
+        return try DOMMatrixReadOnly.get_m14(instance);
+    }
+
+    pub inline fn direct_m14(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m14(&state.base);
     }
 
     pub fn set_m14(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -488,8 +518,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m21(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m21) @compileError("DOMMatrixImpl declares no get_m21: DOMMatrix.m21 is not implemented");
-        return try DOMMatrixImpl.get_m21(instance);
+        return try DOMMatrixReadOnly.get_m21(instance);
+    }
+
+    pub inline fn direct_m21(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m21(&state.base);
     }
 
     pub fn set_m21(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -498,8 +531,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m22(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m22) @compileError("DOMMatrixImpl declares no get_m22: DOMMatrix.m22 is not implemented");
-        return try DOMMatrixImpl.get_m22(instance);
+        return try DOMMatrixReadOnly.get_m22(instance);
+    }
+
+    pub inline fn direct_m22(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m22(&state.base);
     }
 
     pub fn set_m22(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -508,8 +544,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m23(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m23) @compileError("DOMMatrixImpl declares no get_m23: DOMMatrix.m23 is not implemented");
-        return try DOMMatrixImpl.get_m23(instance);
+        return try DOMMatrixReadOnly.get_m23(instance);
+    }
+
+    pub inline fn direct_m23(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m23(&state.base);
     }
 
     pub fn set_m23(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -518,8 +557,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m24(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m24) @compileError("DOMMatrixImpl declares no get_m24: DOMMatrix.m24 is not implemented");
-        return try DOMMatrixImpl.get_m24(instance);
+        return try DOMMatrixReadOnly.get_m24(instance);
+    }
+
+    pub inline fn direct_m24(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m24(&state.base);
     }
 
     pub fn set_m24(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -528,8 +570,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m31(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m31) @compileError("DOMMatrixImpl declares no get_m31: DOMMatrix.m31 is not implemented");
-        return try DOMMatrixImpl.get_m31(instance);
+        return try DOMMatrixReadOnly.get_m31(instance);
+    }
+
+    pub inline fn direct_m31(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m31(&state.base);
     }
 
     pub fn set_m31(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -538,8 +583,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m32(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m32) @compileError("DOMMatrixImpl declares no get_m32: DOMMatrix.m32 is not implemented");
-        return try DOMMatrixImpl.get_m32(instance);
+        return try DOMMatrixReadOnly.get_m32(instance);
+    }
+
+    pub inline fn direct_m32(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m32(&state.base);
     }
 
     pub fn set_m32(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -548,8 +596,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m33(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m33) @compileError("DOMMatrixImpl declares no get_m33: DOMMatrix.m33 is not implemented");
-        return try DOMMatrixImpl.get_m33(instance);
+        return try DOMMatrixReadOnly.get_m33(instance);
+    }
+
+    pub inline fn direct_m33(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m33(&state.base);
     }
 
     pub fn set_m33(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -558,8 +609,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m34(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m34) @compileError("DOMMatrixImpl declares no get_m34: DOMMatrix.m34 is not implemented");
-        return try DOMMatrixImpl.get_m34(instance);
+        return try DOMMatrixReadOnly.get_m34(instance);
+    }
+
+    pub inline fn direct_m34(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m34(&state.base);
     }
 
     pub fn set_m34(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -568,8 +622,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m41(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m41) @compileError("DOMMatrixImpl declares no get_m41: DOMMatrix.m41 is not implemented");
-        return try DOMMatrixImpl.get_m41(instance);
+        return try DOMMatrixReadOnly.get_m41(instance);
+    }
+
+    pub inline fn direct_m41(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m41(&state.base);
     }
 
     pub fn set_m41(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -578,8 +635,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m42(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m42) @compileError("DOMMatrixImpl declares no get_m42: DOMMatrix.m42 is not implemented");
-        return try DOMMatrixImpl.get_m42(instance);
+        return try DOMMatrixReadOnly.get_m42(instance);
+    }
+
+    pub inline fn direct_m42(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m42(&state.base);
     }
 
     pub fn set_m42(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -588,8 +648,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m43(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m43) @compileError("DOMMatrixImpl declares no get_m43: DOMMatrix.m43 is not implemented");
-        return try DOMMatrixImpl.get_m43(instance);
+        return try DOMMatrixReadOnly.get_m43(instance);
+    }
+
+    pub inline fn direct_m43(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m43(&state.base);
     }
 
     pub fn set_m43(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -598,8 +661,11 @@ pub const DOMMatrix = struct {
     }
 
     pub fn get_m44(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m44) @compileError("DOMMatrixImpl declares no get_m44: DOMMatrix.m44 is not implemented");
-        return try DOMMatrixImpl.get_m44(instance);
+        return try DOMMatrixReadOnly.get_m44(instance);
+    }
+
+    pub inline fn direct_m44(state: *const State) f64 {
+        return DOMMatrixReadOnly.direct_m44(&state.base);
     }
 
     pub fn set_m44(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -703,6 +769,15 @@ pub const DOMMatrix = struct {
         return try DOMMatrixImpl.call_scaleSelf(instance, scaleX, scaleY, scaleZ, originX, originY, originZ);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_a = DOMMatrixImpl.direct_a;
+    pub const direct_b = DOMMatrixImpl.direct_b;
+    pub const direct_c = DOMMatrixImpl.direct_c;
+    pub const direct_d = DOMMatrixImpl.direct_d;
+    pub const direct_e = DOMMatrixImpl.direct_e;
+    pub const direct_f = DOMMatrixImpl.direct_f;
+
     /// WebIDL [NewObject] operations: a new platform object per call, which
     /// the binding frees itself when it cannot wrap it.
     pub const new_object_operations = .{
@@ -716,49 +791,49 @@ pub const DOMMatrix = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_a = @hasDecl(DOMMatrixImpl, "get_a"),
+        .get_a = true,
         .set_a = @hasDecl(DOMMatrixImpl, "set_a"),
-        .get_b = @hasDecl(DOMMatrixImpl, "get_b"),
+        .get_b = true,
         .set_b = @hasDecl(DOMMatrixImpl, "set_b"),
-        .get_c = @hasDecl(DOMMatrixImpl, "get_c"),
+        .get_c = true,
         .set_c = @hasDecl(DOMMatrixImpl, "set_c"),
-        .get_d = @hasDecl(DOMMatrixImpl, "get_d"),
+        .get_d = true,
         .set_d = @hasDecl(DOMMatrixImpl, "set_d"),
-        .get_e = @hasDecl(DOMMatrixImpl, "get_e"),
+        .get_e = true,
         .set_e = @hasDecl(DOMMatrixImpl, "set_e"),
-        .get_f = @hasDecl(DOMMatrixImpl, "get_f"),
+        .get_f = true,
         .set_f = @hasDecl(DOMMatrixImpl, "set_f"),
-        .get_m11 = @hasDecl(DOMMatrixImpl, "get_m11"),
+        .get_m11 = true,
         .set_m11 = @hasDecl(DOMMatrixImpl, "set_m11"),
-        .get_m12 = @hasDecl(DOMMatrixImpl, "get_m12"),
+        .get_m12 = true,
         .set_m12 = @hasDecl(DOMMatrixImpl, "set_m12"),
-        .get_m13 = @hasDecl(DOMMatrixImpl, "get_m13"),
+        .get_m13 = true,
         .set_m13 = @hasDecl(DOMMatrixImpl, "set_m13"),
-        .get_m14 = @hasDecl(DOMMatrixImpl, "get_m14"),
+        .get_m14 = true,
         .set_m14 = @hasDecl(DOMMatrixImpl, "set_m14"),
-        .get_m21 = @hasDecl(DOMMatrixImpl, "get_m21"),
+        .get_m21 = true,
         .set_m21 = @hasDecl(DOMMatrixImpl, "set_m21"),
-        .get_m22 = @hasDecl(DOMMatrixImpl, "get_m22"),
+        .get_m22 = true,
         .set_m22 = @hasDecl(DOMMatrixImpl, "set_m22"),
-        .get_m23 = @hasDecl(DOMMatrixImpl, "get_m23"),
+        .get_m23 = true,
         .set_m23 = @hasDecl(DOMMatrixImpl, "set_m23"),
-        .get_m24 = @hasDecl(DOMMatrixImpl, "get_m24"),
+        .get_m24 = true,
         .set_m24 = @hasDecl(DOMMatrixImpl, "set_m24"),
-        .get_m31 = @hasDecl(DOMMatrixImpl, "get_m31"),
+        .get_m31 = true,
         .set_m31 = @hasDecl(DOMMatrixImpl, "set_m31"),
-        .get_m32 = @hasDecl(DOMMatrixImpl, "get_m32"),
+        .get_m32 = true,
         .set_m32 = @hasDecl(DOMMatrixImpl, "set_m32"),
-        .get_m33 = @hasDecl(DOMMatrixImpl, "get_m33"),
+        .get_m33 = true,
         .set_m33 = @hasDecl(DOMMatrixImpl, "set_m33"),
-        .get_m34 = @hasDecl(DOMMatrixImpl, "get_m34"),
+        .get_m34 = true,
         .set_m34 = @hasDecl(DOMMatrixImpl, "set_m34"),
-        .get_m41 = @hasDecl(DOMMatrixImpl, "get_m41"),
+        .get_m41 = true,
         .set_m41 = @hasDecl(DOMMatrixImpl, "set_m41"),
-        .get_m42 = @hasDecl(DOMMatrixImpl, "get_m42"),
+        .get_m42 = true,
         .set_m42 = @hasDecl(DOMMatrixImpl, "set_m42"),
-        .get_m43 = @hasDecl(DOMMatrixImpl, "get_m43"),
+        .get_m43 = true,
         .set_m43 = @hasDecl(DOMMatrixImpl, "set_m43"),
-        .get_m44 = @hasDecl(DOMMatrixImpl, "get_m44"),
+        .get_m44 = true,
         .set_m44 = @hasDecl(DOMMatrixImpl, "set_m44"),
         .call_setMatrixValue = @hasDecl(DOMMatrixImpl, "call_setMatrixValue"),
         .call_scale3dSelf = @hasDecl(DOMMatrixImpl, "call_scale3dSelf"),

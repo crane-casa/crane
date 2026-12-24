@@ -114,6 +114,9 @@ pub fn set_w(instance: *runtime.Instance, value: f64) anyerror!void {
     try geometry_storage.setPoint(instance, point);
 }
 
+/// `fromPoint`, as DOMPointReadOnly's.
+pub const numbers_static_fromPoint = interfaces.DOMPointReadOnly.numbers_static_fromPoint;
+
 /// Geometry 2, DOMPoint.fromPoint(other): create a DOMPoint from the
 /// dictionary other -
 /// 1. Let point be a new DOMPoint.

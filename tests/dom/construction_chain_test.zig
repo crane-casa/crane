@@ -23,6 +23,7 @@
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
+const dom = @import("dom");
 const interfaces = @import("interfaces");
 
 /// `s` repeated `n` times: what `s ** n` was (Zig 0.17 removes `**`; roadmap zig-017).
@@ -68,7 +69,6 @@ test "each node interface's init alone makes a node of its type" {
         .{ interfaces.CDATASection, interfaces.Node.get_CDATA_SECTION_NODE() },
         .{ interfaces.Comment, interfaces.Node.get_COMMENT_NODE() },
         .{ interfaces.ProcessingInstruction, interfaces.Node.get_PROCESSING_INSTRUCTION_NODE() },
-        .{ interfaces.Attr, interfaces.Node.get_ATTRIBUTE_NODE() },
         .{ interfaces.DocumentType, interfaces.Node.get_DOCUMENT_TYPE_NODE() },
         .{ interfaces.DocumentFragment, interfaces.Node.get_DOCUMENT_FRAGMENT_NODE() },
         .{ interfaces.Document, interfaces.Node.get_DOCUMENT_NODE() },
@@ -80,6 +80,11 @@ test "each node interface's init alone makes a node of its type" {
         defer case[0].deinit(node);
         try testing.expectEqual(case[1], try nodeType(node));
     }
+    // An attribute is made with its name, which it has for good (GitHub #1061).
+    try testing.expect(interfaces.Attr.takesConstructionArg("named"));
+    const attribute = try interfaces.Attr.initWith(allocator, ctx, .{ .named = dom.attribute_names.comptimeLocalId("name") });
+    defer interfaces.Attr.deinit(attribute);
+    try testing.expectEqual(interfaces.Node.get_ATTRIBUTE_NODE(), try nodeType(attribute));
 }
 
 test "a CDATASection is constructed as a Text: its Text part answers" {

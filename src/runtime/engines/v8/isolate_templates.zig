@@ -398,6 +398,9 @@ pub const IsolateTemplates = struct {
     /// Debug builds: the newest of the holds that stand (engine.FrameHold), on
     /// the frame that entered it.
     frame_hold: if (builtin.mode == .debug) ?*const @import("protocol.zig").FrameHold else void = if (builtin.mode == .debug) null else {},
+    /// The agent's room for a plain object's or a plain array's pairs of
+    /// texts (conversions.plainPairs), made with the first. OWNED.
+    pairs: ?*@import("conversions.zig").PairsRoom = null,
     /// The innermost construct call whose constructor steps are running
     /// (binding_plumbing.Construction), on that call's own stack; null with
     /// none.
@@ -453,6 +456,7 @@ pub const IsolateTemplates = struct {
         self.call_roots.deinit(self.allocator, dispose);
         if (comptime builtin.mode == .debug) if (self.frame_hold != null) std.debug.panic("the agent ended while a frame's hold stood (engine.FrameHold): its frame never left it", .{});
         self.young.deinit(self.allocator);
+        if (self.pairs) |room| self.allocator.destroy(room);
         self.registered.deinit(self.allocator);
         self.templates.deinit();
     }

@@ -47,7 +47,7 @@ const small = [_][]const u8{
     "EventTarget",   "TextDecoder",       "FormData",   "FileReader",          "DataTransfer",              "StaticRange",
     "DOMMatrix",     "DOMMatrixReadOnly", "Path2D",     "PerformanceObserver", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
     "UIEvent",       "FocusEvent",        "WheelEvent", "KeyboardEvent",       "InputEvent",                "CompositionEvent",
-    "ProgressEvent",
+    "ProgressEvent", "URLSearchParams",
 };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0

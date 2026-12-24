@@ -2942,8 +2942,8 @@ pub fn call_getAttributeNodeNS(instance: *runtime.Instance, namespace: ?runtime.
 fn ensureAttrNode(instance: *runtime.Instance, internal: *InternalState, index: usize) !*runtime.Instance {
     const allocator = runtime.allocatorOf(instance);
     // The attribute's name record, not a pointer into the list: static, or
-    // counted by the attribute's entry. `Attr.init` and the Attr hooks below
-    // change no attribute, so it is still this attribute's after them.
+    // counted by the attribute's entry. Making the node, and the Attr hooks
+    // below, change no attribute, so it is still this attribute's after them.
     const name = attrsOf(instance, internal).nameAt(index) orelse return error.InvalidStateError;
     if (attrNodesOf(internal)) |list| if (list.get(name)) |link| {
         if (link.isLive()) return link.instance;
@@ -2952,9 +2952,15 @@ fn ensureAttrNode(instance: *runtime.Instance, internal: *InternalState, index: 
     // The element's Attr nodes are rare data (Blink's kAttrNodeList), a list
     // of its own made before the node so that nothing can fail after it is.
     const list = try ensureAttrNodes(instance, internal);
-    const attr = try interfaces.Attr.init(allocator, instance.ctx);
+    const attr = attr: {
+        const number = attrsOf(instance, internal).data.storedAt(index).?.name;
+        dom.attribute_names.retain(runtime.BrowserScope.ofInstance(instance), number);
+        const element = dom.instance_bridge.getNodeBase(instance) orelse return error.InvalidStateError;
+        // (An element with no document: one that native code is making.)
+        const document = element.documentBase() orelse break :attr try interfaces.Attr.initWith(allocator, instance.ctx, .{ .named = number });
+        break :attr (try dom.attr_nodes.make(document, instance.ctx, number)).instance();
+    };
     errdefer interfaces.Attr.deinit(attr);
-    try dom.attr_nodes.name(attr, name.namespace_uri, name.prefix, name.local_name);
     // A link left here is a dead node's (a live one returned above).
     const old = try list.put(allocator, name, dom.element_data.AttrNodeLink.to(attr));
     errdefer _ = list.take(allocator, name);

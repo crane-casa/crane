@@ -82,6 +82,7 @@
 //!
 //!     fn (node: *const NodeBase) AskGeneric!*runtime.Instance
 //!     fn (node: *const NodeBase, text: *dom.CallText) AskGeneric!*NodeBase
+//!     fn (node: *const NodeBase, namespace: dom.element_name.Namespace, text: *dom.CallText) AskGeneric!*NodeBase
 //!     fn (window: *const runtime.Instance, text: *dom.CallText) AskGeneric!*runtime.Instance
 //!     fn (node: *const NodeBase, other: *NodeBase, number: ?u32, filter: dom.Omitted) AskGeneric!*runtime.Instance
 //!
@@ -411,9 +412,10 @@ inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, com
     const made = try switch (comptime takes.len) {
         1 => make(receiver),
         2 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0)),
+        3 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0), try madeFrom(takes[2].?, isolate, info, 1)),
         4 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0), try madeFrom(takes[2].?, isolate, info, 1), try madeFrom(takes[3].?, isolate, info, 2)),
         6 => make(receiver, try madeFrom(takes[1].?, isolate, info, 0), try madeFrom(takes[2].?, isolate, info, 1), try madeFrom(takes[3].?, isolate, info, 2), try madeFrom(takes[4].?, isolate, info, 3), try madeFrom(takes[5].?, isolate, info, 4)),
-        else => @compileError("a maker takes none, one, three or five arguments"),
+        else => @compileError("a maker takes none, one, two, three or five arguments"),
     };
     if (comptime isOfNumbers(@TypeOf(made))) {
         // The realm's first is the generic callback's, with an instance: it leaves what the next ones are copies of.
@@ -519,7 +521,7 @@ fn tryOfList(comptime Item: type, comptime make: anytype, info: *const ffi.Funct
 fn required(comptime takes: []const ?type) c_int {
     comptime {
         var count: c_int = 0;
-        for (takes[1..]) |Takes| if (Takes.? == *dom.CallText or Takes.? == *NodeBase) {
+        for (takes[1..]) |Takes| if (Takes.? == *dom.CallText or Takes.? == *NodeBase or Takes.? == dom.element_name.Namespace) {
             count += 1;
         };
         return count;
@@ -529,6 +531,7 @@ fn required(comptime takes: []const ?type) c_int {
 /// Argument `index` of a maker's call as its parameter takes it. One that script would have to convert, or that the member does not
 /// take, is the generic callback's.
 inline fn madeFrom(comptime Takes: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!Takes {
+    if (comptime Takes == dom.element_name.Namespace) return namespaceArgument(isolate, info, index);
     // (dom.NumberOr)
     if (comptime @typeInfo(Takes) == .@"enum" and Takes != dom.Omitted) return if (try optionalNumber(isolate, info, index)) |given| @fromBackingInt(given) else .given_none;
     return switch (Takes) {
@@ -538,6 +541,17 @@ inline fn madeFrom(comptime Takes: type, isolate: *ffi.Isolate, info: *const ffi
         dom.Omitted => if (layout.nullishArgument(isolate, info, index) == .other) error.AskGeneric else .omitted,
         else => @compileError("a maker takes no " ++ @typeName(Takes)),
     };
+}
+
+/// Argument `index` of the call `info` is, a `DOMString?` that names a namespace, by which it is: null, which undefined is for such a type, and
+/// the empty string (DOM 1.4 "validate and extract" step 1) are none. One of a page's own is the generic callback's. Nothing is kept of its
+/// text, so the text that is read next may stand in its place.
+inline fn namespaceArgument(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!dom.element_name.Namespace {
+    if (layout.nullishArgument(isolate, info, index) != .other) return .none;
+    const text = string_caches.textArgument(isolate, info, index) orelse return error.AskGeneric;
+    if (text.len == 0) return .none;
+    const namespace = dom.element_name.namespaceOf(text.bytes());
+    return if (namespace == .other) error.AskGeneric else namespace;
 }
 
 /// Whether a direct member makes the node it answers: it is given a tag, or the place of a name in its namespace.
@@ -884,8 +898,8 @@ pub inline fn writeOfKept(comptime Interface: type, comptime change: anytype, co
 }
 
 /// Answer the construct call `info` is with `Interface`'s own `call_constructor`, when each argument it gives is a string where
-/// a `DOMString` is taken, an integer where a number is, or an options object that is plain data where a dictionary is
-/// (conversions.plainDictionaryArgument). The constructor's steps are ones codegen's list answers for
+/// a `DOMString` is taken, or one of ASCII where a `USVString` is among other things, an integer where a number is, or an options
+/// object that is plain data where a dictionary is (conversions.plainDictionaryArgument). The constructor's steps are ones codegen's list answers for
 /// (src/webidl/codegen/direct_members.zig `plain_constructors`): they make the object and write it, so there is nothing here
 /// that the bracket would have to end. False with nothing done for any other call, and where a step failed: the generic
 /// callback runs them again, and throws.
@@ -916,6 +930,12 @@ fn dictionaryParameter(comptime Argument: type) ?type {
 
 fn isOptional(comptime Argument: type) bool {
     return @typeInfo(Argument) == .@"struct" and @hasField(Argument, "was_passed") and @hasField(Argument, "value");
+}
+
+/// Whether the parameter type `Value` is a union that has a `USVString` (argument_unions.zig names its members).
+fn takesText(comptime Value: type) bool {
+    const info = @typeInfo(Value);
+    return info == .@"union" and @hasField(Value, "usvstring") and @FieldType(Value, "usvstring") == runtime.USVString;
 }
 
 /// Room for what a constructor's dictionary parameters read: `Parameters` are its `call_constructor`'s.
@@ -949,8 +969,15 @@ inline fn plainArguments(comptime Parameters: type, info: *const ffi.FunctionCal
                 @floatFromInt(layout.smiArgument(info, at - 1) orelse return false)
             else if (comptime Value == runtime.DOMString)
                 .initInterned((string_caches.textArgument(isolate, info, at - 1) orelse return false).bytes())
-            else
-                return false;
+            else if (comptime takesText(Value) or conversions.takesPairs(Value)) member: {
+                // Of a String the union's member is the one of the strings (WebIDL 3.2.25 step 14), and ASCII needs no conversion.
+                if (comptime takesText(Value)) if (string_caches.textArgument(isolate, info, at - 1)) |text| break :member if (text.isAscii()) .{ .usvstring = text.bytes() } else return false;
+                // Of an Object it is the one of the sequences, or the record (step 11), read in one go. The only argument: the pairs are lent
+                // until the next such read, and reading them may collect, as a dictionary's read may.
+                if (comptime !conversions.takesPairs(Value)) return false;
+                comptime std.debug.assert(arguments.len == 2);
+                break :member conversions.pairsArgument(Value, info, at - 1) orelse return false;
+            } else return false;
             arguments[at] = if (comptime optional) .passed(value) else value;
         }
     };
@@ -1543,7 +1570,7 @@ fn Fast(comptime Interface: type, comptime declaration: []const u8) type {
             const isolate = layout.isolateOfFast(options);
             const object = layout.objectOfLocal(receiver);
             // One whose numbers are its own.
-            if (comptime number_objects.kindOf(Interface) != 0) if (number_objects.fast(Interface, read, object)) |number| {
+            if (comptime number_objects.kindOf(Interface) != 0) if (number_objects.fast(Interface, declaration["direct_".len..], read, object)) |number| {
                 protocol_agents.countReadPath(isolate, "direct_member_calls");
                 protocol_agents.countReadPath(isolate, "fast_member_calls");
                 return number;

@@ -1106,6 +1106,11 @@ pub fn Reads(comptime moved: ?Moved) type {
             return true;
         }
 
+        /// `ReturnValue::Set` of `this`.
+        pub inline fn returnReceiver(info: *const FunctionCallbackInfo) void {
+            setReturn(info, frameOf(info)[receiver_index]);
+        }
+
         /// `ReturnValue::Set(bool)`: the true or false root.
         pub inline fn returnBool(isolate: *Isolate, info: *const FunctionCallbackInfo, value: bool) void {
             setReturn(info, if (value) root(isolate, "true") else root(isolate, "false"));

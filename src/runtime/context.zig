@@ -223,7 +223,7 @@ pub const ContextData = struct {
     /// collector took it (a detached realm), or the realm ended: set by the
     /// adapter where it clears `engine_ctx`, and never cleared. It tells
     /// such a realm from a context made with no engine (a DOM unit test's):
-    /// `hasEngine` is false for both (`engineGone`).
+    /// `hasEngine` is false for both (`engineGone`, `everHadEngine`).
     engine_gone: bool = false,
 
     /// What ends a task in this realm beyond the microtask checkpoint, when
@@ -753,6 +753,21 @@ pub const ContextData = struct {
     /// no engine.
     pub fn engineGone(self: *const Self) bool {
         return self.engine_gone;
+    }
+
+    /// Whether an engine realm is behind this context or was: the question of
+    /// an object's END (`deinit`, `deinitOwn`), where the answer says who
+    /// frees something. An object of a context with an engine may have got a
+    /// wrapper, and what has one is its record's to end - also once the engine
+    /// has gone: the end of a realm that the collector took ends the records
+    /// it left, each object's before or after those it made. Only in a context
+    /// that never had an engine has nothing one. `hasEngine` answers false for
+    /// both, so an end that frees by it frees what was freed (DataTransfer's
+    /// lists; `zig build lint-impls` refuses it there). An end that only wants
+    /// its edges gone need ask nothing: engine.forgetTracedChild answers for
+    /// every context.
+    pub fn everHadEngine(self: *const Self) bool {
+        return self.hasEngine() or self.engine_gone;
     }
 
     /// Get the JS engine context (opaque pointer to V8 Isolate, JSC VM, etc.)
