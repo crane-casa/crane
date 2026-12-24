@@ -328,15 +328,15 @@ pub const ElementStyle = struct {
     /// VisualInvalidationDiff), Gecko (ComputedStyle::CalcStyleDifference)
     /// and WebKit (Style::difference) too; the layout source's answers
     /// clear them. Every bit starts set: unknown is changed.
-    pub const LayoutRead = packed struct(u16) {
+    pub const LayoutRead = packed struct(u8) {
+        /// The element's own, or its ::backdrop's: few have one, and there is no
+        /// room for its bit.
         own: bool = true,
         before: bool = true,
         after: bool = true,
         marker: bool = true,
-        backdrop: bool = true,
         /// HTML's state `style` last answered.
         state: State = .{},
-        _: u7 = 0,
 
         pub const State = packed struct(u4) {
             line_if_empty: bool = false,
@@ -358,11 +358,10 @@ pub const ElementStyle = struct {
 
         /// The element's children were answered with these pseudo-elements'
         /// boxes: one listed with none has nothing more to answer.
-        pub fn listed(self: *LayoutRead, before: bool, after: bool, marker: bool, backdrop: bool) void {
+        pub fn listed(self: *LayoutRead, before: bool, after: bool, marker: bool) void {
             if (!before) self.before = false;
             if (!after) self.after = false;
             if (!marker) self.marker = false;
-            if (!backdrop) self.backdrop = false;
         }
 
         /// A resolution of pseudo-element `name` that may have moved a value.
@@ -371,24 +370,23 @@ pub const ElementStyle = struct {
         }
 
         pub fn anyChanged(self: LayoutRead) bool {
-            return self.own or self.before or self.after or self.marker or self.backdrop;
+            return self.own or self.before or self.after or self.marker;
         }
 
         pub fn pseudoChanged(self: LayoutRead, name: []const u8) bool {
             if (std.mem.eql(u8, name, "before")) return self.before;
             if (std.mem.eql(u8, name, "after")) return self.after;
             if (std.mem.eql(u8, name, "marker")) return self.marker;
-            if (std.mem.eql(u8, name, "backdrop")) return self.backdrop;
             return true;
         }
 
         /// Pseudo-element `name`'s bit as it is in `was`.
         pub fn restorePseudo(self: *LayoutRead, name: []const u8, was: LayoutRead) void {
-            self.setPseudo(name, was.pseudoChanged(name));
+            if (std.mem.eql(u8, name, "backdrop")) self.own = was.own else self.setPseudo(name, was.pseudoChanged(name));
         }
 
         fn setPseudo(self: *LayoutRead, name: []const u8, value: bool) void {
-            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value else if (std.mem.eql(u8, name, "backdrop")) self.backdrop = value;
+            if (std.mem.eql(u8, name, "before")) self.before = value else if (std.mem.eql(u8, name, "after")) self.after = value else if (std.mem.eql(u8, name, "marker")) self.marker = value else if (value and std.mem.eql(u8, name, "backdrop")) self.own = true;
         }
     };
 

@@ -632,7 +632,7 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
             pseudos = found;
             // A pseudo-element with no box has nothing more for the layout to
             // read (`styleChanged`): it was told so now.
-            if (element_style.existingOf(node)) |state| state.layout.listed(pseudos.before, pseudos.after, pseudos.marker, pseudos.backdrop);
+            if (element_style.existingOf(node)) |state| state.layout.listed(pseudos.before, pseudos.after, pseudos.marker);
         } else |_| noteOutOfMemory(source);
         if (pseudos.backdrop) list.add(idOf(node, .backdrop));
         if (pseudos.marker) list.add(idOf(node, .marker));
