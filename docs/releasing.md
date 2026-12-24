@@ -278,6 +278,34 @@ The one-line installer at the repository's root ([`install`](../install)) instal
 
 A change to these asset names or layouts is a change to the installer too. On a terminal the installer's menu chooses the parts; `--components=cli,lib,symbols` (or `--cli`, `--lib`, `--symbols`) chooses them for CI and Docker; with neither, and no terminal for the menu, it installs nothing and prints the flags.
 
+### The counted profile
+
+The release crane is optimized with a count of how often each block of its own code runs while pages do what pages do (GitHub #790), as Chrome's release is. The optimizer then puts in line what is called often, keeps apart what never ran, and lays blocks and functions out by use. Nothing of a page's meaning depends on it: code that the profile does not know is compiled as if there were none. No safety check goes with it, and the release tool asks each program to prove that (`crane --smoke-crash=hot-check`: a check that no page ever failed, in a function that every page runs, ends the process).
+
+**Which builds have it.** The release crane and the production WPT runner, which is the release crane's build, on @TARGETS@. Their modes say so: `crane.modes` ends its first line in `counted profile`. `-Dcounted-profile` chooses it:
+
+| Value | What the optimizer is told |
+| :--- | :--- |
+| `pinned` (the default) | The profile that `build.zig.zon` names, `counted_profile`: a release asset of this repository, held by its content hash as every other package is |
+| `none` | Nothing. **Both sides of a comparison of two builds take this**: a function that a change touches has lost its counts, and the change would be charged for them. `perf_bench window` refuses a side that has a profile |
+| a file | That profile: one just recorded, before it is published |
+
+**What it is recorded on.** The pages of [`tests/profile`](../tests/profile/README.md), the TodoMVC apps of the framework matrix, and a list of web platform tests. None of them is a page of the performance suite, so a published figure is what a page gets that nobody trained on.
+
+**Recording one**, on a host that runs the target's programs, from the commit it is for:
+
+```bash
+zig build record-profile -j2 -Dcpu=baseline -Dtarget=x86_64-linux-gnu.2.31 -- \
+  --commit=$(git rev-parse HEAD) --out=/tmp/x86_64-linux.profile \
+  --work=/dev/shm/crane-profile --frameworks-dir=$HOME/crane-frameworks
+```
+
+It builds the recording program (the release crane, each of whose blocks counts itself), runs the training pages in it, and writes the profile: a text, a line for each function that ran, with its name, the shape it had, and its counts. Names and shapes, never addresses: a function that a later commit changes is compiled without counts, and every other keeps its own, whatever moved around it.
+
+**Publishing one.** Pack the profiles of every target into `counted-profile-<n>.tar.gz` (one directory, `<arch>-<os>.profile` in it), upload it as the release `counted-profile-<n>`, never replaced afterwards, and put its URL and hash into `build.zig.zon` (`zig fetch --save=counted_profile <url>`). A release is then rebuilt from its commit alone, byte for byte.
+
+**When to record again.** Each release build says how much of the profile its program still has (`zig build check-counted-profile`, which fails below @LEAST@ percent).
+
 ### The release notes
 
 The "## Changes since <previous>" section is built at publish time ([`tools/release/changes.zig`](../tools/release/changes.zig), `render`) from the first-parent commits of the window, and the notes are the merge commits' own trailers, written by the integrator at merge time ([docs/agents/working-on-crane.md](agents/working-on-crane.md), "The release note on every merge"):
