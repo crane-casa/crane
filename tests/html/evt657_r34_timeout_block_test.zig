@@ -25,10 +25,14 @@ fn timersOf(page: h.Page) !*runtime.native_timer.NativeTimerManager {
     return @ptrCast(@alignCast((realm.timer orelse return error.NoTimer).ctx));
 }
 
+fn nothing(_: ?*anyopaque) void {}
+
 fn noTable() !void {
     const page = try h.Page.open();
     defer page.close();
     const timers = try timersOf(page);
+    // One that is not the test's, and runs out while the test is at work.
+    _ = timers.setTimeout(1, &nothing, null);
     const numbered = timers.timers.count();
     const armed = timers.getActiveTimerCount();
     // Of every length, so that each takes another place among them; a page's own timers beside them.
