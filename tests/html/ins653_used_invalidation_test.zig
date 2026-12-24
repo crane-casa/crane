@@ -30,8 +30,8 @@ const used =
 const unmentioned = [_][]const u8{
     "deep.setAttribute('data-x', i & 1 ? 'aa' : 'bb'); k++;",
     "deep.id = i & 1 ? 'aa' : 'bb'; k++;",
-    "deep.id = 'row-' + i; k++;",
     "deep.className = i & 1 ? 'a b' : 'b c'; k++;",
+    "deep.classList.toggle('active'); k++;",
     "deep.setAttribute('role', 'list'); deep.removeAttribute('role'); k++;",
     "deep.setAttribute('aria-label', 'x' + i); k++;",
     // Of an element that is a custom element's name, and in an observer's sight: the generic callback's.
@@ -41,6 +41,13 @@ const unmentioned = [_][]const u8{
     "deep.insertBefore(item, leaf); deep.removeChild(item); k++;",
     "words.data = 'w' + i; k++;",
     "next.textContent = 'w' + i; k++;",
+};
+
+/// Changes to a value that the page has not had: each may be asked once whether a rule names it. (Which names the rules of a
+/// page give to their own elements is kept as a filter, not as numbers: a page's sheets name thousands of classes.)
+const new_values = [_][]const u8{
+    "deep.id = 'row-' + i; k++;",
+    "deep.className = 'row-' + i; k++;",
 };
 
 /// A change that is mentioned, and what the page reads of it then. Each ends, at an odd `i`, with the page as it was.
@@ -67,12 +74,14 @@ test "in a page whose styles were read, a change asks of no name and no value as
     defer fixture.stop();
     try fixture.expectOk(used);
     var failed = false;
-    inline for (unmentioned ++ mentioned) |source| {
+    inline for (unmentioned ++ mentioned ++ new_values, 0..) |source, i| {
+        // A hundred new values, and the one that they replace.
+        const most = if (i < unmentioned.len + mentioned.len) 0 else 101;
         // The first change after the sheets were read makes what the numbers are looked up in.
         _ = try textsAsked(&fixture, source);
         const count = try textsAsked(&fixture, source);
-        if (count != 0) std.debug.print("{d} questions by text in 100 changes: {s}\n", .{ count, source });
-        failed = failed or count != 0;
+        if (count > most) std.debug.print("{d} questions by text in 100 changes: {s}\n", .{ count, source });
+        failed = failed or count > most;
     }
     try testing.expect(!failed);
 }

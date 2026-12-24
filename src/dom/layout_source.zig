@@ -1027,7 +1027,7 @@ fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
 fn pulledFrom(source: *const Source, engine: ?*style_engine.StyleEngine) u64 {
     var mix: u64 = 0x70756c6c6564;
     if (engine) |e| {
-        mix = combine(mix, e.generation);
+        mix = combine(mix, e.layoutGeneration());
         mix = combine(mix, e.sheets_version);
         mix = combine(mix, e.slotVersion());
     }
