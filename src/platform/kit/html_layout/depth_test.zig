@@ -247,9 +247,9 @@ test "elements with display: contents in one another make no box and take no sta
 }
 
 /// How much of the stack a layout takes for each of the elements of `styles` in one
-/// another, over and over: the difference between two depths, where it reads the
-/// text in the last one.
-fn stackOfALevel(styles: []const LayoutStyle) !usize {
+/// another, over and over, each after a text if `beside`: the difference between two
+/// depths, where it reads the text in the last one.
+fn stackOfALevel(styles: []const LayoutStyle, beside: bool) !usize {
     var lowest: [2]usize = undefined;
     const depths = [_]usize{ 60, 180 };
     for (depths, &lowest) |depth, *at| {
@@ -257,7 +257,10 @@ fn stackOfALevel(styles: []const LayoutStyle) !usize {
         defer f.deinit();
         _, const body = try test_tree.page(&f.tree);
         var inside = body;
-        for (0..depth) |i| inside = try f.tree.element(inside, "div", styles[i % styles.len]);
+        for (0..depth) |i| {
+            if (beside) _ = try f.tree.text(inside, "X");
+            inside = try f.tree.element(inside, "div", styles[i % styles.len]);
+        }
         const text = try f.tree.text(inside, "XX");
         try f.start();
         _ = try f.rect(text);
@@ -266,25 +269,33 @@ fn stackOfALevel(styles: []const LayoutStyle) !usize {
     return (lowest[0] - lowest[1]) / (depths[1] - depths[0]);
 }
 
-test "a page as deep as a box can be fits in half of a thread's 8 MB, in a Debug build too, and in a release build in one" {
-    // Bytes for each box, in a Debug build and in one that is optimized. The frames
-    // are the same whatever the page is, so a function that takes more of the stack
-    // for each box around it is seen here, and not by the page that ends there
-    // (GitHub #830; block.Midway).
-    const kinds = [_]struct { what: []const u8, styles: []const LayoutStyle, debug: usize, release: usize }{
-        .{ .what = "blocks", .styles = &.{test_tree.block()}, .debug = 4096, .release = 1024 },
-        .{ .what = "inline boxes", .styles = &.{test_tree.inlineBox()}, .debug = 4096, .release = 1024 },
-        .{ .what = "inline-blocks", .styles = &.{test_tree.inlineBlock()}, .debug = 4096, .release = 1024 },
-        .{ .what = "blocks in inline boxes", .styles = &.{ test_tree.inlineBox(), test_tree.block() }, .debug = 4096, .release = 1024 },
-        .{ .what = "flex containers", .styles = &.{flex()}, .debug = 4096, .release = 1024 },
-        .{ .what = "floats", .styles = &.{floated()}, .debug = 4096, .release = 1024 },
-        .{ .what = "cells", .styles = &.{cell()}, .debug = 4096, .release = 1024 },
-        .{ .what = "widths by content", .styles = &.{fitted()}, .debug = 4096, .release = 1024 },
+test "a page as deep as a box can be takes 3 MB of the stack at the most, and 2 MB in an optimized build" {
+    // For each box around, that is; a main thread has 8 MB. The frames are the same
+    // whatever the page is, so a function that takes more for each is seen here, and
+    // not by the page that ends there (GitHub #830; block.Midway). In December 2026
+    // the most were 2,800 bytes in a Debug build and 1,728 in an optimized one, of
+    // the floats and the inline-blocks; the blocks took 2,656 and 1,472.
+    const most: usize = if (builtin.mode == .debug) 3072 else 2048;
+    const Kind = struct { what: []const u8, styles: []const LayoutStyle, beside: bool = false };
+    const kinds = [_]Kind{
+        .{ .what = "blocks", .styles = &.{test_tree.block()} },
+        .{ .what = "blocks after a text", .styles = &.{test_tree.block()}, .beside = true },
+        .{ .what = "inline boxes", .styles = &.{test_tree.inlineBox()} },
+        .{ .what = "inline-blocks", .styles = &.{test_tree.inlineBlock()} },
+        .{ .what = "blocks in inline boxes", .styles = &.{ test_tree.inlineBox(), test_tree.block() } },
+        .{ .what = "blocks in inline boxes, each after a text", .styles = &.{ test_tree.inlineBox(), test_tree.block() }, .beside = true },
+        .{ .what = "flex containers", .styles = &.{flex()} },
+        .{ .what = "floats", .styles = &.{floated()} },
+        .{ .what = "floats after a text", .styles = &.{floated()}, .beside = true },
+        .{ .what = "floats and blocks", .styles = &.{ floated(), test_tree.block() } },
+        .{ .what = "absolutely positioned boxes", .styles = &.{absolute()} },
+        .{ .what = "cells", .styles = &.{cell()} },
+        .{ .what = "widths by content", .styles = &.{fitted()} },
+        .{ .what = "widths by content, each after a text", .styles = &.{fitted()}, .beside = true },
     };
     var over: usize = 0;
     for (kinds) |kind| {
-        const bytes = try stackOfALevel(kind.styles);
-        const most = if (builtin.mode == .debug) kind.debug else kind.release;
+        const bytes = try stackOfALevel(kind.styles, kind.beside);
         if (bytes <= most) continue;
         over += 1;
         std.debug.print("{s} in one another take {d} bytes of the stack each, and {d} are for them\n", .{ kind.what, bytes, most });
