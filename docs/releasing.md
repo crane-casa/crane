@@ -57,6 +57,7 @@ A patch release must rebuild from tags alone, years later, after any third-party
 | SQLite | `www.sqlite.org/2026/sqlite-autoconf-3540100.tar.gz` | the mirror |
 | zlib (Chromium's, packaged by Crane) | `git+https://github.com/crane-casa/zlib#<commit>` (`9628bb5222ed`), content hash: Chromium's zlib at `2ca6c6d74020` | tag `crane-X.Y.Z` on crane-casa/zlib |
 | curl's own packages - allyourcodebase's zlib, zstd, openssl, mbedtls and boringssl, and what those pull in (OpenSSL's source, nasm, patch, googletest) - which `--fetch=all` fetches though no build compiles one (Crane links its own zlib, BoringSSL and Mbed TLS) | curl's build.zig.zon | the mirror |
+| The counted profile ([below](#the-counted-profile)) | release asset of this repository, `counted-profile-1`, content hash; a build with `-Dcounted-profile=none` does without | that release, never replaced |
 | V8 15.7.112.43 with ICU (Chrome 157) | `jsengines/v8/15.7.112.43-3` on each host, `~/crane-release-assets/v8/15.7.112.43-3/<target>-static` on the release hosts; built by [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh) from tag 15.7.112.43 (`307108153d1e`), depot_tools pinned at `c4cdaeebba9b` | crane-casa/crane release `v8-prebuilt-15.7.112.43-3`, frozen: `build-v8.yml` refuses to replace an asset, so a rebuild is a new number (the script's `V8_BUILD`), tag and directory |
 | The profiles that V8's archives are compiled with (GitHub #51): V8's own of its builtins and Chrome's of the C++, below | names and SHA-256 in [`scripts/build-v8-15.7.sh`](../scripts/build-v8-15.7.sh); fetched from Google's public buckets by its `profile` step | not mirrored: counts that steer the compiler, of which no byte is in an archive, and which Crane does not pass on. The release hosts keep what they fetched; a file that Google has deleted ends the rebuilding of that archive, not its use |
 | Zig 0.17.1-dev+77c319a0f0 | [`tools/zig_toolchain.zig`](../tools/zig_toolchain.zig), `~/crane-toolchains/zig-0.17.1-dev+77c319a0f0` | crane-casa/crane release `toolchain-zig-0.17.1-dev.77c319a0f0`, frozen the same way (`build-zig-toolchain.yml`) |
@@ -302,7 +303,15 @@ zig build record-profile -j2 -Dcpu=baseline -Dtarget=x86_64-linux-gnu.2.31 -- \
 
 It builds the recording program (the release crane, each of whose blocks counts itself), runs the training pages in it, and writes the profile: a text, a line for each function that ran, with its name, the shape it had, and its counts. Names and shapes, never addresses: a function that a later commit changes is compiled without counts, and every other keeps its own, whatever moved around it.
 
-**Publishing one.** Pack the profiles of every target into `counted-profile-<n>.tar.gz` (one directory, `<arch>-<os>.profile` in it), upload it as the release `counted-profile-<n>`, never replaced afterwards, and put its URL and hash into `build.zig.zon` (`zig fetch --save=counted_profile <url>`). A release is then rebuilt from its commit alone, byte for byte.
+**Publishing one.** All targets' profiles are one package, `counted-profile-<n>.tar.gz`: one directory of that name, with `<arch>-<os>.profile` in it for each.
+
+```bash
+tar -C /tmp -czf counted-profile-<n>.tar.gz counted-profile-<n>     # the directory that holds the profiles
+gh release create counted-profile-<n> --prerelease --title "Counted profile <n>" --notes "How often each block of Crane ran, for the optimizer of a release (docs/releasing.md)" counted-profile-<n>.tar.gz
+zig fetch --save=counted_profile https://github.com/crane-casa/crane/releases/download/counted-profile-<n>/counted-profile-<n>.tar.gz
+```
+
+An asset is never replaced: another profile is another number. A release is then rebuilt from its commit alone, byte for byte. A target that has its first profile joins `counted_targets` in `build.zig`.
 
 **When to record again.** Each release build says how much of the profile its program still has (`zig build check-counted-profile`, which fails below @LEAST@ percent).
 
