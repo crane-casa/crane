@@ -674,7 +674,8 @@ recalculation Crane counts for the script that waits, one a pass, and what comes
 the layout (Long Animation Frames 3.2.3; GitHub #857).
 **A renderer may keep a document's layout current between reads**
 (GitHub #585): the source's optional `pulledInputs(document)` is one number over the inputs of
-`document` that no report names - the style engine's generation, its sheets' and slots' versions, the
+`document` that no report names - the style engine's generation, its sheets' and slots' versions, whether a
+change made every style of the document stale (which may be one that nothing reports, GitHub #1125), the
 viewport's size, the host's emulated media and screen - and its move moves `document` too, or says that
 `revision` has reports to make first (`invalidateLayout`): of the boxes that an animation moved. A layout
 with no report since its last pass or revision compare answers a read while that number is unmoved,

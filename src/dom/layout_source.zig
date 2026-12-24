@@ -1258,10 +1258,19 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
 /// #585), as one number: a renderer that
 /// kept the document's layout current reads this alone while no report
 /// came, where it read the whole revision on every geometry read.
+///
+/// And whether every style of the document is stale (the style tree version,
+/// as in `revision`): a mutation that the style invalidation left to the whole
+/// document may be one that nobody told the layout of - in a parent whose list
+/// it reads again anyway, of an attribute that no box is made from, a class - and
+/// may change any element's style all the same: that of `body:has(:is(html i))`'s
+/// paragraph, for an `i` that comes into a hidden element (GitHub #1125).
 fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     const source = sourceOf(context);
     const resolved = source.resolveId(id) orelse return 0;
-    const inputs = pulledFrom(source, style_hooks.engineOf(resolved.node));
+    const engine = style_hooks.engineOf(resolved.node);
+    const version = refcount.treeVersion(resolved.node) orelse 0;
+    const inputs = combine(pulledFrom(source, engine), if (engine) |e| e.styleTreeVersionFrom(version) else version);
     // Not an input of any box: `revision` asks what it moved.
     return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
 }

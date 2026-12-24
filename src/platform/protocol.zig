@@ -2284,7 +2284,8 @@ pub const LayoutSource = extern struct {
     /// `styleChanged` compares with it from then on. Optional.
     styleNumber: ?*const fn (context: ?*anyopaque, node: LayoutNode) callconv(.c) u32 = null,
     /// The inputs of the document's revision that no report names - the
-    /// style engine's generation, its style sheets' and slots' versions, the
+    /// style engine's generation, its style sheets' and slots' versions, whether
+    /// a change made every style of the document stale (GitHub #1125), the
     /// viewport's size, the host's emulated media and screen - as one
     /// number, cheaper to read than the revision (GitHub #585). A renderer
     /// that keeps a document's layout current between reads (no report
