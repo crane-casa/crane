@@ -4,7 +4,10 @@ const interfaces = @import("interfaces");
 const webidl = @import("webidl");
 
 pub const State = interfaces.XPathEvaluator.State;
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Nothing to end (runtime.VTable.ends_plainly).
+    pub const endsPlainly = runtime.HoldsNothing(&.{}).endsPlainly;
+};
 pub const ImplError = error{ SyntaxError, NamespaceError, TypeError, NotSupportedError, OutOfMemory };
 
 pub fn call_constructor(instance: *runtime.Instance) !void {

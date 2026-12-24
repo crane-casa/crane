@@ -82,6 +82,10 @@ pub const Constructor = struct {
     /// their link: what this callback made says what the next one of the
     /// realm needs (plain_object_wrap.learnConstructor, `constructPlainly`).
     plain: bool,
+    /// Its objects are nodes, and a call of it that gives it nothing, or a
+    /// text, is a direct one once the realm has made one
+    /// (plain_node_wrap.learnConstructor).
+    makes_nodes_directly: bool,
     /// The Worker and MutationObserver constructors log their steps at debug.
     traces_construction: bool,
     /// DOMException: its instance gets a `stack` (`captureDOMExceptionStack`).
@@ -464,7 +468,9 @@ pub const Construction = struct {
             return err;
         };
         self.receiver_taken.* = true;
-        if (self.constructor.plain and !self.in_world) @import("plain_object_wrap.zig").learnConstructor(cache, instance, self.info, self.isolate);
+        if (self.in_world) return;
+        if (self.constructor.plain) @import("plain_object_wrap.zig").learnConstructor(cache, instance, self.info, self.isolate);
+        if (self.constructor.makes_nodes_directly) @import("plain_node_wrap.zig").learnConstructor(cache, instance, self.info, self.isolate);
     }
 };
 

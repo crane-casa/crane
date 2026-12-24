@@ -57,6 +57,7 @@
 #include <unordered_set>
 #include <algorithm>
 #include <type_traits>
+#include <utility>
 #include <execinfo.h>  // For backtrace on macOS/Linux
 
 namespace v8::internal {
@@ -4236,16 +4237,17 @@ extern "C++" {
 template <typename V>
 class AddressTable {
  public:
-    V* find(const void* address) {
-        if (places_.empty()) return nullptr;
-        for (size_t at = first(address);; at = (at + 1) & (places_.size() - 1)) {
-            if (places_[at].address == address) return &places_[at].value;
-            if (!places_[at].address) return nullptr;
+    V8_INLINE V* find(const void* address) {
+        if (!places_) return nullptr;
+        for (size_t at = first(address);; at = (at + 1) & last_) {
+            Place& place = places_[at];
+            if (place.address == address) [[likely]] return &place.value;
+            if (!place.address) return nullptr;
         }
     }
 
     V* put(const void* address, V value) {
-        if ((used_ + 1) * 2 > places_.size()) grow();
+        if (!places_ || (used_ + 1) * 2 > last_ + 1) grow();
         return place(address, std::move(value));
     }
 
@@ -4257,12 +4259,12 @@ class AddressTable {
 
     size_t first(const void* address) const {
         const uint64_t bits = reinterpret_cast<uintptr_t>(address);
-        return static_cast<size_t>((bits * 0x9E3779B97F4A7C15u) >> 32) & (places_.size() - 1);
+        return static_cast<size_t>((bits * 0x9E3779B97F4A7C15u) >> 32) & last_;
     }
 
     V* place(const void* address, V value) {
         size_t at = first(address);
-        while (places_[at].address) at = (at + 1) & (places_.size() - 1);
+        while (places_[at].address) at = (at + 1) & last_;
         places_[at].address = address;
         places_[at].value = std::move(value);
         used_++;
@@ -4270,18 +4272,32 @@ class AddressTable {
     }
 
     void grow() {
-        std::vector<Place> old(places_.empty() ? 32 : places_.size() * 2);
-        old.swap(places_);
+        const size_t had = places_ ? last_ + 1 : 0;
+        const size_t has = had == 0 ? 32 : had * 2;
+        std::unique_ptr<Place[]> old = std::exchange(places_, std::make_unique<Place[]>(has));
+        last_ = has - 1;
         used_ = 0;
-        for (Place& kept : old) {
-            if (kept.address) place(kept.address, std::move(kept.value));
+        for (size_t at = 0; at < had; at++) {
+            if (old[at].address) place(old[at].address, std::move(old[at].value));
         }
     }
 
-    std::vector<Place> places_;
+    /// The places, a power of two of them, and the index of the last one.
+    std::unique_ptr<Place[]> places_;
+    size_t last_ = 0;
     size_t used_ = 0;
 };
 }  // extern "C++"
+
+/// Where a data property of a plain object lies (`fieldOf`): the word of the
+/// object that it is, or of the object's property array; 0 for one that V8 is to
+/// be asked for by its name.
+struct FieldPlace {
+    static constexpr uint16_t kInObject = 1u << 15;
+    uint16_t place = 0;
+
+    explicit operator bool() const { return place != 0; }
+};
 
 /// What the objects of one V8 map give of a dictionary type's members ("WHAT AN
 /// OPTIONS OBJECT GIVES"), known until the next collection, which may free a
@@ -4299,6 +4315,9 @@ struct DictionaryShape {
     /// this one, compressed too; 0 for objects with none.
     uint32_t prototype = 0;
     uint32_t prototype_map = 0;
+    /// Where the first of the members lie that `data` has a bit for, in order.
+    static constexpr int kPlaces = 12;
+    FieldPlace places[kPlaces];
 };
 
 /// A name that native code reads objects by, as V8 has it (propertyKey).
@@ -4351,8 +4370,16 @@ class DictionaryTypes {
  public:
     /// `dictionary`'s record, or null when its first conversion could not make
     /// the keys (an exception is pending).
-    DictionaryType* of(Isolate* isolate, const Dictionary* dictionary) {
-        if (const auto* kept = table_.find(dictionary)) return kept->get();
+    V8_INLINE DictionaryType* of(Isolate* isolate, const Dictionary* dictionary) {
+        const auto* kept = table_.find(dictionary);
+        return kept ? kept->get() : make(isolate, dictionary);
+    }
+
+    /// The keys made so far.
+    uint64_t keysMade() const { return keys_made_; }
+
+ private:
+    V8_NOINLINE DictionaryType* make(Isolate* isolate, const Dictionary* dictionary) {
         auto type = std::make_unique<DictionaryType>();
         type->keys = std::make_unique<Eternal<String>[]>(static_cast<size_t>(dictionary->count));
         for (int i = 0; i < dictionary->count; i++) {
@@ -4366,10 +4393,6 @@ class DictionaryTypes {
         return table_.put(dictionary, std::move(type))->get();
     }
 
-    /// The keys made so far.
-    uint64_t keysMade() const { return keys_made_; }
-
- private:
     AddressTable<std::unique_ptr<DictionaryType>> table_;
     uint64_t keys_made_ = 0;
 };
@@ -5568,6 +5591,18 @@ struct IsolateData {
     /// (WebIDL, whatwg/webidl#1421). Set by the adapter's agent setup
     /// (v8_Isolate_SetNativeErrorInstancePredicate); null: none has.
     bool (*native_error_instance)(void* instance) = nullptr;
+    /// The interfaces whose objects have no state (stateless_objects.zig): how
+    /// many there are, and the instance that stands for those of the one
+    /// numbered `number`, from 1 on, in the realm registered as `realm_entry`.
+    /// Set by the adapter's agent setup (v8_Isolate_SetStatelessInstances).
+    uint16_t stateless_kinds = 0;
+    void* (*stateless_instance)(Isolate* isolate, void* realm_entry, uint16_t number) = nullptr;
+    /// The interfaces whose objects are a few numbers (number_objects.zig), which
+    /// are numbered after those: how many there are, and who makes the instance
+    /// that `object`, which it takes, is the wrapper of from then on, with
+    /// `numbers`. Set by the adapter's agent setup (v8_Isolate_SetNumberObjects).
+    uint16_t number_kinds = 0;
+    void* (*number_instance)(Isolate* isolate, void* realm_entry, uint16_t kind, Global<Object>* object, const double* numbers) = nullptr;
     /// This isolate's weak records (WeakCallbackData) alive: armed on a
     /// handle, or queued with their finalizer still to run. What an agent's
     /// end collects for (v8_Isolate_RunLastFinalizers). On the isolate's
@@ -5748,6 +5783,12 @@ struct IsolateData {
             uint32_t place = 0;
             uint32_t unused = 0;
         } named;
+        struct Image {
+            uint32_t map = 0;
+            uint32_t unused = 0;
+            void* window = nullptr;
+            void* table = nullptr;
+        } image;
     } last_call;
     /// The members' fast calls (fastCallOf). V8 keeps the ADDRESS of the
     /// CFunction a template is made with, not its words (15.7.112.43
@@ -5756,7 +5797,7 @@ struct IsolateData {
     /// whose Dispose comes before this record's end. A deque: an element stays
     /// where it was made. Two words for each of some twenty-five members.
     std::deque<CFunction> fast_calls;
-    static_assert(sizeof(LastCall) == 80 && offsetof(LastCall, made) == 32 && offsetof(LastCall, named) == 64, "ffi.zig LastCall says the same");
+    static_assert(sizeof(LastCall) == 104 && offsetof(LastCall, made) == 32 && offsetof(LastCall, named) == 64 && offsetof(LastCall, image) == 80, "ffi.zig LastCall says the same");
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
@@ -5941,6 +5982,9 @@ struct IsolateData {
     /// The members it asked an object for one at a time, each a Get of V8's
     /// (v8_Debug_DictionaryMemberGets, for tests; COUNT_FOR_TESTS).
     uint64_t dictionary_member_gets = 0;
+    /// The members it read where the object has them, with no question of V8's
+    /// (fieldOf; v8_Debug_DictionaryMembersInPlace, for tests; COUNT_FOR_TESTS).
+    uint64_t dictionary_members_in_place = 0;
     /// The template of each function the binding has installed on a realm's
     /// objects in this isolate, made once and used by every realm
     /// (memberFunction; node650, GitHub #650). The isolate's thread only.
@@ -6816,6 +6860,26 @@ static MaybeLocal<Object> newShapedObject(Isolate* isolate, Local<Context> ctx, 
         record->dictionary_shapes.put(shape, Global<DictionaryTemplate>(isolate, templ));
     }
     return objectFromTemplate(isolate, record, ctx, templ, shape->count, values);
+}
+
+bool v8_FunctionCallbackInfo_SetReturnShaped(const FunctionCallbackInfo<Value>* info, const CraneDictionaryShape* shape, const CraneDictionaryValue* values) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Object> object;
+    if (!newShapedObject(isolate, isolate->GetCurrentContext(), shape, values).ToLocal(&object)) return false;
+    info->GetReturnValue().Set(object);
+    return true;
+}
+
+extern "C" Global<Value>* v8_Object_NewShaped(Global<Context>* context, const CraneDictionaryShape* shape, const CraneDictionaryValue* values) {
+    if (!context || context->IsEmpty()) return nullptr;
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope handle_scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Context::Scope context_scope(ctx);
+    Local<Object> object;
+    if (!newShapedObject(isolate, ctx, shape, values).ToLocal(&object)) return nullptr;
+    return trackHandle(new Global<Value>(isolate, object));
 }
 
 /// `newDictionaryObject` in `context`, as a Global the caller owns; null where
@@ -7914,6 +7978,41 @@ static Local<Object> heldNodeWrapper(Isolate* isolate, Local<Object> object) {
     return field.As<Value>().As<Object>();
 }
 
+/// What an object of an interface with no state has in its one internal field
+/// (stateless_objects.zig): this and the number of the interface. V8 has a type of
+/// their own for an embedder's objects (FunctionTemplate::New `instance_type`), but
+/// its optimizing compiler has none for them (src/compiler/turbofan-types.cc
+/// BitsetType::Lub, whose switch ends in UNREACHABLE).
+static constexpr int32_t kStatelessMark = 0x57A700;
+
+/// The number of the interface that `object` is of when its objects have no state
+/// and its constructor gave it to script (v8_FunctionCallbackInfo_GiveStateless).
+/// 0 for any other object: a realm keeps one to make copies of, and V8 one of each
+/// template, whose field says nothing; and one that an anchor wraps (a realm's
+/// first, a subclass's) was given an instance instead.
+static uint16_t statelessNumberOf(const IsolateData* record, Local<Object> object) {
+    if (!object->IsApiWrapper() || object->InternalFieldCount() != 1) return 0;
+    Local<Data> field = object->GetInternalField(0);
+    if (field.IsEmpty() || !field->IsValue() || !field.As<Value>()->IsInt32()) return 0;
+    const int32_t number = field.As<Value>().As<Int32>()->Value() - kStatelessMark;
+    return number >= 1 && number <= record->stateless_kinds ? static_cast<uint16_t>(number) : 0;
+}
+
+/// How many fields an object of an interface of numbers has (number_objects.zig
+/// `fields`): what says that they are its state, and four for the numbers.
+static constexpr int kNumberObjectFields = 5;
+
+/// The number of the interface that `object` is of when its state is the numbers in
+/// its fields (number_objects.zig), which are numbered after those with no state. 0
+/// for any other object, one that an anchor wraps among them.
+static uint16_t numberObjectKindOf(const IsolateData* record, Local<Object> object) {
+    if (!object->IsApiWrapper() || object->InternalFieldCount() != kNumberObjectFields) return 0;
+    Local<Data> field = object->GetInternalField(0);
+    if (field.IsEmpty() || !field->IsValue() || !field.As<Value>()->IsInt32()) return 0;
+    const int32_t kind = field.As<Value>().As<Int32>()->Value() - kStatelessMark;
+    return kind > record->stateless_kinds && kind <= record->stateless_kinds + record->number_kinds ? static_cast<uint16_t>(kind) : 0;
+}
+
 /// The object behind `object` that holds a platform object's fields: itself,
 /// or - for one of Crane's own proxies - its target. Empty for a proxy a
 /// script made, or a revoked one: no platform object is behind it.
@@ -7964,7 +8063,8 @@ static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) 
 /// kind, or the Location proxy around one - reaches, or null.
 /// Blink's ToAnyScriptWrappable is one Object::Unwrap under the range of every
 /// wrappable's tag (platform/bindings/wrapper_type_info.h:206-223); Crane has
-/// three kinds of wrapper, asked in this order:
+/// three kinds of wrapper, asked in this order - and an object that is numbers
+/// alone becomes one of the first kind when it is asked (`instanceOfNumbers`):
 /// 1. a non-node platform object's: its PlatformAnchor's instance (null once
 ///    severed);
 /// 2. a node's: its NodeAnchor's slot, the node, its instance (design 4.3);
@@ -7973,6 +8073,7 @@ static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) 
 /// Which interface the instance implements is the caller's brand check, the
 /// instance's state ancestry. `IsApiWrapper()` guards the Unwraps: only an
 /// API object has the CppHeap pointer field they read.
+static void* instanceOfNumbers(Isolate* isolate, Local<Object> object);
 static void* instanceOfObject(Isolate* isolate, Local<Object> object) {
     object = platformObjectHolderOf(object);
     if (object.IsEmpty()) return nullptr;
@@ -7987,6 +8088,7 @@ static void* instanceOfObject(Isolate* isolate, Local<Object> object) {
             if (!record || !record->node_wrapper_instance) return nullptr;
             return record->node_wrapper_instance(anchor->slot_);
         }
+        if (void* instance = instanceOfNumbers(isolate, object)) return instance;
     }
     if (!isRealmGlobal(object)) return nullptr;
     return object->GetAlignedPointerFromInternalField(isolate, 0, kCraneEmbedderDataTag);
@@ -9961,9 +10063,9 @@ extern "C" void v8_NodeWrapper_MakePlainInCallback(Isolate* isolate, const Globa
 }
 
 /// The object V8 made for the construct call `info` is the wrapper of the node
-/// whose empty slot `slot` is from here (plain_node_wrap.takeReceiver): the
-/// receiver of a custom element's class, made from the interface's template for
-/// NewTarget. The call's frame holds it.
+/// whose empty slot `slot` is from here (plain_node_wrap.takeReceiver): made
+/// from the interface's template for NewTarget, the interface itself or a
+/// custom element's class, and bound to nothing yet. The call's frame holds it.
 extern "C" void v8_NodeWrapper_TakeReceiver(const FunctionCallbackInfo<Value>* info, void* slot) {
     Isolate* isolate = info->GetIsolate();
     linkNodeWrapper(isolate, isolateData(isolate), info->This(), slot, true);
@@ -13888,6 +13990,16 @@ bool v8_FunctionCallbackInfo_SetReturnList(const FunctionCallbackInfo<Value>* in
     return true;
 }
 
+/// The same for an interceptor's enumerator: V8 takes the keys out of the Array, which script never sees.
+bool v8_PropertyCallbackInfo_SetReturnList(const PropertyCallbackInfo<Array>* info, const ListItem* items, size_t count) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Array> list = newList(isolate, items, count);
+    if (list.IsEmpty()) return false;
+    info->GetReturnValue().Set(list);
+    return true;
+}
+
 /// ffi.v8_FunctionCallbackInfo_SetReturnObjects. No scope of its own: the wrappers stay the call's when no list could be made.
 bool v8_FunctionCallbackInfo_SetReturnObjects(const FunctionCallbackInfo<Value>* info, int32_t count, WrapObject wrap, void* data) {
     Local<Array> list;
@@ -14204,6 +14316,55 @@ V8_INLINE static internal::Address mapOf(internal::Address object) {
     return internal::Internals::ReadTaggedPointerField(object, internal::Internals::kHeapObjectMapOffset);
 }
 
+/// Where an object keeps a property of its own, as its map says it: of each
+/// property the map's descriptors have the name, a small integer that says of
+/// what kind it is and where, and what this is no question of. (15.7.112.43
+/// src/objects/map.h Map: instance_descriptors_ is the third field after
+/// bit_field3; src/objects/descriptor-array.h DescriptorArray: two counts, the
+/// flags and a cache come before the first; src/objects/property-details.h
+/// PropertyDetails, "Bit fields for fast objects": KindField, bit 0, is clear for
+/// data, LocationField, bit 5, for a field of the object; OffsetInWordsField,
+/// bits 19 to 29, counts from the start of the object, or of its property array
+/// where InObjectField, bit 30, is clear.) A map that says so says it for good:
+/// what V8 changes in one in place is what it knows of the values. What it reads
+/// this way it has to have proved first (`readsMapFacts`).
+static_assert(internal::kApiTaggedSize == 4, "a field is a word of four bytes: V8 with compressed pointers");
+static constexpr int kMapDescriptorsOffset = internal::Internals::kMapInstanceTypeOffset + 8 + 2 * internal::kApiTaggedSize;
+static constexpr int kFirstDescriptorOffset = 2 * internal::kApiTaggedSize + 8;
+static constexpr int kDescriptorSize = 3 * internal::kApiTaggedSize;
+/// JSReceiver's properties_or_hash_: the field after the map.
+static constexpr int kPropertyArrayOffset = internal::kApiTaggedSize;
+
+/// Where the objects of `map` keep their data property of the internalized name
+/// whose compressed address is `name`; none when that is no field of theirs.
+static FieldPlace placeOf(internal::Address map, uint32_t name) {
+    const internal::Address descriptors = internal::Internals::ReadTaggedPointerField(map, kMapDescriptorsOffset);
+    const int own = static_cast<int>(MapFacts::of(map).ownNames());
+    for (int at = kFirstDescriptorOffset; at < kFirstDescriptorOffset + own * kDescriptorSize; at += kDescriptorSize) {
+        if (internal::Internals::ReadRawField<uint32_t>(descriptors, at) != name) continue;
+        const uint32_t details = internal::Internals::ReadRawField<uint32_t>(descriptors, at + internal::kApiTaggedSize) >> 1;
+        if ((details & (1u << 0 | 1u << 5)) != 0) return {};
+        const uint16_t word = static_cast<uint16_t>((details >> 19) & 0x7FF);
+        return {static_cast<uint16_t>(details & (1u << 30) ? word | FieldPlace::kInObject : word)};
+    }
+    return {};
+}
+
+/// The value of `object`'s property at `place`, as its field has it: a number
+/// that is no small integer is the object's own box of it, which V8 writes the
+/// next one into.
+V8_INLINE static internal::Address fieldOf(internal::Address object, FieldPlace place) {
+    const internal::Address from = place.place & FieldPlace::kInObject ? object : internal::Internals::ReadTaggedPointerField(object, kPropertyArrayOffset);
+    return internal::Internals::ReadTaggedPointerField(from, (place.place & ~FieldPlace::kInObject) * internal::kApiTaggedSize);
+}
+
+/// What the word `value` is, for a question that neither runs nor allocates
+/// anything: a Local is the address of such a word, and this one is no handle.
+V8_INLINE static Local<Value> lookAt(const internal::Address* value) {
+    static_assert(sizeof(Local<Value>) == sizeof(value), "a Local is the address of a handle");
+    return *reinterpret_cast<const Local<Value>*>(&value);
+}
+
 /// What `object`, a JSObject, has its properties by index in, compressed: the
 /// last of the three words every one begins with (its map, its properties by
 /// name that have no place in it, and these).
@@ -14212,10 +14373,10 @@ V8_INLINE static uint32_t elementsOf(internal::Address object) {
     return internal::Internals::ReadRawField<uint32_t>(object, internal::Internals::kJSObjectHeaderSize - internal::kApiTaggedSize);
 }
 
-/// Whether MapFacts reads this V8's maps, and elementsOf its objects, asked once
-/// an isolate of objects whose facts are known: one with nothing, one with three
-/// properties, one that V8 makes with a dictionary, and one with a property by
-/// index.
+/// Whether MapFacts, placeOf, fieldOf and elementsOf read this V8's maps and
+/// objects, asked once an isolate of objects whose facts are known: one with
+/// nothing, one with three properties, one that V8 makes with a dictionary, one
+/// with more properties than it has room for, and one with a property by index.
 static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData* record) {
     using Answer = IsolateData::MapFacts;
     if (record->map_facts != Answer::kNotAsked) [[likely]] return record->map_facts == Answer::kRead;
@@ -14227,18 +14388,33 @@ static bool readsMapFacts(Isolate* isolate, Local<Context> context, IsolateData*
         if (!String::NewFromUtf8(isolate, name, NewStringType::kInternalized).ToLocal(&key) || !three->CreateDataProperty(context, key, key).FromMaybe(false)) return false;
     }
     const MapFacts dictionary = factsOf(Object::New(isolate, Null(isolate), nullptr, nullptr, 0));
+    Local<Object> many = Object::New(isolate);
+    Local<String> names[12];
+    for (Local<String>& name : names) {
+        const char text[] = {'n', static_cast<char>('a' + (&name - names)), 0};
+        if (!String::NewFromUtf8(isolate, text, NewStringType::kInternalized).ToLocal(&name) || !many->CreateDataProperty(context, name, name).FromMaybe(false)) return false;
+    }
     Local<Object> indexed = Object::New(isolate);
     if (!indexed->CreateDataProperty(context, 0u, three).FromMaybe(false)) return false;
     const uint32_t no_elements = elementsOf(taggedAddress(three));
-    const bool right = none.ownNames() == 0 && !none.inDictionary() && factsOf(three).ownNames() == 3 &&
-                       !factsOf(three).inDictionary() && dictionary.inDictionary() && no_elements != 0 &&
-                       elementsOf(taggedAddress(Object::New(isolate))) == no_elements && elementsOf(taggedAddress(indexed)) != no_elements;
+    bool right = none.ownNames() == 0 && !none.inDictionary() && factsOf(three).ownNames() == 3 &&
+                 !factsOf(three).inDictionary() && dictionary.inDictionary() && no_elements != 0 &&
+                 elementsOf(taggedAddress(Object::New(isolate))) == no_elements && elementsOf(taggedAddress(indexed)) != no_elements;
+    int inside = 0;
+    int outside = 0;
+    if (right && factsOf(many).ownNames() == 12 && !factsOf(many).inDictionary()) {
+        for (Local<String> name : names) {
+            const FieldPlace place = placeOf(mapOf(taggedAddress(many)), static_cast<uint32_t>(taggedAddress(name)));
+            if (place && fieldOf(taggedAddress(many), place) == taggedAddress(name)) (place.place & FieldPlace::kInObject ? inside : outside)++;
+        }
+    }
+    right = right && inside > 0 && outside > 0 && inside + outside == 12;
     record->map_facts = right ? Answer::kRead : Answer::kElsewhere;
     record->no_elements = no_elements;
     // Elsewhere, an object is asked member by member, which is right too.
 #if CRANE_FOR_TESTS
     if (!right) {
-        fprintf(stderr, "v8_wrapper: a map's facts are not where MapFacts reads them\n");
+        fprintf(stderr, "v8_wrapper: a map's facts, or a property, are not where MapFacts and placeOf read them (%d in the object, %d beside it)\n", inside, outside);
         abort();
     }
 #endif
@@ -14323,6 +14499,12 @@ static const DictionaryShape* learnShape(Isolate* isolate, Local<Context> contex
         shape.prototype = as_field(taggedAddress(prototype));
         shape.prototype_map = as_field(mapOf(taggedAddress(prototype)));
     }
+    uint64_t left = data;
+    for (FieldPlace& place : shape.places) {
+        if (left == 0) break;
+        place = placeOf(mapOf(taggedAddress(object)), as_field(taggedAddress(type->keys[static_cast<size_t>(__builtin_ctzll(left))].Get(isolate))));
+        left &= left - 1;
+    }
     record->dictionary_shapes_learned++;
     return &shape;
 }
@@ -14354,7 +14536,15 @@ static void auditShape(Isolate* isolate, Local<Context> context, const Dictionar
         // The agent is ending.
         if (has.IsNothing() || own.IsNothing() || accessor.IsNothing()) return;
         const bool given = (shape.data | shape.accessors) & bit;
-        if (has.FromJust() == given && own.FromJust() == given && accessor.FromJust() == static_cast<bool>(shape.accessors & bit)) continue;
+        if (has.FromJust() == given && own.FromJust() == given && accessor.FromJust() == static_cast<bool>(shape.accessors & bit)) {
+            const int nth = __builtin_popcountll(shape.data & (bit - 1));
+            Local<Value> value;
+            if (!(shape.data & bit) || nth >= DictionaryShape::kPlaces || !shape.places[nth]) continue;
+            if (!object->Get(context, key).ToLocal(&value)) return;
+            const internal::Address field = fieldOf(taggedAddress(object), shape.places[nth]);
+            Local<Value> there = lookAt(&field);
+            if (value->IsNumber() ? there->IsNumber() && value->SameValue(there) : taggedAddress(value) == field) continue;
+        }
         fprintf(stderr, "v8_wrapper: an options object's shape says otherwise than the object of its member %s\n", dictionary->members[i].name);
         abort();
     }
@@ -14373,9 +14563,12 @@ static int readGiven(Isolate* isolate, Local<Context> context, const DictionaryT
     static_assert(kMemberUndefined == 0);
     memset(static_cast<void*>(reads + first), 0, static_cast<size_t>(dictionary->count - first) * sizeof(MemberRead));
     const uint64_t from = ~uint64_t{0} << first;
-    // A Get may collect: `shape` is not read past here.
+    // A Get may collect: what is taken from `shape` here is not read there again.
     const uint64_t accessors = shape.accessors;
-    uint64_t given = (shape.data | accessors) & from;
+    const uint64_t data = shape.data;
+    FieldPlace places[DictionaryShape::kPlaces];
+    std::copy(std::begin(shape.places), std::end(shape.places), places);
+    uint64_t given = (data | accessors) & from;
     // A required member that is not there fails when its turn comes.
     const uint64_t missing = type.required & from & ~given;
     bool one_may_fail = false;
@@ -14386,8 +14579,15 @@ static int readGiven(Isolate* isolate, Local<Context> context, const DictionaryT
         Taken taken = Taken::kNotRead;
         if (!(accessors & bit)) {
             Local<Value> got;
-            // A data property: only an agent that is ending has no answer.
-            if (!object->Get(context, type.keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) {
+            const int nth = __builtin_popcountll(data & (bit - 1));
+            const FieldPlace place = nth < DictionaryShape::kPlaces ? places[nth] : FieldPlace{};
+            const internal::Address field = place ? fieldOf(taggedAddress(object), place) : 0;
+            // The box of a number is the object's: V8 gives a copy of it.
+            if (place && !(internal::Internals::HasHeapObjectTag(field) && lookAt(&field)->IsNumber())) {
+                got = Local<Value>::New(isolate, lookAt(&field));
+                COUNT_FOR_TESTS(isolateData(isolate)->dictionary_members_in_place, 1);
+            } else if (!object->Get(context, type.keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) {
+                // A data property: only an agent that is ending has no answer.
                 reads[i].state = kMemberThrew;
                 return i + 1;
             }
@@ -14466,8 +14666,9 @@ int v8_FunctionCallbackInfo_ReadDictionary(const FunctionCallbackInfo<Value>* in
 /// conversion is certain and runs nothing - a boolean's, a number's of a primitive,
 /// an `any`'s - or is the caller's, who converts it or asks again another way: an
 /// enumeration's, an interface's. False, and nobody can tell that anything was
-/// asked, otherwise. No handle is made: a value that is no plain data is lent from
-/// the call's own HandleScope, its place there in `reads`.
+/// asked, otherwise. No handle that anybody has to let go of is made: a value that
+/// is no plain data is lent from the call's own HandleScope, its place there in
+/// `reads`.
 bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Value>* info, int index, const Dictionary* dictionary, MemberRead* reads) {
     static_assert(kMemberUndefined == 0);
     memset(static_cast<void*>(reads), 0, static_cast<size_t>(dictionary->count) * sizeof(MemberRead));
@@ -14484,12 +14685,20 @@ bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Valu
 #if CRANE_FOR_TESTS
     auditShape(isolate, context, *type, *shape, object, dictionary);
 #endif
-    for (uint64_t given = shape->data; given != 0; given &= given - 1) {
+    int nth = 0;
+    for (uint64_t given = shape->data; given != 0; given &= given - 1, nth++) {
         const int i = __builtin_ctzll(given);
         const DictionaryMember& member = dictionary->members[i];
         MemberRead& read = reads[i];
         Local<Value> got;
-        if (!object->Get(context, type->keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) return false;
+        const FieldPlace place = nth < DictionaryShape::kPlaces ? shape->places[nth] : FieldPlace{};
+        const internal::Address field = place ? fieldOf(taggedAddress(object), place) : 0;
+        if (place) [[likely]] {
+            got = lookAt(&field);
+            COUNT_FOR_TESTS(record->dictionary_members_in_place, 1);
+        } else if (!object->Get(context, type->keys[static_cast<size_t>(i)].Get(isolate)).ToLocal(&got)) {
+            return false;
+        }
         if (got->IsUndefined()) {
             if (member.required) return false;
         } else if (got->IsNull()) {
@@ -14507,7 +14716,7 @@ bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Valu
             read.number = got.As<Number>()->Value();
             read.state = kMemberNumber;
         } else if (member.kind == kDictionaryAny || member.kind == kDictionaryValue) {
-            read.lent = reinterpret_cast<uintptr_t>(*got);
+            read.lent = reinterpret_cast<uintptr_t>(*(place ? Local<Value>::New(isolate, got) : got));
             read.state = kMemberLent;
         } else {
             return false;
@@ -14526,6 +14735,12 @@ uint64_t v8_Debug_DictionaryReads(Isolate* isolate) {
 uint64_t v8_Debug_DictionaryMemberGets(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->dictionary_member_gets : 0;
+}
+
+/// The members read where their objects have them (IsolateData.dictionary_members_in_place).
+uint64_t v8_Debug_DictionaryMembersInPlace(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->dictionary_members_in_place : 0;
 }
 
 /// The shapes of options objects this isolate learned (GitHub #843).
@@ -16899,7 +17114,9 @@ int v8_FunctionCallbackInfo_Length(const FunctionCallbackInfo<Value>* info) {
 // (`instanceOfObject`: its platform anchor's, looked through the Location
 // proxy to its target; a node's; a realm's global's field); a
 // receiver that is no wrapper - or not an object - reads as nullptr. The
-// brand check is the instance's state ancestry (conv.implements). No Global:
+// brand check is the instance's state ancestry (conv.implements). An object of an
+// interface with no state has none, and its realm's one stands for it here, where
+// it is what a member is called on, and nowhere else (stateless_objects.zig). No Global:
 // This() is a slot of the callback's arguments, and an attribute getter runs once per read
 // - `list.length` ~6e7 times in NodeList-static-length-getter-tampered-[123].html,
 // where v8_FunctionCallbackInfo_This's Global, made, tracked and disposed per
@@ -16909,7 +17126,14 @@ int v8_FunctionCallbackInfo_Length(const FunctionCallbackInfo<Value>* info) {
 void* v8_FunctionCallbackInfo_ThisInstance(const FunctionCallbackInfo<Value>* info) {
     Local<Value> receiver = info->This();
     if (!receiver->IsObject()) return nullptr;
-    return instanceOfObject(info->GetIsolate(), receiver.As<Object>());
+    Isolate* isolate = info->GetIsolate();
+    if (void* instance = instanceOfObject(isolate, receiver.As<Object>())) return instance;
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->stateless_instance) return nullptr;
+    const uint16_t number = statelessNumberOf(record, receiver.As<Object>());
+    if (number == 0) return nullptr;
+    void* realm = receiver.As<Object>()->GetAlignedPointerFromEmbedderDataInCreationContext(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+    return realm ? record->stateless_instance(isolate, realm, number) : nullptr;
 }
 
 // FunctionCallbackInfo - the receiver's node wrapper slot, for a member of a
@@ -25610,6 +25834,99 @@ static bool CraneIsJSApiWrapperNativeError(Isolate* isolate, Local<Object> objec
     return instance && data->native_error_instance(instance);
 }
 
+void v8_Isolate_SetStatelessInstances(Isolate* isolate, uint16_t kinds, void* (*instance)(Isolate* isolate, void* realm_entry, uint16_t number)) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    record->stateless_kinds = kinds;
+    record->stateless_instance = instance;
+}
+
+void v8_Isolate_SetNumberObjects(Isolate* isolate, uint16_t kinds, void* (*instance)(Isolate* isolate, void* realm_entry, uint16_t kind, Global<Object>* object, const double* numbers)) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    record->number_kinds = kinds;
+    record->number_instance = instance;
+}
+
+/// The instance of `object`, an API object with no anchor, when its state was
+/// the numbers in its fields until now: one is made with them, and the object is
+/// its wrapper from here (number_objects.zig `become`). Null for any other object,
+/// and when none could be made.
+static void numbersOf(Local<Object> object, double* numbers);
+static void* instanceOfNumbers(Isolate* isolate, Local<Object> object) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->number_instance) return nullptr;
+    const uint16_t kind = numberObjectKindOf(record, object);
+    if (kind == 0) return nullptr;
+    HandleScope handle_scope(isolate);
+    void* realm = object->GetAlignedPointerFromEmbedderDataInCreationContext(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+    if (!realm) return nullptr;
+    double numbers[kNumberObjectFields - 1];
+    numbersOf(object, numbers);
+    void* instance = record->number_instance(isolate, realm, kind, trackHandle(new Global<Object>(isolate, object)), numbers);
+    // Its fields say nothing any more.
+    if (instance) object->SetInternalField(0, Undefined(isolate));
+    return instance;
+}
+
+void v8_FunctionCallbackInfo_ReturnCopy(const FunctionCallbackInfo<Value>* info, const Global<Object>* prepared) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
+    info->GetReturnValue().Set(pattern->Clone(isolate));
+}
+
+bool v8_FunctionCallbackInfo_SetNumber(const FunctionCallbackInfo<Value>* info, uint32_t field, uint32_t index) {
+    Local<Value> number = (*info)[static_cast<int>(index)];
+    if (!number->IsNumber()) return false;
+    info->This()->SetInternalField(static_cast<int>(field), number);
+    return true;
+}
+
+void v8_FunctionCallbackInfo_SetReturnedNumber(const FunctionCallbackInfo<Value>* info, uint32_t field, double number) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Number> value = Number::New(isolate, number);
+    info->GetReturnValue().Get().As<Object>()->SetInternalField(static_cast<int>(field), value);
+}
+
+/// The numbers in the fields of `object`, one of an interface of numbers.
+static void numbersOf(Local<Object> object, double* numbers) {
+    for (int i = 0; i < kNumberObjectFields - 1; i++) {
+        Local<Value> number = object->GetInternalField(1 + i).As<Value>();
+        numbers[i] = number->IsNumber() ? number.As<Number>()->Value() : 0;
+    }
+}
+
+uint16_t v8_FunctionCallbackInfo_ReceiverNumbers(const FunctionCallbackInfo<Value>* info, double* numbers) {
+    IsolateData* record = isolateData(info->GetIsolate());
+    if (!record) return 0;
+    HandleScope handle_scope(info->GetIsolate());
+    const uint16_t kind = numberObjectKindOf(record, info->This());
+    if (kind != 0) numbersOf(info->This(), numbers);
+    return kind;
+}
+
+double v8_HeapNumber_Value(uintptr_t number) {
+    uintptr_t* slot = &number;
+    return (*reinterpret_cast<const Local<Number>*>(&slot))->Value();
+}
+
+/// `statelessNumberOf` of `object`; 0 for one that an anchor wraps.
+uint16_t v8_Object_StatelessNumber(Isolate* isolate, Global<Object>* object) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !object || object->IsEmpty()) return 0;
+    HandleScope scope(isolate);
+    return statelessNumberOf(record, object->Get(isolate));
+}
+
+/// The object V8 made for the construct call `info`, of the interface numbered
+/// `number`, is script's from here, and all there is to it (stateless_objects.zig
+/// `construct`).
+void v8_FunctionCallbackInfo_GiveStateless(const FunctionCallbackInfo<Value>* info, uint16_t number) {
+    info->This()->SetInternalField(0, Integer::New(info->GetIsolate(), kStatelessMark + number));
+}
+
 /// Install `predicate` as the isolate's answer to "does this platform object
 /// have [[ErrorData]]?" for Error.isError; null removes it.
 void v8_Isolate_SetNativeErrorInstancePredicate(Isolate* isolate, bool (*predicate)(void* instance)) {
@@ -31005,6 +31322,8 @@ public:
         // a window is an EventTarget's instance too.
         NODE_ANCHOR_IN_FRAME(isolate_);
         if (Object::Unwrap<CraneWrappable>(isolate_, object, crane_tags::kCraneWrappableRange)) return true;
+        // Script's own, and nothing beside it.
+        if (IsolateData* record = isolateData(isolate_); record && (statelessNumberOf(record, object) != 0 || numberObjectKindOf(record, object) != 0)) return true;
         // A held object (held_objects.zig) has none; the prepared one's field
         // is empty.
         if (!heldNodeWrapper(isolate_, object).IsEmpty()) return true;
