@@ -238,11 +238,13 @@ pub const Asked = struct {
         return (if (box.isChildless()) null else try self.nearest(leaf.box, beyond)) orelse self.beside(leaf.box, beyond.x);
     }
 
-    /// Before box `index`, which holds no text, or behind it: the nearer one to `x`.
+    /// Before box `index`, which holds no text, or behind it: the nearer one to `x`. A client's click is at
+    /// the very middle of an element, and that is before an image (Chrome and Firefox; middle.txt), and
+    /// behind a letter (Chrome).
     fn beside(self: Asked, index: Index, x: f64) ?TextPlace {
         if (!isShown(self.tree.get(index))) return null;
         const rect = self.rectOf(index);
-        const side: Side = if (x < rect.x + rect.width / 2) .start else .end;
+        const side: Side = if (x <= rect.x + rect.width / 2) .start else .end;
         return self.placeBeside(index, side, .{ .x = if (side == .start) rect.x else rect.x + rect.width, .y = rect.y, .height = rect.height });
     }
 

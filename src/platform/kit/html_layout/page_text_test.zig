@@ -234,7 +234,12 @@ test "a caret is beside an image and before a line break, and in what an inline 
     const third = (try f.rect(inline_block)).y;
     for ([_]struct { f64, f64, Found }{
         .{ 13, 10, .{ before, 1 } },
+        // The very middle of a letter is behind it, and of an image before it.
+        .{ 14.9, 10, .{ before, 1 } },
+        .{ 15, 10, .{ before, 2 } },
         .{ 30, 10, .{ image, 0 } },
+        .{ 40, 10, .{ image, 0 } },
+        .{ 40.1, 10, .{ image, 1 } },
         .{ 55, 10, .{ image, 1 } },
         .{ 72, 10, .{ behind, 1 } },
         .{ 200, 10, .{ behind, 2 } },
