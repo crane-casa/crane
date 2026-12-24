@@ -120,7 +120,7 @@ fn sweepLive(scope: *runtime.BrowserScope) void {
         if (getInternal(instance.*)) |internal| {
             if (internal.sheet) |record| {
                 internal.sheet = null;
-                style_block.releaseSweptSheet(instance.*, record, internal.sheet_document, internal.sheet_document_generation);
+                style_block.releaseSweptSheet(record, internal.sheet_document, internal.sheet_document_generation);
                 internal.sheet_document = null;
             }
             internal.deinit(instance.*);
@@ -312,7 +312,7 @@ fn sheetArrived(instance: *runtime.Instance, text: []const u8, url: []const u8, 
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
-    if (dom.style.engine.engineOf(document)) |style_engine| style_engine.addOwner(document, instance) catch {};
+    if (dom.style.engine.engineOf(document)) |style_engine| style_engine.addOwner(document, record) catch {};
 }
 
 fn removeSheet(instance: *runtime.Instance, internal: *InternalState) void {
@@ -320,7 +320,7 @@ fn removeSheet(instance: *runtime.Instance, internal: *InternalState) void {
     internal.sheet = null;
     if (internal.sheet_document) |document| {
         if (runtime.SlabAllocator.generationOf(document) == internal.sheet_document_generation) {
-            if (dom.style.engine.engineOf(document)) |style_engine| style_engine.removeOwner(document, instance);
+            if (dom.style.engine.engineOf(document)) |style_engine| style_engine.removeOwner(document, record);
         }
     }
     internal.sheet_document = null;
