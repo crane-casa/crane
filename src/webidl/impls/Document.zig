@@ -4062,8 +4062,16 @@ pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, wha
     }) catch error.AskGeneric;
 }
 
+/// `call_createEvent`, a direct member (codegen direct_members.zig). An Event itself is begun where its State is: its
+/// constructor's steps would be given an empty type to look up and to keep.
 pub fn direct_createEvent(document: *const NodeBase, interface: *@import("dom").CallText) error{AskGeneric}!*runtime.Instance {
-    return call_createEvent(@constCast(document.instance()), .initInterned(interface.bytes())) catch error.AskGeneric;
+    const instance = @constCast(document.instance());
+    if (legacyEventInterface(interface.bytes()) == .Event) {
+        const event = interfaces.Event.init(instance.ctx.allocator, instance.ctx) catch return error.AskGeneric;
+        @import("dom").event_construction.startUninitialized(interfaces.Event.State, interfaces.Event.State, instance.ctx, event);
+        return event;
+    }
+    return call_createEvent(instance, .initInterned(interface.bytes())) catch error.AskGeneric;
 }
 
 pub fn direct_createTextNode(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {

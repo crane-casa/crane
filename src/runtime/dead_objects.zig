@@ -35,9 +35,10 @@ const VTable = @import("instance.zig").VTable;
 
 /// The interfaces whose dead objects leave their storage with their realm.
 pub const interfaces = [_][]const u8{
-    "Event",           "CustomEvent", "MutationObserver", "ResizeObserver", "URL",
-    "AbortController", "AbortSignal", "Headers",          "Response",       "NodeList",
-    "HTMLCollection",  "TreeWalker",  "NodeIterator",     "Range",          "XPathResult",
+    "Event",           "CustomEvent",  "MutationObserver", "ResizeObserver", "URL",
+    "AbortController", "AbortSignal",  "Headers",          "Response",       "NodeList",
+    "HTMLCollection",  "TreeWalker",   "NodeIterator",     "Range",          "XPathResult",
+    "MouseEvent",      "PointerEvent", "MutationRecord",
 };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
@@ -63,7 +64,7 @@ pub fn placeOf(comptime name: []const u8, comptime State: type) u8 {
 ///
 /// What it saves is two lines of memory and 80 instructions for each that a page drops: the collection writes in the engine's
 /// record of the wrapper alone.
-pub const lone = [_][]const u8{ "Event", "CustomEvent", "URL", "TreeWalker", "NodeIterator", "Range", "XPathResult" };
+pub const lone = [_][]const u8{ "Event", "CustomEvent", "MouseEvent", "PointerEvent", "URL", "TreeWalker", "NodeIterator", "Range", "XPathResult" };
 
 pub fn isLone(comptime name: []const u8) bool {
     comptime {
@@ -140,7 +141,7 @@ pub const DeadObjects = struct {
             if (vtable.keeps_storage == 0) return null;
             if (collection != self.collection) {
                 self.collection = collection;
-                self.busy.giveBack();
+                self.busy.giveBackOld();
             }
             const objects = realm.dead_objects orelse self.create(allocator, realm) orelse return null;
             const place = vtable.keeps_storage - 1;

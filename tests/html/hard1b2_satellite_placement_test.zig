@@ -152,7 +152,7 @@ fn observerSlotAndStylePlacement() !void {
     const host_node = dom.instance_bridge.getNodeBase(host) orelse return error.NoHostNode;
     const child_node = dom.instance_bridge.getNodeBase(child) orelse return error.NoChildNode;
 
-    // Row 19: registered observer list head & registration entry are in the cage.
+    // Row 19: a registration is in the cage, the first of the list, which the rare data names, and any other.
     const reg_head = dom.node_rare_data.get(host_node.rare, .registered_observers) orelse return error.NoRegHead;
     try testing.expectEqual(Range.cage, rangeOf(heap, reg_head));
     var regs = host_node.registeredObservers();

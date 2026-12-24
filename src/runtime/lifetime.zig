@@ -126,6 +126,8 @@ pub const ReleaseStep = struct {
     goes_on: bool = false,
     /// Others of them wait for a later one.
     leaves_some: bool = false,
+    /// How many dead objects of other kinds still end after it, each of which may be the last to have a node that is as dead.
+    still_to_end: usize = 0,
 };
 
 // process-wide: dom.refcount's two functions, installed once while the process starts (refcount.install, from Document's and Node's installHooks) and the same for every Browser and thread; read-only after
