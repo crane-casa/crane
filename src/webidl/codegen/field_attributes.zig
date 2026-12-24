@@ -23,6 +23,7 @@ pub const entries = [_]Entry{
     .{ .definer = "AnimationEvent", .attributes = &.{"elapsedTime"} },
     .{ .definer = "CloseEvent", .attributes = &.{ "wasClean", "code" } },
     .{ .definer = "DOMMatrixReadOnly", .attributes = &.{ "m11", "m12", "m13", "m14", "m21", "m22", "m23", "m24", "m31", "m32", "m33", "m34", "m41", "m42", "m43", "m44", "is2D" } },
+    .{ .definer = "DOMPoint", .of = "DOMPointReadOnly", .attributes = &.{ "x", "y", "z", "w" } },
     .{ .definer = "DOMPointReadOnly", .attributes = &.{ "x", "y", "z", "w" } },
     .{ .definer = "DOMRect", .of = "DOMRectReadOnly", .attributes = &.{ "x", "y", "width", "height" } },
     .{ .definer = "DOMRectReadOnly", .attributes = &.{ "x", "y", "width", "height" } },

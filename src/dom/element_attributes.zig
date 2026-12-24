@@ -37,6 +37,7 @@ const CallText = @import("call_text.zig").CallText;
 const NameId = attribute_names.NameId;
 const ValueId = attribute_values.ValueId;
 const NodeBase = @import("node_base.zig").NodeBase;
+const Property = @import("css").properties.Property;
 
 /// The shared attribute blocks a parser's elements take theirs from
 /// (dom.element_data.SharingCache): its document's cache, which the parser
@@ -154,6 +155,7 @@ pub const Implementation = struct {
     clone_from: *const fn (copy: *runtime.Instance, node: *runtime.Instance) Error!void,
     style_write: *const fn (element: *runtime.Instance) ?StyleWrite,
     style_set: *const fn (write: *const StyleWrite, plain: bool) Error!void,
+    set_style_directly: *const fn (element: *runtime.Instance, property: Property, given: *const StyleGiven) error{ AskGeneric, OutOfMemory }!void,
 };
 
 /// Process-wide, written once at start-up (process_start.zig).
@@ -328,6 +330,19 @@ pub fn styleWrite(element: *runtime.Instance) ?StyleWrite {
 pub fn styleSet(write: *const StyleWrite, plain: bool) Error!void {
     const impl = implementation.get() orelse return error.InvalidStateError;
     return impl.style_set(write, plain);
+}
+
+/// What a script gives a CSS property attribute, `element.style.left = '10px'`: a text, or a Number whose text mostly need not be made.
+pub const StyleGiven = union(enum) { text: []const u8, number: f64 };
+
+/// A CSS property attribute's setter (CSSOM 6.6.2) for the inline style of `element`, an element, when what it does is no more than to
+/// write a value that is read at one look, or to take the property out: the declaration, and the style attribute's value left for its first
+/// reader. Nothing of that runs script or makes an object of the engine's, so its caller opens no bracket for it. error.AskGeneric with
+/// nothing done for any other text, for an element with reactions, and for one that an observer watches. Out of memory it ends as the
+/// generic setter does.
+pub fn setStyleDirectly(element: *runtime.Instance, property: Property, given: *const StyleGiven) error{ AskGeneric, OutOfMemory }!void {
+    if (implementation.read().*) |*impl| return impl.set_style_directly(element, property, given);
+    return error.AskGeneric;
 }
 
 /// "Remove an attribute by namespace and local name" of the static name `name` in no namespace, for a direct member: as

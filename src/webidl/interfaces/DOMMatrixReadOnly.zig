@@ -161,6 +161,10 @@ pub const DOMMatrixReadOnly = struct {
         };
     };
 
+    /// Its constructor's steps make an object and write it, no more: the binding runs them outside its
+    /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).
+    pub const constructs_plainly = true;
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,

@@ -25,6 +25,8 @@ const engine = @import("engine");
 const cookiestore = @import("cookiestore");
 const fetch = @import("fetch");
 const storage = @import("storage");
+const interfaces = @import("interfaces");
+const document_internals = @import("document_internals.zig");
 const origin_record = @import("origin_record.zig");
 const OriginRecord = origin_record.OriginRecord;
 
@@ -326,6 +328,15 @@ pub fn cookieJarOf(global: *runtime.Instance) ?*cookiestore.CookieJar {
 pub fn cookieUrlOf(global: *runtime.Instance) ?[]const u8 {
     if (of(global)) |settings| if (settings.cookie_url) |get| return get(global);
     return global.ctx.creationUrl() orelse global.ctx.documentUrl();
+}
+
+/// The API base URL of `realm`'s settings object (HTML 8.1.3.2), against which an API resolves an address that script gives it: a Window's
+/// is its document's base URL - its base element's, and for a document with no address of its own, `srcdoc`, its creator's - and a worker's
+/// its own URL. BORROWED, valid until script runs; null for none.
+pub fn apiBaseUrl(realm: runtime.Context) ?[]const u8 {
+    if (liveGlobalOf(realm)) |global| if (std.mem.eql(u8, global.vtable.name, "Window"))
+        if (interfaces.Window.get_document(global) catch null) |document| if (document_internals.documentBaseURL(document)) |base| if (base.len != 0) return base;
+    return realm.documentUrl();
 }
 
 /// `global`'s settings object as a request's client: what

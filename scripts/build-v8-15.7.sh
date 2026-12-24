@@ -1019,7 +1019,7 @@ cargo_toml_field() {
 }
 
 # The license expression's SPDX ids, one per line.
-license_ids() { printf '%s\n' "$1" | tr '()' '  ' | tr ' ' '\n' | grep -vE '^(AND|OR|WITH|)$' || true; }
+license_ids() { printf '%s\n' "$1" | tr '()' '  ' | tr ' ' '\n' | grep -vE '^(AND|OR|WITH)?$' || true; }
 
 # The "component" record of $1 ($2 how it is reached: linked, gn-source, gn-dep), on stdout, and its license
 # files appended to $3.
@@ -1076,7 +1076,8 @@ license_record() {
       if [ -z "$files" ]; then
         for f in LICENSE LICENSE.TXT LICENSE.txt src/LICENSE.TXT src/LICENSE COPYING; do [ -f "$dir/$f" ] && { files="$dir/$f"; break; }; done
       else
-        files=$(for f in $files; do case "$f" in //*) echo "${f#//}" ;; *) echo "$dir/$f" ;; esac; done | tr '\n' ' ')
+        # (Patterns in both parentheses: macOS's own bash, 3.2, ends $( at the first single one.)
+        files=$(for f in $files; do case "$f" in (//*) echo "${f#//}" ;; (*) echo "$dir/$f" ;; esac; done | tr '\n' ' ')
       fi
       [ -n "$license" ] || license="-" ;;
   esac

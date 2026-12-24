@@ -77,6 +77,8 @@ pub const Implementation = struct {
     /// with (0, 0). Instant: Crane lays nothing out, so no scrolling area
     /// bounds the position beyond its origin (as Window's scroll()).
     perform_scroll: ?*const fn (window: *runtime.Instance, x: f64, y: f64) void = null,
+    /// The scroll position of `window`'s viewport, what its scrollX and scrollY read: both in one step, for one who wants both.
+    scroll_position: ?*const fn (window: *runtime.Instance) [2]f64 = null,
     /// WindowLocalStorage.localStorage (HTML 12.2.3).
     local_storage: ?*const fn (window: *runtime.Instance) anyerror!*runtime.Instance = null,
     /// WindowSessionStorage.sessionStorage (HTML 12.2.2).
@@ -186,6 +188,13 @@ pub fn performScroll(window: *runtime.Instance, x: f64, y: f64) void {
     const impl = hooks.read().window orelse return;
     const perform = impl.perform_scroll orelse return;
     perform(window, x, y);
+}
+
+/// See Implementation.scroll_position. The origin with no Window installed.
+pub fn scrollPosition(window: *runtime.Instance) [2]f64 {
+    const impl = hooks.read().window orelse return .{ 0, 0 };
+    const read = impl.scroll_position orelse return .{ 0, 0 };
+    return read(window);
 }
 
 /// See Implementation.swap_current_event. With no Window installed nothing

@@ -15,7 +15,8 @@
 //! Neither callback runs script, so the list is the same from the first item to the last.
 //!
 //! A list whose getter answers for the whole of it (codegen direct_members.zig `Entry.whole`) gives its nodes in runs, and says where a
-//! node is; another is asked for one item after the other.
+//! node is; another is asked for one item after the other. A list of texts whose getter is a direct member - an element's classes - gives
+//! them all at once.
 //!
 //! The browsers: Blink gives both callbacks to NodeList alone, [V8EnableIterableToList] and [V8EnableIndexOf], and asks
 //! `item(i)` for each item (bind_gen/interface.py make_indexed_property_iterable_to_list_callback). Gecko's proxies hand any list with
@@ -31,6 +32,7 @@ const layout = @import("v8_layout.zig");
 const direct_members = @import("direct_members.zig");
 const world_members = @import("world_members.zig");
 const protocol_agents = @import("protocol_agents.zig");
+const webidl_conversions = @import("webidl_conversions.zig");
 
 const NodeBase = dom.NodeBase;
 
@@ -46,6 +48,37 @@ pub fn Items(comptime Interface: type, comptime held: bool) type {
         pub fn iterableToList(info: *const ffi.PropertyCallbackInfo) callconv(.c) void {
             const of: ?*anyopaque = if (comptime held) ffi.v8_PropertyCallbackInfo_HolderHeldInstance(info) else info.holderInstance();
             ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, @ptrCast(@alignCast(of))), null);
+        }
+    };
+}
+
+/// `iterable_to_list` of a list of texts, whose indexed getter `read` answers, a direct member of `Definer`'s: they are made Strings in the
+/// Array, all at once. No object is one of them.
+pub fn Texts(comptime Interface: type, comptime holder: direct_members.Holder, comptime Definer: type, comptime read: anytype) type {
+    return struct {
+        pub const index_of: ?ffi.IndexedPropertyIndexOfCallback = null;
+
+        /// More than an element has classes, but for one whose list V8 reads through the getter.
+        const most = 64;
+
+        pub fn iterableToList(info: *const ffi.PropertyCallbackInfo) callconv(.c) void {
+            const isolate = layout.isolateOfProperty(info);
+            var items: [most]ffi.ListItem = undefined;
+            if (textsOf(isolate, info, &items)) |given| {
+                if (ffi.v8_PropertyCallbackInfo_SetReturnList(info, given.ptr, given.len)) return protocol_agents.countReadPath(isolate, "direct_member_calls");
+            }
+            ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, listOf(holder, info)), null);
+        }
+
+        /// The list's texts, BORROWED from what it is of; null for one that has more, or a text with half a surrogate pair, or whose getter
+        /// is the generic callback's.
+        fn textsOf(isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo, items: *[most]ffi.ListItem) ?[]const ffi.ListItem {
+            const list = direct_members.holderState(Interface, holder, isolate, info, false) catch return null;
+            for (items, 0..) |*item, index| {
+                const text = (direct_members.askIndexed(.auto, Definer, read, list, @intCast(index)) catch return null) orelse return items[0..index];
+                item.* = webidl_conversions.textItem(text) orelse return null;
+            }
+            return null;
         }
     };
 }

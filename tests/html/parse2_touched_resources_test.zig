@@ -140,6 +140,26 @@ test "parse2 touched: a page with a var() is updated for a style that is another
     try helpers.onFreshThread(noUpdateForNothing);
 }
 
+fn sheetLoadEnds() !void {
+    const page = try Page.open();
+    defer page.close();
+    try page.run(
+        \\document.head.innerHTML = '<style>:root { --ink: rgb(1, 2, 3) } .named { color: var(--ink) }</style>';
+        \\document.body.innerHTML = '<p id=line>one</p>';
+    );
+    try page.settle();
+    // What the end of a sheet's load tells its document (html.style_sheet_loading `release`). The load of the sheet above ends
+    // before the first update on a machine that has time for it, and after it on one that has none.
+    resource_loading.fontEnvironmentChanged(documentOf(page));
+    const before = try updates(page);
+    try after(page, "line.textContent = 'text'");
+    try testing.expectEqual(before, try updates(page));
+}
+
+test "parse2 touched: the end of a sheet's load is nothing to a page that has no web font" {
+    try helpers.onFreshThread(sheetLoadEnds);
+}
+
 fn ofStates() !void {
     const page = try Page.open();
     defer page.close();

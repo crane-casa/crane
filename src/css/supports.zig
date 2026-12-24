@@ -43,8 +43,12 @@ pub fn supportsDeclaration(allocator: std.mem.Allocator, property: []const u8, v
 /// `supportsDeclaration` with no memory but `room`: most declarations need a few hundred bytes, which the caller has in its frame (GitHub
 /// #971). Null for one that needs more.
 pub fn supportsDeclarationIn(room: []align(16) u8, property: []const u8, value: []const u8) ?bool {
+    return declarationSupportedIn(room, property, value, false);
+}
+
+fn declarationSupportedIn(room: []align(16) u8, property: []const u8, value: []const u8, quirks: bool) ?bool {
     var given: Room = .{ .fixed = .init(room) };
-    const supported = declarationSupported(given.allocator(), property, value, false) catch return null;
+    const supported = declarationSupported(given.allocator(), property, value, quirks) catch return null;
     // What a parser made of a refusal on its way is not the declaration's answer.
     return if (given.short) null else supported;
 }
@@ -132,11 +136,29 @@ pub fn supportsCondition(allocator: std.mem.Allocator, condition_text: []const u
 /// on wpt.fyi 2358bd4835). CSS.supports() keeps supportsCondition, never
 /// quirks.
 pub fn supportsConditionInMode(allocator: std.mem.Allocator, condition_text: []const u8, quirks: bool, selector_check: ?SelectorCheck, namespaces: ?*const NamespaceMap) bool {
+    if (ofOneDeclaration(condition_text, quirks)) |supported| return supported;
     const evaluator: Evaluator = .{ .allocator = allocator, .selector_check = selector_check, .namespaces = namespaces, .quirks = quirks };
     if (evaluator.condition(condition_text) orelse false) return true;
     const wrapped = std.fmt.allocPrint(allocator, "({s})", .{condition_text}) catch return false;
     defer allocator.free(wrapped);
     return evaluator.condition(wrapped) orelse false;
+}
+
+/// `supportsConditionInMode` of a condition that is one plain declaration (rules.PlainDeclarations), in parentheses or not: what nearly every one is that a
+/// script asks. Its tokens are not made, and its parse has the call's own frame for memory (GitHub #971). Null for any other, and for a declaration that
+/// needs more.
+fn ofOneDeclaration(condition_text: []const u8, quirks: bool) ?bool {
+    var text = std.mem.trim(u8, condition_text, " \t\n\r\x0C");
+    if (text.len > 2 and text[0] == '(' and text[text.len - 1] == ')') text = text[1 .. text.len - 1];
+    var plain = rules.PlainDeclarations.of(text) orelse return null;
+    if (std.mem.indexOfScalar(u8, text, ';') != null) return null;
+    const declaration = plain.next() orelse return null;
+    return supportedInFrame(declaration.name, declaration.value, quirks);
+}
+
+noinline fn supportedInFrame(property: []const u8, value: []const u8, quirks: bool) ?bool {
+    var room: [1024]u8 align(16) = undefined;
+    return declarationSupportedIn(&room, property, value, quirks);
 }
 
 fn substitutionValid(allocator: std.mem.Allocator, value: []const u8) std.mem.Allocator.Error!bool {

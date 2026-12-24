@@ -568,6 +568,19 @@ pub const Compiled = struct {
     conditions: []const CompiledCondition,
     /// The parsed style queries, each with its own arena.
     style_queries: []*@import("if_function.zig").StyleQuery,
+    /// The custom properties that a style query names, in a feature or in a
+    /// value, by their names' hashes (custom_properties.nameHash); `every`
+    /// where one calls a custom function, whose body may read any.
+    asked: struct { names: []const u32 = &.{}, every: bool = false } = .{},
+
+    /// Whether another value of one of `names` may give a query another
+    /// answer (GitHub #1043; WebKit's RuleSet::
+    /// customPropertyNamesInStyleContainerQueries).
+    pub fn asksFor(self: *const Compiled, names: []const u32) bool {
+        if (self.asked.every) return true;
+        for (self.asked.names) |name| if (std.mem.indexOfScalar(u32, names, name) != null) return true;
+        return false;
+    }
 
     pub fn deinit(self: *Compiled) void {
         for (self.style_queries) |style_query| {
@@ -613,15 +626,41 @@ pub fn compile(allocator: Allocator, list: *const List) Allocator.Error!Compiled
     }
     const arena = builder.arena.allocator();
     const conditions = try arena.alloc(CompiledCondition, list.conditions.len);
+    var asked: std.ArrayList(u32) = .empty;
+    var every = false;
     for (list.conditions, conditions) |condition, *out| {
         out.* = .{ .name = condition.name, .needs = .{}, .query = null };
         if (condition.query.len == 0) continue;
         out.needs = try needsOf(allocator, condition.query);
+        const queries = builder.style_queries.items.len;
         out.query = try builder.parseQuery(condition.query, 0);
+        if (builder.style_queries.items.len != queries) try customNames(arena, condition.query, &asked, &every);
     }
     const style_queries = try arena.dupe(*@import("if_function.zig").StyleQuery, builder.style_queries.items);
     builder.style_queries.deinit(allocator);
-    return .{ .allocator = allocator, .arena = builder.arena, .conditions = conditions, .style_queries = style_queries };
+    // The arena is moved last: what it was asked for until here is in it.
+    const names = asked.items;
+    return .{ .allocator = allocator, .arena = builder.arena, .conditions = conditions, .style_queries = style_queries, .asked = .{ .names = names, .every = every } };
+}
+
+/// The custom property names in `text`, a <container-query> with a style() in it:
+/// no other part of one has such a name.
+fn customNames(arena: Allocator, text: []const u8, names: *std.ArrayList(u32), every: *bool) Allocator.Error!void {
+    var tokens = tokenizer.Tokenizer.init(text);
+    while (true) {
+        const token = tokens.next();
+        switch (token.token_type) {
+            .eof => return,
+            .ident => {
+                const name = try tokenizer.decode(arena, token.value);
+                if (std.mem.startsWith(u8, name, "--")) try names.append(arena, @import("custom_properties.zig").nameHash(name));
+            },
+            .function => if (substitution.isDashedFunctionName(token.value)) {
+                every.* = true;
+            },
+            else => {},
+        }
+    }
 }
 
 const Builder = struct {
