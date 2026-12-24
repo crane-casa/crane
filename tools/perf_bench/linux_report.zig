@@ -968,7 +968,7 @@ const mac_host: journal.Host = .{ .name = "mac", .os = "macOS 26.1 (25B78)", .ar
 const sha_a = "abababababababababababababababababababababababababababababababab";
 const sha_b = "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
 
-fn engine(name: EngineName, version: []const u8, sha: []const u8) journal.Engine {
+fn engineOf(name: EngineName, version: []const u8, sha: []const u8) journal.Engine {
     const crane = name.isCrane();
     return .{
         .name = name,
@@ -990,16 +990,23 @@ const Row = struct {
     version: []const u8 = "v",
     sha: []const u8 = sha_a,
     workload: []const u8 = "dom.a",
+    kind: journal.Kind = .timed,
     run: u32 = 0,
     ms: f64 = 10,
+    /// The row's samples; null for two of `ms`.
+    samples: ?[]const f64 = null,
+    ops: u64 = 1000,
     instr: ?u64 = 1_000_000,
     cycles: ?u64 = null,
     steady: u64 = 100,
+    /// The footprint when the test ends; null for the steady one.
+    end: ?u64 = null,
     peak: u64 = 120,
     processes: u32 = 1,
     time: []const u8 = "2026-12-10T18:00:00Z",
     host: journal.Host = linux_host,
     status: journal.Status = .ok,
+    own_tasks: ?bool = null,
 };
 
 fn rec(a: Allocator, r: Row) !journal.Record {
@@ -1008,19 +1015,20 @@ fn rec(a: Allocator, r: Row) !journal.Record {
         .round = r.round,
         .time = r.time,
         .host = r.host,
-        .engine = engine(r.name, r.version, r.sha),
+        .engine = engineOf(r.name, r.version, r.sha),
         .page = "workloads/x.html",
         .workload = r.workload,
-        .kind = .timed,
+        .kind = r.kind,
         .run = r.run,
         .status = r.status,
         .message = if (r.status == .ok) null else "the page gave no result in 600 s",
-        .ops = 1000,
-        .wall_ms = try a.dupe(f64, &.{ r.ms, r.ms }),
+        .ops = r.ops,
+        .own_tasks = r.own_tasks,
+        .wall_ms = if (r.samples) |s| try a.dupe(f64, s) else try a.dupe(f64, &.{ r.ms, r.ms }),
         .cpu_ms = r.ms,
         .instructions = r.instr,
         .cycles = r.cycles,
-        .memory = .{ .footprint_start = r.steady, .footprint_end = r.steady, .footprint_peak = r.peak, .resident_end = 0, .processes = r.processes, .footprint_settled = r.steady },
+        .memory = .{ .footprint_start = r.steady, .footprint_end = r.end orelse r.steady, .footprint_peak = @max(r.peak, r.end orelse 0), .resident_end = 0, .processes = r.processes, .footprint_settled = r.steady },
     };
 }
 
@@ -1455,49 +1463,11 @@ fn summaryOpen(body: []const u8, i: usize) bool {
     return s > d and (e == null or e.? < s);
 }
 
-/// A round 15L and 16L page: 16L's Crane beside 15L's console as its control, over rows built to
-/// test the lists - six wins, a regression, and one row each that a filter drops.
-fn changesRound(a: Allocator) !Model {
-    var recs: std.ArrayList(journal.Record) = .empty;
-    const Case = struct { []const u8, u64, u64 };
-    // Crane's and the control's instructions per run (two samples of 1000 ops each).
-    const cases = [_]Case{
-        .{ "dom.win-a", 20_000_000, 200_000_000 },
-        .{ "dom.win-b", 40_000_000, 200_000_000 },
-        .{ "dom.win-c", 60_000_000, 200_000_000 },
-        .{ "dom.win-d", 80_000_000, 200_000_000 },
-        .{ "dom.win-e", 100_000_000, 200_000_000 },
-        .{ "dom.win-f", 120_000_000, 200_000_000 },
-        .{ "dom.reg", 210_000_000, 200_000_000 },
-        // Under 1%.
-        .{ "dom.still", 201_000_000, 200_000_000 },
-        // Under the floor: the harness's own share would be too big.
-        .{ "dom.tiny", 1_000_000, 10_000_000 },
-    };
-    for ([_]u32{ 15, 16 }) |round| {
-        const time = if (round == 15) "2026-12-11T09:00:00Z" else "2026-12-12T09:00:00Z";
-        for (cases) |cs| for (0..3) |i| {
-            const run: u32 = @intCast(i);
-            const crane_v: []const u8 = if (round == 15) "1515aaaaaaa" else "1616aaaaaaa";
-            try recs.append(a, try rec(a, .{ .round = round, .name = .crane, .version = crane_v, .workload = cs[0], .run = run, .instr = if (round == 15) cs[2] else cs[1], .time = time }));
-            try recs.append(a, try rec(a, .{ .round = round, .name = .chrome, .version = "160.0.8195.19", .workload = cs[0], .run = run, .instr = 5_000_000, .time = time }));
-            if (round == 16) try recs.append(a, try rec(a, .{ .round = 16, .name = .crane_control, .version = "1515aaaaaaa", .sha = sha_b, .workload = cs[0], .run = run, .instr = cs[2], .time = time }));
-        };
-        // A row whose control spread 30% over its runs: noisy, dropped.
-        for (0..3) |i| {
-            const run: u32 = @intCast(i);
-            try recs.append(a, try rec(a, .{ .round = round, .name = .crane, .version = if (round == 15) "1515aaaaaaa" else "1616aaaaaaa", .workload = "dom.noisy", .run = run, .instr = 200_000_000, .time = time }));
-            if (round == 16) try recs.append(a, try rec(a, .{ .round = 16, .name = .crane_control, .version = "1515aaaaaaa", .sha = sha_b, .workload = "dom.noisy", .run = run, .instr = 300_000_000 + 90_000_000 * @as(u64, run), .time = time }));
-        }
-    }
-    return report.build(a, recs.items);
-}
-
 test "this round's biggest changes: Crane against the console beside it, the most first, five at most, the noisy, the tiny and the still left out" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const m = try changesRound(a);
+    const m = try changesRound(a, "1515aaaaaaa");
     const ch = try biggestChanges(a, &m, 16);
     try testing.expectEqual(@as(usize, changes_listed), ch.wins.len);
     try testing.expectEqualStrings("dom.win-a", ch.wins[0].workload);
@@ -1597,4 +1567,498 @@ test "a change as a reader reads it: many times less, a share less, a share more
         try out.writer.writeAll("|");
     }
     try testing.expectEqualStrings("317&times; less work|3.3&times; less work|&minus;7.4%|+21.4%|2.5&times; the work|", out.written());
+}
+// ---------------------------------------------------------------------------
+// The page in plain numbers (GitHub #1057), read as a reader reads it.
+
+/// The five browsers' made-up versions, in the page's order.
+const five = [_]struct { EngineName, []const u8 }{ .{ .crane, "d7333c983ce" }, .{ .chrome, "160.0.8195.19" }, .{ .firefox, "162.0" }, .{ .ladybird, "2026.50.0" }, .{ .lightpanda, "1.1.0" } };
+
+/// What one repeat of a test costs Crane: ms, instructions, cycles, and the
+/// bytes it holds when the test ends.
+const Cost = struct { []const u8, f64, u64, u64, u64 };
+
+const three = [_]Cost{
+    .{ "dom.a", 2000, 1_000_000_000, 400_000_000, 10_000_000 },
+    .{ "dom.b", 3000, 2_000_000_000, 800_000_000, 30_000_000 },
+    .{ "query.c", 9000, 7_000_000_000, 3_000_000_000, 500_000_000 },
+};
+
+/// One engine's rows of a round, a run of two repeats each: each test at
+/// `times` what it costs Crane.
+fn addEngine(a: Allocator, out: *std.ArrayList(journal.Record), round: u32, time: []const u8, browser: struct { EngineName, []const u8 }, times: u64, costs: []const Cost) !void {
+    const by: f64 = @floatFromInt(times);
+    for (costs) |c| try out.append(a, try rec(a, .{ .round = round, .time = time, .name = browser[0], .version = browser[1], .workload = c[0], .ms = c[1] * by, .instr = 2 * c[2] * times, .cycles = 2 * c[3] * times, .steady = c[4] * times, .peak = c[4] * times }));
+}
+
+/// A round of the five over `three`: Chrome costs two Cranes, Firefox three,
+/// Ladybird four and Lightpanda five, and Lightpanda does not finish the last
+/// test, the one that costs the most.
+fn fiveBrowsers(a: Allocator, round: u32, time: []const u8) !std.ArrayList(journal.Record) {
+    var out: std.ArrayList(journal.Record) = .empty;
+    for (five, 1..) |browser, times| try addEngine(a, &out, round, time, .{ browser[0], browser[1] }, times, if (browser[0] == .lightpanda) three[0..2] else &three);
+    try out.append(a, try rec(a, .{ .round = round, .time = time, .name = .lightpanda, .version = "1.1.0", .workload = "query.c", .status = .timeout, .samples = &.{}, .instr = null }));
+    return out;
+}
+
+/// The section of `page` with this id, tags and all.
+fn sectionOf(page: []const u8, comptime id: []const u8) ![]const u8 {
+    const at = std.mem.indexOf(u8, page, "<section id=\"" ++ id ++ "\"") orelse return error.NoSuchSection;
+    const end = std.mem.indexOfPos(u8, page, at, "</section>") orelse return error.NoSuchSection;
+    return page[at..end];
+}
+
+/// The panel of one measure in a section.
+fn panelOf(sec: []const u8, comptime key: []const u8) ![]const u8 {
+    const at = std.mem.indexOf(u8, sec, "data-m=\"" ++ key ++ "\"") orelse return error.NoSuchPanel;
+    const end = std.mem.indexOfPos(u8, sec, at + 1, "data-m=\"") orelse sec.len;
+    return sec[at + "data-m=\"x\">".len .. end];
+}
+
+/// What a reader reads of a fragment: its text without its styles and scripts,
+/// a tag as a space, its entities as what they stand for.
+fn textOf(a: Allocator, fragment: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    while (i < fragment.len) {
+        const rest = fragment[i..];
+        var said: []const u8 = rest[0..1];
+        if (rest[0] == '<') {
+            const end = if (std.mem.startsWith(u8, rest, "<style")) "</style>" else if (std.mem.startsWith(u8, rest, "<script")) "</script>" else ">";
+            i += (std.mem.indexOf(u8, rest, end) orelse rest.len - end.len) + end.len;
+            said = " ";
+        } else if (rest[0] == '&') {
+            const entities = [_][2][]const u8{ .{ "&amp;", "&" }, .{ "&lt;", "<" }, .{ "&gt;", ">" }, .{ "&quot;", "\"" }, .{ "&#39;", "'" }, .{ "&middot;", "·" }, .{ "&rsquo;", "’" }, .{ "&ndash;", "–" }, .{ "&times;", "×" }, .{ "&minus;", "−" }, .{ "&micro;", "µ" }, .{ "&ldquo;", "“" }, .{ "&rdquo;", "”" } };
+            const e = for (entities) |e| {
+                if (std.mem.startsWith(u8, rest, e[0])) break e;
+            } else return error.UnknownEntity;
+            i += e[0].len;
+            said = e[1];
+        } else i += 1;
+        const space = said.len == 1 and std.ascii.isWhitespace(said[0]);
+        if (!space) try out.appendSlice(a, said) else if (out.items.len > 0 and out.items[out.items.len - 1] != ' ') try out.append(a, ' ');
+    }
+    return out.items;
+}
+
+fn expectSays(text: []const u8, expected: []const u8) !void {
+    if (has(text, expected)) return;
+    std.debug.print("not said: {s}\nin: {s}\n", .{ expected, text[0..@min(text.len, 1500)] });
+    return error.NotSaid;
+}
+
+/// The content of the head's tag that starts with `tag`.
+fn metaOf(a: Allocator, page: []const u8, comptime tag: []const u8) ![]const u8 {
+    const at = (std.mem.indexOf(u8, page, "<meta " ++ tag ++ " content=\"") orelse return error.NoSuchTag) + ("<meta " ++ tag ++ " content=\"").len;
+    return textOf(a, page[at .. std.mem.indexOfScalarPos(u8, page, at, '"') orelse return error.NoSuchTag]);
+}
+
+test "the performance page leads with four charts in plain numbers: one repeat of each test that all five browsers finished, added up, and the memory of the page in the middle" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    const leads = try textOf(a, try sectionOf(page, "headline"));
+    // query.c, which Lightpanda did not finish, is in no sum: it would be the largest part of each.
+    try expectSays(leads, "Wall time to run 2 tests once Crane 5.00 s Chrome 10.00 s Firefox 15.00 s Ladybird 20.00 s Lightpanda 25.00 s");
+    try expectSays(leads, "Memory used by a typical page, the middle one of 2 Crane 20.0 MB Chrome 40.0 MB Firefox 60.0 MB Ladybird 80.0 MB Lightpanda 100 MB");
+    try expectSays(leads, "Instructions to run 2 tests once Crane 3.00 billion Chrome 6.00 billion Firefox 9.00 billion Ladybird 12.0 billion Lightpanda 15.0 billion");
+    try expectSays(leads, "CPU cycles to run 2 tests once Crane 1.20 billion Chrome 2.40 billion Firefox 3.60 billion Ladybird 4.80 billion Lightpanda 6.00 billion");
+    // By kind of work: the same rule within a kind; a kind without a finished test is not there.
+    const kinds_t = try textOf(a, try panelOf(try sectionOf(page, "kinds"), "t"));
+    try expectSays(kinds_t, "Changing the page 2 tests Crane 5.00 s Chrome 10.00 s Firefox 15.00 s Ladybird 20.00 s Lightpanda 25.00 s");
+    try testing.expect(!has(kinds_t, "Finding elements"));
+}
+
+test "a test's figure is its median repeat in its median run, a count is over that run's own repeats, and memory is read when the test ends" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs: std.ArrayList(journal.Record) = .empty;
+    const runs = [_]struct { []const f64, u64, u64 }{
+        .{ &.{ 1000, 100_000, 9000 }, 6_000_000_000, 40_000_000 },
+        .{ &.{ 11_000, 11_000, 11_000, 11_000 }, 12_000_000_000, 50_000_000 },
+        .{ &.{50_000}, 10_000_000_000, 90_000_000 },
+    };
+    for (runs, 0..) |r, i| for ([_]EngineName{ .crane, .chrome }) |name| {
+        try recs.append(a, try rec(a, .{ .round = 26, .name = name, .run = @intCast(i), .samples = r[0], .instr = r[1], .cycles = r[1] / 2, .steady = 20_000_000, .end = r[2] }));
+    };
+    const m = try report.build(a, recs.items);
+    const leads = try textOf(a, try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "headline"));
+    // The runs' medians are 9, 11 and 50 s; their instructions a repeat 2, 3 and 10 billion.
+    try expectSays(leads, "Wall time to run 1 test once Crane 11.00 s Chrome 11.00 s");
+    try expectSays(leads, "Instructions to run 1 test once Crane 3.00 billion Chrome 3.00 billion");
+    try expectSays(leads, "CPU cycles to run 1 test once Crane 1.50 billion");
+    // Not the 20 MB that are left once the page is idle.
+    try expectSays(leads, "the middle one of 1 Crane 50.0 MB");
+}
+
+test "no percentage and no ratio of Crane to a browser on the page, in its head or its tooltips" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs = try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z");
+    try addEngine(a, &recs, 26, "2026-12-23T18:50:00Z", .{ .crane_control, "6d1c8ba7b60" }, 7, &three);
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    const body = std.mem.indexOf(u8, page, "<body>") orelse return error.NoBody;
+    const text = try textOf(a, page[body..]);
+    for ([_][]const u8{ "%", "×", " times less", " times more", "a share of", "a multiple of" }) |ratio| if (has(text, ratio)) {
+        std.debug.print("the page says \"{s}\"\n", .{ratio});
+        return error.ARatio;
+    };
+    // The head's texts and each bar's tooltip.
+    var at: usize = 0;
+    for ([_][]const u8{ " content=\"", " data-tip=\"" }) |attribute| {
+        at = 0;
+        while (std.mem.indexOfPos(u8, page, at, attribute)) |i| {
+            const start = i + attribute.len;
+            at = std.mem.indexOfScalarPos(u8, page, start, '"') orelse page.len;
+            if (has(page[start..at], "%") or has(page[start..at], "&times;")) return error.ARatio;
+        }
+    }
+    try testing.expect(at > 0);
+}
+
+test "the page's head says what the first two charts say, and names and tells the picture, its address with its hash" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    const out = try render(a, .{ .linux = &m }, .{});
+    const page = out.index_html;
+    try testing.expect(has(page, "<title>Crane performance: round 26L</title>"));
+    const time = "Crane 5.00 s, Chrome 10.00 s, Firefox 15.00 s, Ladybird 20.00 s, Lightpanda 25.00 s";
+    const memory = "Crane 20 MB, Chrome 40 MB, Firefox 60 MB, Ladybird 80 MB, Lightpanda 100 MB";
+    const description = "Crane beside Chrome, Firefox, Ladybird and Lightpanda in plain numbers. 2 tests take " ++ time ++ ". A typical page takes " ++ memory ++ ". Round 26L, on Linux; lower is better.";
+    try testing.expectEqualStrings(description, try metaOf(a, page, "name=\"description\""));
+    try testing.expectEqualStrings(description, try metaOf(a, page, "property=\"og:description\""));
+    try testing.expectEqualStrings(description, try metaOf(a, page, "name=\"twitter:description\""));
+    const picture = "Two bar charts. Wall time of 2 tests: " ++ time ++ ". Memory of a typical page: " ++ memory ++ ".";
+    try testing.expectEqualStrings(picture, try metaOf(a, page, "property=\"og:image:alt\""));
+    try testing.expectEqualStrings(picture, try metaOf(a, page, "name=\"twitter:image:alt\""));
+    const address = try metaOf(a, page, "property=\"og:image\"");
+    try testing.expect(std.mem.startsWith(u8, address, "https://crane-casa.github.io/crane/performance/card.png?v="));
+    try testing.expectEqualStrings(address, try metaOf(a, page, "name=\"twitter:image\""));
+    // Another picture, another address: a site that keeps the old one asks for the new.
+    const other = try report.build(a, (try fiveBrowsers(a, 27, "2026-12-24T18:50:00Z")).items);
+    try testing.expect(!std.mem.eql(u8, address, try metaOf(a, (try render(a, .{ .linux = &other }, .{})).index_html, "property=\"og:image\"")));
+}
+
+test "the switch: a radio input for each measure, the first one checked, and a panel for each of them in every section it is over" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    var values: std.ArrayList([]const u8) = .empty;
+    var at: usize = 0;
+    const input = "<input type=\"radio\" name=\"measure\" value=\"";
+    while (std.mem.indexOfPos(u8, page, at, input)) |i| {
+        at = i + input.len;
+        try values.append(a, page[at..][0..1]);
+    }
+    try testing.expectEqual(@as(usize, 4), values.items.len);
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, page, " checked>"));
+    for (values.items) |v| {
+        const has_panel = try std.fmt.allocPrint(a, "<div class=\"panel\" data-m=\"{s}\">", .{v});
+        inline for (.{ "kinds", "progress", "behind", "round" }) |id| try testing.expectEqual(@as(usize, 1), std.mem.count(u8, try sectionOf(page, id), has_panel));
+        // The rule that shows the panels of the checked one.
+        try testing.expect(has(page, try std.fmt.allocPrint(a, ".by-measure:has([value=\"{s}\"]:checked) [data-m=\"{s}\"]", .{ v, v })));
+    }
+}
+
+/// A series over one test: a round's number, the time its rows ended, and what
+/// one repeat took Crane, in ms. Chrome takes 3,600 ms and Firefox 2,700.
+fn seriesOf(a: Allocator, rounds: []const struct { u32, []const u8, f64 }) !std.ArrayList(journal.Record) {
+    var out: std.ArrayList(journal.Record) = .empty;
+    for (rounds) |r| for ([_]struct { EngineName, []const u8, f64 }{ .{ .crane, "d7333c983ce", r[2] }, .{ .chrome, "160.0.8195.19", 3600 }, .{ .firefox, "162.0", 2700 } }) |e| {
+        const ms = e[2];
+        const count: u64 = @intFromFloat(ms * 1e7);
+        try out.append(a, try rec(a, .{ .round = r[0], .time = r[1], .name = e[0], .version = e[1], .ms = ms, .instr = 2 * count, .cycles = count, .steady = 30_000_000, .peak = 30_000_000 }));
+    };
+    return out;
+}
+
+const december = [_]struct { u32, []const u8, f64 }{
+    .{ 14, "2026-12-10T18:00:00Z", 20_690 }, .{ 15, "2026-12-12T10:00:00Z", 4180 }, .{ 16, "2026-12-13T10:00:00Z", 4200 }, .{ 17, "2026-12-14T10:00:00Z", 4250 },
+    // Two rounds in a day: the later one is the day's.
+    .{ 18, "2026-12-15T10:00:00Z", 4900 },   .{ 19, "2026-12-15T15:00:00Z", 4240 }, .{ 20, "2026-12-16T10:00:00Z", 4220 }, .{ 21, "2026-12-17T10:00:00Z", 4210 },
+    .{ 22, "2026-12-18T10:00:00Z", 4720 },   .{ 23, "2026-12-19T10:00:00Z", 4300 }, .{ 24, "2026-12-20T10:00:00Z", 3960 }, .{ 25, "2026-12-21T10:00:00Z", 3810 },
+    // The 23rd still, 8:10 PM ET: the next day only in UTC.
+    .{ 26, "2026-12-24T01:10:00Z", 1620 },
+};
+
+test "Crane day by day: the last twelve days at most, a day's last round, a blank slot for a day without one, the browsers' latest values across, and where the series began" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs = try seriesOf(a, &december);
+    // A test that came with the last round is not one that every round has had.
+    try addEngine(a, &recs, 26, "2026-12-24T01:10:00Z", .{ .crane, "d7333c983ce" }, 1, three[2..]);
+    const m = try report.build(a, recs.items);
+    const progress = try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "progress");
+    const time = try panelOf(progress, "t");
+    try expectSays(try textOf(a, time), "Seconds to run the one test that every round has had. On December 10 it was 20.69. Chrome 3.60 Firefox 2.70 4.18 4.20 4.25 4.24 4.22 4.21 4.72 4.30 3.96 3.81 1.62 12 13 14 15 16 17 18 19 20 21 22 23 December 2026");
+    try testing.expectEqual(@as(usize, 11), std.mem.count(u8, time, "class=\"stick\""));
+    try testing.expectEqual(@as(usize, 1), std.mem.count(u8, time, "<li class=\"col none\"></li>"));
+    try testing.expect(has(time, "<li class=\"none\">22</li>"));
+    try testing.expect(has(time, "data-tip=\"December 15, round 19L|4.24 s\""));
+    try testing.expect(has(time, "data-tip=\"December 23, round 26L|1.62 s\""));
+    try testing.expect(!has(time, "18L"));
+    // The first round's memory is no higher than the chart: nothing to say of it.
+    try expectSays(try textOf(a, try panelOf(progress, "m")), "Megabytes of a typical page, over the one page that every round has had. Chrome 30.0 Firefox 30.0 30.0");
+    try expectSays(try textOf(a, try panelOf(progress, "i")), "Billions of instructions for the one test that every round has had. On December 10 it was 206.9. Chrome 36.0 Firefox 27.0 41.8 42.0");
+    // Every round, the newest first.
+    try expectSays(try textOf(a, progress), "Every round in numbers Round Date Wall time, s Memory, MB Instructions, billion CPU cycles, billion 26L 2026-12-23 1.62 30.0 16.2 8.1 25L 2026-12-21 3.81");
+    try expectSays(try textOf(a, progress), "18L 2026-12-15 4.90 30.0 49.0 24.5");
+    try expectSays(try textOf(a, progress), "14L 2026-12-10 20.69 30.0 206.9 103.5");
+
+    // One more day: the chart moves on, by the calendar.
+    try recs.appendSlice(a, (try seriesOf(a, &.{.{ 27, "2026-12-24T10:00:00Z", 1500 }})).items);
+    const next = try report.build(a, recs.items);
+    const moved = try panelOf(try sectionOf((try render(a, .{ .linux = &next }, .{})).index_html, "progress"), "t");
+    try expectSays(try textOf(a, moved), "4.20 4.25 4.24 4.22 4.21 4.72 4.30 3.96 3.81 1.62 1.50 13 14 15 16 17 18 19 20 21 22 23 24 December 2026");
+    try testing.expect(!has(moved, "round 15L"));
+}
+
+test "a round that timed only Crane: each browser's figures stand from the last round that timed it, and the page says when that was" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs = try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z");
+    // The next day's round: Crane alone, in half the time.
+    const faster = [_]Cost{ .{ "dom.a", 1000, 500_000_000, 200_000_000, 10_000_000 }, .{ "dom.b", 1500, 1_000_000_000, 400_000_000, 30_000_000 }, .{ "query.c", 4500, 3_500_000_000, 1_500_000_000, 500_000_000 } };
+    try addEngine(a, &recs, 27, "2026-12-24T10:00:00Z", .{ .crane, "0123456789a" }, 1, &faster);
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    try testing.expect(has(page, "<title>Crane performance: round 27L</title>"));
+    try expectSays(try textOf(a, try sectionOf(page, "headline")), "Wall time to run 2 tests once Crane 2.50 s Chrome 10.00 s Firefox 15.00 s Ladybird 20.00 s Lightpanda 25.00 s");
+    try expectSays(try textOf(a, try panelOf(try sectionOf(page, "progress"), "t")), "Chrome 28.00 Firefox 42.00 14.00 7.00 23 24 December 2026");
+    try expectSays(try textOf(a, try sectionOf(page, "method")), "Crane is measured in every round, another browser when it or the tests changed: Chrome, Firefox, Ladybird and Lightpanda last on December 23, 2026.");
+    try expectSays(try textOf(a, try sectionOf(page, "method")), "Lightpanda : query.c timed out");
+    // A round that timed them all has nothing to say of that.
+    const all = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    const method = try textOf(a, try sectionOf((try render(a, .{ .linux = &all }, .{})).index_html, "method"));
+    try testing.expect(!has(method, "last on"));
+    try expectSays(method, "add up the tests that all five browsers finished.");
+}
+
+test "every test: a row of one call's numbers in one unit, and in words why a browser has none; a test that only Crane ran counts nowhere else" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs = try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z");
+    // The tools of Crane's own MCP server: no other browser has them.
+    try recs.append(a, try rec(a, .{ .round = 26, .name = .crane, .version = "d7333c983ce", .workload = "a11y.snapshot-docs", .ms = 7, .ops = 2, .instr = 80_000_000, .steady = 90_000_000, .peak = 90_000_000 }));
+    for (five[1..]) |b| try recs.append(a, try rec(a, .{ .round = 26, .name = b[0], .version = b[1], .workload = "a11y.snapshot-docs", .status = .unsupported, .samples = &.{}, .instr = null }));
+    // One that every browser finished but Crane.
+    for (five, 1..) |b, times| try recs.append(a, try rec(a, .{ .round = 26, .name = b[0], .version = b[1], .workload = "url.reflect", .status = if (b[0] == .crane) .crash else .ok, .ms = @floatFromInt(times), .ops = 1000 }));
+    // One that is over in Crane before its page's clock moves.
+    for (five, 0..) |b, times| try recs.append(a, try rec(a, .{ .round = 26, .name = b[0], .version = b[1], .workload = "dom.quick", .ms = @floatFromInt(times), .ops = 1000 }));
+    const m = try report.build(a, recs.items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    const every = try sectionOf(page, "round");
+    const time = try textOf(a, try panelOf(every, "t"));
+    // A thousand calls a repeat. The tests that all finished come first, then by what is missing.
+    try expectSays(time, "Test Unit Crane Chrome Firefox Ladybird Lightpanda dom.a ms 2.0 4.0 6.0 8.0 10.0 dom.b ms 3.0 6.0 9.0 12.0 15.0 dom.quick ns too short 1,000 2,000 3,000 4,000 query.c ms 9.0 18.0 27.0 36.0 timed out url.reflect ns crashed 2,000 3,000 4,000 5,000 a11y.snapshot-docs µs 3,500 not run not run not run not run");
+    try testing.expect(has(try panelOf(every, "t"), "<td class=\"v us\" style=\"--v:1.000\">3,500</td>"));
+    try expectSays(try textOf(a, try panelOf(every, "i")), "dom.a 1,000,000 2,000,000 3,000,000 4,000,000 5,000,000");
+    // In no sum and in no comparison.
+    try expectSays(try textOf(a, try sectionOf(page, "headline")), "Wall time to run 2 tests once Crane 5.00 s");
+    try expectSays(try textOf(a, try panelOf(try sectionOf(page, "behind"), "t")), "Where Crane is slower than Chrome None of 3 tests.");
+    const left = try textOf(a, try sectionOf(page, "method"));
+    try expectSays(left, "Tests that a browser did not finish Crane : url.reflect crashed Chrome : a11y.snapshot-docs not run");
+    try expectSays(left, "Lightpanda : a11y.snapshot-docs not run, query.c timed out");
+}
+
+test "where Crane is behind Chrome: the eight widest gaps, the widest first, one call's numbers in one unit for both, a test's plain words over its name" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs: std.ArrayList(journal.Record) = .empty;
+    // Ten tests behind by 11, 10, ... 2 times, one as fast, one ahead.
+    const names = [_][]const u8{ "signals.any", "dom.g10", "dom.g9", "dom.g8", "dom.g7", "dom.g6", "dom.g5", "dom.g4", "dom.g3", "dom.g2", "dom.even", "dom.ahead" };
+    for (names, 0..) |name, i| {
+        const crane: f64 = switch (i) {
+            10 => 0.2,
+            11 => 0.1,
+            else => 0.2 * @as(f64, @floatFromInt(11 - i)),
+        };
+        try recs.append(a, try rec(a, .{ .round = 26, .name = .crane, .version = "d7333c983ce", .workload = name, .ms = crane }));
+        try recs.append(a, try rec(a, .{ .round = 26, .name = .chrome, .version = "160.0.8195.19", .workload = name, .ms = 0.2 }));
+    }
+    const m = try report.build(a, recs.items);
+    const behind = try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "behind");
+    const time = try panelOf(behind, "t");
+    try expectSays(try textOf(a, time), "Where Crane is slower than Chrome 10 of 12 tests. The eight widest gaps, each for one call. AbortSignal.any() of two signals signals.any Crane 2,200 ns Chrome 200 ns dom.g10 Crane 2,000 ns Chrome 200 ns dom.g9 Crane 1,800 ns");
+    try testing.expectEqual(@as(usize, 8), std.mem.count(u8, time, "<figure class=\"pair\">"));
+    try testing.expect(has(time, "dom.g4"));
+    try testing.expect(!has(time, "dom.g3"));
+    // As many instructions and as much memory in both.
+    try expectSays(try textOf(a, try panelOf(behind, "i")), "Where Crane runs more instructions than Chrome None of 12 tests.");
+    try expectSays(try textOf(a, try panelOf(behind, "m")), "Where Crane uses more memory than Chrome None of 12 tests.");
+}
+
+test "what changed since the build before: one call's instructions before and now, four each way, and a round's name only for the build that round timed" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try changesRound(a, "1515aaaaaaa");
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    const changed = try textOf(a, try sectionOf(page, "this-round"));
+    try expectSays(changed, "What changed since round 15L Instructions of one call, both builds measured side by side. Biggest wins dom.win-a 15L 100,000 Now 10,000 dom.win-b 15L 100,000 Now 20,000 dom.win-c 15L 100,000 Now 30,000 dom.win-d 15L 100,000 Now 40,000 Biggest losses dom.reg 15L 100,000 Now 105,000");
+    // A build between the two rounds ran beside it: its numbers are not round 15L's.
+    const other = try changesRound(a, "0123456789a");
+    const between = try textOf(a, try sectionOf((try render(a, .{ .linux = &other }, .{})).index_html, "this-round"));
+    try expectSays(between, "What changed since the build before Instructions of one call. Build 0123456789a was measured side by side with this one. Biggest wins dom.win-a Before 100,000 Now 10,000");
+    try testing.expect(!has(between, "15L"));
+    // A copy of the same build beside it, or none: nothing changed that it could show.
+    const copy = try report.build(a, try round14L(a));
+    try testing.expect(!has((try render(a, .{ .linux = &copy }, .{})).index_html, "id=\"this-round\""));
+}
+
+test "Safari's latest week in plain numbers beside that day's Crane, over the tests both finished" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const linux = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    var recs: std.ArrayList(journal.Record) = .empty;
+    for ([_]struct { u32, []const u8, u64 }{ .{ 1, "2026-12-13T10:00:00Z", 1 }, .{ 2, "2026-12-20T10:00:00Z", 2 } }) |week| for ([_]struct { EngineName, []const u8, u64 }{ .{ .crane, "83955295f67", 1 }, .{ .safari, "27.2", 3 } }) |e| {
+        for (three) |c| {
+            // Safari does not finish the last test.
+            if (e[0] == .safari and std.mem.eql(u8, c[0], "query.c")) continue;
+            const times = week[2] * e[2];
+            try recs.append(a, try rec(a, .{ .round = week[0], .time = week[1], .host = mac_host, .name = e[0], .version = e[1], .workload = c[0], .ms = c[1] * @as(f64, @floatFromInt(times)), .instr = 2 * c[2] * times, .cycles = 2 * c[3] * times, .steady = c[4] * times, .peak = c[4] * times }));
+        }
+    };
+    const safari = try report.build(a, recs.items);
+    const text = try textOf(a, try sectionOf((try render(a, .{ .linux = &linux, .safari = &safari }, .{})).index_html, "safari"));
+    try expectSays(text, "Safari runs only on macOS, so it is measured on a Mac once a week: December 20, 2026, Safari 27.2 beside that day’s Crane ( 83955295f67 ) on an Apple M4 Pro.");
+    try expectSays(text, "Wall time 2 tests Crane 10.00 s Safari 30.00 s Memory used middle of 2 pages Crane 40.0 MB Safari 120 MB Instructions 2 tests Crane 6.00 billion Safari 18.0 billion CPU cycles 2 tests Crane 2.40 billion Safari 7.20 billion");
+}
+
+test "the way of measuring changed between two days of the chart: the page says that this day's step is not all Crane's" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var recs = try seriesOf(a, &december);
+    const after = try seriesOf(a, &.{.{ 27, "2026-12-24T10:00:00Z", 1500 }});
+    for (after.items) |*r| r.own_tasks = true;
+    try recs.appendSlice(a, after.items);
+    const m = try report.build(a, recs.items);
+    const progress = try sectionOf((try render(a, .{ .linux = &m }, .{})).index_html, "progress");
+    inline for (.{ "t", "m", "i", "c" }) |key| try expectSays(try textOf(a, try panelOf(progress, key)), "On December 24 the way of measuring changed, so that day’s step is not all Crane’s.");
+    try expectSays(try textOf(a, progress), "From round 27L on, each repeat of a test is counted with its own clean-up");
+    // A series that has it throughout, or not at all, has no such step.
+    const before = try report.build(a, (try seriesOf(a, &december)).items);
+    try testing.expect(!has((try render(a, .{ .linux = &before }, .{})).index_html, "way of measuring"));
+}
+
+test "the sections in their order, and how it is measured: the runs in words, the machine by its processor and never by its name or a path on it" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const linux = try changesRound(a, "1515aaaaaaa");
+    var week: std.ArrayList(journal.Record) = .empty;
+    for ([_]EngineName{ .crane, .safari }) |e| try week.append(a, try rec(a, .{ .round = 1, .name = e, .host = mac_host }));
+    const safari = try report.build(a, week.items);
+    const page = (try render(a, .{ .linux = &linux, .safari = &safari }, .{})).index_html;
+    var last: usize = 0;
+    inline for (.{ "headline", "kinds", "progress", "behind", "round", "this-round", "safari", "method" }) |id| {
+        const at = std.mem.indexOf(u8, page, "<section id=\"" ++ id ++ "\"") orelse return error.NoSuchSection;
+        try testing.expect(at > last);
+        last = at;
+    }
+    const method = try textOf(a, try sectionOf(page, "method"));
+    try expectSays(method, "Each browser runs every test three times on one idle machine: AMD RYZEN AI MAX+ 395 w/ Radeon 8060S, 32 cores, Ubuntu 26.04.1 LTS (Linux 7.0.0-44-generic). A bar shows the middle run.");
+    try expectSays(method, "add up the tests that both browsers finished.");
+    try expectSays(method, "Chrome runs with --no-sandbox , because the machine lets no other program make the namespaces that its sandbox needs.");
+    // Behind the last summary, what each engine is and how it was started.
+    try expectSays(method, "Chrome 160.0.8195.19 stable --headless=new --no-sandbox");
+    for ([_][]const u8{ "srvq", "/b/x", "/home/" }) |private| try testing.expect(!has(page, private));
+}
+
+test "the page's own sentences are few and short: one line over each chart, no text that stands for a number" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    const page = (try render(a, .{ .linux = &m }, .{})).index_html;
+    var captions: usize = 0;
+    var at: usize = 0;
+    while (std.mem.indexOfPos(u8, page, at, "<p class=\"cap\">")) |i| {
+        at = std.mem.indexOfPos(u8, page, i, "</p>") orelse page.len;
+        const words_said = std.mem.count(u8, try textOf(a, page[i..at]), " ") + 1;
+        if (words_said > 35) {
+            std.debug.print("{d} words: {s}\n", .{ words_said, page[i..at] });
+            return error.TooLong;
+        }
+        captions += 1;
+    }
+    // One in each panel of the four sections, one under the rounds and one under the method.
+    try testing.expectEqual(@as(usize, 4 * 4 + 2), captions);
+    try testing.expect(!has(page, "<details open"));
+}
+
+test "the picture is the first two charts: five bars each, as long as their numbers, Crane's in blue" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const m = try report.build(a, (try fiveBrowsers(a, 26, "2026-12-23T18:50:00Z")).items);
+    const png = @import("site_card").png;
+    var img = try png.decode(a, (try render(a, .{ .linux = &m }, .{})).card_png);
+    defer img.deinit(a);
+    try testing.expectEqual(@as(u32, 1200), img.width);
+    try testing.expectEqual(@as(u32, 630), img.height);
+    const blue = [3]u8{ 0x2a, 0x78, 0xd6 };
+    const grey = [3]u8{ 0x92, 0x9a, 0xa3 };
+    // Both charts begin 134 px in; the longest bar is 232 px, and Crane's is a fifth of it.
+    for ([_]u32{ 80 + 134, 630 + 134 }) |x| for (0..5) |i| {
+        const y: u32 = @intCast(252 + 54 * i + 20);
+        const long: u32 = @intCast(232 * (i + 1) / 5);
+        const color = if (i == 0) blue else grey;
+        try testing.expectEqualSlices(u8, &color, img.at(x + 3, y));
+        try testing.expectEqualSlices(u8, &color, img.at(x + long - 3, y));
+        try testing.expectEqualSlices(u8, &.{ 0xff, 0xff, 0xff }, img.at(x + long + 4, y));
+    };
+}
+
+/// A round 15L and 16L page: 16L's Crane beside the build `control`, over rows built to test the
+/// lists - six wins, a loss, and one row each that a filter drops.
+fn changesRound(a: Allocator, control: []const u8) !Model {
+    var recs: std.ArrayList(journal.Record) = .empty;
+    const Case = struct { []const u8, u64, u64 };
+    // Crane's and the control's instructions per run (two samples of 1000 ops each).
+    const cases = [_]Case{
+        .{ "dom.win-a", 20_000_000, 200_000_000 },
+        .{ "dom.win-b", 40_000_000, 200_000_000 },
+        .{ "dom.win-c", 60_000_000, 200_000_000 },
+        .{ "dom.win-d", 80_000_000, 200_000_000 },
+        .{ "dom.win-e", 100_000_000, 200_000_000 },
+        .{ "dom.win-f", 120_000_000, 200_000_000 },
+        .{ "dom.reg", 210_000_000, 200_000_000 },
+        // Under 1%.
+        .{ "dom.still", 201_000_000, 200_000_000 },
+        // Under the floor: the harness's own share would be too big.
+        .{ "dom.tiny", 1_000_000, 10_000_000 },
+    };
+    for ([_]u32{ 15, 16 }) |round| {
+        const time = if (round == 15) "2026-12-11T09:00:00Z" else "2026-12-12T09:00:00Z";
+        const crane_v: []const u8 = if (round == 15) "1515aaaaaaa" else "1616aaaaaaa";
+        for (cases) |cs| for (0..3) |i| {
+            const run: u32 = @intCast(i);
+            try recs.append(a, try rec(a, .{ .round = round, .name = .crane, .version = crane_v, .workload = cs[0], .run = run, .instr = if (round == 15) cs[2] else cs[1], .time = time }));
+            try recs.append(a, try rec(a, .{ .round = round, .name = .chrome, .version = "160.0.8195.19", .workload = cs[0], .run = run, .instr = 5_000_000, .time = time }));
+            if (round == 16) try recs.append(a, try rec(a, .{ .round = 16, .name = .crane_control, .version = control, .sha = sha_b, .workload = cs[0], .run = run, .instr = cs[2], .time = time }));
+        };
+        // A row whose control spread 30% over its runs: noisy, dropped.
+        for (0..3) |i| {
+            const run: u32 = @intCast(i);
+            try recs.append(a, try rec(a, .{ .round = round, .name = .crane, .version = crane_v, .workload = "dom.noisy", .run = run, .instr = 200_000_000, .time = time }));
+            if (round == 16) try recs.append(a, try rec(a, .{ .round = 16, .name = .crane_control, .version = control, .sha = sha_b, .workload = "dom.noisy", .run = run, .instr = 300_000_000 + 90_000_000 * @as(u64, run), .time = time }));
+        }
+    }
+    return report.build(a, recs.items);
 }
