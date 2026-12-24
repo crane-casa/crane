@@ -348,8 +348,10 @@ pub fn main(init: std.process.Init) !void {
     } else if (std.mem.eql(u8, args[1], "recursion")) {
         recurse(300);
     } else if (std.mem.eql(u8, args[1], "check")) {
-        // A naked function is called as the C function it stands for.
-        const check: *const fn () callconv(.c) noreturn = @ptrCast(&crane_fixture_check);
+        // A naked function is called as the C function it stands for, through
+        // a pointer the optimizer does not know, or it puts the trap here.
+        var check: *const fn () callconv(.c) noreturn = @ptrCast(&crane_fixture_check);
+        std.mem.doNotOptimizeAway(&check);
         check();
     } else if (std.mem.eql(u8, args[1], "image-table-cost")) {
         // Queue 268a's start cost: the module table installSignalHandlers
