@@ -40,6 +40,8 @@ const steps = [_]struct { []const u8, []const u8 }{
     .{ "const [e, deep, next] = make(three); contents.append(e); deep.append(row('two')); next.before(e); other.adoptNode(e); deep.append(row('three')); next.before(e); return read();", "50" },
     .{ "const [e, deep, next] = make(three); contents.append(e); deep.append(row('two')); next.before(deep); return read();", "40" },
     .{ "const [e, deep, next] = make(three); contents.append(e); deep.append(row('two')); const d = document.createElement('div'); d.append(e); next.before(d); return read();", "40" },
+    // One that had come into it just before, and comes back alone.
+    .{ "const [e, deep, next] = make(three), r = host.firstChild; deep.append(r); contents.append(e); r.append(row('two')); next.before(r); return read();", "30" },
     // One with no box of its own, whose children's are its parent's.
     .{ "const [e, deep, next] = make('<div style=\"display: contents\">' + three + '</div>'); contents.append(e); deep.append(row('two')); next.before(e); return read();", "40" },
     // And one that is read while it is away.
