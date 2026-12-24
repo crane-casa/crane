@@ -167,6 +167,11 @@ const Level = struct {
     }
 };
 
+/// Whether nothing in the flat tree is below `node`, an element.
+pub fn isLeaf(node: *NodeBase) bool {
+    return Level.below(node, 0) == null;
+}
+
 /// The levels that need no allocation.
 const inline_levels = 16;
 

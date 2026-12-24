@@ -219,10 +219,10 @@ const Active = struct {
     /// custom property (`containersAskFor`).
     container_styles: Asked = .unknown,
     /// Whether a sheet here declares an @property rule whose condition
-    /// holds (propertyRegistry); null until first asked. A build is made
-    /// for one set of sheets, their contents and the media values, all an
-    /// @property rule's registration depends on (GitHub #436).
-    property_rules: ?bool = null,
+    /// holds (propertyRegistry). A build is made for one set of sheets, their
+    /// contents and the media values, all an @property rule's registration
+    /// depends on (GitHub #436).
+    property_rules: Asked = .unknown,
     /// Whether every sheet the build looked at reports a change of its
     /// contents to this document (`sheetDocument`): such a change moves the
     /// engine's sheets version (animationsSheetChanged), so the sheets
@@ -921,7 +921,7 @@ pub const StyleEngine = struct {
         // No registration, script's or these sheets': the answer stands
         // until the sheets are built again (GitHub #436). Before, every
         // resolution read every scope's sheets for it.
-        if (active.property_rules == false and (self.rare == null or self.rare.?.property_registry == null)) return null;
+        if (active.property_rules == .no and (self.rare == null or self.rare.?.property_registry == null)) return null;
         if (builtin.mode == .debug) if (self.rare) |rare| {
             rare.property_rule_scans += 1;
         };
@@ -948,7 +948,7 @@ pub const StyleEngine = struct {
             if (sheet.contents.conditionHolds(entry.condition, &active.media))
                 try declared.add(entry.rule.data.property);
         };
-        active.property_rules = declared.entries.count() != 0;
+        active.property_rules = .of(declared.entries.count() != 0);
         const existing = if (self.rare) |rare| rare.property_registry else null;
         if (existing == null and declared.entries.count() == 0) return null;
         const registry = existing orelse try self.ensurePropertyRegistry();
@@ -4587,6 +4587,8 @@ fn takeCustoms(style: *ComputedStyle, record: ?*CustomProperties) void {
 /// that read none of the ones with another value have them from here on, and the
 /// others are resolved again (custom_carry.zig). False when all of them have to be.
 noinline fn carryCustoms(res: *Resolution, element: *runtime.Instance, node: *NodeBase, old: *const element_style.Cached, style: *ComputedStyle, is_root: bool) bool {
+    // Nobody has a value from it.
+    if (custom_carry.isLeaf(node)) return true;
     if (selectKind(element) == .drop_down) return false;
     if (res.engine.rare) |rare| if (rare.highlights_read) return false;
     const sets = if (res.engine.matched_properties) |cache| &cache.custom_reads else return false;
