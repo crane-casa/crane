@@ -107,7 +107,9 @@ test "the ten slowest tests are named, the slowest first, and how many more ther
 ///
 ///   LAUNCHER-ERROR x.test.it (not run: the launcher could not start its process, batch 0 position 4, seed 0x1f)
 ///   launcher: could not start the test process: could not spawn ...
-pub fn writeVerdictBlock(w: *std.Io.Writer, name: []const u8, rec: *const sched.TestRecord, seed: u64, _: ?[]const u8) std.Io.Writer.Error!void {
+///
+/// `results`: the run's result file (--out), or null when it has none.
+pub fn writeVerdictBlock(w: *std.Io.Writer, name: []const u8, rec: *const sched.TestRecord, seed: u64, results: ?[]const u8) std.Io.Writer.Error!void {
     if (rec.first == .launcher_error) {
         try w.print("{s} {s} (not run: the launcher could not start its process, batch {d} position {d}, seed 0x{x})\n{s}\n", .{
             rec.verdict.label(), name, rec.batch, rec.position, seed, std.mem.trimEnd(u8, rec.cause, "\n"),
@@ -121,7 +123,7 @@ pub fn writeVerdictBlock(w: *std.Io.Writer, name: []const u8, rec: *const sched.
     if (rec.replay) |s| try w.print("; after the tests before it in its process (from position {d}): {t}", .{ rec.process_start, s });
     try w.writeAll(")\n");
     if (rec.cause.len != 0) try w.print("{s}\n", .{std.mem.trimEnd(u8, rec.cause, "\n")});
-    try writeOutputExcerpt(w, rec.output);
+    try writeOutputExcerpt(w, rec.output, results);
 }
 
 /// Lines of a test's output a verdict block shows: its last `tail_lines`,
@@ -137,17 +139,29 @@ const crash_head_lines = 20;
 /// tests-v8 process's output kept only its frames from gc.onObjectFreed
 /// down, and a test's own hook panicking on `current.?` was read as a
 /// crash in the wrapper cache (lane crashes7: workerteardown1_global_last_test).
-fn writeOutputExcerpt(w: *std.Io.Writer, output: []const u8) std.Io.Writer.Error!void {
+///
+/// Where lines are left out it says how many, and where they are kept: a line
+/// that a reader looks for and does not find may stand there (GitHub #1435).
+fn writeOutputExcerpt(w: *std.Io.Writer, output: []const u8, results: ?[]const u8) std.Io.Writer.Error!void {
     const tail = lastLines(output, tail_lines);
     if (tail.len == 0) return;
     const tail_at = @intFromPtr(tail.ptr) - @intFromPtr(output.ptr);
-    if (lastCrashStart(output[0..tail_at])) |at| {
-        const head = firstLines(output[at..tail_at], crash_head_lines);
+    const crash_at = lastCrashStart(output[0..tail_at]) orelse tail_at;
+    try writeLeftOut(w, output[0..crash_at], results);
+    if (crash_at < tail_at) {
+        const head = firstLines(output[crash_at..tail_at], crash_head_lines);
         try w.print("{s}\n", .{std.mem.trimEnd(u8, head, "\n")});
-        // Lines between the two are left out, and the block says so.
-        if (at + head.len < tail_at) try w.writeAll("...\n");
+        try writeLeftOut(w, output[crash_at + head.len .. tail_at], results);
     }
     try w.print("{s}\n", .{tail});
+}
+
+/// `lines`, each with its newline, stand here and are not shown.
+fn writeLeftOut(w: *std.Io.Writer, lines: []const u8, results: ?[]const u8) std.Io.Writer.Error!void {
+    const count = std.mem.countScalar(u8, lines, '\n');
+    if (count == 0) return;
+    try w.print("... {d} line{s} left out here; ", .{ count, if (count == 1) "" else "s" });
+    if (results) |path| try w.print("the whole output is in {s}.log\n", .{path}) else try w.writeAll("--out=FILE keeps the whole output, in FILE.log\n");
 }
 
 /// Where the last crash report in `s` begins: a line Zig's panic or signal

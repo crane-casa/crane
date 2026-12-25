@@ -640,11 +640,13 @@ const Printer = struct {
     names: []const []const u8,
     seed: u64,
     step: u32,
+    /// The run's result file (--out), whose `.log` keeps the failures' output.
+    results: ?[]const u8,
 
     fn onVerdict(ctx: ?*anyopaque, t: u32, rec: *const sched.TestRecord) void {
         const p: *Printer = @ptrCast(@alignCast(ctx.?));
         if (rec.verdict.ok()) return;
-        report.writeVerdictBlock(p.out, p.names[t], rec, p.seed, null) catch {};
+        report.writeVerdictBlock(p.out, p.names[t], rec, p.seed, p.results) catch {};
         p.out.flush() catch {};
     }
 
@@ -910,6 +912,7 @@ pub fn main(init: std.process.Init) !void {
         .names = md.names,
         .seed = seed,
         .step = @max(@as(u32, @intCast(plan.batches.len / 10)), 1),
+        .results = args.out,
     };
     var session: server_mod.Session = undefined;
     var run = try sched.Run.init(gpa, io, &plan, md.names.len, executor.executor(), .{
@@ -926,6 +929,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.listen) {
         session = try server_mod.Session.init(gpa, io, md.names, md.expects_panic, is_selected, &run, seed);
         session.report_only = args.report_only;
+        session.results = args.out;
         if (filter.active()) session.listed = listed.items;
         defer session.deinit(gpa);
         var stdin_buf: [4096]u8 = undefined;

@@ -54,6 +54,8 @@ pub const Session = struct {
     /// `pass` for what failed - the variant's report mode, as the Crane test
     /// runner's report-only state check logs without failing.
     report_only: bool = false,
+    /// The run's result file (--out), whose `.log` keeps the failures' output.
+    results: ?[]const u8 = null,
     /// A filtered run (`--filter`): the tests the build runner hears of, in
     /// order - entry k is the test of the metadata's index k and of
     /// `run_test k`. The others are not listed at all, so its Build Summary
@@ -162,7 +164,7 @@ pub fn serve(s: *Session, gpa: Allocator, in: *Io.Reader, out: *Io.Writer, diag:
                 // A LAUNCHER-ERROR prints once for the run, not per test.
                 if (statusOf(verdict) == .fail) {
                     if (s.report_only) try diag.writeAll("report-only: ");
-                    try report.writeVerdictBlock(diag, s.names[t], &s.run.records[t], s.seed, null);
+                    try report.writeVerdictBlock(diag, s.names[t], &s.run.records[t], s.seed, s.results);
                     try diag.flush();
                     // The build runner reads stderr and the protocol as two
                     // streams and files what stderr holds when `test_results`
