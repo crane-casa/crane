@@ -1010,10 +1010,9 @@ fn imageSize(img: *Instance, map: *Instance) [2]f64 {
     var node = form_associated.nextInTree(map, map, false);
     while (node) |n| : (node = form_associated.nextInTree(n, map, false)) {
         if (!form_associated.isElementNamed(n, "area")) continue;
-        const text = (form_associated.attributeValue(allocator, n, "coords") catch null) orelse continue;
-        defer allocator.free(text);
-        var coords: [256]f64 = undefined;
-        const count = parseCoords(text, &coords);
+        const coords = parseCoords(allocator, dom.image_maps.attribute(n, "coords") orelse continue) catch continue;
+        defer allocator.free(coords);
+        const count = coords.len;
         const shape = form_associated.attributeValue(allocator, n, "shape") catch null;
         defer if (shape) |v| allocator.free(v);
         const is_circle = if (shape) |v| std.ascii.eqlIgnoreCase(v, "circle") or std.ascii.eqlIgnoreCase(v, "circ") else false;
@@ -1056,29 +1055,29 @@ pub fn imageMapOf(img: *Instance) ?*Instance {
     return null;
 }
 
-/// HTML "rules for parsing a list of floating-point numbers", as far as an
-/// area's coords need: numbers separated by commas, spaces or semicolons.
-fn parseCoords(text: []const u8, out: []f64) usize {
-    var count: usize = 0;
-    var it = std.mem.tokenizeAny(u8, text, ", ;\t\n\r");
-    while (it.next()) |token| {
-        if (count == out.len) break;
-        out[count] = std.fmt.parseFloat(f64, token) catch 0;
-        count += 1;
+/// HTML "rules for parsing a list of floating-point numbers", which an area's
+/// coords are. OWNED by `allocator`.
+fn parseCoords(allocator: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]f64 {
+    var numbers: std.ArrayList(f64) = .empty;
+    errdefer numbers.deinit(allocator);
+    // Steps 4 and 5.6: between two numbers is any number of delimiters.
+    var tokens = std.mem.tokenizeAny(u8, text, " \t\n\x0c\r,;");
+    while (tokens.next()) |token| {
+        // Steps 5.1 to 5.5: past the garbage before a number, and zero where
+        // there is none.
+        const number = token[std.mem.indexOfAny(u8, token, "0123456789.-") orelse token.len ..];
+        try numbers.append(allocator, dom.reflection.parseFloatingPoint(number) orelse 0);
     }
-    return count;
+    return numbers.toOwnedSlice(allocator);
 }
 
 /// Whether `area`'s shape, in an image `width` by `height`, contains `point`.
 fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
     const allocator = area.ctx.allocator;
-    const shape = (form_associated.attributeValue(allocator, area, "shape") catch null);
-    defer if (shape) |v| allocator.free(v);
-    const kind = shape orelse "rect";
-    var coords: [256]f64 = undefined;
-    const coords_text = (form_associated.attributeValue(allocator, area, "coords") catch null);
-    defer if (coords_text) |v| allocator.free(v);
-    const n = if (coords_text) |t| parseCoords(t, &coords) else 0;
+    const kind = dom.image_maps.attribute(area, "shape") orelse "rect";
+    const coords = parseCoords(allocator, dom.image_maps.attribute(area, "coords") orelse "") catch return false;
+    defer allocator.free(coords);
+    const n = coords.len;
     const px = point[0];
     const py = point[1];
     if (std.ascii.eqlIgnoreCase(kind, "default")) return px >= 0 and py >= 0 and px < width and py < height;
@@ -4335,10 +4334,21 @@ fn moveSelection(select: *Instance, direction: focus.Direction) void {
 }
 
 test "an area's coords parse as a list of numbers" {
-    var coords: [8]f64 = undefined;
-    try std.testing.expectEqual(@as(usize, 4), parseCoords("0,0, 50 ;50", &coords));
-    try std.testing.expectEqual(@as(f64, 50), coords[3]);
-    try std.testing.expectEqual(@as(usize, 0), parseCoords("", &coords));
+    // As in WPT the-area-element/area-coords.html.
+    const cases = [_]struct { []const u8, []const f64 }{
+        .{ "0,0, 50 ;50", &.{ 0, 0, 50, 50 } },
+        .{ "", &.{} },
+        .{ ",, ;", &.{} },
+        .{ "2\x0c2\r\n10\t10", &.{ 2, 2, 10, 10 } },
+        // A line tabulation is no delimiter, and ends the number.
+        .{ "2\x0b2,3", &.{ 2, 3 } },
+        .{ "='2a2b20,-3.5px,.4,1e1' abc,%7%", &.{ 2, -3.5, 0.4, 10, 0, 7 } },
+    };
+    for (cases) |case| {
+        const coords = try parseCoords(std.testing.allocator, case[0]);
+        defer std.testing.allocator.free(coords);
+        try std.testing.expectEqualSlices(f64, case[1], coords);
+    }
 }
 
 test "button bits follow UI Events' buttons" {
